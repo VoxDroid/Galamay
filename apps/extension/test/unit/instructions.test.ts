@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest';
+import {
+  InstructionGate,
+  composeWithInstructions,
+  isInstructionBlock,
+  stripInstructions,
+} from '../../src/content/instructions.ts';
+
+const BLOCK = '[galamay instructions]\nUse tools.\n[/galamay instructions]';
+const BLOCK2 = '[galamay instructions]\nUse tools, now with fs.copy.\n[/galamay instructions]';
+
+describe('instruction block text', () => {
+  it('recognises the block by its start marker', () => {
+    expect(isInstructionBlock(BLOCK)).toBe(true);
+    expect(isInstructionBlock(`  \n${BLOCK}`)).toBe(true);
+    expect(isInstructionBlock('hello [galamay instructions]')).toBe(false);
+    expect(isInstructionBlock('[galamay results]')).toBe(false);
+  });
+
+  it('puts the block in front of the user text with a blank line', () => {
+    expect(composeWithInstructions(`${BLOCK}\n\n`, 'Sort my downloads')).toBe(`${BLOCK}\n\nSort my downloads`);
+  });
+
+  it('strips the block back off a sent message', () => {
+    const sent = composeWithInstructions(BLOCK, 'Sort my downloads\nplease');
+    expect(stripInstructions(sent, BLOCK)).toBe('Sort my downloads\nplease');
+    expect(stripInstructions(sent.replace(/\n/g, '\r\n'), BLOCK)).toBe('Sort my downloads\nplease');
+    expect(stripInstructions('just text', BLOCK)).toBe('just text');
+    expect(stripInstructions('just text', null)).toBe('just text');
+  });
+});
+
+describe('InstructionGate', () => {
+  it('holds nothing until the engine sends a block, and refuses text without the marker', () => {
+    const g = new InstructionGate();
+    expect(g.pending('a')).toBeNull();
+    expect(g.hold('please type this')).toBe(false);
+    expect(g.pending('a')).toBeNull();
+    expect(g.hold(BLOCK)).toBe(true);
+    expect(g.pending('a')).toBe(BLOCK);
+  });
+
+  it('delivers the block once per chat', () => {
+    const g = new InstructionGate();
+    g.hold(BLOCK);
+    expect(g.markDelivered('a')).toMatchObject({ chatId: 'a' });
+    expect(g.pending('a')).toBeNull();
+    expect(g.pending('b')).toBe(BLOCK);
+    // The engine sends the same block again after every chat_ready: still nothing.
+    g.hold(BLOCK);
+    expect(g.pending('a')).toBeNull();
+  });
+
+  it('delivers a changed block (new tool list) once more', () => {
+    const g = new InstructionGate();
+    g.hold(BLOCK);
+    g.markDelivered('a');
+    g.hold(BLOCK2);
+    expect(g.pending('a')).toBe(BLOCK2);
+    g.markDelivered('a');
+    expect(g.pending('a')).toBeNull();
+  });
+
+  it('keeps the delivery when a new chat gets its id', () => {
+    const g = new InstructionGate();
+    g.hold(BLOCK);
+    expect(g.markDelivered(null)).toBeNull(); // nothing to persist without an id
+    expect(g.pending(null)).toBeNull();
+    expect(g.chatChanged(null, 'fresh')).toMatchObject({ chatId: 'fresh' });
+    expect(g.pending('fresh')).toBeNull();
+  });
+
+  it('a new chat needs the block again', () => {
+    const g = new InstructionGate();
+    g.hold(BLOCK);
+    g.markDelivered('a');
+    g.chatChanged('a', null);
+    expect(g.pending(null)).toBe(BLOCK);
+    g.markDelivered(null);
+    g.newChat();
+    expect(g.pending(null)).toBe(BLOCK);
+  });
+
+  it('switching to another existing chat does not carry a new-chat delivery over', () => {
+    const g = new InstructionGate();
+    g.hold(BLOCK);
+    g.markDelivered(null);
+    expect(g.chatChanged('x', 'y')).toBeNull();
+    expect(g.pending('y')).toBe(BLOCK);
+  });
+
+  it('restores deliveries remembered by the background (page reload)', () => {
+    const g = new InstructionGate();
+    g.hold(BLOCK);
+    const rec = g.markDelivered('a');
+    const fresh = new InstructionGate();
+    fresh.restore({ a: rec?.hash ?? '' });
+    fresh.hold(BLOCK);
+    expect(fresh.pending('a')).toBeNull();
+    expect(fresh.pending('b')).toBe(BLOCK);
+  });
+});

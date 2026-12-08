@@ -67,9 +67,9 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | `hello` | `token: string`, `ext_version: string` | Open a session. Answer: `welcome`, or `error` code `unauthorized` followed by close. |
 | `chat_ready` | `tab`, `provider: string`, `state: AdapterState` | A supported chat page is open, or its adapter state changed. |
 | `chat_closed` | `tab` | The tab closed or left the provider. |
-| `user_message` | `tab`, `text: string` | The user sent a message in the chat. Sent before the AI starts answering. |
+| `user_message` | `tab`, `text: string` | The user sent a message in the chat. Sent before the AI starts answering. `text` is what the user typed, without the instruction block. |
 | `assistant_done` | `tab`, `turn: number`, `text: string`, `complete: boolean` | The AI finished a reply. `turn` counts assistant replies in this chat from 1. `text` is the reply as markdown. `complete` is false when the reply was cut off or stopped. |
-| `delivery` | `re`, `ok: boolean`, `error: string` (optional) | Answers `send_text`: the text was typed and sent, or why not. |
+| `delivery` | `re`, `ok: boolean`, `error: string` (optional) | Answers `send_text`: the text was typed and sent, or why not. The error `page_left_during_send` means the page reloaded or closed while the text was being typed, so it may or may not have been sent. |
 | `decision` | `task`, `call_ids: string[]`, `allow: boolean`, `remember: "once" \| "task"` | The user approved or denied calls in the side panel. |
 | `stop` | `task` | The user pressed stop. |
 | `undo` | `task`, `step: number` (optional) | The user asked to undo a task, or one step of it. |
@@ -83,8 +83,8 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | --- | --- | --- |
 | `paired` | `re`, `token: string` | Pairing worked. |
 | `welcome` | `re`, `app_version: string` | Session open. |
-| `instructions` | `tab`, `text: string` | The instruction block (section 5). The extension puts it in front of the user's next message in that tab. Sent after each `chat_ready` with state `ready` and whenever the tool list changes. |
-| `send_text` | `tab`, `task`, `text: string` | Type this into the composer and send it. Answer: `delivery`. |
+| `instructions` | `tab`, `text: string` | The instruction block (section 5). The extension puts it in front of the user's next message in that tab, once per chat. If a later `instructions` carries different text, the new block goes in front of the next message once more; the same text is never put in twice. The extension ignores a `text` that does not start with `[galamay instructions]`. Sent after each `chat_ready` with state `ready` and whenever the tool list or the scopes change. |
+| `send_text` | `tab`, `task`, `seq: number`, `text: string` | Type this into the composer and send it. Answer: `delivery`. `seq` starts at 1 and goes up by one for each new text in a task; a repeat of the same text carries the same `seq`. The extension types each `(task, seq)` at most once, even across reconnects: a repeat is answered with the earlier `delivery` result and nothing is typed. The extension refuses a `text` that does not start with a `[galamay` marker (`delivery` with `ok: false`, error `missing_marker`). |
 | `cards` | `tab`, `task`, `cards: Card[]` | Create or update cards in the side panel. Cards are matched by `id`. |
 | `approval` | `tab`, `task`, `calls: CallPreview[]` | Ask the user to approve these calls. Answer: one or more `decision` messages. |
 | `task_state` | `tab`, `task`, `state: TaskState`, `reason: string` (optional) | The task changed state. |
@@ -123,7 +123,11 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 }
 ```
 
+In a `Card`, `detail` and `raw` are optional; every other field is required. In a `CallPreview` every field is required. A message with an unknown `status` or `risk` value is rejected as a whole.
+
 `UndoFailure`: `{ "step": 3, "path": "C:/…", "reason": "…" }`.
+
+The extension has no way to report a bad message from the engine; it drops the message and counts it. The side panel offers undo for a whole task; undo of a single step is available to the desktop app.
 
 Error codes: `bad_version`, `unknown_type`, `bad_message`, `unauthorized`, `pairing_closed`, `bad_code`, `unknown_tab`, `unknown_task`, `busy`, `internal`.
 
@@ -311,7 +315,7 @@ A task is one piece of work in one chat tab. It is the unit of approval memory, 
 - **Stop.** `stop` ends the task with state `stopped`. A call that is already running finishes; no further call starts; no results message is sent.
 - **Step limit.** A task that reaches 40 steps goes to `paused` with a reason. The next `user_message` in the tab resumes it and resets the count.
 - **Format errors.** Section 5: two in a row, then `paused`. A step that parses resets the count.
-- **Delivery.** If `delivery` reports `ok: false`, or no `delivery` arrives within 30 seconds, the engine sends the same `send_text` once more. If that fails too, the task goes to `paused` with the reason.
+- **Delivery.** If `delivery` reports `ok: false`, or no `delivery` arrives within 30 seconds, the engine sends the same `send_text` (same `seq`) once more. If that fails too, the task goes to `paused` with the reason. Exception: after the error `page_left_during_send` the engine does not send again, because the text may already be in the chat; the task goes to `paused` and the user is told to check the chat.
 - **Adapter state.** While a tab's adapter state is anything other than `ready` or `busy`, the engine sends no `send_text` to it. It holds the message and sends it when the state returns to `ready`.
 - **Tab closed.** `chat_closed` ends the tab's open task with state `stopped`.
 - **Connection lost.** Open tasks stay open. A batch that is running finishes. Results and approvals that could not be delivered are sent again after the extension reconnects and reports the tab with `chat_ready`. A task whose tab has not come back after 10 minutes ends with state `failed`.

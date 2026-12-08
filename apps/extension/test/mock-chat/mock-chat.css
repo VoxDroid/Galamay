@@ -1,0 +1,10 @@
+body { font-family: sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+header, footer { display: flex; gap: 8px; padding: 8px; border-bottom: 1px solid #ccc; }
+footer { border-top: 1px solid #ccc; border-bottom: none; }
+#messages { flex: 1; overflow: auto; padding: 8px; }
+.msg { margin: 8px 0; padding: 8px; border-radius: 6px; }
+.msg[data-role="user"] { background: #eef; white-space: pre-wrap; }
+.msg[data-role="assistant"] { background: #f4f4f4; }
+.msg pre { background: #222; color: #eee; padding: 6px; white-space: pre-wrap; }
+.banner { padding: 8px; background: #fee; }
+#composer { flex: 1; }

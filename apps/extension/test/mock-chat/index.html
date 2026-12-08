@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mock chat</title>
+    <link rel="stylesheet" href="/static/mock-chat.css" />
+  </head>
+  <body>
+    <header>
+      <strong>Mock chat</strong>
+      <button id="new-chat" type="button">New chat</button>
+    </header>
+    <div id="banners"></div>
+    <main id="messages" aria-live="polite"></main>
+    <footer id="composer-bar">
+      <textarea id="composer" rows="3" placeholder="Message the mock AI"></textarea>
+      <button id="send" type="button" disabled>Send</button>
+      <button id="stop" type="button" hidden>Stop</button>
+    </footer>
+    <script src="/static/mock-chat.js"></script>
+  </body>
+</html>

@@ -1,0 +1,129 @@
+/**
+ * Content script entry. Runs only on pages listed by a provider's match
+ * patterns, in the browser's isolated world, top frame only.
+ *
+ * Talks to the background worker over one `chrome.runtime` port. Page
+ * scripts cannot reach that port: the manifest declares no
+ * `externally_connectable` web pages, and nothing here listens to
+ * `window.postMessage` or custom DOM events.
+ */
+import { PROVIDERS } from '#providers';
+import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
+import { ChatAdapter } from './adapter.ts';
+import { CONTENT_PORT, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
+
+function extensionAlive(): boolean {
+  try {
+    return typeof chrome !== 'undefined' && typeof chrome.runtime.id === 'string';
+  } catch {
+    return false;
+  }
+}
+
+function run(spec: ProviderSpec): void {
+  let port: chrome.runtime.Port | null = null;
+  let retryMs = 100;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  const outbox: ContentToBg[] = [];
+
+  const adapter = new ChatAdapter(spec, window, {
+    onState: (state) => post({ k: 'state', chatId: adapter.chatId(), state }),
+    onChatChanged: () => post({ k: 'state', chatId: adapter.chatId(), state: adapter.state() }),
+    onUserMessage: (text, turn) => post({ k: 'user_message', chatId: adapter.chatId(), text, turn }),
+    onExpect: (turn) => post({ k: 'expect', chatId: adapter.chatId(), turn }),
+    onDone: (reply) =>
+      post({ k: 'assistant_done', chatId: adapter.chatId(), turn: reply.turn, text: reply.text, complete: reply.complete }),
+    onInstructionsDelivered: (record) => post({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
+  });
+
+  function post(m: ContentToBg): void {
+    if (port === null) {
+      if (outbox.length > 500) outbox.shift();
+      outbox.push(m);
+      connect();
+      return;
+    }
+    try {
+      port.postMessage(m);
+    } catch {
+      outbox.push(m);
+      port = null;
+      scheduleConnect();
+    }
+  }
+
+  function onMessage(raw: unknown): void {
+    const m: BgToContent | null = parseBgToContent(raw);
+    if (m === null) return;
+    switch (m.k) {
+      case 'init':
+        adapter.restore(m);
+        break;
+      case 'instructions':
+        adapter.holdInstructions(m.text);
+        break;
+      case 'send_text': {
+        const { rid, key } = m;
+        void adapter.send(m.text).then((r) =>
+          post(r.ok ? { k: 'delivery', rid, key, ok: true } : { k: 'delivery', rid, key, ok: false, error: r.error }),
+        );
+        break;
+      }
+      case 'stop_reply':
+        adapter.stop();
+        break;
+    }
+  }
+
+  function scheduleConnect(): void {
+    if (retryTimer !== null) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      connect();
+    }, retryMs);
+    retryMs = Math.min(retryMs * 2, 5000);
+  }
+
+  function connect(): void {
+    if (port !== null) return;
+    if (!extensionAlive()) {
+      // The extension was reloaded or removed: this copy of the script is orphaned.
+      adapter.dispose();
+      return;
+    }
+    let p: chrome.runtime.Port;
+    try {
+      p = chrome.runtime.connect({ name: CONTENT_PORT });
+    } catch {
+      scheduleConnect();
+      return;
+    }
+    port = p;
+    p.onMessage.addListener(onMessage);
+    p.onDisconnect.addListener(() => {
+      if (chrome.runtime.lastError) {
+        // Expected when the worker restarts or the extension reloads.
+      }
+      if (port === p) port = null;
+      scheduleConnect();
+    });
+    try {
+      p.postMessage({ k: 'hello', chatId: adapter.chatId(), state: adapter.state() } satisfies ContentToBg);
+      while (outbox.length > 0 && port === p) {
+        const m = outbox.shift();
+        if (m) p.postMessage(m);
+      }
+      retryMs = 100;
+    } catch {
+      if (port === p) port = null;
+      scheduleConnect();
+    }
+  }
+
+  adapter.start();
+  connect();
+  window.addEventListener('pageshow', () => connect());
+}
+
+const spec = window.top === window ? providerForOrigin(PROVIDERS, location.origin) : null;
+if (spec) run(spec);
