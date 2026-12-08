@@ -465,3 +465,95 @@ fn review_undo_refused_after_parent_folder_case_change() {
         r.failed
     );
 }
+
+// ===========================================================================
+// Third round: identity-based scopes and folder streams.
+// ===========================================================================
+
+/// The `\localhost\C$\...` form of a local path (an ordinary network path
+/// to this machine's own disk, standing in for a NAS share).
+fn unc_of(p: &Path) -> String {
+    let s = fwd(p);
+    let s = s.trim_start_matches("//?/");
+    let (drive, rest) = s.split_at(1);
+    format!("//localhost/{drive}$/{}", rest.trim_start_matches(':').trim_start_matches('/'))
+}
+
+// ---------------------------------------------------------------------------
+// Finding 10: `folder_streams` runs `cmd /c dir /r /s` with the folder as
+// the current directory. cmd cannot use a network path (`\server\share\...`,
+// which is also what a mapped network drive resolves to) as its current
+// directory: it silently falls back to C:\Windows and lists the whole Windows
+// folder recursively. One delete of a small folder on a network share (the
+// trash is local, so the delete crosses volumes) takes minutes, buffers
+// hundreds of megabytes of output, and drops the folder's own streams.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "review finding 10: folder on a network share makes dir /r /s list all of C:/Windows and drops its streams"]
+fn review_network_share_folder_delete_lists_windows_folder() {
+    let e = Env::new();
+    let nas = e.base().join("nas");
+    fs::create_dir_all(nas.join("album")).unwrap();
+    fs::write(nas.join("album/photo.txt"), "photo").unwrap();
+    let stream = PathBuf::from(format!("{}:tags", nas.join("album").display()));
+    fs::write(&stream, "folder metadata").unwrap();
+    let share = unc_of(&nas);
+    if let Err(err) = e.node.add_scope(&share, Access::ReadWrite) {
+        skip(&format!("the local administrative share is not reachable here ({err})"));
+        return;
+    }
+
+    let started = std::time::Instant::now();
+    let o = e.run1("t", "fs.delete", json!({"path": format!("{share}/album")}));
+    let took = started.elapsed();
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    let back = fs::read_to_string(&stream).unwrap_or_default();
+    assert!(
+        took.as_secs() < 20 && back == "folder metadata",
+        "deleting one small folder on a share took {took:?}, and after undo its stream is {}",
+        if back.is_empty() { "gone" } else { "kept" }
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Finding 11: "granting a folder at a path an older grant is still listed
+// under replaces the older grant" is claimed to only take access away. For a
+// read-only grant nested in a read-write one it gives access: the user moves
+// the read-only folder within the project (Galamay does not see it), later
+// grants a new folder under the old name, and the moved folder silently
+// becomes writable through the outer grant.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "review finding 11: granting a new folder under an old name drops a read-only grant and makes it writable"]
+fn review_new_grant_at_old_name_unlocks_moved_read_only_folder() {
+    let e = Env::new();
+    fs::create_dir(e.sp("Secrets")).unwrap();
+    fs::write(e.sp("Secrets/keep.txt"), "read only please").unwrap();
+    e.node
+        .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
+        .unwrap();
+    // The user reorganizes: the read-only folder gets a new name, and a new
+    // folder takes the old one, which the user also grants read-only.
+    fs::rename(e.sp("Secrets"), e.sp("Secrets 2025")).unwrap();
+    fs::create_dir(e.sp("Secrets")).unwrap();
+    e.node
+        .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
+        .unwrap();
+
+    let o = e.run1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("Secrets 2025/keep.txt"), "content": "replaced", "overwrite": true}),
+    );
+    let now = fs::read_to_string(e.sp("Secrets 2025/keep.txt")).unwrap();
+    assert!(
+        o.status != Status::Ok && now == "read only please",
+        "a file in a folder granted read-only was replaced: {:?} {}",
+        o.status,
+        o.body
+    );
+}
