@@ -5,9 +5,9 @@ import {
   charCount,
   codeGroups,
   countdown,
+  cutEnd,
   displayPath,
   displayPathText,
-  endTruncate,
   folderContentsLine,
   graphemes,
   middleTruncate,
@@ -15,6 +15,7 @@ import {
   nativePathsIn,
   oneLine,
   plural,
+  proseParts,
   replyTooLargeText,
   setPathStyle,
   shownPath,
@@ -116,6 +117,34 @@ describe('visibleProse', () => {
     expect(visibleProse('Move C:/a\\u{202E}b and C:/c\\u{5C}u{41}')).toBe('Move C:/a\\u{202E}b and C:/c\\u{5C}u{41}');
   });
 
+  it('marks every escape in prose as one, as the path box does', () => {
+    expect(proseParts('Move C:/a\\u{202E}b and C:/c\\u{5C}u{41}, \u{200B} now')).toEqual([
+      { text: 'Move C:/a', escape: false },
+      { text: '\\u{202E}', escape: true },
+      { text: 'b and C:/c', escape: false },
+      { text: '\\u{5C}', escape: true },
+      { text: 'u{41}, ', escape: false },
+      { text: '\\u{200B}', escape: true },
+      { text: ' now', escape: false },
+    ]);
+    // Text that only looks like an escape is not one: its backslash is marked.
+    expect(proseParts('see \\u{41}')).toEqual([
+      { text: 'see ', escape: false },
+      { text: '\\u{5C}', escape: true },
+      { text: 'u{41}', escape: false },
+    ]);
+  });
+
+  it('flattens to one line only after the hidden characters are escaped', () => {
+    expect(proseParts('  a\n\n b\u{2028}c\u{FEFF}\t d ', true)).toEqual([
+      { text: 'a b', escape: false },
+      { text: '\\u{2028}', escape: true },
+      { text: 'c', escape: false },
+      { text: '\\u{FEFF}', escape: true },
+      { text: ' d', escape: false },
+    ]);
+  });
+
   it('keeps a paragraph break but no run of empty lines', () => {
     expect(visibleProse('a\n\nb')).toBe('a\n\nb');
     expect(visibleProse('a\n\n\n\n \n\t\nb\n\n\nc')).toBe('a\n\nb\n\nc');
@@ -145,8 +174,9 @@ describe('truncation', () => {
     const s = family.repeat(40);
     const { text } = middleTruncate(s, 11);
     expect(text).toBe(`${family.repeat(4)}\u{2026}${family.repeat(6)}`);
-    const end = endTruncate(s, 3);
-    expect(end.text).toBe(`${family.repeat(2)}\u{2026}`);
+    const end = cutEnd([{ text: s, escape: false }], 2);
+    expect(end.shown).toEqual([{ text: family.repeat(2), escape: false }]);
+    expect(end.rest).toEqual([{ text: family.repeat(38), escape: false }]);
   });
 
   it('counts characters, not UTF-16 units', () => {
@@ -304,13 +334,31 @@ describe('escapes the engine already wrote into a path', () => {
 
   it('are all marked, whatever they stand for, and never turned back into characters', () => {
     // In the engine's text a backslash and u{ always start an escape.
-    for (const code of ['41', '200D', 'FEFF', '2028', '2029', '115F', '1160', '3164', 'FFA0', '2800', '301', 'E0041', 'D800', 'DFFF', 'DC80', '5C']) {
+    for (const code of ['200D', 'FEFF', '2028', '2029', '115F', '1160', '3164', 'FFA0', '2800', '301', 'E0041', 'D800', 'DFFF', 'DC80', '5C']) {
       expect(displayPath(`/home/me/a${esc(code)}b`).pieces).toEqual([
         { text: '/home/me/a', escape: false },
         { text: esc(code), escape: true },
         { text: 'b', escape: false },
       ]);
     }
+  });
+
+  it('are only the ones the engine writes; anything else that looks like one has its backslash marked', () => {
+    for (const code of ['41', '20', '1F600', '110000', 'ZZ']) {
+      expect(displayPath(`/home/me/a${esc(code)}b`).pieces).toEqual([
+        { text: '/home/me/a', escape: false },
+        { text: esc('5C'), escape: true },
+        { text: `u{${code}}b`, escape: false },
+      ]);
+    }
+  });
+
+  it('are shown in the engine form, upper case and without leading zeros', () => {
+    expect(displayPath(`/a${esc('0301')}${esc('00202e')}${esc('5c')}`).pieces.filter((x) => x.escape)).toEqual([
+      { text: esc('301'), escape: true },
+      { text: esc('202E'), escape: true },
+      { text: esc('5C'), escape: true },
+    ]);
   });
 
   it('keep a name with an unpaired surrogate apart from every other name', () => {
@@ -436,6 +484,76 @@ describe('a separator right before u{', () => {
     // On other systems nothing is rewritten.
     setPathStyle('posix');
     expect(displayPath(literal).pieces).toEqual([{ text: literal, escape: false }]);
+  });
+
+  it('is marked when the separator ends a path and the text after it starts with u{', () => {
+    setPathStyle('windows');
+    // A folder named in prose, its trailing separator directly followed by
+    // text that spells an escape.
+    const folder = 'C:/p/x/';
+    expect(nativePathsIn(`In ${folder}u{202E}fdp.txt`, [folder])).toBe(`In C:${BS}p${BS}x${esc('5C')}u{202E}fdp.txt`);
+    expect(nativePathsIn(`In ${folder}u{202E} and ${folder}a`, [folder])).toBe(`In C:${BS}p${BS}x${esc('5C')}u{202E} and C:${BS}p${BS}x${BS}a`);
+    // A path the app wrote with backslashes, the same way.
+    const typed = `D:${BS}Work${BS}`;
+    expect(nativePathsIn(`${typed}u{41}`, [typed])).toBe(`D:${BS}Work${esc('5C')}u{41}`);
+    // It never reads like the escape the engine writes for a real character.
+    expect(nativePathsIn(`In ${folder}u{202E}`, [folder])).not.toBe(nativePathsIn(`In ${folder}${esc('202E')}`, [folder]));
+  });
+
+  it('keeps every two different texts apart when they name paths that end in a separator', () => {
+    setPathStyle('windows');
+    // Paths the text names, some ending in a separator, and engine text
+    // around them that spells or holds escapes. The engine writes a real
+    // backslash in its text as `\u{5C}` and paths with `/`, so on Windows a
+    // text that differs from another only by `/` against a backslash names
+    // the same thing; such texts are left out.
+    const named = ['C:/x/', 'C:/x', 'C:/x/y/', 'C:/x/y'];
+    const tokens = [...named, 'u{', 'u', '{', '202E}', '41}', esc('202E'), esc('41'), 'a', ' '];
+    let state = 0x1f2e3d4c;
+    const random = (n: number): number => {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      return (state >>> 0) % n;
+    };
+    const seen = new Map<string, string>();
+    const texts = [
+      'C:/x/u{202E}',
+      `C:/x${esc('202E')}`,
+      ...Array.from({ length: 20000 }, () => Array.from({ length: 1 + random(5) }, () => tokens[random(tokens.length)] ?? 'a').join('')),
+    ];
+    for (const text of texts) {
+      const shown = nativePathsIn(text, named);
+      expect(seen.get(shown) ?? text).toBe(text);
+      seen.set(shown, text);
+    }
+    expect(seen.size).toBeGreaterThan(5000);
+  });
+
+  it('keeps every two different engine texts apart in what prose shows and marks', () => {
+    setPathStyle('windows');
+    // Only text the engine can write: its escapes are of characters it
+    // escapes, and a backslash before u{ is written as \u{5C}. On Windows a
+    // text that differs from another only by \u{5C} against `/` names the
+    // same thing, as above, and may show the same.
+    const named = ['C:/x/', 'C:/x', 'C:/x/y/', 'C:/x/y', 'C:/x/u'];
+    const tokens = [...named, 'u{', 'u', '{', '202E}', '41}', esc('202E'), esc('5C'), esc('301'), 'a', ' ', '/'];
+    let state = 0x3a4b5c6d;
+    const random = (n: number): number => {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      return (state >>> 0) % n;
+    };
+    const seen = new Map<string, string>();
+    for (let n = 0; n < 20000; n++) {
+      const text = Array.from({ length: 1 + random(5) }, () => tokens[random(tokens.length)] ?? 'a').join('');
+      const same = text.replaceAll(esc('5C'), '/');
+      const marked = JSON.stringify(proseParts(nativePathsIn(text, named)));
+      expect(seen.get(marked) ?? same, marked).toBe(same);
+      seen.set(marked, same);
+    }
+    expect(seen.size).toBeGreaterThan(5000);
   });
 
   it('keeps every two different paths apart, in what is shown and what is marked', () => {

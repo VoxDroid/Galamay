@@ -4,21 +4,35 @@
 // Untrusted strings (paths, summaries, goals, reasons, file names) are only
 // ever rendered as text nodes. On top of that, characters that are invisible
 // or that change the reading direction are shown as visible escapes such as
-// \u{202E}, so a name cannot be made to look like a different one.
+// \u{202E}, kept apart from the text as pieces so they can be set in the
+// accent colour, in a path box and in prose alike. The rules are the same as
+// in the browser extension (apps/extension/src/ui/lib/visible.ts); the table
+// in test/fixtures/visible-table.json holds both apps to them.
 
 import type { CallPreview, EffectOp, HistoryState, PathStyle, Risk, StepStatus } from './types.ts';
 
 const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
 /**
- * Characters never shown as themselves in a path or name, as the engine
- * escapes them (protocol section 7 item 11): controls (including line
- * breaks), format characters (direction controls, zero-width characters and
- * joiners, the byte order mark, soft hyphen, tags), line and paragraph
- * separators, and blank-looking letters. Unpaired surrogates and combining
- * marks past the third in a row are escaped too, below.
+ * Characters never shown as themselves, as the engine escapes them (protocol
+ * section 7 item 11): controls (including line breaks), format characters
+ * (direction controls, zero-width characters and joiners, the byte order
+ * mark, soft hyphen, tags), line and paragraph separators, blank-looking
+ * letters, and an unpaired surrogate, which is no character at all. In
+ * prose, line breaks and tabs are kept for layout and handled apart.
+ * Combining marks past the third in a row are escaped too, below.
  */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+
+/**
+ * What the engine writes as an escape in its own text (section 7 item 11):
+ * everything in `HIDDEN`, a combining mark (the fourth or later in a row),
+ * and a part of a name that is not valid Unicode, `\u{D800}` to `\u{DFFF}`.
+ */
+const ENGINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+
+/** Text in the form of an escape, as the engine writes one. */
+const ENGINE_ESCAPE = /(\\u\{[0-9A-Fa-f]{1,6}\})/;
 
 /** More than this many combining marks in a row are escaped. */
 const MAX_MARKS = 3;
@@ -26,8 +40,8 @@ const MAX_MARKS = 3;
 const MARK = /\p{M}/u;
 const BACKSLASH = 0x5c;
 
-/** A run of a displayed path: plain text, or the escape of a hidden character. */
-export interface PathPiece {
+/** A run of displayed text: plain text, or the escape of a hidden character. */
+export interface Piece {
   text: string;
   escape: boolean;
 }
@@ -41,29 +55,30 @@ export interface PathPiece {
  * `\u{5C}`, so in the result `\u{` always starts an escape, as in the
  * engine's own text.
  */
-function escapeUnits(s: string, backslash: boolean): PathPiece[] {
+function escapeUnits(s: string, backslash: boolean): Piece[] {
   const chars = Array.from(s);
-  const out: PathPiece[] = [];
+  const out: Piece[] = [];
   let marks = 0;
   chars.forEach((c, i) => {
-    const cp = c.codePointAt(0) ?? 0;
     const mark = MARK.test(c);
     marks = mark ? marks + 1 : 0;
     const hidden =
       HIDDEN.test(c) ||
-      (cp >= 0xd800 && cp <= 0xdfff) ||
       (mark && marks > MAX_MARKS) ||
-      (backslash && cp === BACKSLASH && chars[i + 1] === 'u' && chars[i + 2] === '{');
+      (backslash && c.codePointAt(0) === BACKSLASH && chars[i + 1] === 'u' && chars[i + 2] === '{');
     out.push(hidden ? { text: hex(c), escape: true } : { text: c, escape: false });
   });
   return out;
 }
 
-const joined = (units: PathPiece[]): string => units.map((x) => x.text).join('');
+/** The pieces as plain text, as a screen reader or a copy would give it. */
+export function piecesText(pieces: readonly Piece[]): string {
+  return pieces.map((x) => x.text).join('');
+}
 
-/** A name or other short text, with every hidden character made visible. */
+/** A name or other short text that did not come from the engine, with every hidden character made visible. */
 export function visiblePath(s: string): string {
-  return joined(escapeUnits(s, true));
+  return piecesText(escapeUnits(s, true));
 }
 
 /** How this system writes paths; set from the app's snapshot. */
@@ -98,8 +113,9 @@ export function shownPath(raw: string): string {
   return visiblePath(pathStyle === 'windows' ? raw.replace(/\\/g, '/') : raw);
 }
 
-function pieces(units: PathPiece[]): PathPiece[] {
-  const out: PathPiece[] = [];
+/** Joins neighbouring plain runs; escapes stay one piece each. */
+export function merge(units: readonly Piece[]): Piece[] {
+  const out: Piece[] = [];
   for (const u of units) {
     const last = out.at(-1);
     if (last && !last.escape && !u.escape) last.text += u.text;
@@ -109,35 +125,72 @@ function pieces(units: PathPiece[]): PathPiece[] {
 }
 
 /**
- * The engine writes paths with every hidden character already replaced by
- * an escape such as `\u{202E}`, and a backslash that stands right before
- * `u{` as `\u{5C}` (protocol section 7 item 11), so in its text `\u{` always
- * starts an escape. Every such escape is marked, whatever it stands for (a
- * control, a format character, a blank-looking letter, a combining mark, an
- * invalid part of a name such as `\u{D800}`, a backslash), and never read as
- * a backslash and a folder. It is never turned back into the character.
+ * The character an escape in the engine's text stands for, if it is one the
+ * engine escapes, or null. Anything else only looks like an escape (`\u{41}`,
+ * `\u{110000}`) and is text. The engine writes a backslash that comes right
+ * before `u{` as `\u{5C}`, so in its text `\u{` always starts an escape.
  */
-const ENGINE_ESCAPE = /(\\u\{[0-9A-Fa-f]{1,6}\})/;
+function engineEscaped(token: string): string | null {
+  const cp = Number.parseInt(token.slice(3, -1), 16);
+  if (!Number.isInteger(cp) || cp > 0x10ffff) return null;
+  // A code from D800 to DFFF is a part of a name that is not valid Unicode; it is kept as that code unit.
+  const c = cp >= 0xd800 && cp <= 0xdfff ? String.fromCharCode(cp) : String.fromCodePoint(cp);
+  return c === '\\' || ENGINE_HIDDEN.test(c) ? c : null;
+}
+
+/**
+ * A plain backslash right before `u{` is shown as the escape `\u{5C}`, so
+ * text that only looks like an escape is never taken for one. `us` holds one
+ * character per piece.
+ */
+function markBackslashes(us: Piece[]): Piece[] {
+  return us.map((u, i) => {
+    const a = us[i + 1];
+    const b = us[i + 2];
+    return !u.escape && u.text === '\\' && a?.escape === false && a.text === 'u' && b?.escape === false && b.text === '{'
+      ? { text: hex('\\'), escape: true }
+      : u;
+  });
+}
+
+/**
+ * Each character of text from the engine as shown, in order: escapes the
+ * engine wrote are marked and written in its own form (upper case, no
+ * leading zeros), every hidden character is escaped, and a plain backslash
+ * before `u{` is marked as `\u{5C}`. In prose, line breaks and tabs stay as
+ * they are.
+ */
+function units(s: string, prose: boolean): Piece[] {
+  const out: Piece[] = [];
+  let marks = 0;
+  const push = (c: string, fromEngine: boolean): void => {
+    if (prose && (c === '\n' || c === '\t') && !fromEngine) {
+      marks = 0;
+      out.push({ text: c, escape: false });
+    } else if (fromEngine || HIDDEN.test(c)) {
+      marks = 0;
+      out.push({ text: hex(c), escape: true });
+    } else if (MARK.test(c)) {
+      marks += 1;
+      out.push(marks > MAX_MARKS ? { text: hex(c), escape: true } : { text: c, escape: false });
+    } else {
+      marks = 0;
+      out.push({ text: c, escape: false });
+    }
+  };
+  s.split(ENGINE_ESCAPE).forEach((part, i) => {
+    const c = i % 2 === 1 ? engineEscaped(part) : null;
+    if (c !== null) push(c, true);
+    else for (const ch of part) push(ch, false);
+  });
+  return markBackslashes(out);
+}
 
 /** Each character of a path as shown: graphemes, and escapes kept whole. */
-function pathUnits(p: string): PathPiece[] {
-  const raw: PathPiece[] = [];
-  p.split(ENGINE_ESCAPE).forEach((part, i) => {
-    if (i % 2 === 1) {
-      raw.push({ text: `\\u{${part.slice(3, -1).toUpperCase()}}`, escape: true });
-      return;
-    }
-    // Anything the engine left as itself is checked again, in case it
-    // should not have been: a backslash it passed through right before
-    // `u{` is marked as `\u{5C}`.
-    const units = escapeUnits(part, true);
-    units.forEach((u, j) => {
-      if (u.escape || u.text !== '/' || pathStyle !== 'windows') raw.push(u);
-      else if (units[j + 1]?.text === 'u' && units[j + 2]?.text === '{') raw.push({ text: '\\u{5C}', escape: true });
-      else raw.push({ text: '\\', escape: false });
-    });
-  });
-  return pieces(raw).flatMap((x) => (x.escape ? [x] : graphemes(x.text).map((text) => ({ text, escape: false }))));
+function pathUnits(p: string): Piece[] {
+  // Separators are turned first, so a `/` that becomes `\` before `u{` is marked as well.
+  const turned = units(p, false).map((u) => (u.escape || u.text !== '/' || pathStyle !== 'windows' ? u : { text: '\\', escape: false }));
+  return merge(markBackslashes(turned)).flatMap((x) => (x.escape ? [x] : graphemes(x.text).map((text) => ({ text, escape: false }))));
 }
 
 /**
@@ -146,14 +199,14 @@ function pathUnits(p: string): PathPiece[] {
  * mistaken for a folder name after a backslash. Long paths lose their middle
  * so the start and the file name stay in view; an escape is never split.
  */
-export function displayPath(p: string, max = Number.POSITIVE_INFINITY): { pieces: PathPiece[]; cut: boolean } {
-  const units = pathUnits(p);
-  if (units.length <= max || max < 5) return { pieces: pieces(units), cut: false };
+export function displayPath(p: string, max = Number.POSITIVE_INFINITY): { pieces: Piece[]; cut: boolean } {
+  const all = pathUnits(p);
+  if (all.length <= max || max < 5) return { pieces: merge(all), cut: false };
   const keep = max - 1;
   const tail = Math.ceil(keep * 0.55);
   const head = keep - tail;
   return {
-    pieces: pieces([...units.slice(0, head), { text: '\u{2026}', escape: false }, ...units.slice(units.length - tail)]),
+    pieces: merge([...all.slice(0, head), { text: '\u{2026}', escape: false }, ...all.slice(all.length - tail)]),
     cut: true,
   };
 }
@@ -173,9 +226,7 @@ export function splitShortened(p: string): { path: string; fullLength: string | 
 
 /** A displayed path as plain text. */
 export function displayPathText(p: string, max?: number): string {
-  return displayPath(p, max)
-    .pieces.map((x) => x.text)
-    .join('');
+  return piecesText(displayPath(p, max).pieces);
 }
 
 /**
@@ -187,40 +238,106 @@ export function displayPathText(p: string, max?: number): string {
  */
 export function nativePathsIn(text: string, paths: readonly (string | null | undefined)[]): string {
   if (pathStyle !== 'windows') return text;
-  // Each form a path may be written in, and how it is shown.
+  // Each form a path may be written in, and the path in the engine's form.
   const forms = new Map<string, string>();
   for (const p of paths) {
     if (!p) continue;
     for (const form of [p, splitShortened(p).path, shownPath(p)]) {
-      if (form.includes('/')) forms.set(form, nativePath(form));
+      if (form.includes('/')) forms.set(form, form);
     }
     // A path the app wrote itself with backslashes only (the engine always
     // writes `/`) is shown as the engine would show it, so it reads the
     // same as everywhere else.
-    if (p.includes('\\') && !p.includes('/')) forms.set(p, nativePath(shownPath(p)));
+    if (p.includes('\\') && !p.includes('/')) forms.set(p, shownPath(p));
   }
   let out = text;
-  for (const [f, shown] of [...forms].sort((a, b) => b[0].length - a[0].length)) {
-    if (f !== shown) out = out.split(f).join(shown);
+  for (const [f, path] of [...forms].sort((a, b) => b[0].length - a[0].length)) {
+    if (!path.includes('/') || !out.includes(f)) continue;
+    const parts = out.split(f);
+    out = parts.reduce((acc, part, i) => (i === 0 ? part : acc + windowsSeparators(path, part) + part), '');
   }
   return out;
 }
 
 /**
- * Prose from the AI, the engine or the app (a goal, a summary, a reason).
- * Line breaks and tabs stay; every other character the engine escapes in a
- * name is made visible the same way, the zero-width joiners included. A
- * backslash is left as it is: the engine has already written its own
- * escapes into its text, and they must not be escaped twice.
+ * A path in the engine's form with `\` for `/`. A backslash made here that
+ * would stand right before `u{` (in the path, or in `after`, the text that
+ * follows it) is written as the escape `\u{5C}`, as the engine writes such a
+ * backslash, so it can never be read as the start of an escape and the text
+ * stays one-to-one (protocol section 7 item 11).
  */
+function windowsSeparators(path: string, after: string): string {
+  let out = '';
+  for (let i = 0; i < path.length; i++) {
+    const c = path[i] ?? '';
+    if (c !== '/') {
+      out += c;
+      continue;
+    }
+    const next = (path.slice(i + 1, i + 3) + after.slice(0, 2)).slice(0, 2);
+    out += next === 'u{' ? hex('\\') : '\\';
+  }
+  return out;
+}
+
+/**
+ * Prose from the AI, the engine or the app (a goal, a summary, a reason, an
+ * error), as pieces. Line breaks and tabs stay, carriage returns become line
+ * breaks, and a run of empty lines becomes one. Every other hidden character
+ * is an escape, the zero-width joiners included, as the engine writes them;
+ * the escapes the engine already wrote are marked, never escaped twice; and
+ * a backslash before `u{` that does not start one is marked as `\u{5C}`.
+ * With `flat`, line breaks and runs of white space become one space, after
+ * the hidden characters are escaped, so none of them is turned into a space.
+ */
+export function proseParts(s: string, flat = false): Piece[] {
+  const tidy = s.replace(/\r\n?/g, '\n').replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
+  const parts = merge(units(tidy, true));
+  if (!flat) return parts;
+  const out = parts.map((x) => (x.escape ? x : { text: x.text.replace(/\s+/gu, ' '), escape: false }));
+  const first = out.at(0);
+  const last = out.at(-1);
+  if (first && !first.escape) first.text = first.text.trimStart();
+  if (last && !last.escape) last.text = last.text.trimEnd();
+  return out.filter((x) => x.text !== '');
+}
+
+/** Prose as shown, as plain text. */
 export function visibleProse(s: string): string {
-  const out = s
-    .split(/(\r|\n|\t)/)
-    .map((part) => (part === '\r' ? '' : part === '\n' || part === '\t' ? part : joined(escapeUnits(part, false))))
-    .join('');
-  // Paragraphs stay apart, but a run of empty lines cannot push the rest of
-  // the screen away.
-  return out.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
+  return piecesText(proseParts(s));
+}
+
+/**
+ * Prose cut at the end when long: `shown` is on screen, `rest` is out of
+ * view until "Show all". Never splits a character or an escape; an escape
+ * counts as one character.
+ */
+export function cutEnd(pieces: readonly Piece[], max: number): { shown: Piece[]; rest: Piece[]; cut: boolean } {
+  let total = 0;
+  for (const p of pieces) total += p.escape ? 1 : graphemes(p.text).length;
+  if (total <= max) return { shown: [...pieces], rest: [], cut: false };
+  const shown: Piece[] = [];
+  const rest: Piece[] = [];
+  let left = max;
+  for (const p of pieces) {
+    if (left <= 0) {
+      rest.push(p);
+    } else if (p.escape) {
+      shown.push(p);
+      left -= 1;
+    } else {
+      const g = graphemes(p.text);
+      if (g.length <= left) {
+        shown.push(p);
+        left -= g.length;
+      } else {
+        shown.push({ text: g.slice(0, left).join(''), escape: false });
+        rest.push({ text: g.slice(left).join(''), escape: false });
+        left = 0;
+      }
+    }
+  }
+  return { shown, rest, cut: true };
 }
 
 /** One line: line breaks and runs of white space become one space. */
@@ -251,13 +368,6 @@ export function middleTruncate(s: string, max: number): { text: string; cut: boo
   const tail = Math.ceil(keep * 0.55);
   const head = keep - tail;
   return { text: `${g.slice(0, head).join('')}\u{2026}${g.slice(g.length - tail).join('')}`, cut: true };
-}
-
-/** Cuts the end off a long string, never splitting a character. */
-export function endTruncate(s: string, max: number): { text: string; cut: boolean } {
-  const g = graphemes(s);
-  if (g.length <= max) return { text: s, cut: false };
-  return { text: `${g.slice(0, Math.max(0, max - 1)).join('')}\u{2026}`, cut: true };
 }
 
 export function plural(n: number, one: string, many: string): string {

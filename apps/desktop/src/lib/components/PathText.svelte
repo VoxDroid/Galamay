@@ -7,6 +7,7 @@
   // shortened says so, with its full length. A path that did not come from
   // the engine (`raw`: the data folder, a folder the user typed) is first
   // put in the form the engine shows paths, so it is escaped the same way.
+  import Pieces from './Pieces.svelte';
   import { charCount, displayPath, plural, shownPath, splitShortened } from '../text.ts';
 
   let { value, max = 64, raw = false }: { value: string; max?: number; raw?: boolean } = $props();
@@ -24,7 +25,7 @@
     class:whole={whole && cut.cut}
     data-testid="path"
     data-cut={cut.cut && !whole ? 'true' : undefined}
-    >{#each shown as p, i (i)}{#if p.escape}<span class="esc" title="A hidden character, shown as its code">{p.text}</span>{:else}{p.text}{/if}{/each}</span
+    ><Pieces pieces={shown} /></span
   >
   {#if split.fullLength !== null}
     <span class="muted sm" data-testid="path-shortened">Shortened by Galamay; the full path has {split.fullLength} characters.</span>
@@ -54,13 +55,6 @@
     background: var(--gm-sunk);
     border-radius: var(--gm-radius-sm);
     padding: var(--gm-space-2) var(--gm-space-3);
-  }
-
-  .esc {
-    color: var(--gm-accent);
-    background: var(--gm-accent-tint);
-    border-radius: 2px;
-    padding: 0 1px;
   }
 
   .toggle {

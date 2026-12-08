@@ -146,6 +146,17 @@ p {
   min-width: 0;
 }
 
+/* A hidden character, shown as its code and set apart in madder, in a path
+   box and in prose alike. */
+.esc {
+  color: var(--gm-accent);
+  background: var(--gm-accent-tint);
+  border-radius: 2px;
+  padding: 0 1px;
+  font-family: var(--gm-font-mono);
+  font-weight: var(--gm-weight-regular);
+}
+
 /* Buttons. Madder fills only for actions that change files. */
 .btn {
   display: inline-flex;

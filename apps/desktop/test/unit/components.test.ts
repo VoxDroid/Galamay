@@ -79,6 +79,20 @@ describe('SafeText', () => {
     const { target } = render(SafeText, { value: 'Rename to gpj.\u{202E}exe' });
     expect(target.textContent).toContain('\\u{202E}');
   });
+
+  it('marks escapes in prose as the path box does, and only real ones', () => {
+    const { target } = render(SafeText, { value: 'Rename a\\u{202E}b, c\u{200B}d and the file named \\u{41}' });
+    const escs = [...target.querySelectorAll('.safe .esc')].map((e) => e.textContent);
+    expect(escs).toEqual(['\\u{202E}', '\\u{200B}', '\\u{5C}']);
+    expect(target.querySelector('.safe')?.textContent).toBe('Rename a\\u{202E}b, c\\u{200B}d and the file named \\u{5C}u{41}');
+  });
+
+  it('never cuts through an escape', () => {
+    const value = `${'x'.repeat(8)}\u{202E}${'y'.repeat(20)}`;
+    const { target } = render(SafeText, { value, max: 10 });
+    expect(target.querySelector('.safe')?.textContent).toBe(`${'x'.repeat(8)}\\u{202E}\u{2026}`);
+    expect(target.querySelector('.safe .esc')?.textContent).toBe('\\u{202E}');
+  });
 });
 
 describe('Chip and Glyph', () => {
