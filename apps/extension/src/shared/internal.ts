@@ -28,8 +28,12 @@ export const PANEL_PORT = 'galamay-panel';
 export const GALAMAY_MARKER = '[galamay';
 export const INSTRUCTIONS_START = '[galamay instructions]';
 
-/** The only words the in-page status chip can show. Nothing else ever reaches the page. */
-export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused'] as const;
+/**
+ * The only words the in-page status chip can show. Nothing else ever reaches
+ * the page. `not sent`: a message the user sent was held back because
+ * Galamay's instructions could not be added to it (shown for a short while).
+ */
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
 /**
@@ -106,7 +110,16 @@ export type ContentToBg =
   | ({ k: 'expect'; turn: number } & Conv)
   | ({ k: 'assistant_done' } & ReplyReport & Conv)
   | { k: 'delivery'; rid: string; key: string; ok: boolean; error?: string }
-  | { k: 'instructions_delivered'; chatId: string; hash: string };
+  | { k: 'instructions_delivered'; chatId: string; hash: string }
+  /**
+   * The user's own message could not get the instruction block in front of
+   * it as text (`not_inserted`), or the site made it an attachment
+   * (`pasted_as_attachment`). Their text was put back; nothing was sent.
+   */
+  | { k: 'send_blocked'; reason: SendBlocked };
+
+export const SEND_BLOCKED = ['not_inserted', 'pasted_as_attachment'] as const;
+export type SendBlocked = (typeof SEND_BLOCKED)[number];
 
 // ---- background -> content script ------------------------------------------
 
@@ -256,7 +269,7 @@ export function unconfirmed(t: TaskView, session: string | null): boolean {
  * was too large, a message that could not be passed on. Shown in the panel
  * of its tab (or every panel when `tab` is null) until dismissed.
  */
-export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced';
+export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced' | 'not_sent';
 export interface Notice {
   id: number;
   at: number;
@@ -385,6 +398,12 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       return isChatId(x['chatId']) && x['chatId'] !== null && isStr(x['hash'], 64)
         ? { k: 'instructions_delivered', chatId: x['chatId'], hash: x['hash'] }
         : null;
+    case 'send_blocked': {
+      const reason = x['reason'];
+      return typeof reason === 'string' && (SEND_BLOCKED as readonly string[]).includes(reason)
+        ? { k: 'send_blocked', reason: reason as SendBlocked }
+        : null;
+    }
     default:
       return null;
   }

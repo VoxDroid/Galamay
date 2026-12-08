@@ -35,6 +35,7 @@ import {
   PREVIEW_CHANGED_WORDS,
   TURN_USED_WORDS,
   appErrorWords,
+  sendBlockedWords,
   taskErrorWords,
   type TaskRequest,
 } from '../shared/app-error-words.ts';
@@ -127,6 +128,10 @@ const announced = new Map<number, [number, string, string]>();
 const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
 /** tab -> chip word last sent to it. */
 const chips = new Map<number, ChipWord>();
+/** How long the chip says `not sent` after a user's message was held back. */
+const NOT_SENT_CHIP_MS = 15_000;
+/** tab -> until when its chip says `not sent`. Not kept across a worker restart: the notice in the panel stays. */
+const notSentUntil = new Map<number, number>();
 /**
  * Ids of messages we sent that may get an `error` or a report back, with
  * what they asked. A decision keeps the approval as it was when it was sent,
@@ -314,8 +319,9 @@ function changed(): void {
 
 /** Tells each chat tab the one word its status chip shows, when it changes. */
 function updateChips(): void {
+  const now = Date.now();
   for (const tab of contentPorts.keys()) {
-    const word = chipWord(state, tab, confirmed());
+    const word = (notSentUntil.get(tab) ?? 0) > now ? 'not sent' : chipWord(state, tab, confirmed());
     if (chips.get(tab) === word) continue;
     if (toTab(tab, { k: 'chip', word })) chips.set(tab, word);
   }
@@ -738,6 +744,7 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
     if (contentPorts.get(tab) !== port) return;
     contentPorts.delete(tab);
     chips.delete(tab);
+    notSentUntil.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
     pageLeft(tab);
     // A reload reconnects within moments; only a tab that stays away is closed.
@@ -852,6 +859,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       announce(t);
       break;
     case 'user_message':
+      notSentUntil.delete(tab);
       useTurn(follow(t, m), m.turn);
       t.expect = { key: chatKey(m), turn: m.turn };
       // The user's own message in the chat closes every request waiting in that tab, all parts (section 3).
@@ -917,6 +925,18 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     case 'instructions_delivered':
       recordDelivered(t, m.chatId, m.hash);
       break;
+    case 'send_blocked': {
+      // Nothing went to the chat, so nothing goes to the app; the user is told in the panel and on the page.
+      addNotice(state, tab, 'not_sent', sendBlockedWords(m.reason), Date.now());
+      const until = Date.now() + NOT_SENT_CHIP_MS;
+      notSentUntil.set(tab, until);
+      setTimeout(() => {
+        if (notSentUntil.get(tab) !== until) return;
+        notSentUntil.delete(tab);
+        updateChips();
+      }, NOT_SENT_CHIP_MS + 50);
+      break;
+    }
   }
   changed();
 }

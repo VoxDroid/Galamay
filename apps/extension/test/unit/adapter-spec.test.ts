@@ -206,10 +206,11 @@ interface Recorder {
   done: Reply[];
   expects: number[];
   users: Array<[string, number]>;
+  blocked: string[];
 }
 
 function make(spec: ProviderSpec, trusted = false): { a: ChatAdapter; r: Recorder } {
-  const r: Recorder = { states: [], done: [], expects: [], users: [] };
+  const r: Recorder = { states: [], done: [], expects: [], users: [], blocked: [] };
   const a = new ChatAdapter(
     spec,
     window,
@@ -218,6 +219,7 @@ function make(spec: ProviderSpec, trusted = false): { a: ChatAdapter; r: Recorde
       onDone: (d) => r.done.push(d),
       onExpect: (t) => r.expects.push(t),
       onUserMessage: (t, turn) => r.users.push([t, turn]),
+      onUserSendFailed: (reason) => r.blocked.push(reason),
     },
     trusted ? { isTrusted: () => true } : {},
   );
@@ -403,6 +405,43 @@ describe('send key', () => {
     expect(e.defaultPrevented).toBe(true);
     expect(r.users).toEqual([['list my files', 1]]);
     expect($('#messages').textContent).toContain('[galamay instructions]');
+  });
+
+  it("the user's message is held back, their text put back and the failure told, when the block cannot go in as text", async () => {
+    const ed = editor('lexical', { paste: true });
+    // Only a short paste works on this page: the user's text fits, the block in front of it does not.
+    const { a, r } = make(richSpec({ insert: [{ via: 'paste', maxChars: 20 }] }), true);
+    a.holdInstructions(BLOCK);
+    ed.model = 'list my files';
+    ed.el.replaceChildren(Object.assign(document.createElement('p'), { textContent: 'list my files' }));
+    const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    ed.el.dispatchEvent(e);
+    await flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    await flush();
+    expect(e.defaultPrevented).toBe(true);
+    expect(ed.sent).toEqual([]);
+    expect(ed.model).toBe('list my files');
+    expect(r.users).toEqual([]);
+    expect(r.blocked).toEqual(['not_inserted']);
+  });
+
+  it('a block the site turns into an attachment: held back the same way, told as such', async () => {
+    const ed = editor('prosemirror', { paste: true, attachmentOver: 20 });
+    const spec = richSpec({ insert: [{ via: 'paste' }], attachment: '.attachment-chip', attachmentRemove: '.attachment-remove' });
+    const { a, r } = make(spec, true);
+    a.holdInstructions(BLOCK);
+    ed.model = 'list my files';
+    ed.el.replaceChildren(Object.assign(document.createElement('p'), { textContent: 'list my files' }));
+    const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    ed.el.dispatchEvent(e);
+    await flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    await flush();
+    expect(ed.sent).toEqual([]);
+    expect(document.querySelector('.attachment-chip')).toBeNull();
+    expect(ed.model).toBe('list my files');
+    expect(r.blocked).toEqual(['pasted_as_attachment']);
   });
 });
 

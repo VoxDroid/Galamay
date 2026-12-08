@@ -1,4 +1,15 @@
-# Galamay
+<h1 align="center">Galamay</h1>
+
+<p align="center">
+  <img src="design/icon/out/galamay-256.png" alt="Galamay" width="120" />
+</p>
+
+<p align="center">
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/tested%20on-Windows-5aa9ff" alt="Tested on Windows" />
+  <img src="https://img.shields.io/badge/Tauri%202%20%2B%20Rust%20%2B%20Svelte%205-8b7cf6" alt="Tauri 2, Rust and Svelte 5" />
+  <img src="https://img.shields.io/badge/release-none%20yet-lightgrey" alt="No release yet" />
+</p>
 
 Galamay lets an AI chat that runs in the browser work on files on your
 computer, inside folders you grant, with your approval for every change and
@@ -64,22 +75,26 @@ What works, and is covered by tests:
 - The desktop app: pairing, granted folders, approvals, task history and undo
   of a task or a single step.
 
-What does not exist yet:
+Chat sites:
 
-- **No real chat provider.** The extension needs an adapter per chat site,
-  and none has been written. The production build ships with no provider at
-  all, so it does nothing on any site. Only the development build has one,
-  for the mock chat page the tests use. Galamay cannot be used with a real AI
-  chat yet.
+- **Two real chat sites, not yet tried live with Galamay:** Google AI Studio
+  and Gemini. Their pages were observed by hand in a signed-in browser on
+  2026-12-09 (structure, timings, how the composer takes text). The tests use
+  fixtures rebuilt from that structure: unit tests read them, and browser
+  tests serve them at the sites' real addresses. Galamay itself has not been
+  run against the live sites, and some points the recording could not show
+  are marked unconfirmed. See [docs/providers.md](docs/providers.md) for what
+  is supported, the known limits, the sites' terms and a list for checking a
+  site by hand.
+- claude.ai, ChatGPT and Grok come next; Mistral, Qwen, Kimi and T3 Chat are
+  recorded and follow.
+
+What does not exist yet:
 - **Windows only.** It has been built and tested on Windows and nowhere else.
   Parts of the code handle other systems, but they have never been built or
   run there.
 - **No releases.** There are no installers and no store listing. Everything
   is built from source.
-- **No licence.** No licence has been chosen for this code yet, so no rights
-  to use, copy or change it are granted. The fonts in `design/fonts` are under
-  the SIL Open Font License 1.1, and each family ships with its `OFL.txt`
-  (see [design/fonts/README.md](design/fonts/README.md)).
 - Galamay version 1, the first release, covers one desktop computer and file
   tools only. (Its link protocol is wire version 3; `docs/protocol.md` keeps
   the two numbers apart.)
@@ -222,3 +237,57 @@ app on one of them gets in the way.
 - [docs/design.md](docs/design.md) covers the icon, colour and type tokens,
   motion, components and glyphs.
 - `design/tokens.css` holds the design tokens both apps use.
+- [PRIVACY.md](PRIVACY.md) lists what Galamay keeps on your computer and what
+  leaves it.
+- [SECURITY.md](SECURITY.md) explains the safety model in short and how to
+  report a vulnerability privately.
+- [CONTRIBUTING.md](CONTRIBUTING.md), the
+  [Code of Conduct](CODE_OF_CONDUCT.md) and the [changelog](CHANGELOG.md).
+
+## Support the project
+
+Galamay is built in spare time. If you want to support its development, the
+maintainer takes support on [Ko-fi](https://ko-fi.com/izeno),
+[Open Collective](https://opencollective.com/voxdroid),
+[Liberapay](https://liberapay.com/izeno) and
+[Buy Me a Coffee](https://www.buymeacoffee.com/izeno).
+
+## Disclaimer
+
+Galamay is not affiliated with any AI chat provider. It runs on the chat
+page you have open, while you are there: it does not sign in for you, does
+not solve captchas and does not disguise its typing as yours. Whatever a tool
+reads is typed into the chat and so reaches the provider; grant only folders
+you are willing to share with it. You are responsible for following the
+provider's terms and the laws where you live.
+
+## Credits
+
+- [Fraunces](https://github.com/undercasetype/Fraunces), [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next)
+  and [Atkinson Hyperlegible Mono](https://github.com/googlefonts/atkinson-hyperlegible-next-mono)
+  (SIL Open Font License 1.1)
+- Built with [Tauri](https://tauri.app), [Rust](https://www.rust-lang.org) and
+  [Svelte](https://svelte.dev)
+- Pairing with [curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek)
+  in Rust and [noble-curves](https://github.com/paulmillr/noble-curves) in the
+  extension
+- The icon and the UI glyphs are modelled and rendered in
+  [Blender](https://www.blender.org)
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Copyright (c) 2026 Izeno (VoxDroid).
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in the work by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms or
+conditions.
+
+The fonts in `design/fonts` are not covered by this licence. They are under
+the SIL Open Font License 1.1, and each family ships with its `OFL.txt` (see
+[design/fonts/README.md](design/fonts/README.md)).

@@ -1,9 +1,12 @@
 /**
  * Builds the production extension and proves from its files that:
  * - the mock provider (its origin, port, selectors, name) is nowhere in it;
- * - the manifest asks for no host access, has no content scripts and a strict CSP;
+ * - the manifest asks for no host access beyond the content script of the
+ *   supported chat sites, whose match patterns are exactly the listed ones,
+ *   and has a strict CSP;
  * - the bundle has no dynamic code (eval, new Function, string timers);
- * - nothing is web accessible, and the fonts ship with their licences.
+ * - only the chip font is web accessible, to those sites only, and the fonts
+ *   ship with their licences.
  * It also checks that the development build does carry the mock, so the
  * first test cannot pass just because the search is broken.
  */
@@ -41,6 +44,10 @@ async function allText(dir: string): Promise<Map<string, string>> {
   return m;
 }
 
+/** The match patterns of the supported chat sites, exactly (docs/providers.md). */
+const SITE_MATCHES = ['https://aistudio.google.com/*', 'https://gemini.google.com/*'];
+const MOCK_MATCHES = [`http://127.0.0.1:${MOCK_CHAT_PORT}/*`, `http://127.0.0.1:${MOCK_CHAT_NOID_PORT}/*`];
+
 const MOCK_TRACES = [String(MOCK_CHAT_PORT), String(MOCK_CHAT_NOID_PORT), 'mock-noid', 'Mock chat', 'mock-chat', 'msg-actions', 'signin-required', 'captcha-challenge', 'mockProvider'];
 
 beforeAll(async () => {
@@ -55,13 +62,13 @@ afterAll(() => {
 });
 
 describe('production build', () => {
-  it('manifest: no host access, no content scripts, least permissions', async () => {
+  it('manifest: the content script on exactly the supported chat sites, no other host access, least permissions', async () => {
     const manifest = JSON.parse(await readFile(path.join(prodDir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
     expect(manifest['manifest_version']).toBe(3);
     expect(manifest['host_permissions']).toBeUndefined();
     expect(manifest['optional_host_permissions']).toBeUndefined();
-    expect(manifest['content_scripts']).toBeUndefined();
-    expect(manifest['web_accessible_resources']).toBeUndefined();
+    expect(manifest['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }]);
+    expect(manifest['web_accessible_resources']).toEqual([{ resources: [CHIP_FONT_PATH], matches: SITE_MATCHES, use_dynamic_url: true }]);
     expect(manifest['permissions']).toEqual(['storage', 'sidePanel', 'alarms']);
     expect(manifest['externally_connectable']).toEqual({ ids: [] });
     expect(JSON.stringify(manifest)).not.toContain('<all_urls>');
@@ -85,7 +92,6 @@ describe('production build', () => {
 
   it('contains no trace of the mock provider', async () => {
     const text = await allText(prodDir);
-    expect([...text.keys()]).not.toContain('content.js');
     for (const [file, body] of text) {
       for (const trace of MOCK_TRACES) {
         expect(body.includes(trace), `${file} contains ${trace}`).toBe(false);
@@ -100,7 +106,7 @@ describe('production build', () => {
     expect(text.has('content.js')).toBe(true);
     for (const trace of [String(MOCK_CHAT_PORT), 'Mock chat', 'msg-actions']) expect(all).toContain(trace);
     const manifest = JSON.parse(text.get('manifest.json') ?? '{}') as { content_scripts?: Array<{ matches: string[] }> };
-    expect(manifest.content_scripts?.[0]?.matches).toEqual([`http://127.0.0.1:${MOCK_CHAT_PORT}/*`, `http://127.0.0.1:${MOCK_CHAT_NOID_PORT}/*`]);
+    expect(manifest.content_scripts?.[0]?.matches).toEqual([...MOCK_MATCHES, ...SITE_MATCHES]);
   });
 
   it('has no dynamic code and no remote code', async () => {
@@ -158,16 +164,17 @@ describe('production build', () => {
     expect(manifest['web_accessible_resources']).toEqual([
       {
         resources: [CHIP_FONT_PATH],
-        matches: [`http://127.0.0.1:${MOCK_CHAT_PORT}/*`, `http://127.0.0.1:${MOCK_CHAT_NOID_PORT}/*`],
+        matches: [...MOCK_MATCHES, ...SITE_MATCHES],
         use_dynamic_url: true,
       },
     ]);
     expect(existsSync(path.join(devDir, CHIP_FONT_PATH))).toBe(true);
   });
 
-  it('the panel tells the user that no chat site is supported', async () => {
+  it('names the supported chat sites to the user', async () => {
     const text = await allText(prodDir);
     const js = [...text.entries()].filter(([f]) => f.endsWith('.js')).map(([, b]) => b).join('\n');
-    expect(js).toContain('does not support any chat site yet');
+    expect(js).toContain('Google AI Studio');
+    expect(js).toContain('Gemini');
   });
 });

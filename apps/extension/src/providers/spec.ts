@@ -69,11 +69,13 @@ export interface ProviderSpec {
   messageIdTemporary?: string;
   /**
    * Where the exact text of a user message is, when the element shows more
-   * (or less) than what was sent: a selector inside the user message, and a
-   * regular expression removed from the start of that text (for example a
-   * hidden label that reads "You said ").
+   * (or less) than what was sent: a selector inside the user message; the
+   * elements inside it that are one line each (`lines`, which leaves out
+   * everything else, such as a hidden label that repeats the text after
+   * "You said" in the page's language); and a regular expression removed
+   * from the start of that text.
    */
-  userText?: { selector: string; strip?: string };
+  userText?: { selector: string; lines?: string; strip?: string };
   /**
    * How a sent message is recognised on the page as the text that was typed.
    * `spacing` (default): the same text once all white space is removed.

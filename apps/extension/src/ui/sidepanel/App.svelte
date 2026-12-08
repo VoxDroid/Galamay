@@ -133,8 +133,8 @@
 
     {#if snapshot.providers.length === 0}
       <div class="note" data-testid="no-providers">
-        <p>This version of Galamay does not support any chat site yet.</p>
-        <p class="sm muted">Support for a chat site is added only after it has been tested on that site. Until then Galamay does nothing on any page.</p>
+        <p>This build of Galamay supports no chat site.</p>
+        <p class="sm muted">It does nothing on any page. Chat sites are added only once their pages have been recorded and tested.</p>
       </div>
     {:else if !tabInfo}
       <div class="note" data-testid="not-a-chat">

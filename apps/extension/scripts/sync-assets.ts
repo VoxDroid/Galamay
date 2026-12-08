@@ -7,7 +7,7 @@
  *   - design/icons/out/*.svg      -> src/generated/glyphs.ts (the path data
  *     of each glyph and its 16 px drawing, drawn as inline SVG elements that
  *     follow `currentColor`; nothing is parsed as HTML at run time)
- *   - the four chip glyphs        -> src/generated/chip-glyphs.ts, so the
+ *   - the five chip glyphs        -> src/generated/chip-glyphs.ts, so the
  *     content script carries only what the in-page chip draws
  *   - design/fonts/<family>/*-VF.woff2 and OFL.txt -> src/generated/public/fonts/<family>/
  *   - design/icon/out/galamay-<n>.png              -> src/generated/public/icons/
@@ -47,7 +47,7 @@ export const ICON_SIZES = [16, 32, 48, 64, 128] as const;
 export const CSS_GLYPH_FILES = ['approve-16.svg'] as const;
 
 /** Glyphs the in-page chip draws, one per chip word. */
-const CHIP_GLYPHS = ['waiting', 'running', 'needs-approval', 'paused'] as const;
+const CHIP_GLYPHS = ['waiting', 'running', 'needs-approval', 'paused', 'failed'] as const;
 
 const SVG =
   /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="(16|24)" height="\1" viewBox="0 0 24 24"><path fill="currentColor" d="([0-9 .MZLHVCSQTA-]+)"\/><\/svg>\s*$/i;

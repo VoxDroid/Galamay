@@ -99,3 +99,8 @@
   --st-fg: var(--gm-status-paused-fg);
   --st-bg: var(--gm-status-paused-bg);
 }
+
+.chip[data-palette='failed'] {
+  --st-fg: var(--gm-status-failed-fg);
+  --st-bg: var(--gm-status-failed-bg);
+}

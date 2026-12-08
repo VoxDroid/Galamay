@@ -61,6 +61,8 @@ export function noticeAlertKind(kind: NoticeKind): AlertKind {
       return 'shortened';
     case 'replaced':
       return 'note';
+    case 'not_sent':
+      return 'not_done';
   }
 }
 

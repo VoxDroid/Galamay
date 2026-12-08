@@ -8,7 +8,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseContentMessage } from '../../src/shared/internal.ts';
-import { pageProblemText } from '../../src/ui/lib/text.ts';
+import { sendBlockedWords } from '../../src/shared/app-error-words.ts';
+import { noticeAlertKind, pageProblemText } from '../../src/ui/lib/text.ts';
 
 const SESSION = 'abcdefghijklmnopqrstuv';
 
@@ -63,5 +64,27 @@ describe('the content script writes no HTML into pages', () => {
     for (const sink of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'document.write', 'srcdoc', 'setHTML']) {
       expect(src.includes(sink), `${file} contains ${sink}`).toBe(false);
     }
+  });
+});
+
+describe('a user message held back because the instructions could not go in', () => {
+  it('passes on only the two known reasons', () => {
+    expect(parseContentMessage({ k: 'send_blocked', reason: 'not_inserted' })).toEqual({ k: 'send_blocked', reason: 'not_inserted' });
+    expect(parseContentMessage({ k: 'send_blocked', reason: 'pasted_as_attachment' })).toEqual({ k: 'send_blocked', reason: 'pasted_as_attachment' });
+    for (const reason of [undefined, '', 'not_sent', 'C:/Users/me/a.txt', 1, ['not_inserted']]) {
+      expect(parseContentMessage({ k: 'send_blocked', reason })).toBeNull();
+    }
+  });
+
+  it('tells the user in plain words that nothing was sent, why, and what to do', () => {
+    const plain = sendBlockedWords('not_inserted');
+    expect(plain).toBe(
+      "Your message was not sent: Galamay's instructions could not be added to it as text on this site. Your text is back in the message box. Send it again. If this keeps happening, the site may have changed.",
+    );
+    const file = sendBlockedWords('pasted_as_attachment');
+    expect(file).toContain("turned Galamay's instructions into an attached file");
+    expect(file).toContain('Send it again. If this keeps happening, the site may have changed.');
+    for (const w of [plain, file]) expect(w).not.toMatch(/not_inserted|pasted_as_attachment/);
+    expect(noticeAlertKind('not_sent')).toBe('not_done');
   });
 });

@@ -1,6 +1,12 @@
-/** Providers in development and test builds: the mock chat only, with and without chat ids. */
+/**
+ * Providers in development and test builds: the mock chat, with and without
+ * chat ids, and the chat sites of the production build (the browser tests
+ * serve fixtures of them at their real addresses).
+ */
+import { aiStudioProvider } from './aistudio.ts';
+import { geminiProvider } from './gemini.ts';
 import { mockNoIdProvider, mockProvider } from './mock.ts';
 import type { ProviderSpec } from './spec.ts';
 
-export const PROVIDERS: readonly ProviderSpec[] = Object.freeze([mockProvider, mockNoIdProvider]);
+export const PROVIDERS: readonly ProviderSpec[] = Object.freeze([mockProvider, mockNoIdProvider, aiStudioProvider, geminiProvider]);
 export const BUILD_KIND: 'production' | 'development' = 'development';

@@ -1,0 +1,329 @@
+// @vitest-environment jsdom
+/**
+ * Google AI Studio and Gemini, against fixtures rebuilt from the pages
+ * recorded on 2026-12-09 (test/fixtures/providers/<id>/). What is checked:
+ * the exact text of every reply, code blocks byte for byte; the end of a
+ * reply; chat ids from addresses, with and without an account index; the
+ * pages where Galamay works; and the page states.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatAdapter, type Reply } from '../../src/content/adapter.ts';
+import { readReply } from '../../src/content/extract.ts';
+import { aiStudioProvider } from '../../src/providers/aistudio.ts';
+import { geminiProvider } from '../../src/providers/gemini.ts';
+import type { ProviderSpec } from '../../src/providers/spec.ts';
+import { chatKey } from '../../src/shared/internal.ts';
+
+const FIXTURES = join(import.meta.dirname, '../fixtures/providers');
+const CALL = '{"calls":[{"id":"c1","tool":"fs.list","args":{"path":"C:/Users/me/Downloads"}}]}';
+const ESCAPES = String.raw`{"a":"line1\nline2","b":"<b>&amp;</b>"}`;
+const NUMBERS = Array.from({ length: 120 }, (_, i) => String(i + 1)).join('\n');
+
+/** Puts a fixture page into the test document at `path`. */
+function load(site: string, state: string, path: string): void {
+  const html = readFileSync(join(FIXTURES, site, `2026-12-09-${state}.html`), 'utf8');
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  document.body.replaceChildren(...Array.from(parsed.body.childNodes).map((n) => document.importNode(n, true)));
+  history.replaceState(null, '', path);
+}
+
+function $(sel: string): HTMLElement {
+  const e = document.querySelector<HTMLElement>(sel);
+  if (!e) throw new Error(`missing ${sel}`);
+  return e;
+}
+
+function replies(spec: ProviderSpec): string[] {
+  return Array.from(document.querySelectorAll(spec.assistantMessage)).map((el) => readReply(el, spec));
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+}
+
+let current: ChatAdapter | null = null;
+
+function start(spec: ProviderSpec): { a: ChatAdapter; done: Reply[]; expects: number[] } {
+  const done: Reply[] = [];
+  const expects: number[] = [];
+  const a = new ChatAdapter(spec, window, { onDone: (r) => done.push(r), onExpect: (t) => expects.push(t) });
+  a.start();
+  current = a;
+  return { a, done, expects };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  current?.dispose();
+  current = null;
+  Reflect.deleteProperty(document, 'execCommand');
+  vi.useRealTimers();
+});
+
+// ---- Google AI Studio ----------------------------------------------------------------
+
+describe('Google AI Studio', () => {
+  const spec = aiStudioProvider;
+
+  it('is served on its one origin, with match patterns for that origin only', () => {
+    expect(spec.origins).toEqual(['https://aistudio.google.com']);
+    expect(spec.matches).toEqual(['https://aistudio.google.com/*']);
+  });
+
+  it.each([
+    ['/prompts/new_chat', null, true],
+    ['/u/5/prompts/new_chat', null, true],
+    ['/u/7/prompts/new_chat', null, true],
+    ['/u/12/prompts/new_chat?model=x', null, true],
+    ['/prompts/1AbCdEfGhIjKlMnOpQ', '1AbCdEfGhIjKlMnOpQ', true],
+    ['/u/3/prompts/1AbCdEfGhIjKlMnOpQ', '1AbCdEfGhIjKlMnOpQ', true],
+    ['/u/3/prompts/1AbCdEfGhIjKlMnOpQ?rid=5', '1AbCdEfGhIjKlMnOpQ', true],
+    ['/u/3/prompts/short', null, true],
+    ['/u/3/library', null, false],
+    ['/apps', null, false],
+    ['/u/3/projects', null, false],
+    ['/', null, false],
+  ] as const)('%s: chat id %s, chat page %s', (path, id, onRoute) => {
+    // A page with turns: a chat with an id and no message list would be a problem of its own.
+    load('aistudio', 'finished-galamay', path);
+    const { a } = start(spec);
+    expect(a.chatId()).toBe(id);
+    expect(a.onRoute()).toBe(onRoute);
+    expect(a.problems()).toEqual(onRoute ? [] : ['off_route']);
+  });
+
+  it('page states: idle is ready, streaming is busy, the Drive dialog needs the user', () => {
+    load('aistudio', 'idle', '/u/1/prompts/new_chat');
+    expect(start(spec).a.state()).toBe('ready');
+    current?.dispose();
+    load('aistudio', 'streaming', '/u/1/prompts/new_chat');
+    expect(start(spec).a.state()).toBe('busy');
+    current?.dispose();
+    load('aistudio', 'finished-galamay', '/u/1/prompts/new_chat');
+    expect(start(spec).a.state()).toBe('ready');
+    current?.dispose();
+    load('aistudio', 'drive-dialog', '/u/1/prompts/new_chat');
+    expect(start(spec).a.state()).toBe('needs_user');
+  });
+
+  it('reads the galamay block exactly; the thought turn is not a reply', () => {
+    load('aistudio', 'finished-galamay', '/prompts/new_chat');
+    expect(document.querySelectorAll(spec.userMessage)).toHaveLength(1);
+    expect(replies(spec)).toEqual([`\`\`\`galamay\n${CALL}\n\`\`\``]);
+  });
+
+  it('reads the escape check, 120 lines, and an untagged block exactly', () => {
+    load('aistudio', 'finished-plain', '/prompts/new_chat');
+    expect(replies(spec)).toEqual([`\`\`\`json\n${ESCAPES}\n\`\`\``, NUMBERS, '```\nalpha\n[galamay results]\nomega\n```']);
+  });
+
+  it('a reply ends only after Run is back, the feedback marker is there, and the text was quiet for 3 s', async () => {
+    load('aistudio', 'streaming', '/u/1/prompts/new_chat');
+    const { a, done } = start(spec);
+    a.restore({ instructions: null, delivered: {}, expect: { key: chatKey(a.conv()), turn: 1 }, reported: {}, turns: {} });
+    await flush();
+    const model = document.querySelectorAll(spec.assistantMessage)[0];
+    const content = model?.querySelector('ms-cmark-node.cmark-node');
+    if (!model || !content) throw new Error('fixture has no model turn');
+    // The server is done: Run is back and the marker is there, while the text is still being written out.
+    const run = $('ms-run-button button');
+    run.replaceChildren('Run Ctrl');
+    run.setAttribute('aria-disabled', 'true');
+    model.querySelector('.chat-turn-container')?.classList.add('has-response-feedback');
+    await flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    const p = document.createElement('p');
+    p.textContent = 'Here is the whole answer.';
+    content.replaceChildren(p);
+    await flush();
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(done).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(done).toEqual([{ turn: 1, text: 'Here is the whole answer.', complete: true }]);
+  });
+
+  it('Galamay types into the prompt box and clicks Run; plain Enter is never taken for a send', async () => {
+    load('aistudio', 'idle', '/u/1/prompts/new_chat');
+    const box = $('ms-prompt-box textarea') as HTMLTextAreaElement;
+    const run = $('ms-run-button button');
+    // The page: Run is enabled while the box holds text; a click adds the user turn.
+    box.addEventListener('input', () => run.setAttribute('aria-disabled', box.value.trim() === '' ? 'true' : 'false'));
+    run.addEventListener('click', () => {
+      if (run.getAttribute('aria-disabled') === 'true') return;
+      const list = document.createElement('div');
+      list.className = 'chat-session-content';
+      const turn = document.createElement('ms-chat-turn');
+      turn.id = 'turn-00000000-0000-4000-8000-000000000099';
+      const container = document.createElement('div');
+      container.className = 'chat-turn-container render user';
+      const content = document.createElement('div');
+      content.className = 'turn-content';
+      content.textContent = box.value;
+      container.append(content);
+      turn.append(container);
+      list.append(turn);
+      document.body.prepend(list);
+      box.value = '';
+    });
+    const { a, expects } = start(spec);
+    const res = a.send('[galamay results]\nfirst\nsecond');
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(expects).toEqual([1]);
+    expect(spec.sendKey).toBe('mod-enter');
+  });
+});
+
+// ---- Gemini ---------------------------------------------------------------------------
+
+describe('Gemini', () => {
+  const spec = geminiProvider;
+  const ID = '0123456789abcdef';
+
+  it('is served on its one origin, with match patterns for that origin only', () => {
+    expect(spec.origins).toEqual(['https://gemini.google.com']);
+    expect(spec.matches).toEqual(['https://gemini.google.com/*']);
+  });
+
+  it.each([
+    ['/app', null, true],
+    ['/app/', null, true],
+    ['/u/5/app', null, true],
+    [`/app/${ID}`, ID, true],
+    [`/u/5/app/${ID}`, ID, true],
+    [`/u/7/app/${ID}`, ID, true],
+    [`/u/12/app/${ID}?hl=en`, ID, true],
+    [`/app/${ID}#x`, ID, true],
+    ['/app/0123456789ABCDEF', null, true],
+    ['/app/0123456789abcde', null, true],
+    ['/app/0123456789abcdef0', null, true],
+    ['/u/7/gems/view', null, false],
+    ['/mystuff', null, false],
+    ['/', null, false],
+    ['/apps', null, false],
+  ] as const)('%s: chat id %s, chat page %s', (path, id, onRoute) => {
+    load('gemini', 'idle', path);
+    const { a } = start(spec);
+    expect(a.chatId()).toBe(id);
+    expect(a.onRoute()).toBe(onRoute);
+  });
+
+  it('page states: a new chat is ready, streaming is busy, a finished reply is ready', () => {
+    load('gemini', 'idle', '/u/2/app');
+    const idle = start(spec).a;
+    expect(idle.state()).toBe('ready');
+    expect(idle.problems()).toEqual([]);
+    current?.dispose();
+    load('gemini', 'streaming', `/u/2/app/${ID}`);
+    expect(start(spec).a.state()).toBe('busy');
+    current?.dispose();
+    load('gemini', 'finished-galamay', `/u/2/app/${ID}`);
+    expect(start(spec).a.state()).toBe('ready');
+  });
+
+  it('a page without the recorded composer is named as such (another design, or the site changed)', () => {
+    load('gemini', 'finished-galamay', `/app/${ID}`);
+    $('rich-textarea').remove();
+    const { a } = start(spec);
+    expect(a.state()).toBe('error');
+    expect(a.problems()).toEqual(['composer']);
+  });
+
+  it('reads the galamay block exactly; its tag is lost by the site, so the fence is untagged', () => {
+    load('gemini', 'finished-galamay', `/app/${ID}`);
+    expect(replies(spec)).toEqual([`\`\`\`\n${CALL}\n\`\`\``]);
+  });
+
+  it('reads the escape check, 120 lines, and an untagged block exactly', () => {
+    load('gemini', 'finished-plain', `/app/${ID}`);
+    expect(replies(spec)).toEqual([`\`\`\`json\n${ESCAPES}\n\`\`\``, NUMBERS, '```\nalpha\n[galamay results]\nomega\n```']);
+  });
+
+  it('a reply ends when the Stop control is gone and message-actions is in the reply', async () => {
+    load('gemini', 'streaming', `/app/${ID}`);
+    const { a, done } = start(spec);
+    a.restore({ instructions: null, delivered: {}, expect: { key: ID, turn: 1 }, reported: {}, turns: {} });
+    await flush();
+    const panel = $('message-content .markdown');
+    const p = document.createElement('p');
+    p.textContent = 'Here is the whole answer.';
+    panel.replaceChildren(p);
+    $('.send-button.stop').remove();
+    await flush();
+    expect(done).toEqual([]);
+    const actions = document.createElement('message-actions');
+    $('model-response response-container').append(actions);
+    await flush();
+    expect(done).toEqual([{ turn: 1, text: 'Here is the whole answer.', complete: true }]);
+  });
+
+  it('a user message is recognised by its visible lines, not by the hidden label in front of it', async () => {
+    load('gemini', 'idle', `/app/${ID}`);
+    const history = document.createElement('infinite-scroller');
+    history.className = 'chat-history';
+    document.body.prepend(history);
+    const editor = $('rich-textarea .ql-editor');
+    // Quill: the browser's insertion with a new paragraph per line; the send control appears with text.
+    const lines: string[] = [''];
+    const render = (): void => {
+      editor.replaceChildren(
+        ...lines.map((l) => {
+          const para = document.createElement('p');
+          para.append(l === '' ? document.createElement('br') : document.createTextNode(l));
+          return para;
+        }),
+      );
+      const has = lines.join('').trim() !== '';
+      const slot = document.querySelector('.send-button.submit');
+      if (has && !slot) {
+        const wrap = document.createElement('div');
+        wrap.className = 'send-button gem-button has-input submit';
+        const b = document.createElement('button');
+        b.setAttribute('aria-label', 'Send message');
+        b.addEventListener('click', send);
+        wrap.append(b);
+        $('input-container').append(wrap);
+      }
+      if (!has) slot?.remove();
+    };
+    const exec = (cmd: string, _ui?: boolean, value?: string): boolean => {
+      if (cmd === 'delete') lines.splice(0, lines.length, '');
+      else if (cmd === 'insertParagraph') lines.push('');
+      else if (cmd === 'insertText') lines.push(`${lines.pop() ?? ''}${(value ?? '').replace(/\n/g, '')}`);
+      else return false;
+      render();
+      return true;
+    };
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
+    const send = (): void => {
+      const text = lines.join('\n');
+      const q = document.createElement('user-query');
+      const h5 = document.createElement('h5');
+      h5.className = 'cdk-visually-hidden screen-reader-user-query-label';
+      h5.textContent = `Du hast Folgendes gesagt: ${text}`;
+      const qt = document.createElement('div');
+      qt.className = 'query-text';
+      qt.append(h5);
+      for (const l of lines) {
+        const para = document.createElement('p');
+        para.className = 'query-text-line';
+        para.textContent = l;
+        qt.append(para);
+      }
+      q.append(qt);
+      history.append(q);
+      lines.splice(0, lines.length, '');
+      render();
+    };
+    const { a, expects } = start(spec);
+    const res = a.send('[galamay results]\nfirst\n\nlast');
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(expects).toEqual([1]);
+  });
+});

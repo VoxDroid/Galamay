@@ -23,6 +23,20 @@ const NOTHING_DECIDED = 'Nothing was approved or denied.';
 export const TURN_USED_WORDS =
   "The AI's new answer for this turn was not used, because Galamay already acted on the earlier one. Nothing ran. To go on, send a new message in the chat.";
 
+/**
+ * The user's own message in the chat was held back, because Galamay could not
+ * add its instructions in front of it as text: the message box did not take
+ * them (`not_inserted`), or the site turned them into an attached file
+ * (`pasted_as_attachment`). Their text is back in the message box.
+ */
+export function sendBlockedWords(reason: 'not_inserted' | 'pasted_as_attachment'): string {
+  const why =
+    reason === 'pasted_as_attachment'
+      ? "Your message was not sent: this site turned Galamay's instructions into an attached file instead of text, so Galamay removed it."
+      : "Your message was not sent: Galamay's instructions could not be added to it as text on this site.";
+  return `${why} Your text is back in the message box. Send it again. If this keeps happening, the site may have changed.`;
+}
+
 /** Added when an answer went to the app in two parts and the app refused only this part. */
 export const PART_REFUSED_WORDS = 'This is about the changes that ask again. Your answer to the others was sent.';
 

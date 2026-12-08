@@ -127,7 +127,7 @@
   {/if}
 
   {#if snapshot && snapshot.providers.length === 0}
-    <p class="sm muted" data-testid="no-providers">This version of Galamay does not support any chat site yet.</p>
+    <p class="sm muted" data-testid="no-providers">This build of Galamay supports no chat site.</p>
   {/if}
 </main>
 

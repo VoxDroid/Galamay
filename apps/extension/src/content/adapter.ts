@@ -28,7 +28,7 @@
  */
 import type { AdapterState } from '../shared/protocol.ts';
 import { specRegExp, type Insertion, type ProviderSpec } from '../providers/spec.ts';
-import { readEditable, toMarkdown, toPlainText } from './extract.ts';
+import { readEditable, readReply, toPlainText } from './extract.ts';
 import {
   InstructionGate,
   composeWithInstructions,
@@ -62,7 +62,16 @@ export interface AdapterHooks {
   onDone?(reply: Reply): void;
   onChatChanged?(previous: string | null, next: string | null): void;
   onInstructionsDelivered?(record: DeliveryRecord): void;
+  /**
+   * A message the user sent could not get the instruction block in front of
+   * it as text (`not_inserted`), or the site made it an attachment
+   * (`pasted_as_attachment`). The user's text was put back and nothing went
+   * out.
+   */
+  onUserSendFailed?(reason: UserSendFailure): void;
 }
+
+export type UserSendFailure = 'not_inserted' | 'pasted_as_attachment';
 
 export interface AdapterOptions {
   /** Tests only: jsdom cannot make trusted events. The content script never passes it. */
@@ -744,8 +753,17 @@ export class ChatAdapter {
     const u = this.spec.userText;
     const at = u ? this.within(el, u.selector) : null;
     if (at === null) return toPlainText(el);
-    const t = at.textContent.trim();
+    const t = u?.lines ? this.lineTexts(at, u.lines) : at.textContent.trim();
     return (this.userStripRe ? t.replace(this.userStripRe, '') : t).trim();
+  }
+
+  /** The text of the line elements inside `at`, one per line; none yet is no text yet. */
+  private lineTexts(at: Element, sel: string): string {
+    try {
+      return Array.from(at.querySelectorAll(sel), (l) => l.textContent).join('\n').trim();
+    } catch {
+      return '';
+    }
   }
 
   private readonly onNavigate = (): void => this.evaluate();
@@ -815,7 +833,11 @@ export class ChatAdapter {
     };
     // When the block cannot go in as text, the user's text is put back and nothing is sent.
     void this.writeComposer(composer, composed)
-      .then((written) => (written === 'ok' ? this.waitFor(() => this.enabled(this.sendEl()), 3000) : false))
+      .then((written) => {
+        if (written === 'ok') return this.waitFor(() => this.enabled(this.sendEl()), 3000);
+        this.hooks.onUserSendFailed?.(written === 'attachment' ? 'pasted_as_attachment' : 'not_inserted');
+        return false;
+      })
       .then((ok) => {
         const btn = this.sendEl();
         if (!ok || !this.composerHolds(composed) || !this.enabled(btn)) {
@@ -1062,19 +1084,9 @@ export class ChatAdapter {
     this.armStall();
   }
 
-  /**
-   * The reply's text. Where the spec names a content element, only that
-   * element is read (the final one, else the one written into while
-   * streaming); a reply without it has no text yet.
-   */
+  /** The reply's text (see `readReply` in extract.ts). */
   private readReply(el: Element): string {
-    const s = this.spec;
-    let content: Element | null = el;
-    if (s.assistantContent || s.streamingContent) {
-      content = (s.assistantContent ? this.within(el, s.assistantContent) : null) ?? (s.streamingContent ? this.within(el, s.streamingContent) : null);
-    }
-    if (content === null) return '';
-    return s.extract === 'markdown' ? toMarkdown(content, s.replyIgnore, s.codeBlock) : toPlainText(content, s.replyIgnore);
+    return readReply(el, this.spec);
   }
 
   /** The reply's finished marker: on or inside the reply, or inside the turn wrapper the spec names. */

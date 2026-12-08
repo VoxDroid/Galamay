@@ -55,6 +55,7 @@ function run(spec: ProviderSpec): void {
         ...(reply.again === true ? { again: true } : {}),
       }),
     onInstructionsDelivered: (record) => post({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
+    onUserSendFailed: (reason) => post({ k: 'send_blocked', reason }),
   });
 
   function post(m: ContentToBg): void {

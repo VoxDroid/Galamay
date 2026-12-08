@@ -6,7 +6,7 @@
  * element names; nothing from the page is ever parsed as HTML.
  */
 
-import type { CodeBlockRule, LanguageSource } from '../providers/spec.ts';
+import type { CodeBlockRule, LanguageSource, ProviderSpec } from '../providers/spec.ts';
 
 const BLOCKS = new Set([
   'P', 'DIV', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'TABLE', 'THEAD', 'TBODY', 'TR', 'FIGURE', 'DETAILS', 'SUMMARY',
@@ -299,6 +299,29 @@ export function readEditable(root: Element): string {
   const last = current();
   if (last !== null) lines.push(last);
   return lines.join('\n');
+}
+
+/**
+ * The text of a reply as the spec says to read it. Where the spec names a
+ * content element, only that element is read (the final one, else the one
+ * written into while streaming); a reply without it has no text yet.
+ */
+export function readReply(
+  el: Element,
+  spec: Pick<ProviderSpec, 'assistantContent' | 'streamingContent' | 'extract' | 'replyIgnore' | 'codeBlock'>,
+): string {
+  const find = (sel: string | undefined): Element | null => {
+    if (sel === undefined || sel === '') return null;
+    try {
+      return el.matches(sel) ? el : el.querySelector(sel);
+    } catch {
+      return null;
+    }
+  };
+  let content: Element | null = el;
+  if (spec.assistantContent || spec.streamingContent) content = find(spec.assistantContent) ?? find(spec.streamingContent);
+  if (content === null) return '';
+  return spec.extract === 'markdown' ? toMarkdown(content, spec.replyIgnore, spec.codeBlock) : toPlainText(content, spec.replyIgnore);
 }
 
 export function toPlainText(root: Element, ignore?: string): string {

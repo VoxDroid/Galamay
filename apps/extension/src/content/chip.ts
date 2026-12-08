@@ -1,6 +1,6 @@
 /**
- * A small status chip on the chat page: a glyph and one word (idle, working,
- * needs approval, paused) and nothing else.
+ * A small status chip on the chat page: a glyph and a word or two (idle,
+ * working, needs approval, paused, not sent) and nothing else.
  *
  * It sits in a closed shadow root, so page scripts get `null` from
  * `shadowRoot` and page styles cannot reach inside; its own styles are
@@ -36,6 +36,7 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   working: { palette: 'running', glyph: 'running' },
   'needs approval': { palette: 'approval', glyph: 'needs-approval' },
   paused: { palette: 'paused', glyph: 'paused' },
+  'not sent': { palette: 'failed', glyph: 'failed' },
 };
 
 /** How many times per window the chip puts itself back after the page removed it. */

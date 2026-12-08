@@ -9,10 +9,21 @@ panel, where the user allows, denies, stops or undoes them. The pairing
 page (the extension's options page) pairs it with the app using the
 six-digit code the app shows.
 
-No chat site is supported yet. The production build has no provider, so it
-does nothing on any web page, and its side panel says so. The only provider
-is the mock chat used by the tests, and it exists only in the development
-build.
+Supported chat sites: **Google AI Studio** (`aistudio.google.com`) and
+**Gemini** (`gemini.google.com`). Both were recorded by hand in a signed-in
+browser on 2026-12-09, and each is tested against sanitized copies of those
+pages (`test/fixtures/providers/`): unit tests in jsdom, and browser tests
+that serve the copies at the site's real address. Neither has been tried
+live with Galamay; how they behaved live was checked by hand on the
+recording date only, and the sites can change at any time. What each site
+does, what is not confirmed yet, the sites' terms and a checklist for trying
+them by hand are in `docs/providers.md`.
+
+Gemini has a second page design that was not recorded and is not supported.
+On it Galamay finds no message box and the side panel says so; it reads and
+types nothing there.
+
+The development build also has the mock chat the tests use.
 
 ## Scripts
 
@@ -34,11 +45,13 @@ worker, and ask for the `storage`, `sidePanel` and `alarms` permissions and
 no host access. The extension pages may connect only to
 `ws://127.0.0.1:47615` to `47624`.
 
-- **Production** (`dist/production`): no provider, no content script,
-  nothing web accessible, minified, no source maps.
-- **Development** (`dist/development`): the mock chat provider on
-  `http://127.0.0.1:47690` and `http://127.0.0.1:47691` (the second one
-  without chat ids in its addresses), the content script for those two
+- **Production** (`dist/production`): the providers of the supported chat
+  sites, the content script for exactly `https://aistudio.google.com/*` and
+  `https://gemini.google.com/*` (a build test checks the list), minified, no
+  source maps.
+- **Development** (`dist/development`): the same providers, plus the mock
+  chat on `http://127.0.0.1:47690` and `http://127.0.0.1:47691` (the second
+  one without chat ids in its addresses), the content script for those four
   origins, source maps, and counters the browser tests read to measure how
   the panel keeps up with a long task.
 
@@ -47,17 +60,16 @@ no host access. The extension pages may connect only to
 In both builds `externally_connectable` lists no ids, so no web page and no
 other extension can send the extension messages.
 
-- **Production**: nothing. The extension runs no code in any page and has no
-  web accessible file.
-- **Development**, on the two mock chat origins only:
+In both builds, on the origins of the supported chat sites only (and, in
+the development build, the two mock chat origins):
   - The content script runs in the browser's isolated world, in the top frame
     only. It reads the chat page and types into its composer: the
     instruction block in front of a message the user sends, and the text the
     app sends. It does not listen to `window.postMessage` or custom DOM
     events, and it ignores events that were not made by the user.
-  - A status chip in a closed shadow root, showing one of four words (idle,
-    working, needs approval, paused) and its glyph, never a file name or
-    content.
+  - A status chip in a closed shadow root, showing one of five words (idle,
+    working, needs approval, paused, not sent) and its glyph, never a file
+    name or content.
   - One web accessible file, the chip's font, under a URL that changes every
     browser session.
 
@@ -132,6 +144,59 @@ this; see `ProviderSpec` in `src/providers/spec.ts`.
   `turn_used`, and the side panel says the new answer was not used and
   nothing ran.
 
+## What a provider spec can say
+
+A real chat site is described by data only (`ProviderSpec` in
+`src/providers/spec.ts`); the shared adapter does the rest. Beyond the
+selectors, a spec can say:
+
+- **How text goes in** (`composer.insert`): a textarea's value, the
+  browser's text insertion (ProseMirror, Tiptap), an `insertText` input event
+  (Lexical), one line at a time (Quill), or a paste under a stated length in
+  characters or UTF-8 bytes. The ways are tried in order; none is a paste
+  unless the spec lists it. After each, the composer is read back: only the
+  exact text counts. When the site turns the text into an attachment
+  (`composer.attachment`), the attachment is removed with the site's own
+  control and the send fails as `pasted_as_attachment` (final). When no way
+  gets the text in as text, the composer is emptied and the send fails as
+  `not_inserted`; nothing is written into the page behind the editor's back.
+  When this happens to a message the user sends, the instruction block
+  cannot go in front of it: their text is put back, nothing is sent, and the
+  side panel and the chip ("not sent") say so and what to do.
+- **Which key sends** (`sendKey`): Enter, or Ctrl+Enter where Enter is a new
+  line. Galamay itself always clicks the send control.
+- **When a reply is finished**: a marker on or inside the reply, or in its
+  turn wrapper (`replyDoneScope`); a marker that comes early, after which the
+  text must also stay quiet for `settleMs` (`settleAfterDone`); a send
+  control that reads "Stop" while the site writes (`stopText`); attributes
+  to watch (`observe`); and whether a zero-size element counts as shown
+  (`strictVisibility`).
+- **How a reply is read**: the final content element, or the one written
+  into while streaming (`streamingContent`); parts to leave out
+  (`replyIgnore`); and the site's code blocks (`codeBlock`): where the exact
+  code is (an element, an attribute, or editor lines in order), where the
+  language tag is, and a trailing line break the site always adds. A lost
+  language tag is acceptable; a lost byte of code is not.
+- **Identity**: the chat id from the address (a temporary id must not
+  match), a message id read from inside the message (`messageIdFrom`) and ids
+  that are only temporary (`messageIdTemporary`), the exact text of a user
+  message from a site-specific place, optionally line by line from the
+  elements named (`userText`), and whether a sent message
+  is recognised by its letters only, for sites that draw it as markdown
+  (`ownTextMatch`).
+- **Where Galamay works** (`paths`): elsewhere on the site it reads nothing
+  and sends nothing.
+- **States**, reported and never acted on: signed out, bot check (also by
+  address, `captchaUrl` and `signedOutUrl`), message limit, a dialog that
+  needs the user, and a design of the site that is not supported
+  (`unsupported`).
+
+When the composer or the message list of a supported site is not found, or
+the page is not a chat page of the site, or its design is not supported, the
+side panel says so by name. The content script never writes HTML into a page
+(some sites enforce Trusted Types); a unit test checks its files for HTML
+sinks.
+
 ## What is stored
 
 - **`chrome.storage.local`, key `galamay.durable`**: what must outlive a
@@ -178,8 +243,16 @@ this; see `ProviderSpec` in `src/providers/spec.ts`.
 
 The unit and build tests (`pnpm test`) open no network port.
 
+The chat site fixtures (`test/fixtures/providers/<site>/<date>-<state>.html`)
+are copies of recorded pages, reduced to what the specs read and sanitized:
+no account name, address, avatar or conversation id of the recording, and no
+account index in any address. A fixture is replaced by a newer recording,
+never edited to make a test pass.
+
 The browser tests (`pnpm e2e`) start a fake Galamay app on port 47615, and in
-some tests 47616 or 47617, and the mock chat on 47690 and 47691. The
+some tests 47616 or 47617, and the mock chat on 47690 and 47691. The chat
+site tests answer every request to the sites' origins themselves, from the
+fixtures; nothing reaches the real sites. The
 extension under test looks for the app on all of 47615 to 47624, so nothing
 else may listen on those ports, or on 47690 and 47691, while the tests run.
 They keep their browser profiles and builds under
