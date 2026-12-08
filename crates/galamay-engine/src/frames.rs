@@ -7,12 +7,13 @@
 //! limit of their own are cut. [`encode_checked`] is the last guard: a frame
 //! over the limit is never sent.
 
-use galamay_node::{CONTENTS_SAMPLE, PLANNED_TEXT_MAX};
+use galamay_node::{CONTENTS_SAMPLE, PLANNED_TEXT_MAX, PREVIEW_TEXT_CHARS};
 use galamay_protocol::parse::{MAX_CALL_ID_CHARS, MAX_TOOL_CHARS};
 use galamay_protocol::text::MAX_MESSAGE_CHARS;
 use galamay_protocol::wire::{
-    CallPreview, Card, EngineMessage, EngineMessage as M, Envelope, MAX_FRAME_BYTES,
-    MAX_UNDO_FAILURES_LISTED, TabId, UndoFailure as WireUndoFailure, encode,
+    CallPreview, Card, EngineMessage, EngineMessage as M, Envelope, MAX_CARD_PATH_CHARS,
+    MAX_CARD_PATHS, MAX_FRAME_BYTES, MAX_UNDO_FAILURES_LISTED, TabId,
+    UndoFailure as WireUndoFailure, encode,
 };
 use serde::Serialize;
 
@@ -46,8 +47,10 @@ pub(crate) const MAX_PREVIEW_BYTES: usize =
 /// characters (the engine's own are 17) and a step of at most 10 digits.
 pub(crate) const MAX_CARD_ID_CHARS: usize = 64 + 1 + 10 + 1 + MAX_CALL_ID_CHARS;
 
-/// Most bytes of one `Card` outside its texts.
-const CARD_FIXED_BYTES: usize = 512;
+/// Most bytes of one `Card` outside its texts: field names, punctuation,
+/// `status`, `reversible`, the detail's kind and the quotes and commas of
+/// up to [`MAX_CARD_PATHS`] paths.
+const CARD_FIXED_BYTES: usize = 640;
 
 /// Most bytes of one `Card` as JSON.
 pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
@@ -56,8 +59,11 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_CALL_ID_CHARS
             + MAX_TOOL_CHARS
             + MAX_SUMMARY_CHARS
+            + MAX_CARD_PATHS * MAX_CARD_PATH_CHARS
             + MAX_DETAIL_CHARS
             + MAX_RAW_CHARS);
+const _: () = assert!(MAX_CARD_BYTES == 86_728);
+const _: () = assert!(MAX_PREVIEW_BYTES == 93_856);
 
 /// Longest path of a listed undo failure, in characters.
 pub(crate) const MAX_UNDO_PATH_CHARS: usize = 512;
@@ -123,6 +129,8 @@ fn chars(s: &str) -> usize {
 pub(crate) fn preview_fits(p: &CallPreview) -> bool {
     if chars(&p.call_id) > MAX_CALL_ID_CHARS
         || chars(&p.tool) > MAX_TOOL_CHARS
+        || chars(&p.summary) > PREVIEW_TEXT_CHARS
+        || chars(&p.reason) > PREVIEW_TEXT_CHARS
         || p.effects.len() > MAX_PREVIEW_EFFECTS
     {
         return false;
@@ -350,6 +358,7 @@ mod tests {
             summary: String::new(),
             status: CardStatus::NeedsApproval,
             reversible: false,
+            paths: Some(vec![String::new(); MAX_CARD_PATHS]),
             detail: Some(CardDetail {
                 kind: DetailKind::Error,
                 text: Some(String::new()),
@@ -424,20 +433,22 @@ mod tests {
     }
 
     /// The worst plan the node may make (section 7 item 14), written with
-    /// `c`: every text at its limit, and the texts together exactly at
-    /// [`PLANNED_TEXT_MAX`] after the engine cuts the summary.
+    /// `c`: every text at its limit (summary and reason at 2,048 characters,
+    /// both paths and every sample entry at 512), which the engine passes on
+    /// uncut.
     fn worst_plan(i: usize, c: char) -> Planned {
         let path = rep(c, 512);
         let sample: Vec<String> = (0..CONTENTS_SAMPLE).map(|_| rep(c, 512)).collect();
-        let used = MAX_SUMMARY_CHARS + "move".len() + 2 * 512 + CONTENTS_SAMPLE * 512;
+        let used = 2 * PREVIEW_TEXT_CHARS + "move".len() + 2 * 512 + CONTENTS_SAMPLE * 512;
+        assert!(used <= PLANNED_TEXT_MAX);
         Planned {
             call_id: format!("c{i:0>31}"),
             tool: rep(c, MAX_TOOL_CHARS),
             verdict: Verdict::NeedsApproval,
-            reason: rep(c, PLANNED_TEXT_MAX - used),
+            reason: rep(c, PREVIEW_TEXT_CHARS),
             kind: Some(Kind::Delete),
             reversible: true,
-            summary: rep(c, 2_048),
+            summary: rep(c, PREVIEW_TEXT_CHARS),
             effects: vec![NodeEffect {
                 op: "move".into(),
                 from: Some(path.clone()),
@@ -464,8 +475,12 @@ mod tests {
             let previews: Vec<CallPreview> = (0..galamay_node::MAX_CALLS)
                 .map(|i| mapping::preview(&worst_plan(i, c), &worst_card_id(i)).unwrap())
                 .collect();
-            for p in &previews {
+            for (i, p) in previews.iter().enumerate() {
                 assert!(preview_fits(p));
+                // Nothing of the node's text is cut.
+                let plan = worst_plan(i, c);
+                assert_eq!(p.summary, plan.summary);
+                assert_eq!(p.reason, plan.reason);
                 let len = serde_json::to_vec(p).unwrap().len();
                 assert!(len <= MAX_PREVIEW_BYTES, "{len}");
             }
@@ -494,6 +509,52 @@ mod tests {
             let all: Vec<String> = previews.iter().map(|p| p.call_id.clone()).collect();
             assert_eq!(seen, all, "every call once, in order");
         }
+    }
+
+    #[test]
+    fn the_largest_card_allowed_fits_its_bound() {
+        for c in [SIX, FOUR] {
+            let card = Card {
+                id: rep(c, MAX_CARD_ID_CHARS),
+                call_id: rep(c, MAX_CALL_ID_CHARS),
+                tool: rep(c, MAX_TOOL_CHARS),
+                summary: rep(c, MAX_SUMMARY_CHARS),
+                status: CardStatus::NeedsApproval,
+                reversible: true,
+                paths: Some(vec![rep(c, MAX_CARD_PATH_CHARS); MAX_CARD_PATHS]),
+                detail: Some(CardDetail {
+                    kind: DetailKind::Error,
+                    text: Some(rep(c, MAX_DETAIL_CHARS)),
+                    items: None,
+                }),
+                raw: Some(rep(c, MAX_RAW_CHARS)),
+            };
+            let len = serde_json::to_vec(&card).unwrap().len();
+            assert!(len <= MAX_CARD_BYTES, "{len}");
+            let text = frame(M::Cards {
+                tab: i64::MIN,
+                task: worst_task(),
+                cards: vec![card],
+            });
+            assert!(text.len() <= MAX_FRAME_BYTES);
+        }
+    }
+
+    #[test]
+    fn card_paths_are_never_cut() {
+        let mut p = worst_plan(1, 'a');
+        assert_eq!(mapping::card_paths(&p).unwrap().len(), 2);
+        p.effects[0].to = Some(rep('a', MAX_CARD_PATH_CHARS + 1));
+        assert_eq!(mapping::card_paths(&p), None, "too long: left out, not cut");
+        p.effects.clear();
+        assert_eq!(mapping::card_paths(&p), None);
+    }
+
+    #[test]
+    fn a_summary_or_reason_beyond_the_node_bound_is_not_offered() {
+        let mut p = worst_plan(1, 'a');
+        p.summary.push('x');
+        assert!(mapping::preview(&p, "t1:1:c1").is_none());
     }
 
     #[test]
@@ -555,6 +616,12 @@ mod tests {
                         step: None,
                     },
                 );
+                let plan = worst_plan(i, c);
+                assert_eq!(card.summary, plan.summary, "the summary is not cut");
+                let paths = card.paths.clone().unwrap();
+                assert_eq!(paths.len(), 2);
+                assert_eq!(Some(&paths[0]), plan.effects[0].from.as_ref());
+                assert_eq!(Some(&paths[1]), plan.effects[0].to.as_ref());
                 let len = serde_json::to_vec(&card).unwrap().len();
                 assert!(len <= MAX_CARD_BYTES, "{len}");
                 cards.push(card);

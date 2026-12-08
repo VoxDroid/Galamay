@@ -70,10 +70,11 @@ use, so the desktop app needs no direct dependency on `galamay-node` or
 `EffectOp`, `FolderContents`, `PathStyle`, `Remember`, `Risk`, `TabId`,
 `TaskState`.
 
-**Files in the data folder.** `pairing.json` holds the paired origin and the
-link key (`docs/protocol.md` section 2). The link key lets anyone who reads it
-act as the extension, so the file is as sensitive as the token; it does not
-reveal the token. `engine-tasks.jsonl` is the task record: one line per
+**Files in the data folder.** `pairing.json` (version 3) holds the paired
+origin and the link key `K` that pairing derived (`docs/protocol.md` section
+2). Anyone who reads it can act as either side of the link. A version 1 or 2
+file is treated as no pairing, with a start warning to pair again.
+`engine-tasks.jsonl` is the task record: one line per
 change of a task's state, compacted at start to the latest line of the newest
 1000 tasks. A task that was open when the engine last stopped is recorded as
 `stopped` after an orderly stop and as `failed` after a crash.
@@ -176,20 +177,26 @@ details are noted.
 
 - **Second connection.** A newer authenticated session replaces the older
   one, which is closed with code 1000 ("replaced by a newer session").
-- **Connections.** At most 16 at once. At the limit the oldest connection that
-  has no session is closed with code 1013; authenticated sessions are never
-  closed to make room. A connection without a `welcome` lives at most 30
-  seconds (engine clock). The HTTP upgrade must arrive within 10 seconds and
-  fit in 8 KiB.
-- **Exchanges.** Before `welcome` only `ping`, `pair`, `pair_proof`, `hello`
-  and `prove` are read, each only in its place; anything else, or an exchange
-  message out of place, gets `bad_message` and code 1008. The engine sends its
-  proof first and gets nothing back unless the extension then proves itself.
+- **Connections.** At most 16 at once. At the limit the oldest idle
+  connection (no exchange running, no session) is closed with code 1013; a
+  connection in an exchange and the session are never closed to make room.
+  If none is idle the newcomer's upgrade is answered and it is closed with
+  1013; past 16 such refusals in progress, newcomers are dropped unanswered.
+  An exchange must end within 10 seconds of its first message, and a
+  connection without a `welcome` lives at most 30 seconds (engine clock). The
+  HTTP upgrade must arrive within 10 seconds and fit in 8 KiB.
+- **Exchanges.** Before `welcome` only `ping`, `pair`, `pair_share`,
+  `pair_confirm`, `hello` and `prove` are read, each only in its place, and
+  each connection may run one pairing and one session exchange; anything
+  else gets `bad_message` and code 1008. Pairing is CPace over ristretto255
+  (`galamay_protocol::auth`); an attempt is counted when `pair_share` arrives,
+  five per code. `pair` is limited to 10 per second (burst 20) for the whole
+  engine; beyond that it gets `busy` and code 1013.
 - **Rate.** A connection may send 400 messages in a burst and 200 per second
   on average; beyond that it is closed with code 1008.
 - **Pairing.** While an extension is paired, only its origin can open the
   link, so another extension cannot pair until the user unpairs. Pairing
-  again from the same origin replaces the token.
+  again from the same origin replaces the link key.
 - **Conversations.** Each tab shows one `chat`. A `chat_ready` with a new
   `chat` ends the tab's open task with `stopped` and cancels its approval. An
   `assistant_done` whose `chat` is not the tab's current one gets `error`

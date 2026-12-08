@@ -855,7 +855,7 @@ async fn an_old_task_can_be_undone_after_the_engine_restarts() {
             .iter()
             .any(|t| t.id == task)
     );
-    // Over the link, with the token from before the restart.
+    // Over the link, with the key from before the restart.
     let mut c = env.session().await;
     c.send(json!({"type": "undo", "task": task})).await;
     let report = c.expect_type("undo_report").await;

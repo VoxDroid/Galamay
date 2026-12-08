@@ -29,16 +29,16 @@ pub(crate) fn pairing_code() -> Result<String, EngineError> {
     }
 }
 
-/// A pairing token: 32 random bytes, base64url without padding
-/// (section 2, "Pairing", step 3).
-pub(crate) fn new_token() -> Result<String, EngineError> {
-    let mut b = [0u8; 32];
+/// 64 random bytes for the CPace scalar of one pairing exchange (section 2,
+/// "Pairing", step 2).
+pub(crate) fn new_scalar_seed() -> Result<[u8; 64], EngineError> {
+    let mut b = [0u8; 64];
     fill_random(&mut b)?;
-    Ok(base64url(&b))
+    Ok(b)
 }
 
-/// A fresh nonce for one pairing or session exchange (section 2, "Keys and
-/// proofs").
+/// A fresh nonce for one pairing or session exchange (section 2,
+/// "Encodings").
 pub(crate) fn new_nonce() -> Result<[u8; 32], EngineError> {
     let mut b = [0u8; 32];
     fill_random(&mut b)?;
@@ -96,28 +96,6 @@ pub(crate) fn unhex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// base64url without padding (RFC 4648, section 5).
-pub(crate) fn base64url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = chunk.get(1).map_or(0, |b| u32::from(*b));
-        let b2 = chunk.get(2).map_or(0, |b| u32::from(*b));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        let sextet = |shift: u32| char::from(ALPHABET[((n >> shift) & 63) as usize]);
-        out.push(sextet(18));
-        out.push(sextet(12));
-        if chunk.len() > 1 {
-            out.push(sextet(6));
-        }
-        if chunk.len() > 2 {
-            out.push(sextet(0));
-        }
-    }
-    out
-}
-
 /// Compares two byte strings in time that depends only on their lengths,
 /// never on where they differ (section 2, "Pairing", step 5).
 pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -160,26 +138,8 @@ mod tests {
     }
 
     #[test]
-    fn token_is_32_bytes_base64url_without_padding() {
-        let t = new_token().unwrap();
-        assert_eq!(t.len(), 43);
-        assert!(
-            t.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        );
-        assert_ne!(t, new_token().unwrap());
-    }
-
-    #[test]
-    fn base64url_matches_rfc_4648_vectors() {
-        assert_eq!(base64url(b""), "");
-        assert_eq!(base64url(b"f"), "Zg");
-        assert_eq!(base64url(b"fo"), "Zm8");
-        assert_eq!(base64url(b"foo"), "Zm9v");
-        assert_eq!(base64url(b"foob"), "Zm9vYg");
-        assert_eq!(base64url(b"fooba"), "Zm9vYmE");
-        assert_eq!(base64url(b"foobar"), "Zm9vYmFy");
-        assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
+    fn scalar_seeds_are_fresh() {
+        assert_ne!(new_scalar_seed().unwrap(), new_scalar_seed().unwrap());
     }
 
     #[test]

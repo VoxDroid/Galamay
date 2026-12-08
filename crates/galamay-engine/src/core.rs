@@ -677,7 +677,8 @@ impl Core {
         send.failures += 1;
         if send.failures >= 2 {
             self.drop_send(task_id);
-            let shown = clip(error, 200);
+            // The extension's words, shown as section 7 item 11 says.
+            let shown = quoted(error, 200);
             self.pause(
                 task_id,
                 format!(
@@ -1261,7 +1262,7 @@ impl Core {
         remember: Remember,
     ) -> Result<(), EngineError> {
         let Some(task) = self.tasks.get_mut(task_id) else {
-            return Err(EngineError::UnknownTask(clip(task_id, 64)));
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
         };
         if task.ended() {
             return Err(EngineError::Refused("This task has ended.".into()));
@@ -1285,7 +1286,7 @@ impl Core {
             let Some(open) = open.filter(|_| seen.insert(d.call_id.as_str())) else {
                 return Err(EngineError::Refused(format!(
                     "Call `{}` is not waiting for a decision in this task.",
-                    clip(&d.call_id, 40)
+                    quoted(&d.call_id, 40)
                 )));
             };
             let offered = open.preview.as_ref().map(|p| p.preview);
@@ -1295,7 +1296,7 @@ impl Core {
         }
         if let Some(call_id) = mismatch {
             return Err(EngineError::PreviewMismatch {
-                call_id: clip(&call_id, 40),
+                call_id: quoted(&call_id, 40),
             });
         }
         let mut ids = Vec::new();
@@ -1608,7 +1609,7 @@ impl Core {
 
     fn stop_task(&mut self, task_id: &str) -> Result<(), EngineError> {
         let Some(task) = self.tasks.get(task_id) else {
-            return Err(EngineError::UnknownTask(clip(task_id, 64)));
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
         };
         if !task.ended() {
             self.end_task(
@@ -1679,7 +1680,7 @@ impl Core {
                 restored: 0,
                 failed: Vec::new(),
             }),
-            Err(NodeError::UnknownTask(_)) => Err(EngineError::UnknownTask(clip(task_id, 64))),
+            Err(NodeError::UnknownTask(_)) => Err(EngineError::UnknownTask(quoted(task_id, 64))),
             Err(NodeError::Invalid(m)) => Err(EngineError::Refused(m)),
             Err(e) => Err(EngineError::Node(e)),
         };
@@ -1855,7 +1856,8 @@ impl Core {
             }
             // Answered by the connection itself.
             ExtensionMessage::Pair { .. }
-            | ExtensionMessage::PairProof { .. }
+            | ExtensionMessage::PairShare { .. }
+            | ExtensionMessage::PairConfirm { .. }
             | ExtensionMessage::Hello { .. }
             | ExtensionMessage::Prove { .. }
             | ExtensionMessage::Ping {} => {}
@@ -2025,6 +2027,12 @@ fn request_of(call: &Call) -> Request {
 /// user's own text).
 fn clip_plain(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// Something the peer sent, quoted in an error: cut to `max` characters,
+/// then written as shown text (section 7 item 11).
+fn quoted(s: &str, max: usize) -> String {
+    galamay_protocol::text::shown(&clip(s, max))
 }
 
 /// The paths a call's preview stamps (section 7 item 12): what it

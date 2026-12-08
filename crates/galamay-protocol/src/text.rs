@@ -113,7 +113,7 @@ pub struct ToolSpec {
 impl ToolSpec {
     /// The compact signature, such as `fs.move(from: path, to: path)`.
     /// Optional parameters are marked with `?`, as in
-    /// `fs.list(path: path, offset?: number, page?: number)`.
+    /// `fs.read(path: path, offset?: number, max_bytes?: number)`.
     pub fn signature(&self) -> String {
         let params: Vec<String> = self
             .params
@@ -143,12 +143,8 @@ impl ToolSpec {
         vec![
             tool(
                 "fs.list",
-                vec![
-                    req("path", Path),
-                    opt("offset", Number),
-                    opt("page", Number),
-                ],
-                "Lists a folder: type, size, modified time and name of each entry, sorted by name. Each page holds what fits in one result; when more follow, the result gives the exact offset to ask for next (from 0). Give offset or page, not both.",
+                vec![req("path", Path), opt("offset", Number)],
+                "Lists a folder: type, size, modified time and name of each entry, sorted by name. Each result holds as many entries as fit; when more follow, its last line gives the exact offset to ask for next (offsets count from 0). Leave offset out to start at the beginning.",
             ),
             tool(
                 "fs.stat",
@@ -364,7 +360,7 @@ pub struct ToolResult<'a> {
     /// The tool output, untrusted. Cut and escaped by [`result_body`].
     pub body: &'a str,
     /// Optional way to read the rest when the body is cut, as an instruction
-    /// such as `call fs.list again with page 2`. Give one only when the tool
+    /// such as `call fs.list again with offset 250`. Give one only when the tool
     /// really offers it; `None` adds nothing. `fs.read` needs none: its own
     /// result states the next `offset`.
     pub more_hint: Option<&'a str>,
@@ -638,6 +634,56 @@ pub fn reply_too_large_message(chars: u64, limit: u64) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Shown text
+
+/// Whether a character is never shown as itself (section 7 item 11): every
+/// control (Cc) and format character (Cf), the line and paragraph
+/// separators, and the characters that look blank (U+115F, U+1160, U+3164,
+/// U+FFA0, U+2800).
+pub fn is_shown_escaped(c: char) -> bool {
+    use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
+    matches!(
+        c.general_category(),
+        G::Control | G::Format | G::LineSeparator | G::ParagraphSeparator
+    ) || matches!(
+        c,
+        '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
+    )
+}
+
+/// More combining marks in a row than this are escaped.
+const MAX_MARKS_IN_A_ROW: usize = 3;
+
+/// Untrusted text as Galamay shows it (section 7 item 11): the characters of
+/// [`is_shown_escaped`], a combining mark that is the fourth or later in a
+/// row, and a backslash directly followed by `u{` are written as `\u{X}` (X
+/// in uppercase hexadecimal). Every other character, other backslashes
+/// included, is shown as it is. The engine passes every text it writes from
+/// something it received (a peer's error, a quoted part of the AI's reply)
+/// through this rule, the same one the node applies to names and paths.
+pub fn shown(text: &str) -> String {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut marks = 0usize;
+    for (i, &c) in chars.iter().enumerate() {
+        marks = if c.general_category_group() == GeneralCategoryGroup::Mark {
+            marks + 1
+        } else {
+            0
+        };
+        let backslash =
+            c == '\\' && chars.get(i + 1) == Some(&'u') && chars.get(i + 2) == Some(&'{');
+        if backslash || marks > MAX_MARKS_IN_A_ROW || is_shown_escaped(c) {
+            out.push_str(&format!("\\u{{{:X}}}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 
 /// Replaces every control character and line or paragraph separator with a
@@ -654,14 +700,15 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
-/// One line, at most `max` characters, trimmed, without final periods.
+/// At most `max` characters of `text`, trimmed, written as [`shown`] (so on
+/// one line), without final periods.
 fn clean_sentence(text: &str, max: usize) -> String {
-    let line = one_line(text);
-    let mut cut: String = line.chars().take(max).collect();
-    if line.chars().nth(max).is_some() {
-        cut.push('…');
+    let cut: String = text.chars().take(max).collect();
+    let mut line = shown(cut.trim());
+    if text.chars().nth(max).is_some() {
+        line.push('…');
     }
-    cut.trim().trim_end_matches('.').trim_end().to_owned()
+    line.trim_end_matches('.').trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -698,7 +745,7 @@ mod tests {
         let text = instruction_block(&ToolSpec::v1_tools(), &folders());
         for sig in [
             "fs.move(from: path, to: path)",
-            "fs.list(path: path, offset?: number, page?: number)",
+            "fs.list(path: path, offset?: number)",
             "fs.write(path: path, content: string, overwrite?: boolean)",
             "fs.read(path: path, offset?: number, max_bytes?: number)",
             "fs.delete(path: path)",
@@ -715,6 +762,50 @@ mod tests {
         let text = instruction_block(&[], &folders());
         assert!(text.contains("- \"C:/Users/me/Downloads\" (read and write)"));
         assert!(text.contains("- \"D:/Photos\" (read only)"));
+    }
+
+    // --- Shown text
+
+    #[test]
+    fn shown_text_follows_section_7_item_11() {
+        assert_eq!(shown("plain C:\\Users\\me"), "plain C:\\Users\\me");
+        assert_eq!(shown("a\u{202E}b"), "a\\u{202E}b");
+        assert_eq!(shown("a\nb\u{0}"), "a\\u{A}b\\u{0}");
+        for c in [
+            '\u{200B}',
+            '\u{200D}',
+            '\u{2060}',
+            '\u{FEFF}',
+            '\u{AD}',
+            '\u{E0001}',
+            '\u{E0041}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{2800}',
+            '\u{85}',
+            '\u{7F}',
+        ] {
+            assert_eq!(shown(&c.to_string()), format!("\\u{{{:X}}}", u32::from(c)));
+        }
+        // Three combining marks in a row stay; the fourth is escaped.
+        assert_eq!(
+            shown("e\u{301}\u{301}\u{301}\u{301}"),
+            "e\u{301}\u{301}\u{301}\\u{301}"
+        );
+        // `\u{` always starts an escape.
+        assert_eq!(shown("x\\u{202E}"), "x\\u{5C}u{202E}");
+        assert_eq!(shown("\\u"), "\\u");
+    }
+
+    #[test]
+    fn format_error_reasons_are_shown_text() {
+        let m = format_error_message("bad \u{202E}gpj.exe\nnext");
+        assert!(m.contains("bad \\u{202E}gpj.exe\\u{A}next."), "{m}");
+        assert!(!m.contains('\u{202E}'));
     }
 
     #[test]
@@ -870,12 +961,12 @@ mod tests {
     #[test]
     fn body_longer_than_8000_characters_is_cut_with_a_note() {
         let body = "a".repeat(8000) + &"b".repeat(1234);
-        let out = result_body(&body, Some("call fs.list again with page 2."));
+        let out = result_body(&body, Some("call fs.list again with offset 250."));
         let (kept, note) = out.split_at(8000);
         assert_eq!(kept, "a".repeat(8000));
         assert_eq!(
             note,
-            "\n(… 1234 more characters were left out. To read the rest, call fs.list again with page 2.)"
+            "\n(… 1234 more characters were left out. To read the rest, call fs.list again with offset 250.)"
         );
     }
 
@@ -900,9 +991,9 @@ mod tests {
         let plain = result_body(&body, None);
         assert!(plain.ends_with("(… 10 more characters were left out.)"));
         assert!(!plain.contains("read the rest"));
-        let hinted = result_body(&body, Some("call fs.list again with page 2"));
+        let hinted = result_body(&body, Some("call fs.list again with offset 250"));
         assert!(hinted.ends_with(
-            "(… 10 more characters were left out. To read the rest, call fs.list again with page 2.)"
+            "(… 10 more characters were left out. To read the rest, call fs.list again with offset 250.)"
         ));
     }
 
@@ -1017,7 +1108,7 @@ mod tests {
                     ResultStatus::Error
                 },
                 body,
-                more_hint: Some("call fs.list again with the next page"),
+                more_hint: Some("call fs.list again with the next offset"),
             })
             .collect()
     }

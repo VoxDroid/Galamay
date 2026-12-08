@@ -1,5 +1,5 @@
 {
-  "v": 2,
+  "v": 3,
   "type": "cards",
   "id": "e5",
   "tab": 1742,
@@ -12,6 +12,7 @@
       "summary": "Move 214 files into ~/Downloads/Images",
       "status": "needs_approval",
       "reversible": true,
+      "paths": ["C:/Users/me/Downloads/IMG_0001.jpg", "C:/Users/me/Downloads/Images/IMG_0001.jpg"],
       "detail": { "kind": "list", "items": ["IMG_0001.jpg", "IMG_0002.jpg"] },
       "raw": "{\"id\":\"c1\",\"tool\":\"fs.move\",\"args\":{\"from\":\"C:/Users/me/Downloads/IMG_0001.jpg\",\"to\":\"C:/Users/me/Downloads/Images/IMG_0001.jpg\"}}"
     },

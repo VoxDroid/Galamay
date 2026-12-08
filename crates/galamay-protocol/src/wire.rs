@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version this crate speaks (section 3, field `v`).
-pub const PROTOCOL_VERSION: u64 = 2;
+pub const PROTOCOL_VERSION: u64 = 3;
 
 /// Largest frame the link accepts, in bytes (section 2: "at most 1 MiB").
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -92,8 +92,8 @@ impl From<MessageId> for String {
 }
 
 /// 32 bytes written as base64url without padding, exactly 43 characters: a
-/// nonce, a proof or a preview token (section 3). Any other spelling is
-/// `bad_message`.
+/// nonce, a share, a proof or a preview token (section 3). Any other
+/// spelling is `bad_message`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Bytes32([u8; crate::auth::RAW_LEN]);
@@ -135,13 +135,67 @@ impl fmt::Display for Bytes32 {
 impl TryFrom<String> for Bytes32 {
     type Error = String;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
-            .ok_or_else(|| "nonces, proofs and previews must be 43 base64url characters".to_owned())
+        Self::parse(&value).ok_or_else(|| {
+            "nonces, shares, proofs and previews must be 43 base64url characters".to_owned()
+        })
     }
 }
 
 impl From<Bytes32> for String {
     fn from(value: Bytes32) -> Self {
+        value.to_text()
+    }
+}
+
+/// 64 bytes written as base64url without padding, exactly 86 characters: a
+/// pairing tag (section 3). Any other spelling is `bad_message`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Bytes64([u8; crate::auth::TAG_LEN]);
+
+impl Bytes64 {
+    /// Wraps raw bytes.
+    pub fn new(bytes: [u8; crate::auth::TAG_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// The raw bytes.
+    pub fn bytes(&self) -> &[u8; crate::auth::TAG_LEN] {
+        &self.0
+    }
+
+    /// Reads the 86-character text form.
+    pub fn parse(text: &str) -> Option<Self> {
+        crate::auth::decode_b64_exact::<{ crate::auth::TAG_LEN }>(text).map(Self)
+    }
+
+    /// The 86-character text form.
+    pub fn to_text(&self) -> String {
+        crate::auth::encode_b64(&self.0)
+    }
+}
+
+impl fmt::Debug for Bytes64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Bytes64({})", self.to_text())
+    }
+}
+
+impl fmt::Display for Bytes64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_text())
+    }
+}
+
+impl TryFrom<String> for Bytes64 {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value).ok_or_else(|| "pairing tags must be 86 base64url characters".to_owned())
+    }
+}
+
+impl From<Bytes64> for String {
+    fn from(value: Bytes64) -> Self {
         value.to_text()
     }
 }
@@ -225,7 +279,7 @@ pub enum ErrorCode {
     Unauthorized,
     /// No pairing code is active, or it is void.
     PairingClosed,
-    /// The proof of the pairing code is wrong.
+    /// The extension's pairing tag `Ta` is wrong.
     BadCode,
     /// The `tab` is not known.
     UnknownTab,
@@ -399,10 +453,17 @@ pub struct CardDetail {
     pub items: Option<Vec<String>>,
 }
 
+/// Most entries of [`Card::paths`]: two paths for each of at most four
+/// effects.
+pub const MAX_CARD_PATHS: usize = 8;
+
+/// Longest entry of [`Card::paths`], in characters.
+pub const MAX_CARD_PATH_CHARS: usize = 512;
+
 /// A card in the side panel (section 3, `Card`).
 ///
-/// `detail` and `raw` are optional; every other field is required. An
-/// unknown `status` rejects the whole message.
+/// `paths`, `detail` and `raw` are optional; every other field is required.
+/// An unknown `status` rejects the whole message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card {
     /// Card id; cards are matched by it.
@@ -417,6 +478,11 @@ pub struct Card {
     pub status: CardStatus,
     /// Whether the call can be undone.
     pub reversible: bool,
+    /// The paths of the call's effects exactly as its approval preview shows
+    /// them, `from` before `to`: at most [`MAX_CARD_PATHS`] entries, once the
+    /// call is planned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
     /// Detail, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<CardDetail>,
@@ -597,10 +663,15 @@ pub enum ExtensionMessage {
         /// The extension's nonce `Ne`.
         nonce: Bytes32,
     },
-    /// The extension's proof of the code, right after a `pair_challenge`.
-    PairProof {
-        /// HMAC under the code key, label `galamay pair extension v2`.
-        proof: Bytes32,
+    /// The extension's CPace share, right after a `pair_challenge`.
+    PairShare {
+        /// `Ya`, the encoding of a ristretto255 point.
+        share: Bytes32,
+    },
+    /// The extension's key confirmation, right after a `pair_reply`.
+    PairConfirm {
+        /// `Ta`, HMAC-SHA-512 under CPace's `mac_key`.
+        confirm: Bytes64,
     },
     /// Starts the session exchange.
     Hello {
@@ -716,15 +787,20 @@ pub enum EngineMessage {
         /// The engine's nonce `Ng`.
         nonce: Bytes32,
     },
-    /// Answers `pair_proof`: pairing worked.
-    Paired {
-        /// The `pair_proof` this answers.
+    /// Answers `pair_share`: the engine's CPace share.
+    PairReply {
+        /// The `pair_share` this answers.
         re: MessageId,
-        /// HMAC under the code key, label `galamay pair engine v2`. The
-        /// extension accepts `token` only if it is right.
-        proof: Bytes32,
-        /// The new token.
-        token: String,
+        /// `Yb`, the encoding of a ristretto255 point.
+        share: Bytes32,
+    },
+    /// Answers `pair_confirm`: the engine checked `Ta` and stored `K`.
+    Paired {
+        /// The `pair_confirm` this answers.
+        re: MessageId,
+        /// `Tb`, HMAC-SHA-512 under CPace's `mac_key`. The extension treats
+        /// pairing as done only if it is right.
+        confirm: Bytes64,
     },
     /// Answers `hello`: the engine's nonce and its proof of `K`.
     Challenge {
@@ -860,7 +936,8 @@ pub trait WireMessage: Serialize + DeserializeOwned {
 impl WireMessage for ExtensionMessage {
     const TYPES: &'static [&'static str] = &[
         "pair",
-        "pair_proof",
+        "pair_share",
+        "pair_confirm",
         "hello",
         "prove",
         "chat_ready",
@@ -877,7 +954,8 @@ impl WireMessage for ExtensionMessage {
     fn type_name(&self) -> &'static str {
         match self {
             Self::Pair { .. } => "pair",
-            Self::PairProof { .. } => "pair_proof",
+            Self::PairShare { .. } => "pair_share",
+            Self::PairConfirm { .. } => "pair_confirm",
             Self::Hello { .. } => "hello",
             Self::Prove { .. } => "prove",
             Self::ChatReady { .. } => "chat_ready",
@@ -906,6 +984,7 @@ impl WireMessage for ExtensionMessage {
 impl WireMessage for EngineMessage {
     const TYPES: &'static [&'static str] = &[
         "pair_challenge",
+        "pair_reply",
         "paired",
         "challenge",
         "welcome",
@@ -922,6 +1001,7 @@ impl WireMessage for EngineMessage {
     fn type_name(&self) -> &'static str {
         match self {
             Self::PairChallenge { .. } => "pair_challenge",
+            Self::PairReply { .. } => "pair_reply",
             Self::Paired { .. } => "paired",
             Self::Challenge { .. } => "challenge",
             Self::Welcome { .. } => "welcome",
@@ -1001,7 +1081,7 @@ pub enum DecodeError {
         reason: String,
     },
     /// `v` is a number other than 2. Answer with error code `bad_version`.
-    #[error("protocol version {found} is not supported; this side speaks version 2")]
+    #[error("protocol version {found} is not supported; this side speaks version 3")]
     BadVersion {
         /// The message's `id`, when it could be read.
         id: Option<MessageId>,
@@ -1218,14 +1298,14 @@ mod tests {
 
     #[test]
     fn valid_ping_decodes() {
-        let env = ext(r#"{"v":2,"type":"ping","id":"m1"}"#).unwrap();
+        let env = ext(r#"{"v":3,"type":"ping","id":"m1"}"#).unwrap();
         assert_eq!(env.id.as_str(), "m1");
         assert_eq!(env.message, ExtensionMessage::Ping {});
     }
 
     #[test]
-    fn version_other_than_two_is_bad_version() {
-        for v in ["1", "3", "0", "-2", "2.5", "100000000000000000000"] {
+    fn version_other_than_three_is_bad_version() {
+        for v in ["1", "2", "4", "0", "-3", "3.5", "100000000000000000000"] {
             let frame = format!(r#"{{"v":{v},"type":"ping","id":"m1"}}"#);
             let err = ext(&frame).unwrap_err();
             assert_eq!(err.code(), Some(ErrorCode::BadVersion), "v={v}");
@@ -1234,8 +1314,8 @@ mod tests {
     }
 
     #[test]
-    fn version_two_written_as_float_is_accepted() {
-        assert!(ext(r#"{"v":2.0,"type":"ping","id":"m1"}"#).is_ok());
+    fn version_three_written_as_float_is_accepted() {
+        assert!(ext(r#"{"v":3.0,"type":"ping","id":"m1"}"#).is_ok());
     }
 
     #[test]
@@ -1257,6 +1337,23 @@ mod tests {
     }
 
     #[test]
+    fn a_version_two_pairing_gets_bad_version() {
+        // What a peer of the link before CPace sends.
+        let n = "A".repeat(43);
+        let err = ext(&format!(
+            r#"{{"v":2,"type":"pair_proof","id":"p1","proof":"{n}"}}"#
+        ))
+        .unwrap_err();
+        assert_eq!(err.code(), Some(ErrorCode::BadVersion));
+        assert_eq!(err.reply_to().map(MessageId::as_str), Some("p1"));
+        let err = ext(&format!(
+            r#"{{"v":2,"type":"pair","id":"p1","nonce":"{n}"}}"#
+        ))
+        .unwrap_err();
+        assert_eq!(err.code(), Some(ErrorCode::BadVersion));
+    }
+
+    #[test]
     fn missing_version_is_bad_message() {
         assert_eq!(
             code_of(ext(r#"{"type":"ping","id":"m1"}"#)),
@@ -1274,7 +1371,7 @@ mod tests {
 
     #[test]
     fn unknown_type_is_unknown_type() {
-        let err = ext(r#"{"v":2,"type":"launch_missiles","id":"m1"}"#).unwrap_err();
+        let err = ext(r#"{"v":3,"type":"launch_missiles","id":"m1"}"#).unwrap_err();
         assert_eq!(err.code(), Some(ErrorCode::UnknownType));
         assert_eq!(err.reply_to().map(MessageId::as_str), Some("m1"));
     }
@@ -1282,11 +1379,11 @@ mod tests {
     #[test]
     fn type_of_the_other_direction_is_unknown_type() {
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"pong","id":"m1","re":"x"}"#)),
+            code_of(ext(r#"{"v":3,"type":"pong","id":"m1","re":"x"}"#)),
             Some(ErrorCode::UnknownType)
         );
         assert_eq!(
-            code_of(eng(r#"{"v":2,"type":"ping","id":"m1"}"#)),
+            code_of(eng(r#"{"v":3,"type":"ping","id":"m1"}"#)),
             Some(ErrorCode::UnknownType)
         );
     }
@@ -1294,7 +1391,7 @@ mod tests {
     #[test]
     fn type_is_case_sensitive() {
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"PING","id":"m1"}"#)),
+            code_of(ext(r#"{"v":3,"type":"PING","id":"m1"}"#)),
             Some(ErrorCode::UnknownType)
         );
     }
@@ -1302,11 +1399,11 @@ mod tests {
     #[test]
     fn missing_or_wrongly_typed_type_is_bad_message() {
         assert_eq!(
-            code_of(ext(r#"{"v":2,"id":"m1"}"#)),
+            code_of(ext(r#"{"v":3,"id":"m1"}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":7,"id":"m1"}"#)),
+            code_of(ext(r#"{"v":3,"type":7,"id":"m1"}"#)),
             Some(ErrorCode::BadMessage)
         );
     }
@@ -1314,13 +1411,13 @@ mod tests {
     #[test]
     fn id_must_be_1_to_64_characters() {
         let ok64 = "é".repeat(64);
-        assert!(ext(&format!(r#"{{"v":2,"type":"ping","id":"{ok64}"}}"#)).is_ok());
+        assert!(ext(&format!(r#"{{"v":3,"type":"ping","id":"{ok64}"}}"#)).is_ok());
         let too_long = "a".repeat(65);
-        let err = ext(&format!(r#"{{"v":2,"type":"ping","id":"{too_long}"}}"#)).unwrap_err();
+        let err = ext(&format!(r#"{{"v":3,"type":"ping","id":"{too_long}"}}"#)).unwrap_err();
         assert_eq!(err.code(), Some(ErrorCode::BadMessage));
         assert_eq!(err.reply_to(), None);
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"ping","id":""}"#)),
+            code_of(ext(r#"{"v":3,"type":"ping","id":""}"#)),
             Some(ErrorCode::BadMessage)
         );
     }
@@ -1335,24 +1432,24 @@ mod tests {
     #[test]
     fn missing_or_wrongly_typed_id_is_bad_message() {
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"ping"}"#)),
+            code_of(ext(r#"{"v":3,"type":"ping"}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"ping","id":5}"#)),
+            code_of(ext(r#"{"v":3,"type":"ping","id":5}"#)),
             Some(ErrorCode::BadMessage)
         );
     }
 
     #[test]
     fn re_when_present_must_be_a_valid_id() {
-        assert!(ext(r#"{"v":2,"type":"ping","id":"m1","re":"m0"}"#).is_ok());
+        assert!(ext(r#"{"v":3,"type":"ping","id":"m1","re":"m0"}"#).is_ok());
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"ping","id":"m1","re":5}"#)),
+            code_of(ext(r#"{"v":3,"type":"ping","id":"m1","re":5}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"ping","id":"m1","re":""}"#)),
+            code_of(ext(r#"{"v":3,"type":"ping","id":"m1","re":""}"#)),
             Some(ErrorCode::BadMessage)
         );
     }
@@ -1360,16 +1457,16 @@ mod tests {
     #[test]
     fn answers_require_re() {
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"delivery","id":"m1","ok":true}"#)),
+            code_of(ext(r#"{"v":3,"type":"delivery","id":"m1","ok":true}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
-            code_of(eng(r#"{"v":2,"type":"pong","id":"m1"}"#)),
+            code_of(eng(r#"{"v":3,"type":"pong","id":"m1"}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
             code_of(eng(
-                r#"{"v":2,"type":"welcome","id":"m1","app_version":"1","path_style":"posix"}"#
+                r#"{"v":3,"type":"welcome","id":"m1","app_version":"1","path_style":"posix"}"#
             )),
             Some(ErrorCode::BadMessage)
         );
@@ -1379,7 +1476,7 @@ mod tests {
     fn approval_part_numbers_come_together_and_in_range() {
         let frame = |extra: &str| {
             format!(
-                r#"{{"v":2,"type":"approval","id":"e1","tab":1,"task":"t1","calls":[]{extra}}}"#
+                r#"{{"v":3,"type":"approval","id":"e1","tab":1,"task":"t1","calls":[]{extra}}}"#
             )
         };
         for ok in ["", r#","part":1,"parts":2"#, r#","part":5,"parts":5"#] {
@@ -1409,7 +1506,7 @@ mod tests {
         let frame = |n: usize, extra: &str| {
             let list = vec![failure; n].join(",");
             format!(
-                r#"{{"v":2,"type":"undo_report","id":"e1","re":"u1","task":"t1","restored":0,"failed":[{list}]{extra}}}"#
+                r#"{{"v":3,"type":"undo_report","id":"e1","re":"u1","task":"t1","restored":0,"failed":[{list}]{extra}}}"#
             )
         };
         assert!(eng(&frame(MAX_UNDO_FAILURES_LISTED, r#","more_failed":7"#)).is_ok());
@@ -1427,7 +1524,7 @@ mod tests {
     fn welcome_states_the_path_style() {
         for (style, name) in [(PathStyle::Windows, "windows"), (PathStyle::Posix, "posix")] {
             let frame = format!(
-                r#"{{"v":2,"type":"welcome","id":"w1","re":"p1","app_version":"1","path_style":"{name}"}}"#
+                r#"{{"v":3,"type":"welcome","id":"w1","re":"p1","app_version":"1","path_style":"{name}"}}"#
             );
             let env = eng(&frame).unwrap();
             assert_eq!(
@@ -1447,8 +1544,8 @@ mod tests {
         }
         // Missing or unknown is not a welcome.
         for bad in [
-            r#"{"v":2,"type":"welcome","id":"w1","re":"p1","app_version":"1"}"#,
-            r#"{"v":2,"type":"welcome","id":"w1","re":"p1","app_version":"1","path_style":"dos"}"#,
+            r#"{"v":3,"type":"welcome","id":"w1","re":"p1","app_version":"1"}"#,
+            r#"{"v":3,"type":"welcome","id":"w1","re":"p1","app_version":"1","path_style":"dos"}"#,
         ] {
             assert_eq!(code_of(eng(bad)), Some(ErrorCode::BadMessage), "{bad}");
         }
@@ -1465,7 +1562,7 @@ mod tests {
     #[test]
     fn error_re_is_optional() {
         let env =
-            eng(r#"{"v":2,"type":"error","id":"e1","code":"busy","message":"later"}"#).unwrap();
+            eng(r#"{"v":3,"type":"error","id":"e1","code":"busy","message":"later"}"#).unwrap();
         assert_eq!(
             env.message,
             EngineMessage::Error {
@@ -1479,16 +1576,16 @@ mod tests {
     #[test]
     fn unknown_extra_fields_are_ignored() {
         let env =
-            ext(r#"{"v":2,"type":"stop","id":"m1","task":"t1","future":{"x":[1,2]},"z":null}"#)
+            ext(r#"{"v":3,"type":"stop","id":"m1","task":"t1","future":{"x":[1,2]},"z":null}"#)
                 .unwrap();
         assert_eq!(env.message, ExtensionMessage::Stop { task: "t1".into() });
-        let env = ext(r#"{"v":2,"type":"ping","id":"m1","extra":1}"#).unwrap();
+        let env = ext(r#"{"v":3,"type":"ping","id":"m1","extra":1}"#).unwrap();
         assert_eq!(env.message, ExtensionMessage::Ping {});
     }
 
     #[test]
     fn unknown_fields_in_nested_objects_are_ignored() {
-        let frame = json!({"v":2,"type":"undo_report","id":"m","re":"u","task":"t","restored":1,
+        let frame = json!({"v":3,"type":"undo_report","id":"m","re":"u","task":"t","restored":1,
             "failed":[{"step":2,"path":"C:/a","reason":"changed","extra":true}]})
         .to_string();
         assert!(eng(&frame).is_ok());
@@ -1497,17 +1594,18 @@ mod tests {
     #[test]
     fn missing_required_field_is_bad_message() {
         let cases = [
-            r#"{"v":2,"type":"pair","id":"m"}"#,
-            r#"{"v":2,"type":"pair_proof","id":"m"}"#,
-            r#"{"v":2,"type":"hello","id":"m","ext_version":"1"}"#,
-            r#"{"v":2,"type":"prove","id":"m"}"#,
-            r#"{"v":2,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p"}"#,
-            r#"{"v":2,"type":"chat_closed","id":"m"}"#,
-            r#"{"v":2,"type":"user_message","id":"m","tab":1}"#,
-            r#"{"v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x"}"#,
-            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[],"allow":true}"#,
-            r#"{"v":2,"type":"stop","id":"m"}"#,
-            r#"{"v":2,"type":"undo","id":"m"}"#,
+            r#"{"v":3,"type":"pair","id":"m"}"#,
+            r#"{"v":3,"type":"pair_share","id":"m"}"#,
+            r#"{"v":3,"type":"pair_confirm","id":"m"}"#,
+            r#"{"v":3,"type":"hello","id":"m","ext_version":"1"}"#,
+            r#"{"v":3,"type":"prove","id":"m"}"#,
+            r#"{"v":3,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p"}"#,
+            r#"{"v":3,"type":"chat_closed","id":"m"}"#,
+            r#"{"v":3,"type":"user_message","id":"m","tab":1}"#,
+            r#"{"v":3,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x"}"#,
+            r#"{"v":3,"type":"decision","id":"m","task":"t","calls":[],"allow":true}"#,
+            r#"{"v":3,"type":"stop","id":"m"}"#,
+            r#"{"v":3,"type":"undo","id":"m"}"#,
         ];
         for frame in cases {
             assert_eq!(code_of(ext(frame)), Some(ErrorCode::BadMessage), "{frame}");
@@ -1517,19 +1615,19 @@ mod tests {
     #[test]
     fn wrongly_typed_field_is_bad_message() {
         let cases = [
-            r#"{"v":2,"type":"chat_closed","id":"m","tab":"1"}"#,
-            r#"{"v":2,"type":"chat_closed","id":"m","tab":1.5}"#,
-            r#"{"v":2,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p","state":"sleepy"}"#,
-            r#"{"v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x","complete":"yes"}"#,
-            r#"{"v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":-1,"text":"x","complete":true}"#,
-            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[1],"allow":true,"remember":"once"}"#,
-            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[],"allow":true,"remember":"forever"}"#,
-            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[{"call_id":"c1"}],"allow":true,"remember":"once"}"#,
-            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[{"call_id":"c1","preview":"short"}],"allow":true,"remember":"once"}"#,
-            r#"{"v":2,"type":"decision","id":"m","task":"t","call_ids":["c1"],"allow":true,"remember":"once"}"#,
-            r#"{"v":2,"type":"delivery","id":"m","re":"x","ok":true,"error":5}"#,
-            r#"{"v":2,"type":"undo","id":"m","task":"t","step":"2"}"#,
-            r#"{"v":2,"type":"stop","id":"m","task":null}"#,
+            r#"{"v":3,"type":"chat_closed","id":"m","tab":"1"}"#,
+            r#"{"v":3,"type":"chat_closed","id":"m","tab":1.5}"#,
+            r#"{"v":3,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p","state":"sleepy"}"#,
+            r#"{"v":3,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x","complete":"yes"}"#,
+            r#"{"v":3,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":-1,"text":"x","complete":true}"#,
+            r#"{"v":3,"type":"decision","id":"m","task":"t","calls":[1],"allow":true,"remember":"once"}"#,
+            r#"{"v":3,"type":"decision","id":"m","task":"t","calls":[],"allow":true,"remember":"forever"}"#,
+            r#"{"v":3,"type":"decision","id":"m","task":"t","calls":[{"call_id":"c1"}],"allow":true,"remember":"once"}"#,
+            r#"{"v":3,"type":"decision","id":"m","task":"t","calls":[{"call_id":"c1","preview":"short"}],"allow":true,"remember":"once"}"#,
+            r#"{"v":3,"type":"decision","id":"m","task":"t","call_ids":["c1"],"allow":true,"remember":"once"}"#,
+            r#"{"v":3,"type":"delivery","id":"m","re":"x","ok":true,"error":5}"#,
+            r#"{"v":3,"type":"undo","id":"m","task":"t","step":"2"}"#,
+            r#"{"v":3,"type":"stop","id":"m","task":null}"#,
         ];
         for frame in cases {
             assert_eq!(code_of(ext(frame)), Some(ErrorCode::BadMessage), "{frame}");
@@ -1538,7 +1636,7 @@ mod tests {
 
     #[test]
     fn send_text_carries_seq() {
-        let env = eng(r#"{"v":2,"type":"send_text","id":"e1","tab":2,"task":"t1","seq":3,"text":"[galamay results]"}"#)
+        let env = eng(r#"{"v":3,"type":"send_text","id":"e1","tab":2,"task":"t1","seq":3,"text":"[galamay results]"}"#)
             .unwrap();
         assert_eq!(
             env.message,
@@ -1564,14 +1662,14 @@ mod tests {
             r#","seq":true"#,
         ] {
             let frame = format!(
-                r#"{{"v":2,"type":"send_text","id":"e1","tab":2,"task":"t1","text":"x"{seq}}}"#
+                r#"{{"v":3,"type":"send_text","id":"e1","tab":2,"task":"t1","text":"x"{seq}}}"#
             );
             assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage), "{frame}");
         }
     }
 
     fn cards_frame(card: &str) -> String {
-        format!(r#"{{"v":2,"type":"cards","id":"e1","tab":2,"task":"t1","cards":[{card}]}}"#)
+        format!(r#"{{"v":3,"type":"cards","id":"e1","tab":2,"task":"t1","cards":[{card}]}}"#)
     }
 
     #[test]
@@ -1585,9 +1683,32 @@ mod tests {
         };
         assert_eq!(cards[0].detail, None);
         assert_eq!(cards[0].raw, None);
+        assert_eq!(cards[0].paths, None);
         let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
         assert!(again["cards"][0].get("detail").is_none());
         assert!(again["cards"][0].get("raw").is_none());
+        assert!(again["cards"][0].get("paths").is_none());
+    }
+
+    #[test]
+    fn card_paths_are_strings_when_present() {
+        let env = eng(&cards_frame(
+            r#"{"id":"t1:3:c1","call_id":"c1","tool":"fs.move","summary":"s","status":"waiting","reversible":true,"paths":["C:/a","C:/b"]}"#,
+        ))
+        .unwrap();
+        let EngineMessage::Cards { cards, .. } = &env.message else {
+            panic!("not cards");
+        };
+        assert_eq!(
+            cards[0].paths.as_deref(),
+            Some(&["C:/a".to_owned(), "C:/b".to_owned()][..])
+        );
+        for bad in [r#""C:/a""#, "[1]", r#"{"a":"b"}"#] {
+            let frame = cards_frame(&format!(
+                r#"{{"id":"t1:3:c1","call_id":"c1","tool":"fs.move","summary":"s","status":"waiting","reversible":true,"paths":{bad}}}"#
+            ));
+            assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage), "{bad}");
+        }
     }
 
     #[test]
@@ -1617,7 +1738,7 @@ mod tests {
         let full = json!({"call_id":"c1","tool":"fs.delete","summary":"s","risk":"delete","reversible":true,
             "reason":"r","effects":[{"op":"delete","path":"C:/a"}],"preview":PREVIEW});
         let frame = |preview: &Value| {
-            json!({"v":2,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[preview]})
+            json!({"v":3,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[preview]})
                 .to_string()
         };
         assert!(eng(&frame(&full)).is_ok());
@@ -1663,7 +1784,7 @@ mod tests {
             if let Some(c) = c {
                 call["contents"] = c.clone();
             }
-            json!({"v":2,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[call]})
+            json!({"v":3,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[call]})
                 .to_string()
         };
         let env = eng(&frame(Some(&contents))).unwrap();
@@ -1688,43 +1809,71 @@ mod tests {
         let n = PREVIEW;
         assert!(
             ext(&format!(
-                r#"{{"v":2,"type":"pair","id":"m","nonce":"{n}"}}"#
+                r#"{{"v":3,"type":"pair","id":"m","nonce":"{n}"}}"#
             ))
             .is_ok()
         );
         assert!(
             ext(&format!(
-                r#"{{"v":2,"type":"pair_proof","id":"m","proof":"{n}"}}"#
+                r#"{{"v":3,"type":"pair_share","id":"m","share":"{n}"}}"#
+            ))
+            .is_ok()
+        );
+        let t = format!("{n}{n}");
+        let t = &t[..86];
+        assert!(
+            ext(&format!(
+                r#"{{"v":3,"type":"pair_confirm","id":"m","confirm":"{t}"}}"#
+            ))
+            .is_ok()
+        );
+        assert!(
+            eng(&format!(
+                r#"{{"v":3,"type":"pair_reply","id":"e","re":"m","share":"{n}"}}"#
             ))
             .is_ok()
         );
         assert!(
             ext(&format!(
-                r#"{{"v":2,"type":"hello","id":"m","nonce":"{n}","ext_version":"1"}}"#
+                r#"{{"v":3,"type":"hello","id":"m","nonce":"{n}","ext_version":"1"}}"#
             ))
             .is_ok()
         );
         assert!(
             ext(&format!(
-                r#"{{"v":2,"type":"prove","id":"m","proof":"{n}"}}"#
+                r#"{{"v":3,"type":"prove","id":"m","proof":"{n}"}}"#
             ))
             .is_ok()
         );
         assert!(
             eng(&format!(
-                r#"{{"v":2,"type":"pair_challenge","id":"e","re":"m","nonce":"{n}"}}"#
+                r#"{{"v":3,"type":"pair_challenge","id":"e","re":"m","nonce":"{n}"}}"#
             ))
             .is_ok()
         );
         assert!(
             eng(&format!(
-                r#"{{"v":2,"type":"paired","id":"e","re":"m","proof":"{n}","token":"{n}"}}"#
+                r#"{{"v":3,"type":"paired","id":"e","re":"m","confirm":"{t}"}}"#
             ))
             .is_ok()
         );
+        // The version 2 `paired` shape is refused.
+        assert_eq!(
+            code_of(eng(&format!(
+                r#"{{"v":3,"type":"paired","id":"e","re":"m","proof":"{n}","token":"{n}"}}"#
+            ))),
+            Some(ErrorCode::BadMessage)
+        );
+        // A tag must be exactly 86 characters, canonical.
+        let mut spare = t[..85].to_owned();
+        spare.push('B');
+        for bad in [&t[..85], n, spare.as_str(), &format!("{t}A")] {
+            let frame = format!(r#"{{"v":3,"type":"pair_confirm","id":"m","confirm":"{bad}"}}"#);
+            assert_eq!(code_of(ext(&frame)), Some(ErrorCode::BadMessage), "{frame}");
+        }
         assert!(
             eng(&format!(
-                r#"{{"v":2,"type":"challenge","id":"e","re":"m","nonce":"{n}","proof":"{n}"}}"#
+                r#"{{"v":3,"type":"challenge","id":"e","re":"m","nonce":"{n}","proof":"{n}"}}"#
             ))
             .is_ok()
         );
@@ -1733,21 +1882,22 @@ mod tests {
         let plus = format!("{}+", &n[..42]);
         for bad in [short, padded.as_str(), plus.as_str(), ""] {
             for frame in [
-                format!(r#"{{"v":2,"type":"pair","id":"m","nonce":"{bad}"}}"#),
-                format!(r#"{{"v":2,"type":"prove","id":"m","proof":"{bad}"}}"#),
-                format!(r#"{{"v":2,"type":"hello","id":"m","nonce":"{bad}","ext_version":"1"}}"#),
+                format!(r#"{{"v":3,"type":"pair","id":"m","nonce":"{bad}"}}"#),
+                format!(r#"{{"v":3,"type":"pair_share","id":"m","share":"{bad}"}}"#),
+                format!(r#"{{"v":3,"type":"prove","id":"m","proof":"{bad}"}}"#),
+                format!(r#"{{"v":3,"type":"hello","id":"m","nonce":"{bad}","ext_version":"1"}}"#),
             ] {
                 assert_eq!(code_of(ext(&frame)), Some(ErrorCode::BadMessage), "{frame}");
             }
         }
-        // The first version's fields are not accepted under version 2.
+        // Earlier versions' fields are not accepted under version 3.
         assert_eq!(
-            code_of(ext(r#"{"v":2,"type":"pair","id":"m","code":"123456"}"#)),
+            code_of(ext(r#"{"v":3,"type":"pair","id":"m","code":"123456"}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
             code_of(ext(
-                r#"{"v":2,"type":"hello","id":"m","token":"t","ext_version":"1"}"#
+                r#"{"v":3,"type":"hello","id":"m","token":"t","ext_version":"1"}"#
             )),
             Some(ErrorCode::BadMessage)
         );
@@ -1755,7 +1905,7 @@ mod tests {
 
     #[test]
     fn assistant_done_carries_exactly_one_of_text_and_oversize() {
-        let base = r#""v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"complete":true"#;
+        let base = r#""v":3,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"complete":true"#;
         assert!(ext(&format!(r#"{{{base},"text":"x"}}"#)).is_ok());
         let env = ext(&format!(
             r#"{{{base},"oversize":{{"chars":250000,"limit":170000}}}}"#
@@ -1810,7 +1960,7 @@ mod tests {
     #[test]
     fn decision_carries_calls_with_their_previews() {
         let frame = format!(
-            r#"{{"v":2,"type":"decision","id":"m","task":"t","calls":[{{"call_id":"c1","preview":"{PREVIEW}"}}],"allow":true,"remember":"once"}}"#
+            r#"{{"v":3,"type":"decision","id":"m","task":"t","calls":[{{"call_id":"c1","preview":"{PREVIEW}"}}],"allow":true,"remember":"once"}}"#
         );
         let env = ext(&frame).unwrap();
         let ExtensionMessage::Decision { calls, .. } = &env.message else {
@@ -1824,10 +1974,10 @@ mod tests {
         let field = chat.map(|c| format!(r#""chat":{c},"#)).unwrap_or_default();
         [
             format!(
-                r#"{{"v":2,"type":"chat_ready","id":"m","tab":1,{field}"provider":"p","state":"ready"}}"#
+                r#"{{"v":3,"type":"chat_ready","id":"m","tab":1,{field}"provider":"p","state":"ready"}}"#
             ),
             format!(
-                r#"{{"v":2,"type":"assistant_done","id":"m","tab":1,{field}"turn":1,"text":"x","complete":true}}"#
+                r#"{{"v":3,"type":"assistant_done","id":"m","tab":1,{field}"turn":1,"text":"x","complete":true}}"#
             ),
         ]
     }
@@ -1892,7 +2042,7 @@ mod tests {
     }
 
     fn approval_with(effect: Value) -> String {
-        json!({"v":2,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[{"call_id":"c1",
+        json!({"v":3,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[{"call_id":"c1",
             "tool":"fs.move","summary":"s","risk":"write","reversible":true,"reason":"r",
             "effects":[effect],"preview":PREVIEW}]})
         .to_string()
@@ -1955,15 +2105,15 @@ mod tests {
 
     #[test]
     fn turn_counts_from_one() {
-        let frame = r#"{"v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":0,"text":"x","complete":true}"#;
+        let frame = r#"{"v":3,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":0,"text":"x","complete":true}"#;
         assert_eq!(code_of(ext(frame)), Some(ErrorCode::BadMessage));
     }
 
     #[test]
     fn optional_fields_may_be_absent_or_null() {
-        assert!(ext(r#"{"v":2,"type":"undo","id":"m","task":"t"}"#).is_ok());
-        assert!(ext(r#"{"v":2,"type":"undo","id":"m","task":"t","step":null}"#).is_ok());
-        assert!(ext(r#"{"v":2,"type":"delivery","id":"m","re":"s","ok":false}"#).is_ok());
+        assert!(ext(r#"{"v":3,"type":"undo","id":"m","task":"t"}"#).is_ok());
+        assert!(ext(r#"{"v":3,"type":"undo","id":"m","task":"t","step":null}"#).is_ok());
+        assert!(ext(r#"{"v":3,"type":"delivery","id":"m","re":"s","ok":false}"#).is_ok());
     }
 
     #[test]
@@ -1984,7 +2134,7 @@ mod tests {
     #[test]
     fn oversized_frame_closes_the_connection() {
         let frame = format!(
-            r#"{{"v":2,"type":"user_message","id":"m","tab":1,"text":"{}"}}"#,
+            r#"{{"v":3,"type":"user_message","id":"m","tab":1,"text":"{}"}}"#,
             "a".repeat(MAX_FRAME_BYTES)
         );
         let err = ext(&frame).unwrap_err();
@@ -1995,7 +2145,7 @@ mod tests {
     #[test]
     fn deeply_nested_frame_is_rejected_without_overflow() {
         let frame = format!(
-            r#"{{"v":2,"type":"ping","id":"m","x":{}{}}}"#,
+            r#"{{"v":3,"type":"ping","id":"m","x":{}{}}}"#,
             "[".repeat(10_000),
             "]".repeat(10_000)
         );
@@ -2017,7 +2167,7 @@ mod tests {
         let value: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
         assert_eq!(
             value,
-            json!({"v":2,"id":"e1","type":"task_state","tab":3,"task":"t1","state":"waiting_approval"})
+            json!({"v":3,"id":"e1","type":"task_state","tab":3,"task":"t1","state":"waiting_approval"})
         );
     }
 
@@ -2034,7 +2184,7 @@ mod tests {
         let back = decode::<ExtensionMessage>(&encode(&env).unwrap()).unwrap();
         assert_eq!(back, env);
         let ping = Envelope::new(MessageId::new("p").unwrap(), ExtensionMessage::Ping {});
-        assert_eq!(encode(&ping).unwrap(), r#"{"v":2,"id":"p","type":"ping"}"#);
+        assert_eq!(encode(&ping).unwrap(), r#"{"v":3,"id":"p","type":"ping"}"#);
     }
 
     #[test]
@@ -2043,8 +2193,11 @@ mod tests {
             ExtensionMessage::Pair {
                 nonce: Bytes32::new([0; 32]),
             },
-            ExtensionMessage::PairProof {
-                proof: Bytes32::new([1; 32]),
+            ExtensionMessage::PairShare {
+                share: Bytes32::new([1; 32]),
+            },
+            ExtensionMessage::PairConfirm {
+                confirm: Bytes64::new([1; 64]),
             },
             ExtensionMessage::Prove {
                 proof: Bytes32::new([1; 32]),
@@ -2056,13 +2209,24 @@ mod tests {
             assert_eq!(tag, json!(m.type_name()));
             assert!(ExtensionMessage::TYPES.contains(&m.type_name()));
         }
-        let e = EngineMessage::Pong {
-            re: MessageId::new("p").unwrap(),
-        };
-        assert_eq!(
-            serde_json::to_value(&e).unwrap()["type"],
-            json!(e.type_name())
-        );
+        let re = || MessageId::new("p").unwrap();
+        for e in [
+            EngineMessage::Pong { re: re() },
+            EngineMessage::PairReply {
+                re: re(),
+                share: Bytes32::new([2; 32]),
+            },
+            EngineMessage::Paired {
+                re: re(),
+                confirm: Bytes64::new([2; 64]),
+            },
+        ] {
+            assert_eq!(
+                serde_json::to_value(&e).unwrap()["type"],
+                json!(e.type_name())
+            );
+            assert!(EngineMessage::TYPES.contains(&e.type_name()));
+        }
     }
 
     #[test]

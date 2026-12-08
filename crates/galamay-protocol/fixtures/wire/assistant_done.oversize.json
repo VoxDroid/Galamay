@@ -1,1 +1,1 @@
-{ "v": 2, "type": "assistant_done", "id": "x12", "tab": 1742, "chat": "6751e2b0-4c1d-8a3f-chat", "turn": 2, "oversize": { "chars": 250000, "limit": 170000 }, "complete": true }
+{ "v": 3, "type": "assistant_done", "id": "x12", "tab": 1742, "chat": "6751e2b0-4c1d-8a3f-chat", "turn": 2, "oversize": { "chars": 250000, "limit": 170000 }, "complete": true }

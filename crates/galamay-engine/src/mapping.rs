@@ -9,7 +9,7 @@ use galamay_protocol::parse::Call;
 use galamay_protocol::text::{ResultStatus, ToolResult, results_message};
 use galamay_protocol::wire::{
     Bytes32, CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp,
-    FolderContents, Risk,
+    FolderContents, MAX_CARD_PATH_CHARS, MAX_CARD_PATHS, Risk,
 };
 
 /// Longest card detail text, in characters. Cards go to the side panel,
@@ -18,8 +18,9 @@ pub(crate) const MAX_DETAIL_CHARS: usize = 4000;
 /// Longest `raw` text of a card, in characters (an `fs.write` call can carry
 /// megabytes of content).
 pub(crate) const MAX_RAW_CHARS: usize = 4000;
-/// Longest summary, in characters.
-pub(crate) const MAX_SUMMARY_CHARS: usize = 500;
+/// Longest summary, in characters: the node's own bound, so a summary is
+/// never cut by the engine.
+pub(crate) const MAX_SUMMARY_CHARS: usize = galamay_node::PREVIEW_TEXT_CHARS;
 
 /// Cuts `s` to at most `max` characters; a cut text ends with an ellipsis.
 pub(crate) fn clip(s: &str, max: usize) -> String {
@@ -117,13 +118,15 @@ pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
     if effects.is_empty() {
         return None;
     }
+    // Summary and reason are passed on exactly as the node wrote them; one
+    // beyond the node's bound fails `preview_fits` instead of being cut.
     let mut pv = CallPreview {
         call_id: p.call_id.clone(),
         tool: p.tool.clone(),
-        summary: clip(&p.summary, MAX_SUMMARY_CHARS),
+        summary: p.summary.clone(),
         risk,
         reversible: p.reversible,
-        reason: clip(&p.reason, MAX_DETAIL_CHARS),
+        reason: p.reason.clone(),
         effects,
         preview: Bytes32::new([0; 32]),
         contents: p.contents.as_ref().map(contents),
@@ -195,14 +198,37 @@ pub(crate) fn new_card(id: String, call: &Call) -> Card {
         summary: clip(&call.tool, MAX_SUMMARY_CHARS),
         status: CardStatus::Waiting,
         reversible: false,
+        paths: None,
         detail: None,
         raw: Some(raw(call)),
     }
 }
 
-/// Updates a card with the node's plan.
+/// The paths of a plan's effects as its approval preview shows them, in the
+/// order of its effects, `from` before `to` (section 3, `Card.paths`).
+/// `None` when the plan names no path, or when the paths break the card's
+/// limits: they are never cut.
+pub(crate) fn card_paths(p: &Planned) -> Option<Vec<String>> {
+    let effects = p.effects.iter().map(effect).collect::<Option<Vec<_>>>()?;
+    let paths: Vec<String> = effects
+        .into_iter()
+        .flat_map(|e| [e.path, e.from, e.to])
+        .flatten()
+        .collect();
+    let fits = !paths.is_empty()
+        && paths.len() <= MAX_CARD_PATHS
+        && paths
+            .iter()
+            .all(|s| s.chars().count() <= MAX_CARD_PATH_CHARS);
+    fits.then_some(paths)
+}
+
+/// Updates a card with the node's plan. The summary is the node's, unchanged
+/// (it is cut in the middle only if it breaks the node's own bound, which
+/// the node never does).
 pub(crate) fn apply_plan(card: &mut Card, p: &Planned) {
-    card.summary = clip(&p.summary, MAX_SUMMARY_CHARS);
+    card.summary = crate::frames::clip_middle(&p.summary, MAX_SUMMARY_CHARS);
+    card.paths = card_paths(p);
     card.reversible = p.reversible;
     card.status = plan_status(p.verdict);
     card.detail = match p.verdict {

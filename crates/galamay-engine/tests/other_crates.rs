@@ -21,13 +21,13 @@ fn protocol_accepts_every_effect_op_the_spec_lists() {
         "delete",
     ] {
         let frame = format!(
-            r#"{{"v":2,"type":"approval","id":"e1","tab":1,"task":"t1","calls":[{{"call_id":"c1","tool":"fs.read","summary":"s","risk":"write","reversible":true,"reason":"r","preview":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","effects":[{{"op":"{op}","path":"C:/a"}}]}}]}}"#
+            r#"{{"v":3,"type":"approval","id":"e1","tab":1,"task":"t1","calls":[{{"call_id":"c1","tool":"fs.read","summary":"s","risk":"write","reversible":true,"reason":"r","preview":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","effects":[{{"op":"{op}","path":"C:/a"}}]}}]}}"#
         );
         assert!(decode::<EngineMessage>(&frame).is_ok(), "{op}");
     }
     for op in ["copy", "move"] {
         let frame = format!(
-            r#"{{"v":2,"type":"approval","id":"e1","tab":1,"task":"t1","calls":[{{"call_id":"c1","tool":"fs.move","summary":"s","risk":"write","reversible":true,"reason":"r","preview":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","effects":[{{"op":"{op}","from":"C:/a","to":"C:/b"}}]}}]}}"#
+            r#"{{"v":3,"type":"approval","id":"e1","tab":1,"task":"t1","calls":[{{"call_id":"c1","tool":"fs.move","summary":"s","risk":"write","reversible":true,"reason":"r","preview":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","effects":[{{"op":"{op}","from":"C:/a","to":"C:/b"}}]}}]}}"#
         );
         assert!(decode::<EngineMessage>(&frame).is_ok(), "{op}");
     }

@@ -8,17 +8,24 @@
 //!
 //! Each connection runs in its own task: a reader that decodes frames and a
 //! writer fed by a bounded queue. `ping` and the messages of the pairing and
-//! session exchanges (`pair`, `pair_proof`, `hello`, `prove`) are answered by
-//! the connection itself, each only at its place; every other message goes
-//! to the core in order, and only after `welcome`.
+//! session exchanges (`pair`, `pair_share`, `pair_confirm`, `hello`,
+//! `prove`) are answered by the connection itself, each only at its place
+//! and at most once per connection; every other message goes to the core in
+//! order, and only after `welcome`.
+//!
+//! The connection table (`shared::ConnTable`) knows whether each connection
+//! is idle, in an exchange or the session: only idle connections are closed
+//! to make room, and an exchange has ten seconds.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use galamay_protocol::auth::{Keys, Party, Role as PairRole};
+use galamay_protocol::text::shown;
 use galamay_protocol::wire::{
-    Bytes32, EngineMessage, Envelope, ErrorCode, ExtensionMessage, MAX_FRAME_BYTES, MessageId,
-    PathStyle, WireMessage as _, decode,
+    Bytes32, Bytes64, EngineMessage, Envelope, ErrorCode, ExtensionMessage, MAX_FRAME_BYTES,
+    MessageId, PathStyle, WireMessage as _, decode,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -29,13 +36,16 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-use crate::config::IDLE_TIMEOUT;
+use crate::config::{EXCHANGE_TIMEOUT, IDLE_TIMEOUT, MAX_REFUSALS};
 use crate::core::CoreMsg;
 use crate::events::EngineEvent;
 use crate::mapping::clip;
-use crate::pairing::{ClosedWhy, Exchange, PairResult};
-use crate::secure::new_nonce;
-use crate::shared::{KILL_SHUTDOWN, KILL_SLOW, Kill, Outbound, Shared};
+use crate::pairing::{ClosedWhy, Exchange, Failed};
+use crate::secure::{new_nonce, new_scalar_seed};
+use crate::shared::{
+    Admission, Bucket, KILL_EVICTED, KILL_PAIR_BUSY, KILL_SHUTDOWN, KILL_SLOW, Kill, Outbound,
+    Phase, Shared,
+};
 
 /// The only path the link serves (section 2).
 pub const LINK_PATH: &str = "/link";
@@ -197,14 +207,20 @@ pub(crate) async fn accept_loop(
         if !peer.ip().is_loopback() {
             continue; // cannot happen on a 127.0.0.1 socket; refuse anyway
         }
-        let admitted = shared
-            .conns()
-            .admit(shared.now(), shared.limits.max_connections);
-        let Some((id, kill)) = admitted else {
-            continue; // dropping the stream closes it
-        };
+        let admitted =
+            shared
+                .conns()
+                .admit(shared.now(), shared.limits.max_connections, MAX_REFUSALS);
         let _ = tcp.set_nodelay(true);
-        tokio::spawn(serve(shared.clone(), core_tx.clone(), tcp, id, kill));
+        match admitted {
+            Admission::Admitted(id, kill) => {
+                tokio::spawn(serve(shared.clone(), core_tx.clone(), tcp, id, kill));
+            }
+            Admission::Refuse => {
+                tokio::spawn(refuse(shared.clone(), tcp));
+            }
+            Admission::Drop => {} // dropping the stream closes it
+        }
         if *shutdown.borrow() {
             break;
         }
@@ -226,10 +242,78 @@ pub(crate) async fn reaper(
             _ = shutdown.changed() => break,
         }
         let now = shared.now();
-        shared
-            .conns()
-            .reap(now, IDLE_TIMEOUT, shared.limits.unauthenticated_lifetime);
+        shared.conns().reap(
+            now,
+            IDLE_TIMEOUT,
+            shared.limits.unauthenticated_lifetime,
+            EXCHANGE_TIMEOUT,
+        );
     }
+}
+
+/// Counts a refusal as answered when its task ends, however it ends.
+struct Refusing {
+    shared: Arc<Shared>,
+}
+
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        self.shared.conns().refused();
+    }
+}
+
+/// Answers a newcomer that found no idle connection to replace: its upgrade
+/// is checked and answered as usual, then it is closed at once with code
+/// 1013, so the extension sees "too many connections" and moves on.
+async fn refuse(shared: Arc<Shared>, mut tcp: TcpStream) {
+    let _guard = Refusing {
+        shared: shared.clone(),
+    };
+    let upgraded =
+        tokio::time::timeout(shared.limits.handshake_timeout, upgrade(&shared, &mut tcp)).await;
+    let Ok(Some((_, rest))) = upgraded else {
+        return;
+    };
+    let ws = WebSocketStream::from_partially_read(tcp, rest, Role::Server, Some(ws_config())).await;
+    let (mut sink, _stream) = ws.split();
+    let frame = CloseFrame {
+        code: KILL_EVICTED.code.into(),
+        reason: KILL_EVICTED.reason.into(),
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = sink.send(Message::Close(Some(frame))).await;
+        let _ = sink.close().await;
+    })
+    .await;
+}
+
+/// Reads the upgrade request and answers it: `403` unless every rule of
+/// section 2 holds, `101` otherwise. Returns the accepted origin and any
+/// bytes read past the request.
+async fn upgrade(shared: &Shared, tcp: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    let (head, rest) = read_head(tcp).await?;
+    let paired = shared.pairing().paired_origin().map(str::to_owned);
+    let accepted = match check_upgrade(&head, shared.port, paired.as_deref()) {
+        Ok(a) => a,
+        Err(_) => {
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                let _ = tcp.write_all(FORBIDDEN).await;
+                let _ = tcp.shutdown().await;
+            })
+            .await;
+            return None;
+        }
+    };
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        accepted.accept_key
+    );
+    let wrote =
+        tokio::time::timeout(Duration::from_secs(5), tcp.write_all(response.as_bytes())).await;
+    if !matches!(wrote, Ok(Ok(()))) {
+        return None;
+    }
+    Some((accepted.origin, rest))
 }
 
 /// Removes the connection from the table when its task ends, however it
@@ -245,39 +329,6 @@ impl Drop for Registration {
     }
 }
 
-/// A token bucket in real time: the message rate limit is a defense, not a
-/// protocol rule, so it does not use the injectable clock.
-struct Bucket {
-    tokens: f64,
-    burst: f64,
-    per_sec: f64,
-    last: Instant,
-}
-
-impl Bucket {
-    fn new(burst: u32, per_sec: u32) -> Self {
-        Self {
-            tokens: f64::from(burst),
-            burst: f64::from(burst),
-            per_sec: f64::from(per_sec),
-            last: Instant::now(),
-        }
-    }
-
-    fn take(&mut self) -> bool {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last).as_secs_f64();
-        self.last = now;
-        self.tokens = (self.tokens + dt * self.per_sec).min(self.burst);
-        if self.tokens >= 1.0 {
-            self.tokens -= 1.0;
-            true
-        } else {
-            false
-        }
-    }
-}
-
 const CLOSE_POLICY: u16 = 1008;
 
 enum Flow {
@@ -287,10 +338,13 @@ enum Flow {
 
 /// Where a connection is in the exchanges of section 2.
 enum Stage {
-    /// No exchange open: `pair`, `hello` and `ping` are accepted.
+    /// No exchange open: `pair` (once), `hello` (once) and `ping` are
+    /// accepted.
     Fresh,
-    /// `pair_challenge` sent; only `pair_proof` (or `ping`) may follow.
-    PairChallenged(Exchange),
+    /// `pair_challenge` sent; only `pair_share` (or `ping`) may follow.
+    PairOpen(Exchange),
+    /// `pair_reply` sent; only `pair_confirm` (or `ping`) may follow.
+    PairShared { serial: u64, keys: Box<Keys> },
     /// `challenge` sent; only `prove` (or `ping`) may follow.
     HelloChallenged { ex: Exchange, ext_version: String },
     /// `welcome` sent: the session is open.
@@ -302,6 +356,20 @@ const OUT_OF_PLACE: Kill = Kill {
     reason: "message not allowed at this point of the exchange",
 };
 
+const PAIRING_FAILED: Kill = Kill {
+    code: CLOSE_POLICY,
+    reason: "pairing failed",
+};
+
+const INTERNAL: Kill = Kill {
+    code: 1011,
+    reason: "internal error",
+};
+
+/// Draws for a nonzero scalar before giving up. One draw in 2^252 is zero,
+/// so a second draw is already never needed in practice.
+const SCALAR_DRAWS: usize = 4;
+
 struct Conn {
     shared: Arc<Shared>,
     core_tx: mpsc::Sender<CoreMsg>,
@@ -309,6 +377,10 @@ struct Conn {
     origin: String,
     out: mpsc::Sender<Outbound>,
     stage: Stage,
+    /// This connection has begun its one pairing exchange.
+    pair_used: bool,
+    /// This connection has begun its one session exchange.
+    hello_used: bool,
 }
 
 impl Conn {
@@ -353,7 +425,8 @@ impl Conn {
                         reason: "frame is not a JSON message of at most 1 MiB",
                     });
                 };
-                if !self.error(e.reply_to().cloned(), code, e.to_string()) {
+                // The decoder's message can quote the peer's text.
+                if !self.error(e.reply_to().cloned(), code, shown(&e.to_string())) {
                     return Flow::Close(KILL_SLOW);
                 }
                 if !self.authed() {
@@ -374,7 +447,8 @@ impl Conn {
                 Flow::Continue
             }
             m @ (ExtensionMessage::Pair { .. }
-            | ExtensionMessage::PairProof { .. }
+            | ExtensionMessage::PairShare { .. }
+            | ExtensionMessage::PairConfirm { .. }
             | ExtensionMessage::Hello { .. }
             | ExtensionMessage::Prove { .. }) => self.on_exchange(id, m).await,
             other => {
@@ -415,11 +489,16 @@ impl Conn {
     async fn on_exchange(&mut self, id: MessageId, m: ExtensionMessage) -> Flow {
         let stage = std::mem::replace(&mut self.stage, Stage::Fresh);
         match (stage, m) {
-            (Stage::Fresh, ExtensionMessage::Pair { nonce }) => self.on_pair(id, *nonce.bytes()),
-            (Stage::PairChallenged(ex), ExtensionMessage::PairProof { proof }) => {
-                self.on_pair_proof(id, &ex, proof.bytes())
+            (Stage::Fresh, ExtensionMessage::Pair { nonce }) if !self.pair_used => {
+                self.on_pair(id, *nonce.bytes())
             }
-            (Stage::Fresh, ExtensionMessage::Hello { nonce, ext_version }) => {
+            (Stage::PairOpen(ex), ExtensionMessage::PairShare { share }) => {
+                self.on_pair_share(id, &ex, share.bytes())
+            }
+            (Stage::PairShared { serial, keys }, ExtensionMessage::PairConfirm { confirm }) => {
+                self.on_pair_confirm(id, serial, &keys, confirm.bytes())
+            }
+            (Stage::Fresh, ExtensionMessage::Hello { nonce, ext_version }) if !self.hello_used => {
                 self.on_hello(id, *nonce.bytes(), &ext_version)
             }
             (Stage::HelloChallenged { ex, ext_version }, ExtensionMessage::Prove { proof }) => {
@@ -450,82 +529,193 @@ impl Conn {
         }
     }
 
+    fn set_phase(&self, phase: Phase) {
+        self.shared.conns().set_phase(self.id, phase);
+    }
+
+    fn closed_event(&self, why: ClosedWhy) {
+        if why != ClosedWhy::NoneActive {
+            self.shared.emit(EngineEvent::PairingClosed {
+                reason: why.message().into(),
+            });
+        }
+    }
+
     /// `pair`: is pairing open here? Nothing about the code is involved, so
-    /// this never counts as an attempt.
+    /// this never counts as an attempt. Rate-limited for the whole engine.
     fn on_pair(&mut self, id: MessageId, ne: [u8; 32]) -> Flow {
+        self.pair_used = true;
+        if !self.shared.take_pair_token() {
+            let _ = self.error(
+                Some(id),
+                ErrorCode::Busy,
+                "Too many pairing requests. Try again in a moment.",
+            );
+            return Flow::Close(KILL_PAIR_BUSY);
+        }
         let now = self.shared.now();
         let query = self.shared.pairing().query(now);
         if let Err(why) = query {
-            if why != ClosedWhy::NoneActive {
-                self.shared.emit(EngineEvent::PairingClosed {
-                    reason: why.message().into(),
-                });
-            }
+            self.closed_event(why);
             return Self::keep(self.error(Some(id), ErrorCode::PairingClosed, why.message()));
         }
         let ng = match new_nonce() {
             Ok(n) => n,
             Err(e) => {
-                return Self::keep(self.error(
+                let _ = self.error(
                     Some(id),
                     ErrorCode::Internal,
                     format!("Pairing did not start: {e}"),
-                ));
+                );
+                return Flow::Close(INTERNAL);
             }
         };
-        self.stage = Stage::PairChallenged(Exchange {
+        self.stage = Stage::PairOpen(Exchange {
             port: self.shared.port,
             ne,
             ng,
         });
+        self.set_phase(Phase::Exchange { since: now });
         Self::keep(self.send(EngineMessage::PairChallenge {
             re: id,
             nonce: Bytes32::new(ng),
         }))
     }
 
-    fn on_pair_proof(&mut self, id: MessageId, ex: &Exchange, proof: &[u8; 32]) -> Flow {
+    /// `pair_share`: counts an attempt first, then runs the engine's side of
+    /// CPace and answers with its share. Its tag waits until the
+    /// extension's has been checked.
+    fn on_pair_share(&mut self, id: MessageId, ex: &Exchange, share: &[u8; 32]) -> Flow {
         let now = self.shared.now();
-        let result = self.shared.pairing().attempt(proof, ex, &self.origin, now);
-        let ok = match result {
-            Ok(PairResult::Paired { token, proof }) => {
+        let begun = self.shared.pairing().begin_attempt(now);
+        let attempt = match begun {
+            Ok(a) => a,
+            Err(why) => {
+                self.closed_event(why);
+                let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
+                return Flow::Close(PAIRING_FAILED);
+            }
+        };
+        let mut party = None;
+        for _ in 0..SCALAR_DRAWS {
+            let seed = match new_scalar_seed() {
+                Ok(s) => s,
+                Err(e) => {
+                    let failed = self.shared.pairing().fail_attempt(attempt.serial, now);
+                    if let Failed::Closed(why) = failed {
+                        self.closed_event(why);
+                    }
+                    let _ = self.error(
+                        Some(id),
+                        ErrorCode::Internal,
+                        format!("Pairing did not finish: {e}"),
+                    );
+                    return Flow::Close(INTERNAL);
+                }
+            };
+            party = Party::new(
+                PairRole::Engine,
+                &attempt.code,
+                &self.origin,
+                ex.port,
+                &ex.ne,
+                &ex.ng,
+                &seed,
+            );
+            if party.is_some() {
+                break;
+            }
+        }
+        let keys = party.as_ref().and_then(|p| p.finish(share));
+        let (Some(party), Some(keys)) = (party, keys) else {
+            // A share that must be refused: the attempt stays counted and
+            // failed.
+            let failed = self.shared.pairing().fail_attempt(attempt.serial, now);
+            if let Failed::Closed(why) = failed {
+                self.closed_event(why);
+            }
+            let _ = self.error(
+                Some(id),
+                ErrorCode::BadMessage,
+                "The share is not a valid ristretto255 point, is the identity, or is the engine's own.",
+            );
+            return Flow::Close(PAIRING_FAILED);
+        };
+        self.stage = Stage::PairShared {
+            serial: attempt.serial,
+            keys: Box::new(keys),
+        };
+        Self::keep(self.send(EngineMessage::PairReply {
+            re: id,
+            share: Bytes32::new(party.share()),
+        }))
+    }
+
+    /// `pair_confirm`: the extension's tag. Right pairs (the engine stores
+    /// `K` and answers with its own tag); wrong is a failed attempt.
+    fn on_pair_confirm(
+        &mut self,
+        id: MessageId,
+        serial: u64,
+        keys: &Keys,
+        confirm: &[u8; 64],
+    ) -> Flow {
+        let now = self.shared.now();
+        if !keys.check_peer_tag(confirm) {
+            let failed = self.shared.pairing().fail_attempt(serial, now);
+            match failed {
+                Failed::BadCode => {
+                    let _ = self.error(
+                        Some(id),
+                        ErrorCode::BadCode,
+                        "The code is not right. Check the code in the Galamay app and try again.",
+                    );
+                }
+                Failed::Closed(why) => {
+                    self.closed_event(why);
+                    let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
+                }
+            }
+            return Flow::Close(PAIRING_FAILED);
+        }
+        let done = self
+            .shared
+            .pairing()
+            .complete(serial, &self.origin, keys.link_key, now);
+        match done {
+            Ok(Ok(())) => {
                 self.shared.emit(EngineEvent::Paired {
                     origin: self.origin.clone(),
                 });
                 self.shared.emit(EngineEvent::PairingClosed {
                     reason: "An extension paired.".into(),
                 });
-                self.send(EngineMessage::Paired {
+                self.set_phase(Phase::Idle);
+                Self::keep(self.send(EngineMessage::Paired {
                     re: id,
-                    proof: Bytes32::new(proof),
-                    token,
-                })
+                    confirm: Bytes64::new(keys.own_tag()),
+                }))
             }
-            Ok(PairResult::BadCode) => self.error(
-                Some(id),
-                ErrorCode::BadCode,
-                "The code is not right. Check the code in the Galamay app and try again.",
-            ),
-            Ok(PairResult::Closed(why)) => {
-                if why != ClosedWhy::NoneActive {
-                    self.shared.emit(EngineEvent::PairingClosed {
-                        reason: why.message().into(),
-                    });
-                }
-                self.error(Some(id), ErrorCode::PairingClosed, why.message())
+            Ok(Err(why)) => {
+                self.closed_event(why);
+                let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
+                Flow::Close(PAIRING_FAILED)
             }
-            Err(e) => self.error(
-                Some(id),
-                ErrorCode::Internal,
-                format!("Pairing did not finish: {e}"),
-            ),
-        };
-        Self::keep(ok)
+            Err(e) => {
+                let _ = self.error(
+                    Some(id),
+                    ErrorCode::Internal,
+                    format!("Pairing did not finish: {e}"),
+                );
+                Flow::Close(INTERNAL)
+            }
+        }
     }
 
     /// `hello`: answer with the engine's nonce and its proof of `K`, or
     /// `not_paired`.
     fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str) -> Flow {
+        self.hello_used = true;
         let ng = match new_nonce() {
             Ok(n) => n,
             Err(e) => {
@@ -568,6 +758,9 @@ impl Conn {
             ex,
             ext_version: clip(ext_version, 64),
         };
+        self.set_phase(Phase::Exchange {
+            since: self.shared.now(),
+        });
         Self::keep(self.send(EngineMessage::Challenge {
             re: id,
             nonce: Bytes32::new(ng),
@@ -599,7 +792,7 @@ impl Conn {
             });
         }
         self.stage = Stage::Authed;
-        self.shared.conns().set_authed(self.id);
+        self.set_phase(Phase::Authed);
         if !self.send(EngineMessage::Welcome {
             re: id,
             app_version: self.shared.app_version.clone(),
@@ -638,34 +831,13 @@ async fn serve(
     };
 
     // HTTP upgrade, bounded in size and time.
-    let head = tokio::select! {
-        r = tokio::time::timeout(shared.limits.handshake_timeout, read_head(&mut tcp)) => r.ok().flatten(),
+    let upgraded = tokio::select! {
+        r = tokio::time::timeout(shared.limits.handshake_timeout, upgrade(&shared, &mut tcp)) => r.ok().flatten(),
         _ = kill.changed() => None,
     };
-    let Some((head, rest)) = head else {
+    let Some((origin, rest)) = upgraded else {
         return;
     };
-    let paired = shared.pairing().paired_origin().map(str::to_owned);
-    let accepted = match check_upgrade(&head, shared.port, paired.as_deref()) {
-        Ok(a) => a,
-        Err(_) => {
-            let _ = tokio::time::timeout(Duration::from_secs(2), async {
-                let _ = tcp.write_all(FORBIDDEN).await;
-                let _ = tcp.shutdown().await;
-            })
-            .await;
-            return;
-        }
-    };
-    let response = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-        accepted.accept_key
-    );
-    let wrote =
-        tokio::time::timeout(Duration::from_secs(5), tcp.write_all(response.as_bytes())).await;
-    if !matches!(wrote, Ok(Ok(()))) {
-        return;
-    }
     let ws = WebSocketStream::from_partially_read(tcp, rest, Role::Server, Some(ws_config())).await;
     let (mut sink, mut stream) = ws.split();
 
@@ -695,9 +867,11 @@ async fn serve(
         shared: shared.clone(),
         core_tx: core_tx.clone(),
         id,
-        origin: accepted.origin,
+        origin,
         out: out_tx,
         stage: Stage::Fresh,
+        pair_used: false,
+        hello_used: false,
     };
     let mut bucket = Bucket::new(shared.limits.rate_burst, shared.limits.rate_per_sec);
 

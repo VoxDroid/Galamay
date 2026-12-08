@@ -21,6 +21,17 @@ pub const LAST_PORT: u16 = 47624;
 /// The engine drops a connection that sent nothing for this long
 /// (section 2).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// A pairing or session exchange must end within this long of its first
+/// message (section 2), measured on the engine's clock.
+pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
+/// `pair` is answered at most this many times per second for the whole
+/// engine (section 2), in real time.
+pub const PAIR_RATE_PER_SEC: u32 = 10;
+/// The burst `pair` may use before [`PAIR_RATE_PER_SEC`] applies.
+pub const PAIR_RATE_BURST: u32 = 20;
+/// Newcomers refused with code 1013 at once (section 2). Beyond this a
+/// newcomer is closed without an answer.
+pub const MAX_REFUSALS: usize = 16;
 /// A `send_text` without a `delivery` for this long counts as failed
 /// (section 9).
 pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -38,8 +49,10 @@ pub const MAX_GOAL_CHARS: usize = 500;
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// Most TCP connections open at once, authenticated or not. At the
-    /// limit the oldest connection that has not said `hello` is closed to
-    /// make room.
+    /// limit the oldest idle connection (one that has not begun an
+    /// exchange) is closed to make room; if none is idle, the newcomer is
+    /// refused with code 1013. A connection in an exchange and the session
+    /// are never closed to make room.
     pub max_connections: usize,
     /// How long a connection may stay open without a successful `hello`,
     /// measured on the engine's clock. Pairing and `hello` take well under a

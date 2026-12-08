@@ -34,50 +34,86 @@ The extension talks to the engine over one WebSocket.
   - once an extension is paired, the `Origin` equals the paired origin exactly.
 - Frames are UTF-8 text, one JSON object per frame, at most 1 MiB. A binary frame, an oversized frame or invalid JSON closes the connection with code 1008.
 - One session at a time: a new connection that completes the session exchange (`welcome`) replaces the earlier session, which is closed with code 1000.
-- Limits: at most 16 connections. When a 17th arrives, the oldest connection that has not received `welcome` is closed with code 1013. A connection that has not received `welcome` within 30 seconds is closed with code 1008, whatever exchange it is in. A connection that sends more than 200 messages per second, after a burst allowance of 400, is closed with code 1008. These limits hold for the pairing and session exchanges below as for every other message.
+- Limits. At most 16 connections are open at once. A connection is *idle* from the moment it is accepted until it sends the first message of an exchange (`pair` or `hello`); it is *in an exchange* from then until that exchange ends; it is *the session* once it has received `welcome`.
+  - When a 17th connection arrives, the oldest idle connection is closed with code 1013 to make room. A connection in an exchange is never closed to make room, and neither is the session. If no connection is idle, the newcomer is refused instead: its upgrade is answered and it is closed at once with code 1013. While 16 refusals are already being answered, a further newcomer is closed without an answer.
+  - Every exchange must end within 10 seconds of its first message; otherwise the connection is closed with code 1008. A connection that has not received `welcome` within 30 seconds of being accepted is closed with code 1008, whatever it is doing.
+  - One connection may run at most one pairing exchange and one session exchange. A second `pair` or `hello` on the same connection is out of place.
+  - `pair` is answered at most 10 times per second for the whole engine, after a burst of 20. Beyond that it gets `error` code `busy` and the connection is closed with code 1013.
+  - A connection that sends more than 200 messages per second, after a burst allowance of 400, is closed with code 1008.
+  - These limits keep a flood of connections from a local program from holding the link after the flood stops: every slot it holds is freed within 30 seconds, and an exchange already running is never cut off to make room. While the flood runs it can keep the extension from connecting (see "Known limits" below).
 - While one extension is paired, a different extension origin cannot pair until the first is unpaired in the desktop app.
 - Until `welcome`, the only messages the engine accepts are `ping` and the messages of the pairing and session exchanges below, each only at its place in its exchange. Anything else, or an exchange message out of its place, closes the connection with code 1008. The engine sends no chat, tab or task data before `welcome`, and the extension sends none before it has received `welcome`.
 - Keepalive: the extension sends `ping` every 20 seconds and the engine answers `pong`. These are ordinary JSON messages, not WebSocket ping frames, because only real messages keep a Manifest V3 service worker awake. The engine drops a connection that has sent nothing for 60 seconds.
 
-Any local program can listen on a port of the range or connect to one, and the `Origin` header is only a browser's promise. So the two sides prove to each other that they share a secret before anything else moves, and the token itself crosses the wire only once, when pairing creates it.
+Any local program can listen on a port of the range or connect to one, and the `Origin` header is only a browser's promise. So the two sides prove to each other that they share a secret before anything else moves. Pairing makes that secret, the link key `K`, from the six-digit code with a password-authenticated key exchange, so that neither the code nor `K` can be learned by watching, relaying or answering in place of either side, except by guessing the code at the odds given below.
 
-### Keys and proofs
+### Encodings
 
 All values below are exact, so both sides compute the same bytes.
 
-- **Token** `T`: 32 bytes from the operating system's random generator, written as base64url without padding (43 characters).
-- **Link key** `K` = SHA-256 of the ASCII bytes `galamay link key v2`, one zero byte, and the 43 ASCII characters of `T`.
-- **Code key** `C` = SHA-256 of the ASCII bytes `galamay pairing code v2`, one zero byte, and the 6 ASCII digits of the code.
 - **Nonce**: 32 bytes from the operating system's random generator, fresh for every exchange, written as base64url without padding (43 characters). `Ne` is the extension's, `Ng` the engine's.
-- **Port** `P`: the TCP port of the connection as 2 bytes, big-endian. The extension uses the port it connected to; the engine uses the port it listens on. Binding the port means a program on another port cannot pass on proofs between the extension and the real engine.
-- **Proof** = HMAC-SHA-256 with a key over the ASCII bytes of a label, one zero byte, `P`, the 32 bytes of `Ne`, then the 32 bytes of `Ng`; written as base64url without padding (43 characters).
-- **Labels**, one per direction and exchange, so a proof made for one place is never valid in another and cannot be sent back to its maker: `galamay pair engine v2`, `galamay pair extension v2`, `galamay link engine v2`, `galamay link extension v2`.
-- Proofs are compared in constant time. A nonce or proof that is not 43 base64url characters decoding to 32 bytes is `bad_message`.
-
-`crates/galamay-protocol/fixtures/link/vectors.json` holds worked values for every key and proof above.
+- **Port** `P`: the TCP port of the connection as 2 bytes, big-endian. The extension uses the port it connected to; the engine uses the port it listens on.
+- **Origin** `O`: the ASCII bytes of the extension's origin, `chrome-extension://` followed by its id. The engine uses the `Origin` header of the connection; the extension uses its own id (`chrome.runtime.id`), never anything a peer sent.
+- `lv(x)`: the length of the byte string `x` as an unsigned LEB128 number (one byte for lengths up to 127, then 7 bits per byte, low bits first, high bit set on every byte but the last), followed by `x`. `lv_cat(a, b, …)` is `lv(a) ‖ lv(b) ‖ …`. Text arguments are their ASCII bytes.
+- Base64url is always without padding and must be canonical: a value whose last character carries bits that the decoded length does not use is `bad_message`.
 
 ### Pairing
 
-1. The user starts pairing in the desktop app. The engine creates a six-digit code that is valid for 120 seconds and for one use; starting again voids the earlier code.
-2. The user types the code into the extension. The extension tries the ports in order. On each port that accepts the WebSocket, it sends `pair` with a fresh `Ne`. `pair` carries nothing derived from the code: it only asks whether pairing is open there.
-3. An engine with no code open answers `error` with code `pairing_closed`. An engine with a code open answers `pair_challenge` with a fresh `Ng`.
-4. Only after a `pair_challenge` does the extension send `pair_proof` with the proof under `C` labelled `galamay pair extension v2`. It never sends the code itself.
-5. The engine checks the proof against its open code. A wrong proof counts as one attempt and gets `error` code `bad_code`; after 5 wrong attempts the code is void and the answer is `pairing_closed`. Attempts count only on an engine that has a code open, because only that engine issues challenges. Either way that exchange is over; a new try starts again at `pair` with fresh nonces, on the same connection or a new one.
-6. A right proof: the engine creates `T`, stores `K` and the connection's `Origin` (replacing any earlier pairing), voids the code, and answers `paired` with its own proof under `C` labelled `galamay pair engine v2`, and `T`.
-7. The extension checks the engine's proof before it accepts `T`. If it is wrong, the extension discards `T`, closes the connection and goes on with the next port. If it is right, it keeps `T` (or `K`) in `chrome.storage.local` and starts the session exchange, on the same connection.
+Pairing runs CPace as specified in draft-irtf-cfrg-cpace-21 (CFRG, 23 April 2026), with the group ristretto255 (RFC 9496) and the hash SHA-512, in the initiator-responder setting. The extension is the initiator (party A), the engine the responder (party B). The values of the draft are:
+
+- `PRS`: the 6 ASCII digits of the code.
+- `DSI`: the ASCII bytes `CPaceRistretto255`.
+- `CI` = `lv_cat("galamay pairing v3", "extension", O, "engine", P)`: both parties' identities, each after its fixed role.
+- `sid` = `Ne ‖ Ng` (64 bytes).
+- `ADa` = the ASCII bytes `extension`; `ADb` = the ASCII bytes `engine`.
+
+The steps of the draft, written out:
+
+1. **Generator.** `gen_str` = `lv_cat(DSI, PRS, Z, CI, sid)`, where `Z` is 102 zero bytes (the draft's `len_zpad` = 128 − `len(lv(PRS))` − `len(lv(DSI))` − 1, with 128 the input block size of SHA-512). `h` = SHA-512(`gen_str`), 64 bytes. `g` = the ristretto255 element derivation of `h` (RFC 9496 section 4.3.4: the one-way map applied to each 32-byte half and the two points added). In Rust this is `RistrettoPoint::from_uniform_bytes` of `curve25519-dalek`; in JavaScript `ristretto255_hasher.deriveToCurve` of `@noble/curves`.
+2. **Scalar.** `y` = 64 bytes from the operating system's random generator, read as a little-endian integer and reduced modulo the group order ℓ = 2^252 + 27742317777372353535851937790883648493 (in Rust `Scalar::from_bytes_mod_order_wide`; in JavaScript `Fn.create(bytesToNumberLE(bytes))` of the ristretto255 point). If the result is 0, it is drawn again. A scalar is used for one exchange only.
+3. **Share.** `Y` = the 32-byte ristretto255 encoding of `y·g`. The extension's share is `Ya`, the engine's `Yb`, each written as base64url (43 characters).
+4. **Receiving a share.** The receiver decodes the other side's share as a ristretto255 encoding. It aborts the exchange if the encoding is not canonical or not a valid point (`curve25519-dalek`'s `decompress` returns nothing; `@noble/curves`' `fromBytes` throws), if the point is the identity (the all-zero encoding), or if the share equals its own share. Otherwise `K'` = `y·Y_other`; it aborts if `K'` is the identity.
+5. **Session key.** `ISK` = SHA-512(`lv_cat("CPaceRistretto255_ISK", sid, enc(K'))` ‖ `lv_cat(Ya, ADa)` ‖ `lv_cat(Yb, ADb)`), 64 bytes; `enc(K')` is the 32-byte encoding of `K'`. The part after the first `lv_cat` is the draft's `transcript_ir`, written `TR` below.
+6. **Key confirmation.** `mac_key` = SHA-512(`"CPaceMac"` ‖ `sid` ‖ `ISK`). `Ta` = HMAC-SHA-512(`mac_key`, `lv_cat(Ya, ADa)`); `Tb` = HMAC-SHA-512(`mac_key`, `lv_cat(Yb, ADb)`). Each is 64 bytes, written as base64url (86 characters). `ISK`, and so both tags, depend on the whole transcript: `sid`, `CI`, both shares and both roles. Tags are compared in constant time.
+7. **Link key.** `K` = the first 32 bytes of SHA-512(`lv_cat("galamay link key v3", ISK, TR)`).
+
+The exchange:
+
+1. The user starts pairing in the desktop app. The engine creates a six-digit code that is valid for 120 seconds, for one successful pairing and for at most five attempts; starting again voids the earlier code.
+2. The user types the code into the extension. The extension tries every port of the range in order. On each port that accepts the WebSocket, it sends `pair` with a fresh `Ne`. `pair` carries nothing derived from the code: it only asks whether pairing is open there.
+3. An engine with no code open, or whose code has had all five attempts started, answers `error` code `pairing_closed` and keeps the connection open. An engine with a code open answers `pair_challenge` with a fresh `Ng`.
+4. The extension sends `pair_share` with `Ya`.
+5. The engine counts one attempt against the code as soon as it reads `pair_share`, before it computes anything, so attempts on several connections at once cannot add up to more than five. If the code is gone by then, or five attempts have been started already, the answer is `error` code `pairing_closed` and the connection is closed with code 1008. A share it must refuse (step 4 above) gets `error` code `bad_message` and the connection is closed with code 1008; the attempt stays counted. Otherwise it answers `pair_reply` with `Yb`. The engine never sends a tag before it has checked the extension's.
+6. The extension checks `Yb` (step 4 above; if it must refuse it, it closes the connection and goes on with the next port), computes `ISK` and sends `pair_confirm` with `Ta`.
+7. The engine checks `Ta`. If it is wrong, the attempt was a wrong one: the answer is `error` code `bad_code`, or `pairing_closed` when it was the fifth failed attempt and the code is now void, and the connection is closed with code 1008. If the code expired, was replaced or was used while this exchange ran, the answer is `pairing_closed` whatever `Ta` is, and the connection is closed with code 1008. If it is right, the engine stores `K` and the connection's `Origin` (replacing any earlier pairing), voids the code, and answers `paired` with `Tb`. For the engine, pairing is done only now.
+8. The extension checks `Tb`. If it is wrong, it discards everything of this exchange, closes the connection and goes on with the next port. If it is right, pairing is done: it keeps `K` in `chrome.storage.local` and starts the session exchange on the same connection.
+
+A wrong code, a relayed exchange and a fake peer all end the same way: the check of a tag fails. No tag is ever sent before the sender has checked the other side's share, and the extension's tag comes first, so a program that poses as the extension towards the engine learns nothing until it has spent an attempt with a right `Ta`.
+
+**Why `pair` tells the truth.** `pair` says only whether a code is open on that engine, and it is rate-limited. With the exchange above that is not worth hiding: a program posing as the engine that answers `pair_challenge` gets one guess at the code from the extension's run with it and nothing else; a program posing as the extension spends one of the code's five attempts on every share it sends, whether or not it asked first. The extension therefore runs the exchange against every port that answers `pair_challenge`, in order, and stops at the first `paired` whose `Tb` is right. Without a truthful `pair` it would have to send a share to every port, which costs nothing against a program but would make an engine without an open code look the same as one with a wrong code.
 
 What the extension does with each answer while pairing:
 
 | Answer | What the extension does |
 | --- | --- |
-| Connection refused, HTTP 403, closed, or no answer within 10 seconds | Next port. |
+| Connection refused, HTTP 403, closed, close code 1013, or no answer within 10 seconds | Next port. |
 | `error` `bad_version` | Next port. Note that an engine of another version was found. |
-| `error` `pairing_closed` before a `pair_challenge` | Next port. This engine has no code open. |
-| `error` `bad_code`, or `pairing_closed` after its `pair_proof` | Next port. Note that an engine refused the code. |
-| `paired` with a wrong proof | Discard the token, next port. |
-| `paired` with a right proof | Paired. Stop. |
+| `error` `pairing_closed` or `busy` after `pair` | Next port. This engine has no code open (or is flooded). |
+| `error` `pairing_closed` or `bad_message` after `pair_share` | Next port. |
+| `pair_reply` with a share it must refuse | Close, next port. |
+| `error` `bad_code`, or `pairing_closed` after `pair_confirm` | Next port. Note that an engine refused the code. |
+| `paired` with a wrong `Tb` | Discard the exchange, close, next port. |
+| `paired` with a right `Tb` | Paired. Stop. |
 
-If no port pairs, the extension tells the user: "the code was not accepted" if any engine answered `bad_code` or closed pairing after a proof; otherwise "no Galamay app is waiting for a code" (and "Galamay needs an update" if an engine answered `bad_version`).
+If no port pairs, the extension tells the user: "the code was not accepted" if any engine answered `bad_code` or closed pairing after a `pair_confirm`; otherwise "no Galamay app is waiting for a code" (and "Galamay needs an update" if an engine answered `bad_version`).
+
+`crates/galamay-protocol/fixtures/link/vectors.json` holds a whole pairing exchange worked out with fixed scalars and nonces (fixed for the vectors only; real exchanges draw them at random), the session proofs for the resulting `K`, and shares that must be refused. Both implementations must reproduce it byte for byte.
+
+### Session proofs
+
+- **Proof** = HMAC-SHA-256 with key `K` over the ASCII bytes of a label, one zero byte, `P`, the 32 bytes of `Ne`, then the 32 bytes of `Ng`; written as base64url (43 characters).
+- **Labels**, one per direction, so a proof is never valid in the other direction and cannot be sent back to its maker: `galamay link engine v2`, `galamay link extension v2`.
+- Proofs are compared in constant time. A nonce or proof that is not 43 base64url characters decoding to 32 bytes is `bad_message`.
 
 ### Session
 
@@ -104,14 +140,18 @@ If no port gives `welcome`, the extension reports "paired engine not found" (or 
 
 ### What the engine stores
 
-The engine keeps `pairing.json` in its data folder (the folder the desktop app starts it with, or `galamayd --data`): `{ "version": 2, "origin": "chrome-extension://…", "link_key": "<64 hex digits>" }`, written to a temporary file and renamed. It never stores `T`. `K` is as sensitive as the token: anything that can read the engine's data folder can compute every proof and act as the engine towards the extension, or as the extension towards the engine. The data folder is protected by the user's operating system account, and the node refuses to let any tool read or change it (section 7).
+The engine keeps `pairing.json` in its data folder (the folder the desktop app starts it with, or `galamayd --data`): `{ "version": 3, "origin": "chrome-extension://…", "link_key": "<64 hex digits>" }`, written to a temporary file and renamed. `K` is the only secret: anything that can read the engine's data folder (or the extension's storage) can compute every session proof and act as the engine towards the extension, or as the extension towards the engine. The data folder is protected by the user's operating system account, and the node refuses to let any tool read or change it (section 7).
 
-A `pairing.json` written by version 1 holds only a SHA-256 hash of the token, from which `K` cannot be computed. The engine treats it as no pairing, reports a warning at start that the extension must be paired again, and answers `hello` with `not_paired` until the user pairs again.
+A `pairing.json` written by version 1 or version 2 is treated as no pairing: version 1 holds only a hash from which `K` cannot be computed, and a version 2 pairing was made by an exchange that a local program could take over (the known limit this version removes). The engine reports a warning at start that the extension must be paired again and answers `hello` with `not_paired` until the user pairs again.
 
-### Known limits of pairing
+### Known limits
 
-- The pairing proof binds the code to both nonces, so the code never crosses the wire. But a six-digit code has only a million values: a program that answers on a port before the real engine while pairing is open, receives a `pair_proof`, and tries all million codes against it learns the code within the 120 seconds, and can then pair with the real engine itself or pose as it to the extension. Such a program is already running on the same computer, usually as the same user, where it could as well read the engine's data folder; pairing does not defend against it and no exchange built on a six-digit code could. What pairing does defend against: web pages, programs that pretend to be an engine but see no pairing attempt, and, once paired, every program that cannot read the engine's data folder or the extension's storage, because the session exchange needs `K`.
-- A program can make the engine count wrong attempts by sending wrong proofs while a code is open, voiding the code. The user then starts pairing again.
+- **Who the attacker can be.** Any program running on the same computer can connect to the ports of the range, listen on a free port of the range, and send any `Origin` header. That includes programs of the same user and programs of other user accounts on the same computer: a port on `127.0.0.1` is open to every account. Web pages cannot do any of this, because the browser sends their own origin and the engine refuses it.
+- **Guessing the code.** The exchange gives an active attacker one guess at the code per exchange it takes part in, and nothing it can search offline: watching, recording or relaying an exchange, or answering it in place of either side, does not let it test more codes than it ran exchanges. One guess is right with probability 1 in 1,000,000. Posing as the extension, a program gets at most the code's five attempts, so at most 5 in 1,000,000 (1 in 200,000) per code the user opens. Posing as an engine on other ports of the range, it gets one guess from each exchange the extension runs with it. The extension runs the exchange once per port that answers `pair_challenge`, so that is at most one guess per port it holds and per pairing try of the user: at most 9 in 1,000,000 per try when it holds every other port of the range. A right guess lets it pair with the real engine under any origin, or hand the extension a link key of its own; a wrong guess is seen as a wrong tag and the exchange fails.
+- **A relay.** A program that passes the messages of an exchange unchanged between the extension (on its own port) and the real engine achieves nothing but one used attempt: the port and the origin are part of `CI`, the two sides compute different generators, and the engine's check of `Ta` fails.
+- **Spoiling pairing.** A program can use up the five attempts of an open code, with wrong tags or by starting five exchanges and never finishing them; either way the code can no longer pair and the user has to start pairing again. An exchange the user's extension started before that still completes. It can also open connections until all 16 slots are taken and keep them busy; while it does, the extension cannot connect or pair, and an exchange that is already running is not cut off. When it stops, every slot it held is free again within 30 seconds.
+- **The data folder.** Anything that can read the engine's data folder, or the extension's storage in the browser profile, has `K` and can act as either side of the link. The operating system account protects both; Galamay does not encrypt them.
+- **Review.** This construction uses established libraries for every cryptographic step (`curve25519-dalek` and `sha2` in Rust, `@noble/curves` and `@noble/hashes` in the extension) and follows the CPace draft, but this use of it has not been independently audited.
 
 ## 3. Wire messages
 
@@ -119,7 +159,7 @@ Every message is an object with these fields, plus its own:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `v` | number | Protocol version. Always `2`. A message with another value gets `error` code `bad_version`, so a side that still speaks version 1 (the link before the two-way proof of section 2) gets a clear answer instead of silence. Before `welcome`, the engine closes the connection after that answer (section 2). |
+| `v` | number | Protocol version. Always `3`. A message with another value gets `error` code `bad_version`, so a side that still speaks version 1 or 2 (the links before the pairing of section 2) gets a clear answer instead of silence. Before `welcome`, the engine closes the connection after that answer (section 2). |
 | `type` | string | Message type, from the tables below. An unknown type gets `error` code `unknown_type`. |
 | `id` | string | Unique per sender per connection. 1 to 64 characters (Unicode characters, not bytes). Senders use ASCII letters, digits, `-` and `_`. |
 | `re` | string, optional | The `id` of the message this one answers. |
@@ -132,13 +172,14 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `pair` | `nonce: string` | Starts a pairing exchange (section 2): asks whether pairing is open. Carries nothing derived from the code. Answer: `pair_challenge`, or `error` code `pairing_closed`. |
-| `pair_proof` | `proof: string` | The proof of the code (section 2, pairing step 4). Only right after a `pair_challenge`. Answer: `paired`, or `error` code `bad_code` or `pairing_closed`. |
+| `pair` | `nonce: string` | Starts a pairing exchange (section 2): asks whether pairing is open. Carries nothing derived from the code. Answer: `pair_challenge`, or `error` code `pairing_closed` or `busy`. |
+| `pair_share` | `share: string` | The extension's share `Ya` (section 2, pairing step 4). Only right after a `pair_challenge`. Counts one attempt against the code. Answer: `pair_reply`, or `error` code `pairing_closed` or `bad_message`. |
+| `pair_confirm` | `confirm: string` | The extension's tag `Ta` (section 2, pairing step 6). Only right after a `pair_reply`. Answer: `paired`, or `error` code `bad_code` or `pairing_closed`. |
 | `hello` | `nonce: string`, `ext_version: string` | Starts the session exchange (section 2). Answer: `challenge`, or `error` code `not_paired` followed by close. |
 | `prove` | `proof: string` | The extension's proof (section 2, session step 4). Only right after a `challenge`, and only once the extension has checked the engine's proof in it. Answer: `welcome`, or `error` code `unauthorized` followed by close. |
 | `chat_ready` | `tab`, `provider: string`, `chat: string`, `state: AdapterState` | A supported chat page is open, or its adapter state changed. `chat` names the conversation: 1 to 64 characters from `A-Z a-z 0-9 _ -`. The extension derives it from the conversation's address where the provider has one, so a reload of the same conversation keeps it; otherwise it makes a new random one each time the page loads or a new chat starts. A new `chat` value in a tab means a new conversation: the tab's open task ends with state `stopped`. |
 | `chat_closed` | `tab` | The tab closed or left the provider. |
-| `user_message` | `tab`, `text: string` | The user sent a message in the chat. Sent before the AI starts answering. `text` is what the user typed, without the instruction block. |
+| `user_message` | `tab`, `text: string` | The user sent a message in the chat. Sent before the AI starts answering. `text` is what the user typed, without the instruction block, and is at most 170,000 UTF-16 code units, so the message always fits one frame (the reasoning of "Reply size" below). For a longer message the extension sends its first 170,000 code units, never cutting a character in two (a surrogate pair is kept whole or left out whole), and tells the user in the side panel how long the message was and that only its start was passed on to Galamay. The engine receives an ordinary `user_message` and is not told. |
 | `assistant_done` | `tab`, `chat: string`, `turn: number`, `complete: boolean`, and exactly one of `text: string` or `oversize: { chars: number, limit: number }` | The AI finished a reply. The extension reports only replies it watched arrive, never replies that were already on the page when it loaded. `turn` counts assistant replies in this chat from 1. `text` is the reply as markdown. `complete` is false when the reply was cut off or stopped. A reply longer than 170,000 characters is sent without `text` and with `oversize`: `chars` is its length and `limit` is 170,000 (see "Reply size" below). A message with both or neither is `bad_message`. |
 | `delivery` | `re`, `ok: boolean`, `error: string` (optional) | Answers `send_text`: the text was typed and sent, or why not. The error `page_left_during_send` means the page reloaded or closed while the text was being typed, so it may or may not have been sent. |
 | `decision` | `task`, `calls: DecidedCall[]`, `allow: boolean`, `remember: "once" \| "task"` | The user approved or denied calls in the side panel. `DecidedCall` is `{ "call_id": "c1", "preview": "…" }`, with the `preview` of the `CallPreview` the user was shown. Every listed call must be waiting for a decision in that task with exactly that `preview`, and no call may be listed twice; otherwise nothing is decided: an unknown task gets `unknown_task`, a call that is not waiting gets `bad_message`, and a `preview` that differs gets `preview_mismatch`. |
@@ -153,7 +194,8 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | `type` | Fields | Meaning |
 | --- | --- | --- |
 | `pair_challenge` | `re`, `nonce: string` | Answers `pair`: a code is open here (section 2, pairing step 3). |
-| `paired` | `re`, `proof: string`, `token: string` | Answers `pair_proof`: pairing worked. The extension accepts `token` only if `proof` is right (section 2, pairing step 7). |
+| `pair_reply` | `re`, `share: string` | Answers `pair_share`: the engine's share `Yb` (section 2, pairing step 5). |
+| `paired` | `re`, `confirm: string` | Answers `pair_confirm`: the engine checked `Ta` and stored `K`. `confirm` is its tag `Tb`; the extension treats pairing as done only if `Tb` is right (section 2, pairing step 8). Nothing secret is sent: each side computes `K` itself. |
 | `challenge` | `re`, `nonce: string`, `proof: string` | Answers `hello`: the engine's nonce and its proof (section 2, session step 2). |
 | `welcome` | `re`, `app_version: string`, `path_style: "windows" \| "posix"` | Answers `prove`: the session is open. Sent only after both proofs are verified. `path_style` says how the engine's system writes paths: `windows` (drive letters, `\` between names) or `posix` (`/` between names). It is for display only: the extension may show paths with `\` when it is `windows`, but it changes no path in any message, and paths on the wire are written exactly as they are without this field. The desktop app reads the same value from the engine (`Engine::path_style()`). |
 | `instructions` | `tab`, `text: string` | The instruction block (section 5). The extension puts it in front of the user's next message in that tab, once per chat. If a later `instructions` carries different text, the new block goes in front of the next message once more; the same text is never put in twice. The extension ignores a `text` that does not start with `[galamay instructions]`. Sent after each `chat_ready` with state `ready` and whenever the tool list or the scopes change. |
@@ -177,6 +219,7 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
   "summary": "Move 214 files into ~/Downloads/Images",
   "status": "waiting | needs_approval | running | done | failed | blocked | denied | skipped | undone",
   "reversible": true,
+  "paths": ["C:/Users/me/Downloads/Images"],
   "detail": { "kind": "text | list | diff | error", "text": "…", "items": ["…"] },
   "raw": "the exact text exchanged with the AI for this call"
 }
@@ -213,9 +256,11 @@ An effect's `op` is one of `list`, `stat`, `read`, `mkdir`, `write`, `overwrite`
 
 A card's `id` is `<task>:<step>:<call id>`, so the same call id in a later step gets its own card.
 
-In a `Card`, `detail` and `raw` are optional; every other field is required. In a `CallPreview`, `contents` is optional and every other field is required; in `contents` every field is required. A message with an unknown `status` or `risk` value is rejected as a whole.
+A card's `summary` is the node's summary of the call, unchanged (at most 2,048 characters, section 7 item 14). `paths` lists the paths of the call's effects exactly as an approval preview of that call shows them, in the order of its effects (`from` before `to`): at most 8 entries of at most 512 characters each. It is present once the node has planned the call and the plan names paths, and absent before. The extension shows these strings as they are and must not shorten or rewrite them (it may show `\` for `/` under `path_style` `windows`, as for every path).
 
-Nonces, proofs and `preview` are base64url without padding, exactly 43 characters (32 bytes). Any other value is `bad_message`.
+In a `Card`, `paths`, `detail` and `raw` are optional; every other field is required. In a `CallPreview`, `contents` is optional and every other field is required; in `contents` every field is required. A message with an unknown `status` or `risk` value is rejected as a whole.
+
+Nonces, shares, proofs and `preview` are base64url without padding, exactly 43 characters (32 bytes). Pairing tags (`confirm`) are base64url without padding, exactly 86 characters (64 bytes). Any other value is `bad_message`.
 
 ### Reply size
 
@@ -226,10 +271,10 @@ A reply is at most 170,000 characters, counted as UTF-16 code units (JavaScript'
 No engine message is ever larger than the 1 MiB frame of section 2. This holds by construction, from the limits below. Sizes are counted in characters (Unicode scalar values); JSON escaping writes one character as at most 6 bytes (`\u001f`), and every bound below assumes that worst case. The engine's code checks each bound against 1 MiB when it is compiled, and tests build the largest allowed messages from 4-byte characters and from characters JSON escapes to 6 bytes.
 
 - Every message has at most 2,048 bytes outside the lists and texts named below: `v`, `type`, `id`, `re` (at most 64 characters), `tab`, `task` (made by the engine), `part`, `parts`, the field names and the punctuation.
-- **`approval`.** One `CallPreview` is at most 93,856 bytes: its `call_id` is at most 32 characters from `A-Z a-z 0-9 _ -` (section 4), its `tool` at most 64 characters (section 4), and its texts together (`summary`, `reason`, each effect's `op` and paths, and every `contents.sample` entry) at most 15,376 characters (section 7 item 14), with at most 4 effects and at most 20 `sample` entries; the rest is at most 1,024 bytes. The engine checks every preview against these limits before it offers the call; a call whose preview breaks one is not offered and does not run (its card is `blocked`). When the waiting calls of one step fit one frame, the engine sends one `approval` without `part` and `parts`. Otherwise it fills each `approval` with as many calls as fit, in order, and numbers them: `parts` is the number of messages (2 or more), and `part` runs from 1 to `parts`. At least 11 calls always fit one message, so a step of 50 calls takes at most 5. The parts of one approval are sent one right after another, with no other message between them.
+- **`approval`.** One `CallPreview` is at most 93,856 bytes: its `call_id` is at most 32 characters from `A-Z a-z 0-9 _ -` (section 4), its `tool` at most 64 characters (section 4), and its texts together (`summary`, `reason`, each effect's `op` and paths, and every `contents.sample` entry) at most 15,376 characters (section 7 item 14), with `summary` and `reason` each at most 2,048 characters, at most 4 effects and at most 20 `sample` entries; the rest is at most 1,024 bytes. The engine passes `summary` and `reason` on exactly as the node wrote them and cuts no text of a preview. It checks every preview against these limits before it offers the call; a call whose preview breaks one is not offered and does not run (its card is `blocked`). When the waiting calls of one step fit one frame, the engine sends one `approval` without `part` and `parts`. Otherwise it fills each `approval` with as many calls as fit, in order, and numbers them: `parts` is the number of messages (2 or more), and `part` runs from 1 to `parts`. At least 11 calls always fit one message, so a step of 50 calls takes at most 5. The parts of one approval are sent one right after another, with no other message between them.
   - Each part is self-contained: its calls are whole `CallPreview`s, each with its own `preview`. Calls are decided one by one, so a `decision` may name calls of any part; nothing of the step runs until every call of every part is decided (section 9, "Approval"). Stop, the user's message in the chat, or a `task_state` other than `waiting_approval` closes all parts at once.
   - The extension shows the calls of all parts together: an `approval` without `part`, or with `part` 1, replaces what it shows for that task; an `approval` with a higher `part` adds its calls. When the engine sends the waiting calls again (after a reconnect, for example), it sends all of them again, starting with part 1.
-- **`cards`.** One `Card` is at most 52,736 bytes: `id` at most 108 characters, `call_id` 32, `tool` 64, `summary` 500, `detail.text` 4,000 and `raw` 4,000 characters (longer texts are cut and end with `…`); the rest is at most 512 bytes. The engine sends as many cards in one `cards` message as fit; more cards go in further `cards` messages (cards are matched by `id`, so their order across messages does not matter).
+- **`cards`.** One `Card` is at most 86,728 bytes: `id` at most 108 characters, `call_id` 32, `tool` 64, `summary` 2,048, `paths` 8 entries of 512, `detail.text` 4,000 and `raw` 4,000 characters (a longer `detail.text` or `raw` is cut and ends with `…`; `summary` and `paths` are never cut, and a plan whose paths break their limit gives a card without `paths`); the rest is at most 640 bytes. The engine sends as many cards in one `cards` message as fit; more cards go in further `cards` messages (cards are matched by `id`, so their order across messages does not matter).
 - **`send_text`.** `text` is at most 24,000 characters (section 5).
 - **`instructions`.** `text` is at most 100,000 characters. The engine refuses to grant a folder that would make the instruction block longer (the desktop app shows the error).
 - **`task_state`** `reason` and **`error`** `message` are at most 2,000 characters; a longer text is cut and ends with `…`.
@@ -246,17 +291,17 @@ Error codes:
 
 | Code | Meaning |
 | --- | --- |
-| `bad_version` | `v` is not 2. Before `welcome` the engine closes the connection after it. |
+| `bad_version` | `v` is not 3. Before `welcome` the engine closes the connection after it. |
 | `unknown_type` | `type` is not in the tables above. |
 | `bad_message` | A field is missing, wrongly typed or malformed, or the message is not allowed at this point (for example `prove` without a `challenge`, or a session message before `welcome`). |
 | `not_paired` | Answers `hello`: this engine has no pairing. The connection is closed. |
 | `unauthorized` | Answers `prove`: the proof is wrong. The connection is closed. |
-| `pairing_closed` | Answers `pair` or `pair_proof`: no code is open here, or it expired or ran out of attempts. |
-| `bad_code` | Answers `pair_proof`: the proof does not match the open code. |
+| `pairing_closed` | Answers `pair`, `pair_share` or `pair_confirm`: no code is open here, or it expired, was used or ran out of attempts. After `pair_confirm` it means the tag was wrong and that was the code's last attempt. The connection is closed after it, except after `pair`. |
+| `bad_code` | Answers `pair_confirm`: the tag `Ta` is wrong (a wrong code, or an exchange that was not run directly between this engine and the extension). The attempt is counted; the connection is closed. |
 | `unknown_tab` | The `tab` has no `chat_ready` on this connection. |
 | `unknown_task` | The `task` is not open. |
 | `preview_mismatch` | Answers `decision`: a `preview` differs from the one the call was offered with. Nothing was decided. |
-| `busy` | The engine cannot take this now. |
+| `busy` | The engine cannot take this now. Answers `pair` beyond its rate limit (section 2); the connection is then closed with code 1013. |
 | `internal` | The engine failed; the message says how. |
 
 What the extension does for each outcome of the pairing and session exchanges is in section 2.
@@ -377,6 +422,8 @@ Send a shorter reply with one ```galamay block.
 [/result]
 [/galamay results]
 ```
+
+`<reason>` can quote parts of the reply. It is written with the escapes of section 7 item 11, like every text the engine writes from something it received (format errors, error messages on the link, delivery errors), so it cannot hide characters or read as something it is not.
 
 Both are format errors. At most 2 of these in a row per task, of either kind. After the second, the task goes to `paused` and the user is asked.
 

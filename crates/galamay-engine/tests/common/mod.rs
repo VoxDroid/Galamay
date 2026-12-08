@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use galamay_engine::{Access, Engine, EngineConfig, EngineEvent, Limits, ManualClock, NodeOptions};
-use galamay_protocol::auth::{self, Label};
+use galamay_protocol::auth::{self, Label, Party, Role};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -74,7 +74,8 @@ pub struct Env {
     pub clock: Arc<ManualClock>,
     pub engine: Option<Engine>,
     pub events: broadcast::Receiver<EngineEvent>,
-    pub token: Option<String>,
+    /// The link key the test extension holds after pairing.
+    pub token: Option<[u8; 32]>,
     pub node_options: NodeOptions,
     pub limits: Limits,
 }
@@ -176,19 +177,19 @@ impl Env {
         self.engine = Some(engine);
     }
 
-    /// Pairs a new client with a fresh code and returns the token.
-    pub async fn pair(&mut self) -> String {
+    /// Pairs a new client with a fresh code and returns the link key.
+    pub async fn pair(&mut self) -> [u8; 32] {
         let code = self.engine().start_pairing().unwrap().code;
         let mut c = Client::connect(self.port(), Some(ORIGIN)).await.unwrap();
         let token = c.pair(self.port(), &code).await.unwrap();
-        self.token = Some(token.clone());
+        self.token = Some(token);
         token
     }
 
     /// An authenticated session, pairing first if needed.
     pub async fn session(&mut self) -> Client {
-        let token = match &self.token {
-            Some(t) => t.clone(),
+        let token = match self.token {
+            Some(t) => t,
             None => self.pair().await,
         };
         let mut c = Client::connect(self.port(), Some(ORIGIN)).await.unwrap();
@@ -245,6 +246,13 @@ pub fn nonce() -> [u8; 32] {
     b
 }
 
+/// 64 random bytes for a CPace scalar, as the extension draws them.
+pub fn seed() -> [u8; 64] {
+    let mut b = [0u8; 64];
+    getrandom::fill(&mut b).unwrap();
+    b
+}
+
 /// base64url text of 32 bytes.
 pub fn b64(b: &[u8; 32]) -> String {
     auth::encode_b64(b)
@@ -255,13 +263,20 @@ pub fn raw32(v: &Value) -> [u8; 32] {
     auth::decode_b64(v.as_str().unwrap()).unwrap()
 }
 
+/// 64 bytes from base64url text; panics on anything else.
+pub fn raw64(v: &Value) -> [u8; 64] {
+    auth::decode_b64_exact::<64>(v.as_str().unwrap()).unwrap()
+}
+
 /// How an exchange the test client ran ended, when not as hoped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExchangeEnd {
     /// The engine answered `error` with this code.
     Error(String),
-    /// The engine's proof was wrong; the client sent nothing more.
+    /// The engine's proof or tag was wrong; the client sent nothing more.
     BadEngineProof,
+    /// The engine's share had to be refused; the client sent nothing more.
+    BadEngineShare,
     /// The connection closed.
     Closed(Option<u16>),
 }
@@ -269,6 +284,7 @@ pub enum ExchangeEnd {
 /// The extension's side of the link.
 pub struct Client {
     pub ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    origin: Option<String>,
     n: u64,
     pub inbox: VecDeque<Value>,
     pub closed: Option<Option<u16>>,
@@ -303,6 +319,7 @@ impl Client {
         let (ws, _) = tokio_tungstenite::connect_async_with_config(req, Some(cfg), false).await?;
         Ok(Client {
             ws,
+            origin: origin.map(str::to_owned),
             n: 0,
             inbox: VecDeque::new(),
             closed: None,
@@ -312,7 +329,7 @@ impl Client {
     }
 
     /// The next message that answers `id`, or how the connection ended.
-    async fn answer_to(&mut self, id: &str) -> Result<Value, ExchangeEnd> {
+    pub async fn answer_to(&mut self, id: &str) -> Result<Value, ExchangeEnd> {
         if let Some(i) = self.inbox.iter().position(|v| v["re"] == id) {
             return Ok(self.inbox.remove(i).unwrap());
         }
@@ -332,10 +349,18 @@ impl Client {
         ExchangeEnd::Error(v["code"].as_str().unwrap_or("?").to_owned())
     }
 
-    /// The pairing exchange as the extension runs it (section 2): `pair`
-    /// with a nonce, the code's proof only after a `pair_challenge`, and the
-    /// token accepted only if the engine's proof of the code is right.
-    pub async fn pair(&mut self, port: u16, code: &str) -> Result<String, ExchangeEnd> {
+    /// The origin this client sent, as the extension knows its own id.
+    pub fn origin(&self) -> &str {
+        self.origin.as_deref().unwrap_or("")
+    }
+
+    /// `pair`, then `pair_share` with this client's CPace share. Returns the
+    /// party and the engine's `pair_reply`, or how it ended.
+    pub async fn pair_to_reply(
+        &mut self,
+        port: u16,
+        code: &str,
+    ) -> Result<(Party, Value), ExchangeEnd> {
         let ne = nonce();
         let id = self.send(json!({"type": "pair", "nonce": b64(&ne)})).await;
         let ch = self.answer_to(&id).await?;
@@ -343,31 +368,43 @@ impl Client {
             return Err(Self::as_error(&ch));
         }
         let ng = raw32(&ch["nonce"]);
-        let c = auth::code_key(code);
-        let proof = auth::proof(&c, Label::PairExtension, port, &ne, &ng);
+        let origin = self.origin().to_owned();
+        let party = Party::new(Role::Extension, code, &origin, port, &ne, &ng, &seed()).unwrap();
         let id = self
-            .send(json!({"type": "pair_proof", "proof": b64(&proof)}))
+            .send(json!({"type": "pair_share", "share": b64(&party.share())}))
+            .await;
+        let reply = self.answer_to(&id).await?;
+        if reply["type"] != "pair_reply" {
+            return Err(Self::as_error(&reply));
+        }
+        Ok((party, reply))
+    }
+
+    /// The pairing exchange as the extension runs it (section 2): `pair`,
+    /// the share after a `pair_challenge`, the tag `Ta` after checking the
+    /// engine's share, and the link key kept only if the engine's tag `Tb`
+    /// is right.
+    pub async fn pair(&mut self, port: u16, code: &str) -> Result<[u8; 32], ExchangeEnd> {
+        let (party, reply) = self.pair_to_reply(port, code).await?;
+        let Some(keys) = party.finish(&raw32(&reply["share"])) else {
+            return Err(ExchangeEnd::BadEngineShare);
+        };
+        let id = self
+            .send(json!({"type": "pair_confirm", "confirm": auth::encode_b64(&keys.ta)}))
             .await;
         let paired = self.answer_to(&id).await?;
         if paired["type"] != "paired" {
             return Err(Self::as_error(&paired));
         }
-        if !auth::verify(
-            &c,
-            Label::PairEngine,
-            port,
-            &ne,
-            &ng,
-            &raw32(&paired["proof"]),
-        ) {
+        if !keys.check_peer_tag(&raw64(&paired["confirm"])) {
             return Err(ExchangeEnd::BadEngineProof);
         }
-        Ok(paired["token"].as_str().unwrap().to_owned())
+        Ok(keys.link_key)
     }
 
     /// The session exchange as the extension runs it (section 2): `hello`
     /// with a nonce, then `prove` only after the engine's proof checked out.
-    pub async fn hello(&mut self, port: u16, token: &str) -> Result<Value, ExchangeEnd> {
+    pub async fn hello(&mut self, port: u16, k: &[u8; 32]) -> Result<Value, ExchangeEnd> {
         let ne = nonce();
         let id = self
             .send(json!({"type": "hello", "nonce": b64(&ne), "ext_version": "1.2.3"}))
@@ -377,11 +414,10 @@ impl Client {
             return Err(Self::as_error(&ch));
         }
         let ng = raw32(&ch["nonce"]);
-        let k = auth::link_key(token);
-        if !auth::verify(&k, Label::LinkEngine, port, &ne, &ng, &raw32(&ch["proof"])) {
+        if !auth::verify(k, Label::LinkEngine, port, &ne, &ng, &raw32(&ch["proof"])) {
             return Err(ExchangeEnd::BadEngineProof);
         }
-        let proof = auth::proof(&k, Label::LinkExtension, port, &ne, &ng);
+        let proof = auth::proof(k, Label::LinkExtension, port, &ne, &ng);
         let id = self
             .send(json!({"type": "prove", "proof": b64(&proof)}))
             .await;
@@ -396,7 +432,7 @@ impl Client {
     pub async fn send(&mut self, mut v: Value) -> String {
         self.n += 1;
         let obj = v.as_object_mut().unwrap();
-        obj.entry("v").or_insert(json!(2));
+        obj.entry("v").or_insert(json!(3));
         let id = obj
             .entry("id")
             .or_insert_with(|| json!(format!("x{}", self.n)))
