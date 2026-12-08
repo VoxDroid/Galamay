@@ -43,9 +43,10 @@ reached through the extension's own build script
 root if `apps/extension/node_modules` is missing, and `npx playwright
 install chromium` there if Chromium is.
 
-A full run takes about 11 minutes on a desktop. Much of it is spent waiting
-out real time limits: the two minutes a pairing code lives, the engine's 30
-second delivery wait, and the 10 seconds a pairing exchange may run.
+A full run takes about 11 to 12 minutes on a desktop. Much of it is spent
+waiting out real time limits: the two minutes a pairing code lives, the
+engine's 30 second delivery wait, and the 10 seconds a pairing exchange may
+run.
 
 `GALAMAY_E2E_KEEP_LOGS=1` writes each test's `galamayd` output to
 `.out/test-results/<test>/galamayd.log` even when it passes (failures always
@@ -210,8 +211,14 @@ skipped.
   (made-up, swapped, mixed, duplicated, short and stale previews decide
   nothing); a batch of 50 folder deletes whose previews are at the limits
   (paths shortened with a note, full samples, over 1 MB in all), so the
-  approval arrives in parts: decided across parts, stopped between parts,
-  and with `galamayd` killed between parts; replies exactly at 170,000
+  approval arrives in parts: decided across parts (each call answered in
+  the panel leaves the sheet once the engine has settled it, and the rest
+  arrive again, in parts), stopped between parts, and with `galamayd`
+  killed between parts (no approval left in the panel); calls answered in
+  the desktop app (through `galamayd`'s `decide`) while the panel shows
+  them: the panel offers only what still waits, "allow all" counts only
+  those, no error code of the link is shown, the last call allowed in the
+  panel runs all three, and undo restores; replies exactly at 170,000
   characters, one over, and 3,000,000 (two in a row pause the task); a folder
   of exactly 100,000 entries before a delete, then one entry more; `fs.list`
   walked while the folder changes; a path that really holds the text

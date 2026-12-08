@@ -7,7 +7,8 @@
  * while the folder changes, a path that really contains the text \u{202E},
  * the engine's task record after a kill and after an orderly stop, folder
  * copies refused when planned, more undo failures than the panel lists,
- * a user message longer than a reply may be, paths of thousands of
+ * calls answered in the desktop app while the side panel shows them, a user
+ * message longer than a reply may be, paths of thousands of
  * characters in what the AI is told, and a look-alike instruction block typed
  * in the composer.
  */
@@ -135,16 +136,31 @@ async function bigBatch(g: Harness): Promise<{ page: Page; tab: number; panel: P
 
 const callBox = (panel: Page, id: string) => panel.getByTestId('approval').locator(`[data-call-id="${id}"]`);
 
+/**
+ * Answers one call of the approval in the panel and waits until the engine
+ * has settled it: the call leaves the sheet (the engine's newest approval no
+ * longer lists it) and `left` calls are still offered, every part of them in.
+ */
+async function decideOne(panel: Page, id: string, button: 'allow-call' | 'deny-call', left: number): Promise<void> {
+  await press(callBox(panel, id).getByTestId(button));
+  await expect(callBox(panel, id)).toHaveCount(0, { timeout: 60_000 });
+  await expect(panel.getByTestId('approval-call')).toHaveCount(left, { timeout: 60_000 });
+  await expect(panel.getByTestId('approval-parts')).toHaveCount(0, { timeout: 60_000 });
+}
+
 test('an approval of 50 large previews arrives in parts; calls decided across parts run as decided, and undo restores every byte', async ({ g }) => {
   test.setTimeout(300_000);
   const b = await bigBatch(g);
   // The first call (part 1) and the last (the last part), then a deny in the middle.
-  await press(callBox(b.panel, 'd1').getByTestId('allow-call'));
-  await press(callBox(b.panel, 'd50').getByTestId('allow-call'));
-  await expect(callBox(b.panel, 'd50').getByTestId('call-decided')).toHaveAttribute('data-decided', 'allowed');
+  await decideOne(b.panel, 'd1', 'allow-call', 49);
+  await decideOne(b.panel, 'd50', 'allow-call', 48);
+  expect((await g.engine.waiting(b.task)).map((c) => c.call_id)).toEqual(expect.not.arrayContaining(['d1', 'd50']));
   expect(diff(b.before, await snapshot(b.root))).toEqual([]);
-  await press(callBox(b.panel, 'd25').getByTestId('deny-call'));
-  await press(b.panel.getByTestId('approval').getByTestId('allow-all'));
+  await decideOne(b.panel, 'd25', 'deny-call', 47);
+  expect(await g.engine.waiting(b.task)).toHaveLength(47);
+  const all = b.panel.getByTestId('approval').getByTestId('allow-all');
+  await expect(all).toHaveText(/allow all 47 changes$/i);
+  await press(all);
   await waitState(g, b.task, 'done', 120_000);
   const res = parseResults((await mock.results(b.page))[0]!);
   const want: Record<string, string> = {};
@@ -159,11 +175,10 @@ test('an approval of 50 large previews arrives in parts; calls decided across pa
 test('stop while an approval in parts is half decided: nothing runs, and the rest can no longer be decided', async ({ g }) => {
   test.setTimeout(300_000);
   const b = await bigBatch(g);
-  await press(callBox(b.panel, 'd1').getByTestId('allow-call'));
-  await press(callBox(b.panel, 'd50').getByTestId('allow-call'));
-  await expect(callBox(b.panel, 'd50').getByTestId('call-decided')).toHaveAttribute('data-decided', 'allowed');
+  await decideOne(b.panel, 'd1', 'allow-call', 49);
+  await decideOne(b.panel, 'd50', 'allow-call', 48);
   const waiting = await g.engine.waiting(b.task);
-  expect(waiting.map((c) => c.call_id)).not.toContain('d1');
+  expect(waiting.map((c) => c.call_id)).toEqual(expect.not.arrayContaining(['d1', 'd50']));
   expect(waiting).toHaveLength(48);
   await b.panel.getByTestId('stop').click();
   await waitState(g, b.task, 'stopped');
@@ -180,10 +195,10 @@ test('stop while an approval in parts is half decided: nothing runs, and the res
 test('galamayd is killed while an approval in parts is half decided: nothing runs, the task is recorded as failed, and no approval is left to answer', async ({ g }) => {
   test.setTimeout(300_000);
   const b = await bigBatch(g);
-  await press(callBox(b.panel, 'd1').getByTestId('allow-call'));
-  await press(callBox(b.panel, 'd50').getByTestId('allow-call'));
-  await expect(callBox(b.panel, 'd50').getByTestId('call-decided')).toHaveAttribute('data-decided', 'allowed');
-  await expect.poll(async () => (await g.engine.waiting(b.task)).length).toBe(48);
+  await decideOne(b.panel, 'd1', 'allow-call', 49);
+  await decideOne(b.panel, 'd50', 'allow-call', 48);
+  expect((await g.engine.waiting(b.task)).map((c) => c.call_id)).toEqual(expect.not.arrayContaining(['d1', 'd50']));
+  expect(await g.engine.waiting(b.task)).toHaveLength(48);
   await g.engine.kill();
   expect(diff(b.before, await snapshot(b.root))).toEqual([]);
   await g.restartEngine();
@@ -192,19 +207,63 @@ test('galamayd is killed while an approval in parts is half decided: nothing run
   expect(rec).toMatchObject({ id: b.task, state: 'failed', goal: 'delete those fifty folders', tab: b.tab });
   expect(rec.reason).toBe('Galamay stopped before this task ended.');
   expect(await g.engine.cmd('approvals')).toEqual([]);
-  // The side panel should offer nothing that could still be allowed: the task
-  // it belonged to has ended. (Checked softly so that the rest still runs.)
-  await expect.soft(b.panel.getByTestId('approval'), 'the side panel still offers the approval of a task the restarted engine recorded as failed').toHaveCount(0, { timeout: 30_000 });
-  // Whatever the panel shows, allowing it now runs nothing.
-  const box = b.panel.getByTestId('approval');
-  if ((await box.count()) > 0) {
-    await press(box.getByTestId('allow-all'));
-    await expect(b.panel.getByTestId('task-error')).toBeVisible({ timeout: 20_000 });
-    test.info().annotations.push({ type: 'after allowing the left-over approval', description: (await b.panel.getByTestId('task-error').innerText()).slice(0, 300) });
-  }
+  // The side panel offers nothing that could still be allowed: the task it
+  // belonged to has ended.
+  await expect(b.panel.getByTestId('approval'), 'the side panel still offers the approval of a task the restarted engine recorded as failed').toHaveCount(0, { timeout: 30_000 });
   await sleep(1500);
   expect(diff(b.before, await snapshot(b.root))).toEqual([]);
   expect(await journal(g, b.task)).toEqual([]);
+});
+
+/** Error codes of the link (docs/protocol.md section 3); none may reach the user as such. */
+const ERROR_CODES = /\b(bad_version|unknown_type|bad_message|not_paired|unauthorized|pairing_closed|bad_code|unknown_tab|unknown_task|preview_mismatch|not_waiting|busy|internal)\b/;
+
+test('calls answered in the Galamay app leave the side panel: it offers only what still waits, allow all counts only those, and no error code shows', async ({ g }) => {
+  const dir = await g.folder('answered-in-app');
+  await g.grant(dir);
+  const before = await snapshot(dir);
+  const d = fwd(dir);
+  const { page, tab } = await g.openChat();
+  const panel = await g.panel(tab);
+  await mock.enqueue(
+    page,
+    reply([1, 2, 3].map((i) => ({ id: `w${i}`, tool: 'fs.write', args: { path: `${d}/new${i}.txt`, content: `file ${i}` } }))),
+    'All three are written.',
+  );
+  await userSends(page, 'write three files');
+  const task = await taskOf(g, tab);
+  await g.engine.waitApproval({ task });
+  await expect(panel.getByTestId('approval-call')).toHaveCount(3, { timeout: 30_000 });
+  await expect(panel.getByTestId('allow-all')).toHaveText(/Allow all 3 changes/);
+  const noCodes = async (when: string): Promise<void> => {
+    const text = await panel.locator('body').innerText();
+    expect(text, `an error code in the side panel ${when}`).not.toMatch(ERROR_CODES);
+  };
+  // The desktop app allows the first: the sheet drops it and counts two.
+  expect((await g.engine.decide(task, ['w1'], true)).ok).toBe(true);
+  await expect(callBox(panel, 'w1')).toHaveCount(0, { timeout: 30_000 });
+  await expect(panel.getByTestId('approval-call')).toHaveCount(2);
+  await expect(panel.getByTestId('allow-all')).toHaveText(/Allow all 2 changes/);
+  await noCodes('after the app allowed one call');
+  // The app allows the second: only the third is offered, on its own.
+  expect((await g.engine.decide(task, ['w2'], true)).ok).toBe(true);
+  await expect(callBox(panel, 'w2')).toHaveCount(0, { timeout: 30_000 });
+  await expect(panel.getByTestId('approval-call')).toHaveCount(1);
+  await expect(callBox(panel, 'w3').getByTestId('allow-call')).toBeEnabled();
+  await expect(panel.getByTestId('allow-all')).toHaveCount(0);
+  await noCodes('after the app allowed two calls');
+  expect(diff(before, await snapshot(dir))).toEqual([]);
+  // The user allows the third in the panel: all three run.
+  await press(callBox(panel, 'w3').getByTestId('allow-call'));
+  await waitState(g, task, 'done');
+  expect(statuses(parseResults((await mock.results(page))[0]!))).toEqual({ w1: 'ok', w2: 'ok', w3: 'ok' });
+  for (const i of [1, 2, 3]) expect(await readFile(path.join(dir, `new${i}.txt`), 'utf8')).toBe(`file ${i}`);
+  await expect(panel.getByTestId('approval')).toHaveCount(0);
+  await noCodes('after the task ended');
+  await panel.getByTestId('undo').click();
+  await expect(panel.getByTestId('undo-restored')).toHaveText('Restored 3 changes.', { timeout: 30_000 });
+  expect(diff(before, await snapshot(dir))).toEqual([]);
+  await noCodes('after undo');
 });
 
 // ---- reply size --------------------------------------------------------------
