@@ -263,16 +263,17 @@ Nothing ever overwrites silently. `fs.copy` and `fs.move` fail on an existing ta
 The node decides, per call, one of: **allowed**, **needs approval** or **blocked**.
 
 1. Resolve every path in the call to its real location: make it absolute, expand `~`, remove `.` and `..`, and follow symlinks and junctions. For a path that does not exist yet, resolve its deepest existing parent and append the rest.
-2. Compare resolved paths to scopes without regard to case on Windows and macOS.
+2. Galamay does no case folding of its own. The resolved path of the deepest existing parent and the resolved path of each scope are both spelled the way the operating system reports them on disk, and they are compared exactly. This leaves the question of which names are the same entry to the filesystem, which is the only thing that knows: it handles case-insensitive volumes, case-sensitive folders on Windows, and characters that look alike or fold alike but are different names (the Kelvin sign and the letter K, for example).
 3. A path outside every scope: **blocked**. A write to a scope granted read-only: **blocked**.
-4. A sensitive path: **blocked**, even inside a scope. Sensitive means any path with a component named `.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`; a file named `.env` or starting with `.env.`; `id_rsa`, `id_ed25519` and their `.pub` files; `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`; browser profile folders (Chrome, Edge, Brave, Firefox user data); and Galamay's own data folder.
-5. Windows names that cannot be used are rejected with a plain message: reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension), names ending in a dot or a space, and the characters `< > : " | ? *` in a name.
+4. A sensitive path: **blocked**, even inside a scope. Sensitive means any path with a component named `.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`; a file named `.env` or starting with `.env.`; `id_rsa`, `id_ed25519` and their `.pub` files; `.npmrc`, `.pypirc`, `.netrc`, `_netrc`, `.git-credentials`; browser profile folders (Chrome, Edge, Brave, Firefox user data); and Galamay's own data folder.
+5. Windows names that cannot be used are rejected with a plain message: reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension), `CONIN$` and `CONOUT$`, names ending in a dot or a space, and the characters `< > : " | ? *` or control characters in a name.
 6. Kind `read` inside a scope: **allowed**.
 7. Kinds `write`, `overwrite` and `delete` inside a write scope: **needs approval**, unless the user approved that tool for the task (`remember: "task"`). `delete` and `overwrite` need approval every time, whatever was remembered.
 8. Once a task is tainted, every `write`, `overwrite` and `delete` call needs approval, whatever was remembered. A task becomes tainted when `fs.read` returns at least one byte of file content to the AI. Listing a folder does not taint a task.
 9. Links: a path that passes through a symlink or junction is judged by where it really leads. A call that would write to, move, copy onto or delete an entry that is itself a symlink or junction is **blocked**; version 1 changes real files and folders only. Reading through a link is allowed when the real location is inside a scope. A folder that contains links can be moved or deleted as a whole: the links move as links and are never followed, and undo moves them back the same way. The exception is a delete that has to cross volumes into the trash: for a folder that contains links it fails and changes nothing.
 10. A scope must be a folder. A whole drive or the filesystem root cannot be a scope.
-11. An approval counts only for the exact call that was previewed. The node keeps a hash of the previewed request (tool and arguments); if the call that arrives for execution differs in any way (the order of arguments does not count), or was never previewed, its status is `denied`. A call that matches its preview but whose paths or risk have changed on disk since then is `blocked`.
+11. A call may not create a name that contains a control character or a Unicode direction-changing character (the bidirectional overrides, embeddings and isolates). Such characters in existing names are shown in previews, summaries and results as visible escapes such as `\u{202E}`, never as themselves, so a name cannot be made to read as something else.
+12. An approval counts only for the exact call that was previewed. The node keeps a hash of the previewed request (tool and arguments); if the call that arrives for execution differs in any way (the order of arguments does not count), or was never previewed, its status is `denied`. A call that matches its preview but whose paths or risk have changed on disk since then is `blocked`. So is a call whose source entry is no longer what was previewed: the preview records, for every existing entry the call will change, whether it is a file or a folder and, for a file, its size and modified time.
 
 There is no setting that allows everything.
 
@@ -285,6 +286,7 @@ Item 5 is applied on Windows only.
 - Between the last check of a path and the operation on it there is a short gap in which another program could change the path.
 - A folder counts as unchanged for undo when its entries have the same names, sizes and modified times; file contents inside it are not hashed.
 - Replacing a file with `fs.write` does not carry over the old file's attributes or permissions.
+- Cloud-synced folders with files that exist only online (OneDrive, Dropbox placeholders) are untested. Moving such a file may download it.
 
 ## 8. Journal and undo
 
@@ -302,7 +304,7 @@ Item 5 is applied on Windows only.
 - Undo walks a task's `done` rows from newest to oldest. Before reversing a row it checks that the file is still as Galamay left it (same hash, same existence). If the user changed it since, that row is not reversed and is reported as a failure with the reason; undo continues with the other rows. Undo never overwrites and never deletes something it did not create.
 - Recovery: on start, the node finds `pending` rows. For each, it works out from the disk whether the change happened, then marks the row `done` or `failed`. It reports what it found so the user can choose to undo the task.
 - The trash and the blob store are not emptied in version 1.
-- If the trash is on another volume than the entry being deleted, the node copies the entry into the trash, verifies the copy by hash, and only then removes the original. The steps are journaled so a crash between them is recoverable.
+- A move or delete that has to cross volumes copies the entry, verifies the copy by hash, checks that the original still matches the copy, and only then removes the original. If the original changed during the copy, or any file in it cannot be read or removed, the step fails, the copy is removed and the original is left as it was. The copy keeps file attributes and, on Windows, alternate data streams (which carry the Mark of the Web). The steps are journaled so a crash between them is recoverable.
 
 ## 9. Tasks
 
