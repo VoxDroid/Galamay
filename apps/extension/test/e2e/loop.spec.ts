@@ -45,7 +45,7 @@ function approval(engine: FakeEngine, tab: number, task: string): string {
         risk: 'delete',
         reversible: true,
         reason: 'Deleting always needs approval.',
-        effects: [{ op: 'trash', path: 'C:/Users/me/Downloads/b.tmp' }],
+        effects: [{ op: 'delete', path: 'C:/Users/me/Downloads/b.tmp' }],
       },
     ],
   });
@@ -86,7 +86,13 @@ test.describe('the full loop', () => {
     await expect(box).toBeVisible();
     await expect(box.getByTestId('approval-call')).toHaveCount(2);
     await expect(box.getByTestId('approval-effect').first()).toContainText('C:/Users/me/Downloads/a.png');
-    await expect(box.getByTestId('approval-effect').nth(1)).toContainText('trash');
+    const move = box.getByTestId('approval-effect').first();
+    await expect(move).toHaveAttribute('data-op', 'move');
+    await expect(move.getByTestId('effect-from')).toContainText('C:/Users/me/Downloads/a.png');
+    await expect(move.getByTestId('effect-to')).toContainText('C:/Users/me/Pictures/a.png');
+    const del = box.getByTestId('approval-effect').nth(1);
+    await expect(del).toHaveAttribute('data-op', 'delete');
+    await expect(del.getByTestId('effect-path')).toHaveText('C:/Users/me/Downloads/b.tmp');
 
     // Allow the move once, deny the delete for this task.
     await box.locator('[data-call-id="c1"]').getByTestId('allow-call').click();

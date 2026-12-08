@@ -174,22 +174,30 @@ describe('parseEngineMessage', () => {
     expect(Object.getPrototypeOf(r.value)).toBe(Object.prototype);
   });
 
-  it('turns effect fields into display strings', () => {
-    const r = parseEngineMessage(
-      frame(env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'write', path: 'C:/a', bytes: 12, meta: { a: 1 }, none: null }] }] })),
-    );
-    expect(r.ok).toBe(true);
-    if (r.ok && r.value.type === 'approval') {
-      expect(r.value.calls[0]?.effects[0]).toEqual({
-        op: 'write',
-        fields: [
-          ['path', 'C:/a'],
-          ['bytes', '12'],
-          ['meta', '{"a":1}'],
-          ['none', 'null'],
-        ],
-      });
-    }
+  const withEffects = (effects: unknown[]): string => frame(env('approval', { tab: 1, task: 't', calls: [{ ...call, effects }] }));
+
+  it('accepts every effect op with the fields of its shape', () => {
+    const effects = [
+      ...['list', 'stat', 'read', 'mkdir', 'write', 'overwrite', 'delete'].map((op) => ({ op, path: `C:/${op}` })),
+      { op: 'copy', from: 'C:/a', to: 'C:/b' },
+      { op: 'move', from: 'C:/c', to: 'C:/d' },
+    ];
+    const r = parseEngineMessage(withEffects(effects));
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    if (r.ok && r.value.type === 'approval') expect(r.value.calls[0]?.effects).toEqual(effects);
+  });
+
+  it.each([
+    ['an unknown op', { op: 'chmod', path: 'C:/a' }],
+    ['move with path', { op: 'move', path: 'C:/a' }],
+    ['copy without to', { op: 'copy', from: 'C:/a' }],
+    ['delete with from and to', { op: 'delete', from: 'C:/a', to: 'C:/b' }],
+    ['write with path and an extra field', { op: 'write', path: 'C:/a', bytes: 12 }],
+    ['read with an empty path', { op: 'read', path: '' }],
+    ['mkdir with a path that is not a string', { op: 'mkdir', path: ['C:/a'] }],
+    ['move with from and to and path', { op: 'move', from: 'C:/a', to: 'C:/b', path: 'C:/c' }],
+  ])('rejects an effect: %s', (_why, e) => {
+    expect(parseEngineMessage(withEffects([e])).ok).toBe(false);
   });
 
   it('accepts optional fields when absent', () => {
@@ -206,10 +214,10 @@ describe('parseEngineMessage', () => {
 const GOOD_EXTENSION: Record<string, Record<string, unknown>> = {
   pair: env('pair', { code: '123456' }),
   hello: env('hello', { token: 'tok', ext_version: '0.1.0' }),
-  chat_ready: env('chat_ready', { tab: 3, provider: 'mock', state: 'ready' }),
+  chat_ready: env('chat_ready', { tab: 3, provider: 'mock', chat: 'c1-x_Y', state: 'ready' }),
   chat_closed: env('chat_closed', { tab: 3 }),
   user_message: env('user_message', { tab: 3, text: 'hi' }),
-  assistant_done: env('assistant_done', { tab: 3, turn: 1, text: 'done', complete: true }),
+  assistant_done: env('assistant_done', { tab: 3, chat: 'c1-x_Y', turn: 1, text: 'done', complete: true }),
   delivery: env('delivery', { re: 'e4', ok: false, error: 'composer_not_empty' }),
   decision: env('decision', { task: 't1', call_ids: ['c1', 'c2'], allow: true, remember: 'task' }),
   stop: env('stop', { task: 't1' }),
@@ -220,10 +228,24 @@ const GOOD_EXTENSION: Record<string, Record<string, unknown>> = {
 const BAD_EXTENSION: Record<string, Array<[string, Record<string, unknown>]>> = {
   pair: [['code wrong type', { code: 123456 }]],
   hello: [['no token', { token: undefined }]],
-  chat_ready: [['state unknown', { state: 'sleepy' }], ['no provider', { provider: undefined }]],
+  chat_ready: [
+    ['state unknown', { state: 'sleepy' }],
+    ['no provider', { provider: undefined }],
+    ['no chat', { chat: undefined }],
+    ['empty chat', { chat: '' }],
+    ['chat longer than 64', { chat: 'a'.repeat(65) }],
+    ['chat with a slash', { chat: 'c/1' }],
+    ['chat that is an address', { chat: 'https://chat.example/c/1' }],
+    ['chat with a space', { chat: 'c 1' }],
+  ],
   chat_closed: [['tab as string', { tab: 'x' }]],
   user_message: [['no text', { text: undefined }]],
-  assistant_done: [['turn zero', { turn: 0 }], ['complete wrong type', { complete: 'yes' }]],
+  assistant_done: [
+    ['turn zero', { turn: 0 }],
+    ['complete wrong type', { complete: 'yes' }],
+    ['no chat', { chat: undefined }],
+    ['chat with a dot', { chat: 'c.1' }],
+  ],
   delivery: [['no re', { re: undefined }], ['ok wrong type', { ok: 1 }]],
   decision: [['remember unknown', { remember: 'forever' }], ['empty call_ids', { call_ids: [] }]],
   stop: [['no task', { task: undefined }]],

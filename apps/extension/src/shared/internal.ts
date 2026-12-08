@@ -54,12 +54,23 @@ const MAX_TEXT = 1024 * 1024;
 
 // ---- content script -> background ------------------------------------------
 
+/**
+ * Which conversation a message is about. `chatId` is the provider's own id
+ * read from the page address (null when it has none); `session` is a random
+ * token the content script makes for each page load and each new chat.
+ * Neither goes on the wire as is: the background derives `chat` from them.
+ */
+export interface Conv {
+  chatId: string | null;
+  session: string;
+}
+
 export type ContentToBg =
-  | { k: 'hello'; chatId: string | null; state: AdapterState; inflight: string[] }
-  | { k: 'state'; chatId: string | null; state: AdapterState }
-  | { k: 'user_message'; chatId: string | null; text: string; turn: number }
-  | { k: 'expect'; chatId: string | null; turn: number }
-  | { k: 'assistant_done'; chatId: string | null; turn: number; text: string; complete: boolean }
+  | ({ k: 'hello'; state: AdapterState; inflight: string[] } & Conv)
+  | ({ k: 'state'; state: AdapterState } & Conv)
+  | ({ k: 'user_message'; text: string; turn: number } & Conv)
+  | ({ k: 'expect'; turn: number } & Conv)
+  | ({ k: 'assistant_done'; turn: number; text: string; complete: boolean } & Conv)
   | { k: 'delivery'; rid: string; key: string; ok: boolean; error?: string }
   | { k: 'instructions_delivered'; chatId: string; hash: string };
 
@@ -70,8 +81,9 @@ export interface ContentInit {
   instructions: string | null;
   /** chat id -> hash of the instruction block already put into that chat. */
   delivered: Record<string, string>;
-  expect: { chatId: string | null; turn: number } | null;
-  /** chat id ('' for a chat without id) -> last assistant turn reported to the engine. */
+  /** The reply the engine still waits for: conversation key (see `chatKey`) and turn. */
+  expect: { key: string; turn: number } | null;
+  /** Conversation key -> last assistant turn reported to the engine. */
   reported: Record<string, number>;
 }
 
@@ -148,28 +160,45 @@ const isTurn = (x: unknown): x is number => typeof x === 'number' && Number.isSa
 const isState = (x: unknown): x is AdapterState => typeof x === 'string' && (ADAPTER_STATES as readonly string[]).includes(x);
 const isTask = (x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 256;
 
+/** A session token: random, and already in the form of a wire `chat` value. */
+export const SESSION_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+
+function conv(x: Obj): Conv | null {
+  const chatId = x['chatId'];
+  const session = x['session'];
+  if (!isChatId(chatId) || typeof session !== 'string' || !SESSION_PATTERN.test(session)) return null;
+  return { chatId, session };
+}
+
 /** Validates a message from a content script. Returns null when it is not acceptable. */
 export function parseContentMessage(x: unknown): ContentToBg | null {
   if (!isObj(x)) return null;
   switch (x['k']) {
     case 'hello': {
+      const c = conv(x);
       const inflight = x['inflight'];
-      if (!isChatId(x['chatId']) || !isState(x['state']) || !Array.isArray(inflight) || inflight.length > 1000) return null;
+      if (!c || !isState(x['state']) || !Array.isArray(inflight) || inflight.length > 1000) return null;
       if (!inflight.every((key) => isStr(key, MAX_KEY))) return null;
-      return { k: 'hello', chatId: x['chatId'], state: x['state'], inflight: inflight.slice() };
+      return { k: 'hello', ...c, state: x['state'], inflight: inflight.slice() };
     }
-    case 'state':
-      return isChatId(x['chatId']) && isState(x['state']) ? { k: 'state', chatId: x['chatId'], state: x['state'] } : null;
-    case 'user_message':
-      return isChatId(x['chatId']) && isStr(x['text']) && isTurn(x['turn'])
-        ? { k: 'user_message', chatId: x['chatId'], text: x['text'], turn: x['turn'] }
+    case 'state': {
+      const c = conv(x);
+      return c && isState(x['state']) ? { k: 'state', ...c, state: x['state'] } : null;
+    }
+    case 'user_message': {
+      const c = conv(x);
+      return c && isStr(x['text']) && isTurn(x['turn']) ? { k: 'user_message', ...c, text: x['text'], turn: x['turn'] } : null;
+    }
+    case 'expect': {
+      const c = conv(x);
+      return c && isTurn(x['turn']) ? { k: 'expect', ...c, turn: x['turn'] } : null;
+    }
+    case 'assistant_done': {
+      const c = conv(x);
+      return c && isTurn(x['turn']) && isStr(x['text']) && typeof x['complete'] === 'boolean'
+        ? { k: 'assistant_done', ...c, turn: x['turn'], text: x['text'], complete: x['complete'] }
         : null;
-    case 'expect':
-      return isChatId(x['chatId']) && isTurn(x['turn']) ? { k: 'expect', chatId: x['chatId'], turn: x['turn'] } : null;
-    case 'assistant_done':
-      return isChatId(x['chatId']) && isTurn(x['turn']) && isStr(x['text']) && typeof x['complete'] === 'boolean'
-        ? { k: 'assistant_done', chatId: x['chatId'], turn: x['turn'], text: x['text'], complete: x['complete'] }
-        : null;
+    }
     case 'delivery': {
       if (!isStr(x['rid'], 128) || !isStr(x['key'], MAX_KEY) || typeof x['ok'] !== 'boolean') return null;
       const m: ContentToBg = { k: 'delivery', rid: x['rid'], key: x['key'], ok: x['ok'] };
@@ -232,7 +261,7 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       const r: Record<string, number> = {};
       for (const [key, v] of Object.entries(reported)) if (isTurn(v)) r[key] = v;
       const e = x['expect'];
-      const expect = isObj(e) && isChatId(e['chatId']) && isTurn(e['turn']) ? { chatId: e['chatId'], turn: e['turn'] } : null;
+      const expect = isObj(e) && isStr(e['key'], 300) && isTurn(e['turn']) ? { key: e['key'], turn: e['turn'] } : null;
       return { k: 'init', instructions, delivered: d, expect, reported: r };
     }
     case 'instructions':
@@ -252,7 +281,21 @@ export function parseBgToContent(x: unknown): BgToContent | null {
   }
 }
 
-/** Key used to recognise "the same chat" in persisted maps. */
-export function chatKey(chatId: string | null): string {
-  return chatId ?? '';
+/**
+ * Key used to recognise "the same conversation" in persisted maps: the
+ * provider's chat id when the page has one, otherwise the session token
+ * (prefixed so the two can never collide).
+ */
+export function chatKey(c: Conv): string {
+  return c.chatId ?? `~${c.session}`;
+}
+
+/** A new session token: 22 random characters from A-Z a-z 0-9 _ -. */
+export function newSession(): string {
+  const bytes = new Uint8Array(22);
+  crypto.getRandomValues(bytes);
+  const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+  let s = '';
+  for (const b of bytes) s += abc[b & 63] ?? '';
+  return s;
 }

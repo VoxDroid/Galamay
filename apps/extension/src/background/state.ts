@@ -10,17 +10,23 @@ import type {
   TaskStateMsg,
   UndoReportMsg,
 } from '../shared/protocol.ts';
-import { notTyped, type ChipWord, type TaskView } from '../shared/internal.ts';
+import { notTyped, type ChipWord, type Conv, type TaskView } from '../shared/internal.ts';
+import { CHAT_ID_PATTERN } from '../shared/protocol.ts';
+import { hashText } from '../shared/hash.ts';
 
 export interface TabRecord {
   tab: number;
   provider: string;
   state: AdapterState;
   chatId: string | null;
+  /** Session token of the conversation the page shows (see `Conv`). */
+  session: string;
+  /** The wire `chat` value last derived for this tab. */
+  chat: string;
   live: boolean;
   instructions: string | null;
   delivered: Record<string, string>;
-  expect: { chatId: string | null; turn: number } | null;
+  expect: { key: string; turn: number } | null;
   reported: Record<string, number>;
 }
 
@@ -41,17 +47,20 @@ export interface PersistedState {
   tabs: Record<string, TabRecord>;
   tasks: Record<string, TaskView>;
   sendLog: Record<string, SendRecord>;
+  /** provider + chat id -> wire `chat` kept for a conversation that started without an id. */
+  chatAliases: Record<string, string>;
 }
 
 export const LIMITS = Object.freeze({
   tasks: 50,
   cardsPerTask: 2000,
   sendLog: 500,
+  chatAliases: 500,
   deliveredPerTab: 200,
 });
 
 export function emptyState(): PersistedState {
-  return { tabs: {}, tasks: {}, sendLog: {} };
+  return { tabs: {}, tasks: {}, sendLog: {}, chatAliases: {} };
 }
 
 /** Key of one send in the log. `seq` is digits, so the first colon ends it. */
@@ -74,10 +83,10 @@ export function reviveState(raw: unknown): PersistedState {
   const s = emptyState();
   const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null;
   if (!isObj(raw)) return s;
-  const { tabs, tasks, sendLog } = raw;
+  const { tabs, tasks, sendLog, chatAliases } = raw;
   if (isObj(tabs)) {
     for (const [k, t] of Object.entries(tabs)) {
-      if (isObj(t) && typeof t['tab'] === 'number' && typeof t['provider'] === 'string') {
+      if (isObj(t) && typeof t['tab'] === 'number' && typeof t['provider'] === 'string' && typeof t['chat'] === 'string' && typeof t['session'] === 'string') {
         s.tabs[k] = { ...(t as unknown as TabRecord), live: false };
       }
     }
@@ -100,6 +109,9 @@ export function reviveState(raw: unknown): PersistedState {
         s.sendLog[k] = r as unknown as SendRecord;
       }
     }
+  }
+  if (isObj(chatAliases)) {
+    for (const [k, v] of Object.entries(chatAliases)) if (typeof v === 'string' && CHAT_ID_PATTERN.test(v)) s.chatAliases[k] = v;
   }
   return s;
 }
@@ -192,4 +204,34 @@ export function recordDelivered(t: TabRecord, chatId: string, hash: string): voi
   if (keys.length > LIMITS.deliveredPerTab) {
     for (const k of keys.slice(0, keys.length - LIMITS.deliveredPerTab)) delete t.delivered[k];
   }
+}
+
+/**
+ * The wire `chat` for a conversation with a provider chat id: a hash of the
+ * provider and the id, in the allowed characters. The page address itself
+ * never leaves the browser.
+ */
+export function chatFromId(provider: string, chatId: string): string {
+  const input = `${provider}\u0000${chatId}`;
+  return `c${hashText(input, 1)}_${hashText(input, 2)}`;
+}
+
+/**
+ * Derives the wire `chat` for a conversation seen in tab `t`, before `t` is
+ * updated. A page without a chat id uses its session token. A chat id keeps
+ * the value of the conversation it was born in (a new chat gets its id after
+ * the first message), so a reload of that conversation keeps it too.
+ */
+export function wireChat(s: PersistedState, t: TabRecord | undefined, provider: string, c: Conv): string {
+  if (c.chatId === null) return c.session;
+  const k = `${provider}\u0000${c.chatId}`;
+  const alias = s.chatAliases[k];
+  if (alias !== undefined) return alias;
+  if (t && t.provider === provider && t.chatId === null && t.session === c.session && t.chat === c.session) {
+    s.chatAliases[k] = c.session;
+    const keys = Object.keys(s.chatAliases);
+    for (const old of keys.slice(0, Math.max(0, keys.length - LIMITS.chatAliases))) delete s.chatAliases[old];
+    return c.session;
+  }
+  return chatFromId(provider, c.chatId);
 }

@@ -42,6 +42,7 @@ export const CARD_STATUSES = [
   'failed',
   'blocked',
   'denied',
+  'skipped',
   'undone',
 ] as const;
 export type CardStatus = (typeof CARD_STATUSES)[number];
@@ -51,6 +52,9 @@ export type DetailKind = (typeof DETAIL_KINDS)[number];
 
 export const RISKS = ['write', 'delete', 'overwrite'] as const;
 export type Risk = (typeof RISKS)[number];
+
+/** Section 3: the form of a `chat` value. */
+export const CHAT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const REMEMBER = ['once', 'task'] as const;
 export type Remember = (typeof REMEMBER)[number];
@@ -86,11 +90,14 @@ export interface Card {
   raw?: string;
 }
 
-/** One effect of a call. `op` is required; the other fields are shown as text. */
-export interface Effect {
-  op: string;
-  fields: Array<[string, string]>;
-}
+export const EFFECT_OPS = ['list', 'stat', 'read', 'mkdir', 'write', 'overwrite', 'copy', 'move', 'delete'] as const;
+export type EffectOp = (typeof EFFECT_OPS)[number];
+/** The operations that take a source and a target; every other one takes one path. */
+export const TWO_PATH_OPS = ['copy', 'move'] as const;
+export type TwoPathOp = (typeof TWO_PATH_OPS)[number];
+
+/** One effect of a call: `copy` and `move` carry `from` and `to`, every other op carries `path`. */
+export type Effect = { op: TwoPathOp; from: string; to: string } | { op: Exclude<EffectOp, TwoPathOp>; path: string };
 
 export interface CallPreview {
   call_id: string;
@@ -127,6 +134,8 @@ export interface HelloMsg extends Base<'hello'> {
 export interface ChatReadyMsg extends Base<'chat_ready'> {
   tab: number;
   provider: string;
+  /** Names the conversation: 1 to 64 of A-Z a-z 0-9 _ -. */
+  chat: string;
   state: AdapterState;
 }
 export interface ChatClosedMsg extends Base<'chat_closed'> {
@@ -138,6 +147,7 @@ export interface UserMessageMsg extends Base<'user_message'> {
 }
 export interface AssistantDoneMsg extends Base<'assistant_done'> {
   tab: number;
+  chat: string;
   turn: number;
   text: string;
   complete: boolean;

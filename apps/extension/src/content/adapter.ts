@@ -28,7 +28,7 @@ import {
   stripInstructions,
   type DeliveryRecord,
 } from './instructions.ts';
-import { chatKey } from '../shared/internal.ts';
+import { chatKey, newSession, type Conv } from '../shared/internal.ts';
 
 export interface Reply {
   turn: number;
@@ -72,9 +72,23 @@ export class ChatAdapter {
   private lastUserCount = 0;
   private userIntentAt = -Infinity;
   private pendingOwnSend: string | null = null;
-  private expect: { turn: number } | null = null;
+  /**
+   * The reply awaited. `live` is true when this page saw the message that
+   * asked for it; false when it was restored after a reload, in which case
+   * only a reply seen in progress counts (see `current.watched`).
+   */
+  private expect: { turn: number; live: boolean } | null = null;
   private readonly reported = new Map<string, number>();
-  private current: { turn: number; text: string; sawGenerating: boolean } | null = null;
+  /**
+   * The reply being followed. `watched` starts true for a live expectation
+   * and turns true once the reply is seen in progress (the stop button, or
+   * the reply without its finished marker). A reply for a restored
+   * expectation that is first seen already finished was on the page before
+   * this page load, and is not reported.
+   */
+  private current: { turn: number; text: string; sawGenerating: boolean; watched: boolean } | null = null;
+  /** Random token for this page load and conversation; renewed when a new chat starts. */
+  private sessionToken = newSession();
   private stoppedByUs = false;
   private stalled = false;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
@@ -133,7 +147,7 @@ export class ChatAdapter {
   restore(init: {
     instructions: string | null;
     delivered: Record<string, string>;
-    expect: { chatId: string | null; turn: number } | null;
+    expect: { key: string; turn: number } | null;
     reported: Record<string, number>;
   }): void {
     this.gate.restore(init.delivered);
@@ -141,10 +155,10 @@ export class ChatAdapter {
     for (const [chat, turn] of Object.entries(init.reported)) {
       if ((this.reported.get(chat) ?? 0) < turn) this.reported.set(chat, turn);
     }
-    const chat = this.chatId();
-    if (this.expect === null && init.expect !== null && init.expect.chatId === chat) {
-      if ((this.reported.get(chatKey(chat)) ?? 0) < init.expect.turn) {
-        this.expect = { turn: init.expect.turn };
+    const key = chatKey(this.conv());
+    if (this.expect === null && init.expect !== null && init.expect.key === key) {
+      if ((this.reported.get(key) ?? 0) < init.expect.turn) {
+        this.expect = { turn: init.expect.turn, live: false };
         this.armStall();
       }
     }
@@ -156,6 +170,11 @@ export class ChatAdapter {
   }
 
   // ---- queries -------------------------------------------------------------
+
+  /** The conversation this page shows now. */
+  conv(): Conv {
+    return { chatId: this.chatId(), session: this.sessionToken };
+  }
 
   chatId(): string | null {
     if (!this.chatRe) return null;
@@ -203,6 +222,7 @@ export class ChatAdapter {
     if (!(btn instanceof this.win.HTMLElement) || !this.visible(btn)) return false;
     btn.click();
     this.gate.newChat();
+    this.newConversation();
     this.evaluate();
     return true;
   }
@@ -395,6 +415,7 @@ export class ChatAdapter {
     }
     if (this.spec.newChatButton && this.one(this.spec.newChatButton)?.contains(e.target)) {
       this.gate.newChat();
+      this.newConversation();
       return;
     }
     const send = this.one(this.spec.sendButton);
@@ -448,17 +469,30 @@ export class ChatAdapter {
     if (record) this.hooks.onInstructionsDelivered?.(record);
     if (previous !== null) {
       // A different conversation: whatever we were waiting for belongs to the old one.
-      this.expect = null;
-      this.current = null;
-      this.stalled = false;
-      this.clearStall();
-      this.clearSettle();
-      this.lastUserCount = this.all(this.spec.userMessage).length;
+      this.resetConversation();
     } else if (next !== null && this.expect !== null) {
       // A new chat just got its id: same conversation, persist the expectation under the id.
       this.hooks.onExpect?.(this.expect.turn);
     }
     this.hooks.onChatChanged?.(previous, next);
+  }
+
+  /** Forgets the reply being followed: it belongs to a conversation the page no longer shows. */
+  private resetConversation(): void {
+    this.sessionToken = newSession();
+    this.expect = null;
+    this.current = null;
+    this.stalled = false;
+    this.clearStall();
+    this.clearSettle();
+    this.lastUserCount = this.all(this.spec.userMessage).length;
+  }
+
+  /** The user (or `newChat`) started a new chat. Without a chat id in the address, only this tells conversations apart. */
+  private newConversation(): void {
+    this.resetConversation();
+    const id = this.chatId();
+    this.hooks.onChatChanged?.(id, id);
   }
 
   private assistantsBefore(el: Element): number {
@@ -495,7 +529,7 @@ export class ChatAdapter {
   }
 
   private startExpecting(turn: number): void {
-    this.expect = { turn };
+    this.expect = { turn, live: true };
     this.current = null;
     this.stoppedByUs = false;
     this.stalled = false;
@@ -513,7 +547,7 @@ export class ChatAdapter {
   private trackReply(): void {
     if (this.expect === null) return;
     const turn = this.expect.turn;
-    const key = chatKey(this.chatId());
+    const key = chatKey(this.conv());
     if ((this.reported.get(key) ?? 0) >= turn) {
       this.expect = null;
       this.current = null;
@@ -522,8 +556,11 @@ export class ChatAdapter {
     }
     const generating = this.generating();
     const el = this.all(this.spec.assistantMessage)[turn - 1];
-    if (!this.current) this.current = { turn, text: '', sawGenerating: false };
-    if (generating) this.current.sawGenerating = true;
+    if (!this.current) this.current = { turn, text: '', sawGenerating: false, watched: this.expect.live };
+    if (generating) {
+      this.current.sawGenerating = true;
+      this.current.watched = true;
+    }
     if (!el) return; // the reply has not started yet
     const text = this.readReply(el);
     if (text !== this.current.text) {
@@ -532,9 +569,21 @@ export class ChatAdapter {
       this.unstall();
       this.hooks.onStream?.(turn, text);
     }
+    const marker = this.spec.replyDone ? el.querySelector(this.spec.replyDone) !== null : false;
+    if (!generating && !this.current.watched && (marker || (!this.spec.replyDone && text.length > 0))) {
+      // First seen already finished: it was on the page before (for example
+      // rendered again after a reload), not a reply we watched arrive.
+      this.reported.set(key, turn);
+      this.expect = null;
+      this.current = null;
+      this.stalled = false;
+      this.clearStall();
+      this.clearSettle();
+      return;
+    }
+    if (!marker) this.current.watched = true;
     if (generating) return;
 
-    const marker = this.spec.replyDone ? el.querySelector(this.spec.replyDone) !== null : false;
     if (marker) {
       this.finish(el, turn, text);
       return;
@@ -565,7 +614,7 @@ export class ChatAdapter {
       }
     }
     const complete = !cut && !this.stoppedByUs;
-    this.reported.set(chatKey(this.chatId()), turn);
+    this.reported.set(chatKey(this.conv()), turn);
     this.expect = null;
     this.current = null;
     this.stoppedByUs = false;

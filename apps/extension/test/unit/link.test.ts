@@ -334,7 +334,7 @@ describe('LinkClient: reconnect and no duplicate sends', () => {
     await settle();
     // Offline now: queued, not sent anywhere.
     expect(t.link.send({ type: 'user_message', tab: 1, text: 'two' }, true)).toBeNull();
-    expect(t.link.send({ type: 'assistant_done', tab: 1, turn: 1, text: 'x', complete: true }, true)).toBeNull();
+    expect(t.link.send({ type: 'assistant_done', tab: 1, chat: 'c1', turn: 1, text: 'x', complete: true }, true)).toBeNull();
     // Not queued: dropped.
     expect(t.link.send({ type: 'decision', task: 't', call_ids: ['c1'], allow: true, remember: 'once' })).toBeNull();
     await vi.advanceTimersByTimeAsync(1000);

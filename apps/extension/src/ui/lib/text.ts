@@ -92,6 +92,8 @@ export function cardStatusText(s: CardStatus): string {
       return 'blocked';
     case 'denied':
       return 'denied';
+    case 'skipped':
+      return 'skipped';
     case 'undone':
       return 'undone';
   }

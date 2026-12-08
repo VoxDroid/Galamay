@@ -41,11 +41,14 @@
         {#if call.reason}<p class="muted">{call.reason}</p>{/if}
         <ul class="effects" data-testid="approval-effects">
           {#each call.effects as effect, i (i)}
-            <li data-testid="approval-effect">
+            <li data-testid="approval-effect" data-op={effect.op}>
               <span class="op">{effect.op}</span>
-              {#each effect.fields as [key, value], j (j)}
-                <span class="field"><span class="muted">{key}:</span> {value}</span>
-              {/each}
+              {#if 'from' in effect}
+                <span class="field" data-testid="effect-from"><span class="muted">from</span> {effect.from}</span>
+                <span class="field" data-testid="effect-to"><span class="muted">to</span> {effect.to}</span>
+              {:else}
+                <span class="field" data-testid="effect-path">{effect.path}</span>
+              {/if}
             </li>
           {/each}
         </ul>

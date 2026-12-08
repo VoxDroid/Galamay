@@ -394,7 +394,7 @@ describe('stalls, settle time and restore', () => {
     expect(r.done).toEqual([{ turn: 1, text: 'answer', complete: true }]);
   });
 
-  it('after a reload, finishes the reply it was waiting for', async () => {
+  it('after a reload, does not report a reply that was already finished on the page', async () => {
     // The page was reloaded: the reply finished meanwhile and is in the DOM.
     addUser('[galamay] go');
     const m = startReply();
@@ -403,9 +403,44 @@ describe('stalls, settle time and restore', () => {
     const { a, r } = makeAdapter();
     adapter = a;
     expect(r.done).toHaveLength(0); // history is not reported on its own
-    a.restore({ instructions: null, delivered: {}, expect: { chatId: 'chat1', turn: 1 }, reported: {} });
+    a.restore({ instructions: null, delivered: {}, expect: { key: 'chat1', turn: 1 }, reported: {} });
     await flush();
-    expect(r.done).toEqual([{ turn: 1, text: 'done while away', complete: true }]);
+    expect(r.done).toHaveLength(0);
+    expect(a.state()).toBe('ready');
+  });
+
+  it('after a reload, does not report a finished reply the page renders after the restore', async () => {
+    addUser('[galamay] go');
+    const { a, r } = makeAdapter();
+    adapter = a;
+    a.restore({ instructions: null, delivered: {}, expect: { key: 'chat1', turn: 1 }, reported: {} });
+    await flush();
+    // The page renders its history late, in one go.
+    const m = document.createElement('div');
+    m.dataset['role'] = 'assistant';
+    const c = document.createElement('div');
+    c.className = 'msg-content';
+    c.textContent = 'history';
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    m.append(c, actions);
+    $('#messages').append(m);
+    await flush();
+    expect(r.done).toHaveLength(0);
+  });
+
+  it('after a reload, reports a reply that was still being written, once it finishes', async () => {
+    addUser('[galamay] go');
+    const m = startReply();
+    stream(m, 'half');
+    const { a, r } = makeAdapter();
+    adapter = a;
+    a.restore({ instructions: null, delivered: {}, expect: { key: 'chat1', turn: 1 }, reported: {} });
+    await flush();
+    stream(m, 'half and the rest');
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([{ turn: 1, text: 'half and the rest', complete: true }]);
   });
 
   it('after a reload, does not report a turn that was already reported', async () => {
@@ -415,7 +450,7 @@ describe('stalls, settle time and restore', () => {
     finish(m);
     const { a, r } = makeAdapter();
     adapter = a;
-    a.restore({ instructions: null, delivered: {}, expect: { chatId: 'chat1', turn: 1 }, reported: { chat1: 1 } });
+    a.restore({ instructions: null, delivered: {}, expect: { key: 'chat1', turn: 1 }, reported: { chat1: 1 } });
     await flush();
     expect(r.done).toHaveLength(0);
   });
@@ -427,7 +462,7 @@ describe('stalls, settle time and restore', () => {
     finish(m);
     const { a, r } = makeAdapter();
     adapter = a;
-    a.restore({ instructions: null, delivered: {}, expect: { chatId: 'other', turn: 1 }, reported: {} });
+    a.restore({ instructions: null, delivered: {}, expect: { key: 'other', turn: 1 }, reported: {} });
     await flush();
     expect(r.done).toHaveLength(0);
   });

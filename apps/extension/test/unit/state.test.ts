@@ -13,10 +13,13 @@ import {
   recordDelivered,
   reviveState,
   sendKey,
+  wireChat,
+  chatFromId,
   type TabRecord,
 } from '../../src/background/state.ts';
 import type { Card, CallPreview, TaskState } from '../../src/shared/protocol.ts';
-import { CHIP_WORDS } from '../../src/shared/internal.ts';
+import { CHIP_WORDS, SESSION_PATTERN, chatKey, newSession } from '../../src/shared/internal.ts';
+import { CHAT_ID_PATTERN } from '../../src/shared/protocol.ts';
 
 const card = (id: string, status: Card['status'] = 'running'): Card => ({
   id,
@@ -97,7 +100,7 @@ describe('task state', () => {
 describe('persistence', () => {
   it('revives stored state, marks tabs not live and drops junk', () => {
     const s = reviveState({
-      tabs: { '5': { tab: 5, provider: 'mock', live: true, state: 'ready' }, bad: { tab: 'x' }, n: null },
+      tabs: { '5': { tab: 5, provider: 'mock', live: true, state: 'ready', chat: 'c1', session: 's'.repeat(22) }, old: { tab: 6, provider: 'mock', live: true, state: 'ready' }, bad: { tab: 'x' }, n: null },
       tasks: { t: { task: 't', cards: [] }, junk: { cards: 'no' } },
       sendLog: {
         '1:t': { tab: 5, status: 'done', ok: true, at: 1 },
@@ -175,6 +178,8 @@ describe('status chip word', () => {
       provider: 'mock',
       state: 'ready',
       chatId: null,
+      session: 'S'.repeat(22),
+      chat: 'S'.repeat(22),
       live: true,
       instructions: null,
       delivered: {},
@@ -184,5 +189,67 @@ describe('status chip word', () => {
     for (let i = 0; i < LIMITS.deliveredPerTab + 10; i++) recordDelivered(t, `chat${i}`, 'h');
     expect(Object.keys(t.delivered)).toHaveLength(LIMITS.deliveredPerTab);
     expect(t.delivered['chat0']).toBeUndefined();
+  });
+});
+
+describe('wire chat', () => {
+  const tabWith = (over: Partial<TabRecord>): TabRecord => ({
+    tab: 1,
+    provider: 'mock',
+    state: 'ready',
+    chatId: null,
+    session: 'a'.repeat(22),
+    chat: 'a'.repeat(22),
+    live: true,
+    instructions: null,
+    delivered: {},
+    expect: null,
+    reported: {},
+    ...over,
+  });
+
+  it('makes session tokens in the wire form', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      const s = newSession();
+      expect(s).toMatch(SESSION_PATTERN);
+      expect(s).toMatch(CHAT_ID_PATTERN);
+      seen.add(s);
+    }
+    expect(seen.size).toBe(200);
+  });
+
+  it('derives a stable value from a chat id without sending the address', () => {
+    const id = 'f3a9-very/odd?id#with spaces and . dots';
+    const a = chatFromId('mock', id);
+    expect(a).toMatch(CHAT_ID_PATTERN);
+    expect(a).toBe(chatFromId('mock', id));
+    expect(a).not.toContain('odd');
+    expect(chatFromId('other', id)).not.toBe(a);
+    expect(chatFromId('mock', `${id}x`)).not.toBe(a);
+    expect(chatFromId('mock', 'x'.repeat(256))).toMatch(CHAT_ID_PATTERN);
+  });
+
+  it('uses the session without an id, and a hash of the id for a conversation opened by address', () => {
+    const s = emptyState();
+    expect(wireChat(s, undefined, 'mock', { chatId: null, session: 'b'.repeat(22) })).toBe('b'.repeat(22));
+    expect(wireChat(s, undefined, 'mock', { chatId: 'abc', session: 'b'.repeat(22) })).toBe(chatFromId('mock', 'abc'));
+  });
+
+  it('keeps the value of a new chat when it gets its id, and after a reload', () => {
+    const s = emptyState();
+    const born = tabWith({});
+    // The first message gives the chat an id: same conversation, same value.
+    expect(wireChat(s, born, 'mock', { chatId: 'abc', session: born.session })).toBe(born.session);
+    // Reload: a new session, the same id.
+    const reloaded = tabWith({ chatId: 'abc', session: 'z'.repeat(22), chat: born.session });
+    expect(wireChat(s, reloaded, 'mock', { chatId: 'abc', session: 'z'.repeat(22) })).toBe(born.session);
+    // Another conversation opened by its address is not taken for it.
+    expect(wireChat(s, reloaded, 'mock', { chatId: 'def', session: 'z'.repeat(22) })).toBe(chatFromId('mock', 'def'));
+  });
+
+  it('keys conversations so an id and a session never collide', () => {
+    expect(chatKey({ chatId: 'abc', session: 'x'.repeat(22) })).toBe('abc');
+    expect(chatKey({ chatId: null, session: 'x'.repeat(22) })).toBe(`~${'x'.repeat(22)}`);
   });
 });

@@ -7,9 +7,9 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import CardItem from '../../src/ui/components/CardItem.svelte';
 import TaskPanel from '../../src/ui/components/TaskPanel.svelte';
-import type { Card } from '../../src/shared/protocol.ts';
+import { CARD_STATUSES, type Card } from '../../src/shared/protocol.ts';
 import type { TaskView } from '../../src/shared/internal.ts';
-import { diffLines, linkStatusText, pairFailureText } from '../../src/ui/lib/text.ts';
+import { cardStatusText, diffLines, linkStatusText, pairFailureText } from '../../src/ui/lib/text.ts';
 
 const EVIL = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
 
@@ -56,7 +56,10 @@ describe('side panel rendering', () => {
             risk: 'delete',
             reversible: false,
             reason: EVIL,
-            effects: [{ op: EVIL, fields: [[EVIL, EVIL]] }],
+            effects: [
+              { op: 'move', from: EVIL, to: EVIL },
+              { op: 'delete', path: EVIL },
+            ],
           },
         ],
         decided: {},
@@ -70,6 +73,14 @@ describe('side panel rendering', () => {
     noMarkup(body);
     expect(body).toContain('data-testid="approval"');
     expect(body).toContain('data-testid="stop"');
+    // Both effect shapes: from and to for move, one path for delete.
+    expect(body).toMatch(/data-op="move"[\s\S]*data-testid="effect-from"[\s\S]*data-testid="effect-to"/);
+    expect(body).toMatch(/data-op="delete"[\s\S]*data-testid="effect-path"/);
+  });
+
+  it('names every card status with a word, skipped included', () => {
+    for (const s of CARD_STATUSES) expect(cardStatusText(s)).toMatch(/^[a-z ]+$/);
+    expect(cardStatusText('skipped')).toBe('skipped');
   });
 });
 

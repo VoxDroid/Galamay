@@ -35,12 +35,12 @@ function run(spec: ProviderSpec): void {
   const chip = new StatusChip(window);
 
   const adapter = new ChatAdapter(spec, window, {
-    onState: (state) => post({ k: 'state', chatId: adapter.chatId(), state }),
-    onChatChanged: () => post({ k: 'state', chatId: adapter.chatId(), state: adapter.state() }),
-    onUserMessage: (text, turn) => post({ k: 'user_message', chatId: adapter.chatId(), text, turn }),
-    onExpect: (turn) => post({ k: 'expect', chatId: adapter.chatId(), turn }),
+    onState: (state) => post({ k: 'state', ...adapter.conv(), state }),
+    onChatChanged: () => post({ k: 'state', ...adapter.conv(), state: adapter.state() }),
+    onUserMessage: (text, turn) => post({ k: 'user_message', ...adapter.conv(), text, turn }),
+    onExpect: (turn) => post({ k: 'expect', ...adapter.conv(), turn }),
     onDone: (reply) =>
-      post({ k: 'assistant_done', chatId: adapter.chatId(), turn: reply.turn, text: reply.text, complete: reply.complete }),
+      post({ k: 'assistant_done', ...adapter.conv(), turn: reply.turn, text: reply.text, complete: reply.complete }),
     onInstructionsDelivered: (record) => post({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
   });
 
@@ -145,7 +145,7 @@ function run(spec: ProviderSpec): void {
       scheduleConnect();
     });
     try {
-      p.postMessage({ k: 'hello', chatId: adapter.chatId(), state: adapter.state(), inflight: inflight() } satisfies ContentToBg);
+      p.postMessage({ k: 'hello', ...adapter.conv(), state: adapter.state(), inflight: inflight() } satisfies ContentToBg);
       while (outbox.length > 0 && port === p) {
         const m = outbox.shift();
         if (m) p.postMessage(m);

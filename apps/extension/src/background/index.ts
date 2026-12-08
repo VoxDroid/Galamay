@@ -19,6 +19,7 @@ import {
   type BgToPanel,
   type ChipWord,
   type ContentToBg,
+  type Conv,
   type PanelToBg,
   type Snapshot,
 } from '../shared/internal.ts';
@@ -38,6 +39,7 @@ import {
   recordDelivered,
   reviveState,
   sendKey,
+  wireChat,
   type PersistedState,
   type TabRecord,
 } from './state.ts';
@@ -59,8 +61,8 @@ let dropped = 0;
 const contentPorts = new Map<number, chrome.runtime.Port>();
 const panelPorts = new Set<chrome.runtime.Port>();
 const closeTimers = new Map<number, ReturnType<typeof setTimeout>>();
-/** tab -> [session generation, state] last announced to the engine. */
-const announced = new Map<number, [number, string]>();
+/** tab -> [session generation, state, chat] last announced to the engine. */
+const announced = new Map<number, [number, string, string]>();
 /** Send key -> engine requests waiting for its `delivery` (with the link session they came on). */
 const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
 /** tab -> chip word last sent to it. */
@@ -211,9 +213,9 @@ const link = new LinkClient(
 function announce(t: TabRecord): void {
   const gen = link.sessionGeneration;
   const prev = announced.get(t.tab);
-  if (prev && prev[0] === gen && prev[1] === t.state) return;
-  if (link.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, state: t.state }) !== null) {
-    announced.set(t.tab, [gen, t.state]);
+  if (prev && prev[0] === gen && prev[1] === t.state && prev[2] === t.chat) return;
+  if (link.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state }) !== null) {
+    announced.set(t.tab, [gen, t.state, t.chat]);
   }
 }
 
@@ -401,6 +403,22 @@ function chatClosed(tab: number): void {
   changed();
 }
 
+/**
+ * Takes the conversation a content message is about: derives its wire
+ * `chat` and remembers it for the tab. A changed `chat` is announced with
+ * the next `chat_ready`.
+ */
+function follow(t: TabRecord, c: Conv): string {
+  const chat = wireChat(state, t, t.provider, c);
+  const changedChat = chat !== t.chat;
+  t.chatId = c.chatId;
+  t.session = c.session;
+  t.chat = chat;
+  // The engine learns of a new conversation before anything that belongs to it.
+  if (changedChat && t.live) announce(t);
+  return chat;
+}
+
 function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Port, m: ContentToBg): void {
   const key = String(tab);
   let t = state.tabs[key];
@@ -411,6 +429,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
         provider: provider.id,
         state: m.state,
         chatId: m.chatId,
+        session: m.session,
+        chat: wireChat(state, undefined, provider.id, m),
         live: true,
         instructions: null,
         delivered: {},
@@ -421,7 +441,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     }
     t.live = true;
     t.state = m.state;
-    t.chatId = m.chatId;
+    follow(t, m);
     // After a worker restart: sends this page is neither typing nor reporting were lost with an earlier page.
     pageLeft(tab, new Set(m.inflight));
     safePost(port, {
@@ -442,25 +462,28 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
   switch (m.k) {
     case 'state':
       t.state = m.state;
-      t.chatId = m.chatId;
+      follow(t, m);
       announce(t);
       break;
     case 'user_message':
-      t.expect = { chatId: m.chatId, turn: m.turn };
+      follow(t, m);
+      t.expect = { key: chatKey(m), turn: m.turn };
       link.send({ type: 'user_message', tab, text: m.text }, true);
       break;
     case 'expect':
-      t.expect = { chatId: m.chatId, turn: m.turn };
+      follow(t, m);
+      t.expect = { key: chatKey(m), turn: m.turn };
       break;
     case 'assistant_done': {
-      const k = chatKey(m.chatId);
+      const k = chatKey(m);
+      const chat = follow(t, m);
       if ((t.reported[k] ?? 0) >= m.turn) {
         log(`turn ${m.turn} in tab ${tab} was already reported`);
         return;
       }
       t.reported[k] = m.turn;
       if (t.expect && t.expect.turn <= m.turn) t.expect = null;
-      link.send({ type: 'assistant_done', tab, turn: m.turn, text: m.text, complete: m.complete }, true);
+      link.send({ type: 'assistant_done', tab, chat, turn: m.turn, text: m.text, complete: m.complete }, true);
       break;
     }
     case 'delivery':

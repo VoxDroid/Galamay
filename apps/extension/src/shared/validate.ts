@@ -9,7 +9,10 @@
 import {
   ADAPTER_STATES,
   CARD_STATUSES,
+  CHAT_ID_PATTERN,
   DETAIL_KINDS,
+  EFFECT_OPS,
+  TWO_PATH_OPS,
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
   REMEMBER,
@@ -19,6 +22,8 @@ import {
   type CardDetail,
   type CallPreview,
   type Effect,
+  type EffectOp,
+  type TwoPathOp,
   type EngineMessage,
   type ExtensionMessage,
   type UndoFailure,
@@ -36,7 +41,7 @@ export const LIMITS = Object.freeze({
   callsMax: 50,
   effectsMax: 10_000,
   itemsMax: 10_000,
-  effectFieldsMax: 32,
+  pathMax: 32_768,
   undoFailuresMax: 10_000,
   codeMax: 64,
 });
@@ -110,6 +115,12 @@ function obj(v: unknown, path: string): Obj {
 const tab = (o: Obj, p: string): number => int(o, 'tab', p, 0);
 const task = (o: Obj, p: string): string => str(o, 'task', p, 1, LIMITS.taskMax);
 
+function chat(o: Obj, p: string): string {
+  const v = str(o, 'chat', p, 1, 64);
+  if (!CHAT_ID_PATTERN.test(v)) fail(`${p}.chat`, 'must use only A-Z a-z 0-9 _ -');
+  return v;
+}
+
 function detail(v: unknown, path: string): CardDetail {
   const o = obj(v, path);
   const d: CardDetail = { kind: oneOf(o, 'kind', path, DETAIL_KINDS) };
@@ -140,22 +151,22 @@ function card(v: unknown, path: string): Card {
   return c;
 }
 
-function effectValue(v: unknown): string {
-  if (typeof v === 'string') return v;
-  if (typeof v === 'number' || typeof v === 'boolean' || v === null) return String(v);
-  return JSON.stringify(v);
-}
-
+/**
+ * An effect must have exactly the fields of its op: `from` and `to` for
+ * `copy` and `move`, `path` for every other op. Anything else is rejected,
+ * so the approval view never shows a half-understood effect.
+ */
 function effect(v: unknown, path: string): Effect {
   const o = obj(v, path);
-  const op = str(o, 'op', path, 1, LIMITS.shortTextMax);
-  const fields: Array<[string, string]> = [];
+  const op = oneOf(o, 'op', path, EFFECT_OPS);
+  const twoPath = (TWO_PATH_OPS as readonly string[]).includes(op);
+  const allowed = twoPath ? ['op', 'from', 'to'] : ['op', 'path'];
   for (const key of Object.keys(o)) {
-    if (key === 'op') continue;
-    if (fields.length >= LIMITS.effectFieldsMax) fail(path, `has more than ${LIMITS.effectFieldsMax} fields`);
-    fields.push([key.slice(0, LIMITS.shortTextMax), effectValue(o[key])]);
+    if (!allowed.includes(key)) fail(`${path}.${key.slice(0, 64)}`, `does not belong to a ${op} effect`);
   }
-  return { op, fields };
+  const p = (key: string): string => str(o, key, path, 1, LIMITS.pathMax);
+  if (twoPath) return { op: op as TwoPathOp, from: p('from'), to: p('to') };
+  return { op: op as Exclude<EffectOp, TwoPathOp>, path: p('path') };
 }
 
 function callPreview(v: unknown, path: string): CallPreview {
@@ -274,6 +285,7 @@ function buildExtension(o: Obj): ExtensionMessage {
         type,
         tab: tab(o, p),
         provider: str(o, 'provider', p, 1, 64),
+        chat: chat(o, p),
         state: oneOf(o, 'state', p, ADAPTER_STATES),
       };
     case 'chat_closed':
@@ -285,6 +297,7 @@ function buildExtension(o: Obj): ExtensionMessage {
         ...base,
         type,
         tab: tab(o, p),
+        chat: chat(o, p),
         turn: int(o, 'turn', p, 1),
         text: str(o, 'text', p, 0, LIMITS.longTextMax),
         complete: bool(o, 'complete', p),
