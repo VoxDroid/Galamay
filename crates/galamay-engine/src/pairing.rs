@@ -460,9 +460,10 @@ impl Pairing {
         self.active.as_mut().ok_or(ClosedWhy::NoneActive)
     }
 
-    /// Answers the `pair` query: `Ok(())` when a code is open and can still
-    /// take an attempt, or why not. Never counts an attempt.
-    pub(crate) fn query(&mut self, now: Duration) -> Result<(), ClosedWhy> {
+    /// Answers the `pair` query: the serial of the open code when it can
+    /// still take an attempt, or why not. Never counts an attempt. The
+    /// exchange is bound to that code: its share counts only against it.
+    pub(crate) fn query(&mut self, now: Duration) -> Result<u64, ClosedWhy> {
         let a = self.usable(now)?;
         if a.pending.is_some() {
             return Err(ClosedWhy::Finishing);
@@ -470,16 +471,22 @@ impl Pairing {
         if a.started >= PAIRING_MAX_ATTEMPTS {
             return Err(ClosedWhy::AllStarted);
         }
-        Ok(())
+        Ok(a.serial)
     }
 
-    /// A `pair_share` arrived: counts one attempt against the open code and
-    /// returns the code to run CPace with, or why no attempt is possible.
-    /// Called before anything is computed from the share. Every attempt
-    /// counted here must end in [`Self::fail_attempt`] or
-    /// [`Self::complete`].
-    pub(crate) fn begin_attempt(&mut self, now: Duration) -> Result<Attempt, ClosedWhy> {
-        let a = self.usable(now)?;
+    /// A `pair_share` arrived for the exchange that `pair` bound to code
+    /// `serial`: counts one attempt against that code and returns it to run
+    /// CPace with, or why no attempt is possible. A code that ended since
+    /// (replaced, cancelled, used, void, expired) answers with how it ended,
+    /// and a newer code is never touched. Called before anything is
+    /// computed from the share. Every attempt counted here must end in
+    /// [`Self::fail_attempt`] or [`Self::complete`].
+    pub(crate) fn begin_attempt(
+        &mut self,
+        serial: u64,
+        now: Duration,
+    ) -> Result<Attempt, ClosedWhy> {
+        let a = self.of_serial(serial, now)?;
         if a.pending.is_some() {
             return Err(ClosedWhy::Finishing);
         }
@@ -804,10 +811,17 @@ mod tests {
     const T0: Duration = Duration::ZERO;
     const CONN: u64 = 1;
 
+    /// An exchange as the link runs it: `pair` binds it to the open code,
+    /// then its share counts against that code.
+    fn begin(p: &mut Pairing, now: Duration) -> Result<Attempt, ClosedWhy> {
+        let serial = p.query(now)?;
+        p.begin_attempt(serial, now)
+    }
+
     /// Pairs fully: a right tag, then the session exchange's promotion.
     fn pair(p: &mut Pairing, key: [u8; 32]) {
         p.start(T0).unwrap();
-        let a = p.begin_attempt(T0).unwrap();
+        let a = begin(p, T0).unwrap();
         p.complete(a.serial, CONN, ORIGIN, key, T0).unwrap();
         assert!(p.promote(CONN, T0).unwrap().is_some());
     }
@@ -824,8 +838,42 @@ mod tests {
     fn no_attempt_without_an_active_code() {
         let (_d, mut p) = fresh();
         assert_eq!(p.query(T0), Err(ClosedWhy::NoneActive));
-        assert_eq!(p.begin_attempt(T0).unwrap_err(), ClosedWhy::NoneActive);
+        assert_eq!(begin(&mut p, T0).unwrap_err(), ClosedWhy::NoneActive);
         assert!(causes(&mut p).is_empty());
+    }
+
+    #[test]
+    fn a_share_counts_only_against_the_code_its_pair_saw() {
+        // Replaced in between: told so, and the new code is untouched.
+        let (_d, mut p) = fresh();
+        p.start(T0).unwrap();
+        let old = p.query(T0).unwrap();
+        p.start(T0).unwrap();
+        assert_eq!(p.begin_attempt(old, T0).unwrap_err(), ClosedWhy::Replaced);
+        assert_eq!(p.active.as_ref().unwrap().started, 0);
+        // Cancelled in between.
+        let s = p.query(T0).unwrap();
+        assert!(p.cancel(T0));
+        assert_eq!(p.begin_attempt(s, T0).unwrap_err(), ClosedWhy::Cancelled);
+        // Used in between.
+        p.start(T0).unwrap();
+        let s = p.query(T0).unwrap();
+        let a = begin(&mut p, T0).unwrap();
+        p.complete(a.serial, CONN, ORIGIN, [1; 32], T0).unwrap();
+        p.promote(CONN, T0).unwrap();
+        assert_eq!(p.begin_attempt(s, T0).unwrap_err(), ClosedWhy::Used);
+        // Void in between.
+        p.start(T0).unwrap();
+        let s = p.query(T0).unwrap();
+        for _ in 0..PAIRING_MAX_ATTEMPTS {
+            let a = begin(&mut p, T0).unwrap();
+            let _ = p.fail_attempt(a.serial, T0);
+        }
+        assert_eq!(p.begin_attempt(s, T0).unwrap_err(), ClosedWhy::Void);
+        // A code started after a void one takes nothing from the old share.
+        p.start(T0).unwrap();
+        assert_eq!(p.begin_attempt(s, T0).unwrap_err(), ClosedWhy::Void);
+        assert_eq!(p.active.as_ref().unwrap().started, 0);
     }
 
     #[test]
@@ -833,9 +881,9 @@ mod tests {
         let (_d, mut p) = fresh();
         let code = p.start(T0).unwrap();
         for _ in 0..100 {
-            assert_eq!(p.query(T0), Ok(()));
+            assert!(p.query(T0).is_ok());
         }
-        let a = p.begin_attempt(T0).unwrap();
+        let a = begin(&mut p, T0).unwrap();
         assert_eq!(a.code, code);
         assert_eq!(p.active.as_ref().unwrap().started, 1);
     }
@@ -844,12 +892,10 @@ mod tests {
     fn a_code_takes_at_most_five_attempts_even_in_parallel() {
         let (_d, mut p) = fresh();
         p.start(T0).unwrap();
-        let serials: Vec<u64> = (0..5)
-            .map(|_| p.begin_attempt(T0).unwrap().serial)
-            .collect();
+        let serials: Vec<u64> = (0..5).map(|_| begin(&mut p, T0).unwrap().serial).collect();
         // All five started: no sixth, but the code is not void yet and
         // nothing is reported.
-        assert_eq!(p.begin_attempt(T0).unwrap_err(), ClosedWhy::AllStarted);
+        assert_eq!(begin(&mut p, T0).unwrap_err(), ClosedWhy::AllStarted);
         assert_eq!(p.query(T0), Err(ClosedWhy::AllStarted));
         assert!(p.is_open(T0));
         assert!(causes(&mut p).is_empty());
@@ -879,9 +925,7 @@ mod tests {
         for honest in 0..5 {
             let (_d, mut p) = fresh();
             p.start(T0).unwrap();
-            let serials: Vec<u64> = (0..5)
-                .map(|_| p.begin_attempt(T0).unwrap().serial)
-                .collect();
+            let serials: Vec<u64> = (0..5).map(|_| begin(&mut p, T0).unwrap().serial).collect();
             for (i, s) in serials.iter().enumerate() {
                 if i != honest {
                     assert_eq!(p.fail_attempt(*s, T0), Failed::BadCode);
@@ -902,7 +946,7 @@ mod tests {
         pair(&mut p, [1; 32]);
         causes(&mut p);
         p.start(T0).unwrap();
-        let a = p.begin_attempt(T0).unwrap();
+        let a = begin(&mut p, T0).unwrap();
         p.complete(a.serial, CONN, ORIGIN, [2; 32], T0).unwrap();
         // Pending: the old key is still the stored one, the code takes no
         // new attempt, and nothing is reported yet.
@@ -912,7 +956,7 @@ mod tests {
         assert!(p.has_pending(CONN, T0));
         assert!(!p.has_pending(CONN + 1, T0));
         assert_eq!(p.query(T0), Err(ClosedWhy::Finishing));
-        assert_eq!(p.begin_attempt(T0).unwrap_err(), ClosedWhy::Finishing);
+        assert_eq!(begin(&mut p, T0).unwrap_err(), ClosedWhy::Finishing);
         assert!(p.is_open(T0));
         assert!(causes(&mut p).is_empty());
         // Only this connection proves under the pending key.
@@ -947,7 +991,7 @@ mod tests {
             pair(&mut p, [1; 32]);
             causes(&mut p);
             p.start(T0).unwrap();
-            let a = p.begin_attempt(T0).unwrap();
+            let a = begin(&mut p, T0).unwrap();
             p.complete(a.serial, CONN, ORIGIN, [2; 32], T0).unwrap();
             if by_time {
                 p.expire(PAIRING_PENDING_TTL - Duration::from_millis(1));
@@ -977,7 +1021,7 @@ mod tests {
     fn a_pending_pairing_outlives_the_code_s_120_seconds_but_not_its_own_10() {
         let (_d, mut p) = fresh();
         p.start(T0).unwrap();
-        let a = p.begin_attempt(Duration::from_secs(115)).unwrap();
+        let a = begin(&mut p, Duration::from_secs(115)).unwrap();
         let at = Duration::from_secs(118);
         p.complete(a.serial, CONN, ORIGIN, [3; 32], at).unwrap();
         p.expire(Duration::from_secs(125));
@@ -990,8 +1034,8 @@ mod tests {
     fn a_second_right_tag_while_one_is_pending_is_refused() {
         let (_d, mut p) = fresh();
         p.start(T0).unwrap();
-        let a = p.begin_attempt(T0).unwrap();
-        let b = p.begin_attempt(T0).unwrap();
+        let a = begin(&mut p, T0).unwrap();
+        let b = begin(&mut p, T0).unwrap();
         p.complete(a.serial, CONN, ORIGIN, [1; 32], T0).unwrap();
         assert_eq!(
             p.complete(b.serial, CONN + 1, ORIGIN, [2; 32], T0),
@@ -1003,9 +1047,7 @@ mod tests {
     fn an_attempt_in_flight_can_still_pair_after_the_fifth_was_counted() {
         let (_d, mut p) = fresh();
         p.start(T0).unwrap();
-        let serials: Vec<u64> = (0..5)
-            .map(|_| p.begin_attempt(T0).unwrap().serial)
-            .collect();
+        let serials: Vec<u64> = (0..5).map(|_| begin(&mut p, T0).unwrap().serial).collect();
         p.fail_attempt(serials[0], T0);
         assert_eq!(p.complete(serials[1], CONN, ORIGIN, [7; 32], T0), Ok(()));
         assert!(p.promote(CONN, T0).unwrap().is_some());
@@ -1028,7 +1070,7 @@ mod tests {
     fn an_attempt_under_a_replaced_or_cancelled_code_cannot_pair_and_is_told_why() {
         let (_d, mut p) = fresh();
         p.start(T0).unwrap();
-        let old = p.begin_attempt(T0).unwrap();
+        let old = begin(&mut p, T0).unwrap();
         p.start(T0).unwrap();
         assert_eq!(causes(&mut p), [PairingClosedCause::Replaced]);
         assert_eq!(
@@ -1043,7 +1085,7 @@ mod tests {
         assert_eq!(p.active.as_ref().unwrap().failed, 0);
         assert_eq!(p.paired_origin(), None);
         assert!(causes(&mut p).is_empty());
-        let now = p.begin_attempt(T0).unwrap();
+        let now = begin(&mut p, T0).unwrap();
         p.cancel(T0);
         assert_eq!(
             p.complete(now.serial, CONN, ORIGIN, [1; 32], T0),
@@ -1057,7 +1099,7 @@ mod tests {
         p.start(T0).unwrap();
         assert!(p.is_open(Duration::from_secs(119)));
         assert!(!p.is_open(Duration::from_secs(120)));
-        let a = p.begin_attempt(Duration::from_millis(119_999)).unwrap();
+        let a = begin(&mut p, Duration::from_millis(119_999)).unwrap();
         assert_eq!(
             p.complete(a.serial, CONN, ORIGIN, [1; 32], Duration::from_secs(120)),
             Err(ClosedWhy::Expired)
@@ -1094,12 +1136,12 @@ mod tests {
         let (_d, mut p) = fresh();
         p.start(T0).unwrap();
         for _ in 0..5 {
-            let a = p.begin_attempt(T0).unwrap();
+            let a = begin(&mut p, T0).unwrap();
             p.fail_attempt(a.serial, T0);
         }
         assert_eq!(p.query(T0), Err(ClosedWhy::NoneActive));
         p.start(T0).unwrap();
-        assert_eq!(p.query(T0), Ok(()));
+        assert!(p.query(T0).is_ok());
         assert_eq!(causes(&mut p), [PairingClosedCause::Attempts]);
     }
 

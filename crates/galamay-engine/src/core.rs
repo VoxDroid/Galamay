@@ -33,6 +33,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
+use crate::callstore::{CallKey, CallStore};
 use crate::config::{
     DELIVERY_TIMEOUT, MAX_FORMAT_ERRORS, MAX_GOAL_CHARS, MAX_STEPS, TAB_RETURN_TIMEOUT,
 };
@@ -46,7 +47,7 @@ use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
 
-/// Most `(turn, call id)` pairs and replies remembered per tab.
+/// Most replies remembered per tab.
 const MAX_REMEMBERED: usize = 20_000;
 /// Most tabs remembered; closed tabs without a task are forgotten first.
 const MAX_TABS: usize = 256;
@@ -207,10 +208,6 @@ struct Bounded<T: Eq + Hash + Clone> {
 }
 
 impl<T: Eq + Hash + Clone> Bounded<T> {
-    fn contains(&self, v: &T) -> bool {
-        self.set.contains(v)
-    }
-
     /// Inserts; returns false if it was there already.
     fn insert(&mut self, v: T) -> bool {
         if !self.set.insert(v.clone()) {
@@ -236,10 +233,8 @@ struct Tab {
     lost_since: Option<Duration>,
     /// The conversation shown in the tab (`chat` of `chat_ready`).
     chat: String,
-    /// Section 4, "Running a call at most once": chat, turn, call id. Keys
-    /// of earlier chats are kept, so going back to one runs nothing twice.
-    accepted: Bounded<(String, u64, String)>,
-    /// Replies already handled: chat, turn, hash of the text, `complete`.
+    /// Replies already handled in this run: chat, turn, hash of the text,
+    /// `complete`. (The calls they held are in [`Core::calls`].)
     replies: Bounded<(String, u64, [u8; 32], bool)>,
     last_user_message: Option<String>,
     open_task: Option<String>,
@@ -254,7 +249,6 @@ impl Tab {
             present: false,
             closed: false,
             lost_since: None,
-            accepted: Bounded::default(),
             replies: Bounded::default(),
             last_user_message: None,
             open_task: None,
@@ -375,6 +369,9 @@ pub(crate) struct Core {
     ended: VecDeque<String>,
     send_ids: HashMap<String, String>,
     instructions: String,
+    /// Section 4, "Running a call at most once": every call accepted, by
+    /// chat, turn and call id, kept on disk across restarts.
+    calls: CallStore,
 }
 
 impl Core {
@@ -384,6 +381,7 @@ impl Core {
         rx: mpsc::Receiver<CoreMsg>,
         tick: Duration,
         instructions: String,
+        calls: CallStore,
     ) -> Self {
         let (job_tx, job_rx) = mpsc::unbounded_channel();
         Self {
@@ -401,6 +399,7 @@ impl Core {
             ended: VecDeque::new(),
             send_ids: HashMap::new(),
             instructions,
+            calls,
         }
     }
 
@@ -999,13 +998,16 @@ impl Core {
                 self.queue_send(&task_id, format_error_message(&why));
             }
             ParseOutcome::Calls(batch) => {
-                let Some(tab) = self.tabs.get_mut(&tab_id) else {
-                    return;
-                };
-                if batch.calls.iter().any(|c| {
-                    tab.accepted
-                        .contains(&(chat.clone(), turn, c.id.as_str().to_owned()))
-                }) {
+                let keys: Vec<CallKey> = batch
+                    .calls
+                    .iter()
+                    .map(|c| CallKey {
+                        chat: chat.clone(),
+                        turn,
+                        call: c.id.as_str().to_owned(),
+                    })
+                    .collect();
+                if self.calls.any_accepted(&keys) {
                     self.shared.emit(EngineEvent::ReplyIgnored {
                         tab: tab_id,
                         turn,
@@ -1015,11 +1017,27 @@ impl Core {
                     });
                     return;
                 }
-                // Remembered before anything else happens, so these calls
-                // can never run later, whatever becomes of this reply.
-                for c in &batch.calls {
-                    tab.accepted
-                        .insert((chat.clone(), turn, c.id.as_str().to_owned()));
+                // Recorded on disk before anything else happens, so these
+                // calls can never run later, whatever becomes of this reply,
+                // even after a restart. When they cannot be recorded, they
+                // do not run.
+                if let Err(why) = self.calls.accept(&keys) {
+                    self.shared.emit(EngineEvent::Warning {
+                        message: format!("The calls of a reply did not run: {why}."),
+                    });
+                    self.shared.emit(EngineEvent::ReplyIgnored {
+                        tab: tab_id,
+                        turn,
+                        reason:
+                            "Galamay could not record the calls on disk, so it did not run them."
+                                .into(),
+                    });
+                    self.reply_error(
+                        re,
+                        ErrorCode::Internal,
+                        "Galamay could not record these calls on disk, so it did not run them.",
+                    );
+                    return;
                 }
                 let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
                     return;

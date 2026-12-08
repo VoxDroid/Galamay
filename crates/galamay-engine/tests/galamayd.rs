@@ -440,6 +440,54 @@ async fn after_a_kill_with_a_batch_half_decided_nothing_of_it_runs() {
 }
 
 #[tokio::test]
+async fn a_reply_sent_again_after_a_kill_runs_none_of_its_calls() {
+    // The extension may send an `assistant_done` again after it reconnects
+    // to a restarted engine, from its outbox. The task it belonged to is
+    // failed by the restart, so the reply would start a new task; the
+    // accepted calls are kept on disk, so it starts nothing.
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = fwd(root.path());
+    let (d, _, key, mut c) = paired_daemon(data.path(), &dir).await;
+    let write = json!([{"id": "c1", "tool": "fs.write", "args": {"path": format!("{dir}/x.txt"), "content": "once"}}]);
+    let list = json!([{"id": "c1", "tool": "fs.list", "args": {"path": dir}}]);
+    c.calls(1, 1, write.clone()).await;
+    let task = c.approval(1).await["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["c1"], true, "once").await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    c.calls(1, 2, list.clone()).await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    std::fs::write(root.path().join("x.txt"), "changed by the user").unwrap();
+
+    let (mut d, mut c, before, synced) = killed_and_back(d, c, data.path(), &key).await;
+    failed_by_the_crash(&before, &synced, &task);
+    c.chat_ready(1).await;
+    // Both replies again, exactly as before: no task, no approval, no text.
+    c.calls(1, 1, write).await;
+    c.calls(1, 2, list.clone()).await;
+    let got = c.quiet(QUIET).await;
+    assert!(
+        !got.iter().any(|v| matches!(
+            v["type"].as_str(),
+            Some("task_state" | "approval" | "send_text" | "cards")
+        )),
+        "{got:#?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("x.txt")).unwrap(),
+        "changed by the user"
+    );
+    // A new turn still runs.
+    c.calls(1, 3, list).await;
+    let st = c.send_text(1).await;
+    assert_ne!(st["task"], task.as_str());
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+}
+
+#[tokio::test]
 async fn after_a_kill_with_a_task_running_its_text_is_not_typed_again() {
     let data = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();

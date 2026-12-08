@@ -14,13 +14,16 @@
 //!    with 1008).
 //! 3. The frame is JSON but not an object, `v` is missing or not a number,
 //!    `type` is missing or not a string: [`DecodeError::BadMessage`].
-//! 4. `v` is a number other than 2: [`DecodeError::BadVersion`].
+//! 4. `v` is a number other than 3: [`DecodeError::BadVersion`].
 //! 5. `type` is not a type of this direction: [`DecodeError::UnknownType`].
 //! 6. `id` or `re` is missing where required, wrongly typed or not 1 to 64
-//!    characters long, or any field of the type is missing or wrongly typed:
-//!    [`DecodeError::BadMessage`].
+//!    characters long, any field of the type is missing or wrongly typed, or
+//!    the message breaks a limit a receiver checks (section 3, "Limits are
+//!    strict on receipt"): [`DecodeError::BadMessage`].
 //!
-//! Unknown extra fields are ignored.
+//! Unknown extra fields are ignored, except in an effect, where they make
+//! the message invalid. A `cause` on an `error` whose code is not
+//! `pairing_closed` is ignored, whatever it holds.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -215,6 +218,59 @@ pub fn utf16_len(text: &str) -> u64 {
 /// `more_failed` counts the rest.
 pub const MAX_UNDO_FAILURES_LISTED: usize = 100;
 
+/// Longest `path` of a listed undo failure, in characters (section 3,
+/// "Frame size").
+pub const MAX_UNDO_PATH_CHARS: usize = 512;
+
+/// Longest `reason` of a listed undo failure, in characters.
+pub const MAX_UNDO_REASON_CHARS: usize = 500;
+
+/// Longest `reason` of a `task_state` and `message` of an `error`, in
+/// characters.
+pub const MAX_NOTE_CHARS: usize = 2_000;
+
+/// Longest `text` of a `send_text`, in characters: a results message of
+/// section 5.
+pub const MAX_SEND_TEXT_CHARS: usize = crate::text::MAX_MESSAGE_CHARS;
+
+/// Longest `text` of an `instructions`, in characters.
+pub const MAX_INSTRUCTIONS_CHARS: usize = 100_000;
+
+/// Longest `cause` of an `error`, in characters (section 2, "Why pairing is
+/// closed").
+pub const MAX_CAUSE_CHARS: usize = 32;
+
+/// Longest `summary` of a card or a call preview, and longest `reason` of a
+/// call preview, in characters (section 7 item 14).
+pub const MAX_SUMMARY_CHARS: usize = 2_048;
+
+/// Longest card `id`, in characters: `<task>:<step>:<call id>` with a task
+/// id of at most 64 characters, a step of at most 10 digits and a call id of
+/// at most 32.
+pub const MAX_CARD_ID_CHARS: usize = 64 + 1 + 10 + 1 + crate::parse::MAX_CALL_ID_CHARS;
+
+/// Longest card `raw`, in characters.
+pub const MAX_RAW_CHARS: usize = 4_000;
+
+/// Longest path of an effect (`path`, `from`, `to`), in characters.
+pub const MAX_EFFECT_PATH_CHARS: usize = 512;
+
+/// Most entries of a call preview's `contents.sample`.
+pub const MAX_SAMPLE_ENTRIES: usize = 20;
+
+/// Longest entry of a call preview's `contents.sample`, in characters.
+pub const MAX_SAMPLE_ENTRY_CHARS: usize = 512;
+
+/// Fails with `what` when `text` has more than `max` characters (Unicode
+/// scalar values, as section 3 counts them).
+fn within(what: &str, text: &str, max: usize) -> Result<(), String> {
+    if text.chars().count() > max {
+        Err(format!("{what} is longer than {max} characters"))
+    } else {
+        Ok(())
+    }
+}
+
 /// A reply too large to send (section 3, `assistant_done.oversize`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Oversize {
@@ -321,10 +377,14 @@ impl fmt::Display for ErrorCode {
 
 /// Why pairing is closed: the `cause` of an `error` with code
 /// `pairing_closed` (section 2, "Why pairing is closed"). The engine sends
-/// it with every `pairing_closed` and with no other error. A receiver that
-/// does not know a value words it as a code that no longer works.
+/// it with every `pairing_closed` and with no other error.
+///
+/// Read as section 3 says a receiver reads it: a value of at most
+/// [`MAX_CAUSE_CHARS`] characters that this crate does not know is
+/// [`ClosedCause::NotKnown`], and the message is accepted; a longer one
+/// breaks a limit and the message is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 #[non_exhaustive]
 pub enum ClosedCause {
     /// No code is open on this engine.
@@ -346,6 +406,29 @@ pub enum ClosedCause {
     /// A pairing with this code got its right tag but was dropped before
     /// its session exchange confirmed the new key: the code is used up.
     Unfinished,
+    /// A value this side does not know, received from a newer peer. Worded
+    /// as a code that no longer works. The engine never sends it.
+    NotKnown,
+}
+
+impl TryFrom<String> for ClosedCause {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        within("`cause`", &value, MAX_CAUSE_CHARS)?;
+        Ok(match value.as_str() {
+            "none_open" => Self::NoneOpen,
+            "expired" => Self::Expired,
+            "replaced" => Self::Replaced,
+            "cancelled" => Self::Cancelled,
+            "used" => Self::Used,
+            "attempts" => Self::Attempts,
+            "all_started" => Self::AllStarted,
+            "finishing" => Self::Finishing,
+            "unfinished" => Self::Unfinished,
+            _ => Self::NotKnown,
+        })
+    }
 }
 
 /// State of the chat page adapter (section 3, `AdapterState`).
@@ -539,11 +622,21 @@ pub struct Card {
 }
 
 impl Card {
-    /// The limits of section 3 that the receiver checks for its lists: the
-    /// card's `paths` and its detail's `items`. A card that breaks one makes
-    /// the whole message invalid (section 3, "Limits are strict on
-    /// receipt").
-    fn check(&self) -> Result<(), String> {
+    /// The limits of section 3 that a receiver checks for a card. A card
+    /// that breaks one makes the whole message invalid (section 3, "Limits
+    /// are strict on receipt").
+    pub fn check(&self) -> Result<(), String> {
+        within("a card `id`", &self.id, MAX_CARD_ID_CHARS)?;
+        within(
+            "a card `call_id`",
+            &self.call_id,
+            crate::parse::MAX_CALL_ID_CHARS,
+        )?;
+        within("a card `tool`", &self.tool, crate::parse::MAX_TOOL_CHARS)?;
+        within("a card `summary`", &self.summary, MAX_SUMMARY_CHARS)?;
+        if let Some(raw) = &self.raw {
+            within("a card `raw`", raw, MAX_RAW_CHARS)?;
+        }
         if let Some(paths) = &self.paths {
             if paths.len() > MAX_CARD_PATHS {
                 return Err(format!("a card lists more than {MAX_CARD_PATHS} paths"));
@@ -623,9 +716,10 @@ pub enum EffectOp {
 
 /// One effect of a call (section 3, `CallPreview.effects[]`).
 ///
-/// `copy` and `move` carry `from` and `to`; every other operation carries
-/// `path`. Decoding rejects an effect whose fields do not fit its operation:
-/// a missing field, or a field that belongs to the other shape.
+/// `copy` and `move` carry exactly `from` and `to`; every other operation
+/// carries exactly `path`. Decoding rejects an effect whose fields do not fit
+/// its operation: a missing field, a field that belongs to the other shape,
+/// or any field not named here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "EffectFields")]
 pub struct Effect {
@@ -642,8 +736,12 @@ pub struct Effect {
     pub to: Option<String>,
 }
 
-/// The fields of an effect as they arrive, before the shape check.
+/// The fields of an effect as they arrive, before the shape check. An effect
+/// is the one object on the wire whose unknown fields are refused rather than
+/// ignored (section 3): it is what the user approves, so nothing may ride in
+/// it that the side panel would not show.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EffectFields {
     op: EffectOp,
     #[serde(default)]
@@ -711,6 +809,43 @@ pub struct CallPreview {
     /// What the folder holds, for a call that deletes, moves or copies one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<FolderContents>,
+}
+
+impl CallPreview {
+    /// The limits of section 3 that a receiver checks for a call preview
+    /// ("Frame size", `approval`). A preview that breaks one makes the whole
+    /// message invalid. The sum of its texts is bounded by these on its own.
+    pub fn check(&self) -> Result<(), String> {
+        within(
+            "a preview `call_id`",
+            &self.call_id,
+            crate::parse::MAX_CALL_ID_CHARS,
+        )?;
+        within("a preview `tool`", &self.tool, crate::parse::MAX_TOOL_CHARS)?;
+        within("a preview `summary`", &self.summary, MAX_SUMMARY_CHARS)?;
+        within("a preview `reason`", &self.reason, MAX_SUMMARY_CHARS)?;
+        if self.effects.len() > MAX_PREVIEW_EFFECTS {
+            return Err(format!(
+                "a call preview has more than {MAX_PREVIEW_EFFECTS} effect"
+            ));
+        }
+        for e in &self.effects {
+            for path in [&e.path, &e.from, &e.to].into_iter().flatten() {
+                within("an effect path", path, MAX_EFFECT_PATH_CHARS)?;
+            }
+        }
+        if let Some(c) = &self.contents {
+            if c.sample.len() > MAX_SAMPLE_ENTRIES {
+                return Err(format!(
+                    "a folder sample lists more than {MAX_SAMPLE_ENTRIES} entries"
+                ));
+            }
+            for s in &c.sample {
+                within("a folder sample entry", s, MAX_SAMPLE_ENTRY_CHARS)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One step that undo could not reverse (section 3, `UndoFailure`).
@@ -1030,8 +1165,13 @@ pub trait WireMessage: Serialize + DeserializeOwned {
     /// The `type` value of this message.
     fn type_name(&self) -> &'static str;
 
-    /// Rules that span fields, checked by [`decode`] after the fields are
-    /// read. An error is `bad_message` with this reason.
+    /// Drops what a receiver ignores before the fields are read, so that
+    /// nothing in it can make the message invalid. Called by [`decode`].
+    fn prepare(_map: &mut serde_json::Map<String, Value>) {}
+
+    /// Rules that span fields, and the receiver's limits, checked by
+    /// [`decode`] after the fields are read. An error is `bad_message` with
+    /// this reason.
     fn check(&self) -> Result<(), String> {
         Ok(())
     }
@@ -1122,8 +1262,26 @@ impl WireMessage for EngineMessage {
         }
     }
 
+    /// Section 3: "On an `error` with any code other than `pairing_closed`
+    /// ... a receiver ignores [`cause`] if present", whatever it holds.
+    fn prepare(map: &mut serde_json::Map<String, Value>) {
+        let is_error = map.get("type").and_then(Value::as_str) == Some("error");
+        let pairing_closed = map.get("code").and_then(Value::as_str) == Some("pairing_closed");
+        if is_error && !pairing_closed {
+            map.remove("cause");
+        }
+    }
+
     fn check(&self) -> Result<(), String> {
         match self {
+            Self::Instructions { text, .. } => {
+                within("`instructions` text", text, MAX_INSTRUCTIONS_CHARS)
+            }
+            Self::SendText { text, .. } => within("`send_text` text", text, MAX_SEND_TEXT_CHARS),
+            Self::TaskState { reason, .. } => reason.as_deref().map_or(Ok(()), |r| {
+                within("a `task_state` reason", r, MAX_NOTE_CHARS)
+            }),
+            Self::Error { message, .. } => within("an `error` message", message, MAX_NOTE_CHARS),
             Self::Approval {
                 part, parts, calls, ..
             } => {
@@ -1133,11 +1291,7 @@ impl WireMessage for EngineMessage {
                         crate::parse::MAX_CALLS
                     ));
                 }
-                if calls.iter().any(|c| c.effects.len() > MAX_PREVIEW_EFFECTS) {
-                    return Err(format!(
-                        "a call preview has more than {MAX_PREVIEW_EFFECTS} effect"
-                    ));
-                }
+                calls.iter().try_for_each(CallPreview::check)?;
                 match (part, parts) {
                     (None, None) => Ok(()),
                     (Some(part), Some(parts))
@@ -1158,14 +1312,17 @@ impl WireMessage for EngineMessage {
                 ..
             } => {
                 if failed.len() > MAX_UNDO_FAILURES_LISTED {
-                    Err(format!(
+                    return Err(format!(
                         "`undo_report` lists more than {MAX_UNDO_FAILURES_LISTED} failed steps"
-                    ))
-                } else if *more_failed == Some(0) {
-                    Err("`more_failed` is absent when every failed step is listed".into())
-                } else {
-                    Ok(())
+                    ));
                 }
+                if *more_failed == Some(0) {
+                    return Err("`more_failed` is absent when every failed step is listed".into());
+                }
+                failed.iter().try_for_each(|f| {
+                    within("an undo failure `path`", &f.path, MAX_UNDO_PATH_CHARS)?;
+                    within("an undo failure `reason`", &f.reason, MAX_UNDO_REASON_CHARS)
+                })
             }
             _ => Ok(()),
         }
@@ -1380,6 +1537,8 @@ pub fn decode<M: WireMessage>(frame: &str) -> Result<Envelope<M>, DecodeError> {
         }
     }
 
+    let mut map = map;
+    M::prepare(&mut map);
     let message =
         M::deserialize(Value::Object(map)).map_err(|e| bad_message(&known_id, e.to_string()))?;
     message.check().map_err(|e| bad_message(&known_id, e))?;

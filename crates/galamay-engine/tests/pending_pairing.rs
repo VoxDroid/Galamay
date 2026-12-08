@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::*;
 use galamay_engine::{EngineEvent, PAIRING_MAX_ATTEMPTS};
-use galamay_protocol::auth::{self, Label};
+use galamay_protocol::auth::{self, Label, Party, Role};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::TryRecvError;
 
@@ -273,6 +273,52 @@ async fn a_pending_key_is_dropped_after_ten_seconds() {
 }
 
 #[tokio::test]
+async fn a_pending_pairing_that_runs_out_without_hello_is_closed_without_an_answer() {
+    // The 10 seconds of the pending pairing and of the exchange both start
+    // at `paired`, so they end together: the connection is closed, and no
+    // `hello` can come after the drop to be answered.
+    let mut env = Env::new().await;
+    let old = paired_before(&mut env).await;
+    let port = env.port();
+    let code = env.engine().start_pairing().unwrap().code;
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let new = c.pair_exchange(port, &code).await.unwrap();
+    env.advance(Duration::from_secs(11)).await;
+    assert_eq!(c.closed_with().await, Some(1008));
+    assert!(c.inbox.is_empty(), "{:?}", c.inbox);
+    unfinished_keeps(&mut env, &old, &new).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_prove_after_the_pending_pairing_ran_out_is_told_unfinished() {
+    // `hello` came in time, which gives the exchange 10 seconds more; the
+    // pending pairing's own 10 seconds from `paired` do not grow, so a
+    // `prove` after them is told how the code ended.
+    let mut env = Env::new().await;
+    let old = paired_before(&mut env).await;
+    let port = env.port();
+    let code = env.engine().start_pairing().unwrap().code;
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let new = c.pair_exchange(port, &code).await.unwrap();
+    env.advance(Duration::from_secs(8)).await;
+    let ne = nonce();
+    let id = c
+        .send(json!({"type": "hello", "nonce": b64(&ne), "ext_version": "1"}))
+        .await;
+    let ch = c.answer_to(&id).await.unwrap();
+    assert_eq!(ch["type"], "challenge", "{ch}");
+    let ng = raw32(&ch["nonce"]);
+    env.advance(Duration::from_secs(3)).await;
+    let proof = auth::proof(&new, Label::LinkExtension, port, &ne, &ng);
+    let id = c.send(json!({"type": "prove", "proof": b64(&proof)})).await;
+    assert_eq!(cause_of(&c.answer_to(&id).await.unwrap()), "unfinished");
+    assert_eq!(c.closed_with().await, Some(1008));
+    unfinished_keeps(&mut env, &old, &new).await;
+    env.stop().await;
+}
+
+#[tokio::test]
 async fn a_pending_pairing_may_finish_after_the_code_would_have_expired() {
     // The right tag came at 115 seconds; the code's 120 seconds do not cut
     // off the session exchange that follows.
@@ -420,6 +466,117 @@ async fn a_right_tag_for_a_code_that_ended_is_told_how_it_ended() {
     // Nothing was paired.
     assert_eq!(status(&env).await, (None, false));
     env.stop().await;
+}
+
+/// `pair` alone: the two nonces of an exchange whose share is not sent yet.
+async fn pair_only(c: &mut Client) -> ([u8; 32], [u8; 32]) {
+    let ne = nonce();
+    let id = c.send(json!({"type": "pair", "nonce": b64(&ne)})).await;
+    let ch = c.answer_to(&id).await.unwrap();
+    assert_eq!(ch["type"], "pair_challenge", "{ch}");
+    (ne, raw32(&ch["nonce"]))
+}
+
+/// The share for that exchange, made with `code`, and the engine's answer.
+async fn late_share(c: &mut Client, port: u16, code: &str, ne: &[u8; 32], ng: &[u8; 32]) -> Value {
+    let party = Party::new(Role::Extension, code, ORIGIN, port, ne, ng, &seed()).unwrap();
+    let id = c
+        .send(json!({"type": "pair_share", "share": b64(&party.share())}))
+        .await;
+    c.answer_to(&id).await.unwrap()
+}
+
+/// The open code `code` still has all five attempts: five exchanges reach
+/// `pair_reply`, and only then is a `pair` answered `all_started`.
+async fn has_all_five(port: u16, code: &str) {
+    let mut held = Vec::new();
+    for _ in 0..PAIRING_MAX_ATTEMPTS {
+        let mut h = Client::connect(port, Some(ORIGIN)).await.unwrap();
+        h.pair_to_reply(port, code).await.unwrap();
+        held.push(h);
+    }
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let id = c
+        .send(json!({"type": "pair", "nonce": b64(&nonce())}))
+        .await;
+    assert_eq!(cause_of(&c.answer_to(&id).await.unwrap()), "all_started");
+}
+
+/// What ends the code between an exchange's `pair` and its `pair_share`.
+enum Between {
+    Replaced,
+    Cancelled,
+    Used,
+    Void,
+}
+
+/// An exchange is bound to the code that was open at its `pair`. When that
+/// code has ended before the share comes, the share is answered with how it
+/// ended and costs the code open now nothing, even when it was made with
+/// that newer code.
+async fn a_late_share_is_told_how_its_code_ended(between: Between, cause: &str) {
+    let mut env = Env::new().await;
+    let port = env.port();
+    let first = env.engine().start_pairing().unwrap().code;
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let (ne, ng) = pair_only(&mut c).await;
+    let open = match between {
+        Between::Replaced => env.engine().start_pairing().unwrap().code,
+        Between::Cancelled => {
+            assert!(env.engine().cancel_pairing());
+            env.engine().start_pairing().unwrap().code
+        }
+        Between::Used => {
+            let mut d = Client::connect(port, Some(ORIGIN)).await.unwrap();
+            d.pair(port, &first).await.unwrap();
+            assert_eq!(
+                ends(&mut env).await,
+                [format!("paired {ORIGIN}"), "closed Paired".into()]
+            );
+            env.engine().start_pairing().unwrap().code
+        }
+        Between::Void => {
+            let mut held = Vec::new();
+            for _ in 0..PAIRING_MAX_ATTEMPTS {
+                let mut h = Client::connect(port, Some(ORIGIN)).await.unwrap();
+                h.pair_to_reply(port, &first).await.unwrap();
+                held.push(h);
+            }
+            for mut h in held {
+                let id = h
+                    .send(json!({"type": "pair_confirm", "confirm": auth::encode_b64(&[9; 64])}))
+                    .await;
+                h.answer_to(&id).await.unwrap();
+            }
+            assert_eq!(ends(&mut env).await, ["closed Attempts"]);
+            env.engine().start_pairing().unwrap().code
+        }
+    };
+    let e = late_share(&mut c, port, &open, &ne, &ng).await;
+    assert_eq!(cause_of(&e), cause);
+    assert_eq!(c.closed_with().await, Some(1008));
+    has_all_five(port, &open).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_share_after_the_code_was_replaced_is_told_replaced() {
+    a_late_share_is_told_how_its_code_ended(Between::Replaced, "replaced").await;
+}
+
+#[tokio::test]
+async fn a_share_after_the_code_was_cancelled_is_told_cancelled() {
+    a_late_share_is_told_how_its_code_ended(Between::Cancelled, "cancelled").await;
+}
+
+#[tokio::test]
+async fn a_share_after_the_code_was_used_is_told_used() {
+    a_late_share_is_told_how_its_code_ended(Between::Used, "used").await;
+}
+
+#[tokio::test]
+async fn a_share_after_the_code_went_void_is_told_attempts() {
+    a_late_share_is_told_how_its_code_ended(Between::Void, "attempts").await;
 }
 
 #[tokio::test]
