@@ -4,7 +4,7 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -247,6 +247,7 @@ pub struct Client {
     n: u64,
     pub inbox: VecDeque<Value>,
     pub closed: Option<Option<u16>>,
+    pub chats: HashMap<i64, String>,
 }
 
 impl Client {
@@ -277,6 +278,7 @@ impl Client {
             n: 0,
             inbox: VecDeque::new(),
             closed: None,
+            chats: HashMap::new(),
         })
     }
 
@@ -392,16 +394,37 @@ impl Client {
         }
     }
 
+    /// The conversation the tests show in `tab`: `chat<tab>` unless
+    /// changed with [`Client::new_chat`].
+    pub fn chat(&self, tab: i64) -> String {
+        self.chats
+            .get(&tab)
+            .cloned()
+            .unwrap_or_else(|| format!("chat{tab}"))
+    }
+
     /// Reports a tab as ready and reads its instructions.
     pub async fn chat_ready(&mut self, tab: i64) -> Value {
-        self.send(
-            json!({"type": "chat_ready", "tab": tab, "provider": "chatgpt", "state": "ready"}),
-        )
-        .await;
+        let chat = self.chat(tab);
+        self.send(json!({"type": "chat_ready", "tab": tab, "provider": "chatgpt", "chat": chat, "state": "ready"}))
+            .await;
         self.expect("instructions", |v| {
             v["type"] == "instructions" && v["tab"] == tab
         })
         .await
+    }
+
+    /// Reports a tab with an adapter state, without waiting for anything.
+    pub async fn tab_state(&mut self, tab: i64, state: &str) -> String {
+        let chat = self.chat(tab);
+        self.send(json!({"type": "chat_ready", "tab": tab, "provider": "chatgpt", "chat": chat, "state": state}))
+            .await
+    }
+
+    /// A new conversation in `tab`.
+    pub async fn new_chat(&mut self, tab: i64, chat: &str) -> Value {
+        self.chats.insert(tab, chat.to_owned());
+        self.chat_ready(tab).await
     }
 
     pub async fn user(&mut self, tab: i64, text: &str) -> String {
@@ -410,7 +433,13 @@ impl Client {
     }
 
     pub async fn reply(&mut self, tab: i64, turn: u64, text: &str) -> String {
-        self.send(json!({"type": "assistant_done", "tab": tab, "turn": turn, "text": text, "complete": true}))
+        let chat = self.chat(tab);
+        self.reply_in(tab, &chat, turn, text).await
+    }
+
+    /// A reply that names the conversation `chat`.
+    pub async fn reply_in(&mut self, tab: i64, chat: &str, turn: u64, text: &str) -> String {
+        self.send(json!({"type": "assistant_done", "tab": tab, "chat": chat, "turn": turn, "text": text, "complete": true}))
             .await
     }
 

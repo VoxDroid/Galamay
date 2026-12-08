@@ -43,11 +43,14 @@ pub(crate) fn risk(kind: Option<Kind>) -> Option<Risk> {
     }
 }
 
-/// One node effect as a wire effect. `move` and `copy` keep `from` and
-/// `to`; the other changes name one `path`. Reads are not changes and have
-/// no wire form.
+/// One node effect as a wire effect (section 3): `copy` and `move` carry
+/// `from` and `to`; every other operation carries `path`. An operation
+/// the wire does not know, or a missing path, has no wire form.
 pub(crate) fn effect(e: &NodeEffect) -> Option<Effect> {
     let (op, two) = match e.op.as_str() {
+        "list" => (EffectOp::List, false),
+        "stat" => (EffectOp::Stat, false),
+        "read" => (EffectOp::Read, false),
         "mkdir" => (EffectOp::Mkdir, false),
         "write" => (EffectOp::Write, false),
         "overwrite" => (EffectOp::Overwrite, false),
@@ -106,12 +109,12 @@ pub(crate) fn plan_status(v: Verdict) -> CardStatus {
     }
 }
 
-/// The card status for an outcome. `skipped` has no card status of its
-/// own; it shows as `failed`, with the reason in the detail.
+/// The card status for an outcome.
 pub(crate) fn outcome_status(s: Status) -> CardStatus {
     match s {
         Status::Ok => CardStatus::Done,
-        Status::Error | Status::Skipped => CardStatus::Failed,
+        Status::Error => CardStatus::Failed,
+        Status::Skipped => CardStatus::Skipped,
         Status::Denied => CardStatus::Denied,
         Status::Blocked => CardStatus::Blocked,
     }
@@ -268,8 +271,36 @@ mod tests {
     }
 
     #[test]
+    fn reading_effects_use_path() {
+        for (op, want) in [
+            ("list", EffectOp::List),
+            ("stat", EffectOp::Stat),
+            ("read", EffectOp::Read),
+        ] {
+            let e = effect(&eff(op, Some("C:/a"), None)).unwrap();
+            assert_eq!(e.op, want);
+            assert_eq!(e.path.as_deref(), Some("C:/a"));
+            assert_eq!((e.from, e.to), (None, None));
+        }
+    }
+
+    #[test]
+    fn wire_effects_have_the_shape_the_protocol_decodes() {
+        for e in [
+            eff("move", Some("C:/a"), Some("C:/b")),
+            eff("delete", Some("C:/a"), None),
+            eff("list", Some("C:/a"), None),
+            eff("mkdir", None, Some("C:/d")),
+        ] {
+            let w = effect(&e).unwrap();
+            let text = serde_json::to_string(&w).unwrap();
+            let back: Effect = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, w);
+        }
+    }
+
+    #[test]
     fn unknown_or_incomplete_effects_are_refused() {
-        assert!(effect(&eff("list", Some("C:/a"), None)).is_none());
         assert!(effect(&eff("format", Some("C:/a"), None)).is_none());
         assert!(effect(&eff("move", Some("C:/a"), None)).is_none());
         assert!(effect(&eff("delete", None, None)).is_none());
@@ -317,8 +348,8 @@ mod tests {
     }
 
     #[test]
-    fn skipped_shows_as_failed_card_and_skipped_result() {
-        assert_eq!(outcome_status(Status::Skipped), CardStatus::Failed);
+    fn skipped_shows_as_skipped_card_and_skipped_result() {
+        assert_eq!(outcome_status(Status::Skipped), CardStatus::Skipped);
         assert_eq!(result_status(Status::Skipped), ResultStatus::Skipped);
         assert_eq!(outcome_status(Status::Ok), CardStatus::Done);
         assert_eq!(outcome_status(Status::Denied), CardStatus::Denied);

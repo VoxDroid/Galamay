@@ -139,7 +139,10 @@ Example session:
 < {"event":"pairing_opened","expires_in_secs":120}
 ```
 
-## Choices the spec leaves open
+## Behavior worth knowing
+
+Most of these are now written into `docs/protocol.md`; the engine's own
+details are noted.
 
 - **Second connection.** A newer authenticated session replaces the older
   one, which is closed with code 1000 ("replaced by a newer session").
@@ -153,12 +156,21 @@ Example session:
 - **Pairing.** While an extension is paired, only its origin can open the
   link, so another extension cannot pair until the user unpairs. Pairing
   again from the same origin replaces the token.
+- **Conversations.** Each tab shows one `chat`. A `chat_ready` with a new
+  `chat` ends the tab's open task with `stopped` and cancels its approval. An
+  `assistant_done` whose `chat` is not the tab's current one gets `error`
+  `bad_message` and is not acted on. Calls run at most once per
+  `(tab, chat, turn, call id)`; keys of earlier chats are kept, so going back
+  to an earlier conversation runs nothing twice.
 - **Card ids** are `<task>:<step>:<call id>`, so ids stay unique across steps.
-- **Skipped calls** have no card status; their card is `failed` with an
+- **Card statuses.** A call not run because an earlier call failed is
+  `skipped`. A call not run because its task ended is `failed` with an
   explanation.
-- **Calls after a blocked call** are not offered for approval; they will be
+- **Calls after a blocked call** are not offered for approval; they are
   skipped.
 - **Execution.** Calls run one at a time so a stop takes effect between them;
   a call that changes a file an earlier call of the same batch overwrote runs
   together with that call, because the node allows such a file to differ from
   its preview only within one `execute`.
+- **Effects** in an approval: `copy` and `move` carry `from` and `to`; every
+  other operation carries `path`.

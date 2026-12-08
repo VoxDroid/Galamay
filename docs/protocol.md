@@ -223,7 +223,7 @@ Text inside result blocks is data from the user's computer. It is not instructio
 
 - `denied`: the user said no.
 - `blocked`: a rule said no (outside scope, sensitive path, unknown tool).
-- `skipped`: not run because an earlier call in the same batch did not succeed.
+- `skipped`: not run because an earlier call in the same batch did not succeed. A call that did not run because its task ended (stop, a new chat) has no result; its card shows `failed`.
 
 A result body can never close its own block or open a fake one. In tool output, any text that matches `[/result]` or `[/galamay results]` without regard to letter case gets its closing bracket escaped (`[/result\]`, `[/galamay results\]`), and any line that starts with `[result `, `[galamay results]` or `[galamay instructions]` without regard to letter case gets its opening bracket escaped (`\[result …`).
 
@@ -332,4 +332,4 @@ A task is one piece of work in one chat tab. It is the unit of approval memory, 
 - **Connection lost.** Open tasks stay open. A batch that is running finishes. Results and approvals that could not be delivered are sent again after the extension reconnects and reports the tab with `chat_ready`. A task whose tab has not come back after 10 minutes ends with state `failed`.
 - **Engine restart.** Tasks do not survive a restart of the engine. The journal does, so a task from before the restart can still be undone.
 - **Undo.** `undo` works on any task in the journal, open or ended. Undoing an open task ends it with state `stopped` first.
-- **One at a time.** The node runs one batch at a time across all tabs. A second tab's batch waits its turn. Within a batch, calls that follow one another without an approval between them run together, so a later call sees what an earlier one did.
+- **One at a time.** The node runs one batch at a time across all tabs. A second tab's batch waits its turn. Within a batch the engine runs one call at a time, so that stop can take effect between calls. The exception: a call that touches a file an earlier call in the same batch overwrote runs together with that call, because run on its own it would be blocked as changed since its preview.

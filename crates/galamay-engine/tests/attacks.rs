@@ -177,8 +177,8 @@ async fn messages_before_hello_close_the_connection() {
     env.pair().await;
     let port = env.port();
     for msg in [
-        json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt", "state": "ready"}),
-        json!({"type": "assistant_done", "tab": 1, "turn": 1, "text": block(json!([{"tool": "fs.mkdir", "args": {"path": env.at("X")}}])), "complete": true}),
+        json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt", "chat": "chat1", "state": "ready"}),
+        json!({"type": "assistant_done", "tab": 1, "chat": "chat1", "turn": 1, "text": block(json!([{"tool": "fs.mkdir", "args": {"path": env.at("X")}}])), "complete": true}),
         json!({"type": "decision", "task": "t1", "call_ids": ["c1"], "allow": true, "remember": "task"}),
         json!({"type": "undo", "task": "t1"}),
         json!({"type": "nonsense"}),

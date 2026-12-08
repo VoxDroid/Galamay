@@ -175,6 +175,8 @@ async fn a_denied_call_is_denied_and_the_calls_after_it_are_skipped() {
     let task = task_of(&ap);
     c.decide(&task, &["c1"], false, "once").await;
     c.card("c1", "denied").await;
+    let skipped = c.card("c2", "skipped").await;
+    assert!(skipped["detail"]["text"].as_str().unwrap().contains("c1"));
     let st = c.send_text(1).await;
     let text = text_of(&st);
     assert_eq!(status_of(&text, "c1"), "denied");
@@ -556,8 +558,7 @@ async fn results_held_over_a_lost_connection_are_sent_again_with_the_same_seq() 
 
     let mut c = env.session().await;
     c.none_of("send_text").await;
-    c.send(json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt", "state": "ready"}))
-        .await;
+    c.tab_state(1, "ready").await;
     let again = c.send_text(1).await;
     assert_eq!(again["seq"], first["seq"]);
     assert_eq!(again["task"], first["task"]);
@@ -850,8 +851,7 @@ async fn text_is_held_while_the_adapter_is_not_ready() {
     let mut env = Env::new().await;
     env.grant(Access::Read).await;
     let mut c = env.ready(1).await;
-    c.send(json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt", "state": "captcha"}))
-        .await;
+    c.tab_state(1, "captcha").await;
     c.calls(
         1,
         1,
@@ -863,8 +863,7 @@ async fn text_is_held_while_the_adapter_is_not_ready() {
     c.none_of("send_text").await;
     env.advance(Duration::from_secs(45)).await;
     c.none_of("task_state").await;
-    c.send(json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt", "state": "busy"}))
-        .await;
+    c.tab_state(1, "busy").await;
     let st = c.send_text(1).await;
     assert_eq!(st["seq"], 1);
     env.stop().await;
@@ -930,5 +929,107 @@ async fn the_goal_is_the_latest_user_message() {
     .await;
     let live = env.engine().live_tasks().await.unwrap();
     assert_eq!(live[0].goal, "x".repeat(500));
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_chat_in_the_same_tab_restarting_turns_at_one_runs_its_calls() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.step(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.calls(
+        1,
+        2,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("Old")}}]),
+    )
+    .await;
+    let old = task_of(&c.approval(1).await);
+
+    // The user opens a new conversation in the same tab.
+    c.new_chat(1, "second-chat").await;
+    let stopped = c
+        .expect("old task stopped", |v| {
+            v["type"] == "task_state" && v["state"] == "stopped" && v["task"] == old.as_str()
+        })
+        .await;
+    assert!(stopped["reason"].as_str().unwrap().contains("conversation"));
+    assert!(env.engine().pending_approvals().await.unwrap().is_empty());
+    c.decide(&old, &["c1"], true, "once").await;
+    c.error("bad_message").await;
+
+    // Turns start at 1 again, with the same call ids: they run.
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("New")}}]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let new = task_of(&ap);
+    assert_ne!(new, old);
+    c.decide(&new, &["c1"], true, "once").await;
+    let st = c.send_text(1).await;
+    assert_eq!(st["task"], new.as_str());
+    assert_eq!(st["seq"], 1);
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok");
+    assert!(env.path("New").is_dir());
+    assert!(!env.path("Old").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_reload_of_the_same_chat_runs_nothing_twice() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let calls = json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("x.txt"), "content": "once"}}]);
+    c.calls(1, 1, calls.clone()).await;
+    let task = task_of(&c.approval(1).await);
+    c.decide(&task, &["c1"], true, "task").await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    c.sync().await;
+
+    // The page reloads: same chat, the same turns reported again.
+    c.chat_ready(1).await;
+    c.calls(1, 1, calls).await;
+    let got = c.quiet(QUIET).await;
+    assert!(
+        !got.iter().any(|v| v["type"] == "send_text"
+            || v["type"] == "approval"
+            || (v["type"] == "task_state" && v["state"] == "stopped")),
+        "{got:#?}"
+    );
+    assert_eq!(env.engine().journal(&task).await.unwrap().len(), 1);
+    assert_eq!(env.engine().live_tasks().await.unwrap()[0].task, task);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_reply_from_another_chat_than_the_tab_shows_is_refused() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let id = c
+        .reply_in(
+            1,
+            "some-other-chat",
+            1,
+            &block(json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}])),
+        )
+        .await;
+    let e = c.error("bad_message").await;
+    assert_eq!(e["re"], id.as_str());
+    c.none_of("approval").await;
+    assert!(env.engine().live_tasks().await.unwrap().is_empty());
+    // A chat value outside the allowed characters is refused by decoding.
+    c.reply_in(1, "bad chat!", 1, "hello").await;
+    c.error("bad_message").await;
     env.stop().await;
 }

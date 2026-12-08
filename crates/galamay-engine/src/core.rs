@@ -230,19 +230,23 @@ struct Tab {
     closed: bool,
     /// When the connection was lost while this tab had an open task.
     lost_since: Option<Duration>,
-    /// Section 4, "Running a call at most once".
-    accepted: Bounded<(u64, String)>,
-    /// Replies already handled: turn, hash of the text, `complete`.
-    replies: Bounded<(u64, [u8; 32], bool)>,
+    /// The conversation shown in the tab (`chat` of `chat_ready`).
+    chat: String,
+    /// Section 4, "Running a call at most once": chat, turn, call id. Keys
+    /// of earlier chats are kept, so going back to one runs nothing twice.
+    accepted: Bounded<(String, u64, String)>,
+    /// Replies already handled: chat, turn, hash of the text, `complete`.
+    replies: Bounded<(String, u64, [u8; 32], bool)>,
     last_user_message: Option<String>,
     open_task: Option<String>,
     touched: Duration,
 }
 
 impl Tab {
-    fn new(state: AdapterState, now: Duration) -> Self {
+    fn new(state: AdapterState, chat: String, now: Duration) -> Self {
         Self {
             state,
+            chat,
             present: false,
             closed: false,
             lost_since: None,
@@ -349,6 +353,7 @@ struct Session {
 const STEP_LIMIT_REASON: &str = "The task reached 40 steps. Send a message in the chat to let it go on; the count starts again.";
 const FORMAT_LIMIT_REASON: &str = "The AI sent two tool calls in a row that could not be read. Send a message in the chat to let it go on.";
 const PAGE_LEFT_REASON: &str = "The page reloaded or closed while Galamay was typing, so its message may or may not be in the chat. Check the chat, then send a message to let the task go on.";
+const NEW_CHAT_REASON: &str = "A new conversation started in this chat tab.";
 const TAB_LOST_REASON: &str = "The chat tab did not come back within 10 minutes after the connection to the extension was lost.";
 
 pub(crate) struct Core {
@@ -863,6 +868,7 @@ impl Core {
         &mut self,
         re: &MessageId,
         tab_id: TabId,
+        chat: &str,
         turn: u64,
         text: &str,
         complete: bool,
@@ -876,11 +882,25 @@ impl Core {
             );
             return;
         };
+        if tab.chat != chat {
+            self.shared.emit(EngineEvent::ReplyIgnored {
+                tab: tab_id,
+                turn,
+                reason: "The reply is from another conversation than the one the tab shows.".into(),
+            });
+            self.reply_error(
+                re,
+                ErrorCode::BadMessage,
+                "This reply's chat is not the conversation reported for this tab with chat_ready; it was not acted on.",
+            );
+            return;
+        }
         tab.touched = now;
         tab.lost_since = None;
+        let chat = chat.to_owned();
         if !tab
             .replies
-            .insert((turn, sha256(text.as_bytes()), complete))
+            .insert((chat.clone(), turn, sha256(text.as_bytes()), complete))
         {
             self.shared.emit(EngineEvent::ReplyIgnored {
                 tab: tab_id,
@@ -927,11 +947,10 @@ impl Core {
                 let Some(tab) = self.tabs.get_mut(&tab_id) else {
                     return;
                 };
-                if batch
-                    .calls
-                    .iter()
-                    .any(|c| tab.accepted.contains(&(turn, c.id.as_str().to_owned())))
-                {
+                if batch.calls.iter().any(|c| {
+                    tab.accepted
+                        .contains(&(chat.clone(), turn, c.id.as_str().to_owned()))
+                }) {
                     self.shared.emit(EngineEvent::ReplyIgnored {
                         tab: tab_id,
                         turn,
@@ -944,7 +963,8 @@ impl Core {
                 // Remembered before anything else happens, so these calls
                 // can never run later, whatever becomes of this reply.
                 for c in &batch.calls {
-                    tab.accepted.insert((turn, c.id.as_str().to_owned()));
+                    tab.accepted
+                        .insert((chat.clone(), turn, c.id.as_str().to_owned()));
                 }
                 let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
                     return;
@@ -1403,19 +1423,27 @@ impl Core {
         }
     }
 
-    fn on_chat_ready(&mut self, tab_id: TabId, state: AdapterState) {
+    fn on_chat_ready(&mut self, tab_id: TabId, chat: String, state: AdapterState) {
         let now = self.now();
         let tab = self
             .tabs
             .entry(tab_id)
-            .or_insert_with(|| Tab::new(state, now));
+            .or_insert_with(|| Tab::new(state, chat.clone(), now));
         let first = !tab.present;
         tab.state = state;
         tab.present = true;
         tab.closed = false;
         tab.lost_since = None;
         tab.touched = now;
-        let open = tab.open_task.clone();
+        if tab.chat != chat {
+            // A new conversation in this tab (section 3, `chat_ready`): the
+            // open task ends, and with it any approval it waits for.
+            tab.chat = chat;
+            if let Some(task_id) = tab.open_task.clone() {
+                self.end_task(&task_id, TaskState::Stopped, Some(NEW_CHAT_REASON.into()));
+            }
+        }
+        let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
         if first {
             if let Some(task_id) = &open {
                 self.resync(task_id);
@@ -1678,15 +1706,18 @@ impl Core {
     fn on_frame(&mut self, env: Envelope<ExtensionMessage>) {
         let re = env.id;
         match env.message {
-            ExtensionMessage::ChatReady { tab, state, .. } => self.on_chat_ready(tab, state),
+            ExtensionMessage::ChatReady {
+                tab, chat, state, ..
+            } => self.on_chat_ready(tab, chat, state),
             ExtensionMessage::ChatClosed { tab } => self.on_chat_closed(&re, tab),
             ExtensionMessage::UserMessage { tab, text } => self.on_user_message(&re, tab, text),
             ExtensionMessage::AssistantDone {
                 tab,
+                chat,
                 turn,
                 text,
                 complete,
-            } => self.on_assistant_done(&re, tab, turn.get(), &text, complete),
+            } => self.on_assistant_done(&re, tab, &chat, turn.get(), &text, complete),
             ExtensionMessage::Delivery {
                 re: target,
                 ok,
