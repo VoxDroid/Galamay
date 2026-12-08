@@ -7,7 +7,7 @@
  * in a top frame, panels only from the extension's own pages.
  */
 import { PROVIDERS, BUILD_KIND } from '#providers';
-import { LinkClient, type LinkStatus, type SocketLike } from './link.ts';
+import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
 import {
   CONTENT_PORT,
   GALAMAY_MARKER,
@@ -15,6 +15,8 @@ import {
   chatKey,
   parseContentMessage,
   parsePanelMessage,
+  partsMissing,
+  type ApprovalView,
   type BgToContent,
   type BgToPanel,
   type ChipWord,
@@ -22,11 +24,14 @@ import {
   type Conv,
   type PanelToBg,
   type Snapshot,
+  type TaskView,
 } from '../shared/internal.ts';
-import type { EngineMessage } from '../shared/protocol.ts';
+import { REPLY_MAX_CHARS, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
+import { fromHex, toHex } from '../shared/auth.ts';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { PATHS } from '../manifest.ts';
 import {
+  addNotice,
   applyApproval,
   applyCards,
   applyDecision,
@@ -45,7 +50,10 @@ import {
 } from './state.ts';
 
 const STATE_KEY = 'galamay.state';
-const TOKEN_KEY = 'galamay.token';
+/** The pairing: `{ version: 2, link_key: <64 hex digits> }`. The token itself is never stored. */
+const PAIRING_KEY = 'galamay.pairing';
+/** Where link version 1 kept its token. Read once, to tell the user to pair again. */
+const OLD_TOKEN_KEY = 'galamay.token';
 const WAKE_ALARM = 'galamay.wake';
 const CLOSE_GRACE_MS = 4000;
 
@@ -67,8 +75,47 @@ const announced = new Map<number, [number, string, string]>();
 const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
 /** tab -> chip word last sent to it. */
 const chips = new Map<number, ChipWord>();
-/** Ids of messages we sent that may get an `error` or a report back -> task. */
-const requests = new Map<string, string>();
+/**
+ * Ids of messages we sent that may get an `error` or a report back. A
+ * decision keeps the approval as it was when it was sent, so a
+ * `preview_mismatch` can take the recorded answer back.
+ */
+interface Request {
+  task: string;
+  decision?: { calls: DecidedCall[]; approval: ApprovalView };
+}
+const requests = new Map<string, Request>();
+function track(id: string, r: Request): void {
+  requests.set(id, r);
+  if (requests.size > 500) {
+    const oldest = requests.keys().next();
+    if (!oldest.done) requests.delete(oldest.value);
+  }
+}
+
+const count = (n: number): string => n.toLocaleString('en');
+
+function notify(tab: number | null, kind: Parameters<typeof addNotice>[2], text: string): void {
+  addNotice(state, tab, kind, text, Date.now());
+  log(`notice: ${text}`);
+  changed();
+}
+
+/** What a dropped outgoing message was, in words. */
+function messageWords(type: string): string {
+  switch (type) {
+    case 'user_message':
+      return 'A message you wrote in the chat';
+    case 'assistant_done':
+      return 'A reply from the AI';
+    case 'decision':
+      return 'Your answer to a request';
+    case 'stop':
+      return 'Your stop';
+    default:
+      return 'A message';
+  }
+}
 
 const ready: Promise<void> = (async () => {
   try {
@@ -141,6 +188,9 @@ function snapshot(): Snapshot {
     tasks: Object.values(state.tasks),
     lastError,
     dropped,
+    pathStyle: state.pathStyle,
+    waiting: link.pending.length,
+    notices: state.notices,
   };
 }
 
@@ -176,19 +226,44 @@ function createSocket(url: string): SocketLike {
   return s;
 }
 
+/**
+ * The stored pairing is the link key `K` alone: it is all the session
+ * exchange needs, and the token it was made from is never kept. Only a
+ * successful pairing and the user's own unpair change it.
+ */
+const pairingStore: PairingStore = {
+  load: async () => {
+    const got = await chrome.storage.local.get([PAIRING_KEY, OLD_TOKEN_KEY]);
+    const p: unknown = got[PAIRING_KEY];
+    const rec = typeof p === 'object' && p !== null ? (p as Record<string, unknown>) : null;
+    if (rec?.['version'] === 2 && typeof rec['link_key'] === 'string') {
+      const key = fromHex(rec['link_key']);
+      if (key) return { kind: 'key', key };
+    }
+    if (typeof got[OLD_TOKEN_KEY] === 'string') {
+      // A pairing from link version 1. No engine of version 2 accepts it (an
+      // engine keeps only a hash of that token, from which no link key can
+      // be made), so the token is of no use: it is removed and the user is
+      // asked to pair again.
+      await chrome.storage.local.set({ [PAIRING_KEY]: { version: 1 } });
+      await chrome.storage.local.remove(OLD_TOKEN_KEY);
+      return { kind: 'old' };
+    }
+    if (rec?.['version'] === 1) return { kind: 'old' };
+    return { kind: 'none' };
+  },
+  save: async (key) => {
+    await chrome.storage.local.set({ [PAIRING_KEY]: { version: 2, link_key: toHex(key) } });
+    await chrome.storage.local.remove(OLD_TOKEN_KEY);
+  },
+  clear: () => chrome.storage.local.remove([PAIRING_KEY, OLD_TOKEN_KEY]),
+};
+
 const link = new LinkClient(
   {
     createSocket,
     extVersion: chrome.runtime.getManifest().version,
-    tokens: {
-      load: async () => {
-        const got = await chrome.storage.local.get(TOKEN_KEY);
-        const t = got[TOKEN_KEY];
-        return typeof t === 'string' && t.length > 0 ? t : null;
-      },
-      save: (token) => chrome.storage.local.set({ [TOKEN_KEY]: token }),
-      clear: () => chrome.storage.local.remove(TOKEN_KEY),
-    },
+    pairing: pairingStore,
     log,
   },
   {
@@ -196,16 +271,31 @@ const link = new LinkClient(
       linkStatus = s;
       changed();
     },
-    welcome: () => {
+    welcome: (w) => {
+      state.pathStyle = w.pathStyle;
       // A new session: the engine knows nothing about our tabs yet.
       announced.clear();
       for (const t of Object.values(state.tabs)) if (t.live) announce(t);
+      changed();
     },
     message: (m) => void ready.then(() => onEngine(m)),
     invalid: (why) => {
       dropped++;
       log(`ignored invalid message from the app: ${why}`);
       changed();
+    },
+    outbox: (items) => {
+      state.outbox = items.slice();
+      changed();
+    },
+    lost: ({ type, why }) => {
+      notify(
+        null,
+        'lost',
+        why === 'outbox_full'
+          ? `${messageWords(type)} was not passed to the app: too many messages waited while the app was away.`
+          : `${messageWords(type)} was too large to pass to the app and was not sent.`,
+      );
     },
   },
 );
@@ -230,11 +320,15 @@ function onEngine(m: EngineMessage): void {
     case 'instructions': {
       const t = state.tabs[String(m.tab)];
       if (!t) {
+        dropped++;
         log(`instructions for unknown tab ${m.tab}`);
+        changed();
         return;
       }
       if (!m.text.trimStart().startsWith('[galamay instructions]')) {
+        dropped++;
         log('instructions without the [galamay instructions] marker were refused');
+        changed();
         return;
       }
       t.instructions = m.text;
@@ -259,22 +353,45 @@ function onEngine(m: EngineMessage): void {
       requests.delete(m.re);
       break;
     case 'error': {
-      const task = m.re !== undefined ? requests.get(m.re) : undefined;
+      const req = m.re !== undefined ? requests.get(m.re) : undefined;
+      if (m.re !== undefined) requests.delete(m.re);
       const text = `${m.code}: ${m.message}`;
-      const t = task !== undefined ? state.tasks[task] : undefined;
-      if (t) {
+      const t = req ? state.tasks[req.task] : undefined;
+      if (t && req?.decision && m.code === 'preview_mismatch') previewChanged(t, req.decision);
+      else if (t) {
         t.error = text;
+        t.errorCode = m.code;
         if (t.undo?.pending) t.undo = null;
       } else lastError = text;
       log(`app error ${text}`);
       break;
     }
+    case 'pair_challenge':
     case 'paired':
+    case 'challenge':
     case 'welcome':
     case 'pong':
       return;
   }
   changed();
+}
+
+/**
+ * The app decided nothing because the request changed after the user saw
+ * it. The recorded answer is taken back, the newest request for the task is
+ * shown (the one the panel has, which may be newer than the one answered),
+ * and the user is told why it asks again.
+ */
+function previewChanged(t: TaskView, sent: { calls: DecidedCall[]; approval: ApprovalView }): void {
+  if (!t.approval && t.state === 'waiting_approval') t.approval = sent.approval;
+  const a = t.approval;
+  if (a) {
+    for (const c of sent.calls) {
+      if (a.calls.some((x) => x.call_id === c.call_id && x.preview === c.preview)) delete a.decided[c.call_id];
+    }
+  }
+  t.error = 'The request changed after you saw it, so nothing was approved or denied. Read it again and answer.';
+  t.errorCode = 'preview_mismatch';
 }
 
 function reply(engineId: string, ok: boolean, error?: string): void {
@@ -372,7 +489,7 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
   port.onMessage.addListener((raw: unknown) => {
     const m = parseContentMessage(raw);
     if (m === null) {
-      log(`ignored malformed message from tab ${tab}`);
+      notify(tab, 'unreadable', 'A message from the chat page could not be read and was not passed on. If a reply seems to be missing, check the chat.');
       return;
     }
     onContent(tab, provider, port, m);
@@ -399,7 +516,7 @@ function chatClosed(tab: number): void {
   if (!t) return;
   t.live = false;
   announced.delete(tab);
-  link.send({ type: 'chat_closed', tab });
+  link.send({ type: 'chat_closed', tab }, true);
   changed();
 }
 
@@ -444,6 +561,15 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     follow(t, m);
     // After a worker restart: sends this page is neither typing nor reporting were lost with an earlier page.
     pageLeft(tab, new Set(m.inflight));
+    if (m.lost > 0) {
+      addNotice(
+        state,
+        tab,
+        'lost',
+        `${count(m.lost)} ${m.lost === 1 ? 'message' : 'messages'} from the chat page could not be kept while Galamay was restarting and were not passed on. If a reply seems to be missing, check the chat.`,
+        Date.now(),
+      );
+    }
     safePost(port, {
       k: 'init',
       instructions: t.instructions,
@@ -458,7 +584,11 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     changed();
     return;
   }
-  if (!t) return; // must say hello first
+  if (!t) {
+    // Must say hello first; a page that did not is not followed.
+    notify(tab, 'unreadable', 'A message from the chat page came before the page was known and was not passed on. Reload the chat page.');
+    return;
+  }
   switch (m.k) {
     case 'state':
       t.state = m.state;
@@ -468,7 +598,19 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     case 'user_message':
       follow(t, m);
       t.expect = { key: chatKey(m), turn: m.turn };
-      link.send({ type: 'user_message', tab, text: m.text }, true);
+      // The user's own message in the chat closes every request waiting in that tab, all parts (section 3).
+      for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
+      if (m.text.length > REPLY_MAX_CHARS) {
+        // A frame holds at most 1 MiB; the app uses the start of a message as the task's goal.
+        link.send({ type: 'user_message', tab, text: m.text.slice(0, REPLY_MAX_CHARS) }, true);
+        addNotice(
+          state,
+          tab,
+          'cut',
+          `Your message has ${count(m.text.length)} characters. Only the first ${count(REPLY_MAX_CHARS)} were passed to the app.`,
+          Date.now(),
+        );
+      } else link.send({ type: 'user_message', tab, text: m.text }, true);
       break;
     case 'expect':
       follow(t, m);
@@ -483,7 +625,18 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       }
       t.reported[k] = m.turn;
       if (t.expect && t.expect.turn <= m.turn) t.expect = null;
-      link.send({ type: 'assistant_done', tab, chat, turn: m.turn, text: m.text, complete: m.complete }, true);
+      if (m.text === null || m.text.length > REPLY_MAX_CHARS) {
+        // Protocol section 3, "Reply size": sent without its text, never cut.
+        const chars = m.text === null ? m.chars : m.text.length;
+        link.send({ type: 'assistant_done', tab, chat, turn: m.turn, complete: m.complete, oversize: { chars, limit: REPLY_MAX_CHARS } }, true);
+        addNotice(
+          state,
+          tab,
+          'oversize',
+          `The AI's reply was too large for Galamay: it has ${count(chars)} characters and the limit is ${count(REPLY_MAX_CHARS)}. Galamay did not read it, so nothing in it was run. The app asks the AI for a shorter reply.`,
+          Date.now(),
+        );
+      } else link.send({ type: 'assistant_done', tab, chat, turn: m.turn, text: m.text, complete: m.complete }, true);
       break;
     }
     case 'delivery':
@@ -518,22 +671,38 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       if (!link.isReady) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
       const t = state.tasks[m.task];
       const a = t?.approval;
-      if (!t || !a || !m.call_ids.every((id) => a.calls.some((c) => c.call_id === id) && a.decided[id] === undefined)) {
-        return refuse('decision', 'That approval is no longer open.');
+      if (!t || !a) return refuse('decision', 'That request is no longer open. Nothing was approved or denied.');
+      for (const c of m.calls) {
+        const shown = a.calls.find((x) => x.call_id === c.call_id);
+        if (!shown || a.decided[c.call_id] !== undefined) {
+          return refuse('decision', 'That request is no longer open. Nothing was approved or denied.');
+        }
+        // The answer goes with the preview the user saw, never with a newer one.
+        if (shown.preview !== c.preview) {
+          return refuse('decision', 'The request changed after you saw it, so nothing was approved or denied. Read it again and answer.');
+        }
       }
-      const id = link.send({ type: 'decision', task: m.task, call_ids: m.call_ids, allow: m.allow, remember: m.remember });
+      const before = structuredClone(a);
+      const id = link.send({ type: 'decision', task: m.task, calls: m.calls, allow: m.allow, remember: m.remember });
       if (id === null) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
-      requests.set(id, m.task);
-      applyDecision(state, m.task, m.call_ids, m.allow);
-      if (Object.keys(a.decided).length >= a.calls.length) t.approval = null;
+      track(id, { task: m.task, decision: { calls: m.calls, approval: before } });
+      applyDecision(state, m.task, m.calls.map((c) => c.call_id), m.allow);
+      if (t.errorCode === 'preview_mismatch') {
+        t.error = null;
+        t.errorCode = null;
+      }
+      // Closed once every call is answered and no part of the request is still to come.
+      if (Object.keys(a.decided).length >= a.calls.length && partsMissing(a) === 0) t.approval = null;
       changed();
       return;
     }
     case 'stop': {
       const t = state.tasks[m.task];
       const id = link.send({ type: 'stop', task: m.task }, true);
-      if (id !== null) requests.set(id, m.task);
+      if (id !== null) track(id, { task: m.task });
       if (t) {
+        // Stop closes the waiting request, all its parts: nothing of it can be answered any more.
+        t.approval = null;
         toTab(t.tab, { k: 'stop_reply' });
         t.reason = link.isReady ? t.reason : 'Stop will be sent when the app is back.';
         changed();
@@ -546,7 +715,7 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       if (!t) return refuse('undo', 'Unknown task.');
       const id = link.send({ type: 'undo', task: m.task });
       if (id === null) return refuse('undo', 'The Galamay app is not connected.');
-      requests.set(id, m.task);
+      track(id, { task: m.task });
       t.undo = { pending: true };
       t.error = null;
       changed();
@@ -562,6 +731,10 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       return;
     case 'reconnect':
       void link.reconnectNow();
+      return;
+    case 'dismiss':
+      state.notices = state.notices.filter((n) => n.id !== m.id);
+      changed();
       return;
   }
 }
@@ -616,9 +789,17 @@ chrome.tabs.onRemoved.addListener((tab) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === WAKE_ALARM) void ready.then(() => link.ensureConnected());
+  if (alarm.name === WAKE_ALARM) void ready.then(() => {
+  // Messages for the app kept from before the worker stopped.
+  link.restoreOutbox(state.outbox);
+  return link.ensureConnected();
+});
 });
 
 void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
 void chrome.alarms.create(WAKE_ALARM, { periodInMinutes: 1 });
-void ready.then(() => link.ensureConnected());
+void ready.then(() => {
+  // Messages for the app kept from before the worker stopped.
+  link.restoreOutbox(state.outbox);
+  return link.ensureConnected();
+});

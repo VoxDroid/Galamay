@@ -1,0 +1,271 @@
+/**
+ * Turning untrusted strings into safe, readable text: the same rules as the
+ * desktop app (apps/desktop/src/lib/text.ts).
+ *
+ * Text that came from the AI, the engine or the disk (paths, summaries,
+ * reasons, errors, raw exchanges) is only ever rendered as text nodes. On top
+ * of that, characters that are invisible or that change the reading direction
+ * are shown as visible escapes such as \u{202E}, kept apart from the text as
+ * pieces so the panel can set them in the accent colour, and so `\u{202E}`
+ * cannot be mistaken for a backslash and a folder name.
+ */
+
+/** A run of displayed text: plain text, or the escape of a hidden character. */
+export interface Piece {
+  text: string;
+  escape: boolean;
+}
+
+export const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+
+/**
+ * Never shown as themselves in a path or name: controls (line breaks
+ * included), format characters (direction controls, zero-width characters,
+ * the byte order mark, soft hyphen, tags), line and paragraph separators, and
+ * blank-looking letters.
+ */
+const PATH_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+
+/** Never shown as themselves in prose; line breaks and tabs are handled apart. */
+const PROSE_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}]/u;
+
+/** What the engine writes as an escape in its own text (protocol section 7 item 11). */
+const ENGINE_HIDDEN = /[\p{Cc}\u{202A}-\u{202E}\u{2066}-\u{2069}\u{200E}\u{200F}\u{061C}]/u;
+
+/** An escape as the engine writes it. */
+const ENGINE_ESCAPE = /(\\u\{[0-9A-Fa-f]{1,6}\})/;
+
+const MARK = /\p{M}/u;
+
+/** More than this many combining marks in a row are escaped. */
+const MAX_MARKS = 3;
+
+/**
+ * The character an engine escape stands for, if it is one the engine
+ * escapes. The engine also writes a backslash that comes right before `u{`
+ * as `\u{5C}`, so that `\u{` in its text always starts an escape (protocol
+ * section 7 item 11).
+ */
+function engineEscaped(token: string): string | null {
+  const cp = Number.parseInt(token.slice(3, -1), 16);
+  if (!Number.isInteger(cp) || cp > 0x10ffff) return null;
+  const c = String.fromCodePoint(cp);
+  return c === '\\' || ENGINE_HIDDEN.test(c) ? c : null;
+}
+
+/**
+ * The same rule for text shown here: a plain backslash right before `u{` is
+ * shown as the escape `\u{5C}`, so text that only looks like an escape is
+ * never taken for one. `us` holds one character per piece.
+ */
+function markBackslashes(us: Piece[]): Piece[] {
+  return us.map((u, i) => {
+    const a = us[i + 1];
+    const b = us[i + 2];
+    return !u.escape && u.text === '\\' && a?.escape === false && a.text === 'u' && b?.escape === false && b.text === '{'
+      ? { text: hex('\\'), escape: true }
+      : u;
+  });
+}
+
+/** Joins neighbouring plain runs; escapes stay one piece each. */
+export function merge(units: readonly Piece[]): Piece[] {
+  const out: Piece[] = [];
+  for (const u of units) {
+    const last = out.at(-1);
+    if (last && !last.escape && !u.escape) last.text += u.text;
+    else out.push({ ...u });
+  }
+  return out;
+}
+
+/** The pieces as plain text, as a screen reader or a copy would give it. */
+export function piecesText(pieces: readonly Piece[]): string {
+  return pieces.map((p) => p.text).join('');
+}
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** The user-perceived characters of a string. */
+export function graphemes(s: string): string[] {
+  return Array.from(segmenter.segment(s), (x) => x.segment);
+}
+
+/** Length in characters as people count them (code points). */
+export function charCount(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    // A low surrogate is the second half of a character already counted.
+    if (c < 0xdc00 || c > 0xdfff) n++;
+  }
+  return n;
+}
+
+type Mode = 'path' | 'prose' | 'raw';
+
+/**
+ * Each character as shown, in order: hidden characters (and engine escapes
+ * of them) become escape pieces; everything else stays as written.
+ */
+function units(s: string, mode: Mode): Piece[] {
+  const hidden = mode === 'path' ? PATH_HIDDEN : PROSE_HIDDEN;
+  const out: Piece[] = [];
+  let marks = 0;
+  const push = (c: string, fromEngine: boolean): void => {
+    if (mode !== 'path' && (c === '\n' || c === '\t') && !fromEngine) {
+      marks = 0;
+      out.push({ text: c, escape: false });
+      return;
+    }
+    if (mode === 'prose' && c === '\r' && !fromEngine) return;
+    // Ordinary text in several scripts needs the zero-width joiner and
+    // non-joiner; prose keeps them. Paths and the raw view show them.
+    if (mode === 'prose' && (c === '\u{200D}' || c === '\u{200C}') && !fromEngine) {
+      out.push({ text: c, escape: false });
+      return;
+    }
+    if (fromEngine || hidden.test(c)) {
+      marks = 0;
+      out.push({ text: hex(c), escape: true });
+    } else if (MARK.test(c)) {
+      marks += 1;
+      out.push(marks > MAX_MARKS ? { text: hex(c), escape: true } : { text: c, escape: false });
+    } else {
+      marks = 0;
+      out.push({ text: c, escape: false });
+    }
+  };
+  s.split(ENGINE_ESCAPE).forEach((part, i) => {
+    const c = i % 2 === 1 ? engineEscaped(part) : null;
+    if (c !== null) push(c, true);
+    else for (const ch of part) push(ch, false);
+  });
+  return markBackslashes(out);
+}
+
+/**
+ * Prose from the AI, the engine or the user (a summary, a reason, an error).
+ * Line breaks and tabs stay, carriage returns go, other controls, direction
+ * controls and format characters become escapes, except the zero-width
+ * joiner and non-joiner. A run of empty lines becomes one.
+ */
+export function proseParts(s: string): Piece[] {
+  const tidy = s.replace(/\r\n?/g, '\n').replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
+  return merge(units(tidy, 'prose'));
+}
+
+/**
+ * The exact text exchanged with the chat (the raw view): nothing is dropped,
+ * line breaks and tabs stay, every other hidden character is an escape.
+ */
+export function rawParts(s: string): Piece[] {
+  return merge(units(s, 'raw'));
+}
+
+/** One line: line breaks and runs of white space become one space. */
+export function oneLine(s: string): string {
+  return s.replace(/\s+/gu, ' ').trim();
+}
+
+/** How this system writes paths; set when the engine reports its system. */
+export type PathStyle = 'windows' | 'posix';
+let pathStyle: PathStyle = 'posix';
+
+export function setPathStyle(style: PathStyle): void {
+  pathStyle = style;
+}
+
+/**
+ * A path with this system's separators: backslashes on Windows. For display
+ * only; what is sent to the engine is never rewritten.
+ */
+export function nativePath(p: string): string {
+  return pathStyle === 'windows' ? p.replace(/\//g, '\\') : p;
+}
+
+/** Each character of a path as shown: graphemes, and escapes kept whole. */
+function pathUnits(p: string): Piece[] {
+  // Separators are turned first, so a `/` that becomes `\` before `u{` is marked as well.
+  const raw = markBackslashes(units(p, 'path').map((u) => (u.escape ? u : { text: nativePath(u.text), escape: false })));
+  return merge(raw).flatMap((x) => (x.escape ? [x] : graphemes(x.text).map((text) => ({ text, escape: false }))));
+}
+
+/**
+ * A path cut for display. All of it stays in the document, so it can be
+ * read, searched and copied whole; when `cut` is true only the head and the
+ * tail are on screen, with an ellipsis drawn between them, until "Show all".
+ */
+export interface ShownPath {
+  head: Piece[];
+  middle: Piece[];
+  tail: Piece[];
+  cut: boolean;
+}
+
+/**
+ * The one way a path is shown: this system's separators, every hidden
+ * character as an escape, and the middle cut out of a long path so the start
+ * and the file name stay in view. An escape is never split.
+ */
+export function displayPath(p: string, max = Number.POSITIVE_INFINITY): ShownPath {
+  // A path the node shortened ends with a note giving its full length
+  // (protocol section 7 item 14). It is shown as it came, never expanded,
+  // and the note always stays in view after the path.
+  const noted = SHORTENED_NOTE.exec(p);
+  const note: Piece[] = noted ? [{ text: noted[0], escape: false }] : [];
+  const all = pathUnits(noted ? p.slice(0, noted.index) : p);
+  if (all.length <= max || max < 5) return { head: merge([...all, ...note]), middle: [], tail: [], cut: false };
+  const keep = max - 1;
+  const tailN = Math.ceil(keep * 0.55);
+  const headN = keep - tailN;
+  return {
+    head: merge(all.slice(0, headN)),
+    middle: merge(all.slice(headN, all.length - tailN)),
+    tail: merge([...all.slice(all.length - tailN), ...note]),
+    cut: true,
+  };
+}
+
+/** The node's note at the end of a shortened path, for example "(shortened: 32,000 characters in full)". */
+const SHORTENED_NOTE = / \(shortened: [0-9][0-9,]* characters in full\)$/;
+
+/** A displayed path as plain text, whole. */
+export function displayPathText(p: string): string {
+  const d = displayPath(p);
+  return piecesText([...d.head, ...d.middle, ...d.tail]);
+}
+
+/**
+ * Prose cut at the end when long: `shown` is on screen, `rest` stays in the
+ * document but out of view until "Show all". Never splits a character or an
+ * escape.
+ */
+export function cutEnd(pieces: readonly Piece[], max: number): { shown: Piece[]; rest: Piece[]; cut: boolean } {
+  let total = 0;
+  for (const p of pieces) total += p.escape ? 1 : charCount(p.text);
+  // Graphemes are never more than code points, so a short text needs no segmenting.
+  if (total <= max) return { shown: [...pieces], rest: [], cut: false };
+  const shown: Piece[] = [];
+  const rest: Piece[] = [];
+  let left = max;
+  for (const p of pieces) {
+    if (left <= 0) {
+      rest.push(p);
+    } else if (p.escape) {
+      shown.push(p);
+      left -= 1;
+    } else {
+      const g = graphemes(p.text);
+      if (g.length <= left) {
+        shown.push(p);
+        left -= g.length;
+      } else {
+        shown.push({ text: g.slice(0, left).join(''), escape: false });
+        rest.push({ text: g.slice(left).join(''), escape: false });
+        left = 0;
+      }
+    }
+  }
+  return rest.length === 0 ? { shown, rest, cut: false } : { shown, rest, cut: true };
+}

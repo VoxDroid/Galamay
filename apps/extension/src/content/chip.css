@@ -1,6 +1,10 @@
 /*
- * The in-page status chip. Lives in a closed shadow root; the tokens from
- * tokens.css are scoped to `.chip` so page styles cannot change them.
+ * The in-page status chip, as the design's status chips: glyph then word,
+ * 20 px high, the status -fg on its -bg. It lives in a closed shadow root;
+ * the tokens from tokens.css are scoped to `.chip` so page styles cannot
+ * change them, and nothing here can reach the page. Light or dark follows
+ * the browser. The chip is opaque with its own edge, so it reads the same on
+ * a light or a dark chat page.
  *
  * Declarations on :host are !important: for important rules the shadow
  * tree's own styles win over the page's, even over a page's !important.
@@ -27,19 +31,71 @@
 
 .chip {
   all: initial;
+  /* Top centre: chat pages keep their composer and send button at the
+     bottom and their own controls in the top corners. The chip lets clicks
+     through, but it should not sit over them. */
   position: fixed;
-  right: var(--space-4);
-  bottom: var(--space-4);
-  display: inline-block;
-  padding: var(--space-1) var(--space-3);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-medium);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font-family: var(--font-body);
-  font-size: var(--font-size-small);
-  line-height: var(--line-height);
+  top: var(--gm-space-4);
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gm-space-2);
+  height: var(--gm-chip-height);
+  padding: 0 var(--gm-space-3) 0 var(--gm-space-2);
+  border: var(--gm-border-hair) solid var(--gm-line-strong);
+  border-radius: var(--gm-radius-sm);
+  background: var(--st-bg);
+  color: var(--st-fg);
+  font-family: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
+  font-size: var(--gm-size-xs);
+  line-height: var(--gm-leading-xs);
+  font-weight: var(--gm-weight-strong);
+  font-style: normal;
+  letter-spacing: 0;
+  text-transform: none;
   white-space: nowrap;
+  direction: ltr;
   pointer-events: none;
   user-select: none;
+  transition:
+    background-color var(--gm-dur-tap) var(--gm-ease-reach),
+    color var(--gm-dur-tap) var(--gm-ease-reach);
+}
+
+.glyph {
+  all: initial;
+  display: block;
+  flex: none;
+  width: var(--gm-icon-sm);
+  height: var(--gm-icon-sm);
+  fill: currentColor;
+}
+
+.word {
+  all: initial;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+
+.chip[data-palette='waiting'] {
+  --st-fg: var(--gm-status-waiting-fg);
+  --st-bg: var(--gm-status-waiting-bg);
+}
+
+.chip[data-palette='approval'] {
+  --st-fg: var(--gm-status-approval-fg);
+  --st-bg: var(--gm-status-approval-bg);
+}
+
+.chip[data-palette='running'] {
+  --st-fg: var(--gm-status-running-fg);
+  --st-bg: var(--gm-status-running-bg);
+}
+
+.chip[data-palette='paused'] {
+  --st-fg: var(--gm-status-paused-fg);
+  --st-bg: var(--gm-status-paused-bg);
 }

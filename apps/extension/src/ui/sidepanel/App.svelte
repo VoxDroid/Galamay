@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Remember } from '../../shared/protocol.ts';
+  import type { CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
   import type { BgToPanel, Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText } from '../lib/text.ts';
+  import { adapterStateText, plural } from '../lib/text.ts';
+  import { setPathStyle } from '../lib/visible.ts';
+  import Alert from '../components/Alert.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
+  import Mark from '../components/Mark.svelte';
   import TaskPanel from '../components/TaskPanel.svelte';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
@@ -23,6 +26,13 @@
     snapshot?.tasks.filter((t) => t.tab === activeTab).sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null,
   );
   const connected = $derived(snapshot?.link.kind === 'connected');
+  const notices = $derived((snapshot?.notices ?? []).filter((n) => n.tab === null || n.tab === activeTab).reverse());
+
+  /** Paths are drawn with the app's separators; everything that shows one is drawn again when that changes. */
+  function withPathStyle(style: PathStyle): PathStyle {
+    setPathStyle(style);
+    return style;
+  }
 
   function onMessage(m: BgToPanel): void {
     if (m.k === 'snapshot') snapshot = m.snapshot;
@@ -53,10 +63,10 @@
     };
   });
 
-  function decide(callIds: string[], allow: boolean, remember: Remember): void {
+  function decide(calls: CallPreview[], allow: boolean, remember: Remember): void {
     if (!task) return;
     notice = null;
-    bg?.post({ k: 'decision', task: task.task, call_ids: callIds, allow, remember });
+    bg?.post({ k: 'decision', task: task.task, calls: calls.map((c) => ({ call_id: c.call_id, preview: c.preview })), allow, remember });
   }
 
   function stop(): void {
@@ -72,43 +82,97 @@
   }
 </script>
 
-<main data-testid="sidepanel" data-tab={activeTab ?? ''}>
-  <h1>Galamay</h1>
+<main class="panel" data-testid="sidepanel" data-tab={activeTab ?? ''}>
+  <header class="top">
+    <Mark size={24} />
+    <h1 class="display d1">Galamay</h1>
+  </header>
+
   {#if snapshot === null}
-    <p class="muted">Loading…</p>
+    <p class="sm muted">Loading.</p>
   {:else}
     <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
 
+    <hr class="hair" />
+
     {#if notice}
-      <p class="warn" role="alert" data-testid="notice">{notice}</p>
+      <Alert text={notice} lead="Not done." testid="notice" />
     {/if}
     {#if snapshot.lastError}
-      <p class="muted" data-testid="last-error">The app reported: {snapshot.lastError}</p>
+      <Alert text={snapshot.lastError} lead="The app reported:" testid="last-error" />
     {/if}
     {#if snapshot.dropped > 0}
-      <p class="muted" data-testid="dropped">Ignored {snapshot.dropped} invalid {snapshot.dropped === 1 ? 'message' : 'messages'} from the app.</p>
+      <p class="sm muted" data-testid="dropped">Ignored {snapshot.dropped} invalid {snapshot.dropped === 1 ? 'message' : 'messages'} from the app.</p>
     {/if}
+    {#if !connected && snapshot.waiting > 0}
+      <p class="sm muted" data-testid="waiting">
+        {plural(snapshot.waiting, 'message waits', 'messages wait')} for the app and {snapshot.waiting === 1 ? 'goes' : 'go'} out once it is connected.
+      </p>
+    {/if}
+    {#each notices as n (n.id)}
+      <div class="tab-notice" data-testid="tab-notice" data-kind={n.kind}>
+        <Alert text={n.text} tone={n.kind === 'cut' ? 'note' : 'error'} />
+        <button type="button" class="text-btn sm" data-testid="dismiss-notice" onclick={() => bg?.post({ k: 'dismiss', id: n.id })}>Dismiss</button>
+      </div>
+    {/each}
 
     {#if snapshot.providers.length === 0}
-      <div class="box" data-testid="no-providers">
+      <div class="note" data-testid="no-providers">
         <p>This version of Galamay does not support any chat site yet.</p>
-        <p class="muted">Support for a chat site is added only after it has been tested on that site. Until then Galamay does nothing on any page.</p>
+        <p class="sm muted">Support for a chat site is added only after it has been tested on that site. Until then Galamay does nothing on any page.</p>
       </div>
     {:else if !tabInfo}
-      <div class="box" data-testid="not-a-chat">
+      <div class="note" data-testid="not-a-chat">
         <p>Open a supported chat page to use Galamay here.</p>
-        <p class="muted">Supported: {snapshot.providers.map((p) => p.name).join(', ')}.</p>
+        <p class="sm muted">Supported: {snapshot.providers.map((p) => p.name).join(', ')}.</p>
       </div>
     {:else}
-      <p class="row" data-testid="chat-state" data-state={tabInfo.state}>
-        <span>{tabInfo.providerName}:</span>
-        <span>{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
+      <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
+        <span class="strong">{tabInfo.providerName}</span>
+        <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
       </p>
       {#if task}
-        <TaskPanel {task} {connected} {decide} {stop} {undo} />
+        {#key withPathStyle(snapshot.pathStyle)}
+          <TaskPanel {task} {connected} {decide} {stop} {undo} />
+        {/key}
       {:else}
-        <p class="muted" data-testid="no-task">No task in this tab yet. Ask the AI for something that needs your files.</p>
+        <p class="sm muted" data-testid="no-task">No task in this tab yet. Ask the AI for something that needs your files.</p>
       {/if}
     {/if}
   {/if}
 </main>
+
+<style>
+  .panel {
+    display: grid;
+    gap: var(--gm-space-5);
+    padding: var(--gm-space-5);
+    min-width: 0;
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+
+  .note {
+    display: grid;
+    gap: var(--gm-space-2);
+    padding: var(--gm-space-4);
+    background: var(--gm-surface);
+    border-radius: var(--gm-radius-md);
+  }
+
+  .tab-notice {
+    display: grid;
+    gap: var(--gm-space-1);
+    justify-items: start;
+  }
+
+  .chat {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-2) var(--gm-space-3);
+  }
+</style>

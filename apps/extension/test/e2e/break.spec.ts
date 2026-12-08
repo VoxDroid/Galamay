@@ -51,22 +51,40 @@ test.describe('break it', () => {
     await expect(panel.getByTestId('allow-call')).toBeDisabled();
     await expect(panel.getByTestId('approval-offline')).toBeVisible();
 
-    // The user keeps chatting meanwhile: the message waits and is sent once.
+    let before = engine.mark();
+    await engine.start();
+    await engine.waitSession(before);
+    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('allow-call')).toBeEnabled();
+    await panel.getByTestId('allow-call').click();
+    await engine.waitFor('decision', () => true, 10_000, before);
+
+    // A second request, and the app dies again.
+    engine.send({
+      type: 'approval',
+      tab,
+      task: 'd1',
+      calls: [{ call_id: 'c2', tool: 'fs.write', summary: 'Write b.txt', risk: 'write', reversible: true, reason: 'r', effects: [{ op: 'write', path: 'C:/b.txt' }] }],
+    });
+    await expect(panel.getByTestId('approval-call')).toHaveCount(1);
+    await engine.stop();
+    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'disconnected');
+
+    // The user keeps chatting meanwhile: the message waits and is sent once. Writing
+    // in the chat closes the waiting request (section 3), so it is no longer offered.
     await userSends(page, 'while the app was down');
     await expect.poll(() => sent(page)).toContain('while the app was down');
+    await expect(panel.getByTestId('approval')).toHaveCount(0);
 
-    const before = engine.mark();
+    before = engine.mark();
     await engine.start();
-    await engine.waitFor('hello', () => true, 30_000, before);
+    await engine.waitSession(before);
     await engine.waitFor('chat_ready', (m) => m.tab === tab, 10_000, before);
     const um = await engine.waitFor('user_message', () => true, 10_000, before);
     expect(um.text).toBe('while the app was down');
     // The reply finished while the app was away; it is delivered after the reconnect.
     await engine.waitFor('assistant_done', (m) => m.turn === 1, 10_000, before);
     await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
-    await expect(panel.getByTestId('allow-call')).toBeEnabled();
-    await panel.getByTestId('allow-call').click();
-    await engine.waitFor('decision', () => true, 10_000, before);
 
     // Nothing was sent twice.
     await page.waitForTimeout(500);
@@ -80,16 +98,16 @@ test.describe('break it', () => {
     const { tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
     engine.sendRaw('this is not json');
-    engine.sendRaw('{"v":1,"type":"cards"');
+    engine.sendRaw('{"v":2,"type":"cards"');
     engine.sendRaw(Buffer.from([1, 2, 3]), true);
-    engine.sendRaw(JSON.stringify({ v: 1, id: 'big', type: 'cards', tab, task: 'g', cards: [{ id: 'x', call_id: 'c', tool: 't', summary: 'x'.repeat(1_500_000), status: 'done', reversible: true }] }));
-    engine.sendRaw(JSON.stringify({ v: 1, id: 'w1', type: 'cards', tab: String(tab), task: 'g', cards: [] }));
-    engine.sendRaw(JSON.stringify({ v: 1, id: 'w2', type: 'approval', tab, task: 'g', calls: [{ call_id: 'c1' }] }));
-    engine.sendRaw(JSON.stringify({ v: 2, id: 'w3', type: 'task_state', tab, task: 'g', state: 'running' }));
-    engine.sendRaw(JSON.stringify({ v: 1, id: 'w4', type: 'self_destruct', tab }));
-    engine.sendRaw(JSON.stringify({ v: 1, id: 'w5', type: 'task_state', tab, task: 'g', state: 'exploded' }));
+    engine.sendRaw(JSON.stringify({ v: 2, id: 'big', type: 'cards', tab, task: 'g', cards: [{ id: 'x', call_id: 'c', tool: 't', summary: 'x'.repeat(1_500_000), status: 'done', reversible: true }] }));
+    engine.sendRaw(JSON.stringify({ v: 2, id: 'w1', type: 'cards', tab: String(tab), task: 'g', cards: [] }));
+    engine.sendRaw(JSON.stringify({ v: 2, id: 'w2', type: 'approval', tab, task: 'g', calls: [{ call_id: 'c1' }] }));
+    engine.sendRaw(JSON.stringify({ v: 3, id: 'w3', type: 'task_state', tab, task: 'g', state: 'running' }));
+    engine.sendRaw(JSON.stringify({ v: 2, id: 'w4', type: 'self_destruct', tab }));
+    engine.sendRaw(JSON.stringify({ v: 2, id: 'w5', type: 'task_state', tab, task: 'g', state: 'exploded' }));
     engine.sendRaw(JSON.stringify([1, 2, 3]));
-    engine.sendRaw(JSON.stringify({ v: 1, id: 'w6', type: 'send_text', tab, task: 'g', seq: 1, text: 42 }));
+    engine.sendRaw(JSON.stringify({ v: 2, id: 'w6', type: 'send_text', tab, task: 'g', seq: 1, text: 42 }));
     await expect(panel.getByTestId('dropped')).toHaveText('Ignored 11 invalid messages from the app.');
     await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
     expect(engine.all('delivery')).toHaveLength(0);
@@ -184,8 +202,11 @@ test.describe('break it', () => {
     await stopServiceWorker(context, extensionId);
     // The panel's port to the worker closes and reconnects, which starts a new worker;
     // the new worker opens a new link session.
-    await engine.waitFor('hello', () => true, 30_000, before);
-    expect(engine.all('hello')).toHaveLength(2);
+    await engine.waitSession(before);
+    // A new exchange with a fresh nonce: nothing from the first session is reused.
+    const hellos = engine.all('hello');
+    expect(hellos).toHaveLength(2);
+    expect(hellos[1]?.nonce).not.toBe(hellos[0]?.nonce);
     const workers = context.serviceWorkers();
     expect(workers).toHaveLength(1);
     const marker = await workers[0]?.evaluate(() => (globalThis as { galamayTestMarker?: string }).galamayTestMarker);
@@ -196,7 +217,7 @@ test.describe('break it', () => {
     await expect(panel.getByTestId('approval')).toBeVisible();
     await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
     await panel.getByTestId('allow-call').click();
-    expect((await engine.waitFor('decision', () => true, 10_000, before)).call_ids).toEqual(['c1']);
+    expect((await engine.waitFor('decision', () => true, 10_000, before)).calls.map((c) => c.call_id)).toEqual(['c1']);
 
     // The chat tab still works end to end, and the instruction block is not repeated.
     const id = engine.send({ type: 'send_text', tab, task: 's1', seq: 1, text: '[galamay results]\nafter restart' });
@@ -290,6 +311,36 @@ test.describe('break it', () => {
     expect(await panel.evaluate(() => (window as unknown as Mock).__pwned)).toBeUndefined();
   });
 
+  test('"View raw" shows hidden characters as escapes, set apart, and markup as text', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { tab } = await openChat(context, engine);
+    const panel = await openPanel(context, extensionId, tab);
+    const raw = '{"path":"invoice\u{202E}fdp.exe"}\nzero\u{200B}width\u{200D}\u{FEFF}\u{0007}\u{001B}[0m\u{2066}x\u{2069}\n<b>bold?</b><img src=x onerror="window.__pwned = 3">';
+    engine.send({
+      type: 'cards',
+      tab,
+      task: 'r1',
+      cards: [{ id: 'r', call_id: 'c1', tool: 'fs.read', summary: 'Read invoice\u{202E}fdp.exe', status: 'done', reversible: false, raw }],
+    });
+    const card = panel.locator('[data-card-id="r"]');
+    await card.getByText('View raw').click();
+    const shown = card.getByTestId('card-raw');
+    await expect(shown).toBeVisible();
+    const text = await shown.evaluate((e) => e.textContent);
+    expect(text).toBe(
+      '{"path":"invoice\\u{202E}fdp.exe"}\nzero\\u{200B}width\\u{200D}\\u{FEFF}\\u{7}\\u{1B}[0m\\u{2066}x\\u{2069}\n<b>bold?</b><img src=x onerror="window.__pwned = 3">',
+    );
+    expect(text).not.toMatch(/(?![\n\t])[\p{Cc}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]/u);
+    // Each escape is its own element, in the accent colour, not the text colour.
+    await expect(shown.locator('.esc')).toHaveText(['\\u{202E}', '\\u{200B}', '\\u{200D}', '\\u{FEFF}', '\\u{7}', '\\u{1B}', '\\u{2066}', '\\u{2069}']);
+    const colours = await shown.evaluate((e) => [getComputedStyle(e).color, getComputedStyle(e.querySelector('.esc') ?? e).color]);
+    expect(colours[0]).not.toBe(colours[1]);
+    expect(await shown.locator('b, img').count()).toBe(0);
+    // The summary shows the override escaped too.
+    await expect(card.getByTestId('card-summary')).toHaveText('Read invoice\\u{202E}fdp.exe');
+    expect(await panel.evaluate(() => (window as unknown as Mock).__pwned)).toBeUndefined();
+  });
+
   test('a stalled reply is reported as needing the user, then finishes normally', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
     const { page, tab } = await openChat(context, engine);
@@ -348,7 +399,7 @@ test.describe('break it', () => {
     expect(engine.all('delivery')).toHaveLength(0);
     const before = engine.mark();
     await engine.start();
-    await engine.waitFor('hello', () => true, 30_000, before);
+    await engine.waitSession(before);
     // The engine does not know whether it went out, so it asks again.
     const again = engine.send({ type: 'send_text', tab, task: 'r1', seq: 1, text });
     expect(await engine.waitFor('delivery', (m) => m.re === again)).toMatchObject({ ok: true });
@@ -366,7 +417,7 @@ test.describe('break it', () => {
     await engine.stop();
     const before = engine.mark();
     await engine.start();
-    await engine.waitFor('hello', () => true, 30_000, before);
+    await engine.waitSession(before);
     expect(await sent(page)).not.toContain(text); // still waiting for the send button
     const again = engine.send({ type: 'send_text', tab, task: 'r2', seq: 1, text });
     expect(await engine.waitFor('delivery', (m) => m.re === again)).toMatchObject({ ok: true });

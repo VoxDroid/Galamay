@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { StatusChip, chipStyles, isChipWord } from '../../src/content/chip.ts';
+import { CHIP_LOOK, StatusChip, chipStyles, isChipWord } from '../../src/content/chip.ts';
 import { CHIP_WORDS, parseBgToContent } from '../../src/shared/internal.ts';
+import { CHIP_FONT_FAMILY, CHIP_FONT_PATH } from '../../src/shared/assets.ts';
+import { CHIP_GLYPHS } from '../../src/generated/chip-glyphs.ts';
 
 /** Captures the closed shadow root the chip creates. A page cannot do this: it runs in another world. */
 function captureRoots(): ShadowRoot[] {
@@ -77,7 +79,59 @@ describe('status chip', () => {
     const css = chipStyles();
     expect(css).not.toMatch(/:root\b/);
     expect(css).toContain('.chip {');
-    expect(css).toContain('--color-text');
+    expect(css).toContain('--gm-text:');
+    expect(css).toContain('--gm-status-approval-bg:');
+    // Dark follows the browser, inside the chip only.
+    expect(css).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.chip:not\(\[data-theme\]\)/);
     expect(css).toMatch(/:host\s*\{[^}]*all: initial !important/);
+    // The word is set in the chip's own font family, which only the chip registers.
+    expect(css).toContain(`'${CHIP_FONT_FAMILY}'`);
+  });
+
+  it('draws the glyph and the word of each state, with its palette', () => {
+    const roots = captureRoots();
+    const chip = new StatusChip(window);
+    const seen = new Set<string>();
+    for (const w of CHIP_WORDS) {
+      chip.show(w);
+      const el = roots[0]?.querySelector('.chip');
+      const d = el?.querySelector('svg path')?.getAttribute('d') ?? '';
+      expect(el?.getAttribute('data-palette')).toBe(CHIP_LOOK[w].palette);
+      expect(d).toBe(CHIP_GLYPHS[CHIP_LOOK[w].glyph]);
+      expect(el?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+      expect(el?.textContent).toBe(w);
+      seen.add(d);
+    }
+    expect(seen.size).toBe(4);
+    chip.dispose();
+  });
+
+  it('registers its font from the given extension URL once, under its own family name', () => {
+    const added: Array<{ family: string; src: string }> = [];
+    class FakeFace {
+      family: string;
+      src: string;
+      constructor(family: string, src: string) {
+        this.family = family;
+        this.src = src;
+      }
+      load(): Promise<this> {
+        return Promise.resolve(this);
+      }
+    }
+    vi.stubGlobal('FontFace', FakeFace);
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { add: (f: FakeFace) => added.push(f) } });
+    const url = 'chrome-extension://abc/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext-VF.woff2';
+    const chip = new StatusChip(window, { fontUrl: url });
+    chip.show('idle');
+    chip.show('working');
+    expect(added).toEqual([{ family: CHIP_FONT_FAMILY, src: `url("${url}") format("woff2")` }]);
+    chip.dispose();
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(document, 'fonts');
+  });
+
+  it('loads only the font the manifest exposes', () => {
+    expect(CHIP_FONT_PATH).toMatch(/^fonts\/atkinson-hyperlegible-next\/[A-Za-z-]+\.woff2$/);
   });
 });

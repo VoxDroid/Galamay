@@ -1,27 +1,53 @@
 /**
- * Link client: the extension's end of the local WebSocket (docs/protocol.md section 2).
+ * Link client: the extension's end of the local WebSocket (docs/protocol.md
+ * section 2, link version 2).
  *
- * - Scans ports 47615..47624 in order and uses the first one where a Galamay
- *   engine answers the handshake.
- * - Opens a session with `hello` and the stored token, or pairs with a code.
- * - Sends `ping` every 20 seconds and treats a silent engine as gone.
- * - Reconnects with exponential backoff and jitter.
- * - Sends every outgoing message at most once: a message is either written to
- *   one open socket or kept in the outbox, never both, and the outbox is
- *   flushed once after the next `welcome`.
+ * - Scans ports 47615..47624 in order. On each port that accepts the socket
+ *   it runs the session exchange: `hello` with a fresh nonce, the engine's
+ *   `challenge`, a check of the engine's proof, then `prove`. Only `welcome`
+ *   opens the session. A peer that fails, times out, speaks another version
+ *   or answers anything unexpected is closed and the scan moves on.
+ * - Pairs with a code: `pair` on every port (it reveals nothing about the
+ *   code), the proof exchange only with an engine that has pairing open, and
+ *   the engine's proof in `paired` checked before its token is taken.
+ * - Keeps only the link key `K` (never the token, never the code). The stored
+ *   pairing changes only when pairing succeeds or the user unpairs: nothing a
+ *   peer says or fails to say removes it.
+ * - Sends `ping` every 20 seconds once the session is open and treats a
+ *   silent engine as gone. Reconnects with exponential backoff and jitter.
+ * - Sends nothing about tabs, chats or tasks before `welcome`. Every outgoing
+ *   message is written to one open socket or kept in the outbox, never both;
+ *   the outbox is flushed once after the next `welcome`.
  *
  * Everything that touches the outside world (sockets, timers, randomness,
- * token storage) is injected so the class can be tested with fakes.
+ * storage) is injected so the class can be tested with fakes.
  */
 import {
+  ANSWER_TIMEOUT_MS,
+  EXCHANGE_TYPES,
   LINK_PATH,
   LINK_PORTS,
+  MAX_FRAME_BYTES,
   PING_INTERVAL_MS,
+  PROTOCOL_VERSION,
   type EngineMessage,
   type ExtensionMessage,
   type Outgoing,
+  type PathStyle,
 } from '../shared/protocol.ts';
-import { parseEngineMessage } from '../shared/validate.ts';
+import { isBadVersionAnswer, parseEngineMessage, utf8Length } from '../shared/validate.ts';
+import {
+  LABELS,
+  codeKey,
+  decodeB64,
+  encodeB64,
+  linkKey,
+  proof,
+  randomNonce,
+  sameBytes,
+  verifyProof,
+  type Bytes,
+} from '../shared/auth.ts';
 
 /** The subset of the browser WebSocket the client uses. */
 export interface SocketLike {
@@ -36,22 +62,32 @@ export interface SocketLike {
 
 export type SocketFactory = (url: string) => SocketLike;
 
-export interface TokenStore {
-  load(): Promise<string | null>;
-  save(token: string): Promise<void>;
+/**
+ * What is stored about the pairing: the link key, an old pairing from link
+ * version 1 (which no engine accepts any more), or nothing.
+ */
+export type StoredPairing = { kind: 'none' } | { kind: 'old' } | { kind: 'key'; key: Bytes };
+
+export interface PairingStore {
+  load(): Promise<StoredPairing>;
+  /** Replaces whatever was stored, an old pairing included. */
+  save(key: Bytes): Promise<void>;
   clear(): Promise<void>;
 }
 
 export interface LinkOptions {
   createSocket: SocketFactory;
-  tokens: TokenStore;
+  pairing: PairingStore;
   extVersion: string;
   random?: () => number;
   now?: () => number;
+  /** A fresh 32-byte nonce for each exchange. */
+  nonce?: () => Bytes;
   ports?: readonly number[];
   host?: string;
   openTimeoutMs?: number;
-  handshakeTimeoutMs?: number;
+  /** How long to wait for each answer of the pairing and session exchanges. */
+  answerTimeoutMs?: number;
   pingIntervalMs?: number;
   /** An engine that has sent nothing for this long is treated as gone. */
   silenceLimitMs?: number;
@@ -61,28 +97,39 @@ export interface LinkOptions {
   log?: (msg: string) => void;
 }
 
-export type PairFailure = 'bad_code' | 'pairing_closed' | 'app_not_running' | 'timeout' | 'error';
+export type PairFailure = 'bad_code' | 'pairing_closed' | 'app_not_running' | 'needs_update' | 'interrupted' | 'error';
+
+/**
+ * What the last scan found besides the paired engine: nothing at all, an
+ * engine that is not the one this browser is paired with, or an engine that
+ * speaks another version.
+ */
+export type Found = 'nothing' | 'other_app' | 'needs_update';
 
 export type LinkStatus =
   | { kind: 'not_paired' }
+  | { kind: 'old_pairing' }
   | { kind: 'connecting' }
   | { kind: 'pairing' }
-  | { kind: 'connected'; port: number; appVersion: string }
-  | { kind: 'app_not_running'; retryInMs: number }
-  | { kind: 'disconnected'; retryInMs: number }
-  | { kind: 'pairing_failed'; reason: PairFailure; message: string }
-  | { kind: 'unauthorized' };
+  | { kind: 'connected'; port: number; appVersion: string; pathStyle: PathStyle }
+  | { kind: 'app_not_found'; retryInMs: number; found: Found }
+  | { kind: 'disconnected'; retryInMs: number; found: Found }
+  | { kind: 'pairing_failed'; reason: PairFailure; message: string };
 
 export type PairResult = { ok: true } | { ok: false; reason: PairFailure; message: string };
 
 export interface LinkEvents {
   status?: (s: LinkStatus) => void;
   /** Called once per session right after `welcome`, before the outbox is flushed. */
-  welcome?: (info: { port: number; appVersion: string; generation: number }) => void;
+  welcome?: (info: { port: number; appVersion: string; pathStyle: PathStyle; generation: number }) => void;
   /** Validated engine messages received after `welcome` (`pong` excluded). */
   message?: (m: EngineMessage) => void;
-  /** A frame that failed validation and was dropped. */
+  /** A frame that failed validation, or came at the wrong time, and was dropped. */
   invalid?: (reason: string) => void;
+  /** The outbox changed (so it can be kept across a worker restart). */
+  outbox?: (items: readonly Outgoing[]) => void;
+  /** A message that could not be sent and was dropped. */
+  lost?: (what: { type: string; why: 'outbox_full' | 'too_large' }) => void;
 }
 
 const OPEN = 1;
@@ -94,16 +141,86 @@ export function backoffDelay(attempt: number, baseMs: number, capMs: number, ran
   return Math.round(half + random() * half);
 }
 
-type Handshake =
-  | { kind: 'hello'; token: string }
-  | { kind: 'pair'; code: string };
+/** What a peer did that made the scan move on, as far as the user should know. */
+type Saw = 'old_version' | 'stranger' | 'closed' | 'refused';
 
-type HandshakeOutcome =
-  | { kind: 'welcome'; appVersion: string }
-  | { kind: 'paired'; token: string; appVersion: string }
-  | { kind: 'unauthorized' }
-  | { kind: 'pair_failed'; reason: PairFailure; message: string }
-  | { kind: 'not_engine'; why: string };
+type Item =
+  | { kind: 'message'; m: EngineMessage }
+  | { kind: 'closed' }
+  | { kind: 'garbage'; why: string }
+  | { kind: 'bad_version' }
+  | { kind: 'timeout' };
+
+/**
+ * Reads the frames of one socket in order, before the session opens. Every
+ * frame is kept, so nothing that arrives while the client is busy hashing is
+ * skipped: the exchange looks at each one.
+ */
+class Reader {
+  readonly queue: Item[] = [];
+  private waiter: ((i: Item) => void) | null = null;
+  private ended = false;
+
+  constructor(socket: SocketLike, onInvalid: (why: string) => void) {
+    socket.onmessage = (ev) => {
+      if (isBadVersionAnswer(ev.data)) return this.push({ kind: 'bad_version' });
+      const r = parseEngineMessage(ev.data);
+      if (!r.ok) {
+        onInvalid(r.error);
+        this.push({ kind: 'garbage', why: r.error });
+      } else this.push({ kind: 'message', m: r.value });
+    };
+    socket.onclose = () => this.end();
+    socket.onerror = () => this.end();
+  }
+
+  private end(): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.push({ kind: 'closed' });
+  }
+
+  private push(i: Item): void {
+    const w = this.waiter;
+    if (w) {
+      this.waiter = null;
+      w(i);
+    } else this.queue.push(i);
+  }
+
+  next(timeoutMs: number): Promise<Item> {
+    const first = this.queue.shift();
+    if (first) return Promise.resolve(first);
+    if (this.ended) return Promise.resolve({ kind: 'closed' });
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.waiter === done) this.waiter = null;
+        resolve({ kind: 'timeout' });
+      }, timeoutMs);
+      const done = (i: Item): void => {
+        clearTimeout(timer);
+        resolve(i);
+      };
+      this.waiter = done;
+    });
+  }
+}
+
+type SessionOutcome =
+  | { kind: 'welcome'; appVersion: string; pathStyle: PathStyle }
+  | { kind: 'next'; why: string; saw?: Saw }
+  | { kind: 'superseded' };
+
+type PairOutcome = { kind: 'paired'; key: Bytes } | { kind: 'next'; why: string; saw?: Saw } | { kind: 'superseded' };
+
+const next = (why: string, saw?: Saw): { kind: 'next'; why: string; saw?: Saw } =>
+  saw === undefined ? { kind: 'next', why } : { kind: 'next', why, saw };
+
+function foundFrom(seen: ReadonlySet<Saw>): Found {
+  if (seen.has('old_version')) return 'needs_update';
+  if (seen.has('stranger') || seen.has('closed') || seen.has('refused')) return 'other_app';
+  return 'nothing';
+}
 
 export class LinkClient {
   private readonly o: Required<Omit<LinkOptions, 'log'>> & { log: (msg: string) => void };
@@ -114,7 +231,7 @@ export class LinkClient {
   private ready = false;
   private generation = 0;
   private nextId = 1;
-  private outbox: Array<Outgoing> = [];
+  private outbox: Outgoing[] = [];
   private lastInbound = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -128,10 +245,11 @@ export class LinkClient {
     this.o = {
       random: Math.random,
       now: Date.now,
+      nonce: randomNonce,
       ports: LINK_PORTS,
       host: '127.0.0.1',
       openTimeoutMs: 3000,
-      handshakeTimeoutMs: 5000,
+      answerTimeoutMs: ANSWER_TIMEOUT_MS,
       pingIntervalMs: PING_INTERVAL_MS,
       silenceLimitMs: 45_000,
       backoffBaseMs: 500,
@@ -157,21 +275,41 @@ export class LinkClient {
     return this.generation;
   }
 
-  /** Connects with the stored token if there is one. Safe to call repeatedly. */
+  /** The port of the open session, or 0. */
+  get connectedPort(): number {
+    return this.isReady ? this.port : 0;
+  }
+
+  /** Messages waiting for the next session. */
+  get pending(): readonly Outgoing[] {
+    return this.outbox;
+  }
+
+  /** Puts back messages kept from before a worker restart, ahead of anything newer. */
+  restoreOutbox(items: readonly Outgoing[]): void {
+    if (items.length === 0) return;
+    this.outbox = [...items, ...this.outbox];
+    while (this.outbox.length > this.o.outboxMax) this.dropOldest();
+    this.outboxChanged();
+    if (this.isReady) this.flush();
+  }
+
+  /** Connects with the stored pairing if there is one. Safe to call repeatedly. */
   async ensureConnected(): Promise<void> {
-    if (this.isStopped()) return;
+    if (this.stopped) return;
     if (this.running) return this.running;
     if (this.isReady) return;
     if (this.retryTimer !== null) return; // a retry is already scheduled
-    const token = await this.o.tokens.load();
-    if (!token) {
-      if (this.currentStatus.kind !== 'pairing_failed' && this.currentStatus.kind !== 'unauthorized') {
-        this.setStatus({ kind: 'not_paired' });
+    const stored = await this.o.pairing.load();
+    if (stored.kind !== 'key') {
+      if (this.currentStatus.kind !== 'pairing_failed') {
+        this.setStatus(stored.kind === 'old' ? { kind: 'old_pairing' } : { kind: 'not_paired' });
       }
       return;
     }
+    // Read again: the load above gave other calls a turn.
     if (this.busy()) return;
-    this.running = this.connect({ kind: 'hello', token }).finally(() => {
+    this.running = this.scan({ kind: 'session', key: stored.key }).finally(() => {
       this.running = null;
     });
     return this.running;
@@ -194,7 +332,7 @@ export class LinkClient {
     this.dropSocket(1000, 'pairing');
     this.setStatus({ kind: 'pairing' });
     let result: PairResult = { ok: false, reason: 'error', message: 'Pairing did not finish.' };
-    this.running = this.connect({ kind: 'pair', code }, (r) => {
+    this.running = this.scan({ kind: 'pair', code }, (r) => {
       result = r;
     }).finally(() => {
       this.running = null;
@@ -203,28 +341,28 @@ export class LinkClient {
     return result;
   }
 
-  /** Forgets the token and closes the link. */
+  /** The user's own unpair: forgets the link key and closes the link. */
   async unpair(): Promise<void> {
     this.clearRetry();
     this.dropSocket(1000, 'unpaired');
-    await this.o.tokens.clear();
+    await this.o.pairing.clear();
     this.outbox = [];
+    this.outboxChanged();
     this.setStatus({ kind: 'not_paired' });
   }
 
   /**
    * Sends a message. When no session is open the message is kept in the
-   * outbox if `queue` is true (sent once after the next `welcome`), and
-   * dropped otherwise. Returns the id it was sent with, or null.
+   * outbox if `queue` is true (sent once after the next `welcome`), and not
+   * sent otherwise. Returns the id it was sent with, or null.
    */
   send(msg: Outgoing, queue = false): string | null {
-    if (this.isReady) return this.write(msg);
+    if (EXCHANGE_TYPES.includes(msg.type)) throw new Error(`${msg.type} belongs to the link exchanges`);
+    if (this.isReady && this.socket) return this.write(this.socket, msg);
     if (queue) {
-      if (this.outbox.length >= this.o.outboxMax) {
-        this.outbox.shift();
-        this.o.log('outbox full: dropped the oldest message');
-      }
+      if (this.outbox.length >= this.o.outboxMax) this.dropOldest();
       this.outbox.push(msg);
+      this.outboxChanged();
       void this.ensureConnected();
     }
     return null;
@@ -239,12 +377,14 @@ export class LinkClient {
 
   // ---------------------------------------------------------------------
 
-  private isStopped(): boolean {
-    return this.stopped;
+  /** Whether a scan runs, a session is open, or the client was stopped; read fresh after an await. */
+  private busy(): boolean {
+    return this.running !== null || this.isReady || this.stopped;
   }
 
-  private busy(): boolean {
-    return this.isReady || this.running !== null;
+  /** Whether the client was stopped; read fresh after an await. */
+  private halted(): boolean {
+    return this.stopped;
   }
 
   private setStatus(s: LinkStatus): void {
@@ -252,13 +392,32 @@ export class LinkClient {
     this.events.status?.(s);
   }
 
-  private write(msg: Outgoing): string | null {
-    const socket = this.socket;
-    if (!socket || socket.readyState !== OPEN) return null;
+  private outboxChanged(): void {
+    this.events.outbox?.(this.outbox.slice());
+  }
+
+  private dropOldest(): void {
+    const old = this.outbox.shift();
+    if (old) {
+      this.o.log(`outbox full: dropped the oldest message (${old.type})`);
+      this.events.lost?.({ type: old.type, why: 'outbox_full' });
+    }
+  }
+
+  /** Writes one message to `socket`. Returns its id, or null when it was not written. */
+  private write(socket: SocketLike, msg: Outgoing): string | null {
+    if (socket.readyState !== OPEN) return null;
     const id = `x${this.nextId++}`;
-    const full = { v: 1, id, ...msg } as ExtensionMessage;
+    const framed: ExtensionMessage = { v: PROTOCOL_VERSION, id, ...msg };
+    const text = JSON.stringify(framed);
+    // The engine closes the link on a frame over the limit; such a message is never sent.
+    if (text.length > MAX_FRAME_BYTES || utf8Length(text) > MAX_FRAME_BYTES) {
+      this.o.log(`not sent, larger than a frame: ${msg.type}`);
+      this.events.lost?.({ type: msg.type, why: 'too_large' });
+      return null;
+    }
     try {
-      socket.send(JSON.stringify(full));
+      socket.send(text);
     } catch (e) {
       this.o.log(`send failed: ${String(e)}`);
       return null;
@@ -285,25 +444,17 @@ export class LinkClient {
     const s = this.socket;
     this.socket = null;
     this.ready = false;
-    if (s) {
-      s.onopen = null;
-      s.onmessage = null;
-      s.onerror = null;
-      s.onclose = null;
-      try {
-        s.close(code, reason);
-      } catch {
-        // already closed
-      }
-    }
+    if (s) closeQuietly(s, code, reason);
   }
 
-  private scheduleRetry(): void {
+  private scheduleRetry(found: Found): void {
     if (this.stopped) return;
     this.clearRetry();
     const delay = backoffDelay(this.attempt, this.o.backoffBaseMs, this.o.backoffCapMs, this.o.random);
     this.attempt++;
-    this.setStatus(this.everConnected ? { kind: 'disconnected', retryInMs: delay } : { kind: 'app_not_running', retryInMs: delay });
+    this.setStatus(
+      this.everConnected ? { kind: 'disconnected', retryInMs: delay, found } : { kind: 'app_not_found', retryInMs: delay, found },
+    );
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       void this.ensureConnected();
@@ -330,11 +481,7 @@ export class LinkClient {
         socket.onclose = null;
         if (ok) resolve(socket);
         else {
-          try {
-            socket.close();
-          } catch {
-            // ignore
-          }
+          closeQuietly(socket, 1000, 'not used');
           resolve(null);
         }
       };
@@ -345,129 +492,151 @@ export class LinkClient {
     });
   }
 
-  private nextFrom(socket: SocketLike, ids: Set<string>, timeoutMs: number): Promise<EngineMessage | 'closed' | 'timeout' | 'garbage'> {
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (r: EngineMessage | 'closed' | 'timeout' | 'garbage'): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(r);
-      };
-      const timer = setTimeout(() => finish('timeout'), timeoutMs);
-      socket.onclose = () => finish('closed');
-      socket.onerror = () => finish('closed');
-      socket.onmessage = (ev) => {
-        const r = parseEngineMessage(ev.data);
-        if (!r.ok) {
-          this.events.invalid?.(r.error);
-          finish('garbage');
-          return;
-        }
-        this.lastInbound = this.o.now();
-        const m = r.value;
-        if (m.type === 'pong') return;
-        if (m.re !== undefined && ids.has(m.re)) finish(m);
-        else if (m.type === 'error' && m.re === undefined) finish(m);
-        // Anything else before the session opens is ignored.
-      };
-    });
-  }
-
-  private async handshake(socket: SocketLike, hs: Handshake): Promise<HandshakeOutcome> {
-    this.nextId = 1;
-    this.socket = socket;
+  /** Waits for the answer to the message with id `re`; anything else ends the exchange. */
+  private async answer(reader: Reader, re: string): Promise<EngineMessage | { why: string; saw?: Saw }> {
+    const a = await reader.next(this.o.answerTimeoutMs);
+    if (a.kind === 'bad_version') return { why: 'another version', saw: 'old_version' };
+    if (a.kind !== 'message') return { why: a.kind === 'garbage' ? `invalid frame: ${a.why}` : a.kind };
     this.lastInbound = this.o.now();
-    const ids = new Set<string>();
-    const first = hs.kind === 'hello'
-      ? this.write({ type: 'hello', token: hs.token, ext_version: this.o.extVersion })
-      : this.write({ type: 'pair', code: hs.code });
-    if (first === null) return { kind: 'not_engine', why: 'could not send' };
-    ids.add(first);
-    const timeout = hs.kind === 'pair' ? Math.max(this.o.handshakeTimeoutMs, 10_000) : this.o.handshakeTimeoutMs;
-    const answer = await this.nextFrom(socket, ids, timeout);
-    if (answer === 'closed' || answer === 'timeout' || answer === 'garbage') {
-      return { kind: 'not_engine', why: answer };
-    }
-    if (answer.type === 'error') {
-      if (hs.kind === 'hello' && answer.code === 'unauthorized') return { kind: 'unauthorized' };
-      if (hs.kind === 'pair' && (answer.code === 'bad_code' || answer.code === 'pairing_closed')) {
-        return { kind: 'pair_failed', reason: answer.code, message: answer.message };
-      }
-      if (hs.kind === 'pair') return { kind: 'pair_failed', reason: 'error', message: `${answer.code}: ${answer.message}` };
-      return { kind: 'not_engine', why: `error ${answer.code}` };
-    }
-    if (hs.kind === 'hello' && answer.type === 'welcome') return { kind: 'welcome', appVersion: answer.app_version };
-    if (hs.kind === 'pair' && answer.type === 'paired') {
-      const token = answer.token;
-      await this.o.tokens.save(token);
-      if (this.socket !== socket) return { kind: 'not_engine', why: 'superseded' };
-      const helloId = this.write({ type: 'hello', token, ext_version: this.o.extVersion });
-      if (helloId === null) return { kind: 'not_engine', why: 'closed after pairing' };
-      const w = await this.nextFrom(socket, new Set([helloId]), this.o.handshakeTimeoutMs);
-      if (typeof w !== 'string' && w.type === 'welcome') return { kind: 'paired', token, appVersion: w.app_version };
-      if (typeof w !== 'string' && w.type === 'error' && w.code === 'unauthorized') return { kind: 'unauthorized' };
-      return { kind: 'not_engine', why: 'no welcome after pairing' };
-    }
-    return { kind: 'not_engine', why: `unexpected ${answer.type}` };
+    if (a.m.re !== re) return { why: `unexpected ${a.m.type}`, saw: 'stranger' };
+    if (a.m.type === 'error' && a.m.code === 'bad_version') return { why: 'another version', saw: 'old_version' };
+    return a.m;
   }
 
-  private async connect(hs: Handshake, onPair?: (r: PairResult) => void): Promise<void> {
-    if (this.isStopped()) return;
-    if (hs.kind === 'hello') this.setStatus({ kind: 'connecting' });
+  /**
+   * The session exchange (section 2, "Session"). The engine's proof is
+   * checked before anything else is sent; a wrong one ends it at once.
+   */
+  private async session(socket: SocketLike, reader: Reader, port: number, key: Bytes): Promise<SessionOutcome> {
+    const ne = this.o.nonce();
+    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
+    if (helloId === null) return next('could not send');
+    const challenge = await this.answer(reader, helloId);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    if (!('type' in challenge)) return next(challenge.why, challenge.saw);
+    if (challenge.type === 'error') return next(`error ${challenge.code}`, challenge.code === 'not_paired' ? 'closed' : 'stranger');
+    if (challenge.type !== 'challenge') return next(`unexpected ${challenge.type}`, 'stranger');
+    const ng = decodeB64(challenge.nonce);
+    // A nonce sent back as the engine's own is a reflection, never an engine.
+    if (ng === null || sameBytes(ng, ne)) return next('reflected nonce', 'stranger');
+    const right = await verifyProof(key, LABELS.linkEngine, port, ne, ng, challenge.proof);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    if (!right) return next('wrong engine proof', 'stranger');
+    const mine = await proof(key, LABELS.linkExtension, port, ne, ng);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    const proveId = this.write(socket, { type: 'prove', proof: encodeB64(mine) });
+    if (proveId === null) return next('could not send');
+    const welcome = await this.answer(reader, proveId);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    if (!('type' in welcome)) return next(welcome.why, welcome.saw);
+    if (welcome.type === 'welcome') return { kind: 'welcome', appVersion: welcome.app_version, pathStyle: welcome.path_style };
+    if (welcome.type === 'error') return next(`error ${welcome.code}`, 'stranger');
+    return next(`unexpected ${welcome.type}`, 'stranger');
+  }
+
+  /**
+   * The pairing exchange (section 2, "Pairing") on one port. `pair` only asks
+   * whether pairing is open; the proof of the code goes only to an engine
+   * that answered with a challenge, and its token is taken only with a right
+   * proof of its own.
+   */
+  private async pairOn(socket: SocketLike, reader: Reader, port: number, code: string): Promise<PairOutcome> {
+    const ne = this.o.nonce();
+    const pairId = this.write(socket, { type: 'pair', nonce: encodeB64(ne) });
+    if (pairId === null) return next('could not send');
+    const challenge = await this.answer(reader, pairId);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    if (!('type' in challenge)) return next(challenge.why, challenge.saw);
+    if (challenge.type === 'error') return next(`error ${challenge.code}`, challenge.code === 'pairing_closed' ? 'closed' : 'stranger');
+    if (challenge.type !== 'pair_challenge') return next(`unexpected ${challenge.type}`, 'stranger');
+    const ng = decodeB64(challenge.nonce);
+    if (ng === null || sameBytes(ng, ne)) return next('reflected nonce', 'stranger');
+    const c = await codeKey(code);
+    const mine = await proof(c, LABELS.pairExtension, port, ne, ng);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    const proofId = this.write(socket, { type: 'pair_proof', proof: encodeB64(mine) });
+    if (proofId === null) return next('could not send');
+    const paired = await this.answer(reader, proofId);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    if (!('type' in paired)) return next(paired.why, paired.saw);
+    if (paired.type === 'error') {
+      const refused = paired.code === 'bad_code' || paired.code === 'pairing_closed';
+      return next(`error ${paired.code}`, refused ? 'refused' : 'stranger');
+    }
+    if (paired.type !== 'paired') return next(`unexpected ${paired.type}`, 'stranger');
+    const right = await verifyProof(c, LABELS.pairEngine, port, ne, ng, paired.proof);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    // A wrong proof: the token is dropped unused.
+    if (!right) return next('wrong engine proof in paired', 'stranger');
+    return { kind: 'paired', key: await linkKey(paired.token) };
+  }
+
+  private async scan(mode: { kind: 'session'; key: Bytes } | { kind: 'pair'; code: string }, onPair?: (r: PairResult) => void): Promise<void> {
+    if (this.stopped) return;
+    if (mode.kind === 'session') this.setStatus({ kind: 'connecting' });
+    const seen = new Set<Saw>();
     for (const port of this.o.ports) {
-      if (this.isStopped()) return;
+      if (this.halted()) return;
       const socket = await this.open(port);
       if (!socket) continue;
-      this.startPing(socket);
-      const outcome = await this.handshake(socket, hs);
-      if (this.socket !== socket) {
-        // Superseded (for example by unpair or a newer pairing attempt).
-        try {
-          socket.close();
-        } catch {
-          // ignore
-        }
+      if (this.halted()) {
+        closeQuietly(socket, 1000, 'stopped');
         return;
       }
-      switch (outcome.kind) {
-        case 'welcome':
-        case 'paired':
-          this.opened(socket, port, outcome.appVersion);
-          onPair?.({ ok: true });
-          return;
-        case 'unauthorized':
-          this.dropSocket(1000, 'unauthorized');
-          await this.o.tokens.clear();
-          this.outbox = [];
-          this.setStatus({ kind: 'unauthorized' });
-          onPair?.({ ok: false, reason: 'error', message: 'The app refused the new token.' });
-          return;
-        case 'pair_failed':
-          this.dropSocket(1000, 'pairing failed');
-          this.setStatus({ kind: 'pairing_failed', reason: outcome.reason, message: outcome.message });
-          onPair?.({ ok: false, reason: outcome.reason, message: outcome.message });
-          await this.resumeWithStoredToken();
-          return;
-        case 'not_engine':
-          this.o.log(`port ${port}: ${outcome.why}`);
-          this.dropSocket(1000, 'not a Galamay engine');
+      this.dropSocket(1000, 'replaced');
+      this.socket = socket;
+      this.nextId = 1;
+      this.lastInbound = this.o.now();
+      const reader = new Reader(socket, (why) => this.events.invalid?.(why));
+      let key: Bytes;
+      if (mode.kind === 'pair') {
+        const out = await this.pairOn(socket, reader, port, mode.code);
+        if (out.kind === 'superseded' || this.socket !== socket) return superseded(socket);
+        if (out.kind === 'next') {
+          this.o.log(`port ${port}: ${out.why}`);
+          if (out.saw) seen.add(out.saw);
+          this.dropSocket(1000, 'not paired here');
           continue;
+        }
+        try {
+          await this.o.pairing.save(out.key);
+        } catch (e) {
+          this.dropSocket(1000, 'could not store');
+          const failure = { reason: 'error' as const, message: `The pairing could not be stored: ${String(e)}` };
+          this.setStatus({ kind: 'pairing_failed', ...failure });
+          onPair?.({ ok: false, ...failure });
+          return;
+        }
+        if (this.socket !== socket) return superseded(socket);
+        onPair?.({ ok: true });
+        key = out.key;
+      } else key = mode.key;
+      // The session exchange; after pairing it runs on the same connection.
+      const out = await this.session(socket, reader, port, key);
+      if (out.kind === 'superseded' || this.socket !== socket) return superseded(socket);
+      if (out.kind === 'welcome') {
+        this.opened(socket, reader, port, out.appVersion, out.pathStyle);
+        return;
+      }
+      this.o.log(`port ${port}: ${out.why}`);
+      if (out.saw) seen.add(out.saw);
+      this.dropSocket(1000, 'not the paired engine');
+      if (mode.kind === 'pair') {
+        // Paired, but no session yet: look for the engine as usual.
+        this.scheduleRetry(foundFrom(seen));
+        return;
       }
     }
-    if (hs.kind === 'pair') {
-      const failure = { reason: 'app_not_running' as const, message: 'The Galamay app is not running.' };
+    if (mode.kind === 'pair') {
+      const failure = pairFailure(seen);
       this.setStatus({ kind: 'pairing_failed', ...failure });
       onPair?.({ ok: false, ...failure });
-      await this.resumeWithStoredToken();
+      // An earlier pairing, if any, is still good: keep looking for its engine.
+      const stored = await this.o.pairing.load();
+      if (stored.kind === 'key') this.scheduleRetry(foundFrom(new Set()));
       return;
     }
-    this.scheduleRetry();
-  }
-
-  private async resumeWithStoredToken(): Promise<void> {
-    const token = await this.o.tokens.load();
-    if (token) this.scheduleRetry();
+    this.scheduleRetry(foundFrom(seen));
   }
 
   private startPing(socket: SocketLike): void {
@@ -479,11 +648,11 @@ export class LinkClient {
         this.lost();
         return;
       }
-      this.write({ type: 'ping' });
+      this.write(socket, { type: 'ping' });
     }, this.o.pingIntervalMs);
   }
 
-  private opened(socket: SocketLike, port: number, appVersion: string): void {
+  private opened(socket: SocketLike, reader: Reader, port: number, appVersion: string, pathStyle: PathStyle): void {
     this.ready = true;
     this.port = port;
     this.attempt = 0;
@@ -496,19 +665,34 @@ export class LinkClient {
     socket.onerror = () => {
       if (this.socket === socket) this.lost();
     };
-    this.setStatus({ kind: 'connected', port, appVersion });
-    this.events.welcome?.({ port, appVersion, generation: this.generation });
+    this.startPing(socket);
+    this.setStatus({ kind: 'connected', port, appVersion, pathStyle });
+    this.events.welcome?.({ port, appVersion, pathStyle, generation: this.generation });
+    this.flush();
+    // Frames that came right behind `welcome`, while it was being handled.
+    for (const item of reader.queue.splice(0)) {
+      if (this.socket !== socket) break;
+      if (item.kind === 'message') this.deliver(item.m);
+      else if (item.kind === 'closed') this.lost();
+    }
+  }
+
+  private flush(): void {
+    const socket = this.socket;
+    if (!socket || !this.ready) return;
     const pending = this.outbox;
+    if (pending.length === 0) return;
     this.outbox = [];
     for (let i = 0; i < pending.length; i++) {
       const msg = pending[i];
       if (msg === undefined) continue;
-      if (this.write(msg) === null) {
+      if (this.write(socket, msg) === null && socket.readyState !== OPEN) {
         // The socket went away while flushing: keep the rest, in order.
         this.outbox = pending.slice(i).concat(this.outbox);
         break;
       }
     }
+    this.outboxChanged();
   }
 
   private receive(socket: SocketLike, data: unknown): void {
@@ -520,14 +704,14 @@ export class LinkClient {
       return;
     }
     this.lastInbound = this.o.now();
-    const m = r.value;
+    this.deliver(r.value);
+  }
+
+  private deliver(m: EngineMessage): void {
     if (m.type === 'pong') return;
-    if (m.type === 'paired' || m.type === 'welcome') return; // only meaningful during the handshake
-    if (m.type === 'error' && m.code === 'unauthorized') {
-      this.dropSocket(1000, 'unauthorized');
-      void this.o.tokens.clear();
-      this.outbox = [];
-      this.setStatus({ kind: 'unauthorized' });
+    if (EXCHANGE_TYPES.includes(m.type)) {
+      // Only meaningful during the exchanges.
+      this.events.invalid?.(`${m.type} after welcome`);
       return;
     }
     this.events.message?.(m);
@@ -536,11 +720,31 @@ export class LinkClient {
   private lost(): void {
     this.dropSocket(1000, 'lost');
     if (this.stopped) return;
-    this.scheduleRetry();
+    this.scheduleRetry('nothing');
   }
+}
 
-  /** The port of the open session, or 0. */
-  get connectedPort(): number {
-    return this.isReady ? this.port : 0;
+function closeQuietly(s: SocketLike, code: number, reason: string): void {
+  s.onopen = null;
+  s.onmessage = null;
+  s.onerror = null;
+  s.onclose = null;
+  try {
+    s.close(code, reason);
+  } catch {
+    // already closed
   }
+}
+
+/** Another call took over (unpair, a newer pairing, dispose): leave quietly. */
+function superseded(socket: SocketLike): void {
+  closeQuietly(socket, 1000, 'superseded');
+}
+
+/** Section 2: what to tell the user when no port paired. */
+function pairFailure(seen: ReadonlySet<Saw>): { reason: PairFailure; message: string } {
+  if (seen.has('refused')) return { reason: 'bad_code', message: 'The code was not accepted.' };
+  if (seen.has('old_version')) return { reason: 'needs_update', message: 'Galamay needs an update.' };
+  if (seen.has('closed') || seen.has('stranger')) return { reason: 'pairing_closed', message: 'No Galamay app is waiting for a code.' };
+  return { reason: 'app_not_running', message: 'No Galamay app answered.' };
 }

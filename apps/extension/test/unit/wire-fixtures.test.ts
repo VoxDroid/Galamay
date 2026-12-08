@@ -3,7 +3,7 @@
  * crates/galamay-protocol/fixtures/wire/*.json against the extension's
  * validator. A file holds one message or an array of messages.
  *
- * Until the folder exists and has files, the test is skipped with a notice.
+ * The folder must exist and hold the fixtures; an empty one fails.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -16,12 +16,13 @@ const DIR = path.join(REPO, 'crates', 'galamay-protocol', 'fixtures', 'wire');
 
 const files = existsSync(DIR) ? readdirSync(DIR).filter((f) => f.endsWith('.json')).sort() : [];
 
-if (files.length === 0) {
-  console.warn(`[wire fixtures] skipped: no *.json files in ${path.relative(REPO, DIR)} yet`);
-}
-
 describe('wire fixtures from crates/galamay-protocol', () => {
-  if (files.length === 0) it.skip('no fixture files yet (crates/galamay-protocol/fixtures/wire is empty or missing)', () => undefined);
+  it('finds the fixtures, version 2 ones included', () => {
+    expect(files).toContain('approval.parts.json');
+    expect(files).toContain('undo_report.more_failed.json');
+    expect(files).toContain('assistant_done.oversize.json');
+    expect(files).toContain('challenge.json');
+  });
   for (const file of files) {
     it(`${file} is valid`, () => {
       const value: unknown = JSON.parse(readFileSync(path.join(DIR, file), 'utf8'));

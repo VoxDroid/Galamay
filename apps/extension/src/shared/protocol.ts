@@ -1,12 +1,12 @@
 /**
- * Wire types for the local link, docs/protocol.md section 3 (protocol version 1).
+ * Wire types for the local link, docs/protocol.md section 3 (protocol version 2).
  *
  * These types describe messages after validation. Nothing that arrives on the
  * socket may be used as one of these types before it has passed through
  * `parseEngineMessage` in `./validate.ts`.
  */
 
-export const PROTOCOL_VERSION = 1 as const;
+export const PROTOCOL_VERSION = 2 as const;
 
 /** Section 2: default port and the nine fallbacks, tried in this order. */
 export const LINK_PORTS: readonly number[] = Object.freeze([
@@ -19,6 +19,14 @@ export const MAX_FRAME_BYTES = 1024 * 1024;
 export const PING_INTERVAL_MS = 20_000;
 /** Section 2: the engine drops a connection that has sent nothing for 60 seconds. */
 export const ENGINE_IDLE_LIMIT_MS = 60_000;
+/** Section 2: a pairing or session answer that takes longer than this counts as no answer. */
+export const ANSWER_TIMEOUT_MS = 10_000;
+/** Section 3, "Reply size": the longest reply sent with its text, in UTF-16 code units. */
+export const REPLY_MAX_CHARS = 170_000;
+
+/** Section 3, welcome: how the engine's system writes paths. For display only. */
+export const PATH_STYLES = ['windows', 'posix'] as const;
+export type PathStyle = (typeof PATH_STYLES)[number];
 
 export const ADAPTER_STATES = [
   'ready',
@@ -63,11 +71,13 @@ export const ERROR_CODES = [
   'bad_version',
   'unknown_type',
   'bad_message',
+  'not_paired',
   'unauthorized',
   'pairing_closed',
   'bad_code',
   'unknown_tab',
   'unknown_task',
+  'preview_mismatch',
   'busy',
   'internal',
 ] as const;
@@ -99,6 +109,25 @@ export type TwoPathOp = (typeof TWO_PATH_OPS)[number];
 /** One effect of a call: `copy` and `move` carry `from` and `to`, every other op carries `path`. */
 export type Effect = { op: TwoPathOp; from: string; to: string } | { op: Exclude<EffectOp, TwoPathOp>; path: string };
 
+/**
+ * What is inside a folder that a call deletes or moves (section 3 and
+ * section 7 item 13), as it was when the preview was made. `sample` holds up
+ * to 20 entries relative to the folder, with `/` between names and folders
+ * ending in `/`; `more` is how many counted entries are not in it; when
+ * `complete` is false the counts stopped early and are lower bounds.
+ */
+export interface FolderContents {
+  files: number;
+  folders: number;
+  bytes: number;
+  sample: string[];
+  more: number;
+  complete: boolean;
+}
+
+/** Section 3: at most this many entries in `contents.sample`. */
+export const SAMPLE_MAX = 20;
+
 export interface CallPreview {
   call_id: string;
   tool: string;
@@ -107,6 +136,9 @@ export interface CallPreview {
   reversible: boolean;
   reason: string;
   effects: Effect[];
+  /** Names exactly what this preview shows; sent back unchanged in `decision`. */
+  preview: string;
+  contents?: FolderContents;
 }
 
 export interface UndoFailure {
@@ -116,7 +148,7 @@ export interface UndoFailure {
 }
 
 interface Base<T extends string> {
-  v: 1;
+  v: 2;
   type: T;
   id: string;
   re?: string;
@@ -124,12 +156,21 @@ interface Base<T extends string> {
 
 // ---- Extension to engine -------------------------------------------------
 
+/** Asks whether pairing is open. Carries nothing derived from the code. */
 export interface PairMsg extends Base<'pair'> {
-  code: string;
+  nonce: string;
+}
+/** The proof of the code under `C`, only right after a `pair_challenge`. */
+export interface PairProofMsg extends Base<'pair_proof'> {
+  proof: string;
 }
 export interface HelloMsg extends Base<'hello'> {
-  token: string;
+  nonce: string;
   ext_version: string;
+}
+/** The proof of `K`, only after the engine's proof in `challenge` was checked. */
+export interface ProveMsg extends Base<'prove'> {
+  proof: string;
 }
 export interface ChatReadyMsg extends Base<'chat_ready'> {
   tab: number;
@@ -145,21 +186,34 @@ export interface UserMessageMsg extends Base<'user_message'> {
   tab: number;
   text: string;
 }
-export interface AssistantDoneMsg extends Base<'assistant_done'> {
+/** Section 3, "Reply size": a reply over the limit is sent without its text. */
+export interface Oversize {
+  chars: number;
+  limit: number;
+}
+interface AssistantDoneBase extends Base<'assistant_done'> {
   tab: number;
   chat: string;
   turn: number;
-  text: string;
   complete: boolean;
 }
+/** Exactly one of `text` and `oversize`. */
+export type AssistantDoneMsg =
+  | (AssistantDoneBase & { text: string; oversize?: never })
+  | (AssistantDoneBase & { oversize: Oversize; text?: never });
 export interface DeliveryMsg extends Base<'delivery'> {
   re: string;
   ok: boolean;
   error?: string;
 }
+/** A call the user decided, with the `preview` of the call preview they were shown. */
+export interface DecidedCall {
+  call_id: string;
+  preview: string;
+}
 export interface DecisionMsg extends Base<'decision'> {
   task: string;
-  call_ids: string[];
+  calls: DecidedCall[];
   allow: boolean;
   remember: Remember;
 }
@@ -174,7 +228,9 @@ export type PingMsg = Base<'ping'>;
 
 export type ExtensionMessage =
   | PairMsg
+  | PairProofMsg
   | HelloMsg
+  | ProveMsg
   | ChatReadyMsg
   | ChatClosedMsg
   | UserMessageMsg
@@ -187,13 +243,27 @@ export type ExtensionMessage =
 
 // ---- Engine to extension -------------------------------------------------
 
+/** A code is open on this engine. */
+export interface PairChallengeMsg extends Base<'pair_challenge'> {
+  re: string;
+  nonce: string;
+}
+/** Pairing worked. `token` is accepted only if `proof` is right. */
 export interface PairedMsg extends Base<'paired'> {
   re: string;
+  proof: string;
   token: string;
+}
+/** The engine's nonce and its proof of `K`. */
+export interface ChallengeMsg extends Base<'challenge'> {
+  re: string;
+  nonce: string;
+  proof: string;
 }
 export interface WelcomeMsg extends Base<'welcome'> {
   re: string;
   app_version: string;
+  path_style: PathStyle;
 }
 export interface InstructionsMsg extends Base<'instructions'> {
   tab: number;
@@ -215,6 +285,13 @@ export interface ApprovalMsg extends Base<'approval'> {
   tab: number;
   task: string;
   calls: CallPreview[];
+  /**
+   * Present, with `parts`, only when the waiting calls of one step did not
+   * fit one frame and come as several messages (section 3, "Frame size"):
+   * part 1 replaces what is shown for the task, a later part adds to it.
+   */
+  part?: number;
+  parts?: number;
 }
 export interface TaskStateMsg extends Base<'task_state'> {
   tab: number;
@@ -226,7 +303,10 @@ export interface UndoReportMsg extends Base<'undo_report'> {
   re: string;
   task: string;
   restored: number;
+  /** At most 100 failed steps (section 3, "Frame size"). */
   failed: UndoFailure[];
+  /** How many more steps could not be restored and are not listed; absent when none. */
+  more_failed?: number;
 }
 export interface PongMsg extends Base<'pong'> {
   re: string;
@@ -237,7 +317,9 @@ export interface ErrorMsg extends Base<'error'> {
 }
 
 export type EngineMessage =
+  | PairChallengeMsg
   | PairedMsg
+  | ChallengeMsg
   | WelcomeMsg
   | InstructionsMsg
   | SendTextMsg
@@ -250,6 +332,9 @@ export type EngineMessage =
 
 export type EngineMessageType = EngineMessage['type'];
 export type ExtensionMessageType = ExtensionMessage['type'];
+
+/** The messages of the pairing and session exchanges: never sent or taken after `welcome`. */
+export const EXCHANGE_TYPES: readonly string[] = Object.freeze(['pair', 'pair_proof', 'hello', 'prove', 'pair_challenge', 'paired', 'challenge', 'welcome']);
 
 /** An outgoing message before the link client stamps `v` and `id` on it. */
 export type Outgoing<M extends ExtensionMessage = ExtensionMessage> = M extends ExtensionMessage

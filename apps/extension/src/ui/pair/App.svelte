@@ -4,7 +4,11 @@
   import type { BgToPanel, Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
   import { pairFailureText } from '../lib/text.ts';
+  import { proseParts } from '../lib/visible.ts';
+  import Glyph from '../components/Glyph.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
+  import Mark from '../components/Mark.svelte';
+  import Pieces from '../components/Pieces.svelte';
 
   let snapshot = $state<Snapshot | null>(null);
   let code = $state('');
@@ -16,14 +20,23 @@
   const valid = $derived(/^\d{6}$/.test(code));
 
   onMount(() => {
-    bg = connectBackground((m: BgToPanel) => {
-      if (m.k === 'snapshot') snapshot = m.snapshot;
-      else if (m.k === 'pair_result' && m.req === req) {
+    bg = connectBackground(
+      (m: BgToPanel) => {
+        if (m.k === 'snapshot') snapshot = m.snapshot;
+        else if (m.k === 'pair_result' && m.req === req) {
+          busy = false;
+          result = m.result;
+          if (m.result.ok) code = '';
+        }
+      },
+      () => {
+        // The worker stopped while pairing: no answer will come for this try.
+        if (!busy) return;
         busy = false;
-        result = m.result;
-        if (m.result.ok) code = '';
-      }
-    });
+        req += 1;
+        result = { ok: false, reason: 'interrupted', message: '' };
+      },
+    );
     return () => bg?.close();
   });
 
@@ -43,60 +56,141 @@
   }
 </script>
 
-<main data-testid="pairing">
-  <h1>Pair with the Galamay app</h1>
+<main class="page" data-testid="pairing">
+  <header class="top">
+    <Mark size={32} />
+    <span class="display d1">Galamay</span>
+  </header>
+
+  <h1 class="display d2">Pair with the Galamay app</h1>
+
   {#if snapshot}
     <LinkStatusLine status={snapshot.link} onRetry={() => bg?.post({ k: 'reconnect' })} />
   {/if}
 
-  <p>In the Galamay app on this computer, start pairing. It shows a six-digit code. Type it here.</p>
+  <section class="step">
+    <p>In the Galamay app on this computer, open Pairing and start it. The app shows a six-digit code. Type it here.</p>
 
-  <form onsubmit={submit} class="row">
-    <label for="code">Code</label>
-    <input
-      id="code"
-      data-testid="pair-code"
-      inputmode="numeric"
-      autocomplete="one-time-code"
-      maxlength="6"
-      value={code}
-      oninput={onInput}
-      disabled={busy}
-    />
-    <button class="primary" type="submit" data-testid="pair-submit" disabled={!valid || busy}>{busy ? 'Pairing…' : 'Pair'}</button>
-  </form>
+    <form onsubmit={submit} class="form">
+      <label for="code" class="sm strong">Code from the app</label>
+      <div class="row">
+        <input
+          id="code"
+          type="text"
+          class="code"
+          data-testid="pair-code"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          maxlength="6"
+          placeholder="000000"
+          value={code}
+          oninput={onInput}
+          disabled={busy}
+        />
+        <button class="btn btn-ink" type="submit" data-testid="pair-submit" disabled={!valid || busy}
+          ><Glyph name="pair" size={16} /> {busy ? 'Pairing' : 'Pair'}</button
+        >
+      </div>
+      <p class="sm muted">The code works once, for two minutes.</p>
+    </form>
 
-  {#if result}
-    {#if result.ok}
-      <p class="ok" role="status" data-testid="pair-result" data-ok="true">Paired. Galamay is connected to the app.</p>
-    {:else}
-      <p class="danger-text" role="alert" data-testid="pair-result" data-ok="false" data-reason={result.reason}>
-        Pairing failed: {pairFailureText(result.reason, result.message)}
-      </p>
+    {#if result}
+      {#if result.ok}
+        <p class="result ok" role="status" data-testid="pair-result" data-ok="true">
+          <Glyph name="done" size={16} /><span>Paired. Galamay is connected to the app.</span>
+        </p>
+      {:else}
+        <p class="result failed" role="alert" data-testid="pair-result" data-ok="false" data-reason={result.reason}>
+          <Glyph name="failed" size={16} /><span class="untrusted"
+            ><span class="strong">Pairing failed:</span> <Pieces pieces={proseParts(pairFailureText(result.reason, result.message))} /></span
+          >
+        </p>
+      {/if}
     {/if}
-  {/if}
+  </section>
 
-  {#if snapshot && snapshot.link.kind !== 'not_paired' && snapshot.link.kind !== 'unauthorized'}
-    <p>
-      <button data-testid="unpair" onclick={() => bg?.post({ k: 'unpair' })}>Forget this pairing</button>
-    </p>
+  {#if snapshot && snapshot.link.kind !== 'not_paired' && snapshot.link.kind !== 'old_pairing'}
+    <section class="forget">
+      <hr class="hair" />
+      <p class="sm muted">Forgetting the pairing disconnects this browser from the app. You can pair again later.</p>
+      <p>
+        <button type="button" class="btn btn-outline" data-testid="unpair" onclick={() => bg?.post({ k: 'unpair' })}>Forget this pairing</button>
+      </p>
+    </section>
   {/if}
 
   {#if snapshot && snapshot.providers.length === 0}
-    <p class="muted" data-testid="no-providers">This version of Galamay does not support any chat site yet.</p>
+    <p class="sm muted" data-testid="no-providers">This version of Galamay does not support any chat site yet.</p>
   {/if}
 </main>
 
 <style>
-  main {
-    max-width: var(--page-max-width);
+  .page {
+    display: grid;
+    gap: var(--gm-space-5);
+    max-width: 640px;
+    padding: var(--gm-space-7) var(--gm-space-6);
   }
-  form {
-    margin: var(--space-4) 0;
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
   }
-  input {
-    width: 8ch;
-    font-family: var(--font-mono);
-    letter-spacing: var(--space-1);
+
+  .step {
+    display: grid;
+    gap: var(--gm-space-5);
+    padding: var(--gm-space-6);
+    background: var(--gm-surface);
+    border-radius: var(--gm-radius-md);
+  }
+
+  .form {
+    display: grid;
+    gap: var(--gm-space-3);
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+
+  .code {
+    width: 9ch;
+    font-size: var(--gm-size-d1);
+    line-height: var(--gm-leading-d1);
+    letter-spacing: 0.12em;
+    padding: var(--gm-space-3) var(--gm-space-4);
+    box-sizing: content-box;
+  }
+
+  .result {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-3) var(--gm-space-4);
+    background: var(--gm-sunk);
+    border-left: 3px solid var(--gm-text);
+    border-radius: 0 var(--gm-radius-sm) var(--gm-radius-sm) 0;
+  }
+
+  .result > :global(svg) {
+    margin-top: 2px;
+  }
+
+  .result.ok {
+    border-left-color: var(--gm-status-done-mark);
+  }
+
+  .result.ok > :global(svg) {
+    color: var(--gm-status-done-fg);
+  }
+
+  .forget {
+    display: grid;
+    gap: var(--gm-space-3);
   }
 </style>

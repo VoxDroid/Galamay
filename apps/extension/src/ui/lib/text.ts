@@ -1,38 +1,56 @@
 /** Plain-language labels for the UI. Pure functions, easy to test and translate later. */
-import type { LinkStatus } from '../../background/link.ts';
-import type { AdapterState, CardStatus, TaskState } from '../../shared/protocol.ts';
+import type { Found, LinkStatus } from '../../background/link.ts';
+import type { AdapterState, CallPreview, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
+import type { GlyphName } from '../../generated/glyphs.ts';
+import { oneLine } from './visible.ts';
+
+const retry = (ms: number): string => `Trying again in ${Math.ceil(ms / 1000)} s.`;
+
+/** What else the last search found, when the paired app was not among it. */
+function foundText(found: Found): string {
+  switch (found) {
+    case 'nothing':
+      return '';
+    case 'other_app':
+      return ' A Galamay app answered, but not the one this browser is paired with. If you removed the pairing in the app, pair again.';
+    case 'needs_update':
+      return ' Galamay needs an update: an app of another version answered.';
+  }
+}
 
 export function linkStatusText(s: LinkStatus): string {
   switch (s.kind) {
     case 'not_paired':
       return 'Not paired with the Galamay app.';
+    case 'old_pairing':
+      return 'Galamay was updated, and the old pairing no longer works. Pair this browser with the app again.';
     case 'connecting':
       return 'Connecting to the Galamay app…';
     case 'pairing':
       return 'Pairing…';
     case 'connected':
       return s.appVersion ? `Connected to the Galamay app (version ${s.appVersion}).` : 'Connected to the Galamay app.';
-    case 'app_not_running':
-      return `The Galamay app is not running. Trying again in ${Math.ceil(s.retryInMs / 1000)} s.`;
+    case 'app_not_found':
+      return `The paired Galamay app was not found. Is it running?${foundText(s.found)} ${retry(s.retryInMs)}`;
     case 'disconnected':
-      return `Lost the connection to the Galamay app. Trying again in ${Math.ceil(s.retryInMs / 1000)} s.`;
+      return `Lost the connection to the Galamay app.${foundText(s.found)} ${retry(s.retryInMs)}`;
     case 'pairing_failed':
       return `Pairing failed: ${pairFailureText(s.reason, s.message)}`;
-    case 'unauthorized':
-      return 'The Galamay app no longer accepts this browser. Pair again.';
   }
 }
 
 export function pairFailureText(reason: string, message: string): string {
   switch (reason) {
     case 'bad_code':
-      return 'the code is wrong. Check the code in the Galamay app and try again.';
+      return 'the code was not accepted. Check the code in the Galamay app and try again. After five wrong tries, or two minutes, start pairing again in the app.';
     case 'pairing_closed':
-      return 'pairing is not open in the Galamay app, the code expired, or there were too many wrong tries. Start pairing again in the app.';
+      return 'no Galamay app is waiting for a code. Start pairing again in the app, then type the new code.';
     case 'app_not_running':
-      return 'the Galamay app is not running. Start it and try again.';
-    case 'timeout':
-      return 'the Galamay app did not answer.';
+      return 'no Galamay app answered. Start the app and try again.';
+    case 'needs_update':
+      return 'Galamay needs an update: an app of another version answered. Update the app and the extension so they match.';
+    case 'interrupted':
+      return 'Galamay was restarting and the pairing did not finish. Start pairing again in the app.';
     default:
       return message || 'unknown error.';
   }
@@ -97,6 +115,131 @@ export function cardStatusText(s: CardStatus): string {
     case 'undone':
       return 'undone';
   }
+}
+
+export function plural(n: number, one: string, many: string): string {
+  return `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
+}
+
+/** A size: exact bytes, with a rounded figure in KB, MB or GB from 1 KB up (1 KB = 1,024 bytes). */
+export function bytesText(n: number): string {
+  const exact = plural(n, 'byte', 'bytes');
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let u = -1;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  if (u < 0) return exact;
+  const rounded = v >= 100 ? Math.round(v).toLocaleString('en') : v.toLocaleString('en', { maximumFractionDigits: 1 });
+  return `${rounded} ${units[u] ?? ''} (${exact})`;
+}
+
+/** Chip styles, one per status palette in the design. */
+export type Palette = 'waiting' | 'approval' | 'running' | 'done' | 'failed' | 'blocked' | 'paused';
+
+/** How a status looks: its palette, its glyph and its word. Never colour alone. */
+export interface StatusLook {
+  palette: Palette;
+  glyph: GlyphName;
+  word: string;
+}
+
+export const CARD_LOOK: Record<CardStatus, StatusLook> = {
+  waiting: { palette: 'waiting', glyph: 'waiting', word: 'waiting' },
+  needs_approval: { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' },
+  running: { palette: 'running', glyph: 'running', word: 'running' },
+  done: { palette: 'done', glyph: 'done', word: 'done' },
+  failed: { palette: 'failed', glyph: 'failed', word: 'failed' },
+  blocked: { palette: 'blocked', glyph: 'blocked', word: 'blocked' },
+  denied: { palette: 'waiting', glyph: 'denied', word: 'denied' },
+  skipped: { palette: 'paused', glyph: 'stop', word: 'skipped' },
+  undone: { palette: 'waiting', glyph: 'undone', word: 'undone' },
+};
+
+/** The look of a task's state; `null` is a task the engine has not named a state for yet. */
+export function taskLook(s: TaskState | null): StatusLook {
+  switch (s) {
+    case null:
+    case 'running':
+      return { palette: 'running', glyph: 'running', word: 'running' };
+    case 'waiting_approval':
+      return { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' };
+    case 'paused':
+      return { palette: 'paused', glyph: 'paused', word: 'paused' };
+    case 'done':
+      return { palette: 'done', glyph: 'done', word: 'done' };
+    case 'stopped':
+      return { palette: 'paused', glyph: 'stop', word: 'stopped' };
+    case 'failed':
+      return { palette: 'failed', glyph: 'failed', word: 'failed' };
+  }
+}
+
+/** A tool, in words and with its glyph. Unknown tools show their name, escaped. */
+export function toolInfo(tool: string): { words: string; glyph: GlyphName; known: boolean } {
+  const known = TOOLS[tool];
+  if (known) return { ...known, known: true };
+  return { words: oneLine(tool) || 'Unknown tool', glyph: 'file', known: false };
+}
+
+const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {
+  'fs.list': { words: 'List a folder', glyph: 'list' },
+  'fs.stat': { words: 'Look at a file', glyph: 'file' },
+  'fs.read': { words: 'Read a file', glyph: 'read' },
+  'fs.mkdir': { words: 'Create a folder', glyph: 'mkdir' },
+  'fs.write': { words: 'Write a file', glyph: 'write' },
+  'fs.copy': { words: 'Copy a file', glyph: 'copy' },
+  'fs.move': { words: 'Move or rename', glyph: 'move' },
+  'fs.delete': { words: 'Delete', glyph: 'delete' },
+};
+
+/** What an effect does, as a short phrase that comes before its path. */
+export const OP_WORDS: Record<EffectOp, string> = {
+  list: 'List',
+  stat: 'Look at',
+  read: 'Read',
+  mkdir: 'Create the folder',
+  write: 'Create the file',
+  overwrite: 'Replace the content of',
+  copy: 'Copy',
+  move: 'Move',
+  delete: "Move to Galamay's trash",
+};
+
+/** What a call risks, in words. */
+export const RISK_WORDS: Record<Risk, string> = {
+  write: 'Creates or moves files',
+  overwrite: "Replaces a file's content",
+  delete: "Deletes (moves to Galamay's trash)",
+};
+
+/** Deletes and overwrites need a deliberate press and hold. */
+export function needsHold(calls: readonly CallPreview[]): boolean {
+  return calls.some((c) => c.risk !== 'write');
+}
+
+/** The approve button's label: the action, never "OK" or "Approve". */
+export function allowLabel(p: CallPreview): string {
+  if (p.risk === 'delete') return 'Delete';
+  if (p.risk === 'overwrite') return 'Replace file';
+  switch (p.tool) {
+    case 'fs.mkdir':
+      return 'Create folder';
+    case 'fs.write':
+      return 'Create file';
+    case 'fs.copy':
+      return 'Copy file';
+    case 'fs.move':
+      return 'Move';
+    default:
+      return 'Allow this change';
+  }
+}
+
+export function allowAllLabel(n: number): string {
+  return `Allow all ${plural(n, 'change', 'changes')}`;
 }
 
 /** Splits a diff into lines tagged for display. Text only. */

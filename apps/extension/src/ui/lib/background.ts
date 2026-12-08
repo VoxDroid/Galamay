@@ -16,7 +16,11 @@ function isBgToPanel(x: unknown): x is BgToPanel {
   return k === 'snapshot' || k === 'pair_result' || k === 'refused';
 }
 
-export function connectBackground(onMessage: (m: BgToPanel) => void): BackgroundLink {
+/**
+ * onLost is called when the worker went away: anything it was doing for this
+ * page (a pairing, for one) did not finish and gets no answer.
+ */
+export function connectBackground(onMessage: (m: BgToPanel) => void, onLost?: () => void): BackgroundLink {
   let port: chrome.runtime.Port | null = null;
   let closed = false;
   let retryMs = 100;
@@ -36,6 +40,7 @@ export function connectBackground(onMessage: (m: BgToPanel) => void): Background
       }
       if (port === p) port = null;
       if (!closed) {
+        onLost?.();
         setTimeout(open, retryMs);
         retryMs = Math.min(retryMs * 2, 3000);
       }

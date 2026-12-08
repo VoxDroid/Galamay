@@ -6,12 +6,14 @@
 import type {
   AdapterState,
   ApprovalMsg,
+  Outgoing,
+  PathStyle,
   CardsMsg,
   TaskStateMsg,
   UndoReportMsg,
 } from '../shared/protocol.ts';
-import { notTyped, type ChipWord, type Conv, type TaskView } from '../shared/internal.ts';
-import { CHAT_ID_PATTERN } from '../shared/protocol.ts';
+import { notTyped, type ChipWord, type Conv, type Notice, type NoticeKind, type TaskView } from '../shared/internal.ts';
+import { CHAT_ID_PATTERN, EXCHANGE_TYPES, PATH_STYLES } from '../shared/protocol.ts';
 import { hashText } from '../shared/hash.ts';
 
 export interface TabRecord {
@@ -49,6 +51,12 @@ export interface PersistedState {
   sendLog: Record<string, SendRecord>;
   /** provider + chat id -> wire `chat` kept for a conversation that started without an id. */
   chatAliases: Record<string, string>;
+  /** From the engine's last `welcome`; for display only. */
+  pathStyle: PathStyle;
+  /** Messages for the engine kept until the next session, so a worker restart does not lose them. */
+  outbox: Outgoing[];
+  notices: Notice[];
+  nextNotice: number;
 }
 
 export const LIMITS = Object.freeze({
@@ -57,10 +65,11 @@ export const LIMITS = Object.freeze({
   sendLog: 500,
   chatAliases: 500,
   deliveredPerTab: 200,
+  notices: 20,
 });
 
 export function emptyState(): PersistedState {
-  return { tabs: {}, tasks: {}, sendLog: {}, chatAliases: {} };
+  return { tabs: {}, tasks: {}, sendLog: {}, chatAliases: {}, pathStyle: 'posix', outbox: [], notices: [], nextNotice: 1 };
 }
 
 /** Key of one send in the log. `seq` is digits, so the first colon ends it. */
@@ -83,7 +92,7 @@ export function reviveState(raw: unknown): PersistedState {
   const s = emptyState();
   const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null;
   if (!isObj(raw)) return s;
-  const { tabs, tasks, sendLog, chatAliases } = raw;
+  const { tabs, tasks, sendLog, chatAliases, pathStyle, outbox, notices, nextNotice } = raw;
   if (isObj(tabs)) {
     for (const [k, t] of Object.entries(tabs)) {
       if (isObj(t) && typeof t['tab'] === 'number' && typeof t['provider'] === 'string' && typeof t['chat'] === 'string' && typeof t['session'] === 'string') {
@@ -113,13 +122,33 @@ export function reviveState(raw: unknown): PersistedState {
   if (isObj(chatAliases)) {
     for (const [k, v] of Object.entries(chatAliases)) if (typeof v === 'string' && CHAT_ID_PATTERN.test(v)) s.chatAliases[k] = v;
   }
+  if (typeof pathStyle === 'string' && (PATH_STYLES as readonly string[]).includes(pathStyle)) s.pathStyle = pathStyle as PathStyle;
+  if (Array.isArray(outbox)) {
+    for (const m of outbox as unknown[]) {
+      if (isObj(m) && typeof m['type'] === 'string' && !EXCHANGE_TYPES.includes(m['type'])) s.outbox.push(m as unknown as Outgoing);
+    }
+  }
+  if (Array.isArray(notices)) {
+    for (const n of notices as unknown[]) {
+      if (isObj(n) && typeof n['id'] === 'number' && typeof n['text'] === 'string' && typeof n['kind'] === 'string') s.notices.push(n as unknown as Notice);
+    }
+  }
+  if (typeof nextNotice === 'number' && Number.isSafeInteger(nextNotice)) s.nextNotice = nextNotice;
   return s;
+}
+
+/** Records something the user should know. The oldest notices go first. */
+export function addNotice(s: PersistedState, tab: number | null, kind: NoticeKind, text: string, now: number): Notice {
+  const n: Notice = { id: s.nextNotice++, at: now, tab, kind, text };
+  s.notices.push(n);
+  if (s.notices.length > LIMITS.notices) s.notices.splice(0, s.notices.length - LIMITS.notices);
+  return n;
 }
 
 function taskRecord(s: PersistedState, task: string, tab: number, now: number): TaskView {
   let t = s.tasks[task];
   if (!t) {
-    t = { task, tab, state: null, reason: null, cards: [], approval: null, undo: null, error: null, updatedAt: now };
+    t = { task, tab, state: null, reason: null, cards: [], approval: null, undo: null, error: null, errorCode: null, updatedAt: now };
     s.tasks[task] = t;
     pruneTasks(s);
   }
@@ -151,21 +180,47 @@ export function applyCards(s: PersistedState, m: CardsMsg, now: number): void {
 
 export function applyApproval(s: PersistedState, m: ApprovalMsg, now: number): void {
   const t = taskRecord(s, m.task, m.tab, now);
-  t.approval = { calls: m.calls, decided: {} };
-  t.error = null;
+  const part = m.part ?? 1;
+  const old = t.approval;
+  if (part === 1 || !old || old.parts?.of !== m.parts) {
+    // A whole request, or its first part: it replaces what was shown. A later
+    // part that belongs to nothing shown (its first part was lost) is shown
+    // on its own, and the panel says that parts are missing.
+    t.approval = { calls: m.calls, decided: {} };
+    if (m.parts !== undefined) t.approval.parts = { of: m.parts, got: [part] };
+  } else {
+    // A later part adds its calls. A call sent again replaces its older copy.
+    const ids = new Set(m.calls.map((c) => c.call_id));
+    old.calls = [...old.calls.filter((c) => !ids.has(c.call_id)), ...m.calls];
+    for (const id of ids) delete old.decided[id];
+    if (old.parts && !old.parts.got.includes(part)) old.parts.got.push(part);
+  }
+  // "The request changed" stays next to the new request it explains, until the user answers.
+  if (t.errorCode !== 'preview_mismatch') {
+    t.error = null;
+    t.errorCode = null;
+  }
 }
 
 export function applyTaskState(s: PersistedState, m: TaskStateMsg, now: number): void {
   const t = taskRecord(s, m.task, m.tab, now);
   t.state = m.state;
   t.reason = m.reason ?? null;
-  if (m.state !== 'waiting_approval') t.approval = null;
+  if (m.state !== 'waiting_approval') {
+    t.approval = null;
+    // "The request changed" belongs to the request; with it closed, the note goes too.
+    if (t.errorCode === 'preview_mismatch') {
+      t.error = null;
+      t.errorCode = null;
+    }
+  }
 }
 
 export function applyUndoReport(s: PersistedState, m: UndoReportMsg, now: number): void {
   const t = s.tasks[m.task];
   if (!t) return;
   t.undo = { pending: false, restored: m.restored, failed: m.failed };
+  if (m.more_failed !== undefined) t.undo.moreFailed = m.more_failed;
   t.updatedAt = now;
 }
 

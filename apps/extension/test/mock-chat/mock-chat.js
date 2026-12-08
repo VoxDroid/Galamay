@@ -32,6 +32,10 @@
   }
   const rich = db.editor === 'rich';
 
+  // ?page=dark draws the page dark, like a chat site in its dark theme,
+  // whatever the browser's own setting (the status chip must read on both).
+  if (new URLSearchParams(location.search).get('page') === 'dark') document.documentElement.dataset.page = 'dark';
+
   // ---- rich editor ------------------------------------------------------------
   //
   // Behaves like ProseMirror or Lexical: the text lives in `model`, the DOM is

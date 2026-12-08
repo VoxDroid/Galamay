@@ -14,9 +14,11 @@ import {
   EFFECT_OPS,
   TWO_PATH_OPS,
   MAX_FRAME_BYTES,
+  PATH_STYLES,
   PROTOCOL_VERSION,
   REMEMBER,
   RISKS,
+  SAMPLE_MAX,
   TASK_STATES,
   type Card,
   type CardDetail,
@@ -26,8 +28,10 @@ import {
   type TwoPathOp,
   type EngineMessage,
   type ExtensionMessage,
+  type FolderContents,
   type UndoFailure,
 } from './protocol.ts';
+import { isB64Value } from './auth.ts';
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -42,9 +46,20 @@ export const LIMITS = Object.freeze({
   effectsMax: 10_000,
   itemsMax: 10_000,
   pathMax: 32_768,
-  undoFailuresMax: 10_000,
+  undoFailuresMax: 100,
   codeMax: 64,
+  /** Section 3, "Frame size", counted in characters: a tool name, a task_state reason, an error message. */
+  toolChars: 64,
+  noteChars: 2000,
 });
+
+/** Characters as section 3 counts them (Unicode scalar values), not UTF-16 units. */
+function chars(o: Obj, key: string, path: string, min: number, max: number): string {
+  // A string within `max` UTF-16 units is within `max` characters; only longer ones need counting.
+  const v = str(o, key, path, min, max * 2);
+  if (v.length > max && Array.from(v).length > max) fail(`${path}.${key}`, `must have at most ${max} characters`);
+  return v;
+}
 
 class Invalid extends Error {}
 
@@ -112,6 +127,13 @@ function obj(v: unknown, path: string): Obj {
   return v;
 }
 
+/** A nonce, proof, preview or token: 43 base64url characters that decode to 32 bytes. */
+function b64(o: Obj, key: string, path: string): string {
+  const v = own(o, key);
+  if (typeof v !== 'string' || !isB64Value(v)) fail(`${path}.${key}`, 'must be 43 base64url characters (32 bytes)');
+  return v;
+}
+
 const tab = (o: Obj, p: string): number => int(o, 'tab', p, 0);
 const task = (o: Obj, p: string): string => str(o, 'task', p, 1, LIMITS.taskMax);
 
@@ -140,7 +162,7 @@ function card(v: unknown, path: string): Card {
   const c: Card = {
     id: str(o, 'id', path, 1, LIMITS.shortTextMax),
     call_id: str(o, 'call_id', path, 1, LIMITS.shortTextMax),
-    tool: str(o, 'tool', path, 1, LIMITS.shortTextMax),
+    tool: chars(o, 'tool', path, 1, LIMITS.toolChars),
     summary: str(o, 'summary', path, 0, LIMITS.longTextMax),
     status: oneOf(o, 'status', path, CARD_STATUSES),
     reversible: bool(o, 'reversible', path),
@@ -169,17 +191,35 @@ function effect(v: unknown, path: string): Effect {
   return { op: op as Exclude<EffectOp, TwoPathOp>, path: p('path') };
 }
 
-function callPreview(v: unknown, path: string): CallPreview {
+function contents(v: unknown, path: string): FolderContents {
   const o = obj(v, path);
   return {
+    files: int(o, 'files', path, 0),
+    folders: int(o, 'folders', path, 0),
+    bytes: int(o, 'bytes', path, 0),
+    sample: arr(o, 'sample', path, 0, SAMPLE_MAX).map((s, i) => {
+      if (typeof s !== 'string' || s.length === 0 || s.length > LIMITS.pathMax) fail(`${path}.sample[${i}]`, 'must be a path');
+      return s;
+    }),
+    more: int(o, 'more', path, 0),
+    complete: bool(o, 'complete', path),
+  };
+}
+
+function callPreview(v: unknown, path: string): CallPreview {
+  const o = obj(v, path);
+  const c: CallPreview = {
     call_id: str(o, 'call_id', path, 1, LIMITS.shortTextMax),
-    tool: str(o, 'tool', path, 1, LIMITS.shortTextMax),
+    tool: chars(o, 'tool', path, 1, LIMITS.toolChars),
     summary: str(o, 'summary', path, 0, LIMITS.longTextMax),
     risk: oneOf(o, 'risk', path, RISKS),
     reversible: bool(o, 'reversible', path),
     reason: str(o, 'reason', path, 0, LIMITS.longTextMax),
     effects: arr(o, 'effects', path, 0, LIMITS.effectsMax).map((e, i) => effect(e, `${path}.effects[${i}]`)),
+    preview: b64(o, 'preview', path),
   };
+  if (has(o, 'contents')) c.contents = contents(o['contents'], `${path}.contents`);
+  return c;
 }
 
 function undoFailure(v: unknown, path: string): UndoFailure {
@@ -209,12 +249,22 @@ function requireRe(re: string | undefined): string {
 function buildEngine(o: Obj): EngineMessage {
   const { type, id, re } = envelope(o);
   const p = '$';
-  const base = re === undefined ? { v: 1 as const, id } : { v: 1 as const, id, re };
+  const base = re === undefined ? { v: 2 as const, id } : { v: 2 as const, id, re };
   switch (type) {
+    case 'pair_challenge':
+      return { ...base, type, re: requireRe(re), nonce: b64(o, 'nonce', p) };
     case 'paired':
-      return { ...base, type, re: requireRe(re), token: str(o, 'token', p, 1, 512) };
+      return { ...base, type, re: requireRe(re), proof: b64(o, 'proof', p), token: b64(o, 'token', p) };
+    case 'challenge':
+      return { ...base, type, re: requireRe(re), nonce: b64(o, 'nonce', p), proof: b64(o, 'proof', p) };
     case 'welcome':
-      return { ...base, type, re: requireRe(re), app_version: str(o, 'app_version', p, 0, 128) };
+      return {
+        ...base,
+        type,
+        re: requireRe(re),
+        app_version: str(o, 'app_version', p, 0, 128),
+        path_style: oneOf(o, 'path_style', p, PATH_STYLES),
+      };
     case 'instructions':
       return { ...base, type, tab: tab(o, p), text: str(o, 'text', p, 1, LIMITS.longTextMax) };
     case 'send_text':
@@ -234,21 +284,29 @@ function buildEngine(o: Obj): EngineMessage {
         task: task(o, p),
         cards: arr(o, 'cards', p, 0, LIMITS.cardsMax).map((c, i) => card(c, `$.cards[${i}]`)),
       };
-    case 'approval':
-      return {
+    case 'approval': {
+      const m = {
         ...base,
         type,
         tab: tab(o, p),
         task: task(o, p),
         calls: arr(o, 'calls', p, 1, LIMITS.callsMax).map((c, i) => callPreview(c, `$.calls[${i}]`)),
       };
+      // Section 3, "Frame size": `part` and `parts` come together, or not at all.
+      if (!has(o, 'part') && !has(o, 'parts')) return m;
+      const parts = int(o, 'parts', p, 2);
+      if (parts > LIMITS.callsMax) fail('$.parts', `must be at most ${LIMITS.callsMax}`);
+      const part = int(o, 'part', p, 1);
+      if (part > parts) fail('$.part', 'must be at most parts');
+      return { ...m, part, parts };
+    }
     case 'task_state': {
-      const reason = optStr(o, 'reason', p, LIMITS.longTextMax);
+      const reason = has(o, 'reason') ? chars(o, 'reason', p, 0, LIMITS.noteChars) : undefined;
       const m = { ...base, type, tab: tab(o, p), task: task(o, p), state: oneOf(o, 'state', p, TASK_STATES) };
       return reason === undefined ? m : { ...m, reason };
     }
-    case 'undo_report':
-      return {
+    case 'undo_report': {
+      const m = {
         ...base,
         type,
         re: requireRe(re),
@@ -256,6 +314,9 @@ function buildEngine(o: Obj): EngineMessage {
         restored: int(o, 'restored', p, 0),
         failed: arr(o, 'failed', p, 0, LIMITS.undoFailuresMax).map((f, i) => undoFailure(f, `$.failed[${i}]`)),
       };
+      // `more_failed` is absent when every failed step is listed, so it is never 0.
+      return has(o, 'more_failed') ? { ...m, more_failed: int(o, 'more_failed', p, 1) } : m;
+    }
     case 'pong':
       return { ...base, type, re: requireRe(re) };
     case 'error':
@@ -263,7 +324,7 @@ function buildEngine(o: Obj): EngineMessage {
         ...base,
         type,
         code: str(o, 'code', p, 1, LIMITS.codeMax),
-        message: str(o, 'message', p, 0, LIMITS.shortTextMax * 4),
+        message: chars(o, 'message', p, 0, LIMITS.noteChars),
       };
     default:
       fail('$.type', `unknown engine message type ${JSON.stringify(type.slice(0, 64))}`);
@@ -273,12 +334,16 @@ function buildEngine(o: Obj): EngineMessage {
 function buildExtension(o: Obj): ExtensionMessage {
   const { type, id, re } = envelope(o);
   const p = '$';
-  const base = re === undefined ? { v: 1 as const, id } : { v: 1 as const, id, re };
+  const base = re === undefined ? { v: 2 as const, id } : { v: 2 as const, id, re };
   switch (type) {
     case 'pair':
-      return { ...base, type, code: str(o, 'code', p, 1, 64) };
+      return { ...base, type, nonce: b64(o, 'nonce', p) };
+    case 'pair_proof':
+      return { ...base, type, proof: b64(o, 'proof', p) };
     case 'hello':
-      return { ...base, type, token: str(o, 'token', p, 1, 512), ext_version: str(o, 'ext_version', p, 0, 128) };
+      return { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128) };
+    case 'prove':
+      return { ...base, type, proof: b64(o, 'proof', p) };
     case 'chat_ready':
       return {
         ...base,
@@ -292,35 +357,29 @@ function buildExtension(o: Obj): ExtensionMessage {
       return { ...base, type, tab: tab(o, p) };
     case 'user_message':
       return { ...base, type, tab: tab(o, p), text: str(o, 'text', p, 0, LIMITS.longTextMax) };
-    case 'assistant_done':
-      return {
-        ...base,
-        type,
-        tab: tab(o, p),
-        chat: chat(o, p),
-        turn: int(o, 'turn', p, 1),
-        text: str(o, 'text', p, 0, LIMITS.longTextMax),
-        complete: bool(o, 'complete', p),
-      };
+    case 'assistant_done': {
+      const m = { ...base, type, tab: tab(o, p), chat: chat(o, p), turn: int(o, 'turn', p, 1), complete: bool(o, 'complete', p) };
+      // Exactly one of `text` and `oversize`.
+      if (has(o, 'text') === has(o, 'oversize')) fail(p, 'must have exactly one of text and oversize');
+      if (has(o, 'text')) return { ...m, text: str(o, 'text', p, 0, LIMITS.longTextMax) };
+      const at = `${p}.oversize`;
+      const over = obj(o['oversize'], at);
+      return { ...m, oversize: { chars: int(over, 'chars', at, 0), limit: int(over, 'limit', at, 0) } };
+    }
     case 'delivery': {
       const error = optStr(o, 'error', p, LIMITS.shortTextMax);
       const m = { ...base, type, re: requireRe(re), ok: bool(o, 'ok', p) };
       return error === undefined ? m : { ...m, error };
     }
-    case 'decision':
-      return {
-        ...base,
-        type,
-        task: task(o, p),
-        call_ids: arr(o, 'call_ids', p, 1, LIMITS.callsMax).map((c, i) => {
-          if (typeof c !== 'string' || c.length === 0 || c.length > LIMITS.shortTextMax) {
-            fail(`$.call_ids[${i}]`, 'must be a non-empty string');
-          }
-          return c;
-        }),
-        allow: bool(o, 'allow', p),
-        remember: oneOf(o, 'remember', p, REMEMBER),
-      };
+    case 'decision': {
+      const calls = arr(o, 'calls', p, 1, LIMITS.callsMax).map((c, i) => {
+        const at = `$.calls[${i}]`;
+        const x = obj(c, at);
+        return { call_id: str(x, 'call_id', at, 1, LIMITS.shortTextMax), preview: b64(x, 'preview', at) };
+      });
+      if (new Set(calls.map((c) => c.call_id)).size !== calls.length) fail('$.calls', 'must not list a call twice');
+      return { ...base, type, task: task(o, p), calls, allow: bool(o, 'allow', p), remember: oneOf(o, 'remember', p, REMEMBER) };
+    }
     case 'stop':
       return { ...base, type, task: task(o, p) };
     case 'undo':
@@ -376,6 +435,21 @@ function wrap<T>(fn: () => T): Result<T> {
   }
 }
 
+/**
+ * True when a frame is the `bad_version` answer of an engine that speaks
+ * another version: such an answer carries that engine's own `v`, so it never
+ * passes the validator, and is recognised by its type and code alone.
+ */
+export function isBadVersionAnswer(raw: unknown): boolean {
+  if (typeof raw !== 'string' || raw.length > 64 * 1024) return false;
+  try {
+    const v: unknown = JSON.parse(raw);
+    return isObject(v) && own(v, 'type') === 'error' && own(v, 'code') === 'bad_version';
+  } catch {
+    return false;
+  }
+}
+
 /** Validates one raw frame from the engine. */
 export function parseEngineMessage(raw: unknown): Result<EngineMessage> {
   return wrap(() => buildEngine(decode(raw)));
@@ -397,7 +471,9 @@ export function validateExtensionMessage(value: unknown): Result<ExtensionMessag
 }
 
 const ENGINE_TYPES = new Set([
+  'pair_challenge',
   'paired',
+  'challenge',
   'welcome',
   'instructions',
   'send_text',

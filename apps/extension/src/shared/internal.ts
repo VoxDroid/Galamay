@@ -8,13 +8,17 @@
 import {
   ADAPTER_STATES,
   REMEMBER,
+  REPLY_MAX_CHARS,
   type AdapterState,
   type CallPreview,
   type Card,
+  type DecidedCall,
+  type PathStyle,
   type Remember,
   type TaskState,
   type UndoFailure,
 } from './protocol.ts';
+import { isB64Value } from './auth.ts';
 import type { LinkStatus, PairResult } from '../background/link.ts';
 
 export const CONTENT_PORT = 'galamay-content';
@@ -65,12 +69,25 @@ export interface Conv {
   session: string;
 }
 
+/**
+ * A finished reply. `text` is null when the reply is longer than the limit
+ * of protocol section 3 ("Reply size"): such a reply is never read further
+ * or sent on, only its length `chars` (UTF-16 code units) is.
+ */
+export interface ReplyReport {
+  turn: number;
+  text: string | null;
+  chars: number;
+  complete: boolean;
+}
+
 export type ContentToBg =
-  | ({ k: 'hello'; state: AdapterState; inflight: string[] } & Conv)
+  /** `lost`: messages this page could not keep for the worker since its last hello. */
+  | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number } & Conv)
   | ({ k: 'state'; state: AdapterState } & Conv)
   | ({ k: 'user_message'; text: string; turn: number } & Conv)
   | ({ k: 'expect'; turn: number } & Conv)
-  | ({ k: 'assistant_done'; turn: number; text: string; complete: boolean } & Conv)
+  | ({ k: 'assistant_done' } & ReplyReport & Conv)
   | { k: 'delivery'; rid: string; key: string; ok: boolean; error?: string }
   | { k: 'instructions_delivered'; chatId: string; hash: string };
 
@@ -98,12 +115,14 @@ export type BgToContent =
 
 export type PanelToBg =
   | { k: 'subscribe' }
-  | { k: 'decision'; task: string; call_ids: string[]; allow: boolean; remember: Remember }
+  /** `calls` carry the `preview` of each call preview the panel showed. */
+  | { k: 'decision'; task: string; calls: DecidedCall[]; allow: boolean; remember: Remember }
   | { k: 'stop'; task: string }
   | { k: 'undo'; task: string }
   | { k: 'pair'; code: string; req: number }
   | { k: 'unpair' }
-  | { k: 'reconnect' };
+  | { k: 'reconnect' }
+  | { k: 'dismiss'; id: number };
 
 // ---- background -> side panel ------------------------------------------------
 
@@ -111,6 +130,13 @@ export interface ApprovalView {
   calls: CallPreview[];
   /** call_id -> decision already sent. */
   decided: Record<string, 'allowed' | 'denied'>;
+  /** When the request comes in several messages: how many there are, and which have arrived. */
+  parts?: { of: number; got: number[] };
+}
+
+/** True while some messages of a request sent in parts have not arrived. */
+export function partsMissing(a: ApprovalView): number {
+  return a.parts ? a.parts.of - a.parts.got.length : 0;
 }
 
 export interface TaskView {
@@ -120,9 +146,25 @@ export interface TaskView {
   reason: string | null;
   cards: Card[];
   approval: ApprovalView | null;
-  undo: { pending: boolean; restored?: number; failed?: UndoFailure[] } | null;
+  undo: { pending: boolean; restored?: number; failed?: UndoFailure[]; moreFailed?: number } | null;
   error: string | null;
+  /** The app's error code for `error`, when it came from the app (for example `preview_mismatch`). */
+  errorCode?: string | null;
   updatedAt: number;
+}
+
+/**
+ * Something the user should know that is not part of a task: a reply that
+ * was too large, a message that could not be passed on. Shown in the panel
+ * of its tab (or every panel when `tab` is null) until dismissed.
+ */
+export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut';
+export interface Notice {
+  id: number;
+  at: number;
+  tab: number | null;
+  kind: NoticeKind;
+  text: string;
 }
 
 export interface TabView {
@@ -143,6 +185,11 @@ export interface Snapshot {
   lastError: string | null;
   /** Frames from the app that failed validation and were dropped since the worker started. */
   dropped: number;
+  /** How the app's system writes paths, from its last `welcome`. */
+  pathStyle: PathStyle;
+  /** Messages for the app kept until it is connected. */
+  waiting: number;
+  notices: Notice[];
 }
 
 export type BgToPanel =
@@ -159,6 +206,7 @@ const isChatId = (x: unknown): x is string | null => x === null || (typeof x ===
 const isTurn = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 1;
 const isState = (x: unknown): x is AdapterState => typeof x === 'string' && (ADAPTER_STATES as readonly string[]).includes(x);
 const isTask = (x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 256;
+const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
 
 /** A session token: random, and already in the form of a wire `chat` value. */
 export const SESSION_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
@@ -179,7 +227,9 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       const inflight = x['inflight'];
       if (!c || !isState(x['state']) || !Array.isArray(inflight) || inflight.length > 1000) return null;
       if (!inflight.every((key) => isStr(key, MAX_KEY))) return null;
-      return { k: 'hello', ...c, state: x['state'], inflight: inflight.slice() };
+      const lost = x['lost'] === undefined ? 0 : x['lost'];
+      if (!isCount(lost)) return null;
+      return { k: 'hello', ...c, state: x['state'], inflight: inflight.slice(), lost };
     }
     case 'state': {
       const c = conv(x);
@@ -195,9 +245,12 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
     }
     case 'assistant_done': {
       const c = conv(x);
-      return c && isTurn(x['turn']) && isStr(x['text']) && typeof x['complete'] === 'boolean'
-        ? { k: 'assistant_done', ...c, turn: x['turn'], text: x['text'], complete: x['complete'] }
-        : null;
+      const text = x['text'];
+      const chars = x['chars'];
+      if (!c || !isTurn(x['turn']) || typeof x['complete'] !== 'boolean' || !isCount(chars)) return null;
+      // Text over the limit is never carried; only its length is.
+      if (text === null) return chars > REPLY_MAX_CHARS ? { k: 'assistant_done', ...c, turn: x['turn'], text: null, chars, complete: x['complete'] } : null;
+      return isStr(text) ? { k: 'assistant_done', ...c, turn: x['turn'], text, chars: text.length, complete: x['complete'] } : null;
     }
     case 'delivery': {
       if (!isStr(x['rid'], 128) || !isStr(x['key'], MAX_KEY) || typeof x['ok'] !== 'boolean') return null;
@@ -226,14 +279,25 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     case 'reconnect':
       return { k: x['k'] };
     case 'decision': {
-      const ids = x['call_ids'];
-      if (!isTask(x['task']) || !Array.isArray(ids) || ids.length === 0 || ids.length > 50) return null;
-      if (!ids.every((i) => typeof i === 'string' && i.length > 0 && i.length <= 4096)) return null;
+      const raw = x['calls'];
+      if (!isTask(x['task']) || !Array.isArray(raw) || raw.length === 0 || raw.length > 50) return null;
+      const calls: DecidedCall[] = [];
+      for (const c of raw as unknown[]) {
+        if (!isObj(c)) return null;
+        const id = c['call_id'];
+        const preview = c['preview'];
+        if (typeof id !== 'string' || id.length === 0 || id.length > 4096) return null;
+        if (typeof preview !== 'string' || !isB64Value(preview)) return null;
+        calls.push({ call_id: id, preview });
+      }
+      if (new Set(calls.map((c) => c.call_id)).size !== calls.length) return null;
       if (typeof x['allow'] !== 'boolean') return null;
       const remember = x['remember'];
       if (typeof remember !== 'string' || !(REMEMBER as readonly string[]).includes(remember)) return null;
-      return { k: 'decision', task: x['task'], call_ids: ids as string[], allow: x['allow'], remember: remember as Remember };
+      return { k: 'decision', task: x['task'], calls, allow: x['allow'], remember: remember as Remember };
     }
+    case 'dismiss':
+      return isCount(x['id']) ? { k: 'dismiss', id: x['id'] } : null;
     case 'stop':
     case 'undo':
       return isTask(x['task']) ? { k: x['k'], task: x['task'] } : null;

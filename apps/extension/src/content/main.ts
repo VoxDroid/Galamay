@@ -12,6 +12,8 @@ import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { ChatAdapter } from './adapter.ts';
 import { CONTENT_PORT, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
 import { StatusChip } from './chip.ts';
+import { CHIP_FONT_PATH } from '../shared/assets.ts';
+import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
 
 type SendOutcome = { ok: true } | { ok: false; error: string };
 
@@ -28,25 +30,38 @@ function run(spec: ProviderSpec): void {
   let retryMs = 100;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   const outbox: ContentToBg[] = [];
+  /** Messages dropped from a full outbox since the last hello; the worker is told. */
+  let lost = 0;
   /** Send keys being typed now. */
   const typing = new Set<string>();
   /** Send key -> result, for this page's lifetime. */
   const results = new Map<string, SendOutcome>();
-  const chip = new StatusChip(window);
+  const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH) });
 
   const adapter = new ChatAdapter(spec, window, {
     onState: (state) => post({ k: 'state', ...adapter.conv(), state }),
     onChatChanged: () => post({ k: 'state', ...adapter.conv(), state: adapter.state() }),
     onUserMessage: (text, turn) => post({ k: 'user_message', ...adapter.conv(), text, turn }),
     onExpect: (turn) => post({ k: 'expect', ...adapter.conv(), turn }),
+    // A reply over the limit is not carried further than this page: only its length is.
     onDone: (reply) =>
-      post({ k: 'assistant_done', ...adapter.conv(), turn: reply.turn, text: reply.text, complete: reply.complete }),
+      post({
+        k: 'assistant_done',
+        ...adapter.conv(),
+        turn: reply.turn,
+        text: reply.text.length > REPLY_MAX_CHARS ? null : reply.text,
+        chars: reply.text.length,
+        complete: reply.complete,
+      }),
     onInstructionsDelivered: (record) => post({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
   });
 
   function post(m: ContentToBg): void {
     if (port === null) {
-      if (outbox.length > 500) outbox.shift();
+      if (outbox.length > 500) {
+        outbox.shift();
+        lost++;
+      }
       outbox.push(m);
       connect();
       return;
@@ -145,7 +160,8 @@ function run(spec: ProviderSpec): void {
       scheduleConnect();
     });
     try {
-      p.postMessage({ k: 'hello', ...adapter.conv(), state: adapter.state(), inflight: inflight() } satisfies ContentToBg);
+      p.postMessage({ k: 'hello', ...adapter.conv(), state: adapter.state(), inflight: inflight(), lost } satisfies ContentToBg);
+      lost = 0;
       while (outbox.length > 0 && port === p) {
         const m = outbox.shift();
         if (m) p.postMessage(m);

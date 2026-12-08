@@ -1,87 +1,152 @@
 <script lang="ts">
-  // Card content comes from the user's computer and from model output.
-  // It is rendered only through text interpolation, never as HTML.
+  // One tool card. Its content comes from the user's computer, the engine and
+  // the AI: it is rendered only as text, with hidden and direction-changing
+  // characters shown as marked escapes, never as HTML.
   import type { Card } from '../../shared/protocol.ts';
-  import { cardStatusText, diffLines } from '../lib/text.ts';
+  import { CARD_LOOK, diffLines, toolInfo } from '../lib/text.ts';
+  import { proseParts, rawParts } from '../lib/visible.ts';
+  import Chip from './Chip.svelte';
+  import Glyph from './Glyph.svelte';
+  import PathText from './PathText.svelte';
+  import Pieces from './Pieces.svelte';
+  import RawText from './RawText.svelte';
+  import SafeText from './SafeText.svelte';
 
   let { card }: { card: Card } = $props();
+
+  const look = $derived(CARD_LOOK[card.status]);
+  const tool = $derived(toolInfo(card.tool));
+  let showRaw = $state(false);
 </script>
 
-<li class="card" data-testid="card" data-card-id={card.id} data-status={card.status}>
-  <div class="row head">
-    <span class="tool">{card.tool}</span>
-    <span class="status status-{card.status}" data-testid="card-status">{cardStatusText(card.status)}</span>
-  </div>
-  <p class="summary" data-testid="card-summary">{card.summary}</p>
+<li class="card reach" data-palette={look.palette} data-testid="card" data-card-id={card.id} data-status={card.status}>
+  <header class="head">
+    <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
+    <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words)} /></span>
+    <span class="spacer"></span>
+    <Chip {look} testid="card-status" />
+  </header>
+
+  <p class="sm summary"><SafeText value={card.summary} max={400} testid="card-summary" /></p>
+
   {#if card.detail}
     {#if card.detail.kind === 'error'}
-      <p class="danger-text" data-testid="card-detail">{card.detail.text ?? ''}</p>
+      <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={card.detail.text ?? ''} max={800} /></p>
     {:else if card.detail.kind === 'diff'}
-      <pre class="diff" data-testid="card-detail">{#each diffLines(card.detail.text ?? '') as d, i (i)}<span class="diff-{d.kind}">{d.line}
+      <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(card.detail.text ?? '') as d, i (i)}<span
+            class="diff-{d.kind}"><Pieces pieces={rawParts(d.line)} />
 </span>{/each}</pre>
     {:else if card.detail.kind === 'list'}
-      {#if card.detail.text}<p data-testid="card-detail">{card.detail.text}</p>{/if}
-      <ul class="items" data-testid="card-items">
+      {#if card.detail.text}<p class="sm" data-testid="card-detail"><SafeText value={card.detail.text} max={400} /></p>{/if}
+      <ul class="plain well items" data-testid="card-items">
         {#each card.detail.items ?? [] as item, i (i)}
-          <li>{item}</li>
+          <li><PathText value={item} /></li>
         {/each}
       </ul>
     {:else}
-      <pre data-testid="card-detail">{card.detail.text ?? ''}</pre>
+      <RawText value={card.detail.text ?? ''} testid="card-detail" />
     {/if}
   {/if}
+
   {#if card.raw}
-    <details>
-      <summary>View raw</summary>
-      <pre data-testid="card-raw">{card.raw}</pre>
-    </details>
+    <div class="raw-row">
+      <button type="button" class="text-btn sm" aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}
+        ><Glyph name="view-raw" size={16} />{showRaw ? 'Hide raw' : 'View raw'}</button
+      >
+    </div>
+    {#if showRaw}
+      <RawText value={card.raw} testid="card-raw" label="The exact text exchanged with the chat" />
+    {/if}
   {/if}
 </li>
 
 <style>
   .card {
-    border: var(--border-width) solid var(--color-border);
-    border-radius: var(--radius-medium);
-    padding: var(--space-3);
-    margin-bottom: var(--space-3);
+    display: grid;
+    gap: var(--gm-space-3);
   }
+
   .head {
-    justify-content: space-between;
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+    min-width: 0;
   }
+
+  .tool-glyph {
+    color: var(--gm-text-muted);
+    display: inline-flex;
+  }
+
   .tool {
-    font-family: var(--font-mono);
-    font-size: var(--font-size-small);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .status {
-    font-size: var(--font-size-small);
-    color: var(--color-muted);
+
+  .spacer {
+    flex: 1;
   }
-  .status-done {
-    color: var(--color-ok);
-  }
-  .status-failed,
-  .status-blocked,
-  .status-denied {
-    color: var(--color-danger);
-  }
-  .status-needs_approval {
-    color: var(--color-warn);
-  }
+
   .summary {
-    margin: var(--space-2) 0;
-    overflow-wrap: anywhere;
+    min-width: 0;
   }
-  .items {
+
+  .error {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gm-space-3);
+    min-width: 0;
+  }
+
+  .error > :global(svg) {
+    margin-top: 1px;
+  }
+
+  .block {
     margin: 0;
-    padding-left: var(--space-5);
-    max-height: var(--pre-max-height);
-    overflow: auto;
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
+    max-height: 18em;
+    overflow: auto;
+    unicode-bidi: isolate;
+    direction: ltr;
   }
+
+  .diff {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .diff > span {
+    display: block;
+    padding: 0 var(--gm-space-4);
+  }
+
   .diff-add {
-    background: var(--color-diff-add-bg);
+    background: var(--gm-diff-add-bg);
+    color: var(--gm-diff-add-fg);
   }
+
   .diff-del {
-    background: var(--color-diff-del-bg);
+    background: var(--gm-diff-del-bg);
+    color: var(--gm-diff-del-fg);
+  }
+
+  .items {
+    display: grid;
+    gap: var(--gm-space-1);
+    max-height: 18em;
+    overflow: auto;
+  }
+
+  .raw-row {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .raw-row .text-btn {
+    min-height: 0;
   }
 </style>

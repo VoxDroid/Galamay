@@ -1,5 +1,5 @@
-import { FakeEngine } from './fake-engine.ts';
-import { test, expect, pair, pageUrl, openChat, openPanel, MOCK_URL } from './fixtures.ts';
+import { FakeEngine, linkKeyOf } from './fake-engine.ts';
+import { test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, userSends, MOCK_URL } from './fixtures.ts';
 
 test.describe('pairing', () => {
   test('right code: paired, token stored, session opened with the extension origin', async ({ context, extensionId, engine, serviceWorker }) => {
@@ -14,14 +14,26 @@ test.describe('pairing', () => {
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
 
+    // `pair` asks only whether pairing is open: a nonce, nothing from the code.
     const pairMsg = await engine.waitFor('pair');
-    expect(pairMsg.code).toBe(code);
+    expect(Object.keys(pairMsg).sort()).toEqual(['id', 'nonce', 'type', 'v']);
+    expect(pairMsg.nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    await engine.waitFor('pair_proof');
     const hello = await engine.waitFor('hello');
-    expect(hello.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
     expect(hello.ext_version).toBe('0.1.0');
+    await engine.waitSession();
 
-    const stored = await serviceWorker.evaluate(async () => (await chrome.storage.local.get('galamay.token'))['galamay.token']);
-    expect(stored).toBe(hello.token);
+    // The extension keeps the link key, never the token, and never sends either.
+    expect(engine.tokens).toHaveLength(1);
+    const token = engine.tokens[0] ?? '';
+    const stored = await serviceWorker.evaluate<Record<string, unknown>>(async () => await chrome.storage.local.get(null));
+    expect(stored['galamay.pairing']).toEqual({ version: 2, link_key: linkKeyOf(token).toString('hex') });
+    expect(stored['galamay.token']).toBeUndefined();
+    expect(JSON.stringify(stored)).not.toContain(token);
+    expect(JSON.stringify(stored)).not.toContain(code);
+    expect(JSON.stringify(engine.received)).not.toContain(token);
+    expect(JSON.stringify(engine.received)).not.toContain(code);
 
     const accepted = engine.upgrades.filter((u) => u.accepted);
     expect(accepted.length).toBeGreaterThan(0);
@@ -41,14 +53,16 @@ test.describe('pairing', () => {
     for (let i = 1; i <= 5; i++) {
       await page.getByTestId('pair-code').fill('222222');
       await page.getByTestId('pair-submit').click();
-      const expected = i < 5 ? 'bad_code' : 'pairing_closed';
-      await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', expected);
+      // The fifth answer is `pairing_closed` after a proof: still a refused code (section 2).
+      await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'bad_code');
     }
-    await expect(page.getByTestId('pair-result')).toContainText('Start pairing again in the app');
-    // The right code no longer works: the code is void.
+    expect(engine.all('pair_proof')).toHaveLength(5);
+    // The right code no longer works: the code is void, and no proof is sent for it.
     await page.getByTestId('pair-code').fill('111111');
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'pairing_closed');
+    await expect(page.getByTestId('pair-result')).toContainText('Start pairing again in the app');
+    expect(engine.all('pair_proof')).toHaveLength(5);
     expect(engine.all('hello')).toHaveLength(0);
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
   });
@@ -60,7 +74,7 @@ test.describe('pairing', () => {
     await page.getByTestId('pair-code').fill('123456');
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'app_not_running');
-    await expect(page.getByTestId('pair-result')).toContainText('not running');
+    await expect(page.getByTestId('pair-result')).toContainText('no Galamay app answered');
   });
 
   test('the code field only takes six digits', async ({ context, extensionId }) => {
@@ -87,17 +101,101 @@ test.describe('pairing', () => {
     }
   });
 
-  test('a revoked token shows "pair again" and stops retrying', async ({ context, extensionId, engine, serviceWorker }) => {
+  test('the app forgot the pairing: the extension keeps its own, says so and keeps looking', async ({ context, extensionId, engine, serviceWorker }) => {
     await pair(context, extensionId, engine);
+    const read = async (): Promise<unknown> =>
+      await serviceWorker.evaluate(async () => (await chrome.storage.local.get('galamay.pairing'))['galamay.pairing']);
+    const kept = await read();
     engine.revokeAll();
     await engine.stop();
     await engine.start();
     const panel = await context.newPage();
     await panel.goto(pageUrl(extensionId, 'sidepanel'));
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'unauthorized', { timeout: 20_000 });
+    const status = panel.getByTestId('link-status');
+    await expect(status).toHaveAttribute('data-kind', /^(app_not_found|disconnected)$/, { timeout: 20_000 });
+    await expect(status).toHaveAttribute('data-found', 'other_app');
+    await expect(panel.getByTestId('link-status-text')).toContainText('not the one this browser is paired with');
     await expect(panel.getByTestId('open-pairing')).toBeVisible();
-    const stored = await serviceWorker.evaluate(async () => (await chrome.storage.local.get('galamay.token'))['galamay.token']);
-    expect(stored).toBeUndefined();
+    // Only the user's own unpair removes a pairing; `not_paired` from an app does not.
+    expect(await read()).toEqual(kept);
+    // Pairing again with that app works and opens a session.
+    const before = engine.mark();
+    await pair(context, extensionId, engine);
+    await engine.waitSession(before);
+    await expect(status).toHaveAttribute('data-kind', 'connected');
+  });
+
+  test('a Galamay app that is not paired, on a lower port, is passed over: the session is with the paired one', async ({ context, extensionId, engine }) => {
+    // The engine on 47615 is not paired; the paired one is on a later port.
+    const paired = new FakeEngine(47616);
+    await paired.start();
+    try {
+      await pair(context, extensionId, paired);
+      // 47615 was asked only whether pairing is open, and got only a nonce.
+      expect(engine.all('pair')).toHaveLength(1);
+      expect(engine.all('pair_proof')).toHaveLength(0);
+      const before = engine.mark();
+      const pBefore = paired.mark();
+      await paired.stop();
+      await paired.start();
+      await paired.waitSession(pBefore);
+      // On each search the unpaired app gets a `hello` with a nonce and nothing else.
+      expect(engine.all('hello').length).toBeGreaterThan(0);
+      for (const m of engine.received.slice(before)) expect(['hello']).toContain(m.type);
+      const { tab } = await openChat(context, paired);
+      const panel = await openPanel(context, extensionId, tab);
+      await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+      expect(engine.all('chat_ready')).toHaveLength(0);
+    } finally {
+      await paired.stop();
+    }
+  });
+
+  test('an app paired with someone else, on the default port, gets a nonce and nothing more', async ({ context, extensionId, engine }) => {
+    const paired = new FakeEngine(47616);
+    await paired.start();
+    try {
+      await pair(context, extensionId, paired);
+      engine.pairElsewhere();
+      const before = engine.mark();
+      const pBefore = paired.mark();
+      // The paired app restarts; the search passes the other app first.
+      await paired.stop();
+      await paired.start();
+      await paired.waitSession(pBefore);
+      const { page, tab } = await openChat(context, paired);
+      await userSends(page, 'private words for the paired app only');
+      await paired.waitFor('user_message', (m) => m.tab === tab);
+      // The other app answered `hello` with a proof made with the wrong key: the
+      // extension closed it at once, without a `prove`, a token or anything else.
+      expect(engine.all('hello').length).toBeGreaterThan(0);
+      const after = engine.received.slice(before);
+      expect(after.map((m) => m.type).every((t) => t === 'hello')).toBe(true);
+      expect(JSON.stringify(engine.received)).not.toContain('private words');
+      expect(engine.closes).toHaveLength(0); // it was the extension that hung up
+    } finally {
+      await paired.stop();
+    }
+  });
+  test('stored pairing data from before version 2: asks to pair again', async ({ context, extensionId, engine, serviceWorker }) => {
+    await serviceWorker.evaluate(async () => {
+      await chrome.storage.local.set({ 'galamay.token': 'A'.repeat(43) });
+    });
+    await stopServiceWorker(context, extensionId);
+    const panel = await context.newPage();
+    await panel.goto(pageUrl(extensionId, 'sidepanel'));
+    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'old_pairing');
+    await expect(panel.getByTestId('link-status-text')).toContainText('Pair this browser with the app again');
+    await expect(panel.getByTestId('open-pairing')).toBeVisible();
+    let [sw] = context.serviceWorkers();
+    sw ??= await context.waitForEvent('serviceworker');
+    const stored = await sw.evaluate<Record<string, unknown>>(async () => await chrome.storage.local.get(null));
+    // The old token is gone; nothing was sent with it.
+    expect(stored['galamay.token']).toBeUndefined();
+    expect(stored['galamay.pairing']).toEqual({ version: 1 });
+    expect(engine.all('hello')).toHaveLength(0);
+    await pair(context, extensionId, engine);
+    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
   });
 
   test('forget pairing removes the token and closes the link', async ({ context, extensionId, engine }) => {

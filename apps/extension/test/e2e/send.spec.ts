@@ -53,7 +53,7 @@ test.describe('send_text by (task, seq)', () => {
 
     const before = engine.mark();
     await stopServiceWorker(context, extensionId);
-    await engine.waitFor('hello', () => true, 30_000, before);
+    await engine.waitSession(before);
     await engine.waitFor('chat_ready', (m) => m.tab === tab, 15_000, before);
     expect(await deliver(engine, { tab, task: 'q2', seq: 1, text })).toMatchObject({ ok: true });
     await page.waitForTimeout(700);
@@ -73,7 +73,7 @@ test.describe('send_text by (task, seq)', () => {
     await page.waitForTimeout(200);
     const before = engine.mark();
     await stopServiceWorker(context, extensionId);
-    await engine.waitFor('hello', () => true, 30_000, before);
+    await engine.waitSession(before);
     expect(await deliver(engine, { tab, task: 'q4', seq: 1, text })).toMatchObject({ ok: true });
     await expect.poll(() => count(page, text)).toBe(1);
     await page.waitForTimeout(700);
@@ -108,7 +108,7 @@ test.describe('send_text by (task, seq)', () => {
     const before = engine.mark();
     await stopServiceWorker(context, extensionId);
     await page.reload();
-    await engine.waitFor('hello', () => true, 30_000, before);
+    await engine.waitSession(before);
     await engine.waitFor('chat_ready', (m) => m.tab === tab && m.state === 'ready', 15_000, before);
     expect(await deliver(engine, { tab, task: 'q6', seq: 1, text })).toMatchObject({ ok: false, error: 'page_left_during_send' });
     await page.waitForTimeout(1000);

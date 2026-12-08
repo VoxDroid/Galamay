@@ -10,12 +10,11 @@
  * Headless Chromium has no side panel UI to click.
  */
 import { test as base, chromium, expect, type BrowserContext, type Page, type Worker } from '@playwright/test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeEngine } from './fake-engine.ts';
 import { MOCK_CHAT_ORIGIN } from '../../src/providers/mock.ts';
+import { tempDir } from '../run-root.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const EXTENSION_DIR = path.join(ROOT, 'dist', 'development');
@@ -45,7 +44,8 @@ export const test = base.extend<Fixtures>({
   },
   // eslint-disable-next-line no-empty-pattern
   context: async ({}, use) => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'galamay-e2e-'));
+    // The browser profile lives under a folder without the user's name (see run-root.ts).
+    const { dir, cleanup } = tempDir('profile');
     const context = await chromium.launchPersistentContext(dir, {
       channel: 'chromium',
       headless: true,
@@ -53,7 +53,11 @@ export const test = base.extend<Fixtures>({
     });
     await use(context);
     await context.close();
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    try {
+      cleanup();
+    } catch {
+      // The browser may still hold a file after the retries; a leftover profile does not fail the test.
+    }
   },
   serviceWorker: async ({ context }, use) => {
     let [sw] = context.serviceWorkers();
@@ -75,12 +79,13 @@ export function pageUrl(extensionId: string, page: 'sidepanel' | 'pair', tab?: n
 /** Pairs through the pairing page, like a user would. */
 export async function pair(context: BrowserContext, extensionId: string, engine: FakeEngine): Promise<void> {
   const code = engine.openPairing();
+  const before = engine.mark();
   const page = await context.newPage();
   await page.goto(pageUrl(extensionId, 'pair'));
   await page.getByTestId('pair-code').fill(code);
   await page.getByTestId('pair-submit').click();
   await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
-  await engine.waitFor('hello');
+  await engine.waitSession(before);
   await page.close();
 }
 

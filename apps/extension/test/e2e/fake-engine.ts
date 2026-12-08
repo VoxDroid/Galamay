@@ -1,15 +1,19 @@
 /**
  * A fake Galamay engine for end-to-end tests: a WebSocket server that follows
- * docs/protocol.md section 2 (path, Host and Origin checks, pairing, hello,
- * ping, frame limits, the "hello first" rule) and records everything the
- * extension sends. Tests drive the rest of the conversation by hand.
+ * docs/protocol.md section 2 (path, Host and Origin checks, frame limits, and
+ * the pairing and session exchanges with real keys and proofs) and records
+ * everything the extension sends. Tests drive the rest of the conversation
+ * by hand.
+ *
+ * The keys and proofs here are computed with node:crypto, apart from the
+ * extension's own code, so a mistake on one side does not hide on the other.
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { MAX_FRAME_BYTES } from '../../src/shared/protocol.ts';
-import type { ExtensionMessage } from '../../src/shared/protocol.ts';
+import type { ExtensionMessage, PathStyle } from '../../src/shared/protocol.ts';
 import { validateExtensionMessage } from '../../src/shared/validate.ts';
 
 export interface UpgradeAttempt {
@@ -21,11 +25,35 @@ export interface UpgradeAttempt {
 
 type Waiter = { pred: (m: ExtensionMessage) => boolean; resolve: (m: ExtensionMessage) => void };
 
-const sha256 = (s: string): Buffer => createHash('sha256').update(s).digest();
+const labelled = (label: string, value: string): Buffer =>
+  createHash('sha256').update(Buffer.concat([Buffer.from(label, 'ascii'), Buffer.from([0]), Buffer.from(value, 'ascii')])).digest();
+
+/** Section 2: HMAC-SHA-256 over label, zero byte, port (2 bytes), Ne, Ng. */
+function makeProof(key: Buffer, label: string, port: number, ne: Buffer, ng: Buffer): Buffer {
+  const p = Buffer.alloc(2);
+  p.writeUInt16BE(port);
+  return createHmac('sha256', key).update(Buffer.concat([Buffer.from(label, 'ascii'), Buffer.from([0]), p, ne, ng])).digest();
+}
+
+function fromB64(s: string): Buffer | null {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(s)) return null;
+  const b = Buffer.from(s, 'base64url');
+  return b.length === 32 && b.toString('base64url') === s ? b : null;
+}
+
+export const linkKeyOf = (token: string): Buffer => labelled('galamay link key v2', token);
+const codeKeyOf = (code: string): Buffer => labelled('galamay pairing code v2', code);
+
+/** A stable preview token for a call preview, as the engine makes one from what the user sees. */
+export function previewOf(task: string, call: Record<string, unknown>): string {
+  const fields = Object.fromEntries(Object.entries(call).filter(([k]) => k !== 'preview'));
+  return createHash('sha256').update(`galamay preview v2\0${task}\0${JSON.stringify(fields)}`).digest('base64url');
+}
 
 export class FakeEngine {
   readonly port: number;
   appVersion = '0.0.0-fake';
+  pathStyle: PathStyle = 'posix';
   /** Every valid message received, in order, across connections. */
   readonly received: ExtensionMessage[] = [];
   readonly upgrades: UpgradeAttempt[] = [];
@@ -33,16 +61,22 @@ export class FakeEngine {
   readonly closes: number[] = [];
   /** Sent automatically after each `chat_ready` with state `ready`, if set. */
   autoInstructions: string | null = null;
+  /** While true, a right `prove` gets no answer: the session exchange stays open. */
+  holdWelcome = false;
+  /** Every token this engine handed out, to check none was sent back. */
+  readonly tokens: string[] = [];
 
   private http: Server | null = null;
   private wss: WebSocketServer | null = null;
   private client: WebSocket | null = null;
   private code: string | null = null;
   private codeAttempts = 0;
-  private tokenHashes = new Map<string, string>(); // hash hex -> origin
+  private linkKey: Buffer | null = null;
   private pairedOrigin: string | null = null;
   private nextId = 1;
   private waiters: Waiter[] = [];
+  /** task -> call id -> preview of the open approval. */
+  private readonly open = new Map<string, Map<string, string>>();
 
   constructor(port = 47615) {
     this.port = port;
@@ -78,6 +112,10 @@ export class FakeEngine {
     return this.client !== null && this.client.readyState === WebSocket.OPEN;
   }
 
+  get paired(): boolean {
+    return this.linkKey !== null;
+  }
+
   /** Starts pairing as the desktop app would: a code valid for one use. */
   openPairing(code = String(100000 + Math.floor(Math.random() * 900000))): string {
     this.code = code;
@@ -85,10 +123,28 @@ export class FakeEngine {
     return code;
   }
 
-  /** Sends a message with `v` and a fresh `id` filled in. Returns the id. */
+  /**
+   * Sends a message with `v` and a fresh `id` filled in. Returns the id. An
+   * `approval` gets a `preview` for each call that has none, made from what
+   * the call shows, and is remembered so decisions can be checked.
+   */
   send(msg: Record<string, unknown>): string {
     const id = `e${this.nextId++}`;
-    this.sendRaw(JSON.stringify({ v: 1, id, ...msg }));
+    let body = msg;
+    if (msg['type'] === 'approval' && Array.isArray(msg['calls']) && typeof msg['task'] === 'string') {
+      const task = msg['task'];
+      const calls = (msg['calls'] as Array<Record<string, unknown>>).map((c): Record<string, unknown> & { preview: string } => ({
+        ...c,
+        preview: typeof c['preview'] === 'string' ? c['preview'] : previewOf(task, c),
+      }));
+      // Part 1 (or a whole request) replaces what is open for the task; a later part adds to it.
+      const later = typeof msg['part'] === 'number' && msg['part'] > 1;
+      const open = later ? (this.open.get(task) ?? new Map<string, string>()) : new Map<string, string>();
+      for (const c of calls) open.set(String(c['call_id']), c.preview);
+      this.open.set(task, open);
+      body = { ...msg, calls };
+    }
+    this.sendRaw(JSON.stringify({ v: 2, id, ...body }));
     return id;
   }
 
@@ -129,6 +185,17 @@ export class FakeEngine {
     return this.received.length;
   }
 
+  /** Waits until a session is open (a `prove` was answered with `welcome`). */
+  async waitSession(since = 0, timeoutMs = 30_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    const opened = (): boolean => this.welcomedAt.some((i) => i > since);
+    while (!opened() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    if (!opened()) throw new Error(`no session; received: ${this.received.slice(since).map((m) => m.type).join(', ')}`);
+  }
+
+  /** For each session opened, how many messages had been received when it opened. */
+  private readonly welcomedAt: number[] = [];
+
   // ---- section 2 ------------------------------------------------------------
 
   private upgrade(wss: WebSocketServer, req: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -148,10 +215,13 @@ export class FakeEngine {
   }
 
   private accept(ws: WebSocket, origin: string): void {
-    // One extension at a time, like the real engine with one paired browser.
-    if (this.client && this.client !== ws) this.client.terminate();
-    this.client = ws;
     let session = false;
+    // The exchange this connection is in, and its nonces.
+    let pairing: { ne: Buffer; ng: Buffer } | null = null;
+    let hello: { ne: Buffer; ng: Buffer } | null = null;
+    const raw = (m: Record<string, unknown>): void => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ v: 2, id: `e${this.nextId++}`, ...m }));
+    };
     const close = (code: number): void => {
       this.closes.push(code);
       ws.close(code);
@@ -159,7 +229,7 @@ export class FakeEngine {
     const error = (re: string | undefined, code: string, message: string): void => {
       const body: Record<string, unknown> = { type: 'error', code, message };
       if (re !== undefined) body['re'] = re;
-      this.send(body);
+      raw(body);
     };
     ws.on('message', (data: RawData, isBinary: boolean) => {
       if (isBinary) return close(1008);
@@ -174,12 +244,17 @@ export class FakeEngine {
       const obj = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
       const id = typeof obj['id'] === 'string' ? obj['id'] : undefined;
       const type = obj['type'];
-      if (!session && type !== 'hello' && type !== 'pair' && type !== 'ping') return close(1008);
-      if (obj['v'] !== 1) return error(id, 'bad_version', 'v must be 1');
+      if (obj['v'] !== 2) {
+        error(id, 'bad_version', 'v must be 2');
+        if (!session) close(1008);
+        return;
+      }
       const r = validateExtensionMessage(value);
       if (!r.ok) {
-        const known = ['pair', 'hello', 'chat_ready', 'chat_closed', 'user_message', 'assistant_done', 'delivery', 'decision', 'stop', 'undo', 'ping'];
-        return error(id, typeof type === 'string' && !known.includes(type) ? 'unknown_type' : 'bad_message', r.error);
+        const known = ['pair', 'pair_proof', 'hello', 'prove', 'chat_ready', 'chat_closed', 'user_message', 'assistant_done', 'delivery', 'decision', 'stop', 'undo', 'ping'];
+        error(id, typeof type === 'string' && !known.includes(type) ? 'unknown_type' : 'bad_message', r.error);
+        if (!session) close(1008);
+        return;
       }
       const m = r.value;
       this.received.push(m);
@@ -189,14 +264,30 @@ export class FakeEngine {
           w.resolve(m);
         }
       }
+      // Before welcome only the exchanges and ping, each at its place.
+      if (!session && !['pair', 'pair_proof', 'hello', 'prove', 'ping'].includes(m.type)) return close(1008);
       switch (m.type) {
         case 'ping':
-          this.send({ type: 'pong', re: m.id });
+          raw({ type: 'pong', re: m.id });
           return;
         case 'pair': {
+          pairing = null;
           if (this.code === null) return error(m.id, 'pairing_closed', 'No pairing is open.');
-          const ok = m.code.length === this.code.length && timingSafeEqual(Buffer.from(m.code), Buffer.from(this.code));
-          if (!ok) {
+          const ne = fromB64(m.nonce);
+          if (!ne) return error(m.id, 'bad_message', 'nonce');
+          pairing = { ne, ng: randomBytes(32) };
+          raw({ type: 'pair_challenge', re: m.id, nonce: pairing.ng.toString('base64url') });
+          return;
+        }
+        case 'pair_proof': {
+          const p = pairing;
+          pairing = null;
+          if (!p) return close(1008);
+          if (this.code === null) return error(m.id, 'pairing_closed', 'No pairing is open.');
+          const c = codeKeyOf(this.code);
+          const want = makeProof(c, 'galamay pair extension v2', this.port, p.ne, p.ng);
+          const got = fromB64(m.proof);
+          if (!got || !timingSafeEqual(got, want)) {
             this.codeAttempts++;
             if (this.codeAttempts >= 5) {
               this.code = null;
@@ -206,27 +297,66 @@ export class FakeEngine {
           }
           this.code = null;
           const token = randomBytes(32).toString('base64url');
-          this.tokenHashes.set(sha256(token).toString('hex'), origin);
+          this.tokens.push(token);
+          this.linkKey = linkKeyOf(token);
           this.pairedOrigin = origin;
-          this.send({ type: 'paired', re: m.id, token });
+          raw({ type: 'paired', re: m.id, proof: makeProof(c, 'galamay pair engine v2', this.port, p.ne, p.ng).toString('base64url'), token });
           return;
         }
         case 'hello': {
-          const known = this.tokenHashes.get(sha256(m.token).toString('hex'));
-          if (known === undefined || known !== origin) {
-            error(m.id, 'unauthorized', 'Unknown token.');
+          hello = null;
+          if (this.linkKey === null) {
+            error(m.id, 'not_paired', 'This app is not paired.');
             close(1008);
             return;
           }
+          const ne = fromB64(m.nonce);
+          if (!ne) return close(1008);
+          hello = { ne, ng: randomBytes(32) };
+          raw({
+            type: 'challenge',
+            re: m.id,
+            nonce: hello.ng.toString('base64url'),
+            proof: makeProof(this.linkKey, 'galamay link engine v2', this.port, hello.ne, hello.ng).toString('base64url'),
+          });
+          return;
+        }
+        case 'prove': {
+          const h = hello;
+          hello = null;
+          if (!h || !this.linkKey) return close(1008);
+          const got = fromB64(m.proof);
+          const want = makeProof(this.linkKey, 'galamay link extension v2', this.port, h.ne, h.ng);
+          if (!got || !timingSafeEqual(got, want)) {
+            error(m.id, 'unauthorized', 'Wrong proof.');
+            close(1008);
+            return;
+          }
+          if (this.holdWelcome) return;
+          // One session at a time: a newer one replaces the older.
+          if (this.client && this.client !== ws) this.client.close(1000);
+          this.client = ws;
           session = true;
-          this.send({ type: 'welcome', re: m.id, app_version: this.appVersion });
+          this.welcomedAt.push(this.received.length);
+          raw({ type: 'welcome', re: m.id, app_version: this.appVersion, path_style: this.pathStyle });
           return;
         }
         case 'chat_ready':
           if (m.state === 'ready' && this.autoInstructions !== null) {
-            this.send({ type: 'instructions', tab: m.tab, text: this.autoInstructions });
+            raw({ type: 'instructions', tab: m.tab, text: this.autoInstructions });
           }
           return;
+        case 'decision': {
+          const open = this.open.get(m.task);
+          if (!open) return error(m.id, 'unknown_task', 'No such task.');
+          for (const c of m.calls) {
+            const p = open.get(c.call_id);
+            if (p === undefined) return error(m.id, 'bad_message', `${c.call_id} is not waiting`);
+            if (p !== c.preview) return error(m.id, 'preview_mismatch', `The approval for ${c.call_id} changed after it was shown. Nothing was decided.`);
+          }
+          for (const c of m.calls) open.delete(c.call_id);
+          return;
+        }
         default:
           return;
       }
@@ -236,15 +366,30 @@ export class FakeEngine {
     });
   }
 
-  /** Forgets all tokens (as if the user removed the pairing in the app). */
+  /** Forgets the pairing (as if the user removed it in the app). */
   revokeAll(): void {
-    this.tokenHashes.clear();
+    this.linkKey = null;
     this.pairedOrigin = null;
   }
 
-  /** Copies pairing state from another engine (the "same app" restarted). */
+  /**
+   * The request for this call changed in the app (it planned again) and the
+   * new approval has not reached the panel yet: a decision with the old
+   * preview is answered with `preview_mismatch`.
+   */
+  changePreview(task: string, callId: string): void {
+    this.open.get(task)?.set(callId, randomBytes(32).toString('base64url'));
+  }
+
+  /** Pairs this engine with some other browser: it has a link key, not the extension's. */
+  pairElsewhere(): void {
+    this.linkKey = randomBytes(32);
+    this.pairedOrigin = null;
+  }
+
+  /** Copies pairing state from another engine (the "same app" restarted, or a copy of its data folder). */
   adoptPairing(other: FakeEngine): void {
-    this.tokenHashes = new Map(other.tokenHashes);
+    this.linkKey = other.linkKey;
     this.pairedOrigin = other.pairedOrigin;
   }
 }

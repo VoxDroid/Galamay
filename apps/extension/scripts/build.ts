@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, type InlineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { buildManifest, PATHS } from '../src/manifest.ts';
+import { PUBLIC_DIR, syncSources } from './sync-assets.ts';
 import type { ProviderSpec } from '../src/providers/spec.ts';
 
 export type BuildMode = 'production' | 'development';
@@ -32,6 +33,8 @@ export async function buildExtension(mode: BuildMode, outDir = path.join(ROOT, '
 
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
+  // Tokens, glyphs, fonts and icons from design/ into src/generated.
+  syncSources();
 
   const common = (): InlineConfig => ({
     configFile: false,
@@ -56,10 +59,13 @@ export async function buildExtension(mode: BuildMode, outDir = path.join(ROOT, '
     ...pages,
     root: path.join(ROOT, 'src', 'ui'),
     base: './',
+    // Fonts (with their licences) and icons, to /fonts and /icons.
+    publicDir: PUBLIC_DIR,
     plugins: [svelte({ compilerOptions: { css: 'external' } })],
     build: {
       ...pages.build,
       modulePreload: { polyfill: false },
+      copyPublicDir: true,
       rolldownOptions: {
         input: {
           sidepanel: path.join(ROOT, 'src', 'ui', 'sidepanel', 'index.html'),

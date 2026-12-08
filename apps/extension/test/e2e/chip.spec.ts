@@ -152,8 +152,9 @@ test.describe('status chip', () => {
       s.textContent = [
         'div, html > div, html > *:last-child { display: none !important; visibility: hidden !important; opacity: 0 !important;',
         '  transform: scale(0) !important; color: rgb(255, 0, 0) !important; font-size: 40px !important;',
-        '  --color-text: rgb(255, 0, 0) !important; --space-4: 2000px !important; --font-size-small: 40px !important; }',
-        'html { color: rgb(255, 0, 0) !important; font-size: 40px !important; --color-text: rgb(255, 0, 0) !important; }',
+        '  --gm-text: rgb(255, 0, 0) !important; --gm-space-5: 2000px !important; --gm-size-xs: 40px !important;',
+        '  --gm-status-waiting-bg: rgb(255, 0, 0) !important; --st-bg: rgb(255, 0, 0) !important; }',
+        'html { color: rgb(255, 0, 0) !important; font-size: 40px !important; --gm-text: rgb(255, 0, 0) !important; --st-fg: rgb(255, 0, 0) !important; }',
         '* { font-family: serif !important; }',
       ].join('\n');
       document.head.append(s);
@@ -169,6 +170,46 @@ test.describe('status chip', () => {
     expect(hostile.width).toBeGreaterThan(0);
     expect(hostile.height).toBeGreaterThan(0);
     expect(hostile.label['color']).not.toBe('rgb(255, 0, 0)');
+  });
+
+  test('its font loads from the extension, and nothing of the extension is reachable at a fixed address', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page } = await openChat(context, engine);
+    await expect.poll(() => chipText(page)).toBe('idle');
+    // The chip registers the one exposed font under its own family name, and it loads.
+    await expect
+      .poll(() => page.evaluate(() => Array.from(document.fonts).filter((f) => f.family.replace(/"/g, '') === 'Galamay Chip Text').map((f) => f.status)))
+      .toEqual(['loaded']);
+    // The word is drawn with it.
+    const used = await withCdp(page, async (cdp) => {
+      const { root } = (await cdp.send('DOM.getDocument', { depth: -1, pierce: true })) as { root: CdpNode };
+      let word: number | null = null;
+      const walk = (n: CdpNode): void => {
+        const a = n.attributes ?? [];
+        if (a[a.indexOf('class') + 1] === 'word' && a.includes('class')) word = n.nodeId;
+        for (const c of [...(n.children ?? []), ...(n.shadowRoots ?? [])]) walk(c);
+      };
+      walk(root);
+      const found = word as number | null;
+      if (found === null) throw new Error('no word');
+      await cdp.send('CSS.enable');
+      const { fonts } = (await cdp.send('CSS.getPlatformFontsForNode', { nodeId: found })) as { fonts: Array<{ familyName: string }> };
+      return fonts.map((f) => f.familyName);
+    });
+    expect(used).toEqual(['Atkinson Hyperlegible Next']);
+    // The page cannot fetch the font, or anything else, at the extension's fixed address.
+    const reached = await page.evaluate(async (id) => {
+      const out: Record<string, string | number> = {};
+      for (const p of ['fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext-VF.woff2', 'fonts/fraunces/Fraunces-VF.woff2', 'manifest.json', 'icons/galamay-32.png']) {
+        try {
+          out[p] = (await fetch(`chrome-extension://${id}/${p}`)).status;
+        } catch {
+          out[p] = 'blocked';
+        }
+      }
+      return out;
+    }, extensionId);
+    expect(Object.values(reached)).toEqual(['blocked', 'blocked', 'blocked', 'blocked']);
   });
 
   test('a page that removes the chip gets it back', async ({ context, extensionId, engine }) => {

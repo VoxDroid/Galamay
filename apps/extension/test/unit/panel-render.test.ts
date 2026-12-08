@@ -7,9 +7,15 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import CardItem from '../../src/ui/components/CardItem.svelte';
 import TaskPanel from '../../src/ui/components/TaskPanel.svelte';
+import RawText from '../../src/ui/components/RawText.svelte';
+import SafeText from '../../src/ui/components/SafeText.svelte';
+import PathText from '../../src/ui/components/PathText.svelte';
+import LinkStatusLine from '../../src/ui/components/LinkStatusLine.svelte';
 import { CARD_STATUSES, type Card } from '../../src/shared/protocol.ts';
 import type { TaskView } from '../../src/shared/internal.ts';
-import { cardStatusText, diffLines, linkStatusText, pairFailureText } from '../../src/ui/lib/text.ts';
+import { bytesText, cardStatusText, diffLines, linkStatusText, pairFailureText } from '../../src/ui/lib/text.ts';
+import FolderContents from '../../src/ui/components/FolderContents.svelte';
+import type { CallPreview } from '../../src/shared/protocol.ts';
 
 const EVIL = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
 
@@ -60,6 +66,8 @@ describe('side panel rendering', () => {
               { op: 'move', from: EVIL, to: EVIL },
               { op: 'delete', path: EVIL },
             ],
+            preview: 'P'.repeat(43),
+            contents: { files: 1, folders: 0, bytes: 1, sample: [EVIL], more: 0, complete: true },
           },
         ],
         decided: {},
@@ -84,15 +92,263 @@ describe('side panel rendering', () => {
   });
 });
 
+/** Characters that must never reach the panel as themselves. */
+const HIDDEN = /(?![\n\t])[\p{Cc}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]/u;
+/** The same, less the zero-width joiner and non-joiner, which prose in several scripts needs. */
+const HIDDEN_IN_PROSE = /(?![\n\t])[\p{Cc}\u{200B}\u{200E}\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2069}\u{FEFF}]/u;
+const HOSTILE = [
+  'Rename invoice\u{202E}fdp.exe',
+  'zero\u{200B}width\u{200D}join\u{FEFF}bom\u{2060}',
+  'bell\u{0007} escape\u{001B}[31m nul\u{0000} del\u{007F}',
+  '\u{2066}isolate\u{2069} \u{202B}embed\u{202C}',
+  EVIL,
+].join('\n');
+
+function escapedOnly(html: string, strict = false): void {
+  expect(html).not.toMatch(strict ? HIDDEN : HIDDEN_IN_PROSE);
+  expect(html).toContain('<span class="esc" title="A hidden character, shown as its code">\\u{202E}</span>');
+  expect(html).toContain('\\u{200B}');
+  expect(html).toContain('\\u{7}');
+  expect(html).toContain('\\u{2066}');
+  noMarkup(html);
+}
+
+describe('hidden characters are shown as escapes, set apart', () => {
+  it('in the raw view (the card\'s "View raw")', () => {
+    const { body } = render(RawText, { props: { value: HOSTILE, testid: 'card-raw' } });
+    escapedOnly(body, true);
+    // The raw view also shows the joiner and the byte order mark, which prose keeps or hides.
+    expect(body).toContain('\\u{200D}');
+    expect(body).toContain('\\u{FEFF}');
+  });
+
+  it('in every card field', () => {
+    const card: Card = { ...evilCard, tool: HOSTILE, summary: HOSTILE, detail: { kind: 'error', text: HOSTILE }, raw: HOSTILE };
+    escapedOnly(render(CardItem, { props: { card } }).body);
+    for (const kind of ['text', 'list', 'diff'] as const) {
+      escapedOnly(render(CardItem, { props: { card: { ...card, detail: { kind, text: HOSTILE, items: [HOSTILE] } } } }).body);
+    }
+  });
+
+  it('in approvals, reasons, errors and undo reports', () => {
+    const task: TaskView = {
+      task: 't',
+      tab: 1,
+      state: 'failed',
+      reason: HOSTILE,
+      cards: [],
+      approval: {
+        calls: [
+          {
+            call_id: 'c1',
+            tool: HOSTILE,
+            summary: HOSTILE,
+            risk: 'overwrite',
+            reversible: true,
+            reason: HOSTILE,
+            effects: [
+              { op: 'move', from: HOSTILE, to: HOSTILE },
+              { op: 'overwrite', path: HOSTILE },
+            ],
+            preview: 'P'.repeat(43),
+            contents: { files: 1, folders: 0, bytes: 1, sample: [HOSTILE], more: 0, complete: false },
+          },
+        ],
+        decided: {},
+      },
+      undo: { pending: false, restored: 0, failed: [{ step: 1, path: HOSTILE, reason: HOSTILE }] },
+      error: HOSTILE,
+      updatedAt: 0,
+    };
+    const noop = (): void => undefined;
+    escapedOnly(render(TaskPanel, { props: { task, connected: true, decide: noop, stop: noop, undo: noop } }).body);
+  });
+
+  it('in safe text and paths on their own', () => {
+    escapedOnly(render(SafeText, { props: { value: HOSTILE } }).body);
+    escapedOnly(render(PathText, { props: { value: HOSTILE } }).body, true);
+  });
+
+  it('in messages from the app shown with the link state', () => {
+    const { body } = render(LinkStatusLine, {
+      props: { status: { kind: 'pairing_failed', reason: 'error', message: HOSTILE } },
+    });
+    escapedOnly(body);
+  });
+});
+
+describe('approval buttons', () => {
+  const call = {
+    call_id: 'c1',
+    tool: 'fs.write',
+    summary: 'Write a.txt',
+    risk: 'write' as const,
+    reversible: true,
+    reason: 'r',
+    effects: [{ op: 'write' as const, path: 'C:/a.txt' }],
+    preview: 'P'.repeat(43),
+  };
+  const noop = (): void => undefined;
+  const html = (risk: 'write' | 'overwrite' | 'delete'): string =>
+    render(TaskPanel, {
+      props: {
+        task: {
+          task: 't',
+          tab: 1,
+          state: 'waiting_approval',
+          reason: null,
+          cards: [],
+          approval: { calls: [{ ...call, risk }, { ...call, call_id: 'c2' }], decided: {} },
+          undo: null,
+          error: null,
+          updatedAt: 0,
+        },
+        connected: true,
+        decide: noop,
+        stop: noop,
+        undo: noop,
+      },
+    }).body;
+
+  it('a write is allowed with one press; deletes and overwrites need a hold, for one call and for all', () => {
+    expect(html('write')).not.toContain('data-hold');
+    for (const risk of ['delete', 'overwrite'] as const) {
+      const b = html(risk);
+      expect(b).toMatch(/data-testid="allow-call" data-hold="true"/);
+      expect(b).toMatch(/data-testid="allow-all" data-hold="true"/);
+      expect(b).toContain(risk === 'delete' ? 'Hold to delete' : 'Hold to replace file');
+    }
+  });
+});
+
 describe('panel text helpers', () => {
   it('tags diff lines', () => {
     expect(diffLines('+a\n-b\n c\n+++ x\n--- y').map((d) => d.kind)).toEqual(['add', 'del', 'ctx', 'ctx', 'ctx']);
   });
 
   it('describes every link state and pairing failure in words', () => {
-    expect(linkStatusText({ kind: 'app_not_running', retryInMs: 1500 })).toContain('not running');
-    expect(linkStatusText({ kind: 'pairing_failed', reason: 'bad_code', message: '' })).toContain('code is wrong');
+    expect(linkStatusText({ kind: 'app_not_found', retryInMs: 1500, found: 'nothing' })).toBe(
+      'The paired Galamay app was not found. Is it running? Trying again in 2 s.',
+    );
+    expect(linkStatusText({ kind: 'app_not_found', retryInMs: 1500, found: 'other_app' })).toContain('not the one this browser is paired with');
+    expect(linkStatusText({ kind: 'disconnected', retryInMs: 500, found: 'needs_update' })).toContain('needs an update');
+    expect(linkStatusText({ kind: 'old_pairing' })).toContain('Pair this browser with the app again');
+    expect(linkStatusText({ kind: 'pairing_failed', reason: 'bad_code', message: '' })).toContain('code was not accepted');
+    for (const r of ['bad_code', 'pairing_closed', 'app_not_running', 'needs_update', 'interrupted']) {
+      expect(pairFailureText(r, 'not this')).not.toBe('not this');
+    }
     expect(pairFailureText('pairing_closed', '')).toContain('Start pairing again');
     expect(pairFailureText('error', 'engine says no')).toBe('engine says no');
+  });
+});
+
+describe('folder contents in an approval', () => {
+  const text = (html: string): string => html.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+
+  it('shows counts, size, the sample, how many more, and nothing about a limit when complete', () => {
+    const { body } = render(FolderContents, {
+      props: { contents: { files: 214, folders: 3, bytes: 52_428_800, sample: ['a.txt', 'sub/b.txt'], more: 215, complete: true } },
+    });
+    expect(body).toContain('data-complete="true"');
+    expect(text(body)).toContain('Inside this folder: 214 files and 3 folders, 50 MB (52,428,800 bytes) in all.');
+    expect(body.match(/data-testid="contents-entry"/g)).toHaveLength(2);
+    expect(text(body)).toContain('and 215 more entries not listed here.');
+    expect(body).not.toContain('contents-incomplete');
+  });
+
+  it('says plainly when the count stopped at the limit', () => {
+    const { body } = render(FolderContents, {
+      props: { contents: { files: 100_000, folders: 0, bytes: 1, sample: [], more: 99_999, complete: false } },
+    });
+    expect(body).toContain('data-complete="false"');
+    expect(text(body)).toContain('Inside this folder: at least 100,000 files and 0 folders, 1 byte in all.');
+    expect(text(body)).toContain('The count stopped early, at the limit of 100,000 entries');
+    expect(text(body)).toContain('and 99,999 more entries.');
+  });
+
+  it('escapes sample entries like every other path', () => {
+    const { body } = render(FolderContents, {
+      props: { contents: { files: 1, folders: 0, bytes: 0, sample: [HOSTILE], more: 0, complete: true } },
+    });
+    escapedOnly(body, true);
+    expect(body).not.toContain('contents-more');
+  });
+
+  it('sits under the delete or move effect of the call', () => {
+    const call: CallPreview = {
+      call_id: 'c1',
+      tool: 'fs.delete',
+      summary: 'Delete old',
+      risk: 'delete',
+      reversible: true,
+      reason: 'r',
+      effects: [{ op: 'delete', path: '/home/u/old' }],
+      preview: 'P'.repeat(43),
+      contents: { files: 2, folders: 1, bytes: 2048, sample: ['x', 'y/z'], more: 1, complete: true },
+    };
+    const noop = (): void => undefined;
+    const { body } = render(TaskPanel, {
+      props: {
+        task: { task: 't', tab: 1, state: 'waiting_approval', reason: null, cards: [], approval: { calls: [call], decided: {} }, undo: null, error: null, updatedAt: 0 },
+        connected: true,
+        decide: noop,
+        stop: noop,
+        undo: noop,
+      },
+    });
+    expect(body).toMatch(/data-op="delete"[\s\S]*data-testid="effect-path"[\s\S]*data-testid="approval-contents"/);
+    expect(text(body)).toContain('2 files and 1 folder, 2 KB (2,048 bytes) in all.');
+  });
+
+  it('writes sizes with exact bytes', () => {
+    expect(bytesText(0)).toBe('0 bytes');
+    expect(bytesText(1)).toBe('1 byte');
+    expect(bytesText(1023)).toBe('1,023 bytes');
+    expect(bytesText(1536)).toBe('1.5 KB (1,536 bytes)');
+    expect(bytesText(5 * 1024 ** 3)).toBe('5 GB (5,368,709,120 bytes)');
+  });
+});
+describe('requests in parts and long undo reports', () => {
+  const noop = (): void => undefined;
+  const base = { task: 't', tab: 1, state: 'waiting_approval' as const, reason: null, cards: [], undo: null, error: null, updatedAt: 0 };
+  const c = (id: string): CallPreview => ({
+    call_id: id,
+    tool: 'fs.write',
+    summary: `Write ${id}`,
+    risk: 'write',
+    reversible: true,
+    reason: 'r',
+    effects: [{ op: 'write', path: `/tmp/${id}` }],
+    preview: 'P'.repeat(43),
+  });
+  const plain = (html: string): string => html.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+
+  it('says when more parts of the request are still coming, and stops saying it when all are in', () => {
+    const waiting = render(TaskPanel, {
+      props: { task: { ...base, approval: { calls: [c('c1'), c('c2')], decided: {}, parts: { of: 3, got: [1] } } }, connected: true, decide: noop, stop: noop, undo: noop },
+    }).body;
+    expect(waiting).toContain('data-testid="approval-parts"');
+    expect(plain(waiting)).toContain('1 of 3 parts have arrived');
+    expect(plain(waiting)).toContain('Allow the 2 changes shown so far');
+    expect(plain(waiting)).not.toContain('Allow all');
+    const all = render(TaskPanel, {
+      props: { task: { ...base, approval: { calls: [c('c1'), c('c2')], decided: {}, parts: { of: 2, got: [1, 2] } } }, connected: true, decide: noop, stop: noop, undo: noop },
+    }).body;
+    expect(all).not.toContain('approval-parts');
+    expect(plain(all)).toContain('Allow all 2 changes');
+  });
+
+  it('counts the failed steps the report does not list', () => {
+    const body = render(TaskPanel, {
+      props: {
+        task: { ...base, state: 'done', approval: null, undo: { pending: false, restored: 0, failed: [{ step: 1, path: '/a', reason: 'changed' }], moreFailed: 148 } },
+        connected: true,
+        decide: noop,
+        stop: noop,
+        undo: noop,
+      },
+    }).body;
+    expect(plain(body)).toContain('Could not undo 149 changes');
+    expect(plain(body)).toContain('and 148 more changes could not be undone.');
   });
 });

@@ -5,9 +5,10 @@
   "description": "Galamay browser extension (Manifest V3, Chrome and Edge)",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --threshold warning",
-    "lint": "eslint . --max-warnings 0",
-    "test": "vitest run",
+    "assets": "node scripts/sync-assets.ts",
+    "typecheck": "pnpm assets && tsc --noEmit -p tsconfig.json && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --threshold warning",
+    "lint": "pnpm assets && eslint . --max-warnings 0",
+    "test": "pnpm assets && vitest run",
     "build": "node scripts/build.ts --mode production",
     "build:dev": "node scripts/build.ts --mode development",
     "e2e": "node scripts/build.ts --mode development && playwright test",

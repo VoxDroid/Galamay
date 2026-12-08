@@ -3,13 +3,17 @@ import {
   LIMITS,
   parseEngineMessage,
   parseExtensionMessage,
+  isBadVersionAnswer,
   utf8Length,
   validateWireMessage,
 } from '../../src/shared/validate.ts';
 import { MAX_FRAME_BYTES } from '../../src/shared/protocol.ts';
 
 const frame = (o: unknown): string => JSON.stringify(o);
-const env = (type: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ v: 1, type, id: 'm1', ...extra });
+/** A 32-byte value in the wire form (43 base64url characters). */
+const B64 = 'A'.repeat(43);
+const B64B = `${'A'.repeat(42)}E`;
+const env = (type: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ v: 2, type, id: 'm1', ...extra });
 
 const card = {
   id: 't1:c1',
@@ -30,12 +34,17 @@ const call = {
   reversible: true,
   reason: 'Writes inside Documents',
   effects: [{ op: 'move', from: 'C:/a', to: 'C:/b' }],
+  preview: B64,
 };
+
+const CONTENTS = { files: 214, folders: 3, bytes: 52_428_800, sample: ['a.txt', 'sub/b.txt'], more: 215, complete: false };
 
 /** One valid example per engine message type. */
 const GOOD_ENGINE: Record<string, Record<string, unknown>> = {
-  paired: env('paired', { re: 'x1', token: 'tok_abc' }),
-  welcome: env('welcome', { re: 'x2', app_version: '1.2.3' }),
+  pair_challenge: env('pair_challenge', { re: 'x0', nonce: B64 }),
+  paired: env('paired', { re: 'x1', proof: B64, token: B64B }),
+  challenge: env('challenge', { re: 'x5', nonce: B64, proof: B64B }),
+  welcome: env('welcome', { re: 'x2', app_version: '1.2.3', path_style: 'windows' }),
   instructions: env('instructions', { tab: 12, text: '[galamay instructions]\n…\n[/galamay instructions]' }),
   send_text: env('send_text', { tab: 12, task: 't1', seq: 1, text: '[galamay results]\n…' }),
   cards: env('cards', { tab: 12, task: 't1', cards: [card] }),
@@ -48,14 +57,32 @@ const GOOD_ENGINE: Record<string, Record<string, unknown>> = {
 
 /** For each engine type: ways to break it, each of which must be rejected. */
 const BAD_ENGINE: Record<string, Array<[string, Record<string, unknown>]>> = {
+  pair_challenge: [
+    ['no re', { re: undefined }],
+    ['no nonce', { nonce: undefined }],
+    ['short nonce', { nonce: 'A'.repeat(42) }],
+    ['nonce with padding', { nonce: `${'A'.repeat(42)}=` }],
+    ['nonce in another spelling', { nonce: `${'A'.repeat(42)}B` }],
+  ],
   paired: [
     ['no re', { re: undefined }],
     ['token not a string', { token: 5 }],
     ['empty token', { token: '' }],
+    ['token of the wrong length', { token: 'tok_abc' }],
+    ['no proof', { proof: undefined }],
+    ['proof in standard base64', { proof: `${'A'.repeat(41)}+A` }],
+  ],
+  challenge: [
+    ['no re', { re: undefined }],
+    ['no proof', { proof: undefined }],
+    ['no nonce', { nonce: undefined }],
+    ['long proof', { proof: 'A'.repeat(44) }],
   ],
   welcome: [
     ['no re', { re: undefined }],
     ['app_version wrong type', { app_version: 1 }],
+    ['no path_style', { path_style: undefined }],
+    ['path_style unknown', { path_style: 'dos' }],
   ],
   instructions: [
     ['tab as string', { tab: '12' }],
@@ -89,6 +116,13 @@ const BAD_ENGINE: Record<string, Array<[string, Record<string, unknown>]>> = {
     ['effect without op', { calls: [{ ...call, effects: [{ from: 'a' }] }] }],
     ['call is a string', { calls: ['c1'] }],
     ['more than 50 calls', { calls: Array.from({ length: 51 }, (_, i) => ({ ...call, call_id: `c${i}` })) }],
+    ['call without preview', { calls: [{ ...call, preview: undefined }] }],
+    ['preview not in the wire form', { calls: [{ ...call, preview: 'abc' }] }],
+    ['contents with a negative count', { calls: [{ ...call, contents: { ...CONTENTS, files: -1 } }] }],
+    ['contents without complete', { calls: [{ ...call, contents: { ...CONTENTS, complete: undefined } }] }],
+    ['contents with 21 sample entries', { calls: [{ ...call, contents: { ...CONTENTS, sample: Array.from({ length: 21 }, (_, i) => `f${i}`) } }] }],
+    ['contents with an empty sample entry', { calls: [{ ...call, contents: { ...CONTENTS, sample: [''] } }] }],
+    ['contents sample not strings', { calls: [{ ...call, contents: { ...CONTENTS, sample: [1] } }] }],
   ],
   task_state: [
     ['state unknown', { state: 'sleeping' }],
@@ -123,8 +157,9 @@ describe('parseEngineMessage', () => {
     }
 
     it(`rejects ${type} with the wrong version`, () => {
-      expect(parseEngineMessage(frame({ ...msg, v: 2 })).ok).toBe(false);
-      expect(parseEngineMessage(frame({ ...msg, v: '1' })).ok).toBe(false);
+      expect(parseEngineMessage(frame({ ...msg, v: 1 })).ok).toBe(false);
+      expect(parseEngineMessage(frame({ ...msg, v: 3 })).ok).toBe(false);
+      expect(parseEngineMessage(frame({ ...msg, v: '2' })).ok).toBe(false);
     });
 
     it(`rejects ${type} with a bad id`, () => {
@@ -140,14 +175,15 @@ describe('parseEngineMessage', () => {
 
   it('rejects unknown types, extension-only types and non-objects', () => {
     expect(parseEngineMessage(frame(env('launch_missiles'))).ok).toBe(false);
-    expect(parseEngineMessage(frame(env('hello', { token: 't', ext_version: '1' }))).ok).toBe(false);
+    expect(parseEngineMessage(frame(env('hello', { nonce: B64, ext_version: '1' }))).ok).toBe(false);
+    expect(parseEngineMessage(frame(env('prove', { proof: B64 }))).ok).toBe(false);
     for (const v of ['null', '[]', '"x"', '42', 'true']) expect(parseEngineMessage(v).ok).toBe(false);
   });
 
   it('rejects frames that are not text, not JSON, or too large', () => {
     expect(parseEngineMessage(new ArrayBuffer(4)).ok).toBe(false);
     expect(parseEngineMessage(new Uint8Array([123, 125])).ok).toBe(false);
-    expect(parseEngineMessage('{"v":1,').ok).toBe(false);
+    expect(parseEngineMessage('{"v":2,').ok).toBe(false);
     expect(parseEngineMessage('').ok).toBe(false);
     const big = frame({ ...GOOD_ENGINE['send_text'], text: 'a'.repeat(MAX_FRAME_BYTES) });
     const r = parseEngineMessage(big);
@@ -165,7 +201,7 @@ describe('parseEngineMessage', () => {
 
   it('ignores unknown extra fields and copies only known ones', () => {
     const r = parseEngineMessage(
-      '{"v":1,"type":"send_text","id":"a","tab":1,"task":"t","seq":3,"text":"[galamay] hi","extra":{"x":1},"__proto__":{"polluted":true}}',
+      '{"v":2,"type":"send_text","id":"a","tab":1,"task":"t","seq":3,"text":"[galamay] hi","extra":{"x":1},"__proto__":{"polluted":true}}',
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
@@ -212,22 +248,26 @@ describe('parseEngineMessage', () => {
 
 /** One valid example per extension message type. */
 const GOOD_EXTENSION: Record<string, Record<string, unknown>> = {
-  pair: env('pair', { code: '123456' }),
-  hello: env('hello', { token: 'tok', ext_version: '0.1.0' }),
+  pair: env('pair', { nonce: B64 }),
+  pair_proof: env('pair_proof', { proof: B64 }),
+  hello: env('hello', { nonce: B64, ext_version: '0.1.0' }),
+  prove: env('prove', { proof: B64B }),
   chat_ready: env('chat_ready', { tab: 3, provider: 'mock', chat: 'c1-x_Y', state: 'ready' }),
   chat_closed: env('chat_closed', { tab: 3 }),
   user_message: env('user_message', { tab: 3, text: 'hi' }),
   assistant_done: env('assistant_done', { tab: 3, chat: 'c1-x_Y', turn: 1, text: 'done', complete: true }),
   delivery: env('delivery', { re: 'e4', ok: false, error: 'composer_not_empty' }),
-  decision: env('decision', { task: 't1', call_ids: ['c1', 'c2'], allow: true, remember: 'task' }),
+  decision: env('decision', { task: 't1', calls: [{ call_id: 'c1', preview: B64 }, { call_id: 'c2', preview: B64B }], allow: true, remember: 'task' }),
   stop: env('stop', { task: 't1' }),
   undo: env('undo', { task: 't1', step: 2 }),
   ping: env('ping'),
 };
 
 const BAD_EXTENSION: Record<string, Array<[string, Record<string, unknown>]>> = {
-  pair: [['code wrong type', { code: 123456 }]],
-  hello: [['no token', { token: undefined }]],
+  pair: [['no nonce', { nonce: undefined }], ['nonce wrong type', { nonce: 123456 }], ['nonce too short', { nonce: 'A'.repeat(42) }]],
+  pair_proof: [['no proof', { proof: undefined }], ['proof in the wrong form', { proof: '123456' }]],
+  hello: [['no nonce', { nonce: undefined }], ['nonce of the wrong length', { nonce: 'tok' }], ['no ext_version', { ext_version: undefined }]],
+  prove: [['no proof', { proof: undefined }], ['proof with padding', { proof: `${'A'.repeat(42)}=` }]],
   chat_ready: [
     ['state unknown', { state: 'sleepy' }],
     ['no provider', { provider: undefined }],
@@ -245,12 +285,22 @@ const BAD_EXTENSION: Record<string, Array<[string, Record<string, unknown>]>> = 
     ['complete wrong type', { complete: 'yes' }],
     ['no chat', { chat: undefined }],
     ['chat with a dot', { chat: 'c.1' }],
+    ['neither text nor oversize', { text: undefined }],
+    ['both text and oversize', { oversize: { chars: 200_000, limit: 170_000 } }],
+    ['oversize without a limit', { text: undefined, oversize: { chars: 200_000 } }],
   ],
   delivery: [['no re', { re: undefined }], ['ok wrong type', { ok: 1 }]],
-  decision: [['remember unknown', { remember: 'forever' }], ['empty call_ids', { call_ids: [] }]],
+  decision: [
+    ['remember unknown', { remember: 'forever' }],
+    ['empty calls', { calls: [] }],
+    ['the old call_ids', { calls: undefined, call_ids: ['c1'] }],
+    ['call without preview', { calls: [{ call_id: 'c1' }] }],
+    ['preview in the wrong form', { calls: [{ call_id: 'c1', preview: 'x' }] }],
+    ['the same call twice', { calls: [{ call_id: 'c1', preview: B64 }, { call_id: 'c1', preview: B64 }] }],
+  ],
   stop: [['no task', { task: undefined }]],
   undo: [['step negative', { step: -1 }]],
-  ping: [['bad version', { v: 0 }]],
+  ping: [['bad version', { v: 0 }], ['version 1', { v: 1 }]],
 };
 
 describe('parseExtensionMessage', () => {
@@ -273,7 +323,7 @@ describe('validateWireMessage', () => {
     const b = validateWireMessage(GOOD_EXTENSION['decision']);
     expect(a.ok && a.value.direction).toBe('engine');
     expect(b.ok && b.value.direction).toBe('extension');
-    expect(validateWireMessage({ v: 1, type: 'nope', id: '1' }).ok).toBe(false);
+    expect(validateWireMessage({ v: 2, type: 'nope', id: '1' }).ok).toBe(false);
   });
 });
 
@@ -282,5 +332,74 @@ describe('utf8Length', () => {
     for (const s of ['', 'abc', 'é', '€', '\u{1F600}', 'a\u{1F600}b€', '\ud800', '\udc00x']) {
       expect(utf8Length(s)).toBe(new TextEncoder().encode(s).length);
     }
+  });
+});
+
+describe('version 2 details', () => {
+  it('accepts an approval with folder contents and keeps them', () => {
+    const r = parseEngineMessage(frame(env('approval', { tab: 1, task: 't', calls: [{ ...call, contents: CONTENTS }] })));
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    if (r.ok && r.value.type === 'approval') expect(r.value.calls[0]?.contents).toEqual(CONTENTS);
+  });
+
+  it('accepts an assistant_done that reports an oversize reply without its text', () => {
+    const r = parseExtensionMessage(
+      frame(env('assistant_done', { tab: 3, chat: 'c1', turn: 2, complete: true, oversize: { chars: 170_001, limit: 170_000 } })),
+    );
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+  });
+
+  it('recognises a bad_version answer from either version', () => {
+    expect(isBadVersionAnswer(frame({ v: 1, id: 'e1', type: 'error', code: 'bad_version', message: 'v must be 1' }))).toBe(true);
+    expect(isBadVersionAnswer(frame({ v: 3, id: 'e1', type: 'error', code: 'bad_version', message: '' }))).toBe(true);
+    expect(isBadVersionAnswer(frame({ v: 2, id: 'e1', type: 'error', code: 'unauthorized', message: '' }))).toBe(false);
+    expect(isBadVersionAnswer('not json')).toBe(false);
+  });
+
+  it('knows the error codes of version 2', () => {
+    for (const code of ['not_paired', 'preview_mismatch', 'unauthorized', 'bad_code', 'pairing_closed']) {
+      expect(parseEngineMessage(frame(env('error', { re: 'x', code, message: 'm' }))).ok).toBe(true);
+    }
+  });
+});
+describe('frame-size bounds (section 3)', () => {
+  it('accepts approval parts and checks part and parts together', () => {
+    const base = env('approval', { tab: 1, task: 't', calls: [call] });
+    const ok = parseEngineMessage(frame({ ...base, part: 2, parts: 3 }));
+    expect(ok.ok, ok.ok ? '' : ok.error).toBe(true);
+    if (ok.ok && ok.value.type === 'approval') expect([ok.value.part, ok.value.parts]).toEqual([2, 3]);
+    for (const bad of [{ part: 1 }, { parts: 2 }, { part: 1, parts: 1 }, { part: 0, parts: 2 }, { part: 3, parts: 2 }, { part: 1.5, parts: 2 }, { part: '1', parts: 2 }]) {
+      expect(parseEngineMessage(frame({ ...base, ...bad })).ok, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('limits a tool name to 64 characters, counted as characters', () => {
+    const approval = (tool: string): string => frame(env('approval', { tab: 1, task: 't', calls: [{ ...call, tool }] }));
+    expect(parseEngineMessage(approval('t'.repeat(64))).ok).toBe(true);
+    expect(parseEngineMessage(approval('\u{1F600}'.repeat(64))).ok).toBe(true);
+    expect(parseEngineMessage(approval('t'.repeat(65))).ok).toBe(false);
+    expect(parseEngineMessage(frame(env('cards', { tab: 1, task: 't', cards: [{ ...card, tool: 't'.repeat(65) }] }))).ok).toBe(false);
+  });
+
+  it('limits a task_state reason and an error message to 2,000 characters', () => {
+    const ts = (reason: string): string => frame(env('task_state', { tab: 1, task: 't', state: 'failed', reason }));
+    expect(parseEngineMessage(ts('r'.repeat(2000))).ok).toBe(true);
+    expect(parseEngineMessage(ts('\u{1F600}'.repeat(2000))).ok).toBe(true);
+    expect(parseEngineMessage(ts('r'.repeat(2001))).ok).toBe(false);
+    const er = (message: string): string => frame(env('error', { code: 'internal', message }));
+    expect(parseEngineMessage(er('m'.repeat(2000))).ok).toBe(true);
+    expect(parseEngineMessage(er('m'.repeat(2001))).ok).toBe(false);
+  });
+
+  it('takes an undo_report with more_failed, at most 100 listed steps, and never more_failed 0', () => {
+    const failure = { step: 1, path: 'C:/x', reason: 'changed' };
+    const ur = (extra: Record<string, unknown>): string => frame(env('undo_report', { re: 'x', task: 't', restored: 0, failed: [failure], ...extra }));
+    const r = parseEngineMessage(ur({ more_failed: 148 }));
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    if (r.ok && r.value.type === 'undo_report') expect(r.value.more_failed).toBe(148);
+    expect(parseEngineMessage(ur({ more_failed: 0 })).ok).toBe(false);
+    expect(parseEngineMessage(ur({ more_failed: -1 })).ok).toBe(false);
+    expect(parseEngineMessage(ur({ failed: Array.from({ length: 100 }, () => failure) })).ok).toBe(true);
+    expect(parseEngineMessage(ur({ failed: Array.from({ length: 101 }, () => failure) })).ok).toBe(false);
   });
 });

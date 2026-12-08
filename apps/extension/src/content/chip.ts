@@ -1,15 +1,25 @@
 /**
- * A small status chip on the chat page: one word (idle, working, needs
- * approval, paused) and nothing else.
+ * A small status chip on the chat page: a glyph and one word (idle, working,
+ * needs approval, paused) and nothing else.
  *
  * It sits in a closed shadow root, so page scripts get `null` from
- * `shadowRoot` and page styles cannot reach inside. The only text it can
- * ever hold is one of `CHIP_WORDS`; anything else is refused. No local
- * content (cards, previews, file names, results) ever goes into it.
+ * `shadowRoot` and page styles cannot reach inside; its own styles are
+ * scoped to that root and cannot reach the page. The only text it can ever
+ * hold is one of `CHIP_WORDS`; anything else is refused. No local content
+ * (cards, previews, file names, results) ever goes into it.
+ *
+ * Its word is set in the design's text face, loaded from the extension's own
+ * files (the one web accessible resource, for the provider origins only)
+ * under a family name of its own. When the font cannot load, the chip falls
+ * back to the system face and stays readable.
  */
-import tokens from '../ui/tokens.css?inline';
+import tokens from '../generated/tokens.css?inline';
 import chipCss from './chip.css?inline';
+import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
+import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
 import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** Tokens normally sit on :root; here they go on the chip itself, out of the page's reach. */
 export function chipStyles(): string {
@@ -20,27 +30,48 @@ export function isChipWord(x: unknown): x is ChipWord {
   return typeof x === 'string' && (CHIP_WORDS as readonly string[]).includes(x);
 }
 
+/** The palette and glyph of each chip word, as in the side panel. */
+export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyof typeof CHIP_GLYPHS }>> = {
+  idle: { palette: 'waiting', glyph: 'waiting' },
+  working: { palette: 'running', glyph: 'running' },
+  'needs approval': { palette: 'approval', glyph: 'needs-approval' },
+  paused: { palette: 'paused', glyph: 'paused' },
+};
+
 /** How many times per window the chip puts itself back after the page removed it. */
 const REATTACH_LIMIT = 20;
 const REATTACH_WINDOW_MS = 10_000;
 
+export interface ChipOptions {
+  /** The extension URL of the chip's font; none in tests. */
+  fontUrl?: string | undefined;
+}
+
 export class StatusChip {
   private readonly win: Window & typeof globalThis;
+  private readonly fontUrl: string | undefined;
   private host: HTMLElement | null = null;
+  private chip: HTMLElement | null = null;
   private label: HTMLElement | null = null;
+  private path: SVGPathElement | null = null;
   private observer: MutationObserver | null = null;
+  private fontAdded = false;
   private reattached = 0;
   private windowStart = 0;
 
-  constructor(win: Window & typeof globalThis) {
+  constructor(win: Window & typeof globalThis, options: ChipOptions = {}) {
     this.win = win;
+    this.fontUrl = options.fontUrl;
   }
 
   /** Shows `word`. Returns false, and changes nothing, for anything that is not a chip word. */
   show(word: unknown): boolean {
     if (!isChipWord(word)) return false;
     this.ensure();
+    const look = CHIP_LOOK[word];
     if (this.label) this.label.textContent = word;
+    this.chip?.setAttribute('data-palette', look.palette);
+    this.path?.setAttribute('d', CHIP_GLYPHS[look.glyph]);
     return true;
   }
 
@@ -49,12 +80,32 @@ export class StatusChip {
     this.observer = null;
     this.host?.remove();
     this.host = null;
+    this.chip = null;
     this.label = null;
+    this.path = null;
+  }
+
+  /** Registers the chip's font with the page's font set, once, under the chip's own family name. */
+  private addFont(): void {
+    if (this.fontAdded || !this.fontUrl || typeof this.win.FontFace !== 'function') return;
+    this.fontAdded = true;
+    try {
+      const face = new this.win.FontFace(CHIP_FONT_FAMILY, `url("${this.fontUrl}") format("woff2")`, {
+        weight: '200 800',
+        style: 'normal',
+        display: 'swap',
+      });
+      this.win.document.fonts.add(face);
+      face.load().catch(() => undefined);
+    } catch {
+      // The system face is used instead.
+    }
   }
 
   private ensure(): void {
     const doc = this.win.document;
     if (!this.host) {
+      this.addFont();
       const host = doc.createElement('div');
       const root = host.attachShadow({ mode: 'closed' });
       try {
@@ -67,12 +118,27 @@ export class StatusChip {
         style.textContent = chipStyles();
         root.append(style);
       }
+      const chip = doc.createElement('span');
+      chip.className = 'chip';
+      chip.setAttribute('role', 'status');
+      const svg = doc.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('class', 'glyph');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('focusable', 'false');
+      const path = doc.createElementNS(SVG_NS, 'path');
+      path.setAttribute('fill', 'currentColor');
+      svg.append(path);
       const label = doc.createElement('span');
-      label.className = 'chip';
-      label.setAttribute('role', 'status');
-      root.append(label);
+      label.className = 'word';
+      chip.append(svg, label);
+      root.append(chip);
       this.host = host;
+      this.chip = chip;
       this.label = label;
+      this.path = path;
       this.observer = new this.win.MutationObserver(() => this.attach());
       this.observer.observe(doc, { childList: true, subtree: false });
       this.observer.observe(doc.documentElement, { childList: true, subtree: false });

@@ -97,10 +97,11 @@ test.describe('the full loop', () => {
     // Allow the move once, deny the delete for this task.
     await box.locator('[data-call-id="c1"]').getByTestId('allow-call').click();
     const d1 = await engine.waitFor('decision');
-    expect(d1).toMatchObject({ task: 't1', call_ids: ['c1'], allow: true, remember: 'once' });
+    expect(d1).toMatchObject({ task: 't1', allow: true, remember: 'once' });
+    expect(d1.calls.map((c) => c.call_id)).toEqual(['c1']);
     await box.getByTestId('remember-task').check();
     await box.locator('[data-call-id="c2"]').getByTestId('deny-call').click();
-    const d2 = await engine.waitFor('decision', (m) => m.call_ids[0] === 'c2');
+    const d2 = await engine.waitFor('decision', (m) => m.calls[0]?.call_id === 'c2');
     expect(d2).toMatchObject({ allow: false, remember: 'task' });
     await expect(panel.getByTestId('approval')).toHaveCount(0);
 
@@ -126,9 +127,18 @@ test.describe('the full loop', () => {
     const panel = await openPanel(context, extensionId, tab);
     engine.send({ type: 'task_state', tab, task: 't9', state: 'waiting_approval' });
     approval(engine, tab, 't9');
-    await panel.getByTestId('allow-all').click();
+    // The batch holds a delete: a click is not enough, the button must be held.
+    const all = panel.getByTestId('allow-all');
+    await expect(all).toHaveAttribute('data-hold', 'true');
+    await all.click();
+    await all.focus();
+    await panel.keyboard.press('Enter');
+    await panel.waitForTimeout(1000);
+    expect(engine.all('decision')).toHaveLength(0);
+    await all.click({ delay: 800 });
     const d = await engine.waitFor('decision');
-    expect(d).toMatchObject({ task: 't9', call_ids: ['c1', 'c2'], allow: true, remember: 'once' });
+    expect(d).toMatchObject({ task: 't9', allow: true, remember: 'once' });
+    expect(d.calls.map((c) => c.call_id)).toEqual(['c1', 'c2']);
     expect(engine.all('decision')).toHaveLength(1);
   });
 
