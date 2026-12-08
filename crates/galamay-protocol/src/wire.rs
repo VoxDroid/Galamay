@@ -343,6 +343,10 @@ pub enum ErrorCode {
     UnknownTask,
     /// A decided call's `preview` differs from the one it was offered with.
     PreviewMismatch,
+    /// Answers `decision`: a named call is no longer waiting for a decision
+    /// (decided already, on either surface), or the task has no approval
+    /// open. Nothing was decided.
+    NotWaiting,
     /// The engine is busy.
     Busy,
     /// An internal error.
@@ -363,6 +367,7 @@ impl ErrorCode {
             Self::UnknownTab => "unknown_tab",
             Self::UnknownTask => "unknown_task",
             Self::PreviewMismatch => "preview_mismatch",
+            Self::NotWaiting => "not_waiting",
             Self::Busy => "busy",
             Self::Internal => "internal",
         }
@@ -2592,6 +2597,7 @@ mod tests {
             ErrorCode::UnknownTab,
             ErrorCode::UnknownTask,
             ErrorCode::PreviewMismatch,
+            ErrorCode::NotWaiting,
             ErrorCode::Busy,
             ErrorCode::Internal,
         ];
@@ -2618,6 +2624,7 @@ mod tests {
                 "unknown_tab",
                 "unknown_task",
                 "preview_mismatch",
+                "not_waiting",
                 "busy",
                 "internal"
             ]

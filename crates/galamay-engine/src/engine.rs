@@ -368,7 +368,13 @@ impl Engine {
     /// [`CallPreview`](crate::CallPreview) the user was shown. Every call
     /// must be waiting for a decision in that task with exactly that token;
     /// otherwise nothing is decided, and a differing token gives
-    /// [`EngineError::PreviewMismatch`].
+    /// [`EngineError::PreviewMismatch`]. A call decided already, here or in
+    /// the extension, gives [`EngineError::Refused`].
+    ///
+    /// When calls of the approval are left undecided, the extension is sent
+    /// a new `approval` with only those calls and their unchanged previews,
+    /// and [`EngineEvent::ApprovalPending`](crate::EngineEvent) is emitted
+    /// with the same calls; a decision from the extension does the same.
     pub async fn decide(
         &self,
         task: &str,

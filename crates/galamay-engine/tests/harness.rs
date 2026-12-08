@@ -207,6 +207,11 @@ async fn decisions_can_come_in_parts_and_the_batch_runs_after_the_last() {
     assert_eq!(ap["calls"].as_array().unwrap().len(), 2);
     c.decide(&task, &["c1"], true, "once").await;
     c.card("c1", "waiting").await;
+    // The approval is sent again with only the call still waiting.
+    let left = c.approval(1).await;
+    assert_eq!(left["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(left["calls"][0]["call_id"], "c2");
+    assert_eq!(left["calls"][0]["preview"], ap["calls"][1]["preview"]);
     c.none_of("send_text").await;
     assert!(
         !env.path("A").exists(),
@@ -217,9 +222,9 @@ async fn decisions_can_come_in_parts_and_the_batch_runs_after_the_last() {
     assert_eq!(pending[0].calls.len(), 1);
     assert_eq!(pending[0].calls[0].call_id, "c2");
 
-    // Deciding c1 again is refused: it is no longer waiting.
+    // Deciding c1 again decides nothing: it is no longer waiting.
     let again = c.decide(&task, &["c1"], false, "once").await;
-    let e = c.error("bad_message").await;
+    let e = c.error("not_waiting").await;
     assert_eq!(e["re"], again.as_str());
 
     c.decide(&task, &["c2"], true, "once").await;
@@ -228,6 +233,244 @@ async fn decisions_can_come_in_parts_and_the_batch_runs_after_the_last() {
     assert_eq!(status_of(&text, "c1"), "ok");
     assert_eq!(status_of(&text, "c2"), "ok");
     assert!(env.path("A").is_dir() && env.path("B").is_dir());
+    env.stop().await;
+}
+
+/// The previews the desktop app is shown for `task`, by call id.
+async fn app_previews(env: &Env, task: &str) -> Vec<(String, Bytes32)> {
+    env.engine()
+        .pending_approvals()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.task == task)
+        .flat_map(|p| p.calls)
+        .map(|c| (c.call_id, c.preview))
+        .collect()
+}
+
+fn pending_ids(e: &EngineEvent) -> Option<(String, Vec<String>)> {
+    match e {
+        EngineEvent::ApprovalPending { task, calls, .. } => Some((
+            task.clone(),
+            calls.iter().map(|c| c.call_id.clone()).collect(),
+        )),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn calls_decided_in_the_app_are_withdrawn_from_the_extension() {
+    let mut env = Env::new().await;
+    env.put("a.txt", "a");
+    env.put("b.txt", "b");
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "m1", "tool": "fs.mkdir", "args": {"path": env.at("New")}},
+            {"id": "mv1", "tool": "fs.move", "args": {"from": env.at("a.txt"), "to": env.at("New/a.txt")}},
+            {"id": "d1", "tool": "fs.delete", "args": {"path": env.at("b.txt")}}
+        ]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let task = task_of(&ap);
+    assert_eq!(ap["calls"].as_array().unwrap().len(), 3);
+    c.task_state("waiting_approval").await;
+    c.sync().await;
+    let _ = c.quiet(QUIET).await;
+
+    // The app allows m1 and mv1, with the previews it was shown.
+    let shown = app_previews(&env, &task).await;
+    let calls: Vec<DecidedCall> = shown
+        .iter()
+        .filter(|(id, _)| id != "d1")
+        .map(|(id, p)| DecidedCall {
+            call_id: id.clone(),
+            preview: *p,
+        })
+        .collect();
+    assert_eq!(calls.len(), 2);
+    env.engine()
+        .decide(&task, calls, true, Remember::Once)
+        .await
+        .unwrap();
+
+    // The extension gets the cards of the decided calls, then an approval
+    // with only d1, carrying the preview it was first offered with.
+    let got = c.quiet(QUIET).await;
+    let types: Vec<&str> = got.iter().map(|v| v["type"].as_str().unwrap()).collect();
+    assert_eq!(types, ["cards", "approval"], "{got:#?}");
+    let cards = got[0]["cards"].as_array().unwrap();
+    let mut decided: Vec<&str> = cards
+        .iter()
+        .map(|c| c["call_id"].as_str().unwrap())
+        .collect();
+    decided.sort_unstable();
+    assert_eq!(decided, ["m1", "mv1"]);
+    assert!(cards.iter().all(|c| c["status"] == "waiting"));
+    let left = &got[1];
+    assert_eq!(left["task"], task.as_str());
+    assert_eq!(left["tab"], 1);
+    assert!(left.get("part").is_none() && left.get("parts").is_none());
+    assert_eq!(left["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(left["calls"][0]["call_id"], "d1");
+    assert_eq!(left["calls"][0]["preview"], ap["calls"][2]["preview"]);
+    assert_eq!(left["calls"][0], ap["calls"][2]);
+    // The app is told the same.
+    let ev = env
+        .event(|e| pending_ids(e).is_some_and(|(_, ids)| ids == ["d1"]))
+        .await;
+    assert_eq!(pending_ids(&ev).unwrap().0, task);
+
+    // The extension's Deny of m1, sent before it saw that, decides nothing
+    // and is answered with a code it can word plainly.
+    let late = c.decide(&task, &["m1"], false, "once").await;
+    let e = c.error("not_waiting").await;
+    assert_eq!(e["re"], late.as_str());
+    assert!(e["message"].as_str().unwrap().contains("m1"), "{e}");
+    c.none_of("cards").await;
+    let still = app_previews(&env, &task).await;
+    assert_eq!(still.len(), 1);
+    assert_eq!(still[0].0, "d1");
+    // A decision that mixes the late call with the waiting one decides
+    // neither.
+    c.decide(&task, &["m1", "d1"], false, "once").await;
+    c.error("not_waiting").await;
+    assert_eq!(app_previews(&env, &task).await.len(), 1);
+
+    // Deciding the last call runs the step as decided.
+    c.decide(&task, &["d1"], false, "once").await;
+    c.task_state("running").await;
+    env.event(|e| matches!(e, EngineEvent::ApprovalClosed { task: t } if *t == task))
+        .await;
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "m1"), "ok");
+    assert_eq!(status_of(&text, "mv1"), "ok");
+    assert_eq!(status_of(&text, "d1"), "denied");
+    assert!(env.path("New/a.txt").exists() && env.path("b.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn calls_decided_in_the_extension_are_withdrawn_from_the_app() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
+            {"id": "c2", "tool": "fs.mkdir", "args": {"path": env.at("B")}}
+        ]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    env.event(|e| pending_ids(e).is_some_and(|(_, ids)| ids == ["c1", "c2"]))
+        .await;
+    let shown = app_previews(&env, &task).await;
+    assert_eq!(shown.len(), 2);
+    assert_eq!((shown[0].0.as_str(), shown[1].0.as_str()), ("c1", "c2"));
+
+    // The extension allows c1: the app is told only c2 still waits, with
+    // the preview it already shows.
+    c.decide(&task, &["c1"], true, "once").await;
+    let ev = env
+        .event(|e| matches!(e, EngineEvent::ApprovalPending { .. }))
+        .await;
+    let EngineEvent::ApprovalPending { task: t, calls, .. } = ev else {
+        unreachable!()
+    };
+    assert_eq!(t, task);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].call_id, "c2");
+    assert_eq!(calls[0].preview, shown[1].1);
+    assert_eq!(app_previews(&env, &task).await, vec![shown[1].clone()]);
+
+    // The app's answer for c1, made before it saw that, decides nothing.
+    let e = env
+        .engine()
+        .decide(
+            &task,
+            vec![DecidedCall {
+                call_id: "c1".into(),
+                preview: shown[0].1,
+            }],
+            false,
+            Remember::Once,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(e, EngineError::Refused(_)), "{e}");
+    assert!(e.to_string().contains("no longer waiting"), "{e}");
+    c.card("c1", "waiting").await;
+    c.none_of("send_text").await;
+
+    // The app allows c2: the approval closes and the step runs.
+    env.engine()
+        .decide(
+            &task,
+            vec![DecidedCall {
+                call_id: "c2".into(),
+                preview: shown[1].1,
+            }],
+            true,
+            Remember::Once,
+        )
+        .await
+        .unwrap();
+    env.event(|e| matches!(e, EngineEvent::ApprovalClosed { task: t } if *t == task))
+        .await;
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok");
+    assert_eq!(status_of(&text_of(&st), "c2"), "ok");
+    assert!(env.path("A").is_dir() && env.path("B").is_dir());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_decision_after_the_approval_closed_is_not_waiting() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    let shown = app_previews(&env, &task).await;
+    // The app decides the only call; the extension's answer comes late.
+    env.engine()
+        .decide(
+            &task,
+            vec![DecidedCall {
+                call_id: "c1".into(),
+                preview: shown[0].1,
+            }],
+            true,
+            Remember::Once,
+        )
+        .await
+        .unwrap();
+    let late = c.decide(&task, &["c1"], false, "once").await;
+    let e = c.error("not_waiting").await;
+    assert_eq!(e["re"], late.as_str());
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok");
+    c.deliver(&st).await;
+
+    // So is one for a task that has ended.
+    c.reply(1, 2, "Done.").await;
+    c.task_state("done").await;
+    c.decide(&task, &["c1"], false, "once").await;
+    c.error("not_waiting").await;
     env.stop().await;
 }
 
@@ -621,7 +864,7 @@ async fn the_user_speaking_during_an_approval_cancels_the_batch() {
     c.task_state("running").await;
     c.none_of("send_text").await;
     c.decide(&task, &["c1"], true, "once").await;
-    c.error("bad_message").await;
+    c.error("not_waiting").await;
     assert!(!env.path("A").exists());
 
     // The task stays open for the next step.
@@ -1108,7 +1351,7 @@ async fn a_new_chat_in_the_same_tab_restarting_turns_at_one_runs_its_calls() {
     assert!(stopped["reason"].as_str().unwrap().contains("conversation"));
     assert!(env.engine().pending_approvals().await.unwrap().is_empty());
     c.decide(&old, &["c1"], true, "once").await;
-    c.error("bad_message").await;
+    c.error("not_waiting").await;
 
     // Turns start at 1 again, with the same call ids: they run.
     c.calls(

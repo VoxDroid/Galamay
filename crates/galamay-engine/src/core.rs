@@ -1261,40 +1261,58 @@ impl Core {
 
     /// Decides calls, each named with the preview token it was offered with
     /// (section 9, "Approval"). Every check passes before anything is
-    /// decided: an unknown or repeated call, a call not waiting, or a token
-    /// that differs from the offered one decides nothing.
+    /// decided: no call or a repeated call (`bad_message`), a call not
+    /// waiting or a task with no approval open (`not_waiting`), or a token
+    /// that differs from the offered one (`preview_mismatch`) decides
+    /// nothing.
+    ///
+    /// When calls are left undecided, both surfaces are told which: the
+    /// desktop app by [`EngineEvent::ApprovalPending`], the extension by an
+    /// `approval` with only those calls and their unchanged previews, so
+    /// neither keeps offering a call decided on the other.
     fn decide(
         &mut self,
         task_id: &str,
         calls: &[DecidedCall],
         allow: bool,
         remember: Remember,
-    ) -> Result<(), EngineError> {
+    ) -> Result<(), Undecided> {
         let Some(task) = self.tasks.get_mut(task_id) else {
-            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
+            return Err(Undecided {
+                code: ErrorCode::UnknownTask,
+                error: EngineError::UnknownTask(quoted(task_id, 64)),
+            });
         };
+        if calls.is_empty() {
+            return Err(Undecided::bad("The decision names no call."));
+        }
+        let mut seen = HashSet::new();
+        if let Some(d) = calls.iter().find(|d| !seen.insert(d.call_id.as_str())) {
+            return Err(Undecided::bad(format!(
+                "The decision names call `{}` twice.",
+                quoted(&d.call_id, 40)
+            )));
+        }
         if task.ended() {
-            return Err(EngineError::Refused("This task has ended.".into()));
+            return Err(Undecided::not_waiting(
+                "This task has ended; nothing was decided.",
+            ));
         }
         let approving = task.phase == Phase::Approving;
         let Some(batch) = task.batch.as_mut().filter(|_| approving) else {
-            return Err(EngineError::Refused(
-                "No approval is open for this task.".into(),
+            return Err(Undecided::not_waiting(
+                "No approval is open for this task; nothing was decided.",
             ));
         };
-        if calls.is_empty() {
-            return Err(EngineError::Refused("The decision names no call.".into()));
-        }
-        let mut seen = HashSet::new();
         let mut mismatch = None;
         for d in calls {
             let open = batch
                 .calls
                 .iter()
                 .find(|c| c.call.id.as_str() == d.call_id && c.offered && c.decision.is_none());
-            let Some(open) = open.filter(|_| seen.insert(d.call_id.as_str())) else {
-                return Err(EngineError::Refused(format!(
-                    "Call `{}` is not waiting for a decision in this task.",
+            let Some(open) = open else {
+                return Err(Undecided::not_waiting(format!(
+                    "Call `{}` is no longer waiting for a decision; nothing was decided.",
                     quoted(&d.call_id, 40)
                 )));
             };
@@ -1304,8 +1322,11 @@ impl Core {
             }
         }
         if let Some(call_id) = mismatch {
-            return Err(EngineError::PreviewMismatch {
-                call_id: quoted(&call_id, 40),
+            return Err(Undecided {
+                code: ErrorCode::PreviewMismatch,
+                error: EngineError::PreviewMismatch {
+                    call_id: quoted(&call_id, 40),
+                },
             });
         }
         let mut ids = Vec::new();
@@ -1334,13 +1355,9 @@ impl Core {
         if all_decided {
             self.set_state(task_id, TaskState::Running, None);
             self.start_run(task_id);
-        } else if let Some(task) = self.tasks.get(task_id) {
-            let calls = Self::undecided_previews(task);
-            self.shared.emit(EngineEvent::ApprovalPending {
-                task: task_id.to_owned(),
-                tab: task.tab,
-                calls,
-            });
+        } else {
+            // Whichever surface decided, the other learns what is left.
+            self.send_approval(task_id);
         }
         Ok(())
     }
@@ -1883,13 +1900,8 @@ impl Core {
                 allow,
                 remember,
             } => {
-                if let Err(e) = self.decide(&task, &calls, allow, remember) {
-                    let code = match e {
-                        EngineError::UnknownTask(_) => ErrorCode::UnknownTask,
-                        EngineError::PreviewMismatch { .. } => ErrorCode::PreviewMismatch,
-                        _ => ErrorCode::BadMessage,
-                    };
-                    self.reply_error(&re, code, e.to_string());
+                if let Err(u) = self.decide(&task, &calls, allow, remember) {
+                    self.reply_error(&re, u.code, u.error.to_string());
                 }
             }
             ExtensionMessage::Stop { task } => {
@@ -1932,7 +1944,7 @@ impl Core {
                 reply,
             } => {
                 let r = self.decide(&task, &calls, allow, remember);
-                let _ = reply.send(r);
+                let _ = reply.send(r.map_err(|u| u.error));
             }
             Api::StopTask { task, reply } => {
                 let r = self.stop_task(&task);
@@ -2082,6 +2094,33 @@ fn request_of(call: &Call) -> Request {
 /// user's own text).
 fn clip_plain(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// Why a decision decided nothing: the code of the `error` that answers a
+/// `decision` (section 3, "Error codes"), and the error the desktop app
+/// gets from [`crate::Engine::decide`].
+struct Undecided {
+    code: ErrorCode,
+    error: EngineError,
+}
+
+impl Undecided {
+    /// A decision that no state could make valid.
+    fn bad(message: impl Into<String>) -> Self {
+        Self {
+            code: ErrorCode::BadMessage,
+            error: EngineError::Refused(message.into()),
+        }
+    }
+
+    /// A decision overtaken by the task: what it names was decided already,
+    /// on either surface, or its approval closed.
+    fn not_waiting(message: impl Into<String>) -> Self {
+        Self {
+            code: ErrorCode::NotWaiting,
+            error: EngineError::Refused(message.into()),
+        }
+    }
 }
 
 /// Something the peer sent, quoted in an error: cut to `max` characters,

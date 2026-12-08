@@ -1463,13 +1463,13 @@ async fn a_decision_for_a_call_never_offered_is_refused() {
 
     // A call id that was never offered.
     c.decide(&a, &["c9"], true, "task").await;
-    c.error("bad_message").await;
+    c.error("not_waiting").await;
     // Another tab's call under this tab's task.
     c.decide(&a, &["k1"], true, "task").await;
-    c.error("bad_message").await;
+    c.error("not_waiting").await;
     // A mix of a real call and a fake one is refused as a whole.
     c.decide(&a, &["c1", "c9"], true, "task").await;
-    c.error("bad_message").await;
+    c.error("not_waiting").await;
     // A duplicate id.
     c.decide(&a, &["c1", "c1"], true, "task").await;
     c.error("bad_message").await;

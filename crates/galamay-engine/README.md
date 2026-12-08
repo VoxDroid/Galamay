@@ -44,7 +44,7 @@ engine.stop().await;                         // releases the data folder
 | `journal(task)` | The task's journal entries. |
 | `live_tasks()` | Tasks that are not ended, with state, goal and step count. |
 | `pending_approvals()` | Calls waiting for a decision, per task; each `CallPreview` carries its `preview` token and, for a folder, its `contents`. |
-| `decide(task, calls, allow, remember)` | Approves or denies calls, exactly like the extension's `decision`. `calls` are `DecidedCall { call_id, preview }`; a preview that is not the one of the call now waiting gives `EngineError::PreviewMismatch` and decides nothing. |
+| `decide(task, calls, allow, remember)` | Approves or denies calls, exactly like the extension's `decision`. `calls` are `DecidedCall { call_id, preview }`; a preview that is not the one of the call now waiting gives `EngineError::PreviewMismatch` and decides nothing; a call decided already (here or in the extension) gives `EngineError::Refused` and decides nothing. When calls are left undecided, the extension gets an `approval` with only those calls and `ApprovalPending` is emitted with the same calls; the same happens after a `decision` from the extension. |
 | `stop_task(task)` | Like the extension's stop button. |
 | `undo(task, step)` | Undoes a task or one step; an open task is stopped first. |
 | `stop()` | Closes the listener and every connection, lets a running call finish, releases the node. |
@@ -121,7 +121,7 @@ Then the engine's events, as they happen:
 | `unpaired` | |
 | `task` | `task`, `tab`, `state`, `reason` (when there is one), `goal` |
 | `cards` | `task`, `tab`, `cards` (section 3 `Card`s) |
-| `approval_pending` | `task`, `tab`, `calls` (section 3 `CallPreview`s still undecided) |
+| `approval_pending` | `task`, `tab`, `calls` (section 3 `CallPreview`s still undecided); sent again after each decision, from either side, that leaves calls undecided, and replaces the one before |
 | `approval_closed` | `task` |
 | `undo_report` | `task`, `restored`, `failed` |
 | `reply_ignored` | `tab`, `turn`, `reason` |

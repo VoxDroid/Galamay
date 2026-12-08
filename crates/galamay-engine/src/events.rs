@@ -79,7 +79,9 @@ pub enum EngineEvent {
         cards: Vec<Card>,
     },
     /// Calls wait for the user's approval. Answer with
-    /// [`crate::Engine::decide`] or in the extension.
+    /// [`crate::Engine::decide`] or in the extension. Sent again, with only
+    /// the calls still waiting, after every decision (from either) that
+    /// leaves some undecided; it replaces the one before for that task.
     ApprovalPending {
         /// The task.
         task: String,
