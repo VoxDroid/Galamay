@@ -2,16 +2,19 @@
  * Break it by killing things: galamayd hard-killed mid-batch and restarted on
  * the same data folder, the browser closed mid-approval and mid-typing, the
  * chat page reloaded at bad moments, the extension's service worker stopped
- * mid-task. Nothing may run twice, nothing may run unapproved, no byte may be
- * lost, and undo must still put everything back.
+ * mid-task, and replies reported again to a restarted galamayd. Nothing may
+ * run twice, nothing may run unapproved, no byte may be lost, and undo must
+ * still put everything back.
  */
 import path from 'node:path';
 import { existsSync } from 'node:fs';
-import { readdir, writeFile, mkdir } from 'node:fs/promises';
+import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { test, expect, mock, userSends, reply, parseResults, type Harness } from '../lib/harness.ts';
 import { snapshot, diff, fwd, noise, type Snapshot } from '../lib/files.ts';
 import { allowAll, press, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
+import { pairAs, wsOpen, openSession, type Ws } from '../lib/link.ts';
+import type { Json } from '../lib/galamayd.ts';
 
 async function makeFiles(dir: string, n: number): Promise<string[]> {
   const names: string[] = [];
@@ -386,4 +389,94 @@ test('the service worker is stopped while an approval waits and again mid-batch:
   expect(results).toHaveLength(2);
   expect(Object.values(statuses(parseResults(results[0]!))).every((s) => s === 'ok')).toBe(true);
   expect((await mock.sent(page)).filter((t) => t.includes('[galamay instructions]'))).toHaveLength(1);
+});
+
+/** Reads messages until one matches; fails on a close, an end or a timeout. */
+async function until(ws: Ws, what: string, pred: (m: Json) => boolean, timeoutMs = 20_000): Promise<Json> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const m = await ws.next(Math.max(1, deadline - Date.now()));
+    if (m.__) throw new Error(`waiting for ${what}: ${JSON.stringify(m)}; received ${JSON.stringify(ws.received.map((x) => x.type))}`);
+    if (pred(m)) return m;
+  }
+}
+
+test('a reply reported again after galamayd is killed and restarted is not acted on, with calls or malformed; a new reply is', async ({ h }) => {
+  // The test is the extension here: only a session of its own can report
+  // the same reply to a restarted engine on purpose.
+  await h.startEngine();
+  const origin = `chrome-extension://${'e'.repeat(32)}`;
+  const code = await h.engine.pairingCode();
+  const paired = await pairAs(await wsOpen(h.engine.port, { origin }), { port: h.engine.port, origin, code }, 'session');
+  expect(paired.last.type).toBe('welcome');
+  paired.ws.destroy();
+  const key = paired.keys!.linkKey;
+  const session = async (): Promise<Ws> => {
+    await expect.poll(async () => (await h.engine.cmd('status')).connected, { timeout: 10_000 }).toBe(false);
+    const ws = await openSession(h.engine.port, origin, key);
+    await until(ws, 'synced', (m) => m.type === 'synced');
+    ws.send({ type: 'chat_ready', tab: 1, provider: 'mock', chat: 'c1', state: 'ready' });
+    await until(ws, 'instructions', (m) => m.type === 'instructions');
+    return ws;
+  };
+  const dir = await h.folder('replayed');
+  await writeFile(path.join(dir, 'a.txt'), 'the first file');
+  await h.grant(dir);
+  const d = fwd(dir);
+  const withCalls = reply([
+    { id: 'l1', tool: 'fs.list', args: { path: d } },
+    { id: 'r1', tool: 'fs.read', args: { path: `${d}/a.txt` } },
+  ]);
+  const malformed = ['Reading it.', '', '```galamay', '{"calls": [{"id": "r2", "tool": "fs.read", "args": {"path": ', '```'].join('\n');
+  const done = (turn: number, text: string): Json => ({ type: 'assistant_done', tab: 1, chat: 'c1', turn, complete: true, text });
+
+  // Before the kill: a reply with calls runs them, a malformed one is answered with a note.
+  let ws = await session();
+  ws.send({ type: 'user_message', tab: 1, text: 'What is in there?' });
+  ws.send(done(1, withCalls));
+  const results = await until(ws, 'results', (m) => m.type === 'send_text');
+  expect(results.text).toMatch(/^\[galamay results\]/);
+  expect(statuses(parseResults(results.text as string))).toEqual({ l1: 'ok', r1: 'ok' });
+  ws.send({ type: 'delivery', re: results.id, ok: true });
+  ws.send(done(2, malformed));
+  const note = await until(ws, 'format note', (m) => m.type === 'send_text');
+  // The format error goes back as a result of no call, and nothing ran.
+  const unread = parseResults(note.text as string);
+  expect(statuses(unread)).toEqual({ '-': 'error' });
+  expect(unread.get('-')!.body).toMatch(/^Nothing was run\. Your tool call could not be read/);
+  ws.send({ type: 'delivery', re: note.id, ok: true });
+  const tasksBefore = h.engine.events((e) => e.event === 'task').length;
+  expect(tasksBefore).toBeGreaterThan(0);
+  const record = await readFile(path.join(h.dataDir, 'engine-calls.jsonl'), 'utf8');
+  // Keys of both replies and of both calls were written before the engine acted.
+  expect(record.trim().split('\n').length).toBeGreaterThanOrEqual(4);
+
+  // Killed and started again on the same data folder.
+  await h.engine.kill();
+  ws.destroy();
+  await h.restartEngine();
+  ws = await session();
+  const since = h.engine.mark();
+  const seen = ws.received.length;
+  // The same two replies, and the first reply's turn again with other text
+  // but the same call ids.
+  ws.send(done(1, withCalls));
+  ws.send(done(2, malformed));
+  ws.send(done(1, reply([{ id: 'l1', tool: 'fs.list', args: { path: `${d}/` } }], 'Once more.')));
+  await expect.poll(() => h.engine.events((e) => e.event === 'reply_ignored', since).length, { timeout: 10_000 }).toBe(3);
+  expect(await ws.next(3_000)).toEqual({ __: 'timeout' });
+  expect(ws.received.slice(seen)).toEqual([]);
+  expect(h.engine.events((e) => e.event === 'reply_ignored', since).map((e) => `${e.turn}: ${e.reason}`)).toEqual([
+    '1: The same reply was reported again.',
+    '2: The same reply was reported again.',
+    '1: Calls of this turn were already accepted; each call runs at most once.',
+  ]);
+  expect(h.engine.events((e) => e.event === 'task', since)).toEqual([]);
+
+  // A new reply in the same chat is acted on: nothing else was in the way.
+  ws.send(done(3, reply([{ id: 'l3', tool: 'fs.list', args: { path: d } }])));
+  const fresh = await until(ws, 'results of the new reply', (m) => m.type === 'send_text');
+  expect(statuses(parseResults(fresh.text as string))).toEqual({ l3: 'ok' });
+  expect(h.engine.events((e) => e.event === 'task', since).length).toBeGreaterThan(0);
+  ws.destroy();
 });

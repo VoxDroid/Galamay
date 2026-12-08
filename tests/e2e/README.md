@@ -109,7 +109,11 @@ skipped.
   mid-approval (the old `call_ids` form of `decide` is refused, a decision
   with the offered preview counts once); the browser closed while results are
   typed; the chat page reloaded mid-reply, mid-typing and right after a
-  reply; the service worker stopped during an approval and mid-batch.
+  reply; the service worker stopped during an approval and mid-batch; and,
+  with the test as the extension, replies reported again to a `galamayd`
+  that was killed and restarted (one with calls, a malformed one, and the
+  first turn again with other text but the same call ids): none is acted on
+  and nothing is answered, while a new reply in the same chat is.
 - `04-hostile-ai`: the same reply twice; a call block quoted in prose; two
   blocks; 50 and 51 calls; a write of 300 KB of UTF-8, as long as a reply
   may be; a 3 MB reply (not read, the AI
@@ -153,9 +157,15 @@ skipped.
     engine at its 10 seconds and the app is told `attempts` at that moment);
     `pair` beyond its rate (`busy` and 1013, the extension's wording, and no
     attempt counted: four wrong tags later the user's code still pairs); a
-    pairing cut between `paired` and `hello`, on the engine (closed, and left
-    silent past its 10 seconds: cause `unfinished`, nothing stored) and in the
-    extension (an engine that knows the code cuts the connection at `hello`:
+    `pair_share` sent after its code was replaced, or cancelled and a new
+    one opened (told `replaced` or `cancelled`, closed with 1008, and the
+    open code still takes four wrong tags and then pairs); a pairing cut
+    between `paired` and `hello`, on the engine (closed; left silent, closed
+    with a bare 1008 about 10 seconds after `paired`; a new code before the
+    `hello`, which is told `replaced`; a `hello` in time and the right
+    `prove` after the pending pairing's 10 seconds, which is told
+    `unfinished`, the app having been told at those 10 seconds; nothing
+    stored in any of them) and in the extension (an engine that knows the code cuts the connection at `hello`:
     "Pairing did not complete", the earlier key kept, the real engine's code
     untouched); a pairing cut after `prove` (the extension keeps both keys,
     and, while no engine answers, keeps them; the engine's next proof
@@ -191,7 +201,11 @@ skipped.
   `\u{202E}` next to a name with the real character; the task record after a
   kill and after an orderly stop; copying a folder; undo with 150 failures;
   a user message longer than a reply may be; a grant that would make the
-  instructions longer than 100,000 characters.
+  instructions longer than 100,000 characters; paths of thousands of
+  characters in a read error and in two refusals, each shown in 512
+  characters at most with its start, its end and its full length; and text
+  typed in the composer that only looks like the instruction block, with
+  the real block still put in front of it, once.
 
 No test is marked as expected to fail. A test that finds a product bug fails
 plainly; the assertion's message says what is wrong.

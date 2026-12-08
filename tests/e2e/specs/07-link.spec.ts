@@ -10,7 +10,8 @@
  *
  * Pairing (CPace): a program posing as the engine that completes the
  * exchange with a guessed code, a relay of pairing messages to the real
- * engine, five exchanges that never finish, `busy`, a pairing cut between
+ * engine, five exchanges that never finish, a share for a code replaced or
+ * cancelled after its `pair`, `busy`, a pairing cut between
  * `paired` and `hello`, one cut after `prove` (the extension's two keys),
  * pairing records of versions 1 and 2 on both sides, wrong codes, an expired
  * code, and the capture attempt of the link version 2 review: a flood that
@@ -833,6 +834,59 @@ test('five pairing exchanges that start and never finish void the code at once, 
   expect(await h.enginePairing()).toBeNull();
 });
 
+test('a pair_share for a code that was replaced or cancelled after its pair is refused with how that code ended, and costs the newer code no attempt', async ({ h }) => {
+  await h.startEngine();
+  const port = h.engine.port;
+  const origin = `chrome-extension://${'c'.repeat(32)}`;
+  const since = h.engine.mark();
+  /** `pair` under the open code, then `between()`, then a share made with `shareCode()`. */
+  const lateShare = async (between: () => Promise<unknown>, shareCode: () => string): Promise<{ answer: Json; close: number | 'no close frame' | null }> => {
+    const ws = await wsOpen(port, { origin });
+    const ne = nonce();
+    ws.send({ type: 'pair', nonce: b64(ne) });
+    const ch = await ws.next();
+    expect(ch.type).toBe('pair_challenge');
+    await between();
+    const party = new Cpace('extension', { code: shareCode(), origin, port, ne, ng: unb64(ch.nonce as string) });
+    ws.send({ type: 'pair_share', share: party.share });
+    const answer = await ws.next();
+    return { answer, close: await ws.waitClosed() };
+  };
+  // 1. The code is replaced between `pair` and `pair_share`; the share is made
+  //    with the new code, as an extension whose user typed the new one would.
+  await h.engine.pairingCode();
+  let code2 = '';
+  const replaced = await lateShare(async () => (code2 = await h.engine.pairingCode()), () => code2);
+  expect(replaced.answer).toMatchObject({ type: 'error', code: 'pairing_closed', cause: 'replaced' });
+  expect(replaced.close).toBe(1008);
+  // 2. The code is cancelled between `pair` and `pair_share`, and a new one
+  //    opened before the share arrives: the share is told `cancelled`.
+  let code3 = '';
+  const cancelled = await lateShare(
+    async () => {
+      expect(await h.engine.cmd('cancel_pairing')).toBe(true);
+      code3 = await h.engine.pairingCode();
+    },
+    () => code3,
+  );
+  expect(cancelled.answer).toMatchObject({ type: 'error', code: 'pairing_closed', cause: 'cancelled' });
+  expect(cancelled.close).toBe(1008);
+  expect(closedCauses(h, since)).toEqual(['replaced', 'cancelled']);
+  // 3. Neither share counted against the open code: it still takes four
+  //    failed attempts (a fifth would void it) and then pairs.
+  for (let i = 0; i < 4; i++) {
+    const run = await pairAs(await wsOpen(port, { origin }), { port, origin, code: otherCode(code3) }, 'pair_confirm');
+    expect(run.last, `wrong tag ${i + 1}`).toMatchObject({ type: 'error', code: 'bad_code' });
+    run.ws.destroy();
+  }
+  expect((await h.engine.cmd('status')).pairing_open).toBe(true);
+  const ok = await pairAs(await wsOpen(port, { origin }), { port, origin, code: code3 }, 'session');
+  expect(ok.last.type).toBe('welcome');
+  ok.ws.destroy();
+  await expect.poll(() => closedCauses(h, since), { timeout: 5_000 }).toEqual(['replaced', 'cancelled', 'paired']);
+  expect((await h.enginePairing()).link_key).toBe(Buffer.from(ok.keys!.linkKey).toString('hex'));
+});
+
 test('pair beyond its rate gets busy and 1013; busy counts no attempt, the extension says to wait, and the code still pairs afterwards', async ({ h }) => {
   test.setTimeout(180_000);
   await h.startEngine();
@@ -953,17 +1007,20 @@ test('a pairing cut between paired and hello leaves the earlier pairing in force
   expect(await sessionWith(high!, origin, run1.keys!.linkKey)).toEqual({ engineProofRight: false, answer: 'error unauthorized' });
   expect((await h.engine.cmd('status')).pairing_open).toBe(false);
 
-  // 2. On the engine: `paired`, then silence. The exchange runs past its 10
-  //    seconds and the engine closes the connection; the code ends as
-  //    `unfinished` at that moment and nothing is stored.
+  // 2. On the engine: `paired`, then silence. The pending pairing's 10
+  //    seconds and the exchange's 10 seconds both start at `paired`; with no
+  //    `hello` in that time the engine closes the connection with 1008 and
+  //    answers nothing. The code ends as `unfinished` and nothing is stored.
   const code2 = await h.engine.pairingCode();
-  const pairAt = Date.now();
   const run2 = await pairAs(await wsOpen(high!, { origin }), { port: high!, origin, code: code2 }, 'pair_confirm');
   expect(run2.last.type).toBe('paired');
+  const pairedAt2 = Date.now();
   expect(await run2.ws.waitClosed(20_000)).toBe(1008);
-  const silentFor = Date.now() - pairAt;
-  test.info().annotations.push({ type: 'timing', description: `silent connection after paired closed ${silentFor} ms after its pair` });
-  expect(silentFor).toBeLessThan(15_000);
+  const silentFor = Date.now() - pairedAt2;
+  test.info().annotations.push({ type: 'timing', description: `silent connection after paired closed ${silentFor} ms after paired` });
+  expect(silentFor).toBeGreaterThan(8_000);
+  expect(silentFor).toBeLessThan(13_000);
+  expect(run2.ws.received.map((m) => m.type)).toEqual(['pair_challenge', 'pair_reply', 'paired']);
   await expect.poll(() => closedCauses(h, since), { timeout: 2_000 }).toEqual(['unfinished', 'unfinished']);
   expect((await h.enginePairing()).link_key).toBe(before);
 
@@ -980,6 +1037,38 @@ test('a pairing cut between paired and hello leaves the earlier pairing in force
   await expect.poll(() => closedCauses(h, since), { timeout: 5_000 }).toEqual(['unfinished', 'unfinished', 'replaced', 'cancelled']);
   expect(h.engine.events((e) => e.event === 'paired', since)).toEqual([]);
   expect((await h.enginePairing()).link_key).toBe(before);
+
+  // 2c. On the engine: `paired`, a `hello` in time (it starts the exchange's
+  //     10 seconds again, not the pending pairing's), and the right `prove`
+  //     only after the pending pairing's 10 seconds: the pairing was dropped
+  //     at its 10 seconds, the app was told then, and the `prove` is told
+  //     `unfinished`.
+  const code2c = await h.engine.pairingCode();
+  const mark2c = h.engine.mark();
+  const run2c = await pairAs(await wsOpen(high!, { origin }), { port: high!, origin, code: code2c }, 'pair_confirm');
+  expect(run2c.last.type).toBe('paired');
+  const pairedAt2c = Date.now();
+  await sleep(7_000);
+  const ne2c = nonce();
+  run2c.ws.send({ type: 'hello', nonce: b64(ne2c), ext_version: '0.0.0-e2e' });
+  const ch2c = await run2c.ws.next();
+  expect(ch2c.type).toBe('challenge');
+  const ng2c = unb64(ch2c.nonce as string);
+  // The challenge proves with the pending key, so the pairing was still pending then.
+  expect(ch2c.proof).toBe(proof(run2c.keys!.linkKey, LABELS.linkEngine, high!, ne2c, ng2c));
+  const dropped = await h.engine.waitEvent((e) => e.event === 'pairing_closed', { since: mark2c, timeoutMs: 8_000 });
+  const droppedAfter = Date.now() - pairedAt2c;
+  test.info().annotations.push({ type: 'timing', description: `pending pairing with a hello in time dropped ${droppedAfter} ms after paired` });
+  expect(dropped.cause).toBe('unfinished');
+  expect(droppedAfter).toBeGreaterThan(9_000);
+  expect(droppedAfter).toBeLessThan(12_000);
+  run2c.ws.send({ type: 'prove', proof: proof(run2c.keys!.linkKey, LABELS.linkExtension, high!, ne2c, ng2c) });
+  expect(await run2c.ws.next()).toMatchObject({ type: 'error', code: 'pairing_closed', cause: 'unfinished' });
+  expect(await run2c.ws.waitClosed()).toBe(1008);
+  expect(closedCauses(h, since)).toEqual(['unfinished', 'unfinished', 'replaced', 'cancelled', 'unfinished']);
+  expect(h.engine.events((e) => e.event === 'paired', since)).toEqual([]);
+  expect((await h.enginePairing()).link_key).toBe(before);
+  expect(await sessionWith(high!, origin, run2c.keys!.linkKey)).toEqual({ engineProofRight: false, answer: 'error unauthorized' });
 
   // 3. In the extension: an engine on the earlier port that knows the code
   //    (as the real one would) answers `paired` with the right tag and the
@@ -999,9 +1088,9 @@ test('a pairing cut between paired and hello leaves the earlier pairing in force
   expect((await h.extLocal())['galamay.pairing']).toEqual({ version: 3, link_key: before });
   // It stopped there: the real engine's code was not tried.
   expect((await h.engine.cmd('status')).pairing_open).toBe(true);
-  expect(closedCauses(h, since)).toEqual(['unfinished', 'unfinished', 'replaced', 'cancelled']);
+  expect(closedCauses(h, since)).toEqual(['unfinished', 'unfinished', 'replaced', 'cancelled', 'unfinished']);
   expect(await h.engine.cmd('cancel_pairing')).toBe(true);
-  await expect.poll(() => closedCauses(h, since), { timeout: 5_000 }).toEqual(['unfinished', 'unfinished', 'replaced', 'cancelled', 'cancelled']);
+  await expect.poll(() => closedCauses(h, since), { timeout: 5_000 }).toEqual(['unfinished', 'unfinished', 'replaced', 'cancelled', 'unfinished', 'cancelled']);
 
   // Both sides go on with the earlier pairing.
   await h.waitConnected(60_000);
