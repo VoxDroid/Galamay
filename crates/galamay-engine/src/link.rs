@@ -345,8 +345,13 @@ enum Stage {
     PairOpen(Exchange),
     /// `pair_reply` sent; only `pair_confirm` (or `ping`) may follow.
     PairShared { serial: u64, keys: Box<Keys> },
-    /// `challenge` sent; only `prove` (or `ping`) may follow.
-    HelloChallenged { ex: Exchange, ext_version: String },
+    /// `challenge` sent; only `prove` (or `ping`) may follow. `pending`:
+    /// the challenge was made under this connection's pending `K`.
+    HelloChallenged {
+        ex: Exchange,
+        ext_version: String,
+        pending: bool,
+    },
     /// `welcome` sent: the session is open.
     Authed,
 }
@@ -385,14 +390,20 @@ struct Conn {
     attempt: OpenAttempt,
 }
 
-/// The attempt a connection's pairing exchange counted at `pair_share`,
-/// until the exchange ends with a right or wrong tag. If the connection ends
-/// first (closed by either side, by the 10-second exchange deadline, or by
-/// the engine stopping), the attempt fails then: an unfinished exchange is
-/// a failed attempt (section 2).
+/// What a connection's pairing exchange holds until it is over: the
+/// attempt counted at `pair_share` (until a right or wrong tag), then the
+/// pending pairing a right tag made (until the session exchange on the
+/// same connection confirms it). If the connection ends first (closed by
+/// either side, by the 10-second exchange deadline, or by the engine
+/// stopping), the attempt fails and the pending pairing is dropped then
+/// (section 2).
 struct OpenAttempt {
     shared: Arc<Shared>,
+    conn: u64,
     serial: Option<u64>,
+    /// The serial of the attempt whose pairing is pending on this
+    /// connection.
+    pending: Option<u64>,
 }
 
 impl OpenAttempt {
@@ -404,11 +415,25 @@ impl OpenAttempt {
         self.shared.report_pairing_ends();
         Some(failed)
     }
+
+    /// The pending pairing was not confirmed: it is dropped now.
+    fn drop_pending(&mut self) {
+        if self.pending.take().is_some() {
+            self.shared.pairing().drop_pending(self.conn);
+            self.shared.report_pairing_ends();
+        }
+    }
+
+    /// The connection is ending: whatever is still open ends with it.
+    fn end(&mut self) {
+        let _ = self.fail();
+        self.drop_pending();
+    }
 }
 
 impl Drop for OpenAttempt {
     fn drop(&mut self) {
-        let _ = self.fail();
+        self.end();
     }
 }
 
@@ -441,6 +466,17 @@ impl Conn {
             re,
             code,
             message: message.into(),
+            cause: None,
+        })
+    }
+
+    /// `pairing_closed`, with its message and cause.
+    fn closed(&self, re: MessageId, why: ClosedWhy) -> bool {
+        self.send(EngineMessage::Error {
+            re: Some(re),
+            code: ErrorCode::PairingClosed,
+            message: why.message().into(),
+            cause: Some(why.cause()),
         })
     }
 
@@ -530,8 +566,16 @@ impl Conn {
             (Stage::Fresh, ExtensionMessage::Hello { nonce, ext_version }) if !self.hello_used => {
                 self.on_hello(id, *nonce.bytes(), &ext_version)
             }
-            (Stage::HelloChallenged { ex, ext_version }, ExtensionMessage::Prove { proof }) => {
-                self.on_prove(id, &ex, proof.bytes(), &ext_version).await
+            (
+                Stage::HelloChallenged {
+                    ex,
+                    ext_version,
+                    pending,
+                },
+                ExtensionMessage::Prove { proof },
+            ) => {
+                self.on_prove(id, &ex, proof.bytes(), &ext_version, pending)
+                    .await
             }
             (Stage::Authed, m) => {
                 self.stage = Stage::Authed;
@@ -578,7 +622,7 @@ impl Conn {
         let query = self.shared.pairing().query(now);
         self.shared.report_pairing_ends();
         if let Err(why) = query {
-            return Self::keep(self.error(Some(id), ErrorCode::PairingClosed, why.message()));
+            return Self::keep(self.closed(id, why));
         }
         let ng = match new_nonce() {
             Ok(n) => n,
@@ -613,7 +657,7 @@ impl Conn {
         let attempt = match begun {
             Ok(a) => a,
             Err(why) => {
-                let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
+                let _ = self.closed(id, why);
                 return Flow::Close(PAIRING_FAILED);
             }
         };
@@ -669,8 +713,10 @@ impl Conn {
         }))
     }
 
-    /// `pair_confirm`: the extension's tag. Right pairs (the engine stores
-    /// `K` and answers with its own tag); wrong is a failed attempt.
+    /// `pair_confirm`: the extension's tag. Right makes the new `K` pending
+    /// for this connection and answers with the engine's tag; the session
+    /// exchange that follows on this connection confirms it. Wrong is a
+    /// failed attempt.
     fn on_pair_confirm(
         &mut self,
         id: MessageId,
@@ -689,57 +735,63 @@ impl Conn {
                     );
                 }
                 Some(Failed::Closed(why)) => {
-                    let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
+                    let _ = self.closed(id, why);
                 }
                 None => {
-                    let _ = self.error(
-                        Some(id),
-                        ErrorCode::PairingClosed,
-                        ClosedWhy::NoneActive.message(),
-                    );
+                    let _ = self.closed(id, ClosedWhy::NoneActive);
                 }
             }
             return Flow::Close(PAIRING_FAILED);
         }
         // The attempt ends here, paired or not.
         self.attempt.serial = None;
-        let done = self
-            .shared
-            .pairing()
-            .complete(serial, &self.origin, keys.link_key, now);
-        if matches!(done, Ok(Ok(()))) {
-            self.shared.emit(EngineEvent::Paired {
-                origin: self.origin.clone(),
-            });
-        }
+        let done =
+            self.shared
+                .pairing()
+                .complete(serial, self.id, &self.origin, keys.link_key, now);
         self.shared.report_pairing_ends();
         match done {
-            Ok(Ok(())) => {
-                self.set_phase(Phase::Idle);
+            Ok(()) => {
+                // Pending until the session exchange on this connection
+                // confirms it; still in an exchange, so never evicted.
+                self.attempt.pending = Some(serial);
+                self.set_phase(Phase::Exchange { since: now });
                 Self::keep(self.send(EngineMessage::Paired {
                     re: id,
                     confirm: Bytes64::new(keys.own_tag()),
                 }))
             }
-            Ok(Err(why)) => {
-                let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
+            Err(why) => {
+                let _ = self.closed(id, why);
                 Flow::Close(PAIRING_FAILED)
-            }
-            Err(e) => {
-                let _ = self.error(
-                    Some(id),
-                    ErrorCode::Internal,
-                    format!("Pairing did not finish: {e}"),
-                );
-                Flow::Close(INTERNAL)
             }
         }
     }
 
+    /// When this connection had a pending pairing that is gone by now (its
+    /// 10 seconds ran out, or the code was replaced or cancelled in the
+    /// app): how its code ended, for a `pairing_closed` answer. `None` when
+    /// it had none, or still has it.
+    fn pending_gone(&mut self) -> Option<ClosedWhy> {
+        let serial = self.attempt.pending?;
+        let now = self.shared.now();
+        let why = self.shared.pairing().pending_gone(serial, self.id, now);
+        self.shared.report_pairing_ends();
+        if why.is_some() {
+            self.attempt.pending = None;
+        }
+        why
+    }
+
     /// `hello`: answer with the engine's nonce and its proof of `K`, or
-    /// `not_paired`.
+    /// `not_paired`. A connection whose pending pairing is gone by now is
+    /// told how its code ended.
     fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str) -> Flow {
         self.hello_used = true;
+        if let Some(why) = self.pending_gone() {
+            let _ = self.closed(id, why);
+            return Flow::Close(PAIRING_FAILED);
+        }
         let ng = match new_nonce() {
             Ok(n) => n,
             Err(e) => {
@@ -759,12 +811,15 @@ impl Conn {
             ne,
             ng,
         };
-        let proof = {
+        // A connection whose pairing is pending proves under the new `K`;
+        // any other under the stored one.
+        let now = self.shared.now();
+        let (proof, pending) = {
             let pairing = self.shared.pairing();
-            if pairing.is_paired_with(&self.origin) {
-                pairing.engine_proof(&ex)
-            } else {
-                None
+            match pairing.pending_engine_proof(self.id, &ex, now) {
+                Some(p) => (Some(p), true),
+                None if pairing.is_paired_with(&self.origin) => (pairing.engine_proof(&ex), false),
+                None => (None, false),
             }
         };
         let Some(proof) = proof else {
@@ -781,10 +836,9 @@ impl Conn {
         self.stage = Stage::HelloChallenged {
             ex,
             ext_version: clip(ext_version, 64),
+            pending,
         };
-        self.set_phase(Phase::Exchange {
-            since: self.shared.now(),
-        });
+        self.set_phase(Phase::Exchange { since: now });
         Self::keep(self.send(EngineMessage::Challenge {
             re: id,
             nonce: Bytes32::new(ng),
@@ -792,19 +846,58 @@ impl Conn {
         }))
     }
 
-    /// `prove`: the extension's proof of `K`. Right opens the session.
+    /// `prove`: the extension's proof of `K`. Right opens the session. On a
+    /// connection whose pairing is pending, a right proof under the new `K`
+    /// first makes that pairing the stored one; a wrong one drops it.
     async fn on_prove(
         &mut self,
         id: MessageId,
         ex: &Exchange,
         proof: &[u8; 32],
         ext_version: &str,
+        pending: bool,
     ) -> Flow {
-        let ok = self
-            .shared
-            .pairing()
-            .check_extension_proof(proof, ex, &self.origin);
+        if pending && let Some(why) = self.pending_gone() {
+            let _ = self.closed(id, why);
+            return Flow::Close(PAIRING_FAILED);
+        }
+        let now = self.shared.now();
+        let ok = {
+            let pairing = self.shared.pairing();
+            if pending {
+                pairing.check_pending_proof(self.id, proof, ex, &self.origin, now)
+            } else {
+                pairing.check_extension_proof(proof, ex, &self.origin)
+            }
+        };
+        if ok && pending {
+            let promoted = self.shared.pairing().promote(self.id, now);
+            self.attempt.pending = None;
+            match promoted {
+                Ok(Some(p)) => {
+                    self.shared.emit(EngineEvent::Paired { origin: p.origin });
+                    self.shared.report_pairing_ends();
+                }
+                Ok(None) => {
+                    // Dropped in the meantime (its 10 seconds ran out).
+                    self.shared.report_pairing_ends();
+                    let _ = self.closed(id, ClosedWhy::Unfinished);
+                    return Flow::Close(PAIRING_FAILED);
+                }
+                Err(e) => {
+                    self.shared.report_pairing_ends();
+                    let _ = self.error(
+                        Some(id),
+                        ErrorCode::Internal,
+                        format!("Pairing did not finish: {e}"),
+                    );
+                    return Flow::Close(INTERNAL);
+                }
+            }
+        }
         if !ok {
+            // A pending pairing whose session proof is wrong is dropped.
+            self.attempt.drop_pending();
             let _ = self.error(
                 Some(id),
                 ErrorCode::Unauthorized,
@@ -898,7 +991,9 @@ async fn serve(
         hello_used: false,
         attempt: OpenAttempt {
             shared: shared.clone(),
+            conn: id,
             serial: None,
+            pending: None,
         },
     };
     let mut bucket = Bucket::new(shared.limits.rate_burst, shared.limits.rate_per_sec);
@@ -957,7 +1052,7 @@ async fn serve(
 
     // A pairing exchange that counted an attempt and did not finish fails
     // it now, so the code is void at once if that was its fifth failure.
-    let _ = conn.attempt.fail();
+    conn.attempt.end();
     if let Some(k) = close {
         // The close frame goes after everything already queued (for example
         // the `error` that explains it). A full queue means the peer does

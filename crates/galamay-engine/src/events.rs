@@ -47,7 +47,8 @@ pub enum EngineEvent {
         /// Why, for the app to word itself.
         cause: PairingClosedCause,
     },
-    /// An extension paired.
+    /// An extension paired: the session exchange confirmed the new key and
+    /// it is stored. Comes right before `pairing_closed` (cause `paired`).
     Paired {
         /// Its origin.
         origin: String,
@@ -149,4 +150,9 @@ pub enum PairingClosedCause {
     Cancelled,
     /// The right tag arrived, but the pairing record could not be written.
     Error,
+    /// The right tag arrived, but the extension did not confirm the new key
+    /// with the session exchange on the same connection: the connection
+    /// ended, the session proof was wrong, or 10 seconds passed. The
+    /// earlier pairing, if any, stays in force.
+    Unfinished,
 }

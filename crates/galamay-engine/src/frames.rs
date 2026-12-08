@@ -252,10 +252,16 @@ pub(crate) fn bounded(message: EngineMessage) -> EngineMessage {
             state,
             reason: reason.map(|r| clip(&r, MAX_NOTE_CHARS)),
         },
-        M::Error { re, code, message } => M::Error {
+        M::Error {
+            re,
+            code,
+            message,
+            cause,
+        } => M::Error {
             re,
             code,
             message: clip(&message, MAX_NOTE_CHARS),
+            cause,
         },
         other => other,
     }
@@ -292,8 +298,8 @@ mod tests {
     use galamay_protocol::parse::Call;
     use galamay_protocol::text::format_error_message;
     use galamay_protocol::wire::{
-        Bytes32, CardDetail, CardStatus, DetailKind, Effect, EffectOp, ErrorCode, FolderContents,
-        MessageId, Risk, TaskState, WireMessage as _, decode,
+        Bytes32, CardDetail, CardStatus, ClosedCause, DetailKind, Effect, EffectOp, ErrorCode,
+        FolderContents, MessageId, Risk, TaskState, WireMessage as _, decode,
     };
 
     use crate::mapping;
@@ -419,8 +425,9 @@ mod tests {
             },
             M::Error {
                 re: Some(re()),
-                code: ErrorCode::PreviewMismatch,
+                code: ErrorCode::PairingClosed,
                 message: String::new(),
+                cause: Some(ClosedCause::AllStarted),
             },
             M::Pong { re: re() },
         ];
@@ -677,8 +684,9 @@ mod tests {
             assert!(state.len() <= MAX_FRAME_BYTES);
             let error = frame(M::Error {
                 re: Some(worst_id()),
-                code: ErrorCode::Internal,
+                code: ErrorCode::PairingClosed,
                 message: rep(c, 1_000_000),
+                cause: Some(ClosedCause::AllStarted),
             });
             assert!(error.len() <= MAX_FRAME_BYTES);
             // The longest instruction block allowed.

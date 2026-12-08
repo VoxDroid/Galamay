@@ -380,11 +380,21 @@ impl Client {
         Ok((party, reply))
     }
 
-    /// The pairing exchange as the extension runs it (section 2): `pair`,
-    /// the share after a `pair_challenge`, the tag `Ta` after checking the
-    /// engine's share, and the link key kept only if the engine's tag `Tb`
-    /// is right.
+    /// Pairing as the extension runs it (section 2): the pairing exchange,
+    /// then the session exchange on the same connection, which confirms the
+    /// new key to the engine. Returns the key once `welcome` came.
     pub async fn pair(&mut self, port: u16, code: &str) -> Result<[u8; 32], ExchangeEnd> {
+        let k = self.pair_exchange(port, code).await?;
+        self.hello(port, &k).await?;
+        Ok(k)
+    }
+
+    /// The pairing exchange alone: `pair`, the share after a
+    /// `pair_challenge`, the tag `Ta` after checking the engine's share, and
+    /// the link key kept only if the engine's tag `Tb` is right. The engine
+    /// holds the key as pending until a session exchange on this connection
+    /// confirms it.
+    pub async fn pair_exchange(&mut self, port: u16, code: &str) -> Result<[u8; 32], ExchangeEnd> {
         let (party, reply) = self.pair_to_reply(port, code).await?;
         let Some(keys) = party.finish(&raw32(&reply["share"])) else {
             return Err(ExchangeEnd::BadEngineShare);

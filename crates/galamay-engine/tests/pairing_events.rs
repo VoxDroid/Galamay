@@ -62,6 +62,7 @@ async fn the_event_carries_a_cause_for_the_apps() {
         (PairingClosedCause::Replaced, "replaced"),
         (PairingClosedCause::Cancelled, "cancelled"),
         (PairingClosedCause::Error, "error"),
+        (PairingClosedCause::Unfinished, "unfinished"),
     ] {
         assert_eq!(serde_json::to_value(c).unwrap(), s);
     }
@@ -221,6 +222,7 @@ async fn an_exchange_running_when_the_others_fail_is_not_voided() {
         .send(json!({"type": "pair_confirm", "confirm": auth::encode_b64(&keys.ta)}))
         .await;
     assert_eq!(honest.answer_to(&id).await.unwrap()["type"], "paired");
+    honest.hello(port, &keys.link_key).await.unwrap();
     assert_eq!(closed_once(&mut env).await.0, PairingClosedCause::Paired);
     env.stop().await;
 }

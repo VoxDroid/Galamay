@@ -108,8 +108,8 @@ Then the engine's events, as they happen:
 | --- | --- |
 | `connection` | `connected`, `ext_version` (when connected) |
 | `pairing_opened` | `expires_in_secs` |
-| `pairing_closed` | `reason`, `cause`: `paired`, `attempts`, `expired`, `replaced`, `cancelled` or `error`; once per code, when it ends (`docs/protocol.md` section 2, "Attempts") |
-| `paired` | `origin` |
+| `pairing_closed` | `reason`, `cause`: `paired`, `unfinished`, `attempts`, `expired`, `replaced`, `cancelled` or `error`; once per code, when it ends (`docs/protocol.md` section 2, "Attempts" and "Pending pairing") |
+| `paired` | `origin`; only once the session exchange confirmed the new key and it is stored, right before `pairing_closed` with cause `paired` |
 | `unpaired` | |
 | `task` | `task`, `tab`, `state`, `reason` (when there is one), `goal` |
 | `cards` | `task`, `tab`, `cards` (section 3 `Card`s) |
@@ -198,7 +198,13 @@ details are noted.
   on average; beyond that it is closed with code 1008.
 - **Pairing.** While an extension is paired, only its origin can open the
   link, so another extension cannot pair until the user unpairs. Pairing
-  again from the same origin replaces the link key.
+  again from the same origin replaces the link key, but only once the new
+  key is confirmed: a right `pair_confirm` makes a pending pairing, held in
+  memory for that connection, and a session exchange on the same connection
+  within 10 seconds (`PAIRING_PENDING_TTL`) stores it. If the connection ends,
+  the proof is wrong, the 10 seconds pass or the engine stops first, the
+  pending key is dropped, the code ends as `unfinished`, and the earlier
+  pairing stays in force; `status()` shows a pairing only once it is stored.
 - **Conversations.** Each tab shows one `chat`. A `chat_ready` with a new
   `chat` ends the tab's open task with `stopped` and cancels its approval. An
   `assistant_done` whose `chat` is not the tab's current one gets `error`

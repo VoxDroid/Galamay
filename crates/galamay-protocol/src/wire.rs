@@ -266,7 +266,7 @@ pub struct InvalidMessageId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    /// `v` is not 2.
+    /// `v` is not 3.
     BadVersion,
     /// `type` is not known.
     UnknownType,
@@ -317,6 +317,35 @@ impl fmt::Display for ErrorCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// Why pairing is closed: the `cause` of an `error` with code
+/// `pairing_closed` (section 2, "Why pairing is closed"). The engine sends
+/// it with every `pairing_closed` and with no other error. A receiver that
+/// does not know a value words it as a code that no longer works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClosedCause {
+    /// No code is open on this engine.
+    NoneOpen,
+    /// The code's 120 seconds ran out.
+    Expired,
+    /// The code was replaced by a newer one in the app.
+    Replaced,
+    /// Pairing was cancelled in the app.
+    Cancelled,
+    /// An exchange paired with the code.
+    Used,
+    /// The code's five attempts all failed: it is void.
+    Attempts,
+    /// The code's five attempts have all been started; it takes no more.
+    AllStarted,
+    /// Another exchange's pairing with this code is finishing.
+    Finishing,
+    /// A pairing with this code got its right tag but was dropped before
+    /// its session exchange confirmed the new key: the code is used up.
+    Unfinished,
 }
 
 /// State of the chat page adapter (section 3, `AdapterState`).
@@ -915,6 +944,9 @@ pub enum EngineMessage {
         code: ErrorCode,
         /// Plain-language message.
         message: String,
+        /// Why pairing is closed; only with code `pairing_closed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<ClosedCause>,
     },
 }
 
@@ -1568,9 +1600,35 @@ mod tests {
             EngineMessage::Error {
                 re: None,
                 code: ErrorCode::Busy,
-                message: "later".into()
+                message: "later".into(),
+                cause: None,
             }
         );
+    }
+
+    #[test]
+    fn pairing_closed_carries_its_cause() {
+        let env = eng(
+            r#"{"v":3,"type":"error","id":"e1","re":"x1","code":"pairing_closed","message":"m","cause":"replaced"}"#,
+        )
+        .unwrap();
+        let EngineMessage::Error { cause, .. } = env.message else {
+            panic!("not an error");
+        };
+        assert_eq!(cause, Some(ClosedCause::Replaced));
+        for (c, s) in [
+            (ClosedCause::NoneOpen, "none_open"),
+            (ClosedCause::Expired, "expired"),
+            (ClosedCause::Replaced, "replaced"),
+            (ClosedCause::Cancelled, "cancelled"),
+            (ClosedCause::Used, "used"),
+            (ClosedCause::Attempts, "attempts"),
+            (ClosedCause::AllStarted, "all_started"),
+            (ClosedCause::Finishing, "finishing"),
+            (ClosedCause::Unfinished, "unfinished"),
+        ] {
+            assert_eq!(serde_json::to_value(c).unwrap(), s);
+        }
     }
 
     #[test]

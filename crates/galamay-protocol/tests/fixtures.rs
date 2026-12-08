@@ -134,6 +134,8 @@ fn optional_fields_appear_in_fixtures() {
     assert!(read("undo")["step"].is_number());
     assert!(read("task_state")["reason"].is_string());
     assert!(read("error")["re"].is_string());
+    assert!(read("error").get("cause").is_none());
+    assert_eq!(read("error.pairing_closed")["cause"], "replaced");
     assert!(read("approval")["calls"][1]["contents"].is_object());
     assert!(read("cards")["cards"][0]["paths"].is_array());
     let oversize = read("assistant_done.oversize");

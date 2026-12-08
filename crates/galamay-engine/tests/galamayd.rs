@@ -162,9 +162,14 @@ async fn galamayd_drives_a_whole_task_over_stdin_and_stdout() {
     assert_eq!(code.len(), 6);
     assert!(code.bytes().all(|b| b.is_ascii_digit()));
     let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
-    let token = c.pair(port, &code).await.unwrap();
-    assert_eq!(d.event("paired").await["origin"], ORIGIN);
+    let token = c.pair_exchange(port, &code).await.unwrap();
+    // The pairing is stored, and reported, once the session exchange on the
+    // same connection confirms the new key.
     let welcome = c.hello(port, &token).await.unwrap();
+    assert_eq!(d.event("paired").await["origin"], ORIGIN);
+    let closed = d.event("pairing_closed").await;
+    assert_eq!(closed["cause"], "paired");
+    assert_eq!(closed["reason"], "An extension paired.");
     assert_eq!(welcome["app_version"], env!("CARGO_PKG_VERSION"));
     // Both apps read the path style from the same source.
     let style = if cfg!(windows) { "windows" } else { "posix" };
@@ -297,8 +302,7 @@ async fn a_task_cut_off_by_a_crash_is_failed_after_the_restart() {
         .unwrap()
         .to_owned();
     let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
-    let token = c.pair(port, &code).await.unwrap();
-    c.hello(port, &token).await.unwrap();
+    c.pair(port, &code).await.unwrap();
     c.chat_ready(1).await;
     c.user(1, "Make a folder C").await;
     c.calls(

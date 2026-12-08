@@ -14,24 +14,33 @@
 //!   when its share is refused, its tag `Ta` is wrong, or its connection
 //!   ends before a right tag ([`Pairing::fail_attempt`]); the code is void
 //!   the moment five attempts have failed.
+//! - A right tag makes the new `K` *pending* ([`Pairing::complete`]): the
+//!   stored pairing, if any, stays in force, and the code takes no further
+//!   attempt. The pending `K` replaces it only when the session exchange on
+//!   the same connection succeeds with it ([`Pairing::promote`]): the
+//!   engine then writes the record (temporary file, flush, rename). If the
+//!   connection ends first, or [`PAIRING_PENDING_TTL`] passes, the pending `K` is
+//!   dropped ([`Pairing::drop_pending`]) and the code ends as `unfinished`.
+//!   A pending `K` lives in memory only and never survives a restart.
 //! - Every way a code ends goes through one function, which records why;
 //!   the engine reports each ended code once as the `pairing_closed` event
-//!   ([`Pairing::take_ended`]). An attempt whose tag is right pairs ([`Pairing::complete`]):
-//!   the engine stores `K` and the connection's `Origin`, writes the record
-//!   (temporary file, flush, rename) and voids the code.
+//!   ([`Pairing::take_ended`]).
 //! - Every attempt carries the serial number of the code it was counted
 //!   against, so an exchange begun under a code that was replaced, used or
-//!   voided since can neither pair nor count against the new code.
+//!   voided since can neither pair nor count against the new code, and is
+//!   told which of these happened.
 //!
 //! There is one pairing record. Pairing again replaces it. A record written
 //! by link version 1 or 2 is treated as no pairing, with a start warning.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use galamay_protocol::auth::{self, Label};
+use galamay_protocol::wire::ClosedCause;
 use serde::{Deserialize, Serialize};
 
 use crate::error::EngineError;
@@ -40,6 +49,10 @@ use crate::secure::{ct_eq, hex, pairing_code, unhex32};
 
 /// How long a pairing code is valid (section 2).
 pub const PAIRING_CODE_TTL: Duration = Duration::from_secs(120);
+
+/// How long a pending pairing waits for its session exchange after the
+/// right `pair_confirm` (section 2).
+pub const PAIRING_PENDING_TTL: Duration = Duration::from_secs(10);
 
 /// Attempts a code allows (section 2): at most this many are counted, and
 /// the code is void once this many have failed.
@@ -54,6 +67,13 @@ pub const PAIRING_FILE: &str = "pairing.json";
 
 /// The version of the pairing record this engine writes.
 const RECORD_VERSION: u32 = 3;
+
+/// Ended codes remembered, so that a late message of an exchange can be
+/// told how its code ended.
+const HISTORY: usize = 16;
+
+/// The reason given when a pending pairing is dropped.
+const UNFINISHED_REASON: &str = "The extension did not finish pairing: its connection ended, or it did not confirm the new key within 10 seconds. The earlier pairing, if any, stays in force.";
 
 /// The start warning for a record of an earlier link version.
 pub(crate) const OLD_RECORD_WARNING: &str = "The extension was paired with an earlier version of Galamay, whose pairing cannot be carried over. Pair the extension again: start pairing in the Galamay app and type the code into the extension.";
@@ -85,6 +105,14 @@ struct VersionOnly {
     version: u32,
 }
 
+/// A right tag's `K`, waiting for the session exchange on connection
+/// `conn` to confirm it.
+struct Pending {
+    conn: u64,
+    record: Record,
+    until: Duration,
+}
+
 struct ActiveCode {
     code: String,
     serial: u64,
@@ -92,9 +120,12 @@ struct ActiveCode {
     /// Attempts counted against the code: shares read. Never more than
     /// [`PAIRING_MAX_ATTEMPTS`].
     started: u32,
-    /// Counted attempts that ended without pairing: a refused share, a
+    /// Counted attempts that ended without a right tag: a refused share, a
     /// wrong tag, or an exchange that ended before a right tag.
     failed: u32,
+    /// The pairing a right tag made, until its session exchange confirms
+    /// it.
+    pending: Option<Pending>,
 }
 
 impl std::fmt::Debug for ActiveCode {
@@ -104,23 +135,35 @@ impl std::fmt::Debug for ActiveCode {
             .field("opened_at", &self.opened_at)
             .field("started", &self.started)
             .field("failed", &self.failed)
+            .field("pending", &self.pending.as_ref().map(|p| p.conn))
             .finish_non_exhaustive()
     }
 }
 
-/// Why a `pair`, `pair_share` or `pair_confirm` gets `pairing_closed`.
+/// Why a `pair`, `pair_share` or `pair_confirm` gets `pairing_closed`; each
+/// is sent as the error's `cause` (section 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClosedWhy {
-    /// No code is active (none was started, or it was used, cancelled,
-    /// replaced or voided).
+    /// No code is open here.
     NoneActive,
     /// The code is older than 120 seconds.
     Expired,
+    /// The code was replaced by a new one.
+    Replaced,
+    /// Pairing was cancelled in the app.
+    Cancelled,
+    /// Another exchange paired with the code (or tried to and did not
+    /// finish): it is used up.
+    Used,
+    /// The code's fifth attempt failed: the code is void.
+    Void,
     /// All five attempts of the code have been started; some are still
     /// running, so the code is not void yet, but it takes no new attempt.
     AllStarted,
-    /// This failure was the code's fifth: the code is void now.
-    Void,
+    /// A pairing with this code is waiting for its session exchange.
+    Finishing,
+    /// A pairing with this code got its right tag but did not finish.
+    Unfinished,
 }
 
 impl ClosedWhy {
@@ -132,12 +175,52 @@ impl ClosedWhy {
             Self::Expired => {
                 "The pairing code has expired. Start pairing in the Galamay app to get a new code."
             }
-            Self::AllStarted => {
-                "All five attempts with this code have been started. Start pairing in the Galamay app to get a new code."
+            Self::Replaced => {
+                "This code was replaced by a newer one. Type the code the Galamay app shows now."
+            }
+            Self::Cancelled => "Pairing was cancelled in the Galamay app.",
+            Self::Used => {
+                "This code has been used already. Start pairing in the Galamay app to get a new code."
             }
             Self::Void => {
                 "All five attempts with this code failed or were not finished, so the code is void. Start pairing in the Galamay app to get a new one."
             }
+            Self::AllStarted => {
+                "All five attempts with this code have been started. Start pairing in the Galamay app to get a new code."
+            }
+            Self::Finishing => {
+                "A pairing with this code is finishing. If it does not, start pairing in the Galamay app to get a new code."
+            }
+            Self::Unfinished => {
+                "A pairing with this code did not finish, so the code is used up. Start pairing in the Galamay app to get a new code."
+            }
+        }
+    }
+
+    /// The `cause` of the `pairing_closed` error.
+    pub(crate) fn cause(self) -> ClosedCause {
+        match self {
+            Self::NoneActive => ClosedCause::NoneOpen,
+            Self::Expired => ClosedCause::Expired,
+            Self::Replaced => ClosedCause::Replaced,
+            Self::Cancelled => ClosedCause::Cancelled,
+            Self::Used => ClosedCause::Used,
+            Self::Void => ClosedCause::Attempts,
+            Self::AllStarted => ClosedCause::AllStarted,
+            Self::Finishing => ClosedCause::Finishing,
+            Self::Unfinished => ClosedCause::Unfinished,
+        }
+    }
+
+    fn of(cause: PairingClosedCause) -> Self {
+        match cause {
+            PairingClosedCause::Paired => Self::Used,
+            PairingClosedCause::Unfinished => Self::Unfinished,
+            PairingClosedCause::Attempts => Self::Void,
+            PairingClosedCause::Expired => Self::Expired,
+            PairingClosedCause::Replaced => Self::Replaced,
+            PairingClosedCause::Cancelled => Self::Cancelled,
+            _ => Self::NoneActive,
         }
     }
 }
@@ -148,6 +231,13 @@ impl ClosedWhy {
 pub(crate) struct CodeEnded {
     pub cause: PairingClosedCause,
     pub reason: String,
+}
+
+/// A pending pairing that its session exchange confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Promoted {
+    /// The origin now paired.
+    pub origin: String,
 }
 
 /// The nonces and port of one exchange.
@@ -194,6 +284,7 @@ pub(crate) struct Pairing {
     next_serial: u64,
     record: Option<Record>,
     ended: Vec<CodeEnded>,
+    history: VecDeque<(u64, PairingClosedCause)>,
 }
 
 enum Loaded {
@@ -241,6 +332,7 @@ impl Pairing {
                 next_serial: 1,
                 record,
                 ended: Vec::new(),
+                history: VecDeque::new(),
             },
             warning,
         )
@@ -249,9 +341,29 @@ impl Pairing {
     /// Ends the active code, if any, for `cause`. The one place a code
     /// ends, so each code is reported exactly once.
     fn end(&mut self, cause: PairingClosedCause, reason: String) {
-        if self.active.take().is_some() {
+        if let Some(a) = self.active.take() {
+            if self.history.len() >= HISTORY {
+                self.history.pop_front();
+            }
+            self.history.push_back((a.serial, cause));
             self.ended.push(CodeEnded { cause, reason });
         }
+    }
+
+    /// How the code `serial` ended, as the answer to a late message of one
+    /// of its exchanges.
+    fn why_gone(&self, serial: u64) -> ClosedWhy {
+        if self.active.as_ref().is_some_and(|a| a.serial > serial) {
+            // Replaced, even if the history no longer holds it.
+            if let Some((_, c)) = self.history.iter().find(|(s, _)| *s == serial) {
+                return ClosedWhy::of(*c);
+            }
+            return ClosedWhy::Replaced;
+        }
+        self.history
+            .iter()
+            .find(|(s, _)| *s == serial)
+            .map_or(ClosedWhy::NoneActive, |(_, c)| ClosedWhy::of(*c))
     }
 
     /// The codes that ended since the last call, oldest first. The engine
@@ -261,16 +373,19 @@ impl Pairing {
         std::mem::take(&mut self.ended)
     }
 
-    /// Whether the active code is past its 120 seconds at `now`.
+    /// Whether the active code is past its 120 seconds at `now`. A code
+    /// whose pairing is pending is not: its right tag came in time, and the
+    /// pending pairing has its own deadline.
     fn expired(&self, now: Duration) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|a| now.saturating_sub(a.opened_at) >= PAIRING_CODE_TTL)
+        self.active.as_ref().is_some_and(|a| {
+            a.pending.is_none() && now.saturating_sub(a.opened_at) >= PAIRING_CODE_TTL
+        })
     }
 
     /// Starts pairing: a new code, valid from `now`. An earlier code ends
     /// (`replaced`, or `expired` if its time was already up), and exchanges
-    /// begun under it can no longer pair.
+    /// begun under it can no longer pair; a pairing pending under it is
+    /// dropped.
     pub(crate) fn start(&mut self, now: Duration) -> Result<String, EngineError> {
         let code = pairing_code()?;
         self.expire(now);
@@ -286,11 +401,13 @@ impl Pairing {
             opened_at: now,
             started: 0,
             failed: 0,
+            pending: None,
         });
         Ok(code)
     }
 
-    /// Ends the active code (`cancelled`). Returns whether one was active.
+    /// Ends the active code (`cancelled`), dropping a pairing pending under
+    /// it. Returns whether one was active.
     pub(crate) fn cancel(&mut self, now: Duration) -> bool {
         self.expire(now);
         let was = self.active.is_some();
@@ -301,16 +418,22 @@ impl Pairing {
         was
     }
 
-    /// Whether a code is active at `now`: started, not yet expired, used,
-    /// cancelled, replaced or void. A code whose five attempts have all been
-    /// started but are not all over still counts as open: one of them may
-    /// still pair. Each of them is over at the latest 10 seconds after it
-    /// began (section 2, "Limits").
+    /// Whether a code is open at `now`: started and not yet ended. A code
+    /// whose five attempts have all been started but are not all over, or
+    /// whose pairing is pending, still counts as open: it may still pair.
+    /// Each of those states lasts at most 10 seconds (section 2).
     pub(crate) fn is_open(&self, now: Duration) -> bool {
-        self.active.is_some() && !self.expired(now)
+        self.active.as_ref().is_some_and(|a| {
+            a.pending
+                .as_ref()
+                .map_or(now.saturating_sub(a.opened_at) < PAIRING_CODE_TTL, |p| {
+                    now < p.until
+                })
+        })
     }
 
-    /// Ends the code if its time is up (`expired`).
+    /// Ends the code if its time is up (`expired`), or if its pending
+    /// pairing was not confirmed in time (`unfinished`).
     pub(crate) fn expire(&mut self, now: Duration) {
         if self.expired(now) {
             self.end(
@@ -318,9 +441,17 @@ impl Pairing {
                 "The pairing code expired.".into(),
             );
         }
+        let late = self
+            .active
+            .as_ref()
+            .and_then(|a| a.pending.as_ref())
+            .is_some_and(|p| now >= p.until);
+        if late {
+            self.end(PairingClosedCause::Unfinished, UNFINISHED_REASON.into());
+        }
     }
 
-    /// The active code if it is still usable at `now`.
+    /// The active code if it is still usable at `now` for a new attempt.
     fn usable(&mut self, now: Duration) -> Result<&mut ActiveCode, ClosedWhy> {
         if self.expired(now) {
             self.expire(now);
@@ -333,6 +464,9 @@ impl Pairing {
     /// take an attempt, or why not. Never counts an attempt.
     pub(crate) fn query(&mut self, now: Duration) -> Result<(), ClosedWhy> {
         let a = self.usable(now)?;
+        if a.pending.is_some() {
+            return Err(ClosedWhy::Finishing);
+        }
         if a.started >= PAIRING_MAX_ATTEMPTS {
             return Err(ClosedWhy::AllStarted);
         }
@@ -346,6 +480,9 @@ impl Pairing {
     /// [`Self::complete`].
     pub(crate) fn begin_attempt(&mut self, now: Duration) -> Result<Attempt, ClosedWhy> {
         let a = self.usable(now)?;
+        if a.pending.is_some() {
+            return Err(ClosedWhy::Finishing);
+        }
         if a.started >= PAIRING_MAX_ATTEMPTS {
             return Err(ClosedWhy::AllStarted);
         }
@@ -356,19 +493,27 @@ impl Pairing {
         })
     }
 
+    /// The active code if attempt `serial` still counts against it, or how
+    /// its code ended.
+    fn of_serial(&mut self, serial: u64, now: Duration) -> Result<&mut ActiveCode, ClosedWhy> {
+        self.expire(now);
+        let live = self.active.as_ref().is_some_and(|a| a.serial == serial);
+        if !live {
+            return Err(self.why_gone(serial));
+        }
+        self.active.as_mut().ok_or(ClosedWhy::NoneActive)
+    }
+
     /// The attempt `serial` failed: its share was refused, its tag was
     /// wrong, or its exchange ended before a right tag (the connection
     /// closed, or ran past the 10 seconds of an exchange). The code is void
     /// (`attempts`) once five attempts have failed. An attempt of a code
-    /// that is gone changes nothing.
+    /// that is gone changes nothing; the answer says how it ended.
     pub(crate) fn fail_attempt(&mut self, serial: u64, now: Duration) -> Failed {
-        let a = match self.usable(now) {
+        let a = match self.of_serial(serial, now) {
             Ok(a) => a,
             Err(why) => return Failed::Closed(why),
         };
-        if a.serial != serial {
-            return Failed::Closed(ClosedWhy::NoneActive);
-        }
         a.failed += 1;
         if a.failed >= PAIRING_MAX_ATTEMPTS {
             self.end(
@@ -381,28 +526,120 @@ impl Pairing {
         Failed::BadCode
     }
 
-    /// The attempt `serial` confirmed: the extension's tag was right. Stores
-    /// `link_key` with `origin` (replacing any earlier pairing) and ends the
-    /// code (`paired`). `Ok(Err(why))` when the code was replaced, used,
-    /// cancelled, voided or expired since the attempt began: nothing is
-    /// stored. If the record cannot be written, the code ends too (`error`).
+    /// The attempt `serial` confirmed on connection `conn`: the
+    /// extension's tag was right. The new `K` becomes pending for `conn`
+    /// until [`PAIRING_PENDING_TTL`] after `now`; the stored pairing is untouched.
+    /// `Err(why)` when the code was replaced, used, cancelled, voided or
+    /// expired since the attempt began, or another right tag is pending.
     pub(crate) fn complete(
         &mut self,
         serial: u64,
+        conn: u64,
         origin: &str,
         link_key: [u8; 32],
         now: Duration,
-    ) -> Result<Result<(), ClosedWhy>, EngineError> {
-        match self.usable(now) {
-            Ok(a) if a.serial == serial => {}
-            Ok(_) => return Ok(Err(ClosedWhy::NoneActive)),
-            Err(why) => return Ok(Err(why)),
+    ) -> Result<(), ClosedWhy> {
+        let a = self.of_serial(serial, now)?;
+        if a.pending.is_some() {
+            return Err(ClosedWhy::Finishing);
         }
-        let record = Record {
-            origin: origin.to_owned(),
-            link_key,
+        a.pending = Some(Pending {
+            conn,
+            record: Record {
+                origin: origin.to_owned(),
+                link_key,
+            },
+            until: now.saturating_add(PAIRING_PENDING_TTL),
+        });
+        Ok(())
+    }
+
+    /// The pending `K` of connection `conn`, if it has one in time.
+    fn pending_of(&self, conn: u64, now: Duration) -> Option<&Record> {
+        self.active
+            .as_ref()
+            .and_then(|a| a.pending.as_ref())
+            .filter(|p| p.conn == conn && now < p.until)
+            .map(|p| &p.record)
+    }
+
+    /// `None` while connection `conn` still holds the pending pairing that
+    /// attempt `serial` made; otherwise how its code ended (its 10 seconds
+    /// ran out, which ends it now, or it was replaced or cancelled in the
+    /// app). Report the ends after calling this.
+    pub(crate) fn pending_gone(
+        &mut self,
+        serial: u64,
+        conn: u64,
+        now: Duration,
+    ) -> Option<ClosedWhy> {
+        self.expire(now);
+        if self.pending_of(conn, now).is_some() {
+            return None;
+        }
+        Some(self.why_gone(serial))
+    }
+
+    /// Whether connection `conn` holds a pending pairing at `now`.
+    #[cfg(test)]
+    pub(crate) fn has_pending(&self, conn: u64, now: Duration) -> bool {
+        self.pending_of(conn, now).is_some()
+    }
+
+    /// The engine's session proof under connection `conn`'s pending `K`.
+    pub(crate) fn pending_engine_proof(
+        &self,
+        conn: u64,
+        ex: &Exchange,
+        now: Duration,
+    ) -> Option<[u8; 32]> {
+        let r = self.pending_of(conn, now)?;
+        Some(auth::proof(
+            &r.link_key,
+            Label::LinkEngine,
+            ex.port,
+            &ex.ne,
+            &ex.ng,
+        ))
+    }
+
+    /// Whether `proof` is the extension's session proof under connection
+    /// `conn`'s pending `K`, from `origin`.
+    pub(crate) fn check_pending_proof(
+        &self,
+        conn: u64,
+        proof: &[u8; 32],
+        ex: &Exchange,
+        origin: &str,
+        now: Duration,
+    ) -> bool {
+        let Some(r) = self.pending_of(conn, now) else {
+            return false;
         };
-        // One use: the code is gone whatever happens next.
+        let proof_ok = auth::verify(
+            &r.link_key,
+            Label::LinkExtension,
+            ex.port,
+            &ex.ne,
+            &ex.ng,
+            proof,
+        );
+        proof_ok & ct_eq(origin.as_bytes(), r.origin.as_bytes())
+    }
+
+    /// The session exchange on connection `conn` succeeded under its
+    /// pending `K`: stores it with its origin (replacing any earlier
+    /// pairing) and ends the code (`paired`). `Ok(None)` when `conn` has no
+    /// pending pairing (any more). If the record cannot be written, the
+    /// earlier pairing stays and the code ends (`error`).
+    pub(crate) fn promote(
+        &mut self,
+        conn: u64,
+        now: Duration,
+    ) -> Result<Option<Promoted>, EngineError> {
+        let Some(record) = self.pending_of(conn, now).cloned() else {
+            return Ok(None);
+        };
         if let Err(e) = write_record(&self.path, &record) {
             self.end(
                 PairingClosedCause::Error,
@@ -410,9 +647,24 @@ impl Pairing {
             );
             return Err(e);
         }
+        let origin = record.origin.clone();
         self.record = Some(record);
         self.end(PairingClosedCause::Paired, "An extension paired.".into());
-        Ok(Ok(()))
+        Ok(Some(Promoted { origin }))
+    }
+
+    /// Connection `conn` ended, or its session exchange failed, while it
+    /// held a pending pairing: the pending `K` is dropped, the stored
+    /// pairing stays, and the code ends (`unfinished`).
+    pub(crate) fn drop_pending(&mut self, conn: u64) {
+        let held = self
+            .active
+            .as_ref()
+            .and_then(|a| a.pending.as_ref())
+            .is_some_and(|p| p.conn == conn);
+        if held {
+            self.end(PairingClosedCause::Unfinished, UNFINISHED_REASON.into());
+        }
     }
 
     /// Whether a connection from `origin` may start the session exchange:
@@ -549,19 +801,20 @@ mod tests {
         }
     }
 
+    const T0: Duration = Duration::ZERO;
+    const CONN: u64 = 1;
+
+    /// Pairs fully: a right tag, then the session exchange's promotion.
     fn pair(p: &mut Pairing, key: [u8; 32]) {
-        p.start(Duration::ZERO).unwrap();
-        let a = p.begin_attempt(Duration::ZERO).unwrap();
-        p.complete(a.serial, ORIGIN, key, Duration::ZERO)
-            .unwrap()
-            .unwrap();
+        p.start(T0).unwrap();
+        let a = p.begin_attempt(T0).unwrap();
+        p.complete(a.serial, CONN, ORIGIN, key, T0).unwrap();
+        assert!(p.promote(CONN, T0).unwrap().is_some());
     }
 
     fn session_proof(key: &[u8; 32], ex: &Exchange) -> [u8; 32] {
         auth::proof(key, Label::LinkExtension, ex.port, &ex.ne, &ex.ng)
     }
-
-    const T0: Duration = Duration::ZERO;
 
     fn causes(p: &mut Pairing) -> Vec<PairingClosedCause> {
         p.take_ended().into_iter().map(|e| e.cause).collect()
@@ -611,10 +864,10 @@ mod tests {
         );
         assert!(!p.is_open(T0));
         assert_eq!(causes(&mut p), [PairingClosedCause::Attempts]);
-        // Reported once.
+        // Reported once; a late message is told how the code ended.
         assert_eq!(
             p.fail_attempt(serials[4], T0),
-            Failed::Closed(ClosedWhy::NoneActive)
+            Failed::Closed(ClosedWhy::Void)
         );
         assert!(causes(&mut p).is_empty());
     }
@@ -635,11 +888,115 @@ mod tests {
                 }
             }
             assert_eq!(
-                p.complete(serials[honest], ORIGIN, [7; 32], T0).unwrap(),
+                p.complete(serials[honest], CONN, ORIGIN, [7; 32], T0),
                 Ok(())
             );
+            assert!(p.promote(CONN, T0).unwrap().is_some());
             assert_eq!(causes(&mut p), [PairingClosedCause::Paired]);
         }
+    }
+
+    #[test]
+    fn a_right_tag_is_pending_until_its_session_exchange_confirms_it() {
+        let (_d, mut p) = fresh();
+        pair(&mut p, [1; 32]);
+        causes(&mut p);
+        p.start(T0).unwrap();
+        let a = p.begin_attempt(T0).unwrap();
+        p.complete(a.serial, CONN, ORIGIN, [2; 32], T0).unwrap();
+        // Pending: the old key is still the stored one, the code takes no
+        // new attempt, and nothing is reported yet.
+        let e = ex(1);
+        assert!(p.check_extension_proof(&session_proof(&[1; 32], &e), &e, ORIGIN));
+        assert!(!p.check_extension_proof(&session_proof(&[2; 32], &e), &e, ORIGIN));
+        assert!(p.has_pending(CONN, T0));
+        assert!(!p.has_pending(CONN + 1, T0));
+        assert_eq!(p.query(T0), Err(ClosedWhy::Finishing));
+        assert_eq!(p.begin_attempt(T0).unwrap_err(), ClosedWhy::Finishing);
+        assert!(p.is_open(T0));
+        assert!(causes(&mut p).is_empty());
+        // Only this connection proves under the pending key.
+        assert_eq!(
+            p.pending_engine_proof(CONN, &e, T0),
+            Some(auth::proof(&[2; 32], Label::LinkEngine, PORT, &e.ne, &e.ng))
+        );
+        assert_eq!(p.pending_engine_proof(CONN + 1, &e, T0), None);
+        assert!(p.check_pending_proof(CONN, &session_proof(&[2; 32], &e), &e, ORIGIN, T0));
+        assert!(!p.check_pending_proof(CONN + 1, &session_proof(&[2; 32], &e), &e, ORIGIN, T0));
+        assert!(!p.check_pending_proof(CONN, &session_proof(&[1; 32], &e), &e, ORIGIN, T0));
+        // Confirmed: the new key replaces the old one.
+        assert_eq!(
+            p.promote(CONN, T0).unwrap(),
+            Some(Promoted {
+                origin: ORIGIN.into()
+            })
+        );
+        assert!(p.check_extension_proof(&session_proof(&[2; 32], &e), &e, ORIGIN));
+        assert!(!p.check_extension_proof(&session_proof(&[1; 32], &e), &e, ORIGIN));
+        assert_eq!(causes(&mut p), [PairingClosedCause::Paired]);
+        assert!(!p.is_open(T0));
+    }
+
+    #[test]
+    fn a_pending_pairing_that_is_not_confirmed_leaves_the_old_one() {
+        let e = ex(2);
+        // Dropped because its connection ended, or because its 10 seconds
+        // ran out.
+        for by_time in [false, true] {
+            let (d, mut p) = fresh();
+            pair(&mut p, [1; 32]);
+            causes(&mut p);
+            p.start(T0).unwrap();
+            let a = p.begin_attempt(T0).unwrap();
+            p.complete(a.serial, CONN, ORIGIN, [2; 32], T0).unwrap();
+            if by_time {
+                p.expire(PAIRING_PENDING_TTL - Duration::from_millis(1));
+                assert!(causes(&mut p).is_empty());
+                p.expire(PAIRING_PENDING_TTL);
+            } else {
+                p.drop_pending(CONN + 1);
+                assert!(causes(&mut p).is_empty());
+                p.drop_pending(CONN);
+            }
+            assert_eq!(causes(&mut p), [PairingClosedCause::Unfinished]);
+            assert!(!p.is_open(T0));
+            assert_eq!(p.promote(CONN, T0).unwrap(), None);
+            assert!(p.check_extension_proof(&session_proof(&[1; 32], &e), &e, ORIGIN));
+            // A late message of that exchange is told it did not finish.
+            assert_eq!(
+                p.fail_attempt(a.serial, T0),
+                Failed::Closed(ClosedWhy::Unfinished)
+            );
+            // And the record on disk is the old one.
+            let (again, _) = Pairing::load(d.path());
+            assert!(again.check_extension_proof(&session_proof(&[1; 32], &e), &e, ORIGIN));
+        }
+    }
+
+    #[test]
+    fn a_pending_pairing_outlives_the_code_s_120_seconds_but_not_its_own_10() {
+        let (_d, mut p) = fresh();
+        p.start(T0).unwrap();
+        let a = p.begin_attempt(Duration::from_secs(115)).unwrap();
+        let at = Duration::from_secs(118);
+        p.complete(a.serial, CONN, ORIGIN, [3; 32], at).unwrap();
+        p.expire(Duration::from_secs(125));
+        assert!(causes(&mut p).is_empty());
+        assert!(p.promote(CONN, Duration::from_secs(127)).unwrap().is_some());
+        assert_eq!(causes(&mut p), [PairingClosedCause::Paired]);
+    }
+
+    #[test]
+    fn a_second_right_tag_while_one_is_pending_is_refused() {
+        let (_d, mut p) = fresh();
+        p.start(T0).unwrap();
+        let a = p.begin_attempt(T0).unwrap();
+        let b = p.begin_attempt(T0).unwrap();
+        p.complete(a.serial, CONN, ORIGIN, [1; 32], T0).unwrap();
+        assert_eq!(
+            p.complete(b.serial, CONN + 1, ORIGIN, [2; 32], T0),
+            Err(ClosedWhy::Finishing)
+        );
     }
 
     #[test]
@@ -650,41 +1007,48 @@ mod tests {
             .map(|_| p.begin_attempt(T0).unwrap().serial)
             .collect();
         p.fail_attempt(serials[0], T0);
-        assert_eq!(p.complete(serials[1], ORIGIN, [7; 32], T0).unwrap(), Ok(()));
+        assert_eq!(p.complete(serials[1], CONN, ORIGIN, [7; 32], T0), Ok(()));
+        assert!(p.promote(CONN, T0).unwrap().is_some());
         assert!(p.is_paired_with(ORIGIN));
         assert!(!p.is_open(T0));
-        // The code is used: the others can neither pair nor count, and the
-        // code is reported once, as paired.
+        // The code is used: the others can neither pair nor count, are told
+        // so, and the code is reported once, as paired.
         assert_eq!(
-            p.complete(serials[2], ORIGIN, [8; 32], T0).unwrap(),
-            Err(ClosedWhy::NoneActive)
+            p.complete(serials[2], CONN + 1, ORIGIN, [8; 32], T0),
+            Err(ClosedWhy::Used)
         );
         assert_eq!(
             p.fail_attempt(serials[3], T0),
-            Failed::Closed(ClosedWhy::NoneActive)
+            Failed::Closed(ClosedWhy::Used)
         );
         assert_eq!(causes(&mut p), [PairingClosedCause::Paired]);
     }
 
     #[test]
-    fn an_attempt_under_a_replaced_code_cannot_pair() {
+    fn an_attempt_under_a_replaced_or_cancelled_code_cannot_pair_and_is_told_why() {
         let (_d, mut p) = fresh();
         p.start(T0).unwrap();
         let old = p.begin_attempt(T0).unwrap();
         p.start(T0).unwrap();
         assert_eq!(causes(&mut p), [PairingClosedCause::Replaced]);
         assert_eq!(
-            p.complete(old.serial, ORIGIN, [1; 32], T0).unwrap(),
-            Err(ClosedWhy::NoneActive)
+            p.complete(old.serial, CONN, ORIGIN, [1; 32], T0),
+            Err(ClosedWhy::Replaced)
         );
         // Nor does its failure count against the new code.
         assert_eq!(
             p.fail_attempt(old.serial, T0),
-            Failed::Closed(ClosedWhy::NoneActive)
+            Failed::Closed(ClosedWhy::Replaced)
         );
         assert_eq!(p.active.as_ref().unwrap().failed, 0);
         assert_eq!(p.paired_origin(), None);
         assert!(causes(&mut p).is_empty());
+        let now = p.begin_attempt(T0).unwrap();
+        p.cancel(T0);
+        assert_eq!(
+            p.complete(now.serial, CONN, ORIGIN, [1; 32], T0),
+            Err(ClosedWhy::Cancelled)
+        );
     }
 
     #[test]
@@ -695,8 +1059,7 @@ mod tests {
         assert!(!p.is_open(Duration::from_secs(120)));
         let a = p.begin_attempt(Duration::from_millis(119_999)).unwrap();
         assert_eq!(
-            p.complete(a.serial, ORIGIN, [1; 32], Duration::from_secs(120))
-                .unwrap(),
+            p.complete(a.serial, CONN, ORIGIN, [1; 32], Duration::from_secs(120)),
             Err(ClosedWhy::Expired)
         );
         assert_eq!(p.paired_origin(), None);

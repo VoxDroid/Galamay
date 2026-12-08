@@ -38,7 +38,7 @@ The extension talks to the engine over one WebSocket.
   - When a 17th connection arrives, the oldest idle connection is closed with code 1013 to make room. A connection in an exchange is never closed to make room, and neither is the session. If no connection is idle, the newcomer is refused instead: its upgrade is answered and it is closed at once with code 1013. While 16 refusals are already being answered, a further newcomer is closed without an answer.
   - Every exchange must end within 10 seconds of its first message; otherwise the connection is closed with code 1008. A connection that has not received `welcome` within 30 seconds of being accepted is closed with code 1008, whatever it is doing.
   - One connection may run at most one pairing exchange and one session exchange. A second `pair` or `hello` on the same connection is out of place.
-  - `pair` is answered at most 10 times per second for the whole engine, after a burst of 20. Beyond that it gets `error` code `busy` and the connection is closed with code 1013.
+  - `pair` is answered at most 10 times per second for the whole engine, after a burst of 20. Beyond that it gets `error` code `busy` and the connection is closed with code 1013. For the user `busy` means that the Galamay app is handling other pairing attempts: wait a few seconds and try again. The code is not spent by it: `busy` comes before any attempt is counted.
   - A connection that sends more than 200 messages per second, after a burst allowance of 400, is closed with code 1008.
   - These limits keep a flood of connections from a local program from holding the link after the flood stops: every slot it holds is freed within 30 seconds, and an exchange already running is never cut off to make room. While the flood runs it can keep the extension from connecting (see "Known limits" below).
 - While one extension is paired, a different extension origin cannot pair until the first is unpaired in the desktop app.
@@ -81,27 +81,35 @@ The exchange:
 
 1. The user starts pairing in the desktop app. The engine creates a six-digit code that is valid for 120 seconds, for one successful pairing and for at most five attempts ("Attempts" below); starting again voids the earlier code.
 2. The user types the code into the extension. The extension tries every port of the range in order. On each port that accepts the WebSocket, it sends `pair` with a fresh `Ne`. `pair` carries nothing derived from the code: it only asks whether pairing is open there.
-3. An engine with no code open, or whose code has had all five attempts started, answers `error` code `pairing_closed` and keeps the connection open. An engine with a code open answers `pair_challenge` with a fresh `Ng`.
+3. An engine with no code open, whose code has had all five attempts started, or whose code has a pairing pending (step 7), answers `error` code `pairing_closed` with its `cause` ("Why pairing is closed" below) and keeps the connection open. An engine with a code open answers `pair_challenge` with a fresh `Ng`.
 4. The extension sends `pair_share` with `Ya`.
-5. The engine counts one attempt against the code as soon as it reads `pair_share`, before it computes anything, so attempts on several connections at once cannot add up to more than five. If the code is gone by then, or five attempts have been started already, the answer is `error` code `pairing_closed` and the connection is closed with code 1008. A share it must refuse (step 4 above) gets `error` code `bad_message` and the connection is closed with code 1008; the attempt stays counted. Otherwise it answers `pair_reply` with `Yb`. The engine never sends a tag before it has checked the extension's.
+5. The engine counts one attempt against the code as soon as it reads `pair_share`, before it computes anything, so attempts on several connections at once cannot add up to more than five. If the code is gone by then, five attempts have been started already, or a pairing with the code is pending, the answer is `error` code `pairing_closed` with its `cause` and the connection is closed with code 1008. A share it must refuse (step 4 above) gets `error` code `bad_message` and the connection is closed with code 1008; the attempt stays counted. Otherwise it answers `pair_reply` with `Yb`. The engine never sends a tag before it has checked the extension's.
 6. The extension checks `Yb` (step 4 above; if it must refuse it, it closes the connection and goes on with the next port), computes `ISK` and sends `pair_confirm` with `Ta`.
-7. The engine checks `Ta`. If it is wrong, the attempt was a wrong one: the attempt fails: the answer is `error` code `bad_code`, or `pairing_closed` when it was the fifth failed attempt and the code is now void, and the connection is closed with code 1008. If the code expired, was replaced or was used while this exchange ran, the answer is `pairing_closed` whatever `Ta` is, and the connection is closed with code 1008. If it is right, the engine stores `K` and the connection's `Origin` (replacing any earlier pairing), voids the code, and answers `paired` with `Tb`. For the engine, pairing is done only now.
-8. The extension checks `Tb`. If it is wrong, it discards everything of this exchange, closes the connection and goes on with the next port. If it is right, pairing is done: it keeps `K` in `chrome.storage.local` and starts the session exchange on the same connection.
+7. The engine checks `Ta`. If it is wrong, the attempt fails: the answer is `error` code `bad_code`, or `pairing_closed` (cause `attempts`) when it was the fifth failed attempt and the code is now void, and the connection is closed with code 1008. If the code expired, was replaced, was cancelled or was used while this exchange ran, the answer is `pairing_closed` with that cause whatever `Ta` is, and the connection is closed with code 1008. If `Ta` is right, the engine holds `K` and the connection's `Origin` as a *pending pairing* (below) and answers `paired` with `Tb`. It stores nothing yet, and any earlier pairing stays in force.
+8. The extension checks `Tb`. If it is wrong, it discards everything of this exchange, closes the connection and goes on with the next port. If it is right, it starts the session exchange (below) with the new `K` at once, on the same connection. It does not yet replace an earlier pairing it has.
+9. The engine answers that `hello` with a `challenge` whose proof is under the pending `K`. On a right `prove` it stores `K` and the origin (replacing any earlier pairing), the code ends as used, and it answers `welcome`. On `welcome` the extension keeps `K` in `chrome.storage.local`, replacing any earlier one. Pairing is done, for both sides, only now.
+
+**Pending pairing.** From a right `Ta` until that `welcome`, the pairing is pending:
+
+- It is held in the engine's memory only, and only for the connection that sent `Ta`. Every other connection is still checked against the stored pairing, or answered `not_paired` when there is none. Nothing of it is written to disk, so it does not survive the engine stopping.
+- It is dropped, and nothing is stored, when its connection ends before a right `prove` (either side closed it, or it ran past its 10 seconds), when that `prove` is wrong (`error` `unauthorized`, connection closed with code 1008), when 10 seconds have passed since `paired` without a right `prove`, or when the engine stops. The code is used up all the same: it ends with cause `unfinished`, and the earlier pairing, if any, stays the one in force on both sides. Starting pairing again or cancelling it in the app also drops a pending pairing; the code then ends as `replaced` or `cancelled`. A `hello` or `prove` on that connection after its pending pairing was dropped is answered `error` `pairing_closed` with how the code ended (`unfinished`, `replaced` or `cancelled`), and the connection is closed with code 1008.
+- While a pairing is pending, the code takes no new attempt: `pair` and `pair_share` are answered `pairing_closed` (cause `finishing`). The code's 120 seconds do not cut a pending pairing short; it has its own 10 seconds, so a code is never in this state for longer.
+- The engine changes its pairing on a right `prove`, before it sends `welcome`; the extension changes its pairing on `welcome`. If the connection ends between the two, the extension cannot tell which key the engine kept. It keeps the new `K` beside its earlier one until it knows: on its next session exchange it checks the engine's `challenge` proof against both keys, which tells it which one the engine holds without sending anything, keeps that one and drops the other. Both keys came from exchanges whose tags it checked, so no peer can steer this choice towards a key of its own.
 
 **Attempts.** A code has two counts, and only these two:
 
 - *Started*: one for each `pair_share` the engine accepts for the code (step 5). At most five; a sixth share, or a `pair` once five have started, gets `pairing_closed`.
-- *Failed*: a started attempt fails exactly once, at the first of these: its share is refused (step 5), its `Ta` is wrong (step 7), or its connection ends before a right `Ta` arrived. The connection can end because either side closed it, because the exchange ran past its 10 seconds (section 2, "Limits"; the engine closes it then), or because the engine stops. An attempt with a right `Ta` does not fail: it pairs.
+- *Failed*: a started attempt fails exactly once, at the first of these: its share is refused (step 5), its `Ta` is wrong (step 7), or its connection ends before a right `Ta` arrived. The connection can end because either side closed it, because the exchange ran past its 10 seconds (section 2, "Limits"; the engine closes it then), or because the engine stops. An attempt with a right `Ta` does not fail: it makes a pending pairing, which ends the code either way, as `paired` or as `unfinished`.
 
 `pair` alone never counts, and neither does a connection that ends before it sent `pair_share`. The code is void the moment its fifth attempt fails. While some of the five started attempts are still running the code is not void, because one of them may still pair; each of them ends within 10 seconds of its `pair`, so a code is never in that state for longer.
 
-So a right `Ta` always pairs while the code is in time and not replaced or cancelled: the exchange that sends it is one of the five started, so at most four others can fail, and four failures do not void a code. An honest extension spends one attempt per pairing try on the engine that has the code (it runs at most one exchange per port, and an engine has one port), and that attempt pairs unless the exchange is cut off between `pair_share` and `paired`, for example by the browser stopping the extension's worker or by the 10-second deadline. Only five such interrupted tries with one code can void it; the user then starts pairing again. Engines on other ports without a code open answer `pairing_closed` to `pair`, so the extension sends them no share and spends nothing there; another engine with a code open of its own counts the extension's share against that code, not against this one.
+So a right `Ta` always pairs while the code is in time and not replaced or cancelled: the exchange that sends it is one of the five started, so at most four others can fail, and four failures do not void a code. An honest extension spends one attempt per pairing try on the engine that has the code (it runs at most one exchange per port, and an engine has one port), and that attempt pairs unless the exchange is cut off between `pair_share` and `welcome`, for example by the browser stopping the extension's worker or by the 10-second deadline. Cut off before a right `Ta` reached the engine, the try is a failed attempt, and only five of those void the code. Cut off after it, the code is used up at once (cause `unfinished`) and the earlier pairing stays in force. Either way the extension cannot tell whether the code still works, so it asks the user to start pairing again for a new code. Engines on other ports without a code open answer `pairing_closed` to `pair`, so the extension sends them no share and spends nothing there; another engine with a code open of its own counts the extension's share against that code, not against this one.
 
-**What the desktop app is told.** The engine reports the end of a code once, at the moment it ends, as the event `pairing_closed` with a plain-language `reason` and a `cause`: `paired` (an extension paired), `attempts` (five attempts failed: wrong tags, refused shares or unfinished exchanges, which the engine does not tell apart), `expired` (120 seconds passed), `replaced` (pairing was started again; this event comes before the new code's `pairing_opened`), `cancelled` (the user cancelled), or `error` (the right `Ta` arrived but the pairing could not be stored). From that moment the engine's status no longer lists the code as open.
+**What the desktop app is told.** The engine reports the end of a code once, at the moment it ends, as the event `pairing_closed` with a plain-language `reason` and a `cause`: `paired` (an extension paired: its session exchange confirmed the new key, step 9; the event `paired` with its origin comes right before), `unfinished` (a right `Ta` arrived, but the pending pairing was dropped: no `paired` event comes, and the status still shows the earlier pairing, if any), `attempts` (five attempts failed: wrong tags, refused shares or unfinished exchanges, which the engine does not tell apart), `expired` (120 seconds passed), `replaced` (pairing was started again; this event comes before the new code's `pairing_opened`), `cancelled` (the user cancelled), or `error` (the pairing was confirmed but could not be stored). From that moment the engine's status no longer lists the code as open. While a pairing is pending the code is still listed as open, for at most 10 seconds. The status shows a new pairing only once it is stored, at the same moment as the `paired` event, so the two never disagree.
 
 A wrong code, a relayed exchange and a fake peer all end the same way: the check of a tag fails. No tag is ever sent before the sender has checked the other side's share, and the extension's tag comes first, so a program that poses as the extension towards the engine learns nothing until it has spent an attempt with a right `Ta`.
 
-**Why `pair` tells the truth.** `pair` says only whether a code is open on that engine, and it is rate-limited. With the exchange above that is not worth hiding: a program posing as the engine that answers `pair_challenge` gets one guess at the code from the extension's run with it and nothing else; a program posing as the extension spends one of the code's five attempts on every share it sends, whether or not it asked first. The extension therefore runs the exchange against every port that answers `pair_challenge`, in order, and stops at the first `paired` whose `Tb` is right. Without a truthful `pair` it would have to send a share to every port, which costs nothing against a program but would make an engine without an open code look the same as one with a wrong code.
+**Why `pair` tells the truth.** `pair` says only whether a code is open on that engine, and it is rate-limited. With the exchange above that is not worth hiding: a program posing as the engine that answers `pair_challenge` gets one guess at the code from the extension's run with it and nothing else; a program posing as the extension spends one of the code's five attempts on every share it sends, whether or not it asked first. The extension therefore runs the exchange against every port that answers `pair_challenge`, in order, and stops at the first `paired` whose `Tb` is right, to confirm the new key there. Without a truthful `pair` it would have to send a share to every port, which costs nothing against a program but would make an engine without an open code look the same as one with a wrong code.
 
 What the extension does with each answer while pairing:
 
@@ -109,14 +117,42 @@ What the extension does with each answer while pairing:
 | --- | --- |
 | Connection refused, HTTP 403, closed, close code 1013, or no answer within 10 seconds | Next port. |
 | `error` `bad_version` | Next port. Note that an engine of another version was found. |
-| `error` `pairing_closed` or `busy` after `pair` | Next port. This engine has no code open (or is flooded). |
-| `error` `pairing_closed` or `bad_message` after `pair_share` | Next port. |
+| `error` `pairing_closed` after `pair` | Next port. This engine takes no attempt now; keep its `cause`. |
+| `error` `busy` after `pair` | Next port. Note that an engine was busy. |
+| `error` `pairing_closed` or `bad_message` after `pair_share` | Next port. Keep the `cause` of a `pairing_closed`. |
+| Closed, or no answer within 10 seconds, after `pair_share` or `pair_confirm` | Next port. Note that pairing did not complete on an engine. Never send this code to that port again: the attempt counted, and after a right `Ta` the code is used up. |
 | `pair_reply` with a share it must refuse | Close, next port. |
-| `error` `bad_code`, or `pairing_closed` after `pair_confirm` | Next port. Note that an engine refused the code. |
+| `error` `bad_code` after `pair_confirm` | Next port. Note that an engine refused the code. |
+| `error` `pairing_closed` after `pair_confirm` | Next port. Note that an engine refused the code, and keep its `cause`. |
 | `paired` with a wrong `Tb` | Discard the exchange, close, next port. |
-| `paired` with a right `Tb` | Paired. Stop. |
+| `paired` with a right `Tb` | Session exchange with the new `K` on the same connection (step 8). |
+| After that `paired`: closed, no answer within 10 seconds, `challenge` with a proof that is wrong under the new `K`, `error` `unauthorized`, or `error` `pairing_closed` | Pairing did not complete; the code is used up. Keep the earlier pairing, if any (but see "Pending pairing" for a connection that ended after `prove`). Stop. |
+| `welcome` after that `paired` | Paired: keep the new `K`. Stop. |
 
-If no port pairs, the extension tells the user: "the code was not accepted" if any engine answered `bad_code` or closed pairing after a `pair_confirm`; otherwise "no Galamay app is waiting for a code" (and "Galamay needs an update" if an engine answered `bad_version`).
+If no port pairs, the extension tells the user the first of these that applies:
+
+1. Pairing did not complete on an engine (an exchange ended after `pair_share` without an answer, or after `paired` without `welcome`): "Pairing did not complete. Start pairing in the Galamay app again and type the new code." The extension does not try the same code again.
+2. An engine answered `bad_code`: "The code was not accepted. Check the code the Galamay app shows."
+3. An engine answered `pairing_closed` after `pair_share` or `pair_confirm`: the wording for its `cause` below.
+4. An engine answered `busy`: "The Galamay app is handling other pairing attempts. Wait a few seconds and try again."
+5. An engine answered `bad_version`: "Galamay needs an update."
+6. Otherwise, including when every engine answered `pairing_closed` to `pair`: the wording for the cause it gave, or "No Galamay app is waiting for a code. Start pairing in the Galamay app." when the cause is `none_open` or there was no answer.
+
+**Why pairing is closed.** Every `error` with code `pairing_closed` carries a `cause` (section 3), one of these:
+
+| `cause` | What happened | What the extension tells the user |
+| --- | --- | --- |
+| `none_open` | No code is open on this engine. | No Galamay app is waiting for a code. Start pairing in the Galamay app. |
+| `expired` | The code's 120 seconds ran out. | The code expired. Start pairing in the Galamay app again for a new code. |
+| `replaced` | Pairing was started again; a newer code replaced this one. | This code was replaced by a newer one. Type the code the Galamay app shows now. |
+| `cancelled` | The user cancelled pairing in the app. | Pairing was cancelled in the Galamay app. |
+| `used` | An exchange paired with the code. | This code has been used already. Start pairing in the Galamay app again for a new code. |
+| `attempts` | Five attempts with the code failed; it is void. | Too many tries with this code failed, so it no longer works. Start pairing in the Galamay app again for a new code. |
+| `all_started` | Five attempts with the code are under way; it takes no more. | This code is being tried elsewhere and takes no more tries. Start pairing in the Galamay app again for a new code. |
+| `finishing` | Another exchange's pairing with the code is pending. | Another pairing with this code is finishing. If this extension is not paired within a few seconds, start pairing in the Galamay app again. |
+| `unfinished` | A pairing with the code got its right `Ta` but was dropped before its session exchange confirmed it: its connection ended, its proof was wrong, or its 10 seconds ran out. The code is used up. | Pairing did not complete. Start pairing in the Galamay app again and type the new code. |
+
+A `cause` the extension does not know, or a missing one, is worded as "Pairing is not open for this code. Start pairing in the Galamay app again for a new code." The `message` of the error says the same in the engine's words and may be shown instead.
 
 `crates/galamay-protocol/fixtures/link/vectors.json` holds a whole pairing exchange worked out with fixed scalars and nonces (fixed for the vectors only; real exchanges draw them at random), the session proofs for the resulting `K`, and shares that must be refused. Both implementations must reproduce it byte for byte.
 
@@ -129,10 +165,10 @@ If no port pairs, the extension tells the user: "the code was not accepted" if a
 ### Session
 
 1. The extension sends `hello` with a fresh `Ne` and its `ext_version`. Nothing else: no token, no chat data.
-2. An engine with no pairing answers `error` code `not_paired` and closes the connection with code 1008. Otherwise it answers `challenge` with a fresh `Ng` and its proof under `K` labelled `galamay link engine v2`.
+2. An engine with no pairing answers `error` code `not_paired` and closes the connection with code 1008. Otherwise it answers `challenge` with a fresh `Ng` and its proof under `K` labelled `galamay link engine v2`. On the connection that holds a pending pairing, `K` is the pending key (pairing step 9), whether or not a pairing is stored.
 3. The extension checks that proof. If it is wrong, this is not the engine it paired with: the extension closes the connection and goes on with the next port. It sends that engine nothing more.
 4. If it is right, the extension sends `prove` with its proof under `K` labelled `galamay link extension v2`.
-5. The engine checks it. If it is wrong, the engine answers `error` code `unauthorized` and closes the connection with code 1008. If it is right, it answers `welcome`; the session is open, and only now do `chat_ready` and everything else flow.
+5. The engine checks it. If it is wrong, the engine answers `error` code `unauthorized` and closes the connection with code 1008 (and drops a pending pairing). If it is right, it answers `welcome` (storing a pending pairing first); the session is open, and only now do `chat_ready` and everything else flow.
 
 A recorded `prove` is useless later, because the engine's `Ng` is new for every exchange. A program that connects to the engine and sends `hello` gets a `challenge`, but the proof in it carries the engine's label and cannot be used as an extension proof, and a program on another port cannot pass it on, because the port is part of it.
 
@@ -151,7 +187,7 @@ If no port gives `welcome`, the extension reports "paired engine not found" (or 
 
 ### What the engine stores
 
-The engine keeps `pairing.json` in its data folder (the folder the desktop app starts it with, or `galamayd --data`): `{ "version": 3, "origin": "chrome-extension://…", "link_key": "<64 hex digits>" }`, written to a temporary file and renamed. `K` is the only secret: anything that can read the engine's data folder (or the extension's storage) can compute every session proof and act as the engine towards the extension, or as the extension towards the engine. The data folder is protected by the user's operating system account, and the node refuses to let any tool read or change it (section 7).
+The engine keeps `pairing.json` in its data folder (the folder the desktop app starts it with, or `galamayd --data`): `{ "version": 3, "origin": "chrome-extension://…", "link_key": "<64 hex digits>" }`, written to a temporary file and renamed, and only when a pending pairing is confirmed (pairing step 9). A pending pairing is never written. `K` is the only secret: anything that can read the engine's data folder (or the extension's storage) can compute every session proof and act as the engine towards the extension, or as the extension towards the engine. The data folder is protected by the user's operating system account, and the node refuses to let any tool read or change it (section 7).
 
 A `pairing.json` written by version 1 or version 2 is treated as no pairing: version 1 holds only a hash from which `K` cannot be computed, and a version 2 pairing was made by an exchange that a local program could take over (the known limit this version removes). The engine reports a warning at start that the extension must be paired again and answers `hello` with `not_paired` until the user pairs again.
 
@@ -186,8 +222,8 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | `pair` | `nonce: string` | Starts a pairing exchange (section 2): asks whether pairing is open. Carries nothing derived from the code. Answer: `pair_challenge`, or `error` code `pairing_closed` or `busy`. |
 | `pair_share` | `share: string` | The extension's share `Ya` (section 2, pairing step 4). Only right after a `pair_challenge`. Counts one attempt against the code. Answer: `pair_reply`, or `error` code `pairing_closed` or `bad_message`. |
 | `pair_confirm` | `confirm: string` | The extension's tag `Ta` (section 2, pairing step 6). Only right after a `pair_reply`. Answer: `paired`, or `error` code `bad_code` or `pairing_closed`. |
-| `hello` | `nonce: string`, `ext_version: string` | Starts the session exchange (section 2). Answer: `challenge`, or `error` code `not_paired` followed by close. |
-| `prove` | `proof: string` | The extension's proof (section 2, session step 4). Only right after a `challenge`, and only once the extension has checked the engine's proof in it. Answer: `welcome`, or `error` code `unauthorized` followed by close. |
+| `hello` | `nonce: string`, `ext_version: string` | Starts the session exchange (section 2). Answer: `challenge`, or `error` code `not_paired` followed by close, or, on a connection whose pending pairing was dropped by then, `error` code `pairing_closed` (with how the code ended) followed by close. |
+| `prove` | `proof: string` | The extension's proof (section 2, session step 4). Only right after a `challenge`, and only once the extension has checked the engine's proof in it. Answer: `welcome`, or `error` code `unauthorized` followed by close, or, when it would confirm a pending pairing that was dropped by then, `error` code `pairing_closed` (with how the code ended) followed by close. |
 | `chat_ready` | `tab`, `provider: string`, `chat: string`, `state: AdapterState` | A supported chat page is open, or its adapter state changed. `chat` names the conversation: 1 to 64 characters from `A-Z a-z 0-9 _ -`. The extension derives it from the conversation's address where the provider has one, so a reload of the same conversation keeps it; otherwise it makes a new random one each time the page loads or a new chat starts. A new `chat` value in a tab means a new conversation: the tab's open task ends with state `stopped`. |
 | `chat_closed` | `tab` | The tab closed or left the provider. |
 | `user_message` | `tab`, `text: string` | The user sent a message in the chat. Sent before the AI starts answering. `text` is what the user typed, without the instruction block, and is at most 170,000 UTF-16 code units, so the message always fits one frame (the reasoning of "Reply size" below). For a longer message the extension sends its first 170,000 code units, never cutting a character in two (a surrogate pair is kept whole or left out whole), and tells the user in the side panel how long the message was and that only its start was passed on to Galamay. The engine receives an ordinary `user_message` and is not told. |
@@ -206,7 +242,7 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | --- | --- | --- |
 | `pair_challenge` | `re`, `nonce: string` | Answers `pair`: a code is open here (section 2, pairing step 3). |
 | `pair_reply` | `re`, `share: string` | Answers `pair_share`: the engine's share `Yb` (section 2, pairing step 5). |
-| `paired` | `re`, `confirm: string` | Answers `pair_confirm`: the engine checked `Ta` and stored `K`. `confirm` is its tag `Tb`; the extension treats pairing as done only if `Tb` is right (section 2, pairing step 8). Nothing secret is sent: each side computes `K` itself. |
+| `paired` | `re`, `confirm: string` | Answers `pair_confirm`: the engine checked `Ta` and holds `K` as a pending pairing. `confirm` is its tag `Tb`; if `Tb` is right, the extension runs the session exchange with `K` on the same connection, and pairing is done on `welcome` (section 2, pairing steps 8 and 9). Nothing secret is sent: each side computes `K` itself. |
 | `challenge` | `re`, `nonce: string`, `proof: string` | Answers `hello`: the engine's nonce and its proof (section 2, session step 2). |
 | `welcome` | `re`, `app_version: string`, `path_style: "windows" \| "posix"` | Answers `prove`: the session is open. Sent only after both proofs are verified. `path_style` says how the engine's system writes paths: `windows` (drive letters, `\` between names) or `posix` (`/` between names). It is for display only: the extension may show paths with `\` when it is `windows`, but it changes no path in any message, and paths on the wire are written exactly as they are without this field. The desktop app reads the same value from the engine (`Engine::path_style()`). |
 | `instructions` | `tab`, `text: string` | The instruction block (section 5). The extension puts it in front of the user's next message in that tab, once per chat. If a later `instructions` carries different text, the new block goes in front of the next message once more; the same text is never put in twice. The extension ignores a `text` that does not start with `[galamay instructions]`. Sent after each `chat_ready` with state `ready` and whenever the tool list or the scopes change. |
@@ -216,7 +252,7 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | `task_state` | `tab`, `task`, `state: TaskState`, `reason: string` (optional) | The task changed state. |
 | `undo_report` | `re`, `task`, `restored: number`, `failed: UndoFailure[]`, `more_failed: number` (optional) | Result of `undo`. `failed` lists at most 100 steps; `more_failed` is how many more could not be restored and are not listed (absent when none). The desktop app shows the full list. |
 | `pong` | `re` | Answers `ping`. |
-| `error` | `re` (optional), `code: string`, `message: string` | Something was refused. |
+| `error` | `re` (optional), `code: string`, `message: string`, `cause: string` (optional) | Something was refused. `cause` is present with code `pairing_closed`, and only then: one of `none_open`, `expired`, `replaced`, `cancelled`, `used`, `attempts`, `all_started`, `finishing`, `unfinished` (section 2, "Why pairing is closed"). An extension that does not know the value accepts the message and words it as section 2 says. |
 
 `TaskState` is one of `running`, `waiting_approval`, `paused`, `done`, `stopped`, `failed`.
 
@@ -296,7 +332,9 @@ As a last guard, the engine checks the length of every frame before it sends it.
 
 `UndoFailure`: `{ "step": 3, "path": "C:/…", "reason": "…" }`.
 
-The extension has no way to report a bad message from the engine; it drops the message and counts it. The side panel offers undo for a whole task; undo of a single step is available to the desktop app.
+**Limits are strict on receipt.** The engine never sends a message that breaks a limit of this section: a `summary` or `reason` over 2,048 characters, more than 8 `paths` in a card or a path over 512 characters, a `sample` of more than 20 entries, and so on. The bounds that "cut" a text above (`detail.text`, `raw`, `task_state` `reason`, `error` `message`, `undo_report` paths and reasons) are cut by the engine before sending, never by the receiver. A receiver that gets a message breaking any limit treats the whole message as invalid: it does not act on any part of it, does not show part of it, and does not shorten anything to make it fit. It shows a notice that a message from Galamay was refused as invalid.
+
+The extension has no way to report a bad message from the engine; it drops the message, counts it, and shows that notice. The side panel offers undo for a whole task; undo of a single step is available to the desktop app.
 
 Error codes:
 
@@ -307,12 +345,12 @@ Error codes:
 | `bad_message` | A field is missing, wrongly typed or malformed, or the message is not allowed at this point (for example `prove` without a `challenge`, or a session message before `welcome`). |
 | `not_paired` | Answers `hello`: this engine has no pairing. The connection is closed. |
 | `unauthorized` | Answers `prove`: the proof is wrong. The connection is closed. |
-| `pairing_closed` | Answers `pair`, `pair_share` or `pair_confirm`: no code is open here, or it expired, was used or ran out of attempts. After `pair_confirm` it means the tag was wrong and that was the code's last attempt. The connection is closed after it, except after `pair`. |
+| `pairing_closed` | Answers `pair`, `pair_share` or `pair_confirm`, or the `hello` or `prove` that would confirm a pending pairing: this code takes no attempt or pairing. `cause` says why: no code is open, it expired, was replaced, cancelled or used, its attempts failed or are all under way, a pairing with it is pending, or a pending pairing was dropped. The connection is closed after it, except after `pair`. |
 | `bad_code` | Answers `pair_confirm`: the tag `Ta` is wrong (a wrong code, or an exchange that was not run directly between this engine and the extension). The attempt is counted; the connection is closed. |
 | `unknown_tab` | The `tab` has no `chat_ready` on this connection. |
 | `unknown_task` | The `task` is not open. |
 | `preview_mismatch` | Answers `decision`: a `preview` differs from the one the call was offered with. Nothing was decided. |
-| `busy` | The engine cannot take this now. Answers `pair` beyond its rate limit (section 2); the connection is then closed with code 1013. |
+| `busy` | The engine cannot take this now. Answers `pair` beyond its rate limit (section 2); the connection is then closed with code 1013. No attempt was counted. For the user: the Galamay app is handling other pairing attempts; wait a few seconds and try again. |
 | `internal` | The engine failed; the message says how. |
 
 What the extension does for each outcome of the pairing and session exchanges is in section 2.

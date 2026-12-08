@@ -469,6 +469,7 @@ impl Core {
             re: Some(re.clone()),
             code,
             message: message.into(),
+            cause: None,
         });
     }
 

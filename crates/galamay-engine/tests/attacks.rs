@@ -753,6 +753,7 @@ async fn a_right_exchange_in_flight_still_pairs_after_wrong_ones() {
     let paired = real.answer_to(&id).await.unwrap();
     assert_eq!(paired["type"], "paired");
     assert!(keys.check_peer_tag(&raw64(&paired["confirm"])));
+    real.hello(port, &keys.link_key).await.unwrap();
     env.token = Some(keys.link_key);
     still_serves(&mut env).await;
     env.stop().await;
@@ -850,6 +851,7 @@ async fn a_recorded_pairing_is_useless_to_replay() {
         .send(json!({"type": "pair_confirm", "confirm": auth::encode_b64(&recorded_tag)}))
         .await;
     assert_eq!(c.answer_to(&id).await.unwrap()["type"], "paired");
+    c.hello(port, &keys.link_key).await.unwrap();
     env.token = Some(keys.link_key);
     // A new exchange: the engine's nonce and scalar are new, so the
     // recorded tag is wrong for it. (That this holds even for the same
@@ -918,13 +920,14 @@ async fn the_engines_share_or_tag_reflected_back_is_refused() {
         .await;
     let paired = ok.answer_to(&id).await.unwrap();
     assert_eq!(paired["type"], "paired");
+    ok.hello(port, &keys.link_key).await.unwrap();
     env.token = Some(keys.link_key);
     // On the first connection, still in its exchange, the engine's `Tb`
     // from the good exchange goes back as `Ta`: the code is used, so the
     // answer is `pairing_closed`, and nothing is stored for it.
     c.send(json!({"type": "pair_confirm", "confirm": paired["confirm"]}))
         .await;
-    c.error("pairing_closed").await;
+    assert_eq!(c.error("pairing_closed").await["cause"], "used");
     assert_eq!(c.closed_with().await, Some(1008));
     // Within one exchange `Ta` and `Tb` differ, so a tag sent back into
     // its own exchange never passes (the extension side of this is
@@ -1281,6 +1284,7 @@ async fn a_flood_during_pairing_cannot_evict_the_exchange() {
     let paired = ext.answer_to(&id).await.unwrap();
     assert_eq!(paired["type"], "paired", "{paired}");
     assert!(keys.check_peer_tag(&raw64(&paired["confirm"])));
+    ext.hello(port, &keys.link_key).await.unwrap();
     env.token = Some(keys.link_key);
     // The held exchanges end at their 10-second deadline, which frees
     // their places for the session.
@@ -1691,7 +1695,7 @@ async fn every_wire_fixture_passes_the_server_decode_path() {
         assert!(c.closed.is_none(), "{t} closed the connection");
     }
     assert_eq!(seen, 15);
-    assert_eq!(engine_side, 15);
+    assert_eq!(engine_side, 16);
     still_serves(&mut env).await;
     env.stop().await;
 }
