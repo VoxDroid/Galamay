@@ -27,6 +27,7 @@ export type PairFailure =
   | 'not_saved'
   | 'incomplete'
   | 'failed_check'
+  | 'app_problem'
   | 'bad_code'
   | 'pairing_closed'
   | 'busy'
@@ -50,7 +51,14 @@ const FAILED_CHECK =
  */
 export const KEPT_AFTER_CUT = 'Paired. The connection was cut just before pairing finished, but the Galamay app kept the new pairing.';
 
-const CAUSE_WORDS: Readonly<Record<PairingCause, string>> = {
+/**
+ * `internal` after the share (section 2, pairing step 5): the app could not
+ * draw its random number. The code was not judged, so it is not called
+ * wrong, and it still works while it has time and tries left.
+ */
+const APP_PROBLEM = 'The Galamay app had a problem and could not finish pairing. Try again; the same code still works if it has not expired.';
+
+const CAUSE_WORDS:Readonly<Record<PairingCause, string>> = {
   none_open: 'No Galamay app is waiting for a code. Start pairing in the Galamay app.',
   expired: 'The code expired. Start pairing in the Galamay app again for a new code.',
   replaced: 'This code was replaced by a newer one. Type the code the Galamay app shows now.',
@@ -85,6 +93,8 @@ export function pairFailureWords(reason: PairFailure, cause?: string, fallback =
       return INCOMPLETE;
     case 'failed_check':
       return FAILED_CHECK;
+    case 'app_problem':
+      return APP_PROBLEM;
     case 'bad_code':
       return 'The code was not accepted. Check the code the Galamay app shows.';
     case 'pairing_closed':

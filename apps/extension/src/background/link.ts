@@ -234,6 +234,7 @@ type Saw = 'old_version' | 'stranger' | 'closed';
 type PairNote =
   | { kind: 'incomplete' }
   | { kind: 'failed_check' }
+  | { kind: 'app_problem' }
   | { kind: 'bad_code' }
   | { kind: 'closed'; at: 'pair' | 'attempt'; cause: string | undefined }
   | { kind: 'busy' }
@@ -247,6 +248,13 @@ const INCOMPLETE: PairNote = { kind: 'incomplete' };
  * `Tb`. The real engine does none of these with an honest extension.
  */
 const FAILED_CHECK: PairNote = { kind: 'failed_check' };
+/**
+ * `internal` after the share (section 2, pairing step 5): the engine could not
+ * draw its random scalar. The attempt counted and failed, but the code was not
+ * wrong and stays open while it has time and tries left, so the port is not
+ * spent: the user can try the same code again.
+ */
+const APP_PROBLEM: PairNote = { kind: 'app_problem' };
 const NOTHING: PairNote = { kind: 'nothing' };
 
 /** How long the ports a code was spent on are remembered: longer than any code lives (120 seconds). */
@@ -780,6 +788,8 @@ export class LinkClient {
       if (reply.code === 'pairing_closed') return passOn('pairing_closed after pair_share', { kind: 'closed', at: 'attempt', cause: reply.cause });
       // The real engine refuses a share only from a peer that is not an honest extension.
       if (reply.code === 'bad_message') return passOn('bad_message after pair_share', FAILED_CHECK, true);
+      // The engine's random source failed: a problem of the app, not a wrong code.
+      if (reply.code === 'internal') return passOn('internal after pair_share', APP_PROBLEM);
       return passOn(`error ${reply.code} after pair_share`, INCOMPLETE, true);
     }
     if (reply.type !== 'pair_reply') return passOn(`unexpected ${reply.type}`, INCOMPLETE, true);
@@ -1145,6 +1155,8 @@ function pairFailure(notes: readonly PairNote[]): Failure {
   const has = (kind: PairNote['kind']): boolean => notes.some((n) => n.kind === kind);
   if (has('incomplete')) return failure('incomplete');
   if (has('failed_check')) return failure('failed_check');
+  // Before a wrong code: an engine that failed on its side never judged the code.
+  if (has('app_problem')) return failure('app_problem');
   if (has('bad_code')) return failure('bad_code');
   const closed = notes.filter((n): n is Extract<PairNote, { kind: 'closed' }> => n.kind === 'closed');
   const onAttempt = closed.find((n) => n.at === 'attempt');

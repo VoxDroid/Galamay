@@ -3,7 +3,7 @@
   import type { CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
   import type { BgToPanel, Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, plural } from '../lib/text.ts';
+  import { adapterStateText, noticeAlertKind, plural } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
@@ -98,10 +98,10 @@
     <hr class="hair" />
 
     {#if notice}
-      <Alert text={notice} lead="Not done." testid="notice" />
+      <Alert kind="not_done" text={notice} testid="notice" />
     {/if}
     {#if snapshot.lastError}
-      <Alert text={snapshot.lastError} lead="The app reported:" testid="last-error" />
+      <Alert kind="app_error" text={snapshot.lastError} testid="last-error" />
     {/if}
     {#if snapshot.dropped > 0}
       <p class="sm muted" data-testid="dropped">Ignored {snapshot.dropped} invalid {snapshot.dropped === 1 ? 'message' : 'messages'} from the app.</p>
@@ -113,7 +113,7 @@
     {/if}
     {#each notices as n (n.id)}
       <div class="tab-notice" data-testid="tab-notice" data-kind={n.kind}>
-        <Alert text={n.text} tone={n.kind === 'cut' ? 'note' : 'error'} />
+        <Alert kind={noticeAlertKind(n.kind)} text={n.text} />
         <button type="button" class="text-btn sm" data-testid="dismiss-notice" onclick={() => bg?.post({ k: 'dismiss', id: n.id })}>Dismiss</button>
       </div>
     {/each}

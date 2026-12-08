@@ -18,6 +18,7 @@ import { LABELS, decodeB64, encodeB64, proof, randomNonce, toHex, verifyProof, t
 import { CPaceParty, type PairingKeys } from '../../src/shared/cpace.ts';
 import type { EngineMessage, ExtensionMessage, Outgoing } from '../../src/shared/protocol.ts';
 import { validateExtensionMessage } from '../../src/shared/validate.ts';
+import { pairFailureWords } from '../../src/shared/pairing-words.ts';
 
 // Captured before timers are faked: WebCrypto answers on real event loop turns.
 const realImmediate = globalThis.setImmediate;
@@ -1152,6 +1153,27 @@ describe('pairing', () => {
     await settle();
     await expect(again).resolves.toMatchObject({ ok: false, reason: 'failed_check' });
     expect(t.net.on(47615)).toHaveLength(1);
+    t.link.dispose();
+  });
+
+  it('internal after the share: the app had a problem, the code is not called wrong, and the same code can be tried again', async () => {
+    const t = setup({ paired: false });
+    const e = t.net.engine(47615, { code: '123456' });
+    e.tamper = (a, to) => (to.type === 'pair_share' ? { type: 'error', re: to.id, code: 'internal', message: 'no random numbers' } : a);
+    const r = t.link.pair('123456');
+    await settle();
+    const first = await r;
+    expect(first).toMatchObject({ ok: false, reason: 'app_problem' });
+    expect(!first.ok && first.message).toBe(pairFailureWords('app_problem'));
+    expect(!first.ok && first.message).not.toContain('not accepted');
+    expect(t.pairing.saves).toBe(0);
+    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_share']);
+    // The port is not spent: the same code goes there again, and pairs.
+    e.tamper = undefined;
+    const again = t.link.pair('123456');
+    await settle();
+    await expect(again).resolves.toMatchObject({ ok: true });
+    expect(t.net.on(47615).length).toBeGreaterThan(1);
     t.link.dispose();
   });
 

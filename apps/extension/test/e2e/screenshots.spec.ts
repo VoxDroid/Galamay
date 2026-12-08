@@ -77,6 +77,9 @@ test.describe('screenshots', () => {
     await page.getByTestId('pair-code').fill(wrong);
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'false');
+    // The status line is told apart from the result; the shot waits for both.
+    await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
+    await expect(page.getByTestId('link-status-text')).toContainText('not accepted');
     await shoot(page, '03-pairing-wrong-code');
 
     // An exchange cut after the share: the page asks for a new code.
@@ -84,6 +87,8 @@ test.describe('screenshots', () => {
     await page.getByTestId('pair-code').fill(code);
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
+    await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
+    await expect(page.getByTestId('link-status-text')).toContainText('did not complete');
     await shoot(page, '27-pairing-did-not-complete');
     engine.dropOnShare = false;
 

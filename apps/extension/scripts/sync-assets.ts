@@ -11,6 +11,8 @@
  *     content script carries only what the in-page chip draws
  *   - design/fonts/<family>/*-VF.woff2 and OFL.txt -> src/generated/public/fonts/<family>/
  *   - design/icon/out/galamay-<n>.png              -> src/generated/public/icons/
+ *   - design/icons/out/approve-16.svg              -> src/generated/public/glyphs/
+ *     (the check of a ticked check box, drawn by the pages' CSS as a mask)
  *     (the pages build copies public/ next to manifest.json, so the pages
  *     and the manifest find them at /fonts and /icons)
  *
@@ -36,6 +38,13 @@ export const FONT_FILES: Readonly<Record<string, readonly string[]>> = {
 
 /** App icon sizes copied into the build (manifest, toolbar, the panel's mark). */
 export const ICON_SIZES = [16, 32, 48, 64, 128] as const;
+
+/**
+ * Glyph files the pages' CSS draws as a mask, copied unchanged to
+ * public/glyphs: the 16 px check of `approve`, for a ticked check box (the
+ * same file the desktop app uses).
+ */
+export const CSS_GLYPH_FILES = ['approve-16.svg'] as const;
 
 /** Glyphs the in-page chip draws, one per chip word. */
 const CHIP_GLYPHS = ['waiting', 'running', 'needs-approval', 'paused'] as const;
@@ -92,6 +101,10 @@ export function syncSources(): number {
     const dir = path.join(PUBLIC_DIR, 'fonts', family);
     mkdirSync(dir, { recursive: true });
     for (const f of files) copyFileSync(path.join(DESIGN, 'fonts', family, f), path.join(dir, f));
+  }
+  mkdirSync(path.join(PUBLIC_DIR, 'glyphs'), { recursive: true });
+  for (const file of CSS_GLYPH_FILES) {
+    copyFileSync(path.join(DESIGN, 'icons', 'out', file), path.join(PUBLIC_DIR, 'glyphs', file));
   }
   mkdirSync(path.join(PUBLIC_DIR, 'icons'), { recursive: true });
   for (const size of ICON_SIZES) {

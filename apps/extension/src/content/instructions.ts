@@ -12,8 +12,27 @@ import { INSTRUCTIONS_START } from '../shared/internal.ts';
 /** A chat that has no id yet (a new chat before its first message). */
 const NEW_CHAT = '\u0000new';
 
+/**
+ * Whether the engine's text is an instruction block. Only the engine's own
+ * `instructions` text is checked with this (section 3): leading white space
+ * is allowed because the block is always typed trimmed and its hash is taken
+ * of the trimmed text, so white space around it changes nothing on the page.
+ */
 export function isInstructionBlock(text: string): boolean {
   return text.trimStart().startsWith(INSTRUCTIONS_START);
+}
+
+/**
+ * Whether what is in the composer already starts with this exact block, as
+ * `composeWithInstructions` writes it (the user sending again after the
+ * block was put in). Only then is the block not put in front once more. Text
+ * that merely starts with the marker, typed by the user or put in the
+ * composer by the page, does not count: the real block still goes in front
+ * of it, so a look-alike block can never take the real one's place.
+ */
+export function startsWithBlock(composerText: string, block: string): boolean {
+  const b = block.replace(/\r\n/g, '\n').trim();
+  return b !== '' && composerText.replace(/\r\n/g, '\n').trimStart().startsWith(b);
 }
 
 /** The text that is sent: the block, a blank line, then what the user typed. */
@@ -65,11 +84,16 @@ export class InstructionGate {
     return this.delivered.get(chatId ?? NEW_CHAT) === this.heldHash ? null : this.held;
   }
 
-  /** Records that the held block went into this chat. Returns what to persist. */
-  markDelivered(chatId: string | null): DeliveryRecord | null {
-    if (this.heldHash === null) return null;
-    this.delivered.set(chatId ?? NEW_CHAT, this.heldHash);
-    return chatId === null ? null : { chatId, hash: this.heldHash };
+  /**
+   * Records that a block went into this chat: the one given (what was
+   * typed, even if the engine sent a newer one meanwhile), or the held one.
+   * Returns what to persist.
+   */
+  markDelivered(chatId: string | null, block: string | null = this.held): DeliveryRecord | null {
+    if (block === null) return null;
+    const hash = hashText(block.trim());
+    this.delivered.set(chatId ?? NEW_CHAT, hash);
+    return chatId === null ? null : { chatId, hash };
   }
 
   /**

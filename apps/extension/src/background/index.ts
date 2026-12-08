@@ -193,11 +193,21 @@ function coalesced(gapMs: number, fn: () => void): () => void {
 
 /**
  * The state is written at most every quarter second. What must not be lost
- * to a worker restart is written at once on its own (a send record before
- * typing starts); for the rest the app tells everything again after the
- * next `welcome`.
+ * to a worker restart is written at once with `storeNow`: a send record
+ * before typing starts, and its result before the app is told it. For the
+ * rest the app tells everything again after the next `welcome`.
  */
 const SAVE_GAP_MS = 250;
+
+/** The last write by `storeNow`; writes finish in the order they were made. */
+let lastStore: Promise<void> = Promise.resolve();
+
+/** Writes the whole state now, outside the quarter-second rhythm. */
+function storeNow(): Promise<void> {
+  lastStore = chrome.storage.session.set({ [STATE_KEY]: state }).catch((e: unknown) => log(`save failed: ${String(e)}`));
+  return lastStore;
+}
+
 /** The panels are told at most ten times a second. */
 const BROADCAST_GAP_MS = 100;
 
@@ -537,9 +547,16 @@ function settleSend(key: string, ok: boolean, error?: string): void {
     pruneSendLog(state);
   }
   const gen = link.sessionGeneration;
-  for (const w of waiting.get(key) ?? []) if (w.gen === gen) reply(w.engineId, ok, error);
+  const waiters = (waiting.get(key) ?? []).filter((w) => w.gen === gen);
   waiting.delete(key);
-  save();
+  // The result is stored before the app hears it. A worker that stops after answering
+  // would otherwise find the send still pending, take it for one the page lost, and
+  // answer a repeat with a failure for a text that was typed.
+  void storeNow().then(() => {
+    // A new session meanwhile: the app asks again, and the stored result answers it.
+    if (link.sessionGeneration !== gen) return;
+    for (const w of waiters) reply(w.engineId, ok, error);
+  });
 }
 
 function onSendText(engineId: string, tab: number, task: string, seq: number, text: string): void {
@@ -551,8 +568,12 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   const key = sendKey(task, seq);
   const known = state.sendLog[key];
   if (known?.status === 'done') {
-    // Typed before: answer with the earlier result, type nothing.
-    reply(engineId, known.ok, known.error);
+    // Typed before: answer with the earlier result, type nothing. A result settled a
+    // moment ago may still be on its way to storage; the answer waits for it, as the first did.
+    const { ok, error } = known;
+    void lastStore.then(() => {
+      if (link.sessionGeneration === gen) reply(engineId, ok, error);
+    });
     return;
   }
   const list = waiting.get(key) ?? [];
@@ -567,13 +588,10 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   state.sendLog[key] = { tab, status: 'pending', ok: false, at: Date.now() };
   pruneSendLog(state);
   // The record must be stored before typing starts, so a worker restart cannot lose it.
-  void chrome.storage.session
-    .set({ [STATE_KEY]: state })
-    .catch((e: unknown) => log(`save failed: ${String(e)}`))
-    .then(() => {
-      if (state.sendLog[key]?.status !== 'pending') return; // settled meanwhile (the page left)
-      if (!toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text })) settleSend(key, false, 'tab_not_available');
-    });
+  void storeNow().then(() => {
+    if (state.sendLog[key]?.status !== 'pending') return; // settled meanwhile (the page left)
+    if (!toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text })) settleSend(key, false, 'tab_not_available');
+  });
 }
 
 /** Sends of a tab still marked pending: the page that was typing them is gone. */

@@ -1,23 +1,35 @@
 <script lang="ts">
-  // A message about something that did not work, or a plain note. Errors
-  // carry the ink blot and start with "Not done." so they never rely on
-  // colour. The message itself may come from the engine: shown as safe text.
+  // A notice: something that did not happen, an error from the app, or a
+  // plain note. Every notice names its kind; its glyph and the words that
+  // open it come from ALERT_LOOK alone, so a status glyph always sits next to
+  // the words of its state and nothing relies on colour. The message itself
+  // may come from the engine: shown as safe text.
   import Glyph from './Glyph.svelte';
   import SafeText from './SafeText.svelte';
+  import { ALERT_LOOK, type AlertKind } from '../lib/text.ts';
 
   let {
+    kind,
     text,
-    lead = null,
-    tone = 'error',
     testid,
     code,
-  }: { text: string; lead?: string | null; tone?: 'error' | 'note'; testid?: string | undefined; code?: string | undefined } = $props();
+  }: { kind: AlertKind; text: string; testid?: string | undefined; code?: string | undefined } = $props();
+
+  const look = $derived(ALERT_LOOK[kind]);
 </script>
 
-<div class="alert" data-tone={tone} role={tone === 'error' ? 'alert' : 'status'} data-testid={testid} data-code={code}>
-  <Glyph name={tone === 'error' ? 'failed' : 'waiting'} size={16} />
+<div
+  class="alert"
+  data-kind={kind}
+  data-urgent={look.urgent}
+  role={look.urgent ? 'alert' : 'status'}
+  data-testid={testid}
+  data-code={code}
+  data-palette={look.glyph?.palette}
+>
+  {#if look.glyph}<span class="mark"><Glyph name={look.glyph.name} size={16} /></span>{/if}
   <p class="sm">
-    {#if lead}<span class="strong">{`${lead} `}</span>{/if}<SafeText value={text} max={800} />
+    <span class="strong">{`${look.lead} `}</span><SafeText value={text} max={800} />
   </p>
 </div>
 
@@ -33,12 +45,15 @@
     min-width: 0;
   }
 
-  .alert[data-tone='note'] {
+  .alert[data-urgent='false'] {
     border-left-color: var(--gm-line-strong);
   }
 
-  .alert > :global(svg) {
+  /* A status glyph outside a chip is drawn in its palette's mark colour. */
+  .mark {
+    display: inline-flex;
     margin-top: 1px;
+    color: var(--st-mark);
   }
 
   p {
