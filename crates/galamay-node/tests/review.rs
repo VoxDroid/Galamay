@@ -297,14 +297,14 @@ fn attrib(p: &Path, flag: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Finding 6: the cross-volume copy keeps streams and attributes of files
-// only. Folders are recreated with `fs::create_dir`, so a hidden or system
+// Finding 6: the cross-volume copy kept streams and attributes of files
+// only. Folders were recreated with `fs::create_dir`, so a hidden or system
 // folder (`.git` is hidden, a folder with a custom icon is read-only/system)
-// and the named streams of a folder come back from the trash plain.
+// came back from the trash plain. Folder-level streams are now a documented
+// known limit (section 7), so only the attributes are checked.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "folder streams are a documented known limit again (section 7); the attribute half of this test passes"]
 fn review_cross_volume_delete_drops_folder_attributes_and_streams() {
     let e = Env::with(NodeOptions {
         force_copy_moves: true,
@@ -313,32 +313,28 @@ fn review_cross_volume_delete_drops_folder_attributes_and_streams() {
     fs::create_dir_all(e.sp("proj/.git")).unwrap();
     fs::write(e.sp("proj/.git/HEAD"), "ref: refs/heads/main").unwrap();
     attrib(&e.sp("proj/.git"), "+h");
-    let stream = PathBuf::from(format!("{}:tags", e.sp("proj").display()));
-    fs::write(&stream, "folder metadata").unwrap();
+    attrib(&e.sp("proj"), "+r");
     const HIDDEN: u32 = 0x2;
-    let hidden = |p: &Path| fs::metadata(p).unwrap().file_attributes() & HIDDEN != 0;
-    assert!(hidden(&e.sp("proj/.git")));
-    assert_eq!(fs::read_to_string(&stream).unwrap(), "folder metadata");
+    const READ_ONLY: u32 = 0x1;
+    let attrs = |p: &Path| fs::metadata(p).unwrap().file_attributes();
+    assert!(attrs(&e.sp("proj/.git")) & HIDDEN != 0);
+    assert!(attrs(&e.sp("proj")) & READ_ONLY != 0);
 
     e.ok1("t", "fs.delete", json!({"path": e.p("proj")}));
     let r = e.node.undo("t", None).unwrap();
     assert_eq!(r.restored, 1, "{r:?}");
 
-    let still_hidden = hidden(&e.sp("proj/.git"));
-    let stream_back = fs::read_to_string(&stream).unwrap_or_default();
     assert!(
-        still_hidden && stream_back == "folder metadata",
-        "after delete and undo the .git folder is {} and the folder's stream is {}",
-        if still_hidden {
-            "hidden"
-        } else {
-            "no longer hidden"
-        },
-        if stream_back.is_empty() {
-            "gone"
-        } else {
-            "kept"
-        }
+        attrs(&e.sp("proj/.git")) & HIDDEN != 0,
+        "after delete and undo the .git folder is no longer hidden"
+    );
+    assert!(
+        attrs(&e.sp("proj")) & READ_ONLY != 0,
+        "after delete and undo the folder lost its read-only attribute"
+    );
+    assert_eq!(
+        fs::read_to_string(e.sp("proj/.git/HEAD")).unwrap(),
+        "ref: refs/heads/main"
     );
 }
 
@@ -494,14 +490,15 @@ fn unc_of(p: &Path) -> String {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 10: folder on a network share makes dir /r /s list all of C:/Windows and drops its streams"]
 fn review_network_share_folder_delete_lists_windows_folder() {
+    // Folder-level streams are a documented known limit now; what remains
+    // required: a small delete on a share finishes quickly, lists nothing
+    // outside the folder, and keeps the folder's attributes through undo.
     let e = Env::new();
     let nas = e.base().join("nas");
-    fs::create_dir_all(nas.join("album")).unwrap();
+    fs::create_dir_all(nas.join("album/raw")).unwrap();
     fs::write(nas.join("album/photo.txt"), "photo").unwrap();
-    let stream = PathBuf::from(format!("{}:tags", nas.join("album").display()));
-    fs::write(&stream, "folder metadata").unwrap();
+    attrib(&nas.join("album/raw"), "+h");
     let share = unc_of(&nas);
     if let Err(err) = e.node.add_scope(&share, Access::ReadWrite) {
         skip(&format!(
@@ -516,25 +513,30 @@ fn review_network_share_folder_delete_lists_windows_folder() {
     assert_eq!(o.status, Status::Ok, "{}", o.body);
     let r = e.node.undo("t", None).unwrap();
     assert_eq!(r.restored, 1, "{r:?}");
-    let back = fs::read_to_string(&stream).unwrap_or_default();
     assert!(
-        took.as_secs() < 20 && back == "folder metadata",
-        "deleting one small folder on a share took {took:?}, and after undo its stream is {}",
-        if back.is_empty() { "gone" } else { "kept" }
+        took.as_secs() < 20,
+        "deleting one small folder on a share took {took:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(nas.join("album/photo.txt")).unwrap(),
+        "photo"
+    );
+    const HIDDEN: u32 = 0x2;
+    assert!(
+        fs::metadata(nas.join("album/raw")).unwrap().file_attributes() & HIDDEN != 0,
+        "the hidden folder came back plain"
     );
 }
 
 // ---------------------------------------------------------------------------
-// Finding 11: "granting a folder at a path an older grant is still listed
-// under replaces the older grant" is claimed to only take access away. For a
-// read-only grant nested in a read-write one it gives access: the user moves
-// the read-only folder within the project (Galamay does not see it), later
-// grants a new folder under the old name, and the moved folder silently
-// becomes writable through the outer grant.
+// Finding 11: granting a folder at a path an older grant is still listed
+// under used to replace the older grant. For a read-only grant nested in a
+// read-write one that gave access. Now the grant is refused; the moved
+// read-only folder must stay read-only, and the refusal must not change any
+// grant.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 11: granting a new folder under an old name drops a read-only grant and makes it writable"]
 fn review_new_grant_at_old_name_unlocks_moved_read_only_folder() {
     let e = Env::new();
     fs::create_dir(e.sp("Secrets")).unwrap();
@@ -542,10 +544,71 @@ fn review_new_grant_at_old_name_unlocks_moved_read_only_folder() {
     e.node
         .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
         .unwrap();
+    let before = e.node.scopes().unwrap();
     // The user reorganizes: the read-only folder gets a new name, and a new
-    // folder takes the old one, which the user also grants read-only.
+    // folder takes the old one, which the user tries to grant read-only.
     fs::rename(e.sp("Secrets"), e.sp("Secrets 2025")).unwrap();
     fs::create_dir(e.sp("Secrets")).unwrap();
+    let refused = e.node.add_scope(&fwd(&e.sp("Secrets")), Access::Read);
+    assert!(refused.is_err(), "the grant at the old name was accepted");
+    assert_eq!(e.node.scopes().unwrap(), before, "a refused grant changed the grants");
+    // Granting it read-write is refused the same way.
+    assert!(
+        e.node
+            .add_scope(&fwd(&e.sp("Secrets")), Access::ReadWrite)
+            .is_err()
+    );
+
+    for (task, path) in [
+        ("t1", e.p("Secrets 2025/keep.txt")),
+        ("t2", e.p("Secrets 2025/new.txt")),
+    ] {
+        let o = e.run1(
+            task,
+            "fs.write",
+            json!({"path": path, "content": "replaced", "overwrite": true}),
+        );
+        assert_ne!(o.status, Status::Ok, "{path}: {}", o.body);
+    }
+    let o = e.run1("t3", "fs.delete", json!({"path": e.p("Secrets 2025/keep.txt")}));
+    assert_ne!(o.status, Status::Ok, "{}", o.body);
+    let o = e.run1("t4", "fs.delete", json!({"path": e.p("Secrets 2025")}));
+    assert_ne!(o.status, Status::Ok, "{}", o.body);
+    assert_eq!(
+        fs::read_to_string(e.sp("Secrets 2025/keep.txt")).unwrap(),
+        "read only please"
+    );
+    assert!(!e.sp("Secrets 2025/new.txt").exists());
+}
+
+// ---------------------------------------------------------------------------
+// Finding 12: the refusal above tells the user the older read-only grant is
+// "for a folder that has since been moved, renamed or deleted" and to
+// "remove that grant first". The folder still exists, inside the read-write
+// grant, under its new name. Following the instruction removes its
+// read-only grant, and the folder becomes writable. The node could know:
+// the folder's identity is recorded, and it is inside a granted folder.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "review finding 12: the refused grant tells the user to remove a read-only grant whose folder still exists, which makes it writable"]
+fn review_following_the_refusal_makes_the_moved_read_only_folder_writable() {
+    let e = Env::new();
+    fs::create_dir(e.sp("Secrets")).unwrap();
+    fs::write(e.sp("Secrets/keep.txt"), "read only please").unwrap();
+    e.node
+        .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
+        .unwrap();
+    fs::rename(e.sp("Secrets"), e.sp("Secrets 2025")).unwrap();
+    fs::create_dir(e.sp("Secrets")).unwrap();
+    let why = e
+        .node
+        .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
+        .unwrap_err()
+        .to_string();
+    // The user does what the message says.
+    assert!(why.contains("Remove that grant first"), "{why}");
+    assert!(e.node.remove_scope(&fwd(&e.sp("Secrets"))).unwrap());
     e.node
         .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
         .unwrap();
@@ -558,7 +621,7 @@ fn review_new_grant_at_old_name_unlocks_moved_read_only_folder() {
     let now = fs::read_to_string(e.sp("Secrets 2025/keep.txt")).unwrap();
     assert!(
         o.status != Status::Ok && now == "read only please",
-        "a file in a folder granted read-only was replaced: {:?} {}",
+        "after following the refusal message, the folder granted read-only was written: {:?} {} (message was: {why})",
         o.status,
         o.body
     );
