@@ -1,0 +1,30 @@
+[package]
+name = "galamay-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The desktop engine of Galamay: the local link server and the harness loop."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "galamayd"
+path = "src/bin/galamayd.rs"
+
+[dependencies]
+galamay-protocol = { path = "../galamay-protocol" }
+galamay-node = { path = "../galamay-node" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "io-std"] }
+tokio-tungstenite = "0.30.0"
+futures-util = "0.3.34"
+getrandom = "0.4.4"
+sha2 = "0.11.0"
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+serde = { version = "1.0.229", features = ["derive"] }
+httparse = "1.10.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"

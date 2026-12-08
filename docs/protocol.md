@@ -33,6 +33,9 @@ The extension talks to the engine over one WebSocket.
   - the `Origin` header starts with `chrome-extension://`;
   - once an extension is paired, the `Origin` equals the paired origin exactly.
 - Frames are UTF-8 text, one JSON object per frame, at most 1 MiB. A binary frame, an oversized frame or invalid JSON closes the connection with code 1008.
+- One session at a time: a new connection that completes `hello` replaces the earlier session, which is closed with code 1000.
+- Limits: at most 16 connections. When a 17th arrives, the oldest connection that has not completed `hello` is closed with code 1013. A connection that has not completed `hello` within 30 seconds is closed. A connection that sends more than 200 messages per second, after a burst allowance of 400, is closed with code 1008.
+- While one extension is paired, a different extension origin cannot pair until the first is unpaired in the desktop app.
 - Until `hello` succeeds, the only messages the engine accepts are `hello`, `pair` and `ping`. Anything else closes the connection with code 1008.
 - Keepalive: the extension sends `ping` every 20 seconds and the engine answers `pong`. These are ordinary JSON messages, not WebSocket ping frames, because only real messages keep a Manifest V3 service worker awake. The engine drops a connection that has sent nothing for 60 seconds.
 
@@ -65,10 +68,10 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | --- | --- | --- |
 | `pair` | `code: string` | Pairing attempt. Answer: `paired` or `error`. |
 | `hello` | `token: string`, `ext_version: string` | Open a session. Answer: `welcome`, or `error` code `unauthorized` followed by close. |
-| `chat_ready` | `tab`, `provider: string`, `state: AdapterState` | A supported chat page is open, or its adapter state changed. |
+| `chat_ready` | `tab`, `provider: string`, `chat: string`, `state: AdapterState` | A supported chat page is open, or its adapter state changed. `chat` names the conversation: 1 to 64 characters from `A-Z a-z 0-9 _ -`. The extension derives it from the conversation's address where the provider has one, so a reload of the same conversation keeps it; otherwise it makes a new random one each time the page loads or a new chat starts. A new `chat` value in a tab means a new conversation: the tab's open task ends with state `stopped`. |
 | `chat_closed` | `tab` | The tab closed or left the provider. |
 | `user_message` | `tab`, `text: string` | The user sent a message in the chat. Sent before the AI starts answering. `text` is what the user typed, without the instruction block. |
-| `assistant_done` | `tab`, `turn: number`, `text: string`, `complete: boolean` | The AI finished a reply. `turn` counts assistant replies in this chat from 1. `text` is the reply as markdown. `complete` is false when the reply was cut off or stopped. |
+| `assistant_done` | `tab`, `chat: string`, `turn: number`, `text: string`, `complete: boolean` | The AI finished a reply. The extension reports only replies it watched arrive, never replies that were already on the page when it loaded. `turn` counts assistant replies in this chat from 1. `text` is the reply as markdown. `complete` is false when the reply was cut off or stopped. |
 | `delivery` | `re`, `ok: boolean`, `error: string` (optional) | Answers `send_text`: the text was typed and sent, or why not. The error `page_left_during_send` means the page reloaded or closed while the text was being typed, so it may or may not have been sent. |
 | `decision` | `task`, `call_ids: string[]`, `allow: boolean`, `remember: "once" \| "task"` | The user approved or denied calls in the side panel. |
 | `stop` | `task` | The user pressed stop. |
@@ -98,11 +101,11 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 
 ```json
 {
-  "id": "t1:c1",
+  "id": "t1:3:c1",
   "call_id": "c1",
   "tool": "fs.move",
   "summary": "Move 214 files into ~/Downloads/Images",
-  "status": "waiting | needs_approval | running | done | failed | blocked | denied | undone",
+  "status": "waiting | needs_approval | running | done | failed | blocked | denied | skipped | undone",
   "reversible": true,
   "detail": { "kind": "text | list | diff | error", "text": "…", "items": ["…"] },
   "raw": "the exact text exchanged with the AI for this call"
@@ -119,11 +122,13 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
   "risk": "write | delete | overwrite",
   "reversible": true,
   "reason": "why approval is needed, in plain language",
-  "effects": [{ "op": "move", "from": "C:/…", "to": "C:/…" }]
+  "effects": [{ "op": "move", "from": "C:/…", "to": "C:/…" }, { "op": "delete", "path": "C:/…" }]
 }
 ```
 
-An effect's `op` is one of `list`, `stat`, `read`, `mkdir`, `write`, `overwrite`, `copy`, `move`, `delete`. `from` and `to` are present where the operation has them.
+An effect's `op` is one of `list`, `stat`, `read`, `mkdir`, `write`, `overwrite`, `copy`, `move`, `delete`. `copy` and `move` carry `from` and `to`; every other operation carries `path`.
+
+A card's `id` is `<task>:<step>:<call id>`, so the same call id in a later step gets its own card.
 
 In a `Card`, `detail` and `raw` are optional; every other field is required. In a `CallPreview` every field is required. A message with an unknown `status` or `risk` value is rejected as a whole.
 
@@ -186,7 +191,7 @@ Whether a tool exists and whether its arguments are valid is checked later, by t
 
 ### Running a call at most once
 
-The engine remembers, per chat tab, every `(turn, call id)` it has accepted. A repeat of the same pair is ignored. This covers page reloads and the extension sending the same `assistant_done` twice.
+The engine remembers every `(tab, chat, turn, call id)` it has accepted. A repeat is ignored. This covers page reloads and the extension sending the same `assistant_done` twice.
 
 ## 5. Text Galamay puts into the chat
 
@@ -312,10 +317,10 @@ Item 5 is applied on Windows only.
 
 A task is one piece of work in one chat tab. It is the unit of approval memory, of taint and of undo. Tasks live in the engine's memory; the journal that makes undo possible lives in the node's database.
 
-- **Start.** A task starts when the engine accepts the first batch of calls in a tab that has no open task. Its goal is the text of the latest `user_message` in that tab, cut to 500 characters, or empty if none was seen.
+- **Start.** A task starts when the engine accepts the first batch of calls in a tab that has no open task. A malformed reply in a tab with no open task also starts one, so its format errors can be counted. Its goal is the text of the latest `user_message` in that tab, cut to 500 characters, or empty if none was seen.
 - **One step** is: an `assistant_done` that yields calls, the node's plan, an `approval` round if any call needs one, execution, and one results message sent with `send_text`.
 - **Approval.** The engine sends one `approval` message listing every call in the batch that needs approval. It waits without a time limit. Calls can be decided in several `decision` messages. When every listed call has a decision, the batch runs: calls that were denied get status `denied`, and the calls after a denied call are `skipped`.
-- **Cards.** Every call gets a card when it is planned, and the card is updated as its status changes. Blocked calls get a card too.
+- **Cards.** Every call gets a card when it is planned, and the card is updated as its status changes. Blocked calls get a card too. When a call is blocked at planning, the calls after it in the batch are not offered for approval; they are `skipped`.
 - **The user speaks.** A `user_message` in a tab with an open task cancels a pending approval (nothing from that batch runs and no results message is sent) and the task stays open. The user's message is theirs; the engine adds nothing to it.
 - **Prose reply.** An `assistant_done` that yields no calls ends the open task with state `done`.
 - **Stop.** `stop` ends the task with state `stopped`. A call that is already running finishes; no further call starts; no results message is sent.
@@ -327,4 +332,4 @@ A task is one piece of work in one chat tab. It is the unit of approval memory, 
 - **Connection lost.** Open tasks stay open. A batch that is running finishes. Results and approvals that could not be delivered are sent again after the extension reconnects and reports the tab with `chat_ready`. A task whose tab has not come back after 10 minutes ends with state `failed`.
 - **Engine restart.** Tasks do not survive a restart of the engine. The journal does, so a task from before the restart can still be undone.
 - **Undo.** `undo` works on any task in the journal, open or ended. Undoing an open task ends it with state `stopped` first.
-- **One at a time.** The node runs one batch at a time across all tabs. A second tab's batch waits its turn.
+- **One at a time.** The node runs one batch at a time across all tabs. A second tab's batch waits its turn. Within a batch, calls that follow one another without an approval between them run together, so a later call sees what an earlier one did.

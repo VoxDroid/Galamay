@@ -1,0 +1,276 @@
+//! `galamayd` as a child process: commands on stdin, events on stdout, and
+//! the extension's side over a real WebSocket.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::Duration;
+
+use common::*;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+struct Daemon {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    out: mpsc::UnboundedReceiver<Value>,
+    seen: Vec<Value>,
+}
+
+impl Daemon {
+    fn start(data: &std::path::Path) -> Daemon {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_galamayd"))
+            .arg("--data")
+            .arg(data)
+            .arg("--port")
+            .arg("0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stdin = child.stdin.take();
+        let (tx, out) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let v: Value = serde_json::from_str(&line)
+                    .unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {line}"));
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        });
+        Daemon {
+            child,
+            stdin,
+            out,
+            seen: Vec::new(),
+        }
+    }
+
+    fn cmd(&mut self, v: Value) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{v}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn line(&mut self, s: &str) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{s}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    async fn expect(&mut self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+        if let Some(i) = self.seen.iter().position(&pred) {
+            return self.seen.remove(i);
+        }
+        let r = tokio::time::timeout(WAIT, async {
+            loop {
+                match self.out.recv().await {
+                    Some(v) if pred(&v) => return Some(v),
+                    Some(v) => self.seen.push(v),
+                    None => return None,
+                }
+            }
+        })
+        .await;
+        match r {
+            Ok(Some(v)) => v,
+            _ => panic!("no {what} on stdout; got {:#?}", self.seen),
+        }
+    }
+
+    async fn event(&mut self, name: &str) -> Value {
+        self.expect(name, |v| v["event"] == name).await
+    }
+
+    async fn reply(&mut self, cmd: &str) -> Value {
+        self.expect(cmd, |v| v["event"] == "reply" && v["cmd"] == cmd)
+            .await
+    }
+
+    /// Sends a command and returns its successful result.
+    async fn ok(&mut self, v: Value) -> Value {
+        let name = v["cmd"].as_str().unwrap().to_owned();
+        self.cmd(v);
+        let r = self.reply(&name).await;
+        assert_eq!(r["ok"], true, "{r}");
+        r["result"].clone()
+    }
+
+    async fn exit_code(mut self) -> Option<i32> {
+        drop(self.stdin.take());
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                return s.code();
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = self.child.kill();
+                panic!("galamayd did not exit");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+#[tokio::test]
+async fn galamayd_drives_a_whole_task_over_stdin_and_stdout() {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = fwd(root.path());
+    std::fs::write(root.path().join("a.txt"), "alpha").unwrap();
+    let before = snapshot(root.path());
+
+    let mut d = Daemon::start(data.path());
+    let port = d.event("listening").await["port"].as_u64().unwrap();
+    let port = u16::try_from(port).unwrap();
+
+    // Commands that change nothing.
+    let status = d.ok(json!({"cmd": "status", "id": 7})).await;
+    assert_eq!(status["port"], port);
+    assert_eq!(status["connected"], false);
+    let scope = d
+        .ok(json!({"cmd": "add_scope", "path": dir, "access": "read_write"}))
+        .await;
+    assert_eq!(scope["access"], "read_write");
+    assert_eq!(
+        d.ok(json!({"cmd": "scopes"}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Pairing: the code comes on stdout.
+    d.cmd(json!({"cmd": "pair"}));
+    let code = d.event("pairing_code").await;
+    assert_eq!(code["expires_in_secs"], 120);
+    let code = code["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 6);
+    assert!(code.bytes().all(|b| b.is_ascii_digit()));
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    c.send(json!({"type": "pair", "code": code})).await;
+    let token = c.expect_type("paired").await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(d.event("paired").await["origin"], ORIGIN);
+    c.send(json!({"type": "hello", "token": token, "ext_version": "0.1.0"}))
+        .await;
+    let welcome = c.expect_type("welcome").await;
+    assert_eq!(welcome["app_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(d.event("connection").await["connected"], true);
+
+    // A step that needs approval, approved from stdin.
+    c.chat_ready(1).await;
+    c.user(1, "Make a folder").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": format!("{dir}/New")}}]),
+    )
+    .await;
+    let pending = d.event("approval_pending").await;
+    let task = pending["task"].as_str().unwrap().to_owned();
+    assert_eq!(pending["calls"][0]["call_id"], "c1");
+    let approvals = d.ok(json!({"cmd": "approvals"})).await;
+    assert_eq!(approvals[0]["task"], task.as_str());
+    let live = d.ok(json!({"cmd": "live_tasks"})).await;
+    assert_eq!(live[0]["goal"], "Make a folder");
+    d.ok(json!({"cmd": "decide", "task": task, "call_ids": ["c1"], "allow": true}))
+        .await;
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "c1"), "ok");
+    c.deliver(&st).await;
+    assert!(root.path().join("New").is_dir());
+    c.reply(1, 2, "Done.").await;
+    c.task_state("done").await;
+
+    // Journal, tasks and undo.
+    let tasks = d.ok(json!({"cmd": "tasks"})).await;
+    assert!(
+        tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == task.as_str())
+    );
+    let journal = d.ok(json!({"cmd": "journal", "task": task})).await;
+    assert_eq!(journal.as_array().unwrap().len(), 1);
+    let undo = d.ok(json!({"cmd": "undo", "task": task})).await;
+    assert_eq!(undo["restored"], 1);
+    assert_eq!(snapshot(root.path()), before);
+
+    // Errors are replies, not crashes.
+    d.line("this is not json");
+    let r = d
+        .expect("parse error", |v| v["event"] == "reply" && v["ok"] == false)
+        .await;
+    assert!(r["error"].as_str().unwrap().contains("not JSON"));
+    d.cmd(json!({"cmd": "fly"}));
+    let r = d.reply("fly").await;
+    assert_eq!(r["ok"], false);
+    d.cmd(json!({"cmd": "undo", "task": "t-none", "id": "u1"}));
+    let r = d.reply("undo").await;
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["id"], "u1");
+    d.cmd(json!({"cmd": "decide", "task": task, "call_ids": ["c1"], "allow": true}));
+    assert_eq!(d.reply("decide").await["ok"], false);
+
+    // Unpair closes the session.
+    assert_eq!(d.ok(json!({"cmd": "unpair"})).await, true);
+    assert_eq!(c.closed_with().await, Some(1008));
+    assert_eq!(
+        d.ok(json!({"cmd": "remove_scope", "path": dir})).await,
+        true
+    );
+
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+    d.event("stopped").await;
+    assert_eq!(d.exit_code().await, Some(0));
+}
+
+#[tokio::test]
+async fn galamayd_stops_cleanly_at_end_of_input() {
+    let data = tempfile::tempdir().unwrap();
+    let mut d = Daemon::start(data.path());
+    d.event("listening").await;
+    d.cmd(json!({"cmd": "cancel_pairing"}));
+    assert_eq!(d.reply("cancel_pairing").await["result"], false);
+    drop(d.stdin.take());
+    d.event("stopped").await;
+    assert_eq!(d.exit_code().await, Some(0));
+    // The data folder is free again: a new engine can open it.
+    let d2 = Daemon::start(data.path());
+    let mut d2 = d2;
+    d2.event("listening").await;
+    assert_eq!(d2.exit_code().await, Some(0));
+}
+
+#[tokio::test]
+async fn galamayd_refuses_bad_arguments() {
+    let out = Command::new(env!("CARGO_BIN_EXE_galamayd"))
+        .arg("--port")
+        .arg("nope")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let out = Command::new(env!("CARGO_BIN_EXE_galamayd"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}

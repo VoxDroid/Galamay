@@ -1,0 +1,384 @@
+//! `galamayd`: the Galamay engine without the desktop app.
+//!
+//! Runs the engine on a data folder and exposes its API as newline-delimited
+//! JSON: one command per line on stdin, one reply or event per line on
+//! stdout. See the crate's README for the command set.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use galamay_engine::{Access, Engine, EngineConfig, EngineError, EngineEvent, Remember};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::sync::{broadcast, mpsc};
+
+/// Longest command line accepted on stdin, in bytes.
+const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+const USAGE: &str = "usage: galamayd --data <folder> [--port <port>]";
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum Cmd {
+    Status,
+    Pair,
+    CancelPairing,
+    Unpair,
+    Scopes,
+    AddScope {
+        path: String,
+        access: AccessArg,
+    },
+    RemoveScope {
+        path: String,
+    },
+    Tasks,
+    LiveTasks,
+    Journal {
+        task: String,
+    },
+    Undo {
+        task: String,
+        #[serde(default)]
+        step: Option<u32>,
+    },
+    Approvals,
+    Decide {
+        task: String,
+        call_ids: Vec<String>,
+        allow: bool,
+        #[serde(default)]
+        remember: Option<Remember>,
+    },
+    StopTask {
+        task: String,
+    },
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AccessArg {
+    Read,
+    ReadWrite,
+}
+
+struct Args {
+    data: PathBuf,
+    port: Option<u16>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut data = None;
+    let mut port = None;
+    let mut it = std::env::args_os().skip(1);
+    while let Some(a) = it.next() {
+        match a.to_str() {
+            Some("--data") => {
+                data = Some(PathBuf::from(it.next().ok_or("--data needs a folder")?));
+            }
+            Some("--port") => {
+                let v = it.next().ok_or("--port needs a number")?;
+                let n: u16 = v
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("--port needs a number from 0 to 65535")?;
+                port = Some(n);
+            }
+            Some("--help" | "-h") => return Err(USAGE.to_owned()),
+            _ => return Err(format!("unknown argument {}\n{USAGE}", a.to_string_lossy())),
+        }
+    }
+    Ok(Args {
+        data: data.ok_or_else(|| format!("--data is required\n{USAGE}"))?,
+        port,
+    })
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            println!("{}", json!({"event": "fatal", "message": e.to_string()}));
+            return ExitCode::from(1);
+        }
+    };
+    let code = rt.block_on(run(args));
+    // Reading stdin occupies a blocking thread that cannot be interrupted;
+    // do not wait for it.
+    rt.shutdown_background();
+    code
+}
+
+/// Prints lines on stdout from one place, so replies and events never mix.
+fn printer() -> (mpsc::UnboundedSender<Value>, tokio::task::JoinHandle<()>) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let handle = tokio::spawn(async move {
+        let mut out = tokio::io::stdout();
+        while let Some(v) = rx.recv().await {
+            let mut line = v.to_string();
+            line.push('\n');
+            if out.write_all(line.as_bytes()).await.is_err() || out.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    (tx, handle)
+}
+
+async fn run(args: Args) -> ExitCode {
+    let (print, printer_task) = printer();
+    let mut cfg = EngineConfig::new(&args.data);
+    cfg.port = args.port;
+    let engine = match Engine::start(cfg).await {
+        Ok(e) => e,
+        Err(e) => {
+            let _ = print.send(json!({"event": "fatal", "message": e.to_string()}));
+            drop(print);
+            let _ = printer_task.await;
+            return ExitCode::from(1);
+        }
+    };
+    let mut events = engine.subscribe();
+    // These were emitted before anyone could subscribe.
+    let _ = print.send(event_value(&EngineEvent::Listening {
+        port: engine.port(),
+    }));
+    if !engine.recovery().is_empty() {
+        let _ = print.send(event_value(&EngineEvent::Recovered {
+            report: engine.recovery().clone(),
+        }));
+    }
+    for message in engine.start_warnings() {
+        let _ = print.send(event_value(&EngineEvent::Warning {
+            message: message.clone(),
+        }));
+    }
+
+    let ev_print = print.clone();
+    let forward = tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(ev) => {
+                    if matches!(ev, EngineEvent::Listening { .. }) {
+                        continue;
+                    }
+                    let _ = ev_print.send(event_value(&ev));
+                }
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    let _ = ev_print.send(json!({
+                        "event": "warning",
+                        "message": format!("{n} events were dropped because stdout was too slow"),
+                    }));
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    loop {
+        let line = match next_line(&mut stdin, MAX_LINE_BYTES).await {
+            Ok(Some(l)) => l,
+            Ok(None) | Err(_) => break, // end of input: shut down
+        };
+        let line = match line {
+            Line::Text(t) => t,
+            Line::TooLong => {
+                let _ = print.send(failure(None, None, "the line is longer than 1 MiB"));
+                continue;
+            }
+        };
+        let text = match String::from_utf8(line) {
+            Ok(t) => t,
+            Err(_) => {
+                let _ = print.send(failure(None, None, "the line is not valid UTF-8"));
+                continue;
+            }
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let value: Value = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = print.send(failure(None, None, &format!("the line is not JSON: {e}")));
+                continue;
+            }
+        };
+        let id = value.get("id").cloned();
+        let name = value
+            .get("cmd")
+            .and_then(Value::as_str)
+            .map(|s| s.chars().take(64).collect::<String>());
+        let cmd: Cmd = match serde_json::from_value(value) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = print.send(failure(
+                    name.as_deref(),
+                    id,
+                    &format!("not a valid command: {e}"),
+                ));
+                continue;
+            }
+        };
+        let shutdown = matches!(cmd, Cmd::Shutdown);
+        let reply = execute(&engine, cmd, name.as_deref(), id).await;
+        let _ = print.send(reply);
+        if shutdown {
+            break;
+        }
+    }
+
+    engine.stop().await;
+    forward.abort();
+    let _ = print.send(json!({"event": "stopped"}));
+    drop(print);
+    let _ = printer_task.await;
+    ExitCode::SUCCESS
+}
+
+fn event_value(ev: &EngineEvent) -> Value {
+    serde_json::to_value(ev)
+        .unwrap_or_else(|e| json!({"event": "warning", "message": e.to_string()}))
+}
+
+fn with_id(mut v: Map<String, Value>, id: Option<Value>) -> Value {
+    if let Some(id) = id {
+        v.insert("id".into(), id);
+    }
+    Value::Object(v)
+}
+
+fn success(cmd: Option<&str>, id: Option<Value>, result: Value) -> Value {
+    let mut m = Map::new();
+    m.insert("event".into(), "reply".into());
+    m.insert("cmd".into(), cmd.map_or(Value::Null, Value::from));
+    m.insert("ok".into(), true.into());
+    m.insert("result".into(), result);
+    with_id(m, id)
+}
+
+fn failure(cmd: Option<&str>, id: Option<Value>, error: &str) -> Value {
+    let mut m = Map::new();
+    m.insert("event".into(), "reply".into());
+    m.insert("cmd".into(), cmd.map_or(Value::Null, Value::from));
+    m.insert("ok".into(), false.into());
+    m.insert("error".into(), error.into());
+    with_id(m, id)
+}
+
+fn to_json<T: serde::Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value>) -> Value {
+    let result: Result<Value, EngineError> = match cmd {
+        Cmd::Pair => {
+            return match engine.start_pairing() {
+                Ok(code) => {
+                    let mut m = Map::new();
+                    m.insert("event".into(), "pairing_code".into());
+                    m.insert("code".into(), code.code.into());
+                    m.insert("expires_in_secs".into(), code.expires_in.as_secs().into());
+                    with_id(m, id)
+                }
+                Err(e) => failure(name, id, &e.to_string()),
+            };
+        }
+        Cmd::Status => engine.status().await.map(|s| to_json(&s)),
+        Cmd::CancelPairing => Ok(Value::Bool(engine.cancel_pairing())),
+        Cmd::Unpair => engine.unpair().await.map(Value::Bool),
+        Cmd::Scopes => engine.scopes().await.map(|s| to_json(&s)),
+        Cmd::AddScope { path, access } => {
+            let access = match access {
+                AccessArg::Read => Access::Read,
+                AccessArg::ReadWrite => Access::ReadWrite,
+            };
+            engine.add_scope(&path, access).await.map(|s| to_json(&s))
+        }
+        Cmd::RemoveScope { path } => engine.remove_scope(&path).await.map(Value::Bool),
+        Cmd::Tasks => engine.tasks().await.map(|t| to_json(&t)),
+        Cmd::LiveTasks => engine.live_tasks().await.map(|t| to_json(&t)),
+        Cmd::Journal { task } => engine.journal(&task).await.map(|j| to_json(&j)),
+        Cmd::Undo { task, step } => engine.undo(&task, step).await.map(|r| to_json(&r)),
+        Cmd::Approvals => engine.pending_approvals().await.map(|a| to_json(&a)),
+        Cmd::Decide {
+            task,
+            call_ids,
+            allow,
+            remember,
+        } => engine
+            .decide(&task, call_ids, allow, remember.unwrap_or(Remember::Once))
+            .await
+            .map(|()| Value::Null),
+        Cmd::StopTask { task } => engine.stop_task(&task).await.map(|()| Value::Null),
+        Cmd::Shutdown => Ok(Value::Null),
+    };
+    match result {
+        Ok(v) => success(name, id, v),
+        Err(e) => failure(name, id, &e.to_string()),
+    }
+}
+
+enum Line {
+    Text(Vec<u8>),
+    TooLong,
+}
+
+/// Reads one line of at most `max` bytes. A longer line is read to its end
+/// and reported as too long, so a huge line cannot exhaust memory.
+async fn next_line<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    max: usize,
+) -> std::io::Result<Option<Line>> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    let mut any = false;
+    loop {
+        let buf = r.fill_buf().await?;
+        if buf.is_empty() {
+            if !any {
+                return Ok(None);
+            }
+            break;
+        }
+        any = true;
+        let (take, done) = match buf.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        if !too_long {
+            let part = if done { &buf[..take - 1] } else { &buf[..take] };
+            if line.len() + part.len() > max {
+                too_long = true;
+                line = Vec::new();
+            } else {
+                line.extend_from_slice(part);
+            }
+        }
+        r.consume(take);
+        if done {
+            break;
+        }
+    }
+    if too_long {
+        return Ok(Some(Line::TooLong));
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Ok(Some(Line::Text(line)))
+}

@@ -1,0 +1,373 @@
+//! Mapping between the node's plans and outcomes and the wire's cards,
+//! previews and result blocks (sections 3 and 5).
+
+use galamay_node::{Effect as NodeEffect, Kind, Outcome, Planned, Status, Verdict};
+use galamay_protocol::parse::Call;
+use galamay_protocol::text::{ResultStatus, ToolResult, results_message};
+use galamay_protocol::wire::{
+    CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp, Risk,
+};
+
+/// Longest card detail text, in characters. Cards go to the side panel,
+/// whose frames are limited to 1 MiB like ours.
+pub(crate) const MAX_DETAIL_CHARS: usize = 4000;
+/// Longest `raw` text of a card, in characters (an `fs.write` call can carry
+/// megabytes of content).
+pub(crate) const MAX_RAW_CHARS: usize = 4000;
+/// Longest summary, in characters.
+pub(crate) const MAX_SUMMARY_CHARS: usize = 500;
+
+/// Cuts `s` to at most `max` characters; a cut text ends with an ellipsis.
+pub(crate) fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        None => s.to_owned(),
+        Some((end, _)) => {
+            let keep = s[..end]
+                .char_indices()
+                .nth(max.saturating_sub(1))
+                .map_or(end, |(i, _)| i);
+            let mut out = s[..keep].to_owned();
+            out.push('\u{2026}');
+            out
+        }
+    }
+}
+
+/// The risk of a call that needs approval, from the node's kind.
+pub(crate) fn risk(kind: Option<Kind>) -> Option<Risk> {
+    match kind? {
+        Kind::Write => Some(Risk::Write),
+        Kind::Overwrite => Some(Risk::Overwrite),
+        Kind::Delete => Some(Risk::Delete),
+        Kind::Read => None,
+    }
+}
+
+/// One node effect as a wire effect. `move` and `copy` keep `from` and
+/// `to`; the other changes name one `path`. Reads are not changes and have
+/// no wire form.
+pub(crate) fn effect(e: &NodeEffect) -> Option<Effect> {
+    let (op, two) = match e.op.as_str() {
+        "mkdir" => (EffectOp::Mkdir, false),
+        "write" => (EffectOp::Write, false),
+        "overwrite" => (EffectOp::Overwrite, false),
+        "copy" => (EffectOp::Copy, true),
+        "move" => (EffectOp::Move, true),
+        "delete" => (EffectOp::Delete, false),
+        _ => return None,
+    };
+    if two {
+        Some(Effect {
+            op,
+            path: None,
+            from: Some(e.from.clone()?),
+            to: Some(e.to.clone()?),
+        })
+    } else {
+        let path = e.to.clone().or_else(|| e.from.clone())?;
+        Some(Effect {
+            op,
+            path: Some(path),
+            from: None,
+            to: None,
+        })
+    }
+}
+
+/// The approval preview of a planned call. `None` when the plan cannot be
+/// shown faithfully (no risk, or an effect without a wire form); such a call
+/// is never offered and never runs (fail closed).
+pub(crate) fn preview(p: &Planned) -> Option<CallPreview> {
+    if p.verdict != Verdict::NeedsApproval {
+        return None;
+    }
+    let risk = risk(p.kind)?;
+    let effects = p.effects.iter().map(effect).collect::<Option<Vec<_>>>()?;
+    if effects.is_empty() {
+        return None;
+    }
+    Some(CallPreview {
+        call_id: p.call_id.clone(),
+        tool: p.tool.clone(),
+        summary: clip(&p.summary, MAX_SUMMARY_CHARS),
+        risk,
+        reversible: p.reversible,
+        reason: clip(&p.reason, MAX_DETAIL_CHARS),
+        effects,
+    })
+}
+
+/// The card status for a plan verdict.
+pub(crate) fn plan_status(v: Verdict) -> CardStatus {
+    match v {
+        Verdict::Allowed => CardStatus::Waiting,
+        Verdict::NeedsApproval => CardStatus::NeedsApproval,
+        Verdict::Blocked => CardStatus::Blocked,
+    }
+}
+
+/// The card status for an outcome. `skipped` has no card status of its
+/// own; it shows as `failed`, with the reason in the detail.
+pub(crate) fn outcome_status(s: Status) -> CardStatus {
+    match s {
+        Status::Ok => CardStatus::Done,
+        Status::Error | Status::Skipped => CardStatus::Failed,
+        Status::Denied => CardStatus::Denied,
+        Status::Blocked => CardStatus::Blocked,
+    }
+}
+
+/// The result-block status for an outcome.
+pub(crate) fn result_status(s: Status) -> ResultStatus {
+    match s {
+        Status::Ok => ResultStatus::Ok,
+        Status::Error => ResultStatus::Error,
+        Status::Denied => ResultStatus::Denied,
+        Status::Blocked => ResultStatus::Blocked,
+        Status::Skipped => ResultStatus::Skipped,
+    }
+}
+
+/// A text detail.
+pub(crate) fn text_detail(kind: DetailKind, text: &str) -> Option<CardDetail> {
+    if text.is_empty() {
+        return None;
+    }
+    Some(CardDetail {
+        kind,
+        text: Some(clip(text, MAX_DETAIL_CHARS)),
+        items: None,
+    })
+}
+
+/// The `raw` text of a card: the call as the AI sent it, as compact JSON.
+pub(crate) fn raw(call: &Call) -> String {
+    clip(&call.to_value().to_string(), MAX_RAW_CHARS)
+}
+
+/// The first card of a call, made when its batch is accepted and before
+/// the node planned it.
+pub(crate) fn new_card(id: String, call: &Call) -> Card {
+    Card {
+        id,
+        call_id: call.id.as_str().to_owned(),
+        tool: clip(&call.tool, 64),
+        summary: clip(&call.tool, MAX_SUMMARY_CHARS),
+        status: CardStatus::Waiting,
+        reversible: false,
+        detail: None,
+        raw: Some(raw(call)),
+    }
+}
+
+/// Updates a card with the node's plan.
+pub(crate) fn apply_plan(card: &mut Card, p: &Planned) {
+    card.summary = clip(&p.summary, MAX_SUMMARY_CHARS);
+    card.reversible = p.reversible;
+    card.status = plan_status(p.verdict);
+    card.detail = match p.verdict {
+        Verdict::Allowed => None,
+        Verdict::NeedsApproval => text_detail(DetailKind::Text, &p.reason),
+        Verdict::Blocked => text_detail(DetailKind::Error, &p.reason),
+    };
+}
+
+/// Updates a card with a call's outcome.
+pub(crate) fn apply_outcome(card: &mut Card, o: &Outcome) {
+    card.status = outcome_status(o.status);
+    let kind = if o.status == Status::Ok {
+        DetailKind::Text
+    } else {
+        DetailKind::Error
+    };
+    card.detail = text_detail(kind, &o.body);
+}
+
+/// The results message of section 5 for a batch.
+pub(crate) fn results_text(outcomes: &[Outcome]) -> String {
+    let blocks: Vec<ToolResult<'_>> = outcomes
+        .iter()
+        .map(|o| ToolResult {
+            id: &o.call_id,
+            tool: &o.tool,
+            status: result_status(o.status),
+            body: &o.body,
+            more_hint: None,
+        })
+        .collect();
+    results_message(&blocks)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn planned(verdict: Verdict, kind: Option<Kind>, effects: Vec<NodeEffect>) -> Planned {
+        Planned {
+            call_id: "c1".into(),
+            tool: "fs.move".into(),
+            verdict,
+            reason: "why".into(),
+            kind,
+            reversible: true,
+            summary: "Move a to b".into(),
+            effects,
+        }
+    }
+
+    fn eff(op: &str, from: Option<&str>, to: Option<&str>) -> NodeEffect {
+        NodeEffect {
+            op: op.into(),
+            from: from.map(Into::into),
+            to: to.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn move_and_copy_effects_keep_from_and_to() {
+        let e = effect(&eff("move", Some("C:/a"), Some("C:/b"))).unwrap();
+        assert_eq!(e.op, EffectOp::Move);
+        assert_eq!(e.from.as_deref(), Some("C:/a"));
+        assert_eq!(e.to.as_deref(), Some("C:/b"));
+        assert_eq!(e.path, None);
+        let e = effect(&eff("copy", Some("C:/a"), Some("C:/b"))).unwrap();
+        assert_eq!(e.op, EffectOp::Copy);
+    }
+
+    #[test]
+    fn single_path_effects_use_path() {
+        assert_eq!(
+            effect(&eff("mkdir", None, Some("C:/d")))
+                .unwrap()
+                .path
+                .as_deref(),
+            Some("C:/d")
+        );
+        assert_eq!(
+            effect(&eff("write", None, Some("C:/f")))
+                .unwrap()
+                .path
+                .as_deref(),
+            Some("C:/f")
+        );
+        assert_eq!(
+            effect(&eff("overwrite", None, Some("C:/f")))
+                .unwrap()
+                .path
+                .as_deref(),
+            Some("C:/f")
+        );
+        assert_eq!(
+            effect(&eff("delete", Some("C:/f"), None))
+                .unwrap()
+                .path
+                .as_deref(),
+            Some("C:/f")
+        );
+    }
+
+    #[test]
+    fn unknown_or_incomplete_effects_are_refused() {
+        assert!(effect(&eff("list", Some("C:/a"), None)).is_none());
+        assert!(effect(&eff("format", Some("C:/a"), None)).is_none());
+        assert!(effect(&eff("move", Some("C:/a"), None)).is_none());
+        assert!(effect(&eff("delete", None, None)).is_none());
+    }
+
+    #[test]
+    fn preview_requires_a_risk_and_mappable_effects() {
+        let ok = planned(
+            Verdict::NeedsApproval,
+            Some(Kind::Write),
+            vec![eff("move", Some("C:/a"), Some("C:/b"))],
+        );
+        let p = preview(&ok).unwrap();
+        assert_eq!(p.risk, Risk::Write);
+        assert_eq!(p.effects.len(), 1);
+        let read = planned(
+            Verdict::NeedsApproval,
+            Some(Kind::Read),
+            vec![eff("move", Some("C:/a"), Some("C:/b"))],
+        );
+        assert!(preview(&read).is_none());
+        let none = planned(Verdict::NeedsApproval, Some(Kind::Write), vec![]);
+        assert!(preview(&none).is_none());
+        let bad = planned(
+            Verdict::NeedsApproval,
+            Some(Kind::Delete),
+            vec![eff("shred", Some("C:/a"), None)],
+        );
+        assert!(preview(&bad).is_none());
+        let allowed = planned(
+            Verdict::Allowed,
+            Some(Kind::Write),
+            vec![eff("move", Some("C:/a"), Some("C:/b"))],
+        );
+        assert!(preview(&allowed).is_none());
+    }
+
+    #[test]
+    fn risks_follow_kinds() {
+        assert_eq!(risk(Some(Kind::Write)), Some(Risk::Write));
+        assert_eq!(risk(Some(Kind::Overwrite)), Some(Risk::Overwrite));
+        assert_eq!(risk(Some(Kind::Delete)), Some(Risk::Delete));
+        assert_eq!(risk(Some(Kind::Read)), None);
+        assert_eq!(risk(None), None);
+    }
+
+    #[test]
+    fn skipped_shows_as_failed_card_and_skipped_result() {
+        assert_eq!(outcome_status(Status::Skipped), CardStatus::Failed);
+        assert_eq!(result_status(Status::Skipped), ResultStatus::Skipped);
+        assert_eq!(outcome_status(Status::Ok), CardStatus::Done);
+        assert_eq!(outcome_status(Status::Denied), CardStatus::Denied);
+        assert_eq!(outcome_status(Status::Blocked), CardStatus::Blocked);
+        assert_eq!(outcome_status(Status::Error), CardStatus::Failed);
+    }
+
+    #[test]
+    fn plan_verdicts_map_to_card_statuses() {
+        assert_eq!(plan_status(Verdict::Allowed), CardStatus::Waiting);
+        assert_eq!(
+            plan_status(Verdict::NeedsApproval),
+            CardStatus::NeedsApproval
+        );
+        assert_eq!(plan_status(Verdict::Blocked), CardStatus::Blocked);
+    }
+
+    #[test]
+    fn clip_counts_characters_and_marks_the_cut() {
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("abcd", 3).chars().count(), 3);
+        assert!(clip("abcd", 3).ends_with('\u{2026}'));
+        assert_eq!(clip(&"\u{0436}".repeat(10), 4).chars().count(), 4);
+        assert_eq!(clip("", 0), "");
+    }
+
+    #[test]
+    fn card_raw_and_detail_are_bounded() {
+        let mut args = serde_json::Map::new();
+        args.insert("content".into(), "x".repeat(100_000).into());
+        let call = Call {
+            id: galamay_protocol::CallId::new("c1").unwrap(),
+            tool: "fs.write".into(),
+            args,
+        };
+        let mut card = new_card("t:1:c1".into(), &call);
+        assert!(card.raw.as_ref().unwrap().chars().count() <= MAX_RAW_CHARS);
+        apply_outcome(
+            &mut card,
+            &Outcome {
+                call_id: "c1".into(),
+                tool: "fs.write".into(),
+                status: Status::Error,
+                body: "e".repeat(100_000),
+                step: None,
+            },
+        );
+        let d = card.detail.unwrap();
+        assert_eq!(d.kind, DetailKind::Error);
+        assert!(d.text.unwrap().chars().count() <= MAX_DETAIL_CHARS);
+    }
+}

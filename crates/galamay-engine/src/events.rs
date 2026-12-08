@@ -1,0 +1,116 @@
+//! Events for the desktop app (and `galamayd`).
+//!
+//! Subscribe with [`crate::Engine::subscribe`]. Events are broadcast: a
+//! subscriber that falls far behind misses the oldest ones and is told so by
+//! the channel (`RecvError::Lagged`); the list and status calls of
+//! [`crate::Engine`] always give the current state.
+
+use galamay_node::{RecoveryReport, UndoFailure};
+use galamay_protocol::wire::{CallPreview, Card, TabId, TaskState};
+use serde::Serialize;
+
+/// Something the UI may want to show. Serialized with an `event` tag, as
+/// `galamayd` prints it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum EngineEvent {
+    /// The link server listens on this port.
+    Listening {
+        /// The port.
+        port: u16,
+    },
+    /// The node found interrupted steps when it opened its journal. The
+    /// user may want to undo these tasks.
+    Recovered {
+        /// What recovery found.
+        report: RecoveryReport,
+    },
+    /// The extension's session opened or closed.
+    Connection {
+        /// Whether a session is open now.
+        connected: bool,
+        /// The extension's version, when connected.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ext_version: Option<String>,
+    },
+    /// Pairing started; the code was returned to the caller.
+    PairingOpened {
+        /// Seconds the code stays valid.
+        expires_in_secs: u64,
+    },
+    /// The pairing code is no longer usable.
+    PairingClosed {
+        /// Why, in plain language.
+        reason: String,
+    },
+    /// An extension paired.
+    Paired {
+        /// Its origin.
+        origin: String,
+    },
+    /// The pairing was removed.
+    Unpaired,
+    /// A task started or changed state.
+    Task {
+        /// The task.
+        task: String,
+        /// Its chat tab.
+        tab: TabId,
+        /// The new state.
+        state: TaskState,
+        /// Why, when there is a reason.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The user's request that started it.
+        goal: String,
+    },
+    /// Cards of a task were created or changed.
+    Cards {
+        /// The task.
+        task: String,
+        /// Its chat tab.
+        tab: TabId,
+        /// The changed cards.
+        cards: Vec<Card>,
+    },
+    /// Calls wait for the user's approval. Answer with
+    /// [`crate::Engine::decide`] or in the extension.
+    ApprovalPending {
+        /// The task.
+        task: String,
+        /// Its chat tab.
+        tab: TabId,
+        /// The calls still waiting for a decision.
+        calls: Vec<CallPreview>,
+    },
+    /// The task no longer waits for approval (decided, cancelled by the
+    /// user's message, or ended).
+    ApprovalClosed {
+        /// The task.
+        task: String,
+    },
+    /// An undo finished.
+    UndoReport {
+        /// The task.
+        task: String,
+        /// Steps reversed.
+        restored: u32,
+        /// Steps not reversed, and why.
+        failed: Vec<UndoFailure>,
+    },
+    /// A reply from the AI was not acted on.
+    ReplyIgnored {
+        /// The chat tab.
+        tab: TabId,
+        /// The reply's turn.
+        turn: u64,
+        /// Why.
+        reason: String,
+    },
+    /// Something the user should know that is not an error of a request.
+    Warning {
+        /// Plain-language text.
+        message: String,
+    },
+}

@@ -1,0 +1,934 @@
+//! The harness loop end to end: a real engine, a real node over a temporary
+//! folder, and a real WebSocket client in the role of the extension.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use common::*;
+use galamay_engine::{Access, EngineEvent, Limits, NodeOptions, Remember, StepStatus};
+use galamay_node::Checkpoint;
+use galamay_protocol::wire::TaskState;
+use serde_json::{Value, json};
+
+fn task_of(v: &Value) -> String {
+    v["task"].as_str().unwrap().to_owned()
+}
+
+fn text_of(v: &Value) -> String {
+    v["text"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn organize_downloads_then_undo_restores_every_byte() {
+    let mut env = Env::new().await;
+    env.put("a.jpg", "jpeg bytes a");
+    env.put("b.jpg", "jpeg bytes b");
+    env.put("notes.txt", "keep me");
+    let before = snapshot(env.root.path());
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.user(1, "Sort my Downloads folder by file type.").await;
+
+    // Step 1: look.
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let running = c.task_state("running").await;
+    let task = task_of(&running);
+    c.card("c1", "done").await;
+    let st = c.send_text(1).await;
+    assert_eq!(st["task"], task.as_str());
+    assert_eq!(st["seq"], 1);
+    let text = text_of(&st);
+    assert!(text.starts_with("[galamay results]"), "{text}");
+    assert_eq!(status_of(&text, "c1"), "ok");
+    assert!(result_of(&text, "c1").contains("a.jpg"));
+    c.deliver(&st).await;
+
+    // Step 2: make a folder, approved for the rest of the task.
+    c.calls(
+        1,
+        2,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("Images")}}]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    assert_eq!(ap["task"], task.as_str());
+    assert_eq!(ap["calls"][0]["call_id"], "c1");
+    assert_eq!(ap["calls"][0]["risk"], "write");
+    assert_eq!(ap["calls"][0]["effects"][0]["op"], "mkdir");
+    c.task_state("waiting_approval").await;
+    c.decide(&task, &["c1"], true, "task").await;
+    let st = c.send_text(1).await;
+    assert_eq!(st["seq"], 2);
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok");
+    c.deliver(&st).await;
+
+    // Step 3: two moves, approved in one decision.
+    c.calls(
+        1,
+        3,
+        json!([
+            {"id": "m1", "tool": "fs.move", "args": {"from": env.at("a.jpg"), "to": env.at("Images/a.jpg")}},
+            {"id": "m2", "tool": "fs.move", "args": {"from": env.at("b.jpg"), "to": env.at("Images/b.jpg")}}
+        ]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    assert_eq!(ap["calls"].as_array().unwrap().len(), 2);
+    assert_eq!(ap["calls"][0]["effects"][0]["op"], "move");
+    c.decide(&task, &["m1", "m2"], true, "once").await;
+    let st = c.send_text(1).await;
+    assert_eq!(st["seq"], 3);
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "m1"), "ok");
+    assert_eq!(status_of(&text, "m2"), "ok");
+    c.deliver(&st).await;
+    assert!(env.path("Images/a.jpg").exists());
+    assert!(!env.path("a.jpg").exists());
+
+    // Prose ends the task.
+    c.reply(1, 4, "All images are now in Images.").await;
+    let done = c.task_state("done").await;
+    assert_eq!(done["task"], task.as_str());
+    assert!(env.engine().live_tasks().await.unwrap().is_empty());
+
+    // Undo from the side panel.
+    let undo_id = c.send(json!({"type": "undo", "task": task})).await;
+    let report = c.expect_type("undo_report").await;
+    assert_eq!(report["re"], undo_id.as_str());
+    assert_eq!(report["restored"], 3);
+    assert_eq!(report["failed"], json!([]));
+    c.card("m1", "undone").await;
+    assert_eq!(snapshot(env.root.path()), before);
+    let journal = env.engine().journal(&task).await.unwrap();
+    assert_eq!(journal.len(), 3);
+    assert!(journal.iter().all(|j| j.status == StepStatus::Undone));
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn reading_a_file_taints_the_task_so_writes_need_approval_again() {
+    let mut env = Env::new().await;
+    env.put("notes.txt", "some text");
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+
+    c.calls(1, 1, json!([{"id": "w1", "tool": "fs.write", "args": {"path": env.at("one.txt"), "content": "1"}}]))
+        .await;
+    let task = task_of(&c.approval(1).await);
+    c.decide(&task, &["w1"], true, "task").await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+
+    // Remembered for the task: no approval.
+    c.calls(1, 2, json!([{"id": "w2", "tool": "fs.write", "args": {"path": env.at("two.txt"), "content": "2"}}]))
+        .await;
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(&text_of(&st), "w2"), "ok");
+    c.deliver(&st).await;
+
+    c.step(
+        1,
+        3,
+        json!([{"id": "r1", "tool": "fs.read", "args": {"path": env.at("notes.txt")}}]),
+    )
+    .await;
+
+    // Tainted: approval again, whatever was remembered.
+    c.calls(1, 4, json!([{"id": "w3", "tool": "fs.write", "args": {"path": env.at("three.txt"), "content": "3"}}]))
+        .await;
+    let ap = c.approval(1).await;
+    assert_eq!(ap["calls"][0]["call_id"], "w3");
+    assert!(!env.path("three.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_denied_call_is_denied_and_the_calls_after_it_are_skipped() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
+            {"id": "c2", "tool": "fs.list", "args": {"path": env.dir()}}
+        ]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    assert_eq!(
+        ap["calls"].as_array().unwrap().len(),
+        1,
+        "only c1 needs approval"
+    );
+    let task = task_of(&ap);
+    c.decide(&task, &["c1"], false, "once").await;
+    c.card("c1", "denied").await;
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "c1"), "denied");
+    assert_eq!(status_of(&text, "c2"), "skipped");
+    assert!(!env.path("A").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn decisions_can_come_in_parts_and_the_batch_runs_after_the_last() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
+            {"id": "c2", "tool": "fs.mkdir", "args": {"path": env.at("B")}}
+        ]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let task = task_of(&ap);
+    assert_eq!(ap["calls"].as_array().unwrap().len(), 2);
+    c.decide(&task, &["c1"], true, "once").await;
+    c.card("c1", "waiting").await;
+    c.none_of("send_text").await;
+    assert!(
+        !env.path("A").exists(),
+        "nothing runs before every call is decided"
+    );
+    let pending = env.engine().pending_approvals().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].calls.len(), 1);
+    assert_eq!(pending[0].calls[0].call_id, "c2");
+
+    // Deciding c1 again is refused: it is no longer waiting.
+    let again = c.decide(&task, &["c1"], false, "once").await;
+    let e = c.error("bad_message").await;
+    assert_eq!(e["re"], again.as_str());
+
+    c.decide(&task, &["c2"], true, "once").await;
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "c1"), "ok");
+    assert_eq!(status_of(&text, "c2"), "ok");
+    assert!(env.path("A").is_dir() && env.path("B").is_dir());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn approvals_can_be_answered_through_the_api() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    let pending = env.engine().pending_approvals().await.unwrap();
+    assert_eq!(pending[0].task, task);
+    env.engine()
+        .decide(&task, vec!["c1".into()], true, Remember::Once)
+        .await
+        .unwrap();
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok");
+    assert!(
+        env.engine()
+            .decide(&task, vec!["c1".into()], true, Remember::Once)
+            .await
+            .is_err()
+    );
+    assert!(
+        env.engine()
+            .decide("t-none", vec!["c1".into()], true, Remember::Once)
+            .await
+            .is_err()
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_call_outside_every_scope_is_blocked_and_later_calls_skipped() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let outside = tempfile::tempdir().unwrap();
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.list", "args": {"path": fwd(outside.path())}},
+            {"id": "c2", "tool": "fs.mkdir", "args": {"path": env.at("A")}}
+        ]),
+    )
+    .await;
+    let card = c.card("c1", "blocked").await;
+    assert!(card["detail"]["text"].as_str().is_some());
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "c1"), "blocked");
+    assert_eq!(status_of(&text, "c2"), "skipped");
+    assert!(
+        !c.inbox.iter().any(|v| v["type"] == "approval"),
+        "a call after a blocked one is not offered"
+    );
+    assert!(!env.path("A").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn two_format_errors_in_a_row_pause_the_task_until_the_user_speaks() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let bad = "```galamay\n{\"calls\": [ {\"id\": \"c1\", \"tool\": \n```";
+    c.reply(1, 1, bad).await;
+    let st1 = c.send_text(1).await;
+    let task = task_of(&st1);
+    assert_eq!(st1["seq"], 1);
+    assert!(text_of(&st1).contains("Nothing was run. Your tool call could not be read"));
+    c.deliver(&st1).await;
+
+    c.reply(1, 2, bad).await;
+    let st2 = c.send_text(1).await;
+    // Same text, new text: a new seq.
+    assert_eq!(st2["text"], st1["text"]);
+    assert_eq!(st2["seq"], 2);
+    c.deliver(&st2).await;
+    let paused = c.task_state("paused").await;
+    assert_eq!(paused["task"], task.as_str());
+
+    // While paused nothing runs.
+    c.calls(
+        1,
+        3,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.none_of("send_text").await;
+
+    // The user speaks: the task goes on.
+    c.user(1, "Go on.").await;
+    c.task_state("running").await;
+    let st = c
+        .step(
+            1,
+            4,
+            json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+        )
+        .await;
+    assert_eq!(st["task"], task.as_str());
+    assert_eq!(st["seq"], 3);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_step_that_parses_resets_the_format_error_count() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let bad = "```galamay\n{not json\n```";
+    c.reply(1, 1, bad).await;
+    c.task_state("running").await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    c.step(
+        1,
+        2,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.reply(1, 3, bad).await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    c.none_of("task_state").await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_step_limit_pauses_the_task_after_forty_steps() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    let list = json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]);
+    let mut task = String::new();
+    for turn in 1..=40u64 {
+        let st = c.step(1, turn, list.clone()).await;
+        assert_eq!(st["seq"], turn);
+        task = task_of(&st);
+    }
+    let paused = c.task_state("paused").await;
+    assert_eq!(paused["task"], task.as_str());
+    assert!(paused["reason"].as_str().unwrap().contains("40"));
+    c.calls(1, 41, list.clone()).await;
+    c.none_of("send_text").await;
+    let live = env.engine().live_tasks().await.unwrap();
+    assert_eq!(live[0].steps, 40);
+    c.user(1, "Keep going.").await;
+    c.task_state("running").await;
+    let st = c.step(1, 42, list).await;
+    assert_eq!(st["task"], task.as_str());
+    assert_eq!(env.engine().live_tasks().await.unwrap()[0].steps, 1);
+    env.stop().await;
+}
+
+/// A node hook that holds the first call at its `pending` checkpoint until
+/// released.
+fn gate() -> (NodeOptions, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (reached_tx, reached_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let reached = Mutex::new(reached_tx);
+    let release = Mutex::new(release_rx);
+    let once = AtomicBool::new(false);
+    let opts = NodeOptions {
+        checkpoint: Some(Arc::new(move |cp: Checkpoint| {
+            if cp == Checkpoint::Pending && !once.swap(true, Ordering::SeqCst) {
+                let _ = reached.lock().unwrap().send(());
+                let _ = release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30));
+            }
+        })),
+        ..NodeOptions::default()
+    };
+    (opts, reached_rx, release_tx)
+}
+
+#[tokio::test]
+async fn stop_during_a_batch_lets_the_running_call_finish_and_starts_no_other() {
+    let (opts, reached, release) = gate();
+    let mut env = Env::with(opts, Limits::default()).await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
+            {"id": "c2", "tool": "fs.mkdir", "args": {"path": env.at("B")}}
+        ]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    c.decide(&task, &["c1", "c2"], true, "once").await;
+    tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(20)))
+        .await
+        .unwrap()
+        .unwrap();
+    c.card("c1", "running").await;
+    c.send(json!({"type": "stop", "task": task})).await;
+    let stopped = c.task_state("stopped").await;
+    assert_eq!(stopped["task"], task.as_str());
+    release.send(()).unwrap();
+    c.card("c1", "done").await;
+    let c2 = c.card("c2", "failed").await;
+    assert!(
+        c2["detail"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("task ended")
+    );
+    c.none_of("send_text").await;
+    assert!(env.path("A").is_dir());
+    assert!(!env.path("B").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_user_speaking_during_an_approval_cancels_the_batch() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    c.user(1, "Wait, not that folder.").await;
+    let card = c.card("c1", "denied").await;
+    assert!(
+        card["detail"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cancelled")
+    );
+    c.task_state("running").await;
+    c.none_of("send_text").await;
+    c.decide(&task, &["c1"], true, "once").await;
+    c.error("bad_message").await;
+    assert!(!env.path("A").exists());
+
+    // The task stays open for the next step.
+    let st = c
+        .step(
+            1,
+            2,
+            json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+        )
+        .await;
+    assert_eq!(st["task"], task.as_str());
+    assert_eq!(st["seq"], 1);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_repeated_assistant_done_runs_nothing_twice() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let calls = json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("x.txt"), "content": "once"}}]);
+    c.calls(1, 1, calls.clone()).await;
+    let task = task_of(&c.approval(1).await);
+    c.decide(&task, &["c1"], true, "task").await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+
+    // The same reply again, as after a page reload.
+    c.calls(1, 1, calls.clone()).await;
+    // Same turn and call id in a different reply.
+    c.reply(1, 1, &format!("Again:\n{}", block(calls))).await;
+    let got = c.quiet(QUIET).await;
+    assert!(
+        !got.iter()
+            .any(|v| v["type"] == "send_text" || v["type"] == "approval"),
+        "{got:#?}"
+    );
+    assert_eq!(env.engine().journal(&task).await.unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(env.path("x.txt")).unwrap(), "once");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn two_tabs_have_separate_tasks_and_seqs() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.chat_ready(2).await;
+    let list = json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]);
+    c.calls(1, 1, list.clone()).await;
+    c.calls(2, 1, list.clone()).await;
+    let a = c.send_text(1).await;
+    let b = c.send_text(2).await;
+    assert_ne!(a["task"], b["task"]);
+    assert_eq!(a["seq"], 1);
+    assert_eq!(b["seq"], 1);
+    c.deliver(&a).await;
+    c.deliver(&b).await;
+    // Ending one leaves the other open.
+    c.reply(1, 2, "Done here.").await;
+    c.task_state("done").await;
+    let live = env.engine().live_tasks().await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].tab, 2);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn results_held_over_a_lost_connection_are_sent_again_with_the_same_seq() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let first = c.send_text(1).await;
+    c.close().await;
+
+    let mut c = env.session().await;
+    c.none_of("send_text").await;
+    c.send(json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt", "state": "ready"}))
+        .await;
+    let again = c.send_text(1).await;
+    assert_eq!(again["seq"], first["seq"]);
+    assert_eq!(again["task"], first["task"]);
+    assert_eq!(again["text"], first["text"]);
+    assert_ne!(again["id"], first["id"]);
+    // The task and its cards came back first.
+    let state = c.task_state("running").await;
+    assert_eq!(state["task"], first["task"]);
+    c.card("c1", "done").await;
+    c.deliver(&again).await;
+    c.reply(1, 2, "Finished.").await;
+    c.task_state("done").await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn an_approval_waiting_over_a_lost_connection_is_offered_again() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    c.close().await;
+    let mut c = env.ready(1).await;
+    let ap = c.approval(1).await;
+    assert_eq!(ap["task"], task.as_str());
+    c.decide(&task, &["c1"], true, "once").await;
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_second_session_replaces_the_first() {
+    let mut env = Env::new().await;
+    let mut a = env.session().await;
+    let _b = env.session().await;
+    assert_eq!(a.closed_with().await, Some(1000));
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_task_whose_tab_does_not_return_within_ten_minutes_fails() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let task = task_of(&c.send_text(1).await);
+    c.close().await;
+    env.advance(Duration::from_secs(599)).await;
+    assert_eq!(env.engine().live_tasks().await.unwrap().len(), 1);
+    env.advance(Duration::from_secs(2)).await;
+    let ev = env
+        .event(|e| {
+            matches!(
+                e,
+                EngineEvent::Task {
+                    state: TaskState::Failed,
+                    ..
+                }
+            )
+        })
+        .await;
+    let EngineEvent::Task { task: t, .. } = ev else {
+        unreachable!()
+    };
+    assert_eq!(t, task);
+    assert!(env.engine().live_tasks().await.unwrap().is_empty());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_tab_that_returns_in_time_keeps_its_task() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let first = c.send_text(1).await;
+    c.close().await;
+    env.advance(Duration::from_secs(300)).await;
+    let mut c = env.ready(1).await;
+    let again = c.send_text(1).await;
+    assert_eq!(again["task"], first["task"]);
+    c.deliver(&again).await;
+    c.sync().await;
+    // Ten minutes after the first loss; the tab came back in between.
+    env.advance(Duration::from_secs(400)).await;
+    assert_eq!(env.engine().live_tasks().await.unwrap().len(), 1);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn closing_the_chat_tab_stops_its_task() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.step(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.send(json!({"type": "chat_closed", "tab": 1})).await;
+    let s = c.task_state("stopped").await;
+    assert!(s["reason"].as_str().is_some());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn an_old_task_can_be_undone_after_the_engine_restarts() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let before = snapshot(env.root.path());
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A/B")}}]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    c.decide(&task, &["c1"], true, "once").await;
+    c.send_text(1).await;
+    c.close().await;
+    env.restart().await;
+    assert!(env.engine().live_tasks().await.unwrap().is_empty());
+    assert!(
+        env.engine()
+            .tasks()
+            .await
+            .unwrap()
+            .iter()
+            .any(|t| t.id == task)
+    );
+    // Over the link, with the token from before the restart.
+    let mut c = env.session().await;
+    c.send(json!({"type": "undo", "task": task})).await;
+    let report = c.expect_type("undo_report").await;
+    assert_eq!(report["restored"], 1);
+    assert_eq!(snapshot(env.root.path()), before);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn undo_through_the_api_stops_an_open_task_first() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    c.decide(&task, &["c1"], true, "once").await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    let report = env.engine().undo(&task, None).await.unwrap();
+    assert_eq!(report.restored, 1);
+    c.task_state("stopped").await;
+    c.card("c1", "undone").await;
+    assert!(!env.path("A").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn send_text_seq_goes_up_by_one_per_new_text_in_a_task() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    let list = json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]);
+    for turn in 1..=3u64 {
+        let st = c.step(1, turn, list.clone()).await;
+        assert_eq!(st["seq"], turn);
+    }
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn two_identical_texts_in_a_row_get_different_seqs() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    let list = json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]);
+    let a = c.step(1, 1, list.clone()).await;
+    let b = c.step(1, 2, list).await;
+    assert_eq!(a["text"], b["text"]);
+    assert_eq!(a["seq"], 1);
+    assert_eq!(b["seq"], 2);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_delivery_is_sent_once_more_with_the_same_seq_then_pauses() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let first = c.send_text(1).await;
+    c.fail_delivery(&first, "composer_not_found").await;
+    let second = c.send_text(1).await;
+    assert_eq!(second["seq"], first["seq"]);
+    assert_eq!(second["text"], first["text"]);
+    assert_ne!(second["id"], first["id"]);
+    c.fail_delivery(&second, "composer_not_found").await;
+    let paused = c.task_state("paused").await;
+    assert!(
+        paused["reason"]
+            .as_str()
+            .unwrap()
+            .contains("composer_not_found")
+    );
+    c.none_of("send_text").await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_missing_delivery_answer_counts_as_a_failure_after_thirty_seconds() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.task_state("running").await;
+    let first = c.send_text(1).await;
+    env.advance(Duration::from_secs(29)).await;
+    c.none_of("send_text").await;
+    env.advance(Duration::from_secs(2)).await;
+    let second = c.send_text(1).await;
+    assert_eq!(second["seq"], first["seq"]);
+    // An answer to the first attempt still counts.
+    c.deliver(&first).await;
+    c.sync().await;
+    env.advance(Duration::from_secs(31)).await;
+    c.none_of("send_text").await;
+    c.none_of("task_state").await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn no_resend_after_page_left_during_send() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let first = c.send_text(1).await;
+    c.fail_delivery(&first, "page_left_during_send").await;
+    let paused = c.task_state("paused").await;
+    assert!(paused["reason"].as_str().unwrap().contains("chat"));
+    c.none_of("send_text").await;
+    // Not after a reconnect either.
+    c.close().await;
+    let mut c = env.ready(1).await;
+    c.none_of("send_text").await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn text_is_held_while_the_adapter_is_not_ready() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    c.send(json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt", "state": "captcha"}))
+        .await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.task_state("running").await;
+    c.card("c1", "done").await;
+    c.none_of("send_text").await;
+    env.advance(Duration::from_secs(45)).await;
+    c.none_of("task_state").await;
+    c.send(json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt", "state": "busy"}))
+        .await;
+    let st = c.send_text(1).await;
+    assert_eq!(st["seq"], 1);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn instructions_are_sent_again_when_the_scopes_change() {
+    let mut env = Env::new().await;
+    let mut c = env.ready(1).await;
+    let dir = env.dir();
+    env.grant(Access::ReadWrite).await;
+    let ins = c.expect_type("instructions").await;
+    let text = text_of(&ins);
+    assert!(text.starts_with("[galamay instructions]"));
+    let leaf = dir.rsplit('/').next().unwrap();
+    assert!(text.contains(leaf), "{text}");
+    env.engine().remove_scope(&dir).await.unwrap();
+    let ins = c.expect_type("instructions").await;
+    assert!(!text_of(&ins).contains(leaf));
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn an_edit_then_a_move_of_the_same_file_in_one_batch_both_run() {
+    let mut env = Env::new().await;
+    env.put("draft.txt", "old");
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "w", "tool": "fs.write", "args": {"path": env.at("draft.txt"), "content": "new and longer", "overwrite": true}},
+            {"id": "m", "tool": "fs.move", "args": {"from": env.at("draft.txt"), "to": env.at("final.txt")}}
+        ]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    c.decide(&task, &["w", "m"], true, "once").await;
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "w"), "ok", "{text}");
+    assert_eq!(status_of(&text, "m"), "ok", "{text}");
+    assert_eq!(
+        std::fs::read_to_string(env.path("final.txt")).unwrap(),
+        "new and longer"
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_goal_is_the_latest_user_message() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    c.user(1, "first").await;
+    c.user(1, &"x".repeat(800)).await;
+    c.step(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let live = env.engine().live_tasks().await.unwrap();
+    assert_eq!(live[0].goal, "x".repeat(500));
+    env.stop().await;
+}

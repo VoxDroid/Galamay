@@ -1,0 +1,366 @@
+//! The [`Engine`] handle: the plain Rust API for the desktop app.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, TaskInfo, UndoReport};
+use galamay_protocol::text::{FolderAccess, GrantedFolder, ToolSpec, instruction_block};
+use galamay_protocol::wire::Remember;
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
+use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
+use crate::error::EngineError;
+use crate::events::EngineEvent;
+use crate::link;
+use crate::pairing::{PAIRING_CODE_TTL, Pairing};
+use crate::shared::{KILL_UNPAIRED, Shared};
+
+/// A pairing code for the user to type into the extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingCode {
+    /// Six digits.
+    pub code: String,
+    /// How long it stays valid.
+    pub expires_in: Duration,
+}
+
+/// The running engine: the link server, the harness and the node.
+///
+/// Start it with [`Engine::start`] and end it with [`Engine::stop`]. Every
+/// method can be called while the engine serves the extension.
+pub struct Engine {
+    shared: Arc<Shared>,
+    node: Arc<Node>,
+    core_tx: mpsc::Sender<CoreMsg>,
+    core: JoinHandle<()>,
+    accept: JoinHandle<()>,
+    reaper: JoinHandle<()>,
+    shutdown: watch::Sender<bool>,
+    recovery: RecoveryReport,
+    warnings: Vec<String>,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("port", &self.shared.port)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The instruction block for the granted folders (section 5).
+pub(crate) fn instructions_for(scopes: &[Scope]) -> String {
+    let folders: Vec<GrantedFolder> = scopes
+        .iter()
+        .map(|s| GrantedFolder {
+            path: s.path.clone(),
+            access: match s.access {
+                Access::Read => FolderAccess::ReadOnly,
+                Access::ReadWrite => FolderAccess::ReadWrite,
+            },
+        })
+        .collect();
+    instruction_block(&ToolSpec::v1_tools(), &folders)
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, EngineError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| EngineError::Stopped)
+}
+
+async fn bind(port: Option<u16>) -> Result<TcpListener, EngineError> {
+    if let Some(p) = port {
+        return TcpListener::bind(("127.0.0.1", p))
+            .await
+            .map_err(|e| EngineError::Bind {
+                port: p,
+                message: e.to_string(),
+            });
+    }
+    for p in FIRST_PORT..=LAST_PORT {
+        if let Ok(l) = TcpListener::bind(("127.0.0.1", p)).await {
+            return Ok(l);
+        }
+    }
+    Err(EngineError::NoPort)
+}
+
+impl Engine {
+    /// Opens the node on the data folder (running its recovery), loads the
+    /// pairing record, binds `127.0.0.1` and starts serving.
+    pub async fn start(cfg: EngineConfig) -> Result<Engine, EngineError> {
+        let dir = cfg.data_dir.clone();
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            EngineError::Io(format!(
+                "the data folder {} could not be created: {e}",
+                dir.display()
+            ))
+        })?;
+        let opts = cfg.node_options.clone();
+        let open_dir = dir.clone();
+        let (node, recovery) = blocking(move || Node::open_with(open_dir, opts)).await??;
+        let node = Arc::new(node);
+        let n = node.clone();
+        let scopes = blocking(move || n.scopes()).await??;
+        let instructions = instructions_for(&scopes);
+
+        let (pairing, warning) = Pairing::load(&dir);
+        let listener = bind(cfg.port).await?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| EngineError::Io(e.to_string()))?
+            .port();
+
+        let (events, _) = broadcast::channel(1024);
+        let shared = Arc::new(Shared::new(
+            cfg.clock.clone(),
+            cfg.limits.clone(),
+            port,
+            cfg.app_version.clone(),
+            pairing,
+            events,
+        ));
+        let (core_tx, core_rx) = mpsc::channel(256);
+        let (shutdown, shutdown_rx) = watch::channel(false);
+
+        let core = tokio::spawn(
+            Core::new(
+                shared.clone(),
+                node.clone(),
+                core_rx,
+                cfg.tick,
+                instructions,
+            )
+            .run(),
+        );
+        let accept = tokio::spawn(link::accept_loop(
+            shared.clone(),
+            listener,
+            core_tx.clone(),
+            shutdown_rx.clone(),
+        ));
+        let reaper = tokio::spawn(link::reaper(shared.clone(), cfg.tick, shutdown_rx));
+
+        shared.emit(EngineEvent::Listening { port });
+        if !recovery.is_empty() {
+            shared.emit(EngineEvent::Recovered {
+                report: recovery.clone(),
+            });
+        }
+        let warnings: Vec<String> = warning.into_iter().collect();
+        for message in &warnings {
+            shared.emit(EngineEvent::Warning {
+                message: message.clone(),
+            });
+        }
+        Ok(Engine {
+            shared,
+            node,
+            core_tx,
+            core,
+            accept,
+            reaper,
+            shutdown,
+            recovery,
+            warnings,
+        })
+    }
+
+    /// The port the link listens on.
+    pub fn port(&self) -> u16 {
+        self.shared.port
+    }
+
+    /// What the node's recovery found when the engine started.
+    pub fn recovery(&self) -> &RecoveryReport {
+        &self.recovery
+    }
+
+    /// Warnings from the start, such as a damaged pairing record. They were
+    /// also emitted as [EngineEvent::Warning], before anyone could
+    /// subscribe.
+    pub fn start_warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// A new subscription to the engine's events.
+    pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
+        self.shared.events.subscribe()
+    }
+
+    async fn ask<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Api) -> Result<T, EngineError> {
+        let (tx, rx) = oneshot::channel();
+        self.core_tx
+            .send(CoreMsg::Api(make(tx)))
+            .await
+            .map_err(|_| EngineError::Stopped)?;
+        rx.await.map_err(|_| EngineError::Stopped)
+    }
+
+    /// The engine's state: port, connection, pairing, open tasks.
+    pub async fn status(&self) -> Result<EngineStatus, EngineError> {
+        self.ask(|reply| Api::Status { reply }).await
+    }
+
+    /// Starts pairing (section 2): a new six-digit code valid for 120
+    /// seconds and one use. Any earlier code is void.
+    pub fn start_pairing(&self) -> Result<PairingCode, EngineError> {
+        let code = self.shared.pairing().start(self.shared.now())?;
+        self.shared.emit(EngineEvent::PairingOpened {
+            expires_in_secs: PAIRING_CODE_TTL.as_secs(),
+        });
+        Ok(PairingCode {
+            code,
+            expires_in: PAIRING_CODE_TTL,
+        })
+    }
+
+    /// Voids the active pairing code. Returns whether one was active.
+    pub fn cancel_pairing(&self) -> bool {
+        let was = self.shared.pairing().cancel();
+        if was {
+            self.shared.emit(EngineEvent::PairingClosed {
+                reason: "Pairing was cancelled.".into(),
+            });
+        }
+        was
+    }
+
+    /// Forgets the paired extension: its token stops working, and every
+    /// open connection is closed. Returns whether an extension was paired.
+    pub async fn unpair(&self) -> Result<bool, EngineError> {
+        let was = self.shared.pairing().unpair()?;
+        self.ask(|reply| Api::CloseAll {
+            why: KILL_UNPAIRED,
+            reply,
+        })
+        .await?;
+        if was {
+            self.shared.emit(EngineEvent::Unpaired);
+        }
+        Ok(was)
+    }
+
+    /// The granted folders.
+    pub async fn scopes(&self) -> Result<Vec<Scope>, EngineError> {
+        let n = self.node.clone();
+        Ok(blocking(move || n.scopes()).await??)
+    }
+
+    async fn scopes_changed(&self) -> Result<(), EngineError> {
+        let scopes = self.scopes().await?;
+        let instructions = instructions_for(&scopes);
+        self.core_tx
+            .send(CoreMsg::Api(Api::ScopesChanged { instructions }))
+            .await
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    /// Grants a folder. The instruction block is sent again to every chat
+    /// tab, since it lists the folders.
+    pub async fn add_scope(&self, path: &str, access: Access) -> Result<Scope, EngineError> {
+        let n = self.node.clone();
+        let p = path.to_owned();
+        let scope = blocking(move || n.add_scope(&p, access)).await??;
+        self.scopes_changed().await?;
+        Ok(scope)
+    }
+
+    /// Removes a granted folder. Returns whether it was granted.
+    pub async fn remove_scope(&self, path: &str) -> Result<bool, EngineError> {
+        let n = self.node.clone();
+        let p = path.to_owned();
+        let removed = blocking(move || n.remove_scope(&p)).await??;
+        if removed {
+            self.scopes_changed().await?;
+        }
+        Ok(removed)
+    }
+
+    /// Every task the journal knows, newest first, including tasks from
+    /// before a restart.
+    pub async fn tasks(&self) -> Result<Vec<TaskInfo>, EngineError> {
+        let n = self.node.clone();
+        Ok(blocking(move || n.tasks()).await??)
+    }
+
+    /// Tasks that are not ended.
+    pub async fn live_tasks(&self) -> Result<Vec<LiveTask>, EngineError> {
+        self.ask(|reply| Api::LiveTasks { reply }).await
+    }
+
+    /// One task's journal entries, in step order.
+    pub async fn journal(&self, task: &str) -> Result<Vec<JournalEntry>, EngineError> {
+        let n = self.node.clone();
+        let t = task.to_owned();
+        Ok(blocking(move || n.journal(&t)).await??)
+    }
+
+    /// Undoes a task, or one step of it. An open task is stopped first
+    /// (section 9, "Undo"). The extension's cards are updated.
+    pub async fn undo(&self, task: &str, step: Option<u32>) -> Result<UndoReport, EngineError> {
+        let task = task.to_owned();
+        self.ask(|reply| Api::Undo { task, step, reply }).await?
+    }
+
+    /// Calls waiting for the user's approval, per task.
+    pub async fn pending_approvals(&self) -> Result<Vec<PendingApproval>, EngineError> {
+        self.ask(|reply| Api::Approvals { reply }).await
+    }
+
+    /// Approves or denies calls, exactly like a `decision` from the
+    /// extension. Every call must be waiting for a decision in that task.
+    pub async fn decide(
+        &self,
+        task: &str,
+        call_ids: Vec<String>,
+        allow: bool,
+        remember: Remember,
+    ) -> Result<(), EngineError> {
+        let task = task.to_owned();
+        self.ask(|reply| Api::Decide {
+            task,
+            call_ids,
+            allow,
+            remember,
+            reply,
+        })
+        .await?
+    }
+
+    /// Stops a task, like the extension's stop button.
+    pub async fn stop_task(&self, task: &str) -> Result<(), EngineError> {
+        let task = task.to_owned();
+        self.ask(|reply| Api::StopTask { task, reply }).await?
+    }
+
+    /// Stops the engine: closes the listener and every connection, lets a
+    /// running call finish, starts no further call, and releases the node's
+    /// data folder before returning.
+    pub async fn stop(self) {
+        let _ = self.shutdown.send(true);
+        let _ = self.accept.await;
+        let _ = self.reaper.await;
+        let (done, wait) = oneshot::channel();
+        if self.core_tx.send(CoreMsg::Shutdown { done }).await.is_ok() {
+            let _ = wait.await;
+        }
+        let _ = self.core.await;
+        // Node calls of the API that were abandoned midway may still hold
+        // the node for a moment; wait for them so the data folder is free.
+        let node = self.node;
+        for _ in 0..500 {
+            if Arc::strong_count(&node) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(node);
+    }
+}
