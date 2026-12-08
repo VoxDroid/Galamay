@@ -134,6 +134,17 @@ export interface ApprovalView {
   parts?: { of: number; got: number[] };
 }
 
+/**
+ * The start of `s`, at most `max` UTF-16 code units long, never ending in
+ * the first half of a surrogate pair: when the limit falls inside a pair,
+ * the cut is one unit earlier.
+ */
+export function cutUnits(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const last = s.charCodeAt(max - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
 /** True while some messages of a request sent in parts have not arrived. */
 export function partsMissing(a: ApprovalView): number {
   return a.parts ? a.parts.of - a.parts.got.length : 0;
@@ -148,6 +159,11 @@ export interface TaskView {
   approval: ApprovalView | null;
   undo: { pending: boolean; restored?: number; failed?: UndoFailure[]; moreFailed?: number } | null;
   error: string | null;
+  /**
+   * Paths the app named in this task's requests, newest first: the text the
+   * app writes for the task shows exactly these with the system's separators.
+   */
+  paths?: string[];
   /** The app's error code for `error`, when it came from the app (for example `preview_mismatch`). */
   errorCode?: string | null;
   updatedAt: number;

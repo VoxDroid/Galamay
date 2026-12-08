@@ -187,6 +187,28 @@ test.describe('screenshots', () => {
     const { tab } = await openChat(context, engine);
     const panel = await newPanel(context, extensionId, tab);
 
+    // As in the app, the changes were offered for approval before they ran; the
+    // read was not (reads need no approval), so the app named no path for it.
+    const offered = (id: string, tool: string, risk: string, effects: Record<string, string>[]): Record<string, unknown> => ({
+      call_id: id,
+      tool,
+      summary: 's',
+      risk,
+      reversible: true,
+      reason: 'r',
+      effects: effects.map((e) => ({ ...e })),
+    });
+    engine.send({
+      type: 'approval',
+      tab,
+      task: 't2',
+      calls: [
+        offered('c1', 'fs.mkdir', 'write', [{ op: 'mkdir', path: `${R}/Pictures/2026` }]),
+        offered('c2', 'fs.move', 'write', [{ op: 'move', from: `${R}/Downloads/photo.jpg`, to: `${R}/Pictures/2026/photo.jpg` }]),
+        offered('c3', 'fs.delete', 'delete', [{ op: 'delete', path: `${R}/Downloads/setup.exe` }]),
+        offered('c4', 'fs.move', 'write', [{ op: 'move', from: `${R}/Downloads/notes.txt`, to: `${R}/Documents/notes.txt` }]),
+      ],
+    });
     engine.send({
       type: 'cards',
       tab,

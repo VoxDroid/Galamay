@@ -19,7 +19,7 @@ import {
   type TabRecord,
 } from '../../src/background/state.ts';
 import type { ApprovalMsg, Card, CallPreview, TaskState } from '../../src/shared/protocol.ts';
-import { CHIP_WORDS, SESSION_PATTERN, chatKey, newSession, partsMissing } from '../../src/shared/internal.ts';
+import { CHIP_WORDS, SESSION_PATTERN, chatKey, cutUnits, newSession, partsMissing } from '../../src/shared/internal.ts';
 import { CHAT_ID_PATTERN } from '../../src/shared/protocol.ts';
 
 const card = (id: string, status: Card['status'] = 'running'): Card => ({
@@ -175,6 +175,16 @@ describe('approval in parts', () => {
     expect(s.tasks['t']?.approval?.decided).toEqual({});
     applyApproval(s, part('t', ['c7']), 4);
     expect(s.tasks['t']?.approval).toEqual({ calls: [call('c7')], decided: {} });
+  });
+
+  it('remembers the paths the requests of a task named, newest first, bounded', () => {
+    const s = emptyState();
+    const named = (id: string, path: string): CallPreview => ({ ...call(id), effects: [{ op: 'write', path }] });
+    applyApproval(s, { v: 2, id: '1', type: 'approval', tab: 1, task: 't', calls: [named('c1', 'C:/a')] }, 1);
+    applyApproval(s, { v: 2, id: '2', type: 'approval', tab: 1, task: 't', calls: [named('c2', 'C:/b'), { ...call('c3'), effects: [{ op: 'move', from: 'C:/c', to: 'C:/a' }] }] }, 2);
+    expect(s.tasks['t']?.paths).toEqual(['C:/b', 'C:/c', 'C:/a']);
+    for (let i = 0; i < LIMITS.pathsPerTask + 5; i++) applyApproval(s, { v: 2, id: 'x', type: 'approval', tab: 1, task: 't', calls: [named('c', `C:/p${i}`)] }, 3);
+    expect(s.tasks['t']?.paths).toHaveLength(LIMITS.pathsPerTask);
   });
 
   it('a missing middle part stays missing; a later part without its first is shown on its own', () => {
@@ -362,5 +372,28 @@ describe('wire chat', () => {
   it('keys conversations so an id and a session never collide', () => {
     expect(chatKey({ chatId: 'abc', session: 'x'.repeat(22) })).toBe('abc');
     expect(chatKey({ chatId: null, session: 'x'.repeat(22) })).toBe(`~${'x'.repeat(22)}`);
+  });
+});
+describe('cutting a user message at the limit', () => {
+  const MAX = 170_000;
+  const EMOJI = '\u{1F600}'; // two code units
+
+  it('keeps a message at or under the limit whole', () => {
+    expect(cutUnits('a'.repeat(MAX), MAX)).toHaveLength(MAX);
+    expect(cutUnits('short', MAX)).toBe('short');
+  });
+
+  it('cuts at the limit when it falls between characters', () => {
+    const s = `${'a'.repeat(MAX - 2)}${EMOJI}b`;
+    expect(cutUnits(s, MAX)).toBe(`${'a'.repeat(MAX - 2)}${EMOJI}`);
+  });
+
+  it('cuts one unit earlier when the limit falls inside a surrogate pair', () => {
+    const s = `${'a'.repeat(MAX - 1)}${EMOJI}b`;
+    const cut = cutUnits(s, MAX);
+    expect(cut).toBe('a'.repeat(MAX - 1));
+    expect(cut).toHaveLength(MAX - 1);
+    // Still valid text: no lone surrogate at the end.
+    expect(/[\uD800-\uDBFF]$/.test(cut)).toBe(false);
   });
 });

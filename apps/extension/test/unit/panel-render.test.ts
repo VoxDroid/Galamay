@@ -15,6 +15,7 @@ import { CARD_STATUSES, type Card } from '../../src/shared/protocol.ts';
 import type { TaskView } from '../../src/shared/internal.ts';
 import { bytesText, cardStatusText, diffLines, linkStatusText, pairFailureText } from '../../src/ui/lib/text.ts';
 import FolderContents from '../../src/ui/components/FolderContents.svelte';
+import { setPathStyle } from '../../src/ui/lib/visible.ts';
 import type { CallPreview } from '../../src/shared/protocol.ts';
 
 const EVIL = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
@@ -350,5 +351,59 @@ describe('requests in parts and long undo reports', () => {
     }).body;
     expect(plain(body)).toContain('Could not undo 149 changes');
     expect(plain(body)).toContain('and 148 more changes could not be undone.');
+  });
+});
+describe('paths in the app text on Windows', () => {
+  it('shows the paths an approval names with backslashes in its summary and reason, like its effects', () => {
+    setPathStyle('windows');
+    try {
+      const call: CallPreview = {
+        call_id: 'c1',
+        tool: 'fs.write',
+        summary: 'Create C:/Users/Public/Documents/january.txt in a read/write folder',
+        risk: 'write',
+        reversible: true,
+        reason: 'C:/Users/Public/Documents/january.txt is new.',
+        effects: [{ op: 'write', path: 'C:/Users/Public/Documents/january.txt' }],
+        preview: 'P'.repeat(43),
+      };
+      const noop = (): void => undefined;
+      const { body } = render(TaskPanel, {
+        props: {
+          task: { task: 't', tab: 1, state: 'waiting_approval', reason: null, cards: [], approval: { calls: [call], decided: {} }, undo: null, error: null, updatedAt: 0 },
+          connected: true,
+          decide: noop,
+          stop: noop,
+          undo: noop,
+        },
+      });
+      expect(body).toContain('Create C:\\Users\\Public\\Documents\\january.txt in a read/write folder');
+      expect(body).toContain('C:\\Users\\Public\\Documents\\january.txt is new.');
+      expect(body).not.toContain('C:/Users');
+    } finally {
+      setPathStyle('posix');
+    }
+  });
+
+  it('uses the paths the task named for its cards and its error', () => {
+    setPathStyle('windows');
+    try {
+      const card: Card = { id: 't:1:c1', call_id: 'c1', tool: 'fs.move', summary: 'Move C:/a/b.txt to C:/c/b.txt', status: 'failed', reversible: true, detail: { kind: 'error', text: 'C:/c/b.txt exists.' } };
+      const noop = (): void => undefined;
+      const { body } = render(TaskPanel, {
+        props: {
+          task: { task: 't', tab: 1, state: 'failed', reason: null, cards: [card], approval: null, undo: null, error: 'Could not move C:/a/b.txt', updatedAt: 0, paths: ['C:/a/b.txt', 'C:/c/b.txt'] },
+          connected: true,
+          decide: noop,
+          stop: noop,
+          undo: noop,
+        },
+      });
+      expect(body).toContain('Move C:\\a\\b.txt to C:\\c\\b.txt');
+      expect(body).toContain('C:\\c\\b.txt exists.');
+      expect(body).toContain('Could not move C:\\a\\b.txt');
+    } finally {
+      setPathStyle('posix');
+    }
   });
 });

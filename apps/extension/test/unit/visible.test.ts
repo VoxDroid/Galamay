@@ -7,6 +7,8 @@ import {
   cutEnd,
   displayPath,
   displayPathText,
+  effectPaths,
+  nativePathsIn,
   piecesText,
   proseParts,
   rawParts,
@@ -157,5 +159,56 @@ describe('paths', () => {
     expect(piecesText(d.head).startsWith('C:/Users/me/')).toBe(true);
     expect(piecesText(d.tail).endsWith('file.txt (shortened: 32,000 characters in full)')).toBe(true);
     expect(piecesText([...d.head, ...d.middle, ...d.tail])).toBe(p);
+  });
+});
+
+describe('paths named in text the app wrote', () => {
+  it('turns exactly the named paths to backslashes on Windows and leaves every other slash', () => {
+    setPathStyle('windows');
+    try {
+      const summary = 'Move C:/Users/me/a.txt to C:/Users/me/b.txt (read/write folder, 1/2 done)';
+      expect(nativePathsIn(summary, ['C:/Users/me/a.txt', 'C:/Users/me/b.txt'])).toBe(
+        'Move C:\\Users\\me\\a.txt to C:\\Users\\me\\b.txt (read/write folder, 1/2 done)',
+      );
+      // A path that is not named stays as written.
+      expect(nativePathsIn('Read C:/Other/x.txt', ['C:/Users/me/a.txt'])).toBe('Read C:/Other/x.txt');
+      // The longer path wins where one path starts another.
+      expect(nativePathsIn('C:/a/b and C:/a', ['C:/a', 'C:/a/b'])).toBe('C:\\a\\b and C:\\a');
+    } finally {
+      setPathStyle('posix');
+    }
+  });
+
+  it('finds a shortened path with or without its note', () => {
+    setPathStyle('windows');
+    try {
+      const shortened = 'C:/Users/me/deep/…/end/file.txt (shortened: 32,000 characters in full)';
+      expect(nativePathsIn(`Delete ${shortened}`, [shortened])).toBe('Delete C:\\Users\\me\\deep\\…\\end\\file.txt (shortened: 32,000 characters in full)');
+      expect(nativePathsIn('Delete C:/Users/me/deep/…/end/file.txt now', [shortened])).toBe('Delete C:\\Users\\me\\deep\\…\\end\\file.txt now');
+    } finally {
+      setPathStyle('posix');
+    }
+  });
+
+  it('keeps an escaped backslash marked, and finds a path the app quotes with escapes', () => {
+    setPathStyle('windows');
+    try {
+      // A name that holds the text \u{41}: the app writes its backslash as \u{5C}.
+      const p = 'C:/odd/\\u{5C}u{41}.txt';
+      const shown = nativePathsIn(`Create ${p}`, [p]);
+      expect(shown).toBe('Create C:\\odd\\\\u{5C}u{41}.txt');
+      const parts = proseParts(shown);
+      expect(escapes(parts)).toEqual(['\\u{5C}']);
+      expect(piecesText(parts)).toBe('Create C:\\odd\\\\u{5C}u{41}.txt');
+      // The raw path holds a direction change; the text quotes it as an escape.
+      expect(nativePathsIn('Move C:/x/a\\u{202E}b.txt away', [`C:/x/a${RLO}b.txt`])).toBe('Move C:\\x\\a\\u{202E}b.txt away');
+    } finally {
+      setPathStyle('posix');
+    }
+  });
+
+  it('changes nothing for a system that writes slashes', () => {
+    expect(nativePathsIn('Move /home/me/a.txt', ['/home/me/a.txt'])).toBe('Move /home/me/a.txt');
+    expect(effectPaths([{ path: '/a' }, { from: '/b', to: '/c' }])).toEqual(['/a', '/b', '/c']);
   });
 });
