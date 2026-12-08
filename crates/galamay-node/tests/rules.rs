@@ -834,3 +834,42 @@ fn rule11_existing_names_with_direction_characters_are_shown_as_escapes() {
     assert_eq!(r.restored, 1, "{r:?}");
     assert!(e.sp(name).exists());
 }
+
+#[test]
+fn rule11_direction_marks_are_refused_in_new_names_and_shown_as_escapes() {
+    let e = Env::new();
+    for mark in ['\u{200E}', '\u{200F}', '\u{061C}'] {
+        let bad = format!("report{mark}txt.exe");
+        let p = e.plan(
+            "t",
+            &[req(
+                "c1",
+                "fs.write",
+                json!({"path": e.p(&bad), "content": "x"}),
+            )],
+        );
+        assert_eq!(p[0].verdict, Verdict::Blocked, "{:?}", mark);
+        assert!(!p[0].reason.contains(mark) && !p[0].summary.contains(mark));
+        let shown = format!("\\u{{{:X}}}", u32::from(mark));
+        assert!(p[0].reason.contains(&shown), "{}", p[0].reason);
+        // A name that already has one is listed with the escape.
+        fs::write(e.sp(&bad), "x").unwrap();
+        let o = e.run1("t2", "fs.list", json!({"path": e.p("")}));
+        assert_eq!(o.status, Status::Ok);
+        assert!(
+            !o.body.contains(mark) && o.body.contains(&shown),
+            "{}",
+            o.body
+        );
+        fs::remove_file(e.sp(&bad)).unwrap();
+    }
+    // Zero-width characters are left as they are.
+    let joined = "a\u{200D}b.txt";
+    e.ok1(
+        "t3",
+        "fs.write",
+        json!({"path": e.p(joined), "content": "x"}),
+    );
+    let o = e.run1("t4", "fs.list", json!({"path": e.p("")}));
+    assert!(o.body.contains(joined), "{}", o.body);
+}

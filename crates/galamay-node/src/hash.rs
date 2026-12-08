@@ -51,11 +51,20 @@ pub(crate) fn fingerprint(path: &Path, is_dir: bool) -> io::Result<String> {
 /// Folder times are left out because adding and removing entries changes them;
 /// the entries themselves are covered. Links are not followed.
 pub(crate) fn dir_manifest(root: &Path) -> io::Result<String> {
+    dir_manifest_bounded(root, usize::MAX)?
+        .ok_or_else(|| io::Error::other("the folder holds too many entries"))
+}
+
+/// [`dir_manifest`], but `None` once more than `limit` entries were seen.
+pub(crate) fn dir_manifest_bounded(root: &Path, limit: usize) -> io::Result<Option<String>> {
     let mut lines: Vec<String> = Vec::new();
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
+            if lines.len() >= limit {
+                return Ok(None);
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             let rel_name = if rel.is_empty() {
                 name
@@ -88,7 +97,7 @@ pub(crate) fn dir_manifest(root: &Path) -> io::Result<String> {
         h.update(l.as_bytes());
         h.update(b"\n");
     }
-    Ok(hex(&h.finalize()))
+    Ok(Some(hex(&h.finalize())))
 }
 
 #[cfg(test)]
@@ -110,6 +119,22 @@ mod tests {
         let data: Vec<u8> = (0..(CHUNK * 2 + 17)).map(|i| (i % 251) as u8).collect();
         fs::write(&p, &data).unwrap();
         assert_eq!(hash_file(&p).unwrap(), hash_bytes(&data));
+    }
+
+    #[test]
+    fn bounded_manifest_gives_up_past_the_limit_instead_of_guessing() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("sub")).unwrap();
+        for i in 0..4 {
+            fs::write(d.path().join(format!("sub/{i}.txt")), "x").unwrap();
+        }
+        // Five entries: the folder `sub` and four files.
+        assert!(dir_manifest_bounded(d.path(), 5).unwrap().is_some());
+        assert!(dir_manifest_bounded(d.path(), 4).unwrap().is_none());
+        assert_eq!(
+            dir_manifest_bounded(d.path(), 5).unwrap().unwrap(),
+            dir_manifest(d.path()).unwrap()
+        );
     }
 
     #[test]

@@ -10,7 +10,24 @@ use crate::error::NodeError;
 use crate::text::now_secs;
 use crate::types::{Access, StepStatus, TaskInfo};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+/// Prefix of the stored identity of a grant whose folder was not found when
+/// it was carried over from format 1. No folder has such an identity.
+pub(crate) const UNRESOLVED: &str = "unresolved:";
+
+/// One granted folder as stored.
+#[derive(Debug, Clone)]
+pub(crate) struct ScopeRow {
+    pub key: i64,
+    /// The folder's identity on disk; `None` for a row carried over from an
+    /// older format whose folder could not be found (it matches nothing).
+    pub ident: Option<String>,
+    /// Where the folder was last seen, for display only.
+    pub path: String,
+    pub access: Access,
+    pub added_at: i64,
+}
 
 /// Everything needed to reverse one change (section 8). Paths are the real
 /// locations the change used, as strings.
@@ -158,12 +175,35 @@ impl Db {
                 "the journal was written by a newer Galamay (format {version}); update Galamay"
             )));
         }
+        // Format 2 keys scopes by the folder's identity on disk (section 7
+        // item 2). A format 1 `scopes` table is carried over with no identity;
+        // the node resolves those rows once when it opens.
         conn.execute_batch(
             "BEGIN;
-            CREATE TABLE IF NOT EXISTS scopes(
-                path TEXT PRIMARY KEY,
+            CREATE TABLE IF NOT EXISTS grants(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ident TEXT UNIQUE,
+                path TEXT NOT NULL,
                 access TEXT NOT NULL CHECK(access IN ('read','read_write')),
                 added_at INTEGER NOT NULL);
+            COMMIT;",
+        )?;
+        let old_scopes: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'",
+            [],
+            |r| r.get(0),
+        )?;
+        if old_scopes > 0 {
+            conn.execute_batch(
+                "BEGIN;
+                INSERT INTO grants(ident, path, access, added_at)
+                    SELECT NULL, path, access, added_at FROM scopes;
+                DROP TABLE scopes;
+                COMMIT;",
+            )?;
+        }
+        conn.execute_batch(
+            "BEGIN;
             CREATE TABLE IF NOT EXISTS tasks(
                 id TEXT PRIMARY KEY,
                 created_at INTEGER NOT NULL,
@@ -188,52 +228,118 @@ impl Db {
                 updated_at INTEGER NOT NULL,
                 UNIQUE(task, step));
             CREATE INDEX IF NOT EXISTS journal_status ON journal(status);
-            PRAGMA user_version = 1;
+            PRAGMA user_version = 2;
             COMMIT;",
         )?;
         Ok(Db { conn })
     }
 
-    pub fn scopes(&self) -> Result<Vec<(String, Access, i64)>, NodeError> {
+    pub fn scopes(&self) -> Result<Vec<ScopeRow>, NodeError> {
         let mut st = self
             .conn
-            .prepare("SELECT path, access, added_at FROM scopes ORDER BY path")?;
+            .prepare("SELECT id, ident, path, access, added_at FROM grants ORDER BY id")?;
         let rows = st.query_map([], |r| {
             Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (p, a, t) = row?;
+            let (key, ident, path, a, added_at) = row?;
             let access = Access::from_db(&a)
                 .ok_or_else(|| NodeError::Database(format!("unknown access `{a}`")))?;
-            out.push((p, access, t));
+            out.push(ScopeRow {
+                key,
+                ident,
+                path,
+                access,
+                added_at,
+            });
         }
         Ok(out)
     }
 
-    pub fn upsert_scope(&self, path: &str, access: Access) -> Result<i64, NodeError> {
+    /// Grants the folder with this identity. Granting it again (under any
+    /// name) changes its access and refreshes its path. The rows in `replace`
+    /// (other grants last seen under the same path) are removed in the same
+    /// transaction. Returns when the folder was first granted.
+    pub fn grant_scope(
+        &self,
+        ident: &str,
+        path: &str,
+        access: Access,
+        replace: &[i64],
+    ) -> Result<i64, NodeError> {
         let now = now_secs();
-        self.conn.execute(
-            "INSERT INTO scopes(path, access, added_at) VALUES(?1, ?2, ?3)
-             ON CONFLICT(path) DO UPDATE SET access = excluded.access",
-            params![path, access.as_str(), now],
+        let tx = self.conn.unchecked_transaction()?;
+        for key in replace {
+            tx.execute("DELETE FROM grants WHERE id = ?1", params![key])?;
+        }
+        tx.execute(
+            "INSERT INTO grants(ident, path, access, added_at) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(ident) DO UPDATE SET access = excluded.access, path = excluded.path",
+            params![ident, path, access.as_str(), now],
         )?;
-        let t: i64 = self.conn.query_row(
-            "SELECT added_at FROM scopes WHERE path = ?1",
-            params![path],
+        let t: i64 = tx.query_row(
+            "SELECT added_at FROM grants WHERE ident = ?1",
+            params![ident],
             |r| r.get(0),
         )?;
+        tx.commit()?;
         Ok(t)
     }
 
-    pub fn delete_scope(&self, path: &str) -> Result<bool, NodeError> {
+    /// Records the identity of a row carried over from format 1. If another
+    /// row already has it (the same folder granted twice under two names),
+    /// this row is dropped.
+    pub fn set_scope_ident(&self, key: i64, ident: &str) -> Result<(), NodeError> {
+        let taken: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM grants WHERE ident = ?1",
+                params![ident],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if taken.is_some_and(|k| k != key) {
+            self.conn
+                .execute("DELETE FROM grants WHERE id = ?1", params![key])?;
+        } else {
+            self.conn.execute(
+                "UPDATE grants SET ident = ?1 WHERE id = ?2",
+                params![ident, key],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A row carried over from format 1 whose folder was not found when it
+    /// was resolved, its one chance: it stays stored and matches nothing.
+    pub fn set_scope_unresolved(&self, key: i64) -> Result<(), NodeError> {
+        self.conn.execute(
+            "UPDATE grants SET ident = ?1 WHERE id = ?2",
+            params![format!("{UNRESOLVED}{key}"), key],
+        )?;
+        Ok(())
+    }
+
+    /// The folder with this identity was seen under a new name.
+    pub fn set_scope_path(&self, key: i64, path: &str) -> Result<(), NodeError> {
+        self.conn.execute(
+            "UPDATE grants SET path = ?1 WHERE id = ?2",
+            params![path, key],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_scope(&self, key: i64) -> Result<bool, NodeError> {
         Ok(self
             .conn
-            .execute("DELETE FROM scopes WHERE path = ?1", params![path])?
+            .execute("DELETE FROM grants WHERE id = ?1", params![key])?
             > 0)
     }
 

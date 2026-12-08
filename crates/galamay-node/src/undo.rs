@@ -14,7 +14,7 @@ use crate::error::NodeError;
 use crate::hash::{fingerprint, hash_file};
 use crate::node::Inner;
 use crate::ops::set_mtime;
-use crate::paths::{display, real_location, same_path};
+use crate::paths::display;
 use crate::text::{io_text, quote};
 use crate::types::{Checkpoint, StepStatus, UndoFailure, UndoReport};
 
@@ -25,29 +25,48 @@ fn refuse(p: &Path, reason: impl Into<String>) -> Refusal {
     (display(p), reason.into())
 }
 
-/// Checks that `p` is still reached at the same real location (no folder on
-/// the way, and not `p` itself, was swapped for a link), and whether it exists.
+/// Finds the recorded path `p` on disk (section 8): every folder on the way
+/// must exist and must not be a symlink or junction, and neither may `p`
+/// itself. The filesystem decides which names match, so a folder whose name
+/// changed only in case on a case-insensitive volume is still found. Returns
+/// whether `p` exists.
 pub(crate) fn location(p: &Path) -> Result<bool, String> {
     let parent = p
         .parent()
         .ok_or_else(|| "it has no parent folder".to_string())?;
-    match fs::canonicalize(parent) {
-        Ok(real) if same_path(&real, parent) => {}
-        Ok(_) => {
-            return Err(
-                "a folder on the way to it was replaced by a link, so Galamay did not touch it"
-                    .into(),
-            );
+    // Every folder from the top down, without the drive or share root.
+    let mut folders: Vec<&Path> = parent
+        .ancestors()
+        .filter(|a| a.parent().is_some())
+        .collect();
+    folders.reverse();
+    for dir in folders {
+        match fs::symlink_metadata(dir) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(
+                    "a folder on the way to it was replaced by a link, so Galamay did not touch it"
+                        .into(),
+                );
+            }
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{} is no longer a folder, so Galamay did not touch it",
+                    display(dir)
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err("the folder it was in no longer exists".into());
+            }
+            Err(e) => return Err(format!("Galamay could not check it ({})", io_text(&e))),
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err("the folder it was in no longer exists".into());
-        }
-        Err(e) => return Err(format!("Galamay could not check it ({})", io_text(&e))),
     }
-    match real_location(p) {
-        Ok(None) => Ok(false),
-        Ok(Some(real)) if same_path(&real, p) => Ok(true),
-        Ok(Some(_)) => Err("it was replaced by a link, so Galamay did not touch it".into()),
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => {
+            Err("it was replaced by a link, so Galamay did not touch it".into())
+        }
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("Galamay could not check it ({})", io_text(&e))),
     }
 }

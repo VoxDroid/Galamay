@@ -382,14 +382,34 @@ pub(crate) fn resolve(p: &Parsed) -> Result<Resolved, String> {
     })
 }
 
-/// The real location of a path that is expected to exist, used to check that
-/// nothing on the way was swapped for a link. `None` if it does not exist.
-pub(crate) fn real_location(path: &Path) -> io::Result<Option<PathBuf>> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => fs::canonicalize(path).map(Some),
-        Err(e) if is_missing(&e) => Ok(None),
-        Err(e) => Err(e),
-    }
+/// The identity of the folder or file at `p` on disk (section 7 item 2): the
+/// volume and the file id the filesystem gives it, as text to store. Links
+/// are followed. On Unix the birth time is added where the filesystem keeps
+/// one, because some filesystems hand a freed inode number to the next new
+/// file; NTFS file ids carry a sequence number for the same purpose.
+pub(crate) fn identity(p: &Path) -> io::Result<String> {
+    Ok(match file_id::get_file_id(p)? {
+        file_id::FileId::Inode {
+            device_id,
+            inode_number,
+        } => {
+            let born = fs::metadata(p)
+                .and_then(|m| m.created())
+                .ok()
+                .and_then(crate::text::nanos)
+                .map(|n| n.to_string())
+                .unwrap_or_default();
+            format!("unix:{device_id}:{inode_number}:{born}")
+        }
+        file_id::FileId::LowRes {
+            volume_serial_number,
+            file_index,
+        } => format!("win:{volume_serial_number}:{file_index}"),
+        file_id::FileId::HighRes {
+            volume_serial_number,
+            file_id,
+        } => format!("winx:{volume_serial_number}:{file_id}"),
+    })
 }
 
 /// A path for people and the AI: forward slashes, no `\\?\` prefix, control
@@ -398,7 +418,8 @@ pub(crate) fn display(p: &Path) -> String {
     crate::text::escape_name(&display_raw(p))
 }
 
-fn display_raw(p: &Path) -> String {
+/// [`display`] without the escapes, for talking to the system.
+pub(crate) fn display_raw(p: &Path) -> String {
     let s = p.to_string_lossy();
     #[cfg(windows)]
     {
@@ -461,6 +482,73 @@ pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
 /// Same location, by the rules of [`is_within`].
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a.components().count() == b.components().count() && is_within(a, b)
+}
+
+/// The volume a resolved path is reached through: on Windows its drive or
+/// `\\server\share` (letter case ignored, as Windows does); elsewhere
+/// nothing, because device numbers already tell mounts apart. A granted folder
+/// is matched only through the volume it was granted on, so a second way to
+/// the same disk (`\\localhost\C$`) is not the granted folder, and a file id
+/// on another machine's share can never stand in for a local one.
+pub(crate) fn volume_of(p: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        match p.components().next() {
+            Some(Component::Prefix(pre)) => Some(match pre.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
+                    format!("disk:{}", char::from(d).to_ascii_uppercase())
+                }
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(
+                    "unc:{}\\{}",
+                    fold(&server.to_string_lossy()),
+                    fold(&share.to_string_lossy())
+                ),
+                Prefix::DeviceNS(n) => format!("device:{}", fold(&n.to_string_lossy())),
+                Prefix::Verbatim(n) => format!("verbatim:{}", fold(&n.to_string_lossy())),
+            }),
+            _ => None,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        None
+    }
+}
+
+/// Whether `a` and `b` are one entry on disk, by identity (links followed).
+/// False when either cannot be identified.
+pub(crate) fn same_entry(a: &Path, b: &Path) -> bool {
+    match (identity(a), identity(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Whether `path`, or one of its existing parent folders, is the folder
+/// `dir`, by identity on disk. Catches a second way to the same folder (a
+/// bind mount, a mounted volume folder) that names alone would miss.
+pub(crate) fn inside_by_identity(path: &Path, dir: &Path) -> bool {
+    let Ok(want) = identity(dir) else {
+        return false;
+    };
+    path.ancestors()
+        .filter(|a| {
+            fs::symlink_metadata(a).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        })
+        .any(|a| identity(a).is_ok_and(|id| id == want))
+}
+
+/// [`same_path`] with the Windows `\\?\` prefix and separators set aside, for
+/// matching a stored name (as it was last seen) against one typed now. Used
+/// only to find a grant by the name it is listed under, never to decide
+/// whether a path is inside a granted folder.
+pub(crate) fn same_name(a: &Path, b: &Path) -> bool {
+    same_path(
+        &PathBuf::from(display_raw(a)),
+        &PathBuf::from(display_raw(b)),
+    )
 }
 
 /// The plain names of a path, folded to lowercase.

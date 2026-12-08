@@ -304,7 +304,6 @@ fn attrib(p: &Path, flag: &str) {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 6: cross-volume delete and undo drop folder attributes and folder streams"]
 fn review_cross_volume_delete_drops_folder_attributes_and_streams() {
     let e = Env::with(NodeOptions {
         force_copy_moves: true,
@@ -329,8 +328,16 @@ fn review_cross_volume_delete_drops_folder_attributes_and_streams() {
     assert!(
         still_hidden && stream_back == "folder metadata",
         "after delete and undo the .git folder is {} and the folder's stream is {}",
-        if still_hidden { "hidden" } else { "no longer hidden" },
-        if stream_back.is_empty() { "gone" } else { "kept" }
+        if still_hidden {
+            "hidden"
+        } else {
+            "no longer hidden"
+        },
+        if stream_back.is_empty() {
+            "gone"
+        } else {
+            "kept"
+        }
     );
 }
 
@@ -341,7 +348,6 @@ fn review_cross_volume_delete_drops_folder_attributes_and_streams() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 7: preview stamp of a folder does not notice a different folder swapped in"]
 fn review_folder_swapped_in_after_preview_is_deleted_under_the_old_approval() {
     use galamay_node::Approval;
     let e = Env::new();
@@ -404,7 +410,6 @@ fn review_folder_swapped_in_after_preview_is_deleted_under_the_old_approval() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 8: a read-only scope whose folder changed case becomes writable through the outer scope"]
 fn review_read_only_scope_renamed_in_case_becomes_writable() {
     let e = Env::new();
     fs::create_dir(e.sp("Secrets")).unwrap();
@@ -444,7 +449,6 @@ fn review_read_only_scope_renamed_in_case_becomes_writable() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 9: undo refuses after a parent folder's name changed only in case"]
 fn review_undo_refused_after_parent_folder_case_change() {
     let e = Env::new();
     fs::create_dir(e.sp("Proj")).unwrap();

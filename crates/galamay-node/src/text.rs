@@ -66,9 +66,14 @@ fn lower_first(s: &str) -> String {
 }
 
 /// Unicode characters that change the direction of the text around them:
-/// the bidirectional embeddings, overrides and isolates (section 7 item 11).
+/// the bidirectional embeddings, overrides, isolates and marks (section 7
+/// item 11). Zero-width joiners and spaces are not among them: emoji need
+/// them.
 pub(crate) fn is_direction_char(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
 }
 
 /// Characters never shown as themselves and never put into a new name:
@@ -216,8 +221,15 @@ mod tests {
         );
         assert_eq!(escape_name("a\u{2066}b\u{2069}"), "a\\u{2066}b\\u{2069}");
         assert_eq!(escape_name("a\u{7F}b"), "a\\u{7F}b");
-        // Right-to-left text itself is ordinary and shown as is.
+        // The direction marks too.
+        assert_eq!(
+            escape_name("a\u{200E}b\u{200F}c\u{061C}d"),
+            "a\\u{200E}b\\u{200F}c\\u{61C}d"
+        );
+        // Right-to-left text itself is ordinary and shown as is, and so are
+        // zero-width joiners, which emoji need.
         assert_eq!(escape_name("שלום.txt"), "שלום.txt");
+        assert_eq!(escape_name("a\u{200D}b\u{200B}c"), "a\u{200D}b\u{200B}c");
     }
 
     #[test]

@@ -712,7 +712,7 @@ impl Inner {
         refuse_link_entry(&meta, &fs_)?;
         let is_dir = meta.is_dir();
         if !case_rename {
-            if is_dir && is_within(to, from) {
+            if is_dir && (is_within(to, from) || crate::paths::inside_by_identity(to, from)) {
                 return Err(Fail::new(format!(
                     "Cannot move the folder {fs_} into itself. Nothing was changed."
                 )));

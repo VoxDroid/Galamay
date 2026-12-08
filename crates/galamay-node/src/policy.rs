@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::db::TaskState;
 use crate::node::Inner;
-use crate::paths::{self, Parsed, Resolved, display, fold, is_within, same_path};
+use crate::paths::{self, Parsed, Resolved, display, fold, is_within};
 use crate::text::{bytes, thousands};
 use crate::tools::{self, ToolCall};
 use crate::types::{Access, Effect, Kind, Planned, Request, Verdict};
@@ -323,7 +323,15 @@ impl Inner {
                 // the target "exists" because it is the same entry.
                 let mut target = t.res.path.clone();
                 let mut case_rename = false;
-                if f.res.exists() && t.res.exists() && f.res.path == t.res.path {
+                if f.res.exists()
+                    && t.res.exists()
+                    && paths::same_entry(&f.res.path, &t.res.path)
+                    && f.res
+                        .path
+                        .parent()
+                        .zip(t.res.path.parent())
+                        .is_some_and(|(a, b)| paths::same_entry(a, b))
+                {
                     if let (Some(literal), Some(on_disk)) = (
                         t.parsed.last_name(),
                         t.res.path.file_name().and_then(|n| n.to_str()),
@@ -397,18 +405,14 @@ impl Inner {
                 "{shown} is protected: {why}. Galamay never touches it, even inside a granted folder."
             ));
         }
-        if is_within(&res.path, &self.data_dir) {
+        if is_within(&res.path, &self.data_dir) || self.inside_data_dir(&res.path) {
             return Err(format!(
                 "{shown} is inside Galamay's own data folder, which Galamay never lets a tool touch."
             ));
         }
-        // The innermost scope that contains the path governs it.
-        let scope = self
-            .scopes
-            .iter()
-            .filter(|s| is_within(&res.path, &s.root))
-            .max_by_key(|s| s.root.components().count());
-        let Some(scope) = scope else {
+        // The innermost granted folder that contains the path governs it,
+        // found by identity on disk, never by name.
+        let Some((index, scope_root)) = self.scope_of(&res.path) else {
             return Err(if self.scopes.is_empty() {
                 format!(
                     "{shown} is outside the folders you granted Galamay (no folders are granted yet)."
@@ -420,16 +424,16 @@ impl Inner {
                 )
             });
         };
-        if need_write && scope.access == Access::Read {
+        if need_write && self.scopes[index].access == Access::Read {
             return Err(format!(
                 "{shown} is in {}, which Galamay may only read.",
-                display(&scope.root)
+                display(&scope_root)
             ));
         }
         Ok(Checked {
             parsed,
             res,
-            scope_root: scope.root.clone(),
+            scope_root,
         })
     }
 
@@ -447,19 +451,6 @@ impl Inner {
     /// folder, nothing granted or protected inside it.
     fn check_subtree(&self, root: &Path) -> Result<(), String> {
         let shown = display(root);
-        for s in &self.scopes {
-            if same_path(&s.root, root) {
-                return Err(format!(
-                    "{shown} is a folder you granted to Galamay, so it cannot be moved or deleted. Remove it from Galamay's folders first if you want to."
-                ));
-            }
-            if is_within(&s.root, root) {
-                return Err(format!(
-                    "{shown} contains {}, a folder you granted separately, so it cannot be moved or deleted as a whole.",
-                    display(&s.root)
-                ));
-            }
-        }
         if is_within(&self.data_dir, root) {
             return Err(format!(
                 "{shown} contains Galamay's own data folder, so it cannot be moved or deleted."
@@ -468,9 +459,40 @@ impl Inner {
         let Ok(meta) = fs::symlink_metadata(root) else {
             return Ok(()); // does not exist yet; checked again when it runs
         };
-        if !meta.is_dir() {
+        if !meta.is_dir() || meta.file_type().is_symlink() {
             return Ok(());
         }
+        // Granted folders and the data folder are recognized by identity on
+        // disk (section 7 item 2), so a renamed one is still found and a new
+        // folder that took an old name is not mistaken for one.
+        let special = |dir: &Path| -> Result<(), String> {
+            let Ok(id) = paths::identity(dir) else {
+                return Ok(());
+            };
+            if self.data_id.as_deref() == Some(id.as_str()) {
+                return Err(format!(
+                    "{shown} contains Galamay's own data folder, so it cannot be moved or deleted."
+                ));
+            }
+            if self
+                .scopes
+                .iter()
+                .any(|s| s.id.as_deref() == Some(id.as_str()))
+            {
+                return Err(if dir == root {
+                    format!(
+                        "{shown} is a folder you granted to Galamay, so it cannot be moved or deleted. Remove it from Galamay's folders first if you want to."
+                    )
+                } else {
+                    format!(
+                        "{shown} contains {}, a folder you granted separately, so it cannot be moved or deleted as a whole.",
+                        display(dir)
+                    )
+                });
+            }
+            Ok(())
+        };
+        special(root)?;
         let mut seen = 0usize;
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -507,6 +529,7 @@ impl Inner {
                     .file_type()
                     .is_ok_and(|t| t.is_dir() && !t.is_symlink())
                 {
+                    special(&p)?;
                     stack.push(p);
                 }
             }
@@ -558,8 +581,18 @@ fn decide(kind: Kind, tool: &str, state: &TaskState, tainted: bool) -> (Verdict,
 /// What an existing entry was when a call was previewed (section 7 item 12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stamp {
-    File { len: u64, mtime: Option<i128> },
-    Folder,
+    File {
+        len: u64,
+        mtime: Option<i128>,
+    },
+    /// A folder and a fingerprint of everything inside it: names, sizes and
+    /// modified times, recursively (see `hash::dir_manifest`).
+    Folder {
+        contents: String,
+    },
+    /// A folder too large, or unreadable, to fingerprint. Never matches, so
+    /// such a call always needs a fresh preview.
+    FolderUnchecked,
     Other,
 }
 
@@ -571,7 +604,10 @@ impl Stamp {
         Some(if t.is_symlink() {
             Stamp::Other
         } else if t.is_dir() {
-            Stamp::Folder
+            match crate::hash::dir_manifest_bounded(p, SUBTREE_LIMIT) {
+                Ok(Some(contents)) => Stamp::Folder { contents },
+                _ => Stamp::FolderUnchecked,
+            }
         } else if t.is_file() {
             Stamp::File {
                 len: m.len(),
@@ -585,7 +621,8 @@ impl Stamp {
     fn describe(s: Option<&Stamp>) -> String {
         match s {
             None => "gone".into(),
-            Some(Stamp::Folder) => "a folder".into(),
+            Some(Stamp::Folder { .. }) => "a folder with certain contents".into(),
+            Some(Stamp::FolderUnchecked) => "a folder".into(),
             Some(Stamp::Other) => "neither a file nor a folder".into(),
             Some(Stamp::File { len, mtime }) => {
                 let when = mtime
@@ -634,7 +671,7 @@ pub(crate) fn check_stamps(
 ) -> Result<(), String> {
     for (p, then) in stamped {
         let now = Stamp::of(p);
-        if now.as_ref() == Some(then) {
+        if now.as_ref() == Some(then) && *then != Stamp::FolderUnchecked {
             continue;
         }
         if written_in_batch.contains(p)
@@ -645,12 +682,21 @@ pub(crate) fn check_stamps(
         {
             continue;
         }
-        return Err(format!(
-            "{} is no longer what the preview showed: it was {}, and now it is {}. Nothing was changed; ask again.",
-            display(p),
-            Stamp::describe(Some(then)),
-            Stamp::describe(now.as_ref())
-        ));
+        let shown = display(p);
+        return Err(match (then, now.as_ref()) {
+            (Stamp::FolderUnchecked, _) | (_, Some(Stamp::FolderUnchecked)) => format!(
+                "{shown} is a folder with more than {} entries, or one Galamay could not read completely, so Galamay cannot check that it is still what the preview showed. Nothing was changed. Ask for a fresh preview, or work on smaller folders.",
+                thousands(SUBTREE_LIMIT as u64)
+            ),
+            (Stamp::Folder { .. }, Some(Stamp::Folder { .. })) => format!(
+                "{shown} is no longer what the preview showed: what is inside the folder changed since then (entries were added, removed, renamed or edited). Nothing was changed; ask again."
+            ),
+            _ => format!(
+                "{shown} is no longer what the preview showed: it was {}, and now it is {}. Nothing was changed; ask again.",
+                Stamp::describe(Some(then)),
+                Stamp::describe(now.as_ref())
+            ),
+        });
     }
     Ok(())
 }

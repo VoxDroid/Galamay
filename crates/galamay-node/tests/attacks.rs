@@ -1241,3 +1241,138 @@ fn attack_a_case_or_look_alike_spelling_of_a_new_name_never_reaches_the_parent()
         );
     }
 }
+
+#[test]
+fn attack_a_folder_whose_contents_changed_after_the_preview_is_not_deleted_or_moved() {
+    let e = Env::new();
+    type Change = (&'static str, fn(&Path));
+    let changes: [Change; 3] = [
+        ("a file inside was rewritten", |d| {
+            fs::write(d.join("sub/a.txt"), "changed after the preview").unwrap()
+        }),
+        ("a file was added deep inside", |d| {
+            fs::write(d.join("sub/new.txt"), "x").unwrap()
+        }),
+        ("a file inside was renamed", |d| {
+            fs::rename(d.join("sub/a.txt"), d.join("sub/b.txt")).unwrap()
+        }),
+    ];
+    let mut n = 0;
+    for (what, change) in changes {
+        for tool in ["fs.delete", "fs.move"] {
+            n += 1;
+            let name = format!("box{n}");
+            let dir = e.sp(&name);
+            fs::create_dir_all(dir.join("sub")).unwrap();
+            fs::write(dir.join("sub/a.txt"), "shown").unwrap();
+            let args = if tool == "fs.delete" {
+                json!({"path": e.p(&name)})
+            } else {
+                json!({"from": e.p(&name), "to": e.p(&format!("{name}-moved"))})
+            };
+            let task = format!("t{n}");
+            let calls = [req("c1", tool, args)];
+            e.plan(&task, &calls);
+            change(&dir);
+            let o = e
+                .node
+                .execute(&task, &calls, &[Approval::allow_once("c1")])
+                .unwrap();
+            assert_eq!(
+                o[0].status,
+                Status::Blocked,
+                "{tool}, {what}: {}",
+                o[0].body
+            );
+            assert!(o[0].body.contains("changed"), "{}", o[0].body);
+            assert!(dir.join("sub").is_dir(), "{tool}, {what}");
+        }
+    }
+    // An unchanged folder is deleted under the approval as usual.
+    e.ok1("t9", "fs.delete", json!({"path": e.p("box1")}));
+}
+#[cfg(windows)]
+#[test]
+fn attack_read_only_hidden_and_system_folders_keep_their_attributes_across_volumes() {
+    use std::os::windows::fs::MetadataExt;
+    const READ_ONLY: u32 = 0x1;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    let e = Env::with(galamay_node::NodeOptions {
+        force_copy_moves: true,
+        ..galamay_node::NodeOptions::default()
+    });
+    let attrs =
+        |p: &Path| fs::metadata(p).unwrap().file_attributes() & (READ_ONLY | HIDDEN | SYSTEM);
+    let set = |p: &Path, flags: &[&str]| {
+        let out = std::process::Command::new("attrib")
+            .args(flags)
+            .arg(p)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    };
+    fs::create_dir_all(e.sp("proj/.git/objects")).unwrap();
+    fs::write(e.sp("proj/.git/objects/x"), "obj").unwrap();
+    fs::create_dir(e.sp("proj/icon")).unwrap();
+    set(&e.sp("proj/.git"), &["+h"]);
+    set(&e.sp("proj/icon"), &["+r", "+s"]);
+    set(&e.sp("proj/.git/objects"), &["+r"]);
+    let before = [
+        attrs(&e.sp("proj/.git")),
+        attrs(&e.sp("proj/icon")),
+        attrs(&e.sp("proj/.git/objects")),
+    ];
+    assert_eq!(before, [HIDDEN, READ_ONLY | SYSTEM, READ_ONLY]);
+
+    e.ok1(
+        "t",
+        "fs.move",
+        json!({"from": e.p("proj"), "to": e.p("moved")}),
+    );
+    assert!(!e.sp("proj").exists());
+    assert_eq!(
+        [
+            attrs(&e.sp("moved/.git")),
+            attrs(&e.sp("moved/icon")),
+            attrs(&e.sp("moved/.git/objects")),
+        ],
+        before
+    );
+    e.ok1("t2", "fs.delete", json!({"path": e.p("moved")}));
+    assert!(!e.sp("moved").exists());
+    let r = e.node.undo("t2", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    assert_eq!(
+        [
+            attrs(&e.sp("proj/.git")),
+            attrs(&e.sp("proj/icon")),
+            attrs(&e.sp("proj/.git/objects")),
+        ],
+        before
+    );
+    assert_eq!(
+        fs::read_to_string(e.sp("proj/.git/objects/x")).unwrap(),
+        "obj"
+    );
+    assert_no_temps(&e.scope);
+}
+
+#[test]
+fn attack_a_folder_cannot_be_moved_into_itself_through_a_second_way_to_it() {
+    let e = Env::new();
+    fs::create_dir_all(e.sp("a/b")).unwrap();
+    // A link inside the folder that leads back to it: the target path goes
+    // through the link and lands inside the folder being moved.
+    dir_link(&e.sp("a/b/back"), &e.sp("a"));
+    let o = e.run1(
+        "t",
+        "fs.move",
+        json!({"from": e.p("a"), "to": e.p("a/b/back/inner")}),
+    );
+    assert_ne!(o.status, Status::Ok, "{}", o.body);
+    assert!(e.sp("a/b").is_dir());
+    remove_dir_link(&e.sp("a/b/back"));
+}

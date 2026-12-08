@@ -1,5 +1,6 @@
 //! The node: opening, scopes, plan, execute, undo and history.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -8,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::db::{Db, TaskState};
 use crate::error::NodeError;
-use crate::paths::{self, display, is_within, same_path};
+use crate::paths::{self, display, is_within};
 use crate::policy::{self, PlanResult};
 use crate::tools;
 use crate::types::{
@@ -65,6 +66,13 @@ fn default_home() -> Option<PathBuf> {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ScopeEntry {
+    /// The database row.
+    pub key: i64,
+    /// The folder's identity on disk (section 7 item 2); `None` matches
+    /// nothing.
+    pub id: Option<String>,
+    /// Where the folder was last seen; for messages only, never compared to
+    /// decide whether a path is inside.
     pub root: PathBuf,
     pub access: Access,
     pub added_at: i64,
@@ -73,9 +81,13 @@ pub(crate) struct ScopeEntry {
 pub(crate) struct Inner {
     pub db: Db,
     pub data_dir: PathBuf,
+    /// The data folder's identity on disk.
+    pub data_id: Option<String>,
     pub trash: PathBuf,
     pub blobs: PathBuf,
     pub scopes: Vec<ScopeEntry>,
+    /// Granted folders seen under a new name while planning, to be stored.
+    pub renamed: RefCell<Vec<(i64, PathBuf)>>,
     /// Per task, the last plan shown for each call id, with a hash of the
     /// exact request, so an approval applies only to what was shown, and what
     /// the entries the call changes were at that moment.
@@ -174,12 +186,15 @@ impl Node {
             fs::create_dir_all(d).map_err(|e| data_err(d, &e))?;
         }
         let db = Db::open(&data.join("journal.db"), &display(&data))?;
+        let data_id = paths::identity(&data).ok();
         let mut inner = Inner {
             db,
             data_dir: data,
+            data_id,
             trash,
             blobs,
             scopes: Vec::new(),
+            renamed: RefCell::new(Vec::new()),
             previews: HashMap::new(),
             opts,
         };
@@ -234,7 +249,7 @@ impl Node {
                 "{shown} cannot be granted: {why}."
             )));
         }
-        if is_within(&res.path, &inner.data_dir) {
+        if is_within(&res.path, &inner.data_dir) || inner.inside_data_dir(&res.path) {
             return Err(NodeError::Scope(format!(
                 "{shown} is inside Galamay's own data folder and cannot be granted."
             )));
@@ -244,13 +259,25 @@ impl Node {
             .to_str()
             .ok_or_else(|| NodeError::Scope(format!("{shown} is not valid Unicode.")))?
             .to_string();
-        let added_at = inner.db.upsert_scope(&key, access)?;
-        inner.scopes.retain(|s| s.root != res.path);
-        inner.scopes.push(ScopeEntry {
-            root: res.path.clone(),
-            access,
-            added_at,
-        });
+        let ident = paths::identity(&res.path).map_err(|e| {
+            NodeError::Scope(format!(
+                "Galamay could not identify the folder {shown} on disk: {}.",
+                crate::text::io_text(&e)
+            ))
+        })?;
+        // Another grant last seen under this name belongs to a folder that is
+        // no longer here (moved away unseen, or deleted). It is replaced, so
+        // the list never shows one name twice; that only takes access away.
+        let replace: Vec<i64> = inner
+            .scopes
+            .iter()
+            .filter(|s| {
+                s.id.as_deref() != Some(ident.as_str()) && paths::same_name(&s.root, &res.path)
+            })
+            .map(|s| s.key)
+            .collect();
+        let added_at = inner.db.grant_scope(&ident, &key, access, &replace)?;
+        inner.load_scopes()?;
         Ok(Scope {
             path: shown,
             access,
@@ -268,16 +295,33 @@ impl Node {
             .fold(parsed.root.clone(), |acc, c| acc.join(c));
         let resolved = paths::resolve(&parsed).ok();
         let gone = resolved.as_ref().is_none_or(|r| !r.exists());
+        // The folder as the filesystem identifies it, whatever the spelling.
+        let ident = resolved
+            .as_ref()
+            .filter(|r| r.exists())
+            .and_then(|r| paths::identity(&r.path).ok());
         let resolved = resolved.map(|r| r.path);
+        // The folder there now, by identity; failing that, a grant last seen
+        // under this name (its folder may have moved, or be gone).
         let mut found: Vec<ScopeEntry> = inner
             .scopes
             .iter()
-            .filter(|s| {
-                same_path(&s.root, &lexical)
-                    || resolved.as_ref().is_some_and(|r| same_path(&s.root, r))
-            })
+            .filter(|s| ident.is_some() && s.id == ident)
             .cloned()
             .collect();
+        if found.is_empty() {
+            found = inner
+                .scopes
+                .iter()
+                .filter(|s| {
+                    paths::same_name(&s.root, &lexical)
+                        || resolved
+                            .as_ref()
+                            .is_some_and(|r| paths::same_name(&s.root, r))
+                })
+                .cloned()
+                .collect();
+        }
         if found.is_empty() && gone {
             // The folder no longer exists, so the filesystem cannot say how it
             // was spelled. Removing a grant is the safe direction, so any
@@ -298,19 +342,18 @@ impl Node {
                 .collect();
         }
         for s in &found {
-            if let Some(k) = s.root.to_str() {
-                inner.db.delete_scope(k)?;
-            }
+            inner.db.delete_scope(s.key)?;
         }
         inner
             .scopes
-            .retain(|s| !found.iter().any(|f| f.root == s.root));
+            .retain(|s| !found.iter().any(|f| f.key == s.key));
         Ok(!found.is_empty())
     }
 
-    /// The granted folders.
+    /// The granted folders, each shown where it was last seen.
     pub fn scopes(&self) -> Result<Vec<Scope>, NodeError> {
-        let inner = self.lock()?;
+        let mut inner = self.lock()?;
+        inner.apply_scope_renames()?;
         let mut v: Vec<Scope> = inner
             .scopes
             .iter()
@@ -366,6 +409,7 @@ impl Node {
             inner.previews.clear();
         }
         inner.previews.insert(task.to_string(), previews);
+        inner.apply_scope_renames()?;
         Ok(out)
     }
 
@@ -411,6 +455,7 @@ impl Node {
             }
             out.push(o);
         }
+        inner.apply_scope_renames()?;
         Ok(out)
     }
 
@@ -500,17 +545,97 @@ pub(crate) fn outcome(r: &Request, status: Status, body: String, step: Option<u3
 }
 
 impl Inner {
+    /// Loads the granted folders. Rows from an older format have no identity
+    /// yet: their stored path is resolved once, and a folder found there
+    /// gives the row its identity; a row whose folder is not found (or is now
+    /// a link) stays stored and matches nothing.
     fn load_scopes(&mut self) -> Result<(), NodeError> {
-        self.scopes = self
-            .db
-            .scopes()?
+        let mut rows = self.db.scopes()?;
+        if rows.iter().any(|r| r.ident.is_none()) {
+            for r in rows.iter().filter(|r| r.ident.is_none()) {
+                let p = PathBuf::from(&r.path);
+                let real_dir = fs::symlink_metadata(&p)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+                match paths::identity(&p) {
+                    Ok(id) if real_dir && p.is_absolute() => {
+                        self.db.set_scope_ident(r.key, &id)?;
+                    }
+                    _ => self.db.set_scope_unresolved(r.key)?,
+                }
+            }
+            rows = self.db.scopes()?;
+        }
+        self.scopes = rows
             .into_iter()
-            .map(|(p, access, added_at)| ScopeEntry {
-                root: PathBuf::from(p),
-                access,
-                added_at,
+            .map(|r| ScopeEntry {
+                key: r.key,
+                id: r.ident.filter(|i| !i.starts_with(crate::db::UNRESOLVED)),
+                root: PathBuf::from(r.path),
+                access: r.access,
+                added_at: r.added_at,
             })
             .collect();
+        Ok(())
+    }
+
+    /// Whether `path` or one of its existing parent folders is Galamay's data
+    /// folder, by identity on disk.
+    pub(crate) fn inside_data_dir(&self, path: &Path) -> bool {
+        let Some(data) = &self.data_id else {
+            return false;
+        };
+        path.ancestors()
+            .filter(|a| fs::metadata(a).is_ok())
+            .any(|a| paths::identity(a).ok().as_ref() == Some(data))
+    }
+
+    /// The scope that governs `path` (section 7 item 2): walking up from the
+    /// deepest existing folder, the first one whose identity on disk is a
+    /// granted folder reached through the volume it was granted on (see
+    /// [`paths::volume_of`]). Returns its index and where it is now.
+    pub(crate) fn scope_of(&self, path: &Path) -> Option<(usize, PathBuf)> {
+        if self.scopes.iter().all(|s| s.id.is_none()) {
+            return None;
+        }
+        let volume = paths::volume_of(path);
+        for a in path.ancestors() {
+            // A link is judged by where it is, not by what it points to.
+            let Ok(meta) = fs::symlink_metadata(a) else {
+                continue;
+            };
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                continue;
+            }
+            let Ok(id) = paths::identity(a) else {
+                continue;
+            };
+            if let Some(i) = self.scopes.iter().position(|s| {
+                s.id.as_deref() == Some(id.as_str()) && paths::volume_of(&s.root) == volume
+            }) {
+                if self.scopes[i].root != a {
+                    self.renamed
+                        .borrow_mut()
+                        .push((self.scopes[i].key, a.to_path_buf()));
+                }
+                return Some((i, a.to_path_buf()));
+            }
+        }
+        None
+    }
+
+    /// Stores the new names of granted folders seen while planning.
+    pub(crate) fn apply_scope_renames(&mut self) -> Result<(), NodeError> {
+        let seen: Vec<(i64, PathBuf)> = self.renamed.borrow_mut().drain(..).collect();
+        for (key, path) in seen {
+            if let Some(s) = self.scopes.iter_mut().find(|s| s.key == key) {
+                if s.root != path {
+                    if let Some(p) = path.to_str() {
+                        self.db.set_scope_path(key, p)?;
+                        s.root = path;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
