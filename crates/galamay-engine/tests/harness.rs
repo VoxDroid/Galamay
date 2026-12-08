@@ -657,27 +657,28 @@ async fn a_call_blocked_at_planning_stays_blocked_when_the_batch_runs() {
 
 /// A different reply under a turn whose call ids were already accepted (a
 /// regenerated or edited reply, or the same conversation in a second tab)
-/// runs nothing. Today only the desktop app hears of it; the extension gets
-/// no answer.
+/// runs nothing and is answered `turn_used`; the desktop app gets
+/// `ReplyIgnored`. The very same reply sent again gets no answer.
 #[tokio::test]
-async fn a_new_reply_reusing_an_accepted_turn_runs_nothing_and_only_the_app_is_told() {
+async fn a_new_reply_reusing_an_accepted_turn_runs_nothing_and_is_answered_turn_used() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;
     let mut c = env.ready(1).await;
-    c.step(
-        1,
-        1,
-        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
-    )
-    .await;
+    let first = json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]);
+    c.step(1, 1, first.clone()).await;
     c.sync().await;
     let _ = c.quiet(QUIET).await;
-    c.calls(
-        1,
-        1,
-        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
-    )
-    .await;
+
+    // The same reply again: ignored without an answer.
+    c.calls(1, 1, first).await;
+    env.event(|e| matches!(e, EngineEvent::ReplyIgnored { turn: 1, .. }))
+        .await;
+    let got = c.quiet(QUIET).await;
+    assert!(got.is_empty(), "no answer to the same reply: {got:#?}");
+
+    // A different reply for the same turn that reuses call id c1.
+    let regenerated = json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]);
+    let id = c.calls(1, 1, regenerated.clone()).await;
     let ev = env
         .event(|e| matches!(e, EngineEvent::ReplyIgnored { turn: 1, .. }))
         .await;
@@ -686,7 +687,31 @@ async fn a_new_reply_reusing_an_accepted_turn_runs_nothing_and_only_the_app_is_t
     };
     assert!(reason.contains("already accepted"), "{reason}");
     let got = c.quiet(QUIET).await;
-    assert!(got.is_empty(), "the extension is told nothing: {got:#?}");
+    assert_eq!(got.len(), 1, "exactly one answer: {got:#?}");
+    let e = &got[0];
+    assert_eq!(e["type"], "error");
+    assert_eq!(e["code"], "turn_used");
+    assert_eq!(e["re"], id.as_str());
+    assert!(e.get("cause").is_none());
+    assert!(e["message"].as_str().unwrap().contains("turn 1"), "{e}");
+    assert!(!env.path("A").exists());
+
+    // That regenerated reply reported again: now the same reply, no answer.
+    c.calls(1, 1, regenerated).await;
+    env.event(|e| matches!(e, EngineEvent::ReplyIgnored { turn: 1, .. }))
+        .await;
+    let got = c.quiet(QUIET).await;
+    assert!(got.is_empty(), "{got:#?}");
+
+    // The task goes on with the next turn.
+    let st = c
+        .step(
+            1,
+            2,
+            json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+        )
+        .await;
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok");
     assert!(!env.path("A").exists());
     env.stop().await;
 }

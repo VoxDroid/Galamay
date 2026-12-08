@@ -1007,6 +1007,16 @@ impl Core {
                             "Calls of this turn were already accepted; each call runs at most once."
                                 .into(),
                     });
+                    // A different reply than the one handled (the same one
+                    // was caught above): the user would otherwise see nothing
+                    // happen (section 3, `turn_used`).
+                    self.reply_error(
+                        re,
+                        ErrorCode::TurnUsed,
+                        format!(
+                            "Galamay already acted on the calls of turn {turn} in this chat, so this different reply for the same turn (regenerated or edited) was not acted on; none of its calls ran. Send a new message in the chat to go on."
+                        ),
+                    );
                     return;
                 }
                 let mut keys = calls;

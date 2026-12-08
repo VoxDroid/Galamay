@@ -347,6 +347,10 @@ pub enum ErrorCode {
     /// (decided already, on either surface), or the task has no approval
     /// open. Nothing was decided.
     NotWaiting,
+    /// Answers `assistant_done`: a different reply under a turn whose calls
+    /// were already accepted (regenerated or edited) names one of those call
+    /// ids. Nothing of it was acted on.
+    TurnUsed,
     /// The engine is busy.
     Busy,
     /// An internal error.
@@ -368,6 +372,7 @@ impl ErrorCode {
             Self::UnknownTask => "unknown_task",
             Self::PreviewMismatch => "preview_mismatch",
             Self::NotWaiting => "not_waiting",
+            Self::TurnUsed => "turn_used",
             Self::Busy => "busy",
             Self::Internal => "internal",
         }
@@ -2598,6 +2603,7 @@ mod tests {
             ErrorCode::UnknownTask,
             ErrorCode::PreviewMismatch,
             ErrorCode::NotWaiting,
+            ErrorCode::TurnUsed,
             ErrorCode::Busy,
             ErrorCode::Internal,
         ];
@@ -2625,6 +2631,7 @@ mod tests {
                 "unknown_task",
                 "preview_mismatch",
                 "not_waiting",
+                "turn_used",
                 "busy",
                 "internal"
             ]

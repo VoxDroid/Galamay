@@ -85,7 +85,9 @@ accepted calls that keeps a reply from acting twice, even after a restart:
 one line per reply (`chat`, `turn`, SHA-256 of the text, `complete`) and per
 call (`chat`, `turn`, call id), synced to disk before the reply is acted on,
 compacted at start, and during a run once it grew by more than
-100,000 lines, to the newest 100,000 keys (`MAX_KEPT_CALLS`).
+100,000 lines, to the newest 100,000 keys (`MAX_KEPT_CALLS`). A write that
+fails part way is cut back off, so the file stays as it was; if that fails
+too, nothing more is written and no further reply is acted on in that run.
 
 ## galamayd
 
@@ -230,7 +232,9 @@ details are noted.
   of each task still waiting (undecided calls only, same previews), then
   `synced` with the number of tasks named. A task the extension holds that
   was not named is gone. Nothing runs again; `chat_ready` sends none of it
-  again (`docs/protocol.md` section 3, "After welcome").
+  again (`docs/protocol.md` section 3, "After welcome"). All of it takes one
+  place in the connection's send queue (`Limits::outbound_queue`), so a
+  history larger than the queue still arrives whole.
 - **Conversations.** Each tab shows one `chat`. A `chat_ready` with a new
   `chat` ends the tab's open task with `stopped` and cancels its approval. An
   `assistant_done` whose `chat` is not the tab's current one gets `error`
@@ -239,6 +243,10 @@ details are noted.
   go to `engine-calls.jsonl` before anything happens (see "Files in the data
   folder"), so going back to an earlier conversation, the same chat in two
   tabs, or a reply the extension sends again after a restart does nothing.
+  The same reply reported again gets no answer. A different reply that
+  reuses a call id of a turn whose calls were accepted (regenerated or
+  edited) is not acted on and gets `error` `turn_used` with `re` naming its
+  `assistant_done`; the `reply_ignored` event tells the desktop app.
   When the keys cannot be written, the reply is not acted on: it gets
   `error` `internal`, and a `warning` event says why.
 - **Tabs.** The engine keeps its tabs across reconnects, so `unknown_tab`
@@ -258,7 +266,14 @@ details are noted.
   `skipped`. A call not run because its task ended is `failed` with an
   explanation.
 - **Calls after a blocked call** are not offered for approval; they are
-  skipped.
+  skipped. A call blocked when the batch was planned stays `blocked` when it
+  runs, even if it would be allowed by then.
+- **Answers are final.** A call the user denied is `denied` when the batch
+  runs, whatever its verdict then; a call offered for approval runs only
+  with its own allow. `remember` `task` is accepted only for calls of risk
+  `write`: allowing an `overwrite` or `delete` call with it gets `error`
+  `bad_message` (or `EngineError::Refused`) and decides nothing; a denial
+  ignores `remember`.
 - **Execution.** Calls run one at a time so a stop takes effect between them;
   a call that changes a file an earlier call of the same batch overwrote runs
   together with that call, because the node allows such a file to differ from

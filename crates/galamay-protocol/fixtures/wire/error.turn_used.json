@@ -1,0 +1,1 @@
+{ "v": 3, "type": "error", "id": "e12", "re": "x6", "code": "turn_used", "message": "Galamay already acted on the calls of turn 1 in this chat, so this different reply for the same turn (regenerated or edited) was not acted on; none of its calls ran. Send a new message in the chat to go on." }
