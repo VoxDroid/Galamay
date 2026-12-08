@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use galamay_engine::{Access, Engine, EngineConfig, EngineEvent, Limits, ManualClock, NodeOptions};
+use galamay_protocol::auth::{self, Label};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -179,9 +180,7 @@ impl Env {
     pub async fn pair(&mut self) -> String {
         let code = self.engine().start_pairing().unwrap().code;
         let mut c = Client::connect(self.port(), Some(ORIGIN)).await.unwrap();
-        c.send(json!({"type": "pair", "code": code})).await;
-        let paired = c.expect_type("paired").await;
-        let token = paired["token"].as_str().unwrap().to_owned();
+        let token = c.pair(self.port(), &code).await.unwrap();
         self.token = Some(token.clone());
         token
     }
@@ -193,9 +192,7 @@ impl Env {
             None => self.pair().await,
         };
         let mut c = Client::connect(self.port(), Some(ORIGIN)).await.unwrap();
-        c.send(json!({"type": "hello", "token": token, "ext_version": "1.2.3"}))
-            .await;
-        c.expect_type("welcome").await;
+        c.hello(self.port(), &token).await.unwrap();
         c
     }
 
@@ -241,6 +238,34 @@ pub enum Next {
     Closed(Option<u16>),
 }
 
+/// A fresh random nonce, as the extension makes one.
+pub fn nonce() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).unwrap();
+    b
+}
+
+/// base64url text of 32 bytes.
+pub fn b64(b: &[u8; 32]) -> String {
+    auth::encode_b64(b)
+}
+
+/// 32 bytes from base64url text; panics on anything else.
+pub fn raw32(v: &Value) -> [u8; 32] {
+    auth::decode_b64(v.as_str().unwrap()).unwrap()
+}
+
+/// How an exchange the test client ran ended, when not as hoped.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExchangeEnd {
+    /// The engine answered `error` with this code.
+    Error(String),
+    /// The engine's proof was wrong; the client sent nothing more.
+    BadEngineProof,
+    /// The connection closed.
+    Closed(Option<u16>),
+}
+
 /// The extension's side of the link.
 pub struct Client {
     pub ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
@@ -248,6 +273,9 @@ pub struct Client {
     pub inbox: VecDeque<Value>,
     pub closed: Option<Option<u16>>,
     pub chats: HashMap<i64, String>,
+    /// The `preview` of every call offered in an `approval`, by task and
+    /// call id, as the side panel keeps them.
+    pub previews: HashMap<(String, String), String>,
 }
 
 impl Client {
@@ -279,14 +307,96 @@ impl Client {
             inbox: VecDeque::new(),
             closed: None,
             chats: HashMap::new(),
+            previews: HashMap::new(),
         })
+    }
+
+    /// The next message that answers `id`, or how the connection ended.
+    async fn answer_to(&mut self, id: &str) -> Result<Value, ExchangeEnd> {
+        if let Some(i) = self.inbox.iter().position(|v| v["re"] == id) {
+            return Ok(self.inbox.remove(i).unwrap());
+        }
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match self.read(left).await {
+                Some(Next::Msg(v)) if v["re"] == id => return Ok(v),
+                Some(Next::Msg(v)) => self.inbox.push_back(v),
+                Some(Next::Closed(c)) => return Err(ExchangeEnd::Closed(c)),
+                None => panic!("no answer to {id}; got {:#?}", self.inbox),
+            }
+        }
+    }
+
+    fn as_error(v: &Value) -> ExchangeEnd {
+        ExchangeEnd::Error(v["code"].as_str().unwrap_or("?").to_owned())
+    }
+
+    /// The pairing exchange as the extension runs it (section 2): `pair`
+    /// with a nonce, the code's proof only after a `pair_challenge`, and the
+    /// token accepted only if the engine's proof of the code is right.
+    pub async fn pair(&mut self, port: u16, code: &str) -> Result<String, ExchangeEnd> {
+        let ne = nonce();
+        let id = self.send(json!({"type": "pair", "nonce": b64(&ne)})).await;
+        let ch = self.answer_to(&id).await?;
+        if ch["type"] != "pair_challenge" {
+            return Err(Self::as_error(&ch));
+        }
+        let ng = raw32(&ch["nonce"]);
+        let c = auth::code_key(code);
+        let proof = auth::proof(&c, Label::PairExtension, port, &ne, &ng);
+        let id = self
+            .send(json!({"type": "pair_proof", "proof": b64(&proof)}))
+            .await;
+        let paired = self.answer_to(&id).await?;
+        if paired["type"] != "paired" {
+            return Err(Self::as_error(&paired));
+        }
+        if !auth::verify(
+            &c,
+            Label::PairEngine,
+            port,
+            &ne,
+            &ng,
+            &raw32(&paired["proof"]),
+        ) {
+            return Err(ExchangeEnd::BadEngineProof);
+        }
+        Ok(paired["token"].as_str().unwrap().to_owned())
+    }
+
+    /// The session exchange as the extension runs it (section 2): `hello`
+    /// with a nonce, then `prove` only after the engine's proof checked out.
+    pub async fn hello(&mut self, port: u16, token: &str) -> Result<Value, ExchangeEnd> {
+        let ne = nonce();
+        let id = self
+            .send(json!({"type": "hello", "nonce": b64(&ne), "ext_version": "1.2.3"}))
+            .await;
+        let ch = self.answer_to(&id).await?;
+        if ch["type"] != "challenge" {
+            return Err(Self::as_error(&ch));
+        }
+        let ng = raw32(&ch["nonce"]);
+        let k = auth::link_key(token);
+        if !auth::verify(&k, Label::LinkEngine, port, &ne, &ng, &raw32(&ch["proof"])) {
+            return Err(ExchangeEnd::BadEngineProof);
+        }
+        let proof = auth::proof(&k, Label::LinkExtension, port, &ne, &ng);
+        let id = self
+            .send(json!({"type": "prove", "proof": b64(&proof)}))
+            .await;
+        let w = self.answer_to(&id).await?;
+        if w["type"] != "welcome" {
+            return Err(Self::as_error(&w));
+        }
+        Ok(w)
     }
 
     /// Sends a message, adding `v` and an `id` when missing. Returns the id.
     pub async fn send(&mut self, mut v: Value) -> String {
         self.n += 1;
         let obj = v.as_object_mut().unwrap();
-        obj.entry("v").or_insert(json!(1));
+        obj.entry("v").or_insert(json!(2));
         let id = obj
             .entry("id")
             .or_insert_with(|| json!(format!("x{}", self.n)))
@@ -313,7 +423,17 @@ impl Client {
                     None => return Next::Closed(None),
                     Some(Err(_)) => return Next::Closed(None),
                     Some(Ok(Message::Text(t))) => {
-                        return Next::Msg(serde_json::from_str(t.as_str()).unwrap());
+                        let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                        if v["type"] == "approval" {
+                            let task = v["task"].as_str().unwrap_or("").to_owned();
+                            for c in v["calls"].as_array().into_iter().flatten() {
+                                self.previews.insert(
+                                    (task.clone(), c["call_id"].as_str().unwrap().to_owned()),
+                                    c["preview"].as_str().unwrap().to_owned(),
+                                );
+                            }
+                        }
+                        return Next::Msg(v);
                     }
                     Some(Ok(Message::Close(f))) => {
                         return Next::Closed(f.map(|f| u16::from(f.code)));
@@ -510,6 +630,8 @@ impl Client {
         st
     }
 
+    /// Decides calls with the previews the client was shown. A call never
+    /// shown gets a preview of all zeros.
     pub async fn decide(
         &mut self,
         task: &str,
@@ -517,7 +639,29 @@ impl Client {
         allow: bool,
         remember: &str,
     ) -> String {
-        self.send(json!({"type": "decision", "task": task, "call_ids": ids, "allow": allow, "remember": remember}))
+        let calls: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                let preview = self
+                    .previews
+                    .get(&(task.to_owned(), (*id).to_owned()))
+                    .cloned()
+                    .unwrap_or_else(|| b64(&[0; 32]));
+                json!({"call_id": id, "preview": preview})
+            })
+            .collect();
+        self.decide_raw(task, json!(calls), allow, remember).await
+    }
+
+    /// Sends a `decision` with `calls` as given.
+    pub async fn decide_raw(
+        &mut self,
+        task: &str,
+        calls: Value,
+        allow: bool,
+        remember: &str,
+    ) -> String {
+        self.send(json!({"type": "decision", "task": task, "calls": calls, "allow": allow, "remember": remember}))
             .await
     }
 

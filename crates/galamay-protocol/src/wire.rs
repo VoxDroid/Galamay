@@ -14,7 +14,7 @@
 //!    with 1008).
 //! 3. The frame is JSON but not an object, `v` is missing or not a number,
 //!    `type` is missing or not a string: [`DecodeError::BadMessage`].
-//! 4. `v` is a number other than 1: [`DecodeError::BadVersion`].
+//! 4. `v` is a number other than 2: [`DecodeError::BadVersion`].
 //! 5. `type` is not a type of this direction: [`DecodeError::UnknownType`].
 //! 6. `id` or `re` is missing where required, wrongly typed or not 1 to 64
 //!    characters long, or any field of the type is missing or wrongly typed:
@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version this crate speaks (section 3, field `v`).
-pub const PROTOCOL_VERSION: u64 = 1;
+pub const PROTOCOL_VERSION: u64 = 2;
 
 /// Largest frame the link accepts, in bytes (section 2: "at most 1 MiB").
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -91,6 +91,115 @@ impl From<MessageId> for String {
     }
 }
 
+/// 32 bytes written as base64url without padding, exactly 43 characters: a
+/// nonce, a proof or a preview token (section 3). Any other spelling is
+/// `bad_message`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Bytes32([u8; crate::auth::RAW_LEN]);
+
+impl Bytes32 {
+    /// Wraps raw bytes.
+    pub fn new(bytes: [u8; crate::auth::RAW_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// The raw bytes.
+    pub fn bytes(&self) -> &[u8; crate::auth::RAW_LEN] {
+        &self.0
+    }
+
+    /// Reads the 43-character text form.
+    pub fn parse(text: &str) -> Option<Self> {
+        crate::auth::decode_b64(text).map(Self)
+    }
+
+    /// The 43-character text form.
+    pub fn to_text(&self) -> String {
+        crate::auth::encode_b64(&self.0)
+    }
+}
+
+impl fmt::Debug for Bytes32 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Bytes32({})", self.to_text())
+    }
+}
+
+impl fmt::Display for Bytes32 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_text())
+    }
+}
+
+impl TryFrom<String> for Bytes32 {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+            .ok_or_else(|| "nonces, proofs and previews must be 43 base64url characters".to_owned())
+    }
+}
+
+impl From<Bytes32> for String {
+    fn from(value: Bytes32) -> Self {
+        value.to_text()
+    }
+}
+
+/// Longest reply the extension sends as `text`, in UTF-16 code units
+/// (section 3, "Reply size"). At most 6 bytes per unit after JSON escaping,
+/// so one `assistant_done` always fits [`MAX_FRAME_BYTES`].
+pub const MAX_REPLY_CHARS: u64 = 170_000;
+
+/// Length of a text in UTF-16 code units, as the extension counts it
+/// (JavaScript's `string.length`).
+pub fn utf16_len(text: &str) -> u64 {
+    text.chars().map(|c| c.len_utf16() as u64).sum()
+}
+
+/// Most failed steps one `undo_report` lists (section 3, "Frame size");
+/// `more_failed` counts the rest.
+pub const MAX_UNDO_FAILURES_LISTED: usize = 100;
+
+/// A reply too large to send (section 3, `assistant_done.oversize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Oversize {
+    /// The reply's length in UTF-16 code units.
+    pub chars: u64,
+    /// The limit, [`MAX_REPLY_CHARS`].
+    pub limit: u64,
+}
+
+/// One call decided in a `decision` (section 3, `DecidedCall`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DecidedCall {
+    /// The call id.
+    pub call_id: String,
+    /// The `preview` of the `CallPreview` the user was shown.
+    pub preview: Bytes32,
+}
+
+/// What a folder holds, for a call that deletes or moves it (section 3,
+/// `CallPreview.contents`; section 7 item 13). Carried unchanged from the
+/// node's preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderContents {
+    /// Files below the folder, at any depth.
+    pub files: u64,
+    /// Folders below the folder, at any depth, not counting the folder.
+    pub folders: u64,
+    /// Total size of the files, in bytes.
+    pub bytes: u64,
+    /// Up to 20 entries as paths relative to the folder, folders ending with
+    /// `/`, control and direction-changing characters already escaped.
+    pub sample: Vec<String>,
+    /// Entries counted but not in `sample`.
+    pub more: u64,
+    /// False when the count stopped early; the numbers are then lower
+    /// bounds.
+    pub complete: bool,
+}
+
 /// A message id that breaks the section 3 length rule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("an id must be 1 to 64 characters long, this one has {chars}")]
@@ -103,22 +212,27 @@ pub struct InvalidMessageId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    /// `v` is not 1.
+    /// `v` is not 2.
     BadVersion,
     /// `type` is not known.
     UnknownType,
-    /// A required field is missing or wrongly typed.
+    /// A required field is missing, wrongly typed or malformed, or the
+    /// message is not allowed at this point.
     BadMessage,
-    /// The `hello` token is not valid.
+    /// Answers `hello`: this engine has no pairing.
+    NotPaired,
+    /// Answers `prove`: the proof is wrong.
     Unauthorized,
     /// No pairing code is active, or it is void.
     PairingClosed,
-    /// The pairing code is wrong.
+    /// The proof of the pairing code is wrong.
     BadCode,
     /// The `tab` is not known.
     UnknownTab,
     /// The `task` is not known.
     UnknownTask,
+    /// A decided call's `preview` differs from the one it was offered with.
+    PreviewMismatch,
     /// The engine is busy.
     Busy,
     /// An internal error.
@@ -132,11 +246,13 @@ impl ErrorCode {
             Self::BadVersion => "bad_version",
             Self::UnknownType => "unknown_type",
             Self::BadMessage => "bad_message",
+            Self::NotPaired => "not_paired",
             Self::Unauthorized => "unauthorized",
             Self::PairingClosed => "pairing_closed",
             Self::BadCode => "bad_code",
             Self::UnknownTab => "unknown_tab",
             Self::UnknownTask => "unknown_task",
+            Self::PreviewMismatch => "preview_mismatch",
             Self::Busy => "busy",
             Self::Internal => "internal",
         }
@@ -167,6 +283,38 @@ pub enum AdapterState {
     NeedsUser,
     /// The adapter failed.
     Error,
+}
+
+/// How the engine's system writes paths (section 3, `welcome.path_style`).
+/// For display only: no path on the wire changes because of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathStyle {
+    /// Drive letters and `\` between names.
+    Windows,
+    /// `/` between names.
+    Posix,
+}
+
+impl PathStyle {
+    /// The style of the system this program was built for.
+    #[must_use]
+    pub const fn native() -> PathStyle {
+        if cfg!(windows) {
+            PathStyle::Windows
+        } else {
+            PathStyle::Posix
+        }
+    }
+
+    /// The name used on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PathStyle::Windows => "windows",
+            PathStyle::Posix => "posix",
+        }
+    }
 }
 
 /// How long an approval holds (section 3, `decision.remember`).
@@ -380,7 +528,8 @@ impl TryFrom<EffectFields> for Effect {
 
 /// A call shown for approval (section 3, `CallPreview`).
 ///
-/// Every field is required. An unknown `risk` rejects the whole message.
+/// `contents` is optional; every other field is required. An unknown `risk`
+/// rejects the whole message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallPreview {
     /// The call id.
@@ -397,6 +546,12 @@ pub struct CallPreview {
     pub reason: String,
     /// What the call will change.
     pub effects: Vec<Effect>,
+    /// Names exactly what this preview shows; a `decision` must send it back
+    /// unchanged.
+    pub preview: Bytes32,
+    /// What the folder holds, for a call that deletes, moves or copies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contents: Option<FolderContents>,
 }
 
 /// One step that undo could not reverse (section 3, `UndoFailure`).
@@ -436,17 +591,29 @@ fn chat_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExtensionMessage {
-    /// Pairing attempt.
+    /// Starts a pairing exchange: asks whether pairing is open. Carries
+    /// nothing derived from the code.
     Pair {
-        /// The six-digit code.
-        code: String,
+        /// The extension's nonce `Ne`.
+        nonce: Bytes32,
     },
-    /// Open a session.
+    /// The extension's proof of the code, right after a `pair_challenge`.
+    PairProof {
+        /// HMAC under the code key, label `galamay pair extension v2`.
+        proof: Bytes32,
+    },
+    /// Starts the session exchange.
     Hello {
-        /// The pairing token.
-        token: String,
+        /// The extension's nonce `Ne`.
+        nonce: Bytes32,
         /// The extension's version.
         ext_version: String,
+    },
+    /// The extension's proof of the link key, right after a `challenge` whose
+    /// proof it has checked.
+    Prove {
+        /// HMAC under `K`, label `galamay link extension v2`.
+        proof: Bytes32,
     },
     /// A supported chat page is open, or its adapter state changed. A new
     /// `chat` value in a tab means a new conversation.
@@ -485,8 +652,14 @@ pub enum ExtensionMessage {
         chat: String,
         /// Counts assistant replies in this chat from 1.
         turn: NonZeroU64,
-        /// The reply as markdown.
-        text: String,
+        /// The reply as markdown. Exactly one of `text` and `oversize` is
+        /// present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Present instead of `text` when the reply is longer than
+        /// [`MAX_REPLY_CHARS`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oversize: Option<Oversize>,
         /// False when the reply was cut off or stopped.
         complete: bool,
     },
@@ -507,8 +680,8 @@ pub enum ExtensionMessage {
     Decision {
         /// Task id.
         task: String,
-        /// The calls decided.
-        call_ids: Vec<String>,
+        /// The calls decided, each with the preview it was offered with.
+        calls: Vec<DecidedCall>,
         /// Approved or denied.
         allow: bool,
         /// How long the approval holds.
@@ -536,19 +709,40 @@ pub enum ExtensionMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EngineMessage {
-    /// Pairing worked.
-    Paired {
+    /// Answers `pair`: a code is open here.
+    PairChallenge {
         /// The `pair` this answers.
         re: MessageId,
+        /// The engine's nonce `Ng`.
+        nonce: Bytes32,
+    },
+    /// Answers `pair_proof`: pairing worked.
+    Paired {
+        /// The `pair_proof` this answers.
+        re: MessageId,
+        /// HMAC under the code key, label `galamay pair engine v2`. The
+        /// extension accepts `token` only if it is right.
+        proof: Bytes32,
         /// The new token.
         token: String,
     },
-    /// Session open.
-    Welcome {
+    /// Answers `hello`: the engine's nonce and its proof of `K`.
+    Challenge {
         /// The `hello` this answers.
+        re: MessageId,
+        /// The engine's nonce `Ng`.
+        nonce: Bytes32,
+        /// HMAC under `K`, label `galamay link engine v2`.
+        proof: Bytes32,
+    },
+    /// Answers `prove`: the session is open.
+    Welcome {
+        /// The `prove` this answers.
         re: MessageId,
         /// The engine's version.
         app_version: String,
+        /// How the engine's system writes paths, for display only.
+        path_style: PathStyle,
     },
     /// The instruction block (section 5). The extension puts it in front of
     /// the user's next message in that tab, once per chat; a later block with
@@ -594,6 +788,14 @@ pub enum EngineMessage {
         task: String,
         /// The calls.
         calls: Vec<CallPreview>,
+        /// Which part this is, from 1, when the waiting calls of one step
+        /// are sent as several messages (section 3, "Frame size"). Present
+        /// exactly when `parts` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<u64>,
+        /// How many parts there are (2 or more), when sent in parts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<u64>,
     },
     /// The task changed state.
     TaskState {
@@ -615,8 +817,13 @@ pub enum EngineMessage {
         task: String,
         /// Number of steps restored.
         restored: u64,
-        /// Steps that could not be restored.
+        /// Steps that could not be restored: at most
+        /// [`MAX_UNDO_FAILURES_LISTED`] of them.
         failed: Vec<UndoFailure>,
+        /// How many more steps could not be restored and are not listed;
+        /// absent when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more_failed: Option<u64>,
     },
     /// Answers `ping`.
     Pong {
@@ -642,12 +849,20 @@ pub trait WireMessage: Serialize + DeserializeOwned {
 
     /// The `type` value of this message.
     fn type_name(&self) -> &'static str;
+
+    /// Rules that span fields, checked by [`decode`] after the fields are
+    /// read. An error is `bad_message` with this reason.
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl WireMessage for ExtensionMessage {
     const TYPES: &'static [&'static str] = &[
         "pair",
+        "pair_proof",
         "hello",
+        "prove",
         "chat_ready",
         "chat_closed",
         "user_message",
@@ -662,7 +877,9 @@ impl WireMessage for ExtensionMessage {
     fn type_name(&self) -> &'static str {
         match self {
             Self::Pair { .. } => "pair",
+            Self::PairProof { .. } => "pair_proof",
             Self::Hello { .. } => "hello",
+            Self::Prove { .. } => "prove",
             Self::ChatReady { .. } => "chat_ready",
             Self::ChatClosed { .. } => "chat_closed",
             Self::UserMessage { .. } => "user_message",
@@ -674,11 +891,23 @@ impl WireMessage for ExtensionMessage {
             Self::Ping {} => "ping",
         }
     }
+
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Self::AssistantDone { text, oversize, .. } => match (text, oversize) {
+                (Some(_), None) | (None, Some(_)) => Ok(()),
+                _ => Err("`assistant_done` must carry exactly one of `text` and `oversize`".into()),
+            },
+            _ => Ok(()),
+        }
+    }
 }
 
 impl WireMessage for EngineMessage {
     const TYPES: &'static [&'static str] = &[
+        "pair_challenge",
         "paired",
+        "challenge",
         "welcome",
         "instructions",
         "send_text",
@@ -692,7 +921,9 @@ impl WireMessage for EngineMessage {
 
     fn type_name(&self) -> &'static str {
         match self {
+            Self::PairChallenge { .. } => "pair_challenge",
             Self::Paired { .. } => "paired",
+            Self::Challenge { .. } => "challenge",
             Self::Welcome { .. } => "welcome",
             Self::Instructions { .. } => "instructions",
             Self::SendText { .. } => "send_text",
@@ -702,6 +933,35 @@ impl WireMessage for EngineMessage {
             Self::UndoReport { .. } => "undo_report",
             Self::Pong { .. } => "pong",
             Self::Error { .. } => "error",
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Approval { part, parts, .. } => match (part, parts) {
+                (None, None) => Ok(()),
+                (Some(part), Some(parts)) if *parts >= 2 && (1..=*parts).contains(part) => Ok(()),
+                _ => Err(
+                    "`approval` must carry both `part` and `parts`, with 1 <= part <= parts and parts >= 2, or neither"
+                        .into(),
+                ),
+            },
+            Self::UndoReport {
+                failed,
+                more_failed,
+                ..
+            } => {
+                if failed.len() > MAX_UNDO_FAILURES_LISTED {
+                    Err(format!(
+                        "`undo_report` lists more than {MAX_UNDO_FAILURES_LISTED} failed steps"
+                    ))
+                } else if *more_failed == Some(0) {
+                    Err("`more_failed` is absent when every failed step is listed".into())
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -740,8 +1000,8 @@ pub enum DecodeError {
         /// What the JSON reader reported.
         reason: String,
     },
-    /// `v` is a number other than 1. Answer with error code `bad_version`.
-    #[error("protocol version {found} is not supported; this side speaks version 1")]
+    /// `v` is a number other than 2. Answer with error code `bad_version`.
+    #[error("protocol version {found} is not supported; this side speaks version 2")]
     BadVersion {
         /// The message's `id`, when it could be read.
         id: Option<MessageId>,
@@ -851,7 +1111,7 @@ pub fn decode<M: WireMessage>(frame: &str) -> Result<Envelope<M>, DecodeError> {
     match map.get("v") {
         None => return Err(bad_message(&readable_id, "missing field `v`")),
         Some(Value::Number(n)) => {
-            if n.as_f64() != Some(1.0) {
+            if n.as_f64() != Some(PROTOCOL_VERSION as f64) {
                 return Err(DecodeError::BadVersion {
                     id: readable_id,
                     found: n.to_string(),
@@ -916,6 +1176,7 @@ pub fn decode<M: WireMessage>(frame: &str) -> Result<Envelope<M>, DecodeError> {
 
     let message =
         M::deserialize(Value::Object(map)).map_err(|e| bad_message(&known_id, e.to_string()))?;
+    message.check().map_err(|e| bad_message(&known_id, e))?;
     Ok(Envelope { id, message })
 }
 
@@ -957,14 +1218,14 @@ mod tests {
 
     #[test]
     fn valid_ping_decodes() {
-        let env = ext(r#"{"v":1,"type":"ping","id":"m1"}"#).unwrap();
+        let env = ext(r#"{"v":2,"type":"ping","id":"m1"}"#).unwrap();
         assert_eq!(env.id.as_str(), "m1");
         assert_eq!(env.message, ExtensionMessage::Ping {});
     }
 
     #[test]
-    fn version_other_than_one_is_bad_version() {
-        for v in ["2", "0", "-1", "1.5", "100000000000000000000"] {
+    fn version_other_than_two_is_bad_version() {
+        for v in ["1", "3", "0", "-2", "2.5", "100000000000000000000"] {
             let frame = format!(r#"{{"v":{v},"type":"ping","id":"m1"}}"#);
             let err = ext(&frame).unwrap_err();
             assert_eq!(err.code(), Some(ErrorCode::BadVersion), "v={v}");
@@ -973,13 +1234,25 @@ mod tests {
     }
 
     #[test]
-    fn version_one_written_as_float_is_accepted() {
-        assert!(ext(r#"{"v":1.0,"type":"ping","id":"m1"}"#).is_ok());
+    fn version_two_written_as_float_is_accepted() {
+        assert!(ext(r#"{"v":2.0,"type":"ping","id":"m1"}"#).is_ok());
     }
 
     #[test]
     fn version_checked_before_type() {
-        let err = ext(r#"{"v":2,"type":"nope","id":"m1"}"#).unwrap_err();
+        let err = ext(r#"{"v":1,"type":"nope","id":"m1"}"#).unwrap_err();
+        assert_eq!(err.code(), Some(ErrorCode::BadVersion));
+    }
+
+    #[test]
+    fn a_version_one_hello_gets_bad_version_not_silence() {
+        // What a peer that still speaks the first link version sends.
+        let err = ext(r#"{"v":1,"type":"hello","id":"h1","token":"t","ext_version":"0.1.0"}"#)
+            .unwrap_err();
+        assert_eq!(err.code(), Some(ErrorCode::BadVersion));
+        assert_eq!(err.reply_to().map(MessageId::as_str), Some("h1"));
+        let err = eng(r#"{"v":1,"type":"welcome","id":"w1","re":"h1","app_version":"0.1.0"}"#)
+            .unwrap_err();
         assert_eq!(err.code(), Some(ErrorCode::BadVersion));
     }
 
@@ -1001,7 +1274,7 @@ mod tests {
 
     #[test]
     fn unknown_type_is_unknown_type() {
-        let err = ext(r#"{"v":1,"type":"launch_missiles","id":"m1"}"#).unwrap_err();
+        let err = ext(r#"{"v":2,"type":"launch_missiles","id":"m1"}"#).unwrap_err();
         assert_eq!(err.code(), Some(ErrorCode::UnknownType));
         assert_eq!(err.reply_to().map(MessageId::as_str), Some("m1"));
     }
@@ -1009,11 +1282,11 @@ mod tests {
     #[test]
     fn type_of_the_other_direction_is_unknown_type() {
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":"pong","id":"m1","re":"x"}"#)),
+            code_of(ext(r#"{"v":2,"type":"pong","id":"m1","re":"x"}"#)),
             Some(ErrorCode::UnknownType)
         );
         assert_eq!(
-            code_of(eng(r#"{"v":1,"type":"ping","id":"m1"}"#)),
+            code_of(eng(r#"{"v":2,"type":"ping","id":"m1"}"#)),
             Some(ErrorCode::UnknownType)
         );
     }
@@ -1021,7 +1294,7 @@ mod tests {
     #[test]
     fn type_is_case_sensitive() {
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":"PING","id":"m1"}"#)),
+            code_of(ext(r#"{"v":2,"type":"PING","id":"m1"}"#)),
             Some(ErrorCode::UnknownType)
         );
     }
@@ -1029,11 +1302,11 @@ mod tests {
     #[test]
     fn missing_or_wrongly_typed_type_is_bad_message() {
         assert_eq!(
-            code_of(ext(r#"{"v":1,"id":"m1"}"#)),
+            code_of(ext(r#"{"v":2,"id":"m1"}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":7,"id":"m1"}"#)),
+            code_of(ext(r#"{"v":2,"type":7,"id":"m1"}"#)),
             Some(ErrorCode::BadMessage)
         );
     }
@@ -1041,13 +1314,13 @@ mod tests {
     #[test]
     fn id_must_be_1_to_64_characters() {
         let ok64 = "é".repeat(64);
-        assert!(ext(&format!(r#"{{"v":1,"type":"ping","id":"{ok64}"}}"#)).is_ok());
+        assert!(ext(&format!(r#"{{"v":2,"type":"ping","id":"{ok64}"}}"#)).is_ok());
         let too_long = "a".repeat(65);
-        let err = ext(&format!(r#"{{"v":1,"type":"ping","id":"{too_long}"}}"#)).unwrap_err();
+        let err = ext(&format!(r#"{{"v":2,"type":"ping","id":"{too_long}"}}"#)).unwrap_err();
         assert_eq!(err.code(), Some(ErrorCode::BadMessage));
         assert_eq!(err.reply_to(), None);
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":"ping","id":""}"#)),
+            code_of(ext(r#"{"v":2,"type":"ping","id":""}"#)),
             Some(ErrorCode::BadMessage)
         );
     }
@@ -1062,24 +1335,24 @@ mod tests {
     #[test]
     fn missing_or_wrongly_typed_id_is_bad_message() {
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":"ping"}"#)),
+            code_of(ext(r#"{"v":2,"type":"ping"}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":"ping","id":5}"#)),
+            code_of(ext(r#"{"v":2,"type":"ping","id":5}"#)),
             Some(ErrorCode::BadMessage)
         );
     }
 
     #[test]
     fn re_when_present_must_be_a_valid_id() {
-        assert!(ext(r#"{"v":1,"type":"ping","id":"m1","re":"m0"}"#).is_ok());
+        assert!(ext(r#"{"v":2,"type":"ping","id":"m1","re":"m0"}"#).is_ok());
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":"ping","id":"m1","re":5}"#)),
+            code_of(ext(r#"{"v":2,"type":"ping","id":"m1","re":5}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":"ping","id":"m1","re":""}"#)),
+            code_of(ext(r#"{"v":2,"type":"ping","id":"m1","re":""}"#)),
             Some(ErrorCode::BadMessage)
         );
     }
@@ -1087,25 +1360,112 @@ mod tests {
     #[test]
     fn answers_require_re() {
         assert_eq!(
-            code_of(ext(r#"{"v":1,"type":"delivery","id":"m1","ok":true}"#)),
+            code_of(ext(r#"{"v":2,"type":"delivery","id":"m1","ok":true}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
-            code_of(eng(r#"{"v":1,"type":"pong","id":"m1"}"#)),
+            code_of(eng(r#"{"v":2,"type":"pong","id":"m1"}"#)),
             Some(ErrorCode::BadMessage)
         );
         assert_eq!(
             code_of(eng(
-                r#"{"v":1,"type":"welcome","id":"m1","app_version":"1"}"#
+                r#"{"v":2,"type":"welcome","id":"m1","app_version":"1","path_style":"posix"}"#
             )),
             Some(ErrorCode::BadMessage)
         );
     }
 
     #[test]
+    fn approval_part_numbers_come_together_and_in_range() {
+        let frame = |extra: &str| {
+            format!(
+                r#"{{"v":2,"type":"approval","id":"e1","tab":1,"task":"t1","calls":[]{extra}}}"#
+            )
+        };
+        for ok in ["", r#","part":1,"parts":2"#, r#","part":5,"parts":5"#] {
+            assert!(eng(&frame(ok)).is_ok(), "{ok}");
+        }
+        for bad in [
+            r#","part":1"#,
+            r#","parts":2"#,
+            r#","part":0,"parts":2"#,
+            r#","part":3,"parts":2"#,
+            r#","part":1,"parts":1"#,
+        ] {
+            assert_eq!(
+                code_of(eng(&frame(bad))),
+                Some(ErrorCode::BadMessage),
+                "{bad}"
+            );
+        }
+        // Sent whole, an approval has no part fields at all.
+        let env = eng(&frame("")).unwrap();
+        assert!(!encode(&env).unwrap().contains("part"));
+    }
+
+    #[test]
+    fn undo_report_lists_at_most_a_hundred_failures() {
+        let failure = r#"{"step":1,"path":"C:/a","reason":"r"}"#;
+        let frame = |n: usize, extra: &str| {
+            let list = vec![failure; n].join(",");
+            format!(
+                r#"{{"v":2,"type":"undo_report","id":"e1","re":"u1","task":"t1","restored":0,"failed":[{list}]{extra}}}"#
+            )
+        };
+        assert!(eng(&frame(MAX_UNDO_FAILURES_LISTED, r#","more_failed":7"#)).is_ok());
+        assert_eq!(
+            code_of(eng(&frame(MAX_UNDO_FAILURES_LISTED + 1, ""))),
+            Some(ErrorCode::BadMessage)
+        );
+        assert_eq!(
+            code_of(eng(&frame(1, r#","more_failed":0"#))),
+            Some(ErrorCode::BadMessage)
+        );
+    }
+
+    #[test]
+    fn welcome_states_the_path_style() {
+        for (style, name) in [(PathStyle::Windows, "windows"), (PathStyle::Posix, "posix")] {
+            let frame = format!(
+                r#"{{"v":2,"type":"welcome","id":"w1","re":"p1","app_version":"1","path_style":"{name}"}}"#
+            );
+            let env = eng(&frame).unwrap();
+            assert_eq!(
+                env.message,
+                EngineMessage::Welcome {
+                    re: MessageId::new("p1").unwrap(),
+                    app_version: "1".into(),
+                    path_style: style,
+                }
+            );
+            assert_eq!(style.as_str(), name);
+            assert!(
+                encode(&env)
+                    .unwrap()
+                    .contains(&format!("\"path_style\":\"{name}\""))
+            );
+        }
+        // Missing or unknown is not a welcome.
+        for bad in [
+            r#"{"v":2,"type":"welcome","id":"w1","re":"p1","app_version":"1"}"#,
+            r#"{"v":2,"type":"welcome","id":"w1","re":"p1","app_version":"1","path_style":"dos"}"#,
+        ] {
+            assert_eq!(code_of(eng(bad)), Some(ErrorCode::BadMessage), "{bad}");
+        }
+        assert_eq!(
+            PathStyle::native(),
+            if cfg!(windows) {
+                PathStyle::Windows
+            } else {
+                PathStyle::Posix
+            }
+        );
+    }
+
+    #[test]
     fn error_re_is_optional() {
         let env =
-            eng(r#"{"v":1,"type":"error","id":"e1","code":"busy","message":"later"}"#).unwrap();
+            eng(r#"{"v":2,"type":"error","id":"e1","code":"busy","message":"later"}"#).unwrap();
         assert_eq!(
             env.message,
             EngineMessage::Error {
@@ -1119,16 +1479,16 @@ mod tests {
     #[test]
     fn unknown_extra_fields_are_ignored() {
         let env =
-            ext(r#"{"v":1,"type":"stop","id":"m1","task":"t1","future":{"x":[1,2]},"z":null}"#)
+            ext(r#"{"v":2,"type":"stop","id":"m1","task":"t1","future":{"x":[1,2]},"z":null}"#)
                 .unwrap();
         assert_eq!(env.message, ExtensionMessage::Stop { task: "t1".into() });
-        let env = ext(r#"{"v":1,"type":"ping","id":"m1","extra":1}"#).unwrap();
+        let env = ext(r#"{"v":2,"type":"ping","id":"m1","extra":1}"#).unwrap();
         assert_eq!(env.message, ExtensionMessage::Ping {});
     }
 
     #[test]
     fn unknown_fields_in_nested_objects_are_ignored() {
-        let frame = json!({"v":1,"type":"undo_report","id":"m","re":"u","task":"t","restored":1,
+        let frame = json!({"v":2,"type":"undo_report","id":"m","re":"u","task":"t","restored":1,
             "failed":[{"step":2,"path":"C:/a","reason":"changed","extra":true}]})
         .to_string();
         assert!(eng(&frame).is_ok());
@@ -1137,15 +1497,17 @@ mod tests {
     #[test]
     fn missing_required_field_is_bad_message() {
         let cases = [
-            r#"{"v":1,"type":"pair","id":"m"}"#,
-            r#"{"v":1,"type":"hello","id":"m","token":"t"}"#,
-            r#"{"v":1,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p"}"#,
-            r#"{"v":1,"type":"chat_closed","id":"m"}"#,
-            r#"{"v":1,"type":"user_message","id":"m","tab":1}"#,
-            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x"}"#,
-            r#"{"v":1,"type":"decision","id":"m","task":"t","call_ids":[],"allow":true}"#,
-            r#"{"v":1,"type":"stop","id":"m"}"#,
-            r#"{"v":1,"type":"undo","id":"m"}"#,
+            r#"{"v":2,"type":"pair","id":"m"}"#,
+            r#"{"v":2,"type":"pair_proof","id":"m"}"#,
+            r#"{"v":2,"type":"hello","id":"m","ext_version":"1"}"#,
+            r#"{"v":2,"type":"prove","id":"m"}"#,
+            r#"{"v":2,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p"}"#,
+            r#"{"v":2,"type":"chat_closed","id":"m"}"#,
+            r#"{"v":2,"type":"user_message","id":"m","tab":1}"#,
+            r#"{"v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x"}"#,
+            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[],"allow":true}"#,
+            r#"{"v":2,"type":"stop","id":"m"}"#,
+            r#"{"v":2,"type":"undo","id":"m"}"#,
         ];
         for frame in cases {
             assert_eq!(code_of(ext(frame)), Some(ErrorCode::BadMessage), "{frame}");
@@ -1155,16 +1517,19 @@ mod tests {
     #[test]
     fn wrongly_typed_field_is_bad_message() {
         let cases = [
-            r#"{"v":1,"type":"chat_closed","id":"m","tab":"1"}"#,
-            r#"{"v":1,"type":"chat_closed","id":"m","tab":1.5}"#,
-            r#"{"v":1,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p","state":"sleepy"}"#,
-            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x","complete":"yes"}"#,
-            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":-1,"text":"x","complete":true}"#,
-            r#"{"v":1,"type":"decision","id":"m","task":"t","call_ids":[1],"allow":true,"remember":"once"}"#,
-            r#"{"v":1,"type":"decision","id":"m","task":"t","call_ids":[],"allow":true,"remember":"forever"}"#,
-            r#"{"v":1,"type":"delivery","id":"m","re":"x","ok":true,"error":5}"#,
-            r#"{"v":1,"type":"undo","id":"m","task":"t","step":"2"}"#,
-            r#"{"v":1,"type":"stop","id":"m","task":null}"#,
+            r#"{"v":2,"type":"chat_closed","id":"m","tab":"1"}"#,
+            r#"{"v":2,"type":"chat_closed","id":"m","tab":1.5}"#,
+            r#"{"v":2,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p","state":"sleepy"}"#,
+            r#"{"v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x","complete":"yes"}"#,
+            r#"{"v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":-1,"text":"x","complete":true}"#,
+            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[1],"allow":true,"remember":"once"}"#,
+            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[],"allow":true,"remember":"forever"}"#,
+            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[{"call_id":"c1"}],"allow":true,"remember":"once"}"#,
+            r#"{"v":2,"type":"decision","id":"m","task":"t","calls":[{"call_id":"c1","preview":"short"}],"allow":true,"remember":"once"}"#,
+            r#"{"v":2,"type":"decision","id":"m","task":"t","call_ids":["c1"],"allow":true,"remember":"once"}"#,
+            r#"{"v":2,"type":"delivery","id":"m","re":"x","ok":true,"error":5}"#,
+            r#"{"v":2,"type":"undo","id":"m","task":"t","step":"2"}"#,
+            r#"{"v":2,"type":"stop","id":"m","task":null}"#,
         ];
         for frame in cases {
             assert_eq!(code_of(ext(frame)), Some(ErrorCode::BadMessage), "{frame}");
@@ -1173,7 +1538,7 @@ mod tests {
 
     #[test]
     fn send_text_carries_seq() {
-        let env = eng(r#"{"v":1,"type":"send_text","id":"e1","tab":2,"task":"t1","seq":3,"text":"[galamay results]"}"#)
+        let env = eng(r#"{"v":2,"type":"send_text","id":"e1","tab":2,"task":"t1","seq":3,"text":"[galamay results]"}"#)
             .unwrap();
         assert_eq!(
             env.message,
@@ -1199,14 +1564,14 @@ mod tests {
             r#","seq":true"#,
         ] {
             let frame = format!(
-                r#"{{"v":1,"type":"send_text","id":"e1","tab":2,"task":"t1","text":"x"{seq}}}"#
+                r#"{{"v":2,"type":"send_text","id":"e1","tab":2,"task":"t1","text":"x"{seq}}}"#
             );
             assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage), "{frame}");
         }
     }
 
     fn cards_frame(card: &str) -> String {
-        format!(r#"{{"v":1,"type":"cards","id":"e1","tab":2,"task":"t1","cards":[{card}]}}"#)
+        format!(r#"{{"v":2,"type":"cards","id":"e1","tab":2,"task":"t1","cards":[{card}]}}"#)
     }
 
     #[test]
@@ -1250,9 +1615,9 @@ mod tests {
     #[test]
     fn call_preview_fields_are_required_and_unknown_risk_rejects_the_message() {
         let full = json!({"call_id":"c1","tool":"fs.delete","summary":"s","risk":"delete","reversible":true,
-            "reason":"r","effects":[{"op":"delete","path":"C:/a"}]});
+            "reason":"r","effects":[{"op":"delete","path":"C:/a"}],"preview":PREVIEW});
         let frame = |preview: &Value| {
-            json!({"v":1,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[preview]})
+            json!({"v":2,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[preview]})
                 .to_string()
         };
         assert!(eng(&frame(&full)).is_ok());
@@ -1264,6 +1629,7 @@ mod tests {
             "reversible",
             "reason",
             "effects",
+            "preview",
         ] {
             let mut preview = full.clone();
             preview.as_object_mut().unwrap().remove(field);
@@ -1276,16 +1642,192 @@ mod tests {
         let mut risky = full.clone();
         risky["risk"] = json!("chaos");
         assert_eq!(code_of(eng(&frame(&risky))), Some(ErrorCode::BadMessage));
+        let mut bad_preview = full.clone();
+        bad_preview["preview"] = json!(format!("{PREVIEW}A"));
+        assert_eq!(
+            code_of(eng(&frame(&bad_preview))),
+            Some(ErrorCode::BadMessage)
+        );
+    }
+
+    const PREVIEW: &str = "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA";
+
+    #[test]
+    fn folder_contents_are_optional_and_complete_when_present() {
+        let contents = json!({"files":214,"folders":3,"bytes":52428800,
+            "sample":["C:/a/b.png"],"more":216,"complete":true});
+        let frame = |c: Option<&Value>| {
+            let mut call = json!({"call_id":"c1","tool":"fs.delete","summary":"s","risk":"delete",
+                "reversible":true,"reason":"r","effects":[{"op":"delete","path":"C:/a"}],
+                "preview":PREVIEW});
+            if let Some(c) = c {
+                call["contents"] = c.clone();
+            }
+            json!({"v":2,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[call]})
+                .to_string()
+        };
+        let env = eng(&frame(Some(&contents))).unwrap();
+        let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
+        assert_eq!(again["calls"][0]["contents"], contents);
+        let env = eng(&frame(None)).unwrap();
+        let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
+        assert!(again["calls"][0].get("contents").is_none());
+        for field in ["files", "folders", "bytes", "sample", "more", "complete"] {
+            let mut c = contents.clone();
+            c.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                code_of(eng(&frame(Some(&c)))),
+                Some(ErrorCode::BadMessage),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn link_exchange_messages_carry_43_character_values() {
+        let n = PREVIEW;
+        assert!(
+            ext(&format!(
+                r#"{{"v":2,"type":"pair","id":"m","nonce":"{n}"}}"#
+            ))
+            .is_ok()
+        );
+        assert!(
+            ext(&format!(
+                r#"{{"v":2,"type":"pair_proof","id":"m","proof":"{n}"}}"#
+            ))
+            .is_ok()
+        );
+        assert!(
+            ext(&format!(
+                r#"{{"v":2,"type":"hello","id":"m","nonce":"{n}","ext_version":"1"}}"#
+            ))
+            .is_ok()
+        );
+        assert!(
+            ext(&format!(
+                r#"{{"v":2,"type":"prove","id":"m","proof":"{n}"}}"#
+            ))
+            .is_ok()
+        );
+        assert!(
+            eng(&format!(
+                r#"{{"v":2,"type":"pair_challenge","id":"e","re":"m","nonce":"{n}"}}"#
+            ))
+            .is_ok()
+        );
+        assert!(
+            eng(&format!(
+                r#"{{"v":2,"type":"paired","id":"e","re":"m","proof":"{n}","token":"{n}"}}"#
+            ))
+            .is_ok()
+        );
+        assert!(
+            eng(&format!(
+                r#"{{"v":2,"type":"challenge","id":"e","re":"m","nonce":"{n}","proof":"{n}"}}"#
+            ))
+            .is_ok()
+        );
+        let short = &n[..42];
+        let padded = format!("{n}=");
+        let plus = format!("{}+", &n[..42]);
+        for bad in [short, padded.as_str(), plus.as_str(), ""] {
+            for frame in [
+                format!(r#"{{"v":2,"type":"pair","id":"m","nonce":"{bad}"}}"#),
+                format!(r#"{{"v":2,"type":"prove","id":"m","proof":"{bad}"}}"#),
+                format!(r#"{{"v":2,"type":"hello","id":"m","nonce":"{bad}","ext_version":"1"}}"#),
+            ] {
+                assert_eq!(code_of(ext(&frame)), Some(ErrorCode::BadMessage), "{frame}");
+            }
+        }
+        // The first version's fields are not accepted under version 2.
+        assert_eq!(
+            code_of(ext(r#"{"v":2,"type":"pair","id":"m","code":"123456"}"#)),
+            Some(ErrorCode::BadMessage)
+        );
+        assert_eq!(
+            code_of(ext(
+                r#"{"v":2,"type":"hello","id":"m","token":"t","ext_version":"1"}"#
+            )),
+            Some(ErrorCode::BadMessage)
+        );
+    }
+
+    #[test]
+    fn assistant_done_carries_exactly_one_of_text_and_oversize() {
+        let base = r#""v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"complete":true"#;
+        assert!(ext(&format!(r#"{{{base},"text":"x"}}"#)).is_ok());
+        let env = ext(&format!(
+            r#"{{{base},"oversize":{{"chars":250000,"limit":170000}}}}"#
+        ))
+        .unwrap();
+        let ExtensionMessage::AssistantDone { text, oversize, .. } = &env.message else {
+            panic!("not assistant_done");
+        };
+        assert_eq!(text, &None);
+        assert_eq!(
+            oversize,
+            &Some(Oversize {
+                chars: 250_000,
+                limit: MAX_REPLY_CHARS
+            })
+        );
+        assert_eq!(
+            decode::<ExtensionMessage>(&encode(&env).unwrap()).unwrap(),
+            env
+        );
+        for frame in [
+            format!("{{{base}}}"),
+            format!(r#"{{{base},"text":"x","oversize":{{"chars":2,"limit":1}}}}"#),
+            format!(r#"{{{base},"text":null}}"#),
+            format!(r#"{{{base},"oversize":{{"chars":2}}}}"#),
+        ] {
+            assert_eq!(code_of(ext(&frame)), Some(ErrorCode::BadMessage), "{frame}");
+        }
+    }
+
+    #[test]
+    fn the_reply_limit_fits_one_frame_after_escaping() {
+        // The worst case: every code unit escaped as \u001f.
+        let text = "\u{1f}".repeat(MAX_REPLY_CHARS as usize);
+        let env = Envelope::new(
+            MessageId::new("m".repeat(64)).unwrap(),
+            ExtensionMessage::AssistantDone {
+                tab: i64::MIN,
+                chat: "c".repeat(64),
+                turn: NonZeroU64::MAX,
+                text: Some(text),
+                oversize: None,
+                complete: false,
+            },
+        );
+        let frame = encode(&env).unwrap();
+        assert!(frame.len() <= MAX_FRAME_BYTES, "{}", frame.len());
+        assert!(ext(&frame).is_ok());
+        assert_eq!(utf16_len("a\u{1F600}"), 3);
+    }
+
+    #[test]
+    fn decision_carries_calls_with_their_previews() {
+        let frame = format!(
+            r#"{{"v":2,"type":"decision","id":"m","task":"t","calls":[{{"call_id":"c1","preview":"{PREVIEW}"}}],"allow":true,"remember":"once"}}"#
+        );
+        let env = ext(&frame).unwrap();
+        let ExtensionMessage::Decision { calls, .. } = &env.message else {
+            panic!("not decision");
+        };
+        assert_eq!(calls[0].call_id, "c1");
+        assert_eq!(calls[0].preview.to_text(), PREVIEW);
     }
 
     fn with_chat(chat: Option<&str>) -> [String; 2] {
         let field = chat.map(|c| format!(r#""chat":{c},"#)).unwrap_or_default();
         [
             format!(
-                r#"{{"v":1,"type":"chat_ready","id":"m","tab":1,{field}"provider":"p","state":"ready"}}"#
+                r#"{{"v":2,"type":"chat_ready","id":"m","tab":1,{field}"provider":"p","state":"ready"}}"#
             ),
             format!(
-                r#"{{"v":1,"type":"assistant_done","id":"m","tab":1,{field}"turn":1,"text":"x","complete":true}}"#
+                r#"{{"v":2,"type":"assistant_done","id":"m","tab":1,{field}"turn":1,"text":"x","complete":true}}"#
             ),
         ]
     }
@@ -1350,9 +1892,9 @@ mod tests {
     }
 
     fn approval_with(effect: Value) -> String {
-        json!({"v":1,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[{"call_id":"c1",
+        json!({"v":2,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[{"call_id":"c1",
             "tool":"fs.move","summary":"s","risk":"write","reversible":true,"reason":"r",
-            "effects":[effect]}]})
+            "effects":[effect],"preview":PREVIEW}]})
         .to_string()
     }
 
@@ -1413,15 +1955,15 @@ mod tests {
 
     #[test]
     fn turn_counts_from_one() {
-        let frame = r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":0,"text":"x","complete":true}"#;
+        let frame = r#"{"v":2,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":0,"text":"x","complete":true}"#;
         assert_eq!(code_of(ext(frame)), Some(ErrorCode::BadMessage));
     }
 
     #[test]
     fn optional_fields_may_be_absent_or_null() {
-        assert!(ext(r#"{"v":1,"type":"undo","id":"m","task":"t"}"#).is_ok());
-        assert!(ext(r#"{"v":1,"type":"undo","id":"m","task":"t","step":null}"#).is_ok());
-        assert!(ext(r#"{"v":1,"type":"delivery","id":"m","re":"s","ok":false}"#).is_ok());
+        assert!(ext(r#"{"v":2,"type":"undo","id":"m","task":"t"}"#).is_ok());
+        assert!(ext(r#"{"v":2,"type":"undo","id":"m","task":"t","step":null}"#).is_ok());
+        assert!(ext(r#"{"v":2,"type":"delivery","id":"m","re":"s","ok":false}"#).is_ok());
     }
 
     #[test]
@@ -1442,7 +1984,7 @@ mod tests {
     #[test]
     fn oversized_frame_closes_the_connection() {
         let frame = format!(
-            r#"{{"v":1,"type":"user_message","id":"m","tab":1,"text":"{}"}}"#,
+            r#"{{"v":2,"type":"user_message","id":"m","tab":1,"text":"{}"}}"#,
             "a".repeat(MAX_FRAME_BYTES)
         );
         let err = ext(&frame).unwrap_err();
@@ -1453,7 +1995,7 @@ mod tests {
     #[test]
     fn deeply_nested_frame_is_rejected_without_overflow() {
         let frame = format!(
-            r#"{{"v":1,"type":"ping","id":"m","x":{}{}}}"#,
+            r#"{{"v":2,"type":"ping","id":"m","x":{}{}}}"#,
             "[".repeat(10_000),
             "]".repeat(10_000)
         );
@@ -1475,7 +2017,7 @@ mod tests {
         let value: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
         assert_eq!(
             value,
-            json!({"v":1,"id":"e1","type":"task_state","tab":3,"task":"t1","state":"waiting_approval"})
+            json!({"v":2,"id":"e1","type":"task_state","tab":3,"task":"t1","state":"waiting_approval"})
         );
     }
 
@@ -1492,13 +2034,21 @@ mod tests {
         let back = decode::<ExtensionMessage>(&encode(&env).unwrap()).unwrap();
         assert_eq!(back, env);
         let ping = Envelope::new(MessageId::new("p").unwrap(), ExtensionMessage::Ping {});
-        assert_eq!(encode(&ping).unwrap(), r#"{"v":1,"id":"p","type":"ping"}"#);
+        assert_eq!(encode(&ping).unwrap(), r#"{"v":2,"id":"p","type":"ping"}"#);
     }
 
     #[test]
     fn type_names_match_the_type_tables() {
         let samples: Vec<ExtensionMessage> = vec![
-            ExtensionMessage::Pair { code: "1".into() },
+            ExtensionMessage::Pair {
+                nonce: Bytes32::new([0; 32]),
+            },
+            ExtensionMessage::PairProof {
+                proof: Bytes32::new([1; 32]),
+            },
+            ExtensionMessage::Prove {
+                proof: Bytes32::new([1; 32]),
+            },
             ExtensionMessage::Ping {},
         ];
         for m in samples {
@@ -1521,11 +2071,13 @@ mod tests {
             ErrorCode::BadVersion,
             ErrorCode::UnknownType,
             ErrorCode::BadMessage,
+            ErrorCode::NotPaired,
             ErrorCode::Unauthorized,
             ErrorCode::PairingClosed,
             ErrorCode::BadCode,
             ErrorCode::UnknownTab,
             ErrorCode::UnknownTask,
+            ErrorCode::PreviewMismatch,
             ErrorCode::Busy,
             ErrorCode::Internal,
         ];
@@ -1545,11 +2097,13 @@ mod tests {
                 "bad_version",
                 "unknown_type",
                 "bad_message",
+                "not_paired",
                 "unauthorized",
                 "pairing_closed",
                 "bad_code",
                 "unknown_tab",
                 "unknown_task",
+                "preview_mismatch",
                 "busy",
                 "internal"
             ]

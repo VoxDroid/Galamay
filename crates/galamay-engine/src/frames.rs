@@ -1,0 +1,684 @@
+//! Every engine message fits one frame (section 3, "Frame size").
+//!
+//! The bounds below are computed from the limits of the other crates and
+//! checked against [`MAX_FRAME_BYTES`] when the engine is compiled. Lists
+//! that can outgrow one frame (approval previews, cards) are split into
+//! several messages, each holding as many items as fit; texts that have no
+//! limit of their own are cut. [`encode_checked`] is the last guard: a frame
+//! over the limit is never sent.
+
+use galamay_node::{CONTENTS_SAMPLE, PLANNED_TEXT_MAX};
+use galamay_protocol::parse::{MAX_CALL_ID_CHARS, MAX_TOOL_CHARS};
+use galamay_protocol::text::MAX_MESSAGE_CHARS;
+use galamay_protocol::wire::{
+    CallPreview, Card, EngineMessage, EngineMessage as M, Envelope, MAX_FRAME_BYTES,
+    MAX_UNDO_FAILURES_LISTED, TabId, UndoFailure as WireUndoFailure, encode,
+};
+use serde::Serialize;
+
+use crate::mapping::{MAX_DETAIL_CHARS, MAX_RAW_CHARS, MAX_SUMMARY_CHARS, clip};
+
+/// Most bytes JSON writes for one character: a control character becomes
+/// `\u001f`. A 4-byte UTF-8 character is one character, so 6 covers it.
+pub(crate) const BYTES_PER_CHAR: usize = 6;
+
+/// Most bytes of a message outside its lists and long texts: `v`, `type`,
+/// `id`, `re`, `tab`, `task`, `part`, `parts`, numbers, field names and
+/// punctuation.
+pub(crate) const ENVELOPE_BYTES: usize = 2_048;
+
+/// What is left of a frame for the lists and long texts of one message.
+pub(crate) const BUDGET: usize = MAX_FRAME_BYTES - ENVELOPE_BYTES;
+
+/// Most effects a preview may have. The node makes one per call.
+pub(crate) const MAX_PREVIEW_EFFECTS: usize = 4;
+
+/// Most bytes of one `CallPreview` outside its call id, tool and texts:
+/// field names, punctuation, `risk`, `reversible`, `preview`, the effects'
+/// structure, the folder counts and the quotes of the sample entries.
+const PREVIEW_FIXED_BYTES: usize = 1_024;
+
+/// Most bytes of one `CallPreview` as JSON.
+pub(crate) const MAX_PREVIEW_BYTES: usize =
+    PREVIEW_FIXED_BYTES + BYTES_PER_CHAR * (PLANNED_TEXT_MAX + MAX_CALL_ID_CHARS + MAX_TOOL_CHARS);
+
+/// Longest card id: `<task>:<step>:<call id>`, with a task id of at most 64
+/// characters (the engine's own are 17) and a step of at most 10 digits.
+pub(crate) const MAX_CARD_ID_CHARS: usize = 64 + 1 + 10 + 1 + MAX_CALL_ID_CHARS;
+
+/// Most bytes of one `Card` outside its texts.
+const CARD_FIXED_BYTES: usize = 512;
+
+/// Most bytes of one `Card` as JSON.
+pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
+    + BYTES_PER_CHAR
+        * (MAX_CARD_ID_CHARS
+            + MAX_CALL_ID_CHARS
+            + MAX_TOOL_CHARS
+            + MAX_SUMMARY_CHARS
+            + MAX_DETAIL_CHARS
+            + MAX_RAW_CHARS);
+
+/// Longest path of a listed undo failure, in characters.
+pub(crate) const MAX_UNDO_PATH_CHARS: usize = 512;
+/// Longest reason of a listed undo failure, in characters.
+pub(crate) const MAX_UNDO_REASON_CHARS: usize = 500;
+/// Most bytes of one listed undo failure outside its texts.
+const UNDO_FAILURE_FIXED_BYTES: usize = 64;
+/// Most bytes of one listed undo failure as JSON.
+pub(crate) const MAX_UNDO_FAILURE_BYTES: usize =
+    UNDO_FAILURE_FIXED_BYTES + BYTES_PER_CHAR * (MAX_UNDO_PATH_CHARS + MAX_UNDO_REASON_CHARS);
+
+/// Longest `task_state.reason` and `error.message`, in characters.
+pub(crate) const MAX_NOTE_CHARS: usize = 2_000;
+
+/// Longest instruction block, in characters. A folder that would make it
+/// longer is not granted.
+pub(crate) const MAX_INSTRUCTIONS_CHARS: usize = 100_000;
+
+// One preview and one card always fit a message on their own, with the
+// comma that follows them; a full undo list fits; the texts fit.
+const _: () = assert!(MAX_PREVIEW_BYTES < BUDGET);
+const _: () = assert!(MAX_CARD_BYTES < BUDGET);
+const _: () = assert!(MAX_UNDO_FAILURES_LISTED * (MAX_UNDO_FAILURE_BYTES + 1) <= BUDGET);
+const _: () = assert!(BYTES_PER_CHAR * MAX_MESSAGE_CHARS <= BUDGET);
+const _: () = assert!(BYTES_PER_CHAR * MAX_INSTRUCTIONS_CHARS <= BUDGET);
+const _: () = assert!(BYTES_PER_CHAR * MAX_NOTE_CHARS <= BUDGET);
+
+/// Fewest previews that always fit one `approval` (section 3 states it).
+pub(crate) const MIN_PREVIEWS_PER_MESSAGE: usize = BUDGET / (MAX_PREVIEW_BYTES + 1);
+const _: () = assert!(MIN_PREVIEWS_PER_MESSAGE >= 11);
+
+/// Cuts `s` to at most `max` characters, keeping its start and end around
+/// an ellipsis, so a long path still shows its file name.
+pub(crate) fn clip_middle(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_owned();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let head = (max - 1) / 2;
+    let tail = max - 1 - head;
+    let mut out: String = s.chars().take(head).collect();
+    out.push('\u{2026}');
+    out.extend(s.chars().skip(n - tail));
+    out
+}
+
+fn op_chars<T: Serialize>(op: &T) -> usize {
+    serde_json::to_value(op)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.chars().count()))
+        .unwrap_or(PLANNED_TEXT_MAX)
+}
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// Whether a preview is within the limits [`MAX_PREVIEW_BYTES`] is computed
+/// from. A preview that is not is never offered (fail closed).
+pub(crate) fn preview_fits(p: &CallPreview) -> bool {
+    if chars(&p.call_id) > MAX_CALL_ID_CHARS
+        || chars(&p.tool) > MAX_TOOL_CHARS
+        || p.effects.len() > MAX_PREVIEW_EFFECTS
+    {
+        return false;
+    }
+    let mut text = chars(&p.summary) + chars(&p.reason);
+    for e in &p.effects {
+        text += op_chars(&e.op);
+        for path in [&e.path, &e.from, &e.to].into_iter().flatten() {
+            text += chars(path);
+        }
+    }
+    if let Some(c) = &p.contents {
+        if c.sample.len() > CONTENTS_SAMPLE {
+            return false;
+        }
+        text += c.sample.iter().map(|s| chars(s)).sum::<usize>();
+    }
+    text <= PLANNED_TEXT_MAX
+}
+
+/// Splits `items` into groups that each fit one message beside
+/// [`ENVELOPE_BYTES`], keeping their order. Every group has at least one
+/// item; by the bounds above a single item always fits.
+pub(crate) fn pack<T: Serialize + Clone>(items: &[T]) -> Vec<Vec<T>> {
+    let mut groups = Vec::new();
+    let mut group: Vec<T> = Vec::new();
+    let mut used = 0usize;
+    for item in items {
+        // The item and the comma after it.
+        let len = serde_json::to_vec(item).map_or(BUDGET, |v| v.len()) + 1;
+        if !group.is_empty() && used + len > BUDGET {
+            groups.push(std::mem::take(&mut group));
+            used = 0;
+        }
+        group.push(item.clone());
+        used += len;
+    }
+    if !group.is_empty() {
+        groups.push(group);
+    }
+    groups
+}
+
+/// The `approval` messages for the waiting calls of one step: one without
+/// part numbers when they fit, otherwise numbered parts in order.
+pub(crate) fn approval_messages(
+    tab: TabId,
+    task: &str,
+    calls: &[CallPreview],
+) -> Vec<EngineMessage> {
+    let groups = pack(calls);
+    if groups.len() <= 1 {
+        return vec![M::Approval {
+            tab,
+            task: task.to_owned(),
+            calls: groups.into_iter().next().unwrap_or_default(),
+            part: None,
+            parts: None,
+        }];
+    }
+    let parts = groups.len() as u64;
+    groups
+        .into_iter()
+        .zip(1u64..)
+        .map(|(calls, part)| M::Approval {
+            tab,
+            task: task.to_owned(),
+            calls,
+            part: Some(part),
+            parts: Some(parts),
+        })
+        .collect()
+}
+
+/// The `cards` messages for some cards of a task, as many cards in each as
+/// fit.
+pub(crate) fn card_messages(tab: TabId, task: &str, cards: &[Card]) -> Vec<EngineMessage> {
+    pack(cards)
+        .into_iter()
+        .map(|cards| M::Cards {
+            tab,
+            task: task.to_owned(),
+            cards,
+        })
+        .collect()
+}
+
+/// The undo failures as `undo_report` lists them: at most
+/// [`MAX_UNDO_FAILURES_LISTED`], each shortened, and how many more there
+/// are.
+pub(crate) fn undo_failures(
+    failed: Vec<galamay_node::UndoFailure>,
+) -> (Vec<WireUndoFailure>, Option<u64>) {
+    let more = failed.len().saturating_sub(MAX_UNDO_FAILURES_LISTED) as u64;
+    let listed = failed
+        .into_iter()
+        .take(MAX_UNDO_FAILURES_LISTED)
+        .map(|f| WireUndoFailure {
+            step: u64::from(f.step),
+            path: clip_middle(&f.path, MAX_UNDO_PATH_CHARS),
+            reason: clip(&f.reason, MAX_UNDO_REASON_CHARS),
+        })
+        .collect();
+    (listed, (more > 0).then_some(more))
+}
+
+/// Cuts the texts of a message that have no limit of their own: a task
+/// state's reason and an error's message.
+pub(crate) fn bounded(message: EngineMessage) -> EngineMessage {
+    match message {
+        M::TaskState {
+            tab,
+            task,
+            state,
+            reason,
+        } => M::TaskState {
+            tab,
+            task,
+            state,
+            reason: reason.map(|r| clip(&r, MAX_NOTE_CHARS)),
+        },
+        M::Error { re, code, message } => M::Error {
+            re,
+            code,
+            message: clip(&message, MAX_NOTE_CHARS),
+        },
+        other => other,
+    }
+}
+
+/// Encodes a message after [`bounded`]. `Err` holds the encoded length
+/// when the frame would be over [`MAX_FRAME_BYTES`] (or the encoding
+/// failed, as 0): such a frame is never sent.
+pub(crate) fn encode_checked(envelope: Envelope<EngineMessage>) -> Result<String, usize> {
+    let Envelope { id, message } = envelope;
+    let text = encode(&Envelope::new(id, bounded(message))).map_err(|_| 0usize)?;
+    if text.len() > MAX_FRAME_BYTES {
+        return Err(text.len());
+    }
+    Ok(text)
+}
+
+/// The warning shown when [`encode_checked`] refused a frame.
+pub(crate) fn too_large_warning(kind: &str, len: usize) -> String {
+    format!(
+        "A `{kind}` message for the extension was {len} bytes, over the 1 MiB frame, and was not sent. This is a fault in Galamay; please report it."
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use galamay_node::{
+        Effect as NodeEffect, FolderContents as NodeContents, Kind, Outcome, Planned, Status,
+        Verdict,
+    };
+    use galamay_protocol::CallId;
+    use galamay_protocol::parse::Call;
+    use galamay_protocol::text::format_error_message;
+    use galamay_protocol::wire::{
+        Bytes32, CardDetail, CardStatus, DetailKind, Effect, EffectOp, ErrorCode, FolderContents,
+        MessageId, Risk, TaskState, WireMessage as _, decode,
+    };
+
+    use crate::mapping;
+
+    /// Characters JSON escapes to 6 bytes, and 4-byte UTF-8 characters.
+    const SIX: char = '\u{1F}';
+    const FOUR: char = '\u{1D11E}';
+
+    fn rep(c: char, n: usize) -> String {
+        std::iter::repeat_n(c, n).collect()
+    }
+
+    /// The longest message id, of characters JSON writes as 6 bytes.
+    fn worst_id() -> MessageId {
+        MessageId::new(rep('\u{1}', 64)).unwrap()
+    }
+
+    fn frame(m: EngineMessage) -> String {
+        encode_checked(Envelope::new(worst_id(), m)).unwrap()
+    }
+
+    fn worst_task() -> String {
+        rep(SIX, 64)
+    }
+
+    fn empty_preview() -> CallPreview {
+        CallPreview {
+            call_id: String::new(),
+            tool: String::new(),
+            summary: String::new(),
+            risk: Risk::Overwrite,
+            reversible: false,
+            reason: String::new(),
+            effects: (0..MAX_PREVIEW_EFFECTS)
+                .map(|_| Effect {
+                    op: EffectOp::Overwrite,
+                    path: Some(String::new()),
+                    from: Some(String::new()),
+                    to: Some(String::new()),
+                })
+                .collect(),
+            preview: Bytes32::new([0xff; 32]),
+            contents: Some(FolderContents {
+                files: u64::MAX,
+                folders: u64::MAX,
+                bytes: u64::MAX,
+                sample: vec![String::new(); CONTENTS_SAMPLE],
+                more: u64::MAX,
+                complete: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_fixed_parts_are_within_their_bounds() {
+        let p = serde_json::to_vec(&empty_preview()).unwrap();
+        assert!(p.len() <= PREVIEW_FIXED_BYTES, "{}", p.len());
+        let card = Card {
+            id: String::new(),
+            call_id: String::new(),
+            tool: String::new(),
+            summary: String::new(),
+            status: CardStatus::NeedsApproval,
+            reversible: false,
+            detail: Some(CardDetail {
+                kind: DetailKind::Error,
+                text: Some(String::new()),
+                items: None,
+            }),
+            raw: Some(String::new()),
+        };
+        let c = serde_json::to_vec(&card).unwrap();
+        assert!(c.len() <= CARD_FIXED_BYTES, "{}", c.len());
+        let f = serde_json::to_vec(&WireUndoFailure {
+            step: u64::MAX,
+            path: String::new(),
+            reason: String::new(),
+        })
+        .unwrap();
+        assert!(f.len() <= UNDO_FAILURE_FIXED_BYTES, "{}", f.len());
+    }
+
+    #[test]
+    fn every_message_outside_its_lists_and_texts_is_within_the_envelope() {
+        let task = worst_task;
+        let re = || worst_id();
+        let messages = vec![
+            M::Approval {
+                tab: i64::MIN,
+                task: task(),
+                calls: vec![],
+                part: Some(u64::MAX),
+                parts: Some(u64::MAX),
+            },
+            M::Cards {
+                tab: i64::MIN,
+                task: task(),
+                cards: vec![],
+            },
+            M::UndoReport {
+                re: re(),
+                task: task(),
+                restored: u64::MAX,
+                failed: vec![],
+                more_failed: Some(u64::MAX),
+            },
+            M::TaskState {
+                tab: i64::MIN,
+                task: task(),
+                state: TaskState::WaitingApproval,
+                reason: Some(String::new()),
+            },
+            M::SendText {
+                tab: i64::MIN,
+                task: task(),
+                seq: u64::MAX,
+                text: String::new(),
+            },
+            M::Instructions {
+                tab: i64::MIN,
+                text: String::new(),
+            },
+            M::Error {
+                re: Some(re()),
+                code: ErrorCode::PreviewMismatch,
+                message: String::new(),
+            },
+            M::Pong { re: re() },
+        ];
+        for m in messages {
+            let name = m.type_name();
+            // Encoded without the check, so a wrong bound shows its size.
+            let text = encode(&Envelope::new(worst_id(), m)).unwrap();
+            assert!(text.len() <= ENVELOPE_BYTES, "{name}: {}", text.len());
+        }
+    }
+
+    /// The worst plan the node may make (section 7 item 14), written with
+    /// `c`: every text at its limit, and the texts together exactly at
+    /// [`PLANNED_TEXT_MAX`] after the engine cuts the summary.
+    fn worst_plan(i: usize, c: char) -> Planned {
+        let path = rep(c, 512);
+        let sample: Vec<String> = (0..CONTENTS_SAMPLE).map(|_| rep(c, 512)).collect();
+        let used = MAX_SUMMARY_CHARS + "move".len() + 2 * 512 + CONTENTS_SAMPLE * 512;
+        Planned {
+            call_id: format!("c{i:0>31}"),
+            tool: rep(c, MAX_TOOL_CHARS),
+            verdict: Verdict::NeedsApproval,
+            reason: rep(c, PLANNED_TEXT_MAX - used),
+            kind: Some(Kind::Delete),
+            reversible: true,
+            summary: rep(c, 2_048),
+            effects: vec![NodeEffect {
+                op: "move".into(),
+                from: Some(path.clone()),
+                to: Some(path),
+            }],
+            contents: Some(NodeContents {
+                files: u64::MAX,
+                folders: u64::MAX,
+                bytes: u64::MAX,
+                sample,
+                more: u64::MAX,
+                complete: true,
+            }),
+        }
+    }
+
+    fn worst_card_id(i: usize) -> String {
+        format!("{}:{}:c{i:0>31}", worst_task(), u32::MAX)
+    }
+
+    #[test]
+    fn the_worst_allowed_approval_is_sent_in_parts_that_each_fit() {
+        for c in [SIX, FOUR] {
+            let previews: Vec<CallPreview> = (0..galamay_node::MAX_CALLS)
+                .map(|i| mapping::preview(&worst_plan(i, c), &worst_card_id(i)).unwrap())
+                .collect();
+            for p in &previews {
+                assert!(preview_fits(p));
+                let len = serde_json::to_vec(p).unwrap().len();
+                assert!(len <= MAX_PREVIEW_BYTES, "{len}");
+            }
+            let messages = approval_messages(i64::MIN, &worst_task(), &previews);
+            assert!(messages.len() >= 2);
+            assert!(messages.len() <= galamay_node::MAX_CALLS.div_ceil(MIN_PREVIEWS_PER_MESSAGE));
+            let mut seen = Vec::new();
+            let n = messages.len() as u64;
+            for (m, want) in messages.into_iter().zip(1u64..) {
+                let M::Approval {
+                    calls, part, parts, ..
+                } = &m
+                else {
+                    panic!("not an approval");
+                };
+                assert_eq!((*part, *parts), (Some(want), Some(n)));
+                if want < n {
+                    assert!(calls.len() >= MIN_PREVIEWS_PER_MESSAGE);
+                }
+                seen.extend(calls.iter().map(|p| p.call_id.clone()));
+                let text = frame(m);
+                assert!(text.len() <= MAX_FRAME_BYTES, "{}", text.len());
+                // And the other side reads it.
+                assert!(decode::<EngineMessage>(&text).is_ok());
+            }
+            let all: Vec<String> = previews.iter().map(|p| p.call_id.clone()).collect();
+            assert_eq!(seen, all, "every call once, in order");
+        }
+    }
+
+    #[test]
+    fn a_small_approval_is_one_message_without_part_numbers() {
+        let p = mapping::preview(&worst_plan(1, 'a'), "t1:1:c1").unwrap();
+        let messages = approval_messages(1, "t1", &[p.clone(), p]);
+        assert_eq!(messages.len(), 1);
+        assert!(!frame(messages[0].clone()).contains("\"part"));
+    }
+
+    #[test]
+    fn a_preview_over_its_limits_is_not_offered() {
+        let mut p = worst_plan(1, SIX);
+        p.reason.push('x');
+        assert!(mapping::preview(&p, "t1:1:c1").is_none());
+        let mut p = worst_plan(1, SIX);
+        p.tool.push('x');
+        assert!(mapping::preview(&p, "t1:1:c1").is_none());
+        let mut p = worst_plan(1, 'a');
+        p.call_id = rep('a', MAX_CALL_ID_CHARS + 1);
+        assert!(mapping::preview(&p, "t1:1:c1").is_none());
+        let mut p = worst_plan(1, 'a');
+        p.contents.as_mut().unwrap().sample.clear();
+        p.effects = (0..=MAX_PREVIEW_EFFECTS)
+            .map(|_| NodeEffect {
+                op: "delete".into(),
+                from: Some("C:/a".into()),
+                to: None,
+            })
+            .collect();
+        assert!(mapping::preview(&p, "t1:1:c1").is_none());
+        let mut p = worst_plan(1, 'a');
+        p.contents.as_mut().unwrap().sample = vec!["a".into(); CONTENTS_SAMPLE + 1];
+        p.reason.clear();
+        assert!(mapping::preview(&p, "t1:1:c1").is_none());
+    }
+
+    #[test]
+    fn the_worst_cards_of_a_batch_are_sent_in_messages_that_each_fit() {
+        for c in [SIX, FOUR] {
+            let mut cards = Vec::new();
+            for i in 0..galamay_node::MAX_CALLS {
+                let mut args = serde_json::Map::new();
+                args.insert("content".into(), rep(c, 100_000).into());
+                let call = Call {
+                    id: CallId::new(format!("c{i:0>31}")).unwrap(),
+                    tool: rep(c, MAX_TOOL_CHARS),
+                    args,
+                };
+                let mut card = mapping::new_card(worst_card_id(i), &call);
+                mapping::apply_plan(&mut card, &worst_plan(i, c));
+                mapping::apply_outcome(
+                    &mut card,
+                    &Outcome {
+                        call_id: call.id.as_str().to_owned(),
+                        tool: call.tool.clone(),
+                        status: Status::Error,
+                        body: rep(c, 100_000),
+                        step: None,
+                    },
+                );
+                let len = serde_json::to_vec(&card).unwrap().len();
+                assert!(len <= MAX_CARD_BYTES, "{len}");
+                cards.push(card);
+            }
+            let messages = card_messages(i64::MIN, &worst_task(), &cards);
+            assert!(messages.len() >= 2);
+            let mut seen = 0;
+            for m in messages {
+                if let M::Cards { cards, .. } = &m {
+                    seen += cards.len();
+                }
+                assert!(frame(m).len() <= MAX_FRAME_BYTES);
+            }
+            assert_eq!(seen, cards.len());
+        }
+    }
+
+    #[test]
+    fn the_worst_results_and_texts_fit() {
+        for c in [SIX, FOUR] {
+            let outcomes: Vec<Outcome> = (0..galamay_node::MAX_CALLS)
+                .map(|i| Outcome {
+                    call_id: format!("c{i:0>31}"),
+                    tool: rep(c, MAX_TOOL_CHARS),
+                    status: Status::Ok,
+                    body: rep(c, 50_000),
+                    step: None,
+                })
+                .collect();
+            let text = mapping::results_text(&outcomes);
+            assert!(text.chars().count() <= MAX_MESSAGE_CHARS);
+            let send = M::SendText {
+                tab: i64::MIN,
+                task: worst_task(),
+                seq: u64::MAX,
+                text,
+            };
+            assert!(frame(send).len() <= MAX_FRAME_BYTES);
+            let send = M::SendText {
+                tab: 1,
+                task: worst_task(),
+                seq: 1,
+                text: format_error_message(rep(c, 100_000)),
+            };
+            assert!(frame(send).len() <= MAX_FRAME_BYTES);
+            // Notes are cut.
+            let state = frame(M::TaskState {
+                tab: 1,
+                task: worst_task(),
+                state: TaskState::Failed,
+                reason: Some(rep(c, 1_000_000)),
+            });
+            assert!(state.len() <= MAX_FRAME_BYTES);
+            let error = frame(M::Error {
+                re: Some(worst_id()),
+                code: ErrorCode::Internal,
+                message: rep(c, 1_000_000),
+            });
+            assert!(error.len() <= MAX_FRAME_BYTES);
+            // The longest instruction block allowed.
+            let instructions = frame(M::Instructions {
+                tab: 1,
+                text: rep(c, MAX_INSTRUCTIONS_CHARS),
+            });
+            assert!(instructions.len() <= MAX_FRAME_BYTES);
+        }
+    }
+
+    #[test]
+    fn the_worst_undo_report_fits_and_counts_what_it_leaves_out() {
+        for c in [SIX, FOUR] {
+            let failed: Vec<galamay_node::UndoFailure> = (0..1_250)
+                .map(|i| galamay_node::UndoFailure {
+                    step: i,
+                    path: format!("{}/end.txt", rep(c, 30_000)),
+                    reason: rep(c, 5_000),
+                })
+                .collect();
+            let (listed, more) = undo_failures(failed);
+            assert_eq!(listed.len(), MAX_UNDO_FAILURES_LISTED);
+            assert_eq!(more, Some(1_150));
+            assert!(
+                listed[0].path.ends_with("/end.txt"),
+                "the end of a path stays"
+            );
+            assert_eq!(listed[0].path.chars().count(), MAX_UNDO_PATH_CHARS);
+            let text = frame(M::UndoReport {
+                re: worst_id(),
+                task: worst_task(),
+                restored: u64::MAX,
+                failed: listed,
+                more_failed: more,
+            });
+            assert!(text.len() <= MAX_FRAME_BYTES, "{}", text.len());
+            assert!(decode::<EngineMessage>(&text).is_ok());
+        }
+        let (listed, more) = undo_failures(vec![galamay_node::UndoFailure {
+            step: 1,
+            path: "C:/a".into(),
+            reason: "r".into(),
+        }]);
+        assert_eq!((listed.len(), more), (1, None));
+    }
+
+    #[test]
+    fn a_frame_over_the_limit_is_never_encoded() {
+        let m = M::SendText {
+            tab: 1,
+            task: "t1".into(),
+            seq: 1,
+            text: rep('a', MAX_FRAME_BYTES),
+        };
+        let len = encode_checked(Envelope::new(worst_id(), m)).unwrap_err();
+        assert!(len > MAX_FRAME_BYTES);
+        assert!(too_large_warning("send_text", len).contains("not sent"));
+    }
+
+    #[test]
+    fn clip_middle_keeps_both_ends() {
+        assert_eq!(clip_middle("abc", 3), "abc");
+        assert_eq!(clip_middle("abcdefgh", 5), "ab\u{2026}gh");
+        assert_eq!(clip_middle("abcdefgh", 4), "a\u{2026}gh");
+        assert_eq!(clip_middle("abcdefgh", 1), "\u{2026}");
+        assert_eq!(clip_middle("abcdefgh", 0), "");
+        assert_eq!(clip_middle(&rep(FOUR, 10), 5).chars().count(), 5);
+    }
+}

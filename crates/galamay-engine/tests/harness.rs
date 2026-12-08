@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use common::*;
-use galamay_engine::{Access, EngineEvent, Limits, NodeOptions, Remember, StepStatus};
+use galamay_engine::{
+    Access, Bytes32, DecidedCall, EngineError, EngineEvent, Limits, NodeOptions, Remember,
+    StepStatus,
+};
 use galamay_node::Checkpoint;
 use galamay_protocol::wire::TaskState;
 use serde_json::{Value, json};
@@ -239,27 +242,171 @@ async fn approvals_can_be_answered_through_the_api() {
         json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
     )
     .await;
-    let task = task_of(&c.approval(1).await);
+    let ap = c.approval(1).await;
+    let task = task_of(&ap);
     let pending = env.engine().pending_approvals().await.unwrap();
     assert_eq!(pending[0].task, task);
+    // The API's preview is the one the extension was shown.
+    let preview = pending[0].calls[0].preview;
+    assert_eq!(ap["calls"][0]["preview"], preview.to_text().as_str());
+    let decided = |p: Bytes32| {
+        vec![DecidedCall {
+            call_id: "c1".into(),
+            preview: p,
+        }]
+    };
+    // A wrong preview decides nothing.
+    let e = env
+        .engine()
+        .decide(&task, decided(Bytes32::new([9; 32])), true, Remember::Once)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, EngineError::PreviewMismatch { .. }), "{e}");
+    assert_eq!(env.engine().pending_approvals().await.unwrap().len(), 1);
+    assert!(!env.path("A").exists());
     env.engine()
-        .decide(&task, vec!["c1".into()], true, Remember::Once)
+        .decide(&task, decided(preview), true, Remember::Once)
         .await
         .unwrap();
     let st = c.send_text(1).await;
     assert_eq!(status_of(&text_of(&st), "c1"), "ok");
     assert!(
         env.engine()
-            .decide(&task, vec!["c1".into()], true, Remember::Once)
+            .decide(&task, decided(preview), true, Remember::Once)
             .await
             .is_err()
     );
     assert!(
         env.engine()
-            .decide("t-none", vec!["c1".into()], true, Remember::Once)
+            .decide("t-none", decided(preview), true, Remember::Once)
             .await
             .is_err()
     );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_preview_is_bound_to_its_step_so_an_old_one_cannot_decide_a_new_call() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let mkdir = json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]);
+    c.calls(1, 1, mkdir.clone()).await;
+    let first = c.approval(1).await;
+    let task = task_of(&first);
+    let old = first["calls"][0]["preview"].clone();
+    // The user speaks: the approval is cancelled. The AI asks again with
+    // the same call id in the next turn.
+    c.user(1, "wait").await;
+    c.task_state("running").await;
+    c.calls(1, 2, mkdir).await;
+    let second = c.approval(1).await;
+    assert_ne!(
+        second["calls"][0]["preview"], old,
+        "same preview in a new step"
+    );
+    c.decide_raw(
+        &task,
+        json!([{"call_id": "c1", "preview": old}]),
+        true,
+        "once",
+    )
+    .await;
+    c.error("preview_mismatch").await;
+    assert!(!env.path("A").exists());
+    c.decide(&task, &["c1"], true, "once").await;
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn an_oversize_reply_is_answered_counted_and_reported() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let chat = c.chat(1);
+    // The extension's form: no text, the size and the limit.
+    c.send(
+        json!({"type": "assistant_done", "tab": 1, "chat": chat, "turn": 1,
+        "oversize": {"chars": 250_000, "limit": 170_000}, "complete": true}),
+    )
+    .await;
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert!(
+        text.contains("Your reply was too large for Galamay to read: it has 250000 characters and the limit is 170000."),
+        "{text}"
+    );
+    let ev = env
+        .event(|e| matches!(e, EngineEvent::ReplyTooLarge { .. }))
+        .await;
+    assert_eq!(
+        ev,
+        EngineEvent::ReplyTooLarge {
+            tab: 1,
+            turn: 1,
+            chars: 250_000,
+            limit: 170_000
+        }
+    );
+    c.deliver(&st).await;
+    // A text over the limit is treated the same; it is the second format
+    // error in a row, so the task pauses.
+    let big = format!(
+        "{}\n{}",
+        block(json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}])),
+        "x".repeat(170_001)
+    );
+    c.reply(1, 2, &big).await;
+    let st = c.send_text(1).await;
+    assert!(text_of(&st).contains("too large"));
+    c.deliver(&st).await;
+    let paused = c.task_state("paused").await;
+    assert!(paused["reason"].as_str().unwrap().contains("too large"));
+    assert!(!env.path("A").exists(), "nothing of an oversize reply runs");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn task_goal_and_state_survive_a_restart() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.user(1, "Make a folder A").await;
+    c.step(
+        1,
+        1,
+        json!([{"id": "l", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.reply(1, 2, "Done.").await;
+    let done = task_of(&c.task_state("done").await);
+    c.chat_ready(2).await;
+    c.user(2, "Make a folder B").await;
+    c.calls(
+        2,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("B")}}]),
+    )
+    .await;
+    let waiting = task_of(&c.approval(2).await);
+    c.close().await;
+    env.restart().await;
+    let tasks = env.engine().tasks().await.unwrap();
+    let find = |id: &str| tasks.iter().find(|t| t.id == id).unwrap().clone();
+    let d = find(&done);
+    assert_eq!(d.goal, "Make a folder A");
+    assert_eq!(d.state, Some(TaskState::Done));
+    assert_eq!(d.tab, Some(1));
+    assert!(d.journal.is_some() || d.state.is_some());
+    let w = find(&waiting);
+    assert_eq!(w.goal, "Make a folder B");
+    assert_eq!(w.state, Some(TaskState::Stopped));
+    assert!(w.reason.unwrap().contains("closed"));
+    // Newest first. (A task cut off by a crash is in the galamayd tests,
+    // which can kill the process.)
+    assert_eq!(tasks[0].id, waiting);
     env.stop().await;
 }
 
@@ -1031,5 +1178,37 @@ async fn a_reply_from_another_chat_than_the_tab_shows_is_refused() {
     // A chat value outside the allowed characters is refused by decoding.
     c.reply_in(1, "bad chat!", 1, "hello").await;
     c.error("bad_message").await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_folder_that_would_make_the_instruction_block_too_long_is_not_granted() {
+    let env = Env::new().await;
+    let before = env.engine().scopes().await.unwrap().len();
+    let name = "f".repeat(150);
+    let mut refused = None;
+    for i in 0..2_000 {
+        let dir = env.path(&format!("{name}{i:04}"));
+        std::fs::create_dir(&dir).unwrap();
+        match env.engine().add_scope(&fwd(&dir), Access::Read).await {
+            Ok(_) => {}
+            Err(EngineError::Refused(m)) => {
+                refused = Some((i, m));
+                break;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    // Section 3, "Frame size": the block stays at most 100,000 characters,
+    // so `instructions` always fits one frame.
+    let (granted, why) = refused.expect("a folder was refused");
+    assert!(why.contains("100000 characters"), "{why}");
+    let scopes = env.engine().scopes().await.unwrap();
+    assert_eq!(
+        scopes.len(),
+        before + granted,
+        "the refused folder is not kept"
+    );
+    assert!(granted > 300);
     env.stop().await;
 }

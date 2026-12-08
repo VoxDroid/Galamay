@@ -1,1 +1,12 @@
-{ "v": 1, "type": "decision", "id": "x8", "task": "t1", "call_ids": ["c1", "c2"], "allow": true, "remember": "once" }
+{
+  "v": 2,
+  "type": "decision",
+  "id": "x8",
+  "task": "t1",
+  "calls": [
+    { "call_id": "c1", "preview": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8" },
+    { "call_id": "c2", "preview": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t8" }
+  ],
+  "allow": true,
+  "remember": "once"
+}

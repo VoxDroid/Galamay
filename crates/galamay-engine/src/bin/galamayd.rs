@@ -7,7 +7,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use galamay_engine::{Access, Engine, EngineConfig, EngineError, EngineEvent, Remember};
+use galamay_engine::{
+    Access, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, Remember,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -46,7 +48,12 @@ enum Cmd {
     Approvals,
     Decide {
         task: String,
-        call_ids: Vec<String>,
+        /// Each decided call with the `preview` token it was offered with.
+        #[serde(default)]
+        calls: Option<Vec<DecidedCall>>,
+        /// The first version's form, refused with an explanation.
+        #[serde(default)]
+        call_ids: Option<Value>,
         allow: bool,
         #[serde(default)]
         remember: Option<Remember>,
@@ -317,13 +324,19 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
         Cmd::Approvals => engine.pending_approvals().await.map(|a| to_json(&a)),
         Cmd::Decide {
             task,
+            calls,
             call_ids,
             allow,
             remember,
-        } => engine
-            .decide(&task, call_ids, allow, remember.unwrap_or(Remember::Once))
-            .await
-            .map(|()| Value::Null),
+        } => match calls {
+            Some(calls) if call_ids.is_none() => engine
+                .decide(&task, calls, allow, remember.unwrap_or(Remember::Once))
+                .await
+                .map(|()| Value::Null),
+            _ => Err(EngineError::Refused(
+                "decide takes `calls`: a list of {\"call_id\", \"preview\"}, with the `preview` of each call as `approvals` or `approval_pending` showed it. `call_ids` is no longer accepted, because a decision must name the preview the user saw.".into(),
+            )),
+        },
         Cmd::StopTask { task } => engine.stop_task(&task).await.map(|()| Value::Null),
         Cmd::Shutdown => Ok(Value::Null),
     };

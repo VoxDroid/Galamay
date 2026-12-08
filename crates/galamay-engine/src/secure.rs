@@ -37,6 +37,14 @@ pub(crate) fn new_token() -> Result<String, EngineError> {
     Ok(base64url(&b))
 }
 
+/// A fresh nonce for one pairing or session exchange (section 2, "Keys and
+/// proofs").
+pub(crate) fn new_nonce() -> Result<[u8; 32], EngineError> {
+    let mut b = [0u8; 32];
+    fill_random(&mut b)?;
+    Ok(b)
+}
+
 /// A task id that is unique across restarts of the engine: the node's
 /// journal outlives the engine, so a reused id would inherit an old task's
 /// taint, remembered approvals and undo history.

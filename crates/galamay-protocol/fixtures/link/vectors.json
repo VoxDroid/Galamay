@@ -1,0 +1,24 @@
+{
+  "about": "Worked values for docs/protocol.md section 2, \"Keys and proofs\". Byte strings are base64url without padding unless named _hex.",
+  "port": 47615,
+  "token": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "code": "482913",
+  "link_key_hex": "b4c298bcb5c5b9db9be664da99d227feee6c9a6549c3e47d4b6afebd714fe3b8",
+  "code_key_hex": "c8e244f02c81daebdc95be4ea6ec521b5a95e1cc2499213d82a5c53e16476b1e",
+  "pairing": {
+    "extension_nonce": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "engine_nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+    "extension_proof": "p3u6Lr6mVzS9EY8umqdiIIH481GOmnlVmCbhJ_gUIYE",
+    "engine_proof": "1oH7GEL_2Is1oeLISyBzxy6rclCqZxst1bA1CHxbi0c"
+  },
+  "session": {
+    "extension_nonce": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+    "engine_nonce": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8",
+    "engine_proof": "CWiSMGPRNPez-_AUgZsD4sP2kyygPO280lQzkiqAqC8",
+    "extension_proof": "Xxmnms--Dz-440BGAXdvZa4go7nocAHlSD_cu9DKtvE"
+  },
+  "wrong": {
+    "session_engine_proof_on_port_47616": "lTyCr9hWXwIqjBDLCsnHfbQsSfFIN2fPI9xdUh-nW0I",
+    "session_extension_proof_with_code_key": "1bJGDNUA56ACVkJok5Pf68Jr_5IqX3_Eu-dPcda2lmE"
+  }
+}

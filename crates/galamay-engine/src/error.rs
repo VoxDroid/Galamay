@@ -33,6 +33,16 @@ pub enum EngineError {
     /// call that was not offered for approval.
     #[error("{0}")]
     Refused(String),
+    /// A decided call's preview token is not the one the call was offered
+    /// with: what the user decided on is not what would run. Nothing was
+    /// decided (wire code `preview_mismatch`).
+    #[error(
+        "the approval for call `{call_id}` is not the one shown; nothing was decided. Show the newest approval and ask again"
+    )]
+    PreviewMismatch {
+        /// The call whose preview differs.
+        call_id: String,
+    },
     /// The operating system's random generator failed.
     #[error("the operating system's random generator failed: {0}")]
     Random(String),

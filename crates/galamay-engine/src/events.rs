@@ -108,6 +108,19 @@ pub enum EngineEvent {
         /// Why.
         reason: String,
     },
+    /// A reply from the AI was too large to read (section 3, "Reply size").
+    /// Nothing of it ran; the AI was told, and it counts as a format error
+    /// of the tab's task.
+    ReplyTooLarge {
+        /// The chat tab.
+        tab: TabId,
+        /// The reply's turn.
+        turn: u64,
+        /// The reply's length in UTF-16 code units.
+        chars: u64,
+        /// The limit.
+        limit: u64,
+    },
     /// Something the user should know that is not an error of a request.
     Warning {
         /// Plain-language text.

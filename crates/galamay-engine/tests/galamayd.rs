@@ -162,16 +162,14 @@ async fn galamayd_drives_a_whole_task_over_stdin_and_stdout() {
     assert_eq!(code.len(), 6);
     assert!(code.bytes().all(|b| b.is_ascii_digit()));
     let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
-    c.send(json!({"type": "pair", "code": code})).await;
-    let token = c.expect_type("paired").await["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = c.pair(port, &code).await.unwrap();
     assert_eq!(d.event("paired").await["origin"], ORIGIN);
-    c.send(json!({"type": "hello", "token": token, "ext_version": "0.1.0"}))
-        .await;
-    let welcome = c.expect_type("welcome").await;
+    let welcome = c.hello(port, &token).await.unwrap();
     assert_eq!(welcome["app_version"], env!("CARGO_PKG_VERSION"));
+    // Both apps read the path style from the same source.
+    let style = if cfg!(windows) { "windows" } else { "posix" };
+    assert_eq!(welcome["path_style"], style);
+    assert_eq!(d.ok(json!({"cmd": "status"})).await["path_style"], style);
     assert_eq!(d.event("connection").await["connected"], true);
 
     // A step that needs approval, approved from stdin.
@@ -186,11 +184,30 @@ async fn galamayd_drives_a_whole_task_over_stdin_and_stdout() {
     let pending = d.event("approval_pending").await;
     let task = pending["task"].as_str().unwrap().to_owned();
     assert_eq!(pending["calls"][0]["call_id"], "c1");
+    let preview = pending["calls"][0]["preview"].as_str().unwrap().to_owned();
+    assert_eq!(preview.len(), 43);
     let approvals = d.ok(json!({"cmd": "approvals"})).await;
     assert_eq!(approvals[0]["task"], task.as_str());
+    assert_eq!(approvals[0]["calls"][0]["preview"], preview.as_str());
     let live = d.ok(json!({"cmd": "live_tasks"})).await;
     assert_eq!(live[0]["goal"], "Make a folder");
-    d.ok(json!({"cmd": "decide", "task": task, "call_ids": ["c1"], "allow": true}))
+    // The old form, with bare call ids, is refused and decides nothing.
+    d.cmd(json!({"cmd": "decide", "task": task, "call_ids": ["c1"], "allow": true}));
+    let r = d.reply("decide").await;
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("call_ids"), "{r}");
+    // A preview that is not the one shown decides nothing either.
+    let wrong = "A".repeat(43);
+    d.cmd(json!({"cmd": "decide", "task": task,
+        "calls": [{"call_id": "c1", "preview": wrong}], "allow": true}));
+    let r = d.reply("decide").await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(
+        d.ok(json!({"cmd": "approvals"})).await[0]["task"],
+        task.as_str()
+    );
+    d.ok(json!({"cmd": "decide", "task": task,
+        "calls": [{"call_id": "c1", "preview": preview}], "allow": true}))
         .await;
     let st = c.send_text(1).await;
     assert_eq!(status_of(st["text"].as_str().unwrap(), "c1"), "ok");
@@ -201,13 +218,16 @@ async fn galamayd_drives_a_whole_task_over_stdin_and_stdout() {
 
     // Journal, tasks and undo.
     let tasks = d.ok(json!({"cmd": "tasks"})).await;
-    assert!(
-        tasks
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["id"] == task.as_str())
-    );
+    let t = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == task.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(t["goal"], "Make a folder");
+    assert_eq!(t["state"], "done");
+    assert_eq!(t["journal"]["steps"], 1, "{t}");
     let journal = d.ok(json!({"cmd": "journal", "task": task})).await;
     assert_eq!(journal.as_array().unwrap().len(), 1);
     let undo = d.ok(json!({"cmd": "undo", "task": task})).await;
@@ -227,7 +247,8 @@ async fn galamayd_drives_a_whole_task_over_stdin_and_stdout() {
     let r = d.reply("undo").await;
     assert_eq!(r["ok"], false);
     assert_eq!(r["id"], "u1");
-    d.cmd(json!({"cmd": "decide", "task": task, "call_ids": ["c1"], "allow": true}));
+    d.cmd(json!({"cmd": "decide", "task": task,
+        "calls": [{"call_id": "c1", "preview": preview}], "allow": true}));
     assert_eq!(d.reply("decide").await["ok"], false);
 
     // Unpair closes the session.
@@ -259,6 +280,53 @@ async fn galamayd_stops_cleanly_at_end_of_input() {
     let mut d2 = d2;
     d2.event("listening").await;
     assert_eq!(d2.exit_code().await, Some(0));
+}
+
+#[tokio::test]
+async fn a_task_cut_off_by_a_crash_is_failed_after_the_restart() {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = fwd(root.path());
+    let mut d = Daemon::start(data.path());
+    let port = u16::try_from(d.event("listening").await["port"].as_u64().unwrap()).unwrap();
+    d.ok(json!({"cmd": "add_scope", "path": dir, "access": "read_write"}))
+        .await;
+    d.cmd(json!({"cmd": "pair"}));
+    let code = d.event("pairing_code").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let token = c.pair(port, &code).await.unwrap();
+    c.hello(port, &token).await.unwrap();
+    c.chat_ready(1).await;
+    c.user(1, "Make a folder C").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": format!("{dir}/C")}}]),
+    )
+    .await;
+    let task = d.event("approval_pending").await["task"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // No orderly stop: the process is killed with the task open.
+    drop(c);
+    drop(d);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut d = Daemon::start(data.path());
+    d.event("listening").await;
+    let tasks = d.ok(json!({"cmd": "tasks"})).await;
+    let t = &tasks[0];
+    assert_eq!(t["id"], task.as_str(), "{tasks}");
+    assert_eq!(t["goal"], "Make a folder C");
+    assert_eq!(t["state"], "failed");
+    assert!(t["reason"].as_str().unwrap().contains("stopped"), "{t}");
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+    assert_eq!(d.exit_code().await, Some(0));
 }
 
 #[tokio::test]

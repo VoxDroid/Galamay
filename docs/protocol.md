@@ -33,19 +33,85 @@ The extension talks to the engine over one WebSocket.
   - the `Origin` header starts with `chrome-extension://`;
   - once an extension is paired, the `Origin` equals the paired origin exactly.
 - Frames are UTF-8 text, one JSON object per frame, at most 1 MiB. A binary frame, an oversized frame or invalid JSON closes the connection with code 1008.
-- One session at a time: a new connection that completes `hello` replaces the earlier session, which is closed with code 1000.
-- Limits: at most 16 connections. When a 17th arrives, the oldest connection that has not completed `hello` is closed with code 1013. A connection that has not completed `hello` within 30 seconds is closed. A connection that sends more than 200 messages per second, after a burst allowance of 400, is closed with code 1008.
+- One session at a time: a new connection that completes the session exchange (`welcome`) replaces the earlier session, which is closed with code 1000.
+- Limits: at most 16 connections. When a 17th arrives, the oldest connection that has not received `welcome` is closed with code 1013. A connection that has not received `welcome` within 30 seconds is closed with code 1008, whatever exchange it is in. A connection that sends more than 200 messages per second, after a burst allowance of 400, is closed with code 1008. These limits hold for the pairing and session exchanges below as for every other message.
 - While one extension is paired, a different extension origin cannot pair until the first is unpaired in the desktop app.
-- Until `hello` succeeds, the only messages the engine accepts are `hello`, `pair` and `ping`. Anything else closes the connection with code 1008.
+- Until `welcome`, the only messages the engine accepts are `ping` and the messages of the pairing and session exchanges below, each only at its place in its exchange. Anything else, or an exchange message out of its place, closes the connection with code 1008. The engine sends no chat, tab or task data before `welcome`, and the extension sends none before it has received `welcome`.
 - Keepalive: the extension sends `ping` every 20 seconds and the engine answers `pong`. These are ordinary JSON messages, not WebSocket ping frames, because only real messages keep a Manifest V3 service worker awake. The engine drops a connection that has sent nothing for 60 seconds.
+
+Any local program can listen on a port of the range or connect to one, and the `Origin` header is only a browser's promise. So the two sides prove to each other that they share a secret before anything else moves, and the token itself crosses the wire only once, when pairing creates it.
+
+### Keys and proofs
+
+All values below are exact, so both sides compute the same bytes.
+
+- **Token** `T`: 32 bytes from the operating system's random generator, written as base64url without padding (43 characters).
+- **Link key** `K` = SHA-256 of the ASCII bytes `galamay link key v2`, one zero byte, and the 43 ASCII characters of `T`.
+- **Code key** `C` = SHA-256 of the ASCII bytes `galamay pairing code v2`, one zero byte, and the 6 ASCII digits of the code.
+- **Nonce**: 32 bytes from the operating system's random generator, fresh for every exchange, written as base64url without padding (43 characters). `Ne` is the extension's, `Ng` the engine's.
+- **Port** `P`: the TCP port of the connection as 2 bytes, big-endian. The extension uses the port it connected to; the engine uses the port it listens on. Binding the port means a program on another port cannot pass on proofs between the extension and the real engine.
+- **Proof** = HMAC-SHA-256 with a key over the ASCII bytes of a label, one zero byte, `P`, the 32 bytes of `Ne`, then the 32 bytes of `Ng`; written as base64url without padding (43 characters).
+- **Labels**, one per direction and exchange, so a proof made for one place is never valid in another and cannot be sent back to its maker: `galamay pair engine v2`, `galamay pair extension v2`, `galamay link engine v2`, `galamay link extension v2`.
+- Proofs are compared in constant time. A nonce or proof that is not 43 base64url characters decoding to 32 bytes is `bad_message`.
+
+`crates/galamay-protocol/fixtures/link/vectors.json` holds worked values for every key and proof above.
 
 ### Pairing
 
-1. The user starts pairing in the desktop app. The engine creates a six-digit code that is valid for 120 seconds and for one use.
-2. The user types the code into the extension. The extension sends `pair`.
-3. If the code matches, the engine creates a token (32 random bytes, base64url, no padding), stores only its SHA-256 hash together with the connection's `Origin`, and answers `paired` with the token. The extension keeps the token in `chrome.storage.local`.
-4. A wrong code counts as an attempt. After 5 wrong attempts the code is void and the engine answers `error` with code `pairing_closed`. With no code active, `pair` also gets `pairing_closed`.
-5. Codes and tokens are compared in constant time.
+1. The user starts pairing in the desktop app. The engine creates a six-digit code that is valid for 120 seconds and for one use; starting again voids the earlier code.
+2. The user types the code into the extension. The extension tries the ports in order. On each port that accepts the WebSocket, it sends `pair` with a fresh `Ne`. `pair` carries nothing derived from the code: it only asks whether pairing is open there.
+3. An engine with no code open answers `error` with code `pairing_closed`. An engine with a code open answers `pair_challenge` with a fresh `Ng`.
+4. Only after a `pair_challenge` does the extension send `pair_proof` with the proof under `C` labelled `galamay pair extension v2`. It never sends the code itself.
+5. The engine checks the proof against its open code. A wrong proof counts as one attempt and gets `error` code `bad_code`; after 5 wrong attempts the code is void and the answer is `pairing_closed`. Attempts count only on an engine that has a code open, because only that engine issues challenges. Either way that exchange is over; a new try starts again at `pair` with fresh nonces, on the same connection or a new one.
+6. A right proof: the engine creates `T`, stores `K` and the connection's `Origin` (replacing any earlier pairing), voids the code, and answers `paired` with its own proof under `C` labelled `galamay pair engine v2`, and `T`.
+7. The extension checks the engine's proof before it accepts `T`. If it is wrong, the extension discards `T`, closes the connection and goes on with the next port. If it is right, it keeps `T` (or `K`) in `chrome.storage.local` and starts the session exchange, on the same connection.
+
+What the extension does with each answer while pairing:
+
+| Answer | What the extension does |
+| --- | --- |
+| Connection refused, HTTP 403, closed, or no answer within 10 seconds | Next port. |
+| `error` `bad_version` | Next port. Note that an engine of another version was found. |
+| `error` `pairing_closed` before a `pair_challenge` | Next port. This engine has no code open. |
+| `error` `bad_code`, or `pairing_closed` after its `pair_proof` | Next port. Note that an engine refused the code. |
+| `paired` with a wrong proof | Discard the token, next port. |
+| `paired` with a right proof | Paired. Stop. |
+
+If no port pairs, the extension tells the user: "the code was not accepted" if any engine answered `bad_code` or closed pairing after a proof; otherwise "no Galamay app is waiting for a code" (and "Galamay needs an update" if an engine answered `bad_version`).
+
+### Session
+
+1. The extension sends `hello` with a fresh `Ne` and its `ext_version`. Nothing else: no token, no chat data.
+2. An engine with no pairing answers `error` code `not_paired` and closes the connection with code 1008. Otherwise it answers `challenge` with a fresh `Ng` and its proof under `K` labelled `galamay link engine v2`.
+3. The extension checks that proof. If it is wrong, this is not the engine it paired with: the extension closes the connection and goes on with the next port. It sends that engine nothing more.
+4. If it is right, the extension sends `prove` with its proof under `K` labelled `galamay link extension v2`.
+5. The engine checks it. If it is wrong, the engine answers `error` code `unauthorized` and closes the connection with code 1008. If it is right, it answers `welcome`; the session is open, and only now do `chat_ready` and everything else flow.
+
+A recorded `prove` is useless later, because the engine's `Ng` is new for every exchange. A program that connects to the engine and sends `hello` gets a `challenge`, but the proof in it carries the engine's label and cannot be used as an extension proof, and a program on another port cannot pass it on, because the port is part of it.
+
+What the extension does with each answer to the session exchange:
+
+| Answer | What the extension does |
+| --- | --- |
+| Connection refused, HTTP 403, closed, or no answer within 10 seconds | Next port. |
+| `error` `bad_version` | Next port. Note that an engine of another version was found. |
+| `error` `not_paired` | Next port. That engine is not paired with anything. |
+| `challenge` with a wrong proof | Close, next port. |
+| `error` `unauthorized` after `prove` | Close, next port. |
+| `welcome` | Connected. Stop. |
+
+If no port gives `welcome`, the extension reports "paired engine not found" (or "Galamay needs an update" if an engine answered `bad_version`), keeps its pairing and tries again later. **The extension never deletes its pairing because of anything a peer said or did.** Only the user removes a pairing: in the extension, or with unpair in the desktop app (which makes the engine forget `K`).
+
+### What the engine stores
+
+The engine keeps `pairing.json` in its data folder (the folder the desktop app starts it with, or `galamayd --data`): `{ "version": 2, "origin": "chrome-extension://…", "link_key": "<64 hex digits>" }`, written to a temporary file and renamed. It never stores `T`. `K` is as sensitive as the token: anything that can read the engine's data folder can compute every proof and act as the engine towards the extension, or as the extension towards the engine. The data folder is protected by the user's operating system account, and the node refuses to let any tool read or change it (section 7).
+
+A `pairing.json` written by version 1 holds only a SHA-256 hash of the token, from which `K` cannot be computed. The engine treats it as no pairing, reports a warning at start that the extension must be paired again, and answers `hello` with `not_paired` until the user pairs again.
+
+### Known limits of pairing
+
+- The pairing proof binds the code to both nonces, so the code never crosses the wire. But a six-digit code has only a million values: a program that answers on a port before the real engine while pairing is open, receives a `pair_proof`, and tries all million codes against it learns the code within the 120 seconds, and can then pair with the real engine itself or pose as it to the extension. Such a program is already running on the same computer, usually as the same user, where it could as well read the engine's data folder; pairing does not defend against it and no exchange built on a six-digit code could. What pairing does defend against: web pages, programs that pretend to be an engine but see no pairing attempt, and, once paired, every program that cannot read the engine's data folder or the extension's storage, because the session exchange needs `K`.
+- A program can make the engine count wrong attempts by sending wrong proofs while a code is open, voiding the code. The user then starts pairing again.
 
 ## 3. Wire messages
 
@@ -53,7 +119,7 @@ Every message is an object with these fields, plus its own:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `v` | number | Protocol version. Always `1`. A message with another value gets `error` code `bad_version`. |
+| `v` | number | Protocol version. Always `2`. A message with another value gets `error` code `bad_version`, so a side that still speaks version 1 (the link before the two-way proof of section 2) gets a clear answer instead of silence. Before `welcome`, the engine closes the connection after that answer (section 2). |
 | `type` | string | Message type, from the tables below. An unknown type gets `error` code `unknown_type`. |
 | `id` | string | Unique per sender per connection. 1 to 64 characters (Unicode characters, not bytes). Senders use ASCII letters, digits, `-` and `_`. |
 | `re` | string, optional | The `id` of the message this one answers. |
@@ -66,17 +132,19 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `pair` | `code: string` | Pairing attempt. Answer: `paired` or `error`. |
-| `hello` | `token: string`, `ext_version: string` | Open a session. Answer: `welcome`, or `error` code `unauthorized` followed by close. |
+| `pair` | `nonce: string` | Starts a pairing exchange (section 2): asks whether pairing is open. Carries nothing derived from the code. Answer: `pair_challenge`, or `error` code `pairing_closed`. |
+| `pair_proof` | `proof: string` | The proof of the code (section 2, pairing step 4). Only right after a `pair_challenge`. Answer: `paired`, or `error` code `bad_code` or `pairing_closed`. |
+| `hello` | `nonce: string`, `ext_version: string` | Starts the session exchange (section 2). Answer: `challenge`, or `error` code `not_paired` followed by close. |
+| `prove` | `proof: string` | The extension's proof (section 2, session step 4). Only right after a `challenge`, and only once the extension has checked the engine's proof in it. Answer: `welcome`, or `error` code `unauthorized` followed by close. |
 | `chat_ready` | `tab`, `provider: string`, `chat: string`, `state: AdapterState` | A supported chat page is open, or its adapter state changed. `chat` names the conversation: 1 to 64 characters from `A-Z a-z 0-9 _ -`. The extension derives it from the conversation's address where the provider has one, so a reload of the same conversation keeps it; otherwise it makes a new random one each time the page loads or a new chat starts. A new `chat` value in a tab means a new conversation: the tab's open task ends with state `stopped`. |
 | `chat_closed` | `tab` | The tab closed or left the provider. |
 | `user_message` | `tab`, `text: string` | The user sent a message in the chat. Sent before the AI starts answering. `text` is what the user typed, without the instruction block. |
-| `assistant_done` | `tab`, `chat: string`, `turn: number`, `text: string`, `complete: boolean` | The AI finished a reply. The extension reports only replies it watched arrive, never replies that were already on the page when it loaded. `turn` counts assistant replies in this chat from 1. `text` is the reply as markdown. `complete` is false when the reply was cut off or stopped. |
+| `assistant_done` | `tab`, `chat: string`, `turn: number`, `complete: boolean`, and exactly one of `text: string` or `oversize: { chars: number, limit: number }` | The AI finished a reply. The extension reports only replies it watched arrive, never replies that were already on the page when it loaded. `turn` counts assistant replies in this chat from 1. `text` is the reply as markdown. `complete` is false when the reply was cut off or stopped. A reply longer than 170,000 characters is sent without `text` and with `oversize`: `chars` is its length and `limit` is 170,000 (see "Reply size" below). A message with both or neither is `bad_message`. |
 | `delivery` | `re`, `ok: boolean`, `error: string` (optional) | Answers `send_text`: the text was typed and sent, or why not. The error `page_left_during_send` means the page reloaded or closed while the text was being typed, so it may or may not have been sent. |
-| `decision` | `task`, `call_ids: string[]`, `allow: boolean`, `remember: "once" \| "task"` | The user approved or denied calls in the side panel. |
+| `decision` | `task`, `calls: DecidedCall[]`, `allow: boolean`, `remember: "once" \| "task"` | The user approved or denied calls in the side panel. `DecidedCall` is `{ "call_id": "c1", "preview": "…" }`, with the `preview` of the `CallPreview` the user was shown. Every listed call must be waiting for a decision in that task with exactly that `preview`, and no call may be listed twice; otherwise nothing is decided: an unknown task gets `unknown_task`, a call that is not waiting gets `bad_message`, and a `preview` that differs gets `preview_mismatch`. |
 | `stop` | `task` | The user pressed stop. |
 | `undo` | `task`, `step: number` (optional) | The user asked to undo a task, or one step of it. |
-| `ping` | none | Keepalive. Answer: `pong`. Allowed before `hello`. |
+| `ping` | none | Keepalive. Answer: `pong`. Allowed before `welcome`. |
 
 `AdapterState` is one of `ready`, `busy`, `signed_out`, `message_cap`, `captcha`, `needs_user`, `error`.
 
@@ -84,14 +152,16 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `paired` | `re`, `token: string` | Pairing worked. |
-| `welcome` | `re`, `app_version: string` | Session open. |
+| `pair_challenge` | `re`, `nonce: string` | Answers `pair`: a code is open here (section 2, pairing step 3). |
+| `paired` | `re`, `proof: string`, `token: string` | Answers `pair_proof`: pairing worked. The extension accepts `token` only if `proof` is right (section 2, pairing step 7). |
+| `challenge` | `re`, `nonce: string`, `proof: string` | Answers `hello`: the engine's nonce and its proof (section 2, session step 2). |
+| `welcome` | `re`, `app_version: string`, `path_style: "windows" \| "posix"` | Answers `prove`: the session is open. Sent only after both proofs are verified. `path_style` says how the engine's system writes paths: `windows` (drive letters, `\` between names) or `posix` (`/` between names). It is for display only: the extension may show paths with `\` when it is `windows`, but it changes no path in any message, and paths on the wire are written exactly as they are without this field. The desktop app reads the same value from the engine (`Engine::path_style()`). |
 | `instructions` | `tab`, `text: string` | The instruction block (section 5). The extension puts it in front of the user's next message in that tab, once per chat. If a later `instructions` carries different text, the new block goes in front of the next message once more; the same text is never put in twice. The extension ignores a `text` that does not start with `[galamay instructions]`. Sent after each `chat_ready` with state `ready` and whenever the tool list or the scopes change. |
 | `send_text` | `tab`, `task`, `seq: number`, `text: string` | Type this into the composer and send it. Answer: `delivery`. `seq` starts at 1 and goes up by one for each new text in a task; a repeat of the same text carries the same `seq`. The extension types each `(task, seq)` at most once, even across reconnects: a repeat is answered with the earlier `delivery` result and nothing is typed. The extension refuses a `text` that does not start with a `[galamay` marker (`delivery` with `ok: false`, error `missing_marker`). |
 | `cards` | `tab`, `task`, `cards: Card[]` | Create or update cards in the side panel. Cards are matched by `id`. |
-| `approval` | `tab`, `task`, `calls: CallPreview[]` | Ask the user to approve these calls. Answer: one or more `decision` messages. |
+| `approval` | `tab`, `task`, `calls: CallPreview[]`, `part: number` (optional), `parts: number` (optional) | Ask the user to approve these calls. Answer: one or more `decision` messages. `part` and `parts` are present only when the calls waiting in one step do not fit one frame and are sent as several `approval` messages (see "Frame size" below); without them the message holds every waiting call. |
 | `task_state` | `tab`, `task`, `state: TaskState`, `reason: string` (optional) | The task changed state. |
-| `undo_report` | `re`, `task`, `restored: number`, `failed: UndoFailure[]` | Result of `undo`. |
+| `undo_report` | `re`, `task`, `restored: number`, `failed: UndoFailure[]`, `more_failed: number` (optional) | Result of `undo`. `failed` lists at most 100 steps; `more_failed` is how many more could not be restored and are not listed (absent when none). The desktop app shows the full list. |
 | `pong` | `re` | Answers `ping`. |
 | `error` | `re` (optional), `code: string`, `message: string` | Something was refused. |
 
@@ -122,21 +192,74 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
   "risk": "write | delete | overwrite",
   "reversible": true,
   "reason": "why approval is needed, in plain language",
-  "effects": [{ "op": "move", "from": "C:/…", "to": "C:/…" }, { "op": "delete", "path": "C:/…" }]
+  "effects": [{ "op": "move", "from": "C:/…", "to": "C:/…" }, { "op": "delete", "path": "C:/…" }],
+  "preview": "base64url, 43 characters",
+  "contents": {
+    "files": 214,
+    "folders": 3,
+    "bytes": 52428800,
+    "sample": ["2019/", "2019/IMG_0001.jpg", "…"],
+    "more": 194,
+    "complete": true
+  }
 }
 ```
 
 An effect's `op` is one of `list`, `stat`, `read`, `mkdir`, `write`, `overwrite`, `copy`, `move`, `delete`. `copy` and `move` carry `from` and `to`; every other operation carries `path`.
 
+`preview` names exactly what this call preview shows. The engine makes it from the card id and every other field of the `CallPreview` (base64url of SHA-256 over the label `galamay preview v2`, a zero byte, the card id, a zero byte and the preview's fields), so two previews that differ in anything the user could see have different values. The extension treats it as opaque: it keeps it with the preview it shows and sends it back unchanged in `decision`. A `decision` whose `preview` is not the one the call was offered with decides nothing (`preview_mismatch`); the extension then shows the newest `approval` for that task (all its parts, when it came in parts), if any, and asks again.
+
+`contents` is present only when the call deletes or moves a folder (a call that would copy a folder is blocked when it is planned, so it never reaches approval), and carries unchanged what the node shows of that folder (section 7 item 13), as it was when the preview was made: `files` and `folders` count everything below it at any depth (the folder itself not counted), `bytes` is the total size of the files, `sample` lists up to 20 entries as paths relative to the folder with `/` between names, folders ending with `/`, in the order of section 6, with control and direction-changing characters already escaped as in section 7 item 11 (show them as plain text, never as markup), `more` is how many entries were counted but are not in `sample`, and `complete` is false when the count stopped early (more than 100,000 entries, or part of the folder could not be read), in which case the numbers are lower bounds. The extension shows `contents` next to the effect; it must not shorten `sample` without saying so.
+
 A card's `id` is `<task>:<step>:<call id>`, so the same call id in a later step gets its own card.
 
-In a `Card`, `detail` and `raw` are optional; every other field is required. In a `CallPreview` every field is required. A message with an unknown `status` or `risk` value is rejected as a whole.
+In a `Card`, `detail` and `raw` are optional; every other field is required. In a `CallPreview`, `contents` is optional and every other field is required; in `contents` every field is required. A message with an unknown `status` or `risk` value is rejected as a whole.
+
+Nonces, proofs and `preview` are base64url without padding, exactly 43 characters (32 bytes). Any other value is `bad_message`.
+
+### Reply size
+
+A reply is at most 170,000 characters, counted as UTF-16 code units (JavaScript's `string.length`). The limit is chosen so that one `assistant_done` always fits the 1 MiB frame of section 2: JSON escaping turns one code unit into at most 6 bytes (`\u001f`), so 170,000 units take at most 1,020,000 bytes, which leaves more than 28,000 bytes for the other fields and the envelope. The extension does not cut a longer reply: it sends `assistant_done` with `oversize` and no `text`. The engine treats a `text` longer than the limit the same way. Either way the engine does not run any tool call of that reply; it answers the chat with the "reply too large" message of section 5, which counts toward the format-error limit of section 9.
+
+### Frame size
+
+No engine message is ever larger than the 1 MiB frame of section 2. This holds by construction, from the limits below. Sizes are counted in characters (Unicode scalar values); JSON escaping writes one character as at most 6 bytes (`\u001f`), and every bound below assumes that worst case. The engine's code checks each bound against 1 MiB when it is compiled, and tests build the largest allowed messages from 4-byte characters and from characters JSON escapes to 6 bytes.
+
+- Every message has at most 2,048 bytes outside the lists and texts named below: `v`, `type`, `id`, `re` (at most 64 characters), `tab`, `task` (made by the engine), `part`, `parts`, the field names and the punctuation.
+- **`approval`.** One `CallPreview` is at most 93,856 bytes: its `call_id` is at most 32 characters from `A-Z a-z 0-9 _ -` (section 4), its `tool` at most 64 characters (section 4), and its texts together (`summary`, `reason`, each effect's `op` and paths, and every `contents.sample` entry) at most 15,376 characters (section 7 item 14), with at most 4 effects and at most 20 `sample` entries; the rest is at most 1,024 bytes. The engine checks every preview against these limits before it offers the call; a call whose preview breaks one is not offered and does not run (its card is `blocked`). When the waiting calls of one step fit one frame, the engine sends one `approval` without `part` and `parts`. Otherwise it fills each `approval` with as many calls as fit, in order, and numbers them: `parts` is the number of messages (2 or more), and `part` runs from 1 to `parts`. At least 11 calls always fit one message, so a step of 50 calls takes at most 5. The parts of one approval are sent one right after another, with no other message between them.
+  - Each part is self-contained: its calls are whole `CallPreview`s, each with its own `preview`. Calls are decided one by one, so a `decision` may name calls of any part; nothing of the step runs until every call of every part is decided (section 9, "Approval"). Stop, the user's message in the chat, or a `task_state` other than `waiting_approval` closes all parts at once.
+  - The extension shows the calls of all parts together: an `approval` without `part`, or with `part` 1, replaces what it shows for that task; an `approval` with a higher `part` adds its calls. When the engine sends the waiting calls again (after a reconnect, for example), it sends all of them again, starting with part 1.
+- **`cards`.** One `Card` is at most 52,736 bytes: `id` at most 108 characters, `call_id` 32, `tool` 64, `summary` 500, `detail.text` 4,000 and `raw` 4,000 characters (longer texts are cut and end with `…`); the rest is at most 512 bytes. The engine sends as many cards in one `cards` message as fit; more cards go in further `cards` messages (cards are matched by `id`, so their order across messages does not matter).
+- **`send_text`.** `text` is at most 24,000 characters (section 5).
+- **`instructions`.** `text` is at most 100,000 characters. The engine refuses to grant a folder that would make the instruction block longer (the desktop app shows the error).
+- **`task_state`** `reason` and **`error`** `message` are at most 2,000 characters; a longer text is cut and ends with `…`.
+- **`undo_report`.** `failed` lists at most 100 steps, each `path` at most 512 characters (a longer path keeps its start and end around `…`) and each `reason` at most 500 characters; `more_failed` counts the steps not listed.
+- Every other message has a fixed, small size.
+
+As a last guard, the engine checks the length of every frame before it sends it. A frame over 1 MiB, which the limits above rule out, is not sent; the engine reports it to the desktop app as a warning instead.
 
 `UndoFailure`: `{ "step": 3, "path": "C:/…", "reason": "…" }`.
 
 The extension has no way to report a bad message from the engine; it drops the message and counts it. The side panel offers undo for a whole task; undo of a single step is available to the desktop app.
 
-Error codes: `bad_version`, `unknown_type`, `bad_message`, `unauthorized`, `pairing_closed`, `bad_code`, `unknown_tab`, `unknown_task`, `busy`, `internal`.
+Error codes:
+
+| Code | Meaning |
+| --- | --- |
+| `bad_version` | `v` is not 2. Before `welcome` the engine closes the connection after it. |
+| `unknown_type` | `type` is not in the tables above. |
+| `bad_message` | A field is missing, wrongly typed or malformed, or the message is not allowed at this point (for example `prove` without a `challenge`, or a session message before `welcome`). |
+| `not_paired` | Answers `hello`: this engine has no pairing. The connection is closed. |
+| `unauthorized` | Answers `prove`: the proof is wrong. The connection is closed. |
+| `pairing_closed` | Answers `pair` or `pair_proof`: no code is open here, or it expired or ran out of attempts. |
+| `bad_code` | Answers `pair_proof`: the proof does not match the open code. |
+| `unknown_tab` | The `tab` has no `chat_ready` on this connection. |
+| `unknown_task` | The `task` is not open. |
+| `preview_mismatch` | Answers `decision`: a `preview` differs from the one the call was offered with. Nothing was decided. |
+| `busy` | The engine cannot take this now. |
+| `internal` | The engine failed; the message says how. |
+
+What the extension does for each outcome of the pairing and session exchanges is in section 2.
 
 ## 4. Tool calls in the AI's reply
 
@@ -153,7 +276,7 @@ The AI asks for tools by writing one fenced code block with the language tag `ga
 
 - `calls` holds 1 to 50 calls. They run in order.
 - `id`: 1 to 32 characters from `A-Z a-z 0-9 _ -`, unique within the reply. Optional; a call without one gets `c<n>`, where `n` is its position from 1.
-- `tool`: a tool name from section 6.
+- `tool`: a tool name from section 6. At most 64 characters.
 - `args`: an object. Optional; missing means `{}`.
 
 ### What the parser accepts
@@ -180,7 +303,7 @@ The content is read in two layers:
 After reading, every call is checked. Any failure makes the whole reply **malformed**, and nothing runs:
 
 - `calls` is not an array, is empty, or has more than 50 entries;
-- a call is not an object, or `tool` is missing or not a string;
+- a call is not an object, or `tool` is missing, not a string, or longer than 64 characters (so a tool name, like a call id, has a fixed largest size everywhere it is shown; section 3, "Frame size");
 - `id` is present but invalid, or two calls share an id, counting the default ids (`c<n>`) given to calls without one;
 - any object in the block repeats a key (a repeated key could hide a different tool or path from the person reading the preview);
 - `args` is present but not an object.
@@ -244,7 +367,18 @@ Send one ```galamay block with valid JSON.
 [/galamay results]
 ```
 
-At most 2 of these in a row per task. After the second, the task goes to `paused` and the user is asked.
+When a reply is **too large** (section 3, "Reply size"), the engine sends instead, with both numbers as plain digits:
+
+```
+[galamay results]
+[result id=- tool=- status=error]
+Nothing was run. Your reply was too large for Galamay to read: it has <chars> characters and the limit is <limit>.
+Send a shorter reply with one ```galamay block.
+[/result]
+[/galamay results]
+```
+
+Both are format errors. At most 2 of these in a row per task, of either kind. After the second, the task goes to `paused` and the user is asked.
 
 ## 6. Tools
 
@@ -252,16 +386,26 @@ All paths are absolute. `~` at the start means the user's home folder. Both `/` 
 
 | Tool | Args | Does | Kind |
 | --- | --- | --- | --- |
-| `fs.list` | `path`, `page` (optional, from 1) | Lists a folder: name, type, size, modified time. 200 entries per page, sorted by name. Reports the total count and the page count. | read |
+| `fs.list` | `path`, and either `offset` (optional, from 0) or `page` (optional, from 1) | Lists a folder: type, size, modified time and name of each entry, in a fixed order (see "Listing pages" below). Each page holds as many entries as fit in one result body. Reports the total count and, when more entries follow, the exact `offset` to ask for next. | read |
 | `fs.stat` | `path` | Type, size, modified time of one entry. | read |
 | `fs.read` | `path`, `offset` (optional, bytes, default 0), `max_bytes` (optional, default 6000, at most 6000) | Reads part of a text file as UTF-8, starting at byte `offset`. Never splits a character: a cut that would fall inside one moves back to the character's start, and an `offset` that lands inside a character is an error that names the nearest valid offset. Only the part returned is checked for valid UTF-8. The result states the file's total size, the byte range returned and, if more remains, the `offset` to ask for next. A file that is not valid UTF-8 returns its metadata and an error instead of content. | read |
 | `fs.mkdir` | `path` | Creates a folder, and missing parents inside the scope. | write |
 | `fs.write` | `path`, `content`, `overwrite` (optional, default false) | Writes a text file. Without `overwrite` it fails if the file exists. The parent folder must exist; use `fs.mkdir` first. | write, or overwrite |
-| `fs.copy` | `from`, `to` | Copies one file. Fails if `to` exists. | write |
+| `fs.copy` | `from`, `to` | Copies one file. Fails if `to` exists. A call whose `from` is a folder is blocked. | write |
 | `fs.move` | `from`, `to` | Moves or renames a file or folder. Fails if `to` exists. | write |
 | `fs.delete` | `path` | Moves a file or folder into Galamay's trash. | delete |
 
 Nothing ever overwrites silently. `fs.copy` and `fs.move` fail on an existing target; only `fs.write` with `overwrite: true` replaces a file, and the old content is saved first.
+
+### Listing pages
+
+- Order: entries are sorted by name, comparing names character by character after lowercasing each character (where its lowercase form is a single character); names that are equal that way are ordered by the code points of their characters. A name that is not valid Unicode is shown with U+FFFD in place of the invalid part, and ties between such names are broken by the raw name. The order is the same on every system and does not depend on the order the filesystem returns entries in.
+- An offset is the position of an entry in that order, counted from 0.
+- Size: a page holds the entries that follow its starting offset, in order, until the next one would not fit. A whole result body, first line, column line, entry lines, last line and any note included, is at most 8,000 characters (counted as section 5 counts them), so the cut of section 5 never applies to a listing and no entry is ever hidden by it. A page always holds at least one entry, so paging never stalls.
+- The first line gives the total number of entries, the number on this page and its starting offset. When more entries follow, the last line names the exact `offset` to ask for next: the position of the first entry this page does not show.
+- `page: n` is the n-th page counted from offset 0, each page as full as it can be, so page n+1 starts where page n ended. `offset` and `page` cannot be given together. Asking for a page or an offset past the end is an error that says how many entries there are.
+- Each line shows one entry: type (`file`, `folder`, `link`, `other`, or `gone` if it disappeared while being listed), size (files only), modified time (UTC) and name. Control and direction-changing characters in names are escaped (section 7 item 11). A name whose line would be longer than 2,048 characters with its escapes is cut, ends with `…`, and the page says so in a note. No filesystem in use allows names that long, so in practice no name is cut.
+- Pages are not a snapshot. Each call reads the folder again: if entries are added or removed between two calls, the totals change and the entries after the change shift, so an entry can be shown twice or, if entries before the offset were removed, skipped. To see a changing folder completely, list it again from offset 0.
 
 ## 7. Scopes and permissions
 
@@ -277,8 +421,10 @@ The node decides, per call, one of: **allowed**, **needs approval** or **blocked
 8. Once a task is tainted, every `write`, `overwrite` and `delete` call needs approval, whatever was remembered. A task becomes tainted when `fs.read` returns at least one byte of file content to the AI. Listing a folder does not taint a task.
 9. Links: a path that passes through a symlink or junction is judged by where it really leads. A call that would write to, move, copy onto or delete an entry that is itself a symlink or junction is **blocked**; version 1 changes real files and folders only. Reading through a link is allowed when the real location is inside a scope. A folder that contains links can be moved or deleted as a whole: the links move as links and are never followed, and undo moves them back the same way. The exception is a delete that has to cross volumes into the trash: for a folder that contains links it fails and changes nothing.
 10. A scope must be a folder. A whole drive or the filesystem root cannot be a scope.
-11. A call may not create a name that contains a control character or a Unicode direction-changing character (the bidirectional overrides, embeddings, isolates and marks: U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C). Such characters in existing names are shown in previews, summaries and results as visible escapes such as `\u{202E}`, never as themselves, so a name cannot be made to read as something else.
+11. A call may not create a name that contains a control character or a Unicode direction-changing character (the bidirectional overrides, embeddings, isolates and marks: U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C). Such characters in existing names are shown in previews, summaries and results as visible escapes such as `\u{202E}`, never as themselves, so a name cannot be made to read as something else. In text the node shows, `\u{` always starts an escape: a backslash that is directly followed by `u{` is itself written as the escape `\u{5C}`, so a name that really contains the text `\u{202E}` is shown as `\u{5C}u{202E}` and cannot be mistaken for the escaped character. Every other backslash is shown as it is, so Windows paths stay readable. Two different names are therefore never shown the same.
 12. An approval counts only for the exact call that was previewed. The node keeps a hash of the previewed request (tool and arguments); if the call that arrives for execution differs in any way (the order of arguments does not count), or was never previewed, its status is `denied`. A call that matches its preview but whose paths or risk have changed on disk since then is `blocked`. So is a call whose source entry is no longer what was previewed: the preview records, for every existing entry the call will change, whether it is a file or a folder; for a file, its size and modified time; and for a folder, the names, sizes and modified times of everything inside it. A folder with more than 100,000 entries cannot be stamped: the call is blocked with a request to work on smaller parts.
+13. The preview of a call that deletes or moves a folder shows what is inside it, taken from the same walk that makes the folder's stamp in item 12 (the folder is read once): the number of files and of folders below it at any depth, the total size of the files, up to 20 entries as paths relative to the folder (in the order of section 6, name by name from the top, so a folder comes right before what is inside it; folders end with `/`; control and direction-changing characters escaped as in item 11), how many entries are not in that sample, and whether the count is complete. It is not complete when the walk stopped at 100,000 entries or could not read part of the folder; the numbers are then a lower bound, and such a call is blocked by item 12 anyway. A symlink or junction inside the folder counts as a file and is not followed: what it leads to is neither counted nor shown, and it adds nothing to the size. The one-line summary of the call ends with the counts, for example "It holds 4 files and 1 folder (1,300 bytes)." A call that would copy a folder is blocked when it is planned (section 6), so it is never offered for approval.
+14. The plan of one call has a fixed largest size, whatever its paths. Every path shown in a plan (the effect paths, each sample path, and the paths inside its summary and reason) is at most 512 characters after escaping: a longer one keeps its start and end around `…` and ends with a note giving its full length, such as `(shortened: 32,000 characters in full)`, so the approval shows plainly that the path is shortened. The summary and the reason are each at most 2,048 characters; a longer one loses its middle, replaced by a note saying how many characters were left out, and an escape is never split. A plan has at most one effect. So the summary, reason, effect (operation and up to two paths) and folder sample of one plan together hold at most 15,376 characters (2 × 2,048 + 16 + 2 × 512 + 20 × 512); the counts in the folder contents add at most 80 digits. The call id and tool name are returned exactly as received and are not counted. Only the shown text is shortened: the node decides on, compares with the preview, and acts on the real resolved paths.
 
 There is no setting that allows everything.
 
@@ -316,21 +462,21 @@ Item 5 is applied on Windows only.
 
 ## 9. Tasks
 
-A task is one piece of work in one chat tab. It is the unit of approval memory, of taint and of undo. Tasks live in the engine's memory; the journal that makes undo possible lives in the node's database.
+A task is one piece of work in one chat tab. It is the unit of approval memory, of taint and of undo. Open tasks live in the engine's memory; each task's goal and latest state are also written to the engine's task record (see "Engine restart"), and the journal that makes undo possible lives in the node's database.
 
-- **Start.** A task starts when the engine accepts the first batch of calls in a tab that has no open task. A malformed reply in a tab with no open task also starts one, so its format errors can be counted. Its goal is the text of the latest `user_message` in that tab, cut to 500 characters, or empty if none was seen.
+- **Start.** A task starts when the engine accepts the first batch of calls in a tab that has no open task. A malformed or too large reply in a tab with no open task also starts one, so its format errors can be counted. Its goal is the text of the latest `user_message` in that tab, cut to 500 characters, or empty if none was seen.
 - **One step** is: an `assistant_done` that yields calls, the node's plan, an `approval` round if any call needs one, execution, and one results message sent with `send_text`.
-- **Approval.** The engine sends one `approval` message listing every call in the batch that needs approval. It waits without a time limit. Calls can be decided in several `decision` messages. When every listed call has a decision, the batch runs: calls that were denied get status `denied`, and the calls after a denied call are `skipped`.
+- **Approval.** The engine sends one `approval` message listing every call in the batch that needs approval, or, when they do not fit one frame, several numbered parts that together list them (section 3, "Frame size"). It waits without a time limit. Calls can be decided in several `decision` messages. Each decided call names the `preview` it was offered with, so a decision only ever applies to what the user was shown: a `decision` with any `preview` that differs decides nothing and gets `preview_mismatch` (section 3). The same holds for decisions from the desktop app. When every listed call has a decision, the batch runs: calls that were denied get status `denied`, and the calls after a denied call are `skipped`.
 - **Cards.** Every call gets a card when it is planned, and the card is updated as its status changes. Blocked calls get a card too. When a call is blocked at planning, the calls after it in the batch are not offered for approval; they are `skipped`.
 - **The user speaks.** A `user_message` in a tab with an open task cancels a pending approval (nothing from that batch runs and no results message is sent) and the task stays open. The user's message is theirs; the engine adds nothing to it.
 - **Prose reply.** An `assistant_done` that yields no calls ends the open task with state `done`.
 - **Stop.** `stop` ends the task with state `stopped`. A call that is already running finishes; no further call starts; no results message is sent.
 - **Step limit.** A task that reaches 40 steps goes to `paused` with a reason. The next `user_message` in the tab resumes it and resets the count.
-- **Format errors.** Section 5: two in a row, then `paused`. A step that parses resets the count.
+- **Format errors.** Section 5: two in a row, then `paused`. A too large reply counts as a format error. A step that parses resets the count.
 - **Delivery.** If `delivery` reports `ok: false`, or no `delivery` arrives within 30 seconds, the engine sends the same `send_text` (same `seq`) once more. If that fails too, the task goes to `paused` with the reason. Exception: after the error `page_left_during_send` the engine does not send again, because the text may already be in the chat; the task goes to `paused` and the user is told to check the chat.
 - **Adapter state.** While a tab's adapter state is anything other than `ready` or `busy`, the engine sends no `send_text` to it. It holds the message and sends it when the state returns to `ready`.
 - **Tab closed.** `chat_closed` ends the tab's open task with state `stopped`.
 - **Connection lost.** Open tasks stay open. A batch that is running finishes. Results and approvals that could not be delivered are sent again after the extension reconnects and reports the tab with `chat_ready`. A task whose tab has not come back after 10 minutes ends with state `failed`.
-- **Engine restart.** Tasks do not survive a restart of the engine. The journal does, so a task from before the restart can still be undone.
+- **Engine restart.** Open tasks do not continue after a restart of the engine, but the record of them survives. The engine appends one line to `engine-tasks.jsonl` in its data folder whenever a task starts or changes state: the task id, tab, goal, state (`running`, `waiting_approval`, `paused`, `done`, `stopped` or `failed`), reason if any, and time. On start it reads the file, keeps the latest line of each task (at most the 1,000 most recent tasks) and writes it back compacted. A task whose latest state there is still open is recorded as `stopped` with the reason that Galamay was closed while it was open, if the engine stopped in an orderly way, or as `failed` with the reason that Galamay stopped before it ended, if not. The desktop app lists these tasks with their goal and state after a restart. The journal survives too, so a task from before the restart can still be undone.
 - **Undo.** `undo` works on any task in the journal, open or ended. Undoing an open task ends it with state `stopped` first.
 - **One at a time.** The node runs one batch at a time across all tabs. A second tab's batch waits its turn. Within a batch the engine runs one call at a time, so that stop can take effect between calls. The exception: a call that touches a file an earlier call in the same batch overwrote runs together with that call, because run on its own it would be blocked as changed since its preview.

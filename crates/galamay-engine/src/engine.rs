@@ -3,9 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, TaskInfo, UndoReport};
+use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, UndoReport};
 use galamay_protocol::text::{FolderAccess, GrantedFolder, ToolSpec, instruction_block};
-use galamay_protocol::wire::Remember;
+use galamay_protocol::wire::{DecidedCall, PathStyle, Remember};
+
+use crate::frames::MAX_INSTRUCTIONS_CHARS;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -17,6 +19,7 @@ use crate::events::EngineEvent;
 use crate::link;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
 use crate::shared::{KILL_UNPAIRED, Shared};
+use crate::taskstore::{TaskStore, TaskSummary, summaries};
 
 /// A pairing code for the user to type into the extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +114,7 @@ impl Engine {
         let instructions = instructions_for(&scopes);
 
         let (pairing, warning) = Pairing::load(&dir);
+        let (task_store, task_warnings) = TaskStore::open(&dir);
         let listener = bind(cfg.port).await?;
         let port = listener
             .local_addr()
@@ -124,6 +128,7 @@ impl Engine {
             port,
             cfg.app_version.clone(),
             pairing,
+            task_store,
             events,
         ));
         let (core_tx, core_rx) = mpsc::channel(256);
@@ -153,7 +158,7 @@ impl Engine {
                 report: recovery.clone(),
             });
         }
-        let warnings: Vec<String> = warning.into_iter().collect();
+        let warnings: Vec<String> = warning.into_iter().chain(task_warnings).collect();
         for message in &warnings {
             shared.emit(EngineEvent::Warning {
                 message: message.clone(),
@@ -177,14 +182,25 @@ impl Engine {
         self.shared.port
     }
 
-    /// What the node's recovery found when the engine started.
+    /// How this system writes paths: the value the engine sends the
+    /// extension in `welcome.path_style`, so both apps show paths alike.
+    /// For display only; no path in the API or on the wire changes because
+    /// of it.
+    pub fn path_style(&self) -> PathStyle {
+        PathStyle::native()
+    }
+
+    /// What the node's recovery found when the engine started. It was also
+    /// emitted as [`EngineEvent::Recovered`], but before anyone could
+    /// subscribe, so read it here.
     pub fn recovery(&self) -> &RecoveryReport {
         &self.recovery
     }
 
-    /// Warnings from the start, such as a damaged pairing record. They were
-    /// also emitted as [EngineEvent::Warning], before anyone could
-    /// subscribe.
+    /// Warnings from the start, such as a damaged pairing record or one of
+    /// an earlier version that has to be paired again. They were also
+    /// emitted as [`EngineEvent::Warning`], but before anyone could
+    /// subscribe, so read them here.
     pub fn start_warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -263,11 +279,35 @@ impl Engine {
     }
 
     /// Grants a folder. The instruction block is sent again to every chat
-    /// tab, since it lists the folders.
+    /// tab, since it lists the folders. A folder that would make the block
+    /// longer than its limit (section 3, "Frame size") is not granted: the
+    /// earlier grants stay as they were and the result is
+    /// [`EngineError::Refused`].
     pub async fn add_scope(&self, path: &str, access: Access) -> Result<Scope, EngineError> {
+        let before = self.scopes().await?;
         let n = self.node.clone();
         let p = path.to_owned();
         let scope = blocking(move || n.add_scope(&p, access)).await??;
+        let after = self.scopes().await?;
+        if instructions_for(&after).chars().count() > MAX_INSTRUCTIONS_CHARS {
+            // Put the grants back as they were.
+            let n = self.node.clone();
+            let earlier = before
+                .iter()
+                .find(|s| s.path == scope.path)
+                .map(|s| s.access);
+            let p = scope.path.clone();
+            blocking(move || match earlier {
+                Some(old) => n.add_scope(&p, old).map(|_| ()),
+                None => n.remove_scope(&p).map(|_| ()),
+            })
+            .await??;
+            return Err(EngineError::Refused(format!(
+                "Galamay cannot grant more folders: the list of granted folders it gives the AI \
+                 would be longer than {MAX_INSTRUCTIONS_CHARS} characters. Remove a folder you no \
+                 longer need, or grant a folder that holds several of them."
+            )));
+        }
         self.scopes_changed().await?;
         Ok(scope)
     }
@@ -283,11 +323,14 @@ impl Engine {
         Ok(removed)
     }
 
-    /// Every task the journal knows, newest first, including tasks from
-    /// before a restart.
-    pub async fn tasks(&self) -> Result<Vec<TaskInfo>, EngineError> {
+    /// Every task the engine's task record or the node's journal knows,
+    /// newest first, including tasks from before a restart, with each
+    /// task's goal and latest state (section 9, "Engine restart").
+    pub async fn tasks(&self) -> Result<Vec<TaskSummary>, EngineError> {
         let n = self.node.clone();
-        Ok(blocking(move || n.tasks()).await??)
+        let journal = blocking(move || n.tasks()).await??;
+        let records = self.shared.task_store().all();
+        Ok(summaries(records, journal))
     }
 
     /// Tasks that are not ended.
@@ -315,18 +358,22 @@ impl Engine {
     }
 
     /// Approves or denies calls, exactly like a `decision` from the
-    /// extension. Every call must be waiting for a decision in that task.
+    /// extension. Each call is named with the `preview` token of the
+    /// [`CallPreview`](crate::CallPreview) the user was shown. Every call
+    /// must be waiting for a decision in that task with exactly that token;
+    /// otherwise nothing is decided, and a differing token gives
+    /// [`EngineError::PreviewMismatch`].
     pub async fn decide(
         &self,
         task: &str,
-        call_ids: Vec<String>,
+        calls: Vec<DecidedCall>,
         allow: bool,
         remember: Remember,
     ) -> Result<(), EngineError> {
         let task = task.to_owned();
         self.ask(|reply| Api::Decide {
             task,
-            call_ids,
+            calls,
             allow,
             remember,
             reply,

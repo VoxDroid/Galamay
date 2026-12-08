@@ -12,6 +12,7 @@ use crate::clock::Clock;
 use crate::config::Limits;
 use crate::events::EngineEvent;
 use crate::pairing::Pairing;
+use crate::taskstore::TaskStore;
 
 /// Why the engine closes a connection: the WebSocket close code and reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +29,7 @@ pub(crate) const KILL_IDLE: Kill = Kill {
 /// The engine's own limit on connections that never say `hello`.
 pub(crate) const KILL_UNAUTHENTICATED: Kill = Kill {
     code: 1008,
-    reason: "no hello in time",
+    reason: "no welcome within 30 seconds",
 };
 /// The oldest unauthenticated connection makes room for a new one.
 pub(crate) const KILL_EVICTED: Kill = Kill {
@@ -171,6 +172,7 @@ pub(crate) struct Shared {
     pub events: broadcast::Sender<EngineEvent>,
     pairing: Mutex<Pairing>,
     conns: Mutex<ConnTable>,
+    tasks: Mutex<TaskStore>,
     next_id: AtomicU64,
 }
 
@@ -188,6 +190,7 @@ impl Shared {
         port: u16,
         app_version: String,
         pairing: Pairing,
+        tasks: TaskStore,
         events: broadcast::Sender<EngineEvent>,
     ) -> Self {
         Self {
@@ -198,8 +201,13 @@ impl Shared {
             events,
             pairing: Mutex::new(pairing),
             conns: Mutex::new(ConnTable::default()),
+            tasks: Mutex::new(tasks),
             next_id: AtomicU64::new(1),
         }
+    }
+
+    pub(crate) fn task_store(&self) -> MutexGuard<'_, TaskStore> {
+        lock(&self.tasks)
     }
 
     pub(crate) fn now(&self) -> Duration {

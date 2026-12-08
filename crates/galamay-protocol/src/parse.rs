@@ -66,6 +66,11 @@ pub const MAX_CALLS: usize = 50;
 /// Largest length of a call id, in characters (section 4, `id`).
 pub const MAX_CALL_ID_CHARS: usize = 32;
 
+/// Largest length of a tool name, in characters (section 4, `tool`). A
+/// longer name makes the reply malformed, so a tool name has a fixed
+/// largest size everywhere it is shown (section 3, "Frame size").
+pub const MAX_TOOL_CHARS: usize = 64;
+
 /// A call id: 1 to 32 characters from `A-Z a-z 0-9 _ -` (section 4, `id`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CallId(String);
@@ -201,6 +206,9 @@ pub enum Malformed {
     MissingTool(usize),
     /// The call at this position has a `tool` that is not a string.
     ToolNotString(usize),
+    /// The call at this position has a `tool` longer than
+    /// [`MAX_TOOL_CHARS`] characters.
+    ToolTooLong(usize),
     /// The call at this position has an invalid `id`.
     InvalidId(usize),
     /// Two calls share this id (after default ids are given).
@@ -238,6 +246,10 @@ impl fmt::Display for Malformed {
             Self::CallNotObject(i) => write!(f, "call {i} is not an object"),
             Self::MissingTool(i) => write!(f, "call {i} has no \"tool\""),
             Self::ToolNotString(i) => write!(f, "\"tool\" of call {i} is not a string"),
+            Self::ToolTooLong(i) => write!(
+                f,
+                "\"tool\" of call {i} is longer than {MAX_TOOL_CHARS} characters"
+            ),
             Self::InvalidId(i) => write!(
                 f,
                 "\"id\" of call {i} must be 1 to 32 characters from A-Z a-z 0-9 _ -"
@@ -649,6 +661,9 @@ fn call_from_value(position: usize, raw: Value) -> Result<Call, Malformed> {
     };
     let tool = match obj.remove("tool") {
         None => return Err(Malformed::MissingTool(position)),
+        Some(Value::String(tool)) if tool.chars().count() > MAX_TOOL_CHARS => {
+            return Err(Malformed::ToolTooLong(position));
+        }
         Some(Value::String(tool)) => tool,
         Some(_) => return Err(Malformed::ToolNotString(position)),
     };
@@ -1476,6 +1491,36 @@ mod tests {
         };
         assert_eq!(calls(&make(50)).len(), 50);
         assert_eq!(malformed(&make(51)), Malformed::TooManyCalls(51));
+    }
+
+    #[test]
+    fn a_tool_name_of_64_characters_is_read_and_65_are_malformed() {
+        // Counted in characters, not bytes: 4-byte characters count once.
+        let make = |name: String| {
+            fenced(
+                "galamay",
+                &format!(
+                    r#"{{"calls":[{{"tool":"fs.stat"}},{{"tool":{}}}]}}"#,
+                    Value::String(name)
+                ),
+            )
+        };
+        let fits = "\u{1D11E}".repeat(MAX_TOOL_CHARS);
+        assert_eq!(calls(&make(fits.clone()))[1].tool, fits);
+        assert_eq!(
+            malformed(&make("a".repeat(MAX_TOOL_CHARS + 1))),
+            Malformed::ToolTooLong(2)
+        );
+        assert_eq!(
+            Malformed::ToolTooLong(2).to_string(),
+            "\"tool\" of call 2 is longer than 64 characters"
+        );
+        // The shorthand form is checked the same way.
+        let one = format!(r#"{{"tool":"{}"}}"#, "b".repeat(65));
+        assert_eq!(
+            malformed(&fenced("galamay", &one)),
+            Malformed::ToolTooLong(1)
+        );
     }
 
     #[test]

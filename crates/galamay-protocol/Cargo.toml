@@ -9,8 +9,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+hmac = "0.13.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+sha2 = "0.11"
 thiserror = "2.0.21"
 
 [dev-dependencies]

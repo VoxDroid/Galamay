@@ -2,16 +2,18 @@
 //! extension to the file tools.
 //!
 //! It implements sections 2, 5 and 9 of `docs/protocol.md` on top of
-//! `galamay-protocol` (wire types, parser, chat text) and `galamay-node`
-//! (scopes, tools, journal, undo):
+//! `galamay-protocol` (wire types, keys and proofs, parser, chat text) and
+//! `galamay-node` (scopes, tools, journal, undo):
 //!
 //! - The **link server** ([`link`]): a WebSocket server on `127.0.0.1`,
 //!   ports 47615 to 47624, with the upgrade checks, frame rules, the
-//!   pre-`hello` rule, the JSON keepalive, the 60-second idle drop and
-//!   pairing.
+//!   pairing and session exchanges (two-way proofs; nothing else before
+//!   `welcome`), the JSON keepalive and the 60-second idle drop.
 //! - The **harness** (the private `core` module): per-tab chat state and the task
-//!   lifecycle: steps, approvals, cards, format errors, the step limit,
-//!   delivery retry, held messages, connection loss, stop and undo.
+//!   lifecycle: steps, approvals bound to their previews, cards, format
+//!   errors (including replies too large), the step limit, delivery retry,
+//!   held messages, connection loss, stop and undo, and the task record
+//!   that keeps goals and states across a restart.
 //! - The **API** ([`Engine`]): start and stop, pairing, scopes, tasks and
 //!   journal, undo, approvals and a stream of [`EngineEvent`]s for the
 //!   desktop app. The `galamayd` binary exposes the same API as
@@ -26,11 +28,13 @@ mod core;
 mod engine;
 mod error;
 mod events;
+mod frames;
 pub mod link;
 mod mapping;
 mod pairing;
 mod secure;
 mod shared;
+mod taskstore;
 
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use config::{
@@ -42,11 +46,22 @@ pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
 pub use events::EngineEvent;
 pub use pairing::{PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_WRONG};
+pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 
-/// Re-exports of the node types the API uses.
+/// Re-exports of the node types that appear in the API: in [`Engine`]'s
+/// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].
 pub use galamay_node::{
-    Access, JournalEntry, NodeOptions, RecoveryReport, Scope, StepStatus, TaskInfo, UndoFailure,
-    UndoReport,
+    Access, Checkpoint, CheckpointHook, FolderContents as NodeFolderContents, JournalEntry,
+    NodeError, NodeOptions, RecoveredStep, RecoveryReport, Scope, StepStatus, TaskInfo,
+    UndoFailure, UndoReport,
 };
-/// Re-export of the wire's approval memory type, used by [`Engine::decide`].
-pub use galamay_protocol::wire::Remember;
+/// Re-exports of the wire types that appear in the API: approvals and their
+/// decisions, cards and task states.
+pub use galamay_protocol::wire::{
+    Bytes32, CallPreview, Card, CardDetail, CardStatus, DecidedCall, DetailKind, Effect, EffectOp,
+    FolderContents, PathStyle, Remember, Risk, TabId, TaskState,
+};
+
+// The node sizes every result body to the length at which section 5 cuts a
+// body, so nothing it returns is ever cut. The two limits must not drift.
+const _: () = assert!(galamay_node::RESULT_BODY_CHARS == galamay_protocol::text::MAX_BODY_CHARS);

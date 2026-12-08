@@ -1,11 +1,15 @@
 //! Mapping between the node's plans and outcomes and the wire's cards,
 //! previews and result blocks (sections 3 and 5).
 
-use galamay_node::{Effect as NodeEffect, Kind, Outcome, Planned, Status, Verdict};
+use galamay_node::{
+    Effect as NodeEffect, FolderContents as NodeContents, Kind, Outcome, Planned, Status, Verdict,
+};
+use galamay_protocol::auth;
 use galamay_protocol::parse::Call;
 use galamay_protocol::text::{ResultStatus, ToolResult, results_message};
 use galamay_protocol::wire::{
-    CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp, Risk,
+    Bytes32, CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp,
+    FolderContents, Risk,
 };
 
 /// Longest card detail text, in characters. Cards go to the side panel,
@@ -77,10 +81,34 @@ pub(crate) fn effect(e: &NodeEffect) -> Option<Effect> {
     }
 }
 
-/// The approval preview of a planned call. `None` when the plan cannot be
-/// shown faithfully (no risk, or an effect without a wire form); such a call
-/// is never offered and never runs (fail closed).
-pub(crate) fn preview(p: &Planned) -> Option<CallPreview> {
+/// The node's folder contents as the wire carries them: unchanged.
+pub(crate) fn contents(c: &NodeContents) -> FolderContents {
+    FolderContents {
+        files: c.files,
+        folders: c.folders,
+        bytes: c.bytes,
+        sample: c.sample.clone(),
+        more: c.more,
+        complete: c.complete,
+    }
+}
+
+/// The preview token of section 3: SHA-256 over the label, the card id and
+/// the preview's other fields as compact JSON in field order. Two previews
+/// that differ in anything shown have different tokens; the same call in a
+/// later step has another card id, so another token.
+pub(crate) fn preview_token(card_id: &str, p: &CallPreview) -> Option<Bytes32> {
+    let mut unsigned = p.clone();
+    unsigned.preview = Bytes32::new([0; 32]);
+    let fields = serde_json::to_vec(&unsigned).ok()?;
+    Some(Bytes32::new(auth::preview_digest(card_id, &fields)))
+}
+
+/// The approval preview of a planned call, with its preview token for
+/// `card_id`. `None` when the plan cannot be shown faithfully (no risk, an
+/// effect without a wire form, or texts beyond the frame-size limits of
+/// section 3); such a call is never offered and never runs (fail closed).
+pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
     if p.verdict != Verdict::NeedsApproval {
         return None;
     }
@@ -89,7 +117,7 @@ pub(crate) fn preview(p: &Planned) -> Option<CallPreview> {
     if effects.is_empty() {
         return None;
     }
-    Some(CallPreview {
+    let mut pv = CallPreview {
         call_id: p.call_id.clone(),
         tool: p.tool.clone(),
         summary: clip(&p.summary, MAX_SUMMARY_CHARS),
@@ -97,7 +125,16 @@ pub(crate) fn preview(p: &Planned) -> Option<CallPreview> {
         reversible: p.reversible,
         reason: clip(&p.reason, MAX_DETAIL_CHARS),
         effects,
-    })
+        preview: Bytes32::new([0; 32]),
+        contents: p.contents.as_ref().map(contents),
+    };
+    // Within the limits every approval frame is sized from (section 3,
+    // "Frame size"); a preview beyond them is not offered.
+    if !crate::frames::preview_fits(&pv) {
+        return None;
+    }
+    pv.preview = preview_token(card_id, &pv)?;
+    Some(pv)
 }
 
 /// The card status for a plan verdict.
@@ -216,6 +253,7 @@ mod tests {
             reversible: true,
             summary: "Move a to b".into(),
             effects,
+            contents: None,
         }
     }
 
@@ -313,29 +351,90 @@ mod tests {
             Some(Kind::Write),
             vec![eff("move", Some("C:/a"), Some("C:/b"))],
         );
-        let p = preview(&ok).unwrap();
+        let p = preview(&ok, "t1:1:c1").unwrap();
         assert_eq!(p.risk, Risk::Write);
         assert_eq!(p.effects.len(), 1);
+        assert_eq!(p.contents, None);
         let read = planned(
             Verdict::NeedsApproval,
             Some(Kind::Read),
             vec![eff("move", Some("C:/a"), Some("C:/b"))],
         );
-        assert!(preview(&read).is_none());
+        assert!(preview(&read, "t1:1:c1").is_none());
         let none = planned(Verdict::NeedsApproval, Some(Kind::Write), vec![]);
-        assert!(preview(&none).is_none());
+        assert!(preview(&none, "t1:1:c1").is_none());
         let bad = planned(
             Verdict::NeedsApproval,
             Some(Kind::Delete),
             vec![eff("shred", Some("C:/a"), None)],
         );
-        assert!(preview(&bad).is_none());
+        assert!(preview(&bad, "t1:1:c1").is_none());
         let allowed = planned(
             Verdict::Allowed,
             Some(Kind::Write),
             vec![eff("move", Some("C:/a"), Some("C:/b"))],
         );
-        assert!(preview(&allowed).is_none());
+        assert!(preview(&allowed, "t1:1:c1").is_none());
+    }
+
+    fn folder() -> NodeContents {
+        NodeContents {
+            files: 4,
+            folders: 1,
+            bytes: 1300,
+            sample: vec!["a/".into(), "a/\\u{202E}b.txt".into()],
+            more: 3,
+            complete: true,
+        }
+    }
+
+    #[test]
+    fn folder_contents_are_carried_unchanged() {
+        let mut p = planned(
+            Verdict::NeedsApproval,
+            Some(Kind::Delete),
+            vec![eff("delete", Some("C:/a"), None)],
+        );
+        p.contents = Some(folder());
+        let pv = preview(&p, "t1:1:c1").unwrap();
+        let c = pv.contents.clone().unwrap();
+        assert_eq!(
+            (c.files, c.folders, c.bytes, c.more, c.complete),
+            (4, 1, 1300, 3, true)
+        );
+        assert_eq!(c.sample, folder().sample);
+        // The node's own serde form and the wire's are the same JSON.
+        assert_eq!(
+            serde_json::to_value(&c).unwrap(),
+            serde_json::to_value(folder()).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_preview_token_names_everything_shown_and_the_card() {
+        let mut p = planned(
+            Verdict::NeedsApproval,
+            Some(Kind::Delete),
+            vec![eff("delete", Some("C:/a"), None)],
+        );
+        p.contents = Some(folder());
+        let base = preview(&p, "t1:1:c1").unwrap();
+        assert_eq!(preview(&p, "t1:1:c1").unwrap().preview, base.preview);
+        assert_ne!(preview(&p, "t1:2:c1").unwrap().preview, base.preview);
+        let mut changed = p.clone();
+        changed.summary = "Delete b".into();
+        assert_ne!(preview(&changed, "t1:1:c1").unwrap().preview, base.preview);
+        let mut changed = p.clone();
+        changed.contents.as_mut().unwrap().files = 5;
+        assert_ne!(preview(&changed, "t1:1:c1").unwrap().preview, base.preview);
+        let mut changed = p.clone();
+        changed.effects = vec![eff("delete", Some("C:/b"), None)];
+        assert_ne!(preview(&changed, "t1:1:c1").unwrap().preview, base.preview);
+        assert_eq!(
+            preview_token("t1:1:c1", &base).unwrap(),
+            base.preview,
+            "the token does not depend on the token field itself"
+        );
     }
 
     #[test]

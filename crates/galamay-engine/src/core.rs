@@ -23,11 +23,11 @@ use galamay_node::{
     Status, StepStatus, UndoReport, Verdict,
 };
 use galamay_protocol::parse::{Call, ParseOutcome, parse_reply};
-use galamay_protocol::text::format_error_message;
+use galamay_protocol::text::{format_error_message, reply_too_large_message};
 use galamay_protocol::wire::{
-    AdapterState, CallPreview, Card, CardStatus, DetailKind, EngineMessage, Envelope, ErrorCode,
-    ExtensionMessage, MessageId, Remember, TabId, TaskState, UndoFailure as WireUndoFailure,
-    encode,
+    AdapterState, CallPreview, Card, CardStatus, DecidedCall, DetailKind, EngineMessage, Envelope,
+    ErrorCode, ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, TabId,
+    TaskState, WireMessage as _, utf16_len,
 };
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -38,6 +38,7 @@ use crate::config::{
 };
 use crate::error::EngineError;
 use crate::events::EngineEvent;
+use crate::frames;
 use crate::mapping::{self, clip};
 use crate::secure::{new_task_id, sha256};
 use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
@@ -53,8 +54,6 @@ const MAX_TABS: usize = 256;
 const MAX_ENDED_TASKS: usize = 200;
 /// Most cards kept per task.
 const MAX_CARDS: usize = 2000;
-/// Cards per `cards` message.
-const CARDS_PER_MESSAGE: usize = 50;
 
 /// A task that is not ended, as the UI sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -102,6 +101,8 @@ pub struct EngineStatus {
     pub pairing_open: bool,
     /// Tasks that are not ended.
     pub open_tasks: usize,
+    /// How this system writes paths, as in `welcome.path_style`.
+    pub path_style: PathStyle,
 }
 
 /// How to answer an undo.
@@ -113,7 +114,7 @@ pub(crate) enum UndoReply {
 pub(crate) enum Api {
     Decide {
         task: String,
-        call_ids: Vec<String>,
+        calls: Vec<DecidedCall>,
         allow: bool,
         remember: Remember,
         reply: oneshot::Sender<Result<(), EngineError>>,
@@ -351,7 +352,7 @@ struct Session {
 }
 
 const STEP_LIMIT_REASON: &str = "The task reached 40 steps. Send a message in the chat to let it go on; the count starts again.";
-const FORMAT_LIMIT_REASON: &str = "The AI sent two tool calls in a row that could not be read. Send a message in the chat to let it go on.";
+const FORMAT_LIMIT_REASON: &str = "The AI sent two replies in a row that Galamay could not read (malformed tool calls, or replies too large). Send a message in the chat to let it go on.";
 const PAGE_LEFT_REASON: &str = "The page reloaded or closed while Galamay was typing, so its message may or may not be in the chat. Check the chat, then send a message to let the task go on.";
 const NEW_CHAT_REASON: &str = "A new conversation started in this chat tab.";
 const TAB_LOST_REASON: &str = "The chat tab did not come back within 10 minutes after the connection to the extension was lost.";
@@ -422,6 +423,9 @@ impl Core {
             }
         }
         while self.jobs.join_next().await.is_some() {}
+        // An orderly stop: open tasks are recorded as stopped (section 9,
+        // "Engine restart").
+        self.shared.task_store().close_open();
         if let Some(done) = done {
             let _ = done.send(());
         }
@@ -439,7 +443,17 @@ impl Core {
     fn send(&mut self, message: EngineMessage) -> Option<String> {
         let session = self.session.as_ref()?;
         let id = self.shared.msg_id()?;
-        let text = encode(&Envelope::new(id.clone(), message)).ok()?;
+        let kind = message.type_name();
+        let text = match frames::encode_checked(Envelope::new(id.clone(), message)) {
+            Ok(text) => text,
+            Err(len) => {
+                // Ruled out by the limits of section 3, "Frame size".
+                self.shared.emit(EngineEvent::Warning {
+                    message: frames::too_large_warning(kind, len),
+                });
+                return None;
+            }
+        };
         if session.tx.try_send(Outbound::Text(text)).is_err() {
             // The extension does not read: drop the session; it reconnects.
             let conn = session.conn;
@@ -475,12 +489,8 @@ impl Core {
             tab,
             cards: cards.clone(),
         });
-        for chunk in cards.chunks(CARDS_PER_MESSAGE) {
-            let _ = self.send(EngineMessage::Cards {
-                tab,
-                task: task_id.to_owned(),
-                cards: chunk.to_vec(),
-            });
+        for message in frames::card_messages(tab, task_id, &cards) {
+            let _ = self.send(message);
         }
     }
 
@@ -495,6 +505,7 @@ impl Core {
         task.state = state;
         task.reason = reason.clone();
         let (tab, goal) = (task.tab, task.goal.clone());
+        self.record_task(task_id, tab, &goal, state, reason.as_deref());
         if was == TaskState::WaitingApproval && state != TaskState::WaitingApproval {
             self.shared.emit(EngineEvent::ApprovalClosed {
                 task: task_id.to_owned(),
@@ -513,6 +524,25 @@ impl Core {
             state,
             reason,
         });
+    }
+
+    /// Writes a task's goal and state to the task record (section 9,
+    /// "Engine restart").
+    fn record_task(
+        &self,
+        task_id: &str,
+        tab: TabId,
+        goal: &str,
+        state: TaskState,
+        reason: Option<&str>,
+    ) {
+        let warning = self
+            .shared
+            .task_store()
+            .record(task_id, tab, goal, state, reason);
+        if let Some(message) = warning {
+            self.shared.emit(EngineEvent::Warning { message });
+        }
     }
 
     fn undecided_previews(task: &Task) -> Vec<CallPreview> {
@@ -542,11 +572,13 @@ impl Core {
             tab,
             calls: calls.clone(),
         });
-        let _ = self.send(EngineMessage::Approval {
-            tab,
-            task: task_id.to_owned(),
-            calls,
-        });
+        // One message, or numbered parts sent one right after another when
+        // the calls do not fit one frame (section 3, "Frame size").
+        for message in frames::approval_messages(tab, task_id, &calls) {
+            if self.send(message).is_none() {
+                break;
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -810,6 +842,7 @@ impl Core {
         if let Some(t) = self.tabs.get_mut(&tab_id) {
             t.open_task = Some(id.clone());
         }
+        self.record_task(&id, tab_id, &goal, TaskState::Running, None);
         self.shared.emit(EngineEvent::Task {
             task: id.clone(),
             tab: tab_id,
@@ -870,9 +903,18 @@ impl Core {
         tab_id: TabId,
         chat: &str,
         turn: u64,
-        text: &str,
+        reply: Result<&str, Oversize>,
         complete: bool,
     ) {
+        // A text over the limit is handled as if the extension had sent
+        // `oversize` (section 3, "Reply size").
+        let reply = match reply {
+            Ok(text) if utf16_len(text) > MAX_REPLY_CHARS => Err(Oversize {
+                chars: utf16_len(text),
+                limit: MAX_REPLY_CHARS,
+            }),
+            other => other,
+        };
         let now = self.now();
         let Some(tab) = self.tabs.get_mut(&tab_id).filter(|t| !t.closed) else {
             self.reply_error(
@@ -898,10 +940,11 @@ impl Core {
         tab.touched = now;
         tab.lost_since = None;
         let chat = chat.to_owned();
-        if !tab
-            .replies
-            .insert((chat.clone(), turn, sha256(text.as_bytes()), complete))
-        {
+        let digest = match reply {
+            Ok(text) => sha256(text.as_bytes()),
+            Err(o) => sha256(format!("oversize {} {}", o.chars, o.limit).as_bytes()),
+        };
+        if !tab.replies.insert((chat.clone(), turn, digest, complete)) {
             self.shared.emit(EngineEvent::ReplyIgnored {
                 tab: tab_id,
                 turn,
@@ -909,8 +952,6 @@ impl Core {
             });
             return;
         }
-        let outcome = parse_reply(text, complete);
-
         // A reply while results wait for their delivery means they reached
         // the chat: the AI answered them.
         if let Some(task_id) = tab.open_task.clone() {
@@ -922,6 +963,15 @@ impl Core {
                 self.send_delivered(&task_id);
             }
         }
+
+        let text = match reply {
+            Ok(text) => text,
+            Err(o) => {
+                self.on_reply_too_large(re, tab_id, turn, o);
+                return;
+            }
+        };
+        let outcome = parse_reply(text, complete);
 
         match outcome {
             ParseOutcome::None => {
@@ -972,6 +1022,30 @@ impl Core {
                 self.start_step(&task_id, batch.calls);
             }
         }
+    }
+
+    /// A reply too large to read (section 3, "Reply size"): nothing of it
+    /// runs; the AI is told with the "reply too large" message of section 5,
+    /// which counts as a format error.
+    fn on_reply_too_large(&mut self, re: &MessageId, tab_id: TabId, turn: u64, o: Oversize) {
+        self.shared.emit(EngineEvent::ReplyTooLarge {
+            tab: tab_id,
+            turn,
+            chars: o.chars,
+            limit: MAX_REPLY_CHARS,
+        });
+        let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
+            return;
+        };
+        let Some(task) = self.tasks.get_mut(&task_id) else {
+            return;
+        };
+        task.format_errors += 1;
+        if task.format_errors >= MAX_FORMAT_ERRORS {
+            task.pause_after_send = Some(FORMAT_LIMIT_REASON.to_owned());
+        }
+        // The engine states its own limit, whatever the extension sent.
+        self.queue_send(&task_id, reply_too_large_message(o.chars, MAX_REPLY_CHARS));
     }
 
     fn start_step(&mut self, task_id: &str, calls: Vec<Call>) {
@@ -1080,7 +1154,7 @@ impl Core {
             } else {
                 match p.verdict {
                     Verdict::Blocked => blocked_before = true,
-                    Verdict::NeedsApproval => match mapping::preview(&p) {
+                    Verdict::NeedsApproval => match mapping::preview(&p, &c.card_id) {
                         Some(pv) => {
                             c.preview = Some(pv);
                             c.offered = true;
@@ -1175,10 +1249,14 @@ impl Core {
         self.set_state(task_id, TaskState::Running, None);
     }
 
+    /// Decides calls, each named with the preview token it was offered with
+    /// (section 9, "Approval"). Every check passes before anything is
+    /// decided: an unknown or repeated call, a call not waiting, or a token
+    /// that differs from the offered one decides nothing.
     fn decide(
         &mut self,
         task_id: &str,
-        call_ids: &[String],
+        calls: &[DecidedCall],
         allow: bool,
         remember: Remember,
     ) -> Result<(), EngineError> {
@@ -1194,25 +1272,35 @@ impl Core {
                 "No approval is open for this task.".into(),
             ));
         };
-        if call_ids.is_empty() {
+        if calls.is_empty() {
             return Err(EngineError::Refused("The decision names no call.".into()));
         }
         let mut seen = HashSet::new();
-        for id in call_ids {
+        let mut mismatch = None;
+        for d in calls {
             let open = batch
                 .calls
                 .iter()
-                .any(|c| c.call.id.as_str() == id && c.offered && c.decision.is_none());
-            if !seen.insert(id.as_str()) || !open {
+                .find(|c| c.call.id.as_str() == d.call_id && c.offered && c.decision.is_none());
+            let Some(open) = open.filter(|_| seen.insert(d.call_id.as_str())) else {
                 return Err(EngineError::Refused(format!(
                     "Call `{}` is not waiting for a decision in this task.",
-                    clip(id, 40)
+                    clip(&d.call_id, 40)
                 )));
+            };
+            let offered = open.preview.as_ref().map(|p| p.preview);
+            if offered != Some(d.preview) && mismatch.is_none() {
+                mismatch = Some(d.call_id.clone());
             }
+        }
+        if let Some(call_id) = mismatch {
+            return Err(EngineError::PreviewMismatch {
+                call_id: clip(&call_id, 40),
+            });
         }
         let mut ids = Vec::new();
         for c in batch.calls.iter_mut() {
-            if call_ids.iter().any(|id| id == c.call.id.as_str()) {
+            if calls.iter().any(|d| d.call_id == c.call.id.as_str()) {
                 c.decision = Some((allow, remember));
                 ids.push(c.card_id.clone());
             }
@@ -1608,19 +1696,15 @@ impl Core {
             }
             UndoReply::Wire(re) => match outcome {
                 Ok(report) => {
+                    // At most 100 failures, shortened; the rest counted
+                    // (section 3, "Frame size").
+                    let (failed, more_failed) = frames::undo_failures(report.failed);
                     let _ = self.send(EngineMessage::UndoReport {
                         re,
                         task: report.task,
                         restored: u64::from(report.restored),
-                        failed: report
-                            .failed
-                            .into_iter()
-                            .map(|f| WireUndoFailure {
-                                step: u64::from(f.step),
-                                path: f.path,
-                                reason: f.reason,
-                            })
-                            .collect(),
+                        failed,
+                        more_failed,
                     });
                 }
                 Err(e) => {
@@ -1716,8 +1800,17 @@ impl Core {
                 chat,
                 turn,
                 text,
+                oversize,
                 complete,
-            } => self.on_assistant_done(&re, tab, &chat, turn.get(), &text, complete),
+            } => {
+                // `decode` guarantees exactly one of the two.
+                let reply = match (&text, oversize) {
+                    (Some(t), _) => Ok(t.as_str()),
+                    (None, Some(o)) => Err(o),
+                    (None, None) => return,
+                };
+                self.on_assistant_done(&re, tab, &chat, turn.get(), reply, complete);
+            }
             ExtensionMessage::Delivery {
                 re: target,
                 ok,
@@ -1727,13 +1820,14 @@ impl Core {
             }
             ExtensionMessage::Decision {
                 task,
-                call_ids,
+                calls,
                 allow,
                 remember,
             } => {
-                if let Err(e) = self.decide(&task, &call_ids, allow, remember) {
+                if let Err(e) = self.decide(&task, &calls, allow, remember) {
                     let code = match e {
                         EngineError::UnknownTask(_) => ErrorCode::UnknownTask,
+                        EngineError::PreviewMismatch { .. } => ErrorCode::PreviewMismatch,
                         _ => ErrorCode::BadMessage,
                     };
                     self.reply_error(&re, code, e.to_string());
@@ -1761,7 +1855,9 @@ impl Core {
             }
             // Answered by the connection itself.
             ExtensionMessage::Pair { .. }
+            | ExtensionMessage::PairProof { .. }
             | ExtensionMessage::Hello { .. }
+            | ExtensionMessage::Prove { .. }
             | ExtensionMessage::Ping {} => {}
         }
     }
@@ -1770,12 +1866,12 @@ impl Core {
         match api {
             Api::Decide {
                 task,
-                call_ids,
+                calls,
                 allow,
                 remember,
                 reply,
             } => {
-                let r = self.decide(&task, &call_ids, allow, remember);
+                let r = self.decide(&task, &calls, allow, remember);
                 let _ = reply.send(r);
             }
             Api::StopTask { task, reply } => {
@@ -1842,6 +1938,7 @@ impl Core {
                     paired_origin,
                     pairing_open,
                     open_tasks: self.tasks.values().filter(|t| !t.ended()).count(),
+                    path_style: PathStyle::native(),
                 });
             }
             Api::CloseAll { why, reply } => {
@@ -2116,6 +2213,7 @@ mod tests {
                     to: to.map(Into::into),
                 })
                 .collect(),
+            contents: None,
         }
     }
 

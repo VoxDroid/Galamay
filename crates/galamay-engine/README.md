@@ -17,10 +17,13 @@ The crate has two faces:
 ```rust
 let mut cfg = EngineConfig::new(data_dir);   // ports 47615..=47624, system clock
 let engine = Engine::start(cfg).await?;      // opens the node (runs its recovery), binds 127.0.0.1
+let report = engine.recovery();              // what the node's recovery found at start
+let warnings = engine.start_warnings();      // warnings from the start
 let code = engine.start_pairing()?;          // six digits, 120 seconds, one use
 let mut events = engine.subscribe();         // EngineEvent stream
 engine.add_scope("C:/Users/me/Downloads", Access::ReadWrite).await?;
-engine.decide(&task, vec!["c1".into()], true, Remember::Once).await?;
+// `preview` is the token of the approval the user saw (CallPreview::preview).
+engine.decide(&task, vec![DecidedCall { call_id: "c1".into(), preview }], true, Remember::Once).await?;
 engine.undo(&task, None).await?;
 engine.stop().await;                         // releases the data folder
 ```
@@ -29,17 +32,19 @@ engine.stop().await;                         // releases the data folder
 | --- | --- |
 | `Engine::start(EngineConfig)` | Opens the node on the data folder, loads the pairing record, binds `127.0.0.1` and serves. |
 | `port()` | The port the link listens on. |
+| `path_style()` | `PathStyle::Windows` or `PathStyle::Posix`: how this system writes paths, the value the engine sends in `welcome.path_style`. For display only. Also in `status()`. |
 | `recovery()` | What the node's recovery found at start. |
-| `start_warnings()` | Warnings from the start, such as a damaged pairing record. |
-| `subscribe()` | A new receiver of `EngineEvent`s. |
+| `start_warnings()` | Warnings from the start: a damaged pairing record, a pairing record from an earlier version (the extension must pair again), a damaged task record. |
+| `subscribe()` | A new receiver of `EngineEvent`s. Events emitted before the call are not delivered. |
 | `status()` | Port, whether the extension is connected (and its version), the paired origin, whether a code is active, the number of open tasks. |
 | `start_pairing()` / `cancel_pairing()` | Opens a new code (voiding any earlier one) / voids it. |
 | `unpair()` | Forgets the paired extension and closes every connection. |
-| `scopes()`, `add_scope(path, access)`, `remove_scope(path)` | Granted folders. A change sends the instruction block again to every chat tab. |
-| `tasks()`, `journal(task)` | Tasks and steps the journal knows, including tasks from before a restart. |
+| `scopes()`, `add_scope(path, access)`, `remove_scope(path)` | Granted folders. A change sends the instruction block again to every chat tab. A folder that would make the block longer than 100,000 characters is not granted (`EngineError::Refused`; earlier grants are unchanged). |
+| `tasks()` | `TaskSummary` for every task, newest first: id, goal, latest state and reason, tab, start and update times (milliseconds), and the journal's `TaskInfo` when the journal has the task. Goal and state come from the task record and survive a restart. |
+| `journal(task)` | The task's journal entries. |
 | `live_tasks()` | Tasks that are not ended, with state, goal and step count. |
-| `pending_approvals()` | Calls waiting for a decision, per task. |
-| `decide(task, call_ids, allow, remember)` | Approves or denies calls, exactly like the extension's `decision`. |
+| `pending_approvals()` | Calls waiting for a decision, per task; each `CallPreview` carries its `preview` token and, for a folder, its `contents`. |
+| `decide(task, calls, allow, remember)` | Approves or denies calls, exactly like the extension's `decision`. `calls` are `DecidedCall { call_id, preview }`; a preview that is not the one of the call now waiting gives `EngineError::PreviewMismatch` and decides nothing. |
 | `stop_task(task)` | Like the extension's stop button. |
 | `undo(task, step)` | Undoes a task or one step; an open task is stopped first. |
 | `stop()` | Closes the listener and every connection, lets a running call finish, releases the node. |
@@ -48,6 +53,30 @@ engine.stop().await;                         // releases the data folder
 `Some(p)` uses `p`, `Some(0)` lets the system choose), the clock (`SystemClock`
 or `ManualClock` for tests), the real-time tick on which deadlines are checked,
 the `Limits`, the node's options and the version reported in `welcome`.
+
+**Start events.** Node recovery and start warnings happen inside
+`Engine::start`, before anyone can call `subscribe()`, so they never arrive as
+`EngineEvent::Recovered` or `EngineEvent::Warning` on a receiver. Read them
+with `recovery()` and `start_warnings()` after the start. (`galamayd` prints
+them as `recovered` and `warning` lines right after `listening`.)
+
+**Types.** The crate re-exports the node and wire types its public signatures
+use, so the desktop app needs no direct dependency on `galamay-node` or
+`galamay-protocol`: `Access`, `Checkpoint`, `CheckpointHook`, `JournalEntry`,
+`NodeError`, `NodeOptions`, `RecoveredStep`, `RecoveryReport`, `Scope`,
+`StepStatus`, `TaskInfo`, `UndoFailure`, `UndoReport`, the node's
+`FolderContents` as `NodeFolderContents`, and `Bytes32`, `CallPreview`,
+`Card`, `CardDetail`, `CardStatus`, `DecidedCall`, `DetailKind`, `Effect`,
+`EffectOp`, `FolderContents`, `PathStyle`, `Remember`, `Risk`, `TabId`,
+`TaskState`.
+
+**Files in the data folder.** `pairing.json` holds the paired origin and the
+link key (`docs/protocol.md` section 2). The link key lets anyone who reads it
+act as the extension, so the file is as sensitive as the token; it does not
+reveal the token. `engine-tasks.jsonl` is the task record: one line per
+change of a task's state, compacted at start to the latest line of the newest
+1000 tasks. A task that was open when the engine last stopped is recorded as
+`stopped` after an orderly stop and as `failed` after a crash.
 
 ## galamayd
 
@@ -87,6 +116,7 @@ Then the engine's events, as they happen:
 | `approval_closed` | `task` |
 | `undo_report` | `task`, `restored`, `failed` |
 | `reply_ignored` | `tab`, `turn`, `reason` |
+| `reply_too_large` | `tab`, `turn`, `chars`, `limit` (UTF-16 code units; the reply was not read, the AI was told, and it counts as a format error) |
 | `warning` | `message` |
 
 ### Commands
@@ -97,19 +127,19 @@ are refused.
 
 | Command | Fields | Result |
 | --- | --- | --- |
-| `status` | | `{port, connected, ext_version?, paired_origin?, pairing_open, open_tasks}` |
+| `status` | | `{port, connected, ext_version?, paired_origin?, pairing_open, open_tasks, path_style}`; `path_style` is `"windows"` or `"posix"`, the value sent in `welcome` |
 | `pair` | | answered with `{"event":"pairing_code","code":"123456","expires_in_secs":120}` instead of a reply |
 | `cancel_pairing` | | `true` if a code was active |
 | `unpair` | | `true` if an extension was paired |
 | `scopes` | | `[{path, access, added_at}]` |
 | `add_scope` | `path`, `access`: `"read"` or `"read_write"` | the new scope |
 | `remove_scope` | `path` | `true` if it was granted |
-| `tasks` | | the journal's tasks, newest first |
+| `tasks` | | `[{id, goal, state?, reason?, tab?, started_at, updated_at?, journal?}]`, newest first; times in milliseconds; `journal` is the journal's `{id, created_at, tainted, remembered, steps, done, undone}` |
 | `live_tasks` | | `[{task, tab, state, reason?, goal, steps}]` |
 | `journal` | `task` | the task's journal entries |
 | `undo` | `task`, `step` (optional) | `{task, restored, failed}` |
 | `approvals` | | `[{task, tab, calls}]` |
-| `decide` | `task`, `call_ids`, `allow`, `remember` (optional, `"once"` or `"task"`, default `"once"`) | `null` |
+| `decide` | `task`, `calls`: `[{call_id, preview}]` with each call's `preview` from `approval_pending` or `approvals`, `allow`, `remember` (optional, `"once"` or `"task"`, default `"once"`) | `null`; a wrong `preview` fails and decides nothing; the old `call_ids` field is refused |
 | `stop_task` | `task` | `null` |
 | `shutdown` | | `null`, then the engine stops |
 
@@ -147,10 +177,14 @@ details are noted.
 - **Second connection.** A newer authenticated session replaces the older
   one, which is closed with code 1000 ("replaced by a newer session").
 - **Connections.** At most 16 at once. At the limit the oldest connection that
-  has not said `hello` is closed with code 1013; authenticated sessions are
-  never closed to make room. A connection without a successful `hello` lives
-  at most 30 seconds (engine clock). The HTTP upgrade must arrive within 10
-  seconds and fit in 8 KiB.
+  has no session is closed with code 1013; authenticated sessions are never
+  closed to make room. A connection without a `welcome` lives at most 30
+  seconds (engine clock). The HTTP upgrade must arrive within 10 seconds and
+  fit in 8 KiB.
+- **Exchanges.** Before `welcome` only `ping`, `pair`, `pair_proof`, `hello`
+  and `prove` are read, each only in its place; anything else, or an exchange
+  message out of place, gets `bad_message` and code 1008. The engine sends its
+  proof first and gets nothing back unless the extension then proves itself.
 - **Rate.** A connection may send 400 messages in a burst and 200 per second
   on average; beyond that it is closed with code 1008.
 - **Pairing.** While an extension is paired, only its origin can open the
@@ -163,6 +197,15 @@ details are noted.
   `(tab, chat, turn, call id)`; keys of earlier chats are kept, so going back
   to an earlier conversation runs nothing twice.
 - **Card ids** are `<task>:<step>:<call id>`, so ids stay unique across steps.
+- **Frame size.** No message to the extension exceeds 1 MiB (`docs/protocol.md`
+  section 3, "Frame size"); the bounds are checked at compile time in
+  `src/frames.rs`. An approval whose calls do not fit one frame goes out as
+  numbered parts (`part`, `parts`); cards go out in as many `cards` messages
+  as needed; `undo_report` lists at most 100 failures plus `more_failed`
+  (the `undo_report` event on stdout and `Engine::undo` keep the full list).
+  A call whose preview is beyond the limits is blocked, not offered. A frame
+  over 1 MiB, which the limits rule out, is not sent and shows as a
+  `warning` event.
 - **Card statuses.** A call not run because an earlier call failed is
   `skipped`. A call not run because its task ended is `failed` with an
   explanation.

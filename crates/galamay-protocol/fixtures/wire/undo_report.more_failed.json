@@ -1,0 +1,13 @@
+{
+  "v": 2,
+  "type": "undo_report",
+  "id": "e9",
+  "re": "x11",
+  "task": "t1",
+  "restored": 0,
+  "failed": [
+    { "step": 1, "path": "C:/Users/me/Downloads/a.txt", "reason": "The file was changed after Galamay moved it." },
+    { "step": 2, "path": "C:/Users/me/Downloads/b.txt", "reason": "The file was changed after Galamay moved it." }
+  ],
+  "more_failed": 148
+}

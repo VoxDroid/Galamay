@@ -7,17 +7,18 @@
 //! 1 MiB.
 //!
 //! Each connection runs in its own task: a reader that decodes frames and a
-//! writer fed by a bounded queue. `ping`, `pair` and `hello` are answered by
-//! the connection itself; every other message of an open session goes to
-//! the core in order.
+//! writer fed by a bounded queue. `ping` and the messages of the pairing and
+//! session exchanges (`pair`, `pair_proof`, `hello`, `prove`) are answered by
+//! the connection itself, each only at its place; every other message goes
+//! to the core in order, and only after `welcome`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use galamay_protocol::wire::EngineMessage;
 use galamay_protocol::wire::{
-    Envelope, ErrorCode, ExtensionMessage, MAX_FRAME_BYTES, MessageId, decode, encode,
+    Bytes32, EngineMessage, Envelope, ErrorCode, ExtensionMessage, MAX_FRAME_BYTES, MessageId,
+    PathStyle, WireMessage as _, decode,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -32,7 +33,8 @@ use crate::config::IDLE_TIMEOUT;
 use crate::core::CoreMsg;
 use crate::events::EngineEvent;
 use crate::mapping::clip;
-use crate::pairing::{ClosedWhy, PairResult};
+use crate::pairing::{ClosedWhy, Exchange, PairResult};
+use crate::secure::new_nonce;
 use crate::shared::{KILL_SHUTDOWN, KILL_SLOW, Kill, Outbound, Shared};
 
 /// The only path the link serves (section 2).
@@ -283,13 +285,30 @@ enum Flow {
     Close(Kill),
 }
 
+/// Where a connection is in the exchanges of section 2.
+enum Stage {
+    /// No exchange open: `pair`, `hello` and `ping` are accepted.
+    Fresh,
+    /// `pair_challenge` sent; only `pair_proof` (or `ping`) may follow.
+    PairChallenged(Exchange),
+    /// `challenge` sent; only `prove` (or `ping`) may follow.
+    HelloChallenged { ex: Exchange, ext_version: String },
+    /// `welcome` sent: the session is open.
+    Authed,
+}
+
+const OUT_OF_PLACE: Kill = Kill {
+    code: CLOSE_POLICY,
+    reason: "message not allowed at this point of the exchange",
+};
+
 struct Conn {
     shared: Arc<Shared>,
     core_tx: mpsc::Sender<CoreMsg>,
     id: u64,
     origin: String,
     out: mpsc::Sender<Outbound>,
-    authed: bool,
+    stage: Stage,
 }
 
 impl Conn {
@@ -303,9 +322,16 @@ impl Conn {
         let Some(id) = self.shared.msg_id() else {
             return true;
         };
-        match encode(&Envelope::new(id, message)) {
+        let kind = message.type_name();
+        match crate::frames::encode_checked(Envelope::new(id, message)) {
             Ok(text) => self.push(Outbound::Text(text)),
-            Err(_) => true,
+            Err(len) => {
+                // Ruled out by the limits of section 3, "Frame size".
+                self.shared.emit(crate::events::EngineEvent::Warning {
+                    message: crate::frames::too_large_warning(kind, len),
+                });
+                true
+            }
         }
     }
 
@@ -330,10 +356,10 @@ impl Conn {
                 if !self.error(e.reply_to().cloned(), code, e.to_string()) {
                     return Flow::Close(KILL_SLOW);
                 }
-                if !self.authed {
+                if !self.authed() {
                     return Flow::Close(Kill {
                         code: CLOSE_POLICY,
-                        reason: "only hello, pair and ping are accepted before hello",
+                        reason: "message refused before welcome",
                     });
                 }
                 return Flow::Continue;
@@ -347,15 +373,15 @@ impl Conn {
                 }
                 Flow::Continue
             }
-            ExtensionMessage::Pair { code } => self.on_pair(id, &code),
-            ExtensionMessage::Hello { token, ext_version } => {
-                self.on_hello(id, &token, &ext_version).await
-            }
+            m @ (ExtensionMessage::Pair { .. }
+            | ExtensionMessage::PairProof { .. }
+            | ExtensionMessage::Hello { .. }
+            | ExtensionMessage::Prove { .. }) => self.on_exchange(id, m).await,
             other => {
-                if !self.authed {
+                if !self.authed() {
                     return Flow::Close(Kill {
                         code: CLOSE_POLICY,
-                        reason: "only hello, pair and ping are accepted before hello",
+                        reason: "only the pairing and session exchanges and ping are accepted before welcome",
                     });
                 }
                 let msg = CoreMsg::Frame {
@@ -370,18 +396,110 @@ impl Conn {
         }
     }
 
-    fn on_pair(&mut self, id: MessageId, code: &str) -> Flow {
+    fn authed(&self) -> bool {
+        matches!(self.stage, Stage::Authed)
+    }
+
+    fn keep(ok: bool) -> Flow {
+        if ok {
+            Flow::Continue
+        } else {
+            Flow::Close(KILL_SLOW)
+        }
+    }
+
+    /// A message of the pairing or session exchange (section 2). Each is
+    /// accepted only at its place; out of place before `welcome` it is
+    /// answered `bad_message` and the connection is closed, after `welcome`
+    /// it is only answered.
+    async fn on_exchange(&mut self, id: MessageId, m: ExtensionMessage) -> Flow {
+        let stage = std::mem::replace(&mut self.stage, Stage::Fresh);
+        match (stage, m) {
+            (Stage::Fresh, ExtensionMessage::Pair { nonce }) => self.on_pair(id, *nonce.bytes()),
+            (Stage::PairChallenged(ex), ExtensionMessage::PairProof { proof }) => {
+                self.on_pair_proof(id, &ex, proof.bytes())
+            }
+            (Stage::Fresh, ExtensionMessage::Hello { nonce, ext_version }) => {
+                self.on_hello(id, *nonce.bytes(), &ext_version)
+            }
+            (Stage::HelloChallenged { ex, ext_version }, ExtensionMessage::Prove { proof }) => {
+                self.on_prove(id, &ex, proof.bytes(), &ext_version).await
+            }
+            (Stage::Authed, m) => {
+                self.stage = Stage::Authed;
+                Self::keep(self.error(
+                    Some(id),
+                    ErrorCode::BadMessage,
+                    format!(
+                        "`{}` is not accepted once the session is open.",
+                        m.type_name()
+                    ),
+                ))
+            }
+            (_, m) => {
+                let _ = self.error(
+                    Some(id),
+                    ErrorCode::BadMessage,
+                    format!(
+                        "`{}` is not allowed at this point of the exchange.",
+                        m.type_name()
+                    ),
+                );
+                Flow::Close(OUT_OF_PLACE)
+            }
+        }
+    }
+
+    /// `pair`: is pairing open here? Nothing about the code is involved, so
+    /// this never counts as an attempt.
+    fn on_pair(&mut self, id: MessageId, ne: [u8; 32]) -> Flow {
         let now = self.shared.now();
-        let result = self.shared.pairing().attempt(code, &self.origin, now);
+        let query = self.shared.pairing().query(now);
+        if let Err(why) = query {
+            if why != ClosedWhy::NoneActive {
+                self.shared.emit(EngineEvent::PairingClosed {
+                    reason: why.message().into(),
+                });
+            }
+            return Self::keep(self.error(Some(id), ErrorCode::PairingClosed, why.message()));
+        }
+        let ng = match new_nonce() {
+            Ok(n) => n,
+            Err(e) => {
+                return Self::keep(self.error(
+                    Some(id),
+                    ErrorCode::Internal,
+                    format!("Pairing did not start: {e}"),
+                ));
+            }
+        };
+        self.stage = Stage::PairChallenged(Exchange {
+            port: self.shared.port,
+            ne,
+            ng,
+        });
+        Self::keep(self.send(EngineMessage::PairChallenge {
+            re: id,
+            nonce: Bytes32::new(ng),
+        }))
+    }
+
+    fn on_pair_proof(&mut self, id: MessageId, ex: &Exchange, proof: &[u8; 32]) -> Flow {
+        let now = self.shared.now();
+        let result = self.shared.pairing().attempt(proof, ex, &self.origin, now);
         let ok = match result {
-            Ok(PairResult::Paired { token }) => {
+            Ok(PairResult::Paired { token, proof }) => {
                 self.shared.emit(EngineEvent::Paired {
                     origin: self.origin.clone(),
                 });
                 self.shared.emit(EngineEvent::PairingClosed {
                     reason: "An extension paired.".into(),
                 });
-                self.send(EngineMessage::Paired { re: id, token })
+                self.send(EngineMessage::Paired {
+                    re: id,
+                    proof: Bytes32::new(proof),
+                    token,
+                })
             }
             Ok(PairResult::BadCode) => self.error(
                 Some(id),
@@ -402,48 +520,97 @@ impl Conn {
                 format!("Pairing did not finish: {e}"),
             ),
         };
-        if ok {
-            Flow::Continue
-        } else {
-            Flow::Close(KILL_SLOW)
-        }
+        Self::keep(ok)
     }
 
-    async fn on_hello(&mut self, id: MessageId, token: &str, ext_version: &str) -> Flow {
-        if self.authed {
-            if !self.error(
-                Some(id),
-                ErrorCode::BadMessage,
-                "A session is already open on this connection.",
-            ) {
-                return Flow::Close(KILL_SLOW);
+    /// `hello`: answer with the engine's nonce and its proof of `K`, or
+    /// `not_paired`.
+    fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str) -> Flow {
+        let ng = match new_nonce() {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = self.error(
+                    Some(id),
+                    ErrorCode::Internal,
+                    format!("The session could not start: {e}"),
+                );
+                return Flow::Close(Kill {
+                    code: 1011,
+                    reason: "internal error",
+                });
             }
-            return Flow::Continue;
-        }
-        let ok = self.shared.pairing().check_token(token, &self.origin);
+        };
+        let ex = Exchange {
+            port: self.shared.port,
+            ne,
+            ng,
+        };
+        let proof = {
+            let pairing = self.shared.pairing();
+            if pairing.is_paired_with(&self.origin) {
+                pairing.engine_proof(&ex)
+            } else {
+                None
+            }
+        };
+        let Some(proof) = proof else {
+            let _ = self.error(
+                Some(id),
+                ErrorCode::NotPaired,
+                "This Galamay app is not paired with this extension. Pair it with a code from the app.",
+            );
+            return Flow::Close(Kill {
+                code: CLOSE_POLICY,
+                reason: "not paired",
+            });
+        };
+        self.stage = Stage::HelloChallenged {
+            ex,
+            ext_version: clip(ext_version, 64),
+        };
+        Self::keep(self.send(EngineMessage::Challenge {
+            re: id,
+            nonce: Bytes32::new(ng),
+            proof: Bytes32::new(proof),
+        }))
+    }
+
+    /// `prove`: the extension's proof of `K`. Right opens the session.
+    async fn on_prove(
+        &mut self,
+        id: MessageId,
+        ex: &Exchange,
+        proof: &[u8; 32],
+        ext_version: &str,
+    ) -> Flow {
+        let ok = self
+            .shared
+            .pairing()
+            .check_extension_proof(proof, ex, &self.origin);
         if !ok {
             let _ = self.error(
                 Some(id),
                 ErrorCode::Unauthorized,
-                "This extension is not paired with this Galamay app. Pair it again with a code from the app.",
+                "The extension's proof is not right. Pair the extension again with a code from the Galamay app.",
             );
             return Flow::Close(Kill {
                 code: CLOSE_POLICY,
                 reason: "unauthorized",
             });
         }
-        self.authed = true;
+        self.stage = Stage::Authed;
         self.shared.conns().set_authed(self.id);
         if !self.send(EngineMessage::Welcome {
             re: id,
             app_version: self.shared.app_version.clone(),
+            path_style: PathStyle::native(),
         }) {
             return Flow::Close(KILL_SLOW);
         }
         let msg = CoreMsg::SessionOpened {
             conn: self.id,
             tx: self.out.clone(),
-            ext_version: clip(ext_version, 64),
+            ext_version: ext_version.to_owned(),
         };
         if self.core_tx.send(msg).await.is_err() {
             return Flow::Close(KILL_SHUTDOWN);
@@ -530,7 +697,7 @@ async fn serve(
         id,
         origin: accepted.origin,
         out: out_tx,
-        authed: false,
+        stage: Stage::Fresh,
     };
     let mut bucket = Bucket::new(shared.limits.rate_burst, shared.limits.rate_per_sec);
 

@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use galamay_protocol::parse::{
-    Call, CallId, MAX_REPLY_BYTES, Malformed, ParseOutcome, call_block, parse_reply,
+    Call, CallId, MAX_REPLY_BYTES, MAX_TOOL_CHARS, Malformed, ParseOutcome, call_block, parse_reply,
 };
 use galamay_protocol::text::{
     LEFT_OUT_LINE, MAX_BODY_CHARS, MAX_MESSAGE_CHARS, ResultStatus, ToolResult,
@@ -46,7 +46,7 @@ fn tricky_string() -> impl Strategy<Value = String> {
         Just("[/galamay results]"),
         Just("C:\\new"),
         Just("\\u00e9"),
-        Just("😀"),
+        Just("\u{1F600}"),
         Just("\t"),
         Just("\u{0}"),
         Just("tool"),
@@ -82,7 +82,12 @@ type RawCall = (Option<String>, String, Map<String, Value>);
 fn raw_call() -> impl Strategy<Value = RawCall> {
     (
         option::of("[A-Za-z0-9_-]{1,32}"),
-        prop_oneof!["[a-z]{1,6}\\.[a-z]{1,8}", tricky_string()],
+        // A tool name is at most MAX_TOOL_CHARS characters (section 4).
+        prop_oneof![
+            "[a-z]{1,6}\\.[a-z]{1,8}",
+            tricky_string().prop_filter("tool name too long", |t| t.chars().count()
+                <= MAX_TOOL_CHARS),
+        ],
         btree_map(tricky_string(), json_value(), 0..4).prop_map(|m| m.into_iter().collect()),
     )
 }
@@ -169,7 +174,7 @@ fn token_soup() -> impl Strategy<Value = String> {
         Just("prose "),
         Just("null"),
         Just("1e999"),
-        Just("😀"),
+        Just("\u{1F600}"),
     ];
     vec(token, 0..80).prop_map(|v| v.concat())
 }
@@ -197,7 +202,7 @@ fn body_strategy() -> impl Strategy<Value = String> {
         Just("\r".to_owned()),
         Just(" ".to_owned()),
         Just("é".to_owned()),
-        Just("😀".to_owned()),
+        Just("\u{1F600}".to_owned()),
         "[a-z ]{0,40}",
         any::<String>(),
     ];

@@ -1,0 +1,29 @@
+{
+  "v": 2,
+  "type": "approval",
+  "id": "e7",
+  "tab": 1742,
+  "task": "t1",
+  "calls": [
+    {
+      "call_id": "c12",
+      "tool": "fs.delete",
+      "summary": "Delete the folder Scans 2021",
+      "risk": "delete",
+      "reversible": true,
+      "reason": "Deleting always needs your approval.",
+      "effects": [{ "op": "delete", "path": "C:/Users/me/Downloads/Scans 2021" }],
+      "preview": "4OHi4-Tl5ufo6err7O3u7_Dx8vP09fb3-Pn6-_z9_v8",
+      "contents": {
+        "files": 40,
+        "folders": 0,
+        "bytes": 81920000,
+        "sample": ["scan-001.pdf", "scan-002.pdf"],
+        "more": 38,
+        "complete": true
+      }
+    }
+  ],
+  "part": 2,
+  "parts": 3
+}

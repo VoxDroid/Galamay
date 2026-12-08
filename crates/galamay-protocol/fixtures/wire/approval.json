@@ -1,5 +1,5 @@
 {
-  "v": 1,
+  "v": 2,
   "type": "approval",
   "id": "e6",
   "tab": 1742,
@@ -14,16 +14,26 @@
       "reason": "Moving a file changes your folders.",
       "effects": [
         { "op": "move", "from": "C:/Users/me/Downloads/report.pdf", "to": "C:/Users/me/Documents/Reports/report.pdf" }
-      ]
+      ],
+      "preview": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8"
     },
     {
       "call_id": "c2",
       "tool": "fs.delete",
-      "summary": "Delete old.zip",
+      "summary": "Delete the folder Old photos",
       "risk": "delete",
       "reversible": true,
       "reason": "Deleting always needs your approval.",
-      "effects": [{ "op": "delete", "path": "C:/Users/me/Downloads/old.zip" }]
+      "effects": [{ "op": "delete", "path": "C:/Users/me/Downloads/Old photos" }],
+      "preview": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t8",
+      "contents": {
+        "files": 214,
+        "folders": 3,
+        "bytes": 52428800,
+        "sample": ["2019/", "2019/IMG_0001.jpg"],
+        "more": 215,
+        "complete": true
+      }
     }
   ]
 }

@@ -113,7 +113,7 @@ pub struct ToolSpec {
 impl ToolSpec {
     /// The compact signature, such as `fs.move(from: path, to: path)`.
     /// Optional parameters are marked with `?`, as in
-    /// `fs.list(path: path, page?: number)`.
+    /// `fs.list(path: path, offset?: number, page?: number)`.
     pub fn signature(&self) -> String {
         let params: Vec<String> = self
             .params
@@ -143,8 +143,12 @@ impl ToolSpec {
         vec![
             tool(
                 "fs.list",
-                vec![req("path", Path), opt("page", Number)],
-                "Lists a folder: name, type, size and modified time of each entry, 200 entries per page from page 1, sorted by name, with the total count and the page count.",
+                vec![
+                    req("path", Path),
+                    opt("offset", Number),
+                    opt("page", Number),
+                ],
+                "Lists a folder: type, size, modified time and name of each entry, sorted by name. Each page holds what fits in one result; when more follow, the result gives the exact offset to ask for next (from 0). Give offset or page, not both.",
             ),
             tool(
                 "fs.stat",
@@ -177,7 +181,7 @@ impl ToolSpec {
             tool(
                 "fs.copy",
                 vec![req("from", Path), req("to", Path)],
-                "Copies one file. Fails if to exists.",
+                "Copies one file. Fails if to exists. Folders cannot be copied: a call whose from is a folder is refused.",
             ),
             tool(
                 "fs.move",
@@ -611,6 +615,28 @@ pub fn format_error_message(reason: impl fmt::Display) -> String {
     )
 }
 
+/// Builds the format-error message of section 5 for a reply that is **too
+/// large** (section 3, "Reply size"):
+///
+/// ```text
+/// [galamay results]
+/// [result id=- tool=- status=error]
+/// Nothing was run. Your reply was too large for Galamay to read: it has <chars> characters and the limit is <limit>.
+/// Send a shorter reply with one ```galamay block.
+/// [/result]
+/// [/galamay results]
+/// ```
+///
+/// Both numbers are written as plain digits.
+pub fn reply_too_large_message(chars: u64, limit: u64) -> String {
+    format!(
+        "{RESULTS_START}\n[result id=- tool=- status=error]\n\
+         Nothing was run. Your reply was too large for Galamay to read: it has {chars} characters and the limit is {limit}.\n\
+         Send a shorter reply with one ```galamay block.\n\
+         {RESULT_END}\n{RESULTS_END}"
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 
@@ -672,7 +698,7 @@ mod tests {
         let text = instruction_block(&ToolSpec::v1_tools(), &folders());
         for sig in [
             "fs.move(from: path, to: path)",
-            "fs.list(path: path, page?: number)",
+            "fs.list(path: path, offset?: number, page?: number)",
             "fs.write(path: path, content: string, overwrite?: boolean)",
             "fs.read(path: path, offset?: number, max_bytes?: number)",
             "fs.delete(path: path)",
@@ -862,9 +888,9 @@ mod tests {
     #[test]
     fn cut_counts_characters_not_bytes_and_never_splits_one() {
         // 8001 characters of 4 bytes each, plus emoji with modifiers.
-        let body = "😀".repeat(8000) + "👍🏽";
+        let body = "\u{1F600}".repeat(8000) + "\u{1F44D}\u{1F3FD}";
         let out = result_body(&body, None);
-        assert!(out.starts_with(&"😀".repeat(8000)));
+        assert!(out.starts_with(&"\u{1F600}".repeat(8000)));
         assert!(out.ends_with("\n(… 2 more characters were left out.)"));
     }
 
@@ -1107,6 +1133,19 @@ mod tests {
              [result id=- tool=- status=error]\n\
              Nothing was run. Your tool call could not be read: reply was cut off.\n\
              Send one ```galamay block with valid JSON.\n\
+             [/result]\n\
+             [/galamay results]"
+        );
+    }
+
+    #[test]
+    fn reply_too_large_has_the_section_5_layout() {
+        assert_eq!(
+            reply_too_large_message(250_000, 170_000),
+            "[galamay results]\n\
+             [result id=- tool=- status=error]\n\
+             Nothing was run. Your reply was too large for Galamay to read: it has 250000 characters and the limit is 170000.\n\
+             Send a shorter reply with one ```galamay block.\n\
              [/result]\n\
              [/galamay results]"
         );
