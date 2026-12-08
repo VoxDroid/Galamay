@@ -24,6 +24,14 @@
       "reversible": false,
       "detail": { "kind": "error", "text": "The file is not valid UTF-8." },
       "raw": "{\"id\":\"c2\",\"tool\":\"fs.read\",\"args\":{\"path\":\"C:/Users/me/notes.txt\"}}"
+    },
+    {
+      "id": "t1:c3",
+      "call_id": "c3",
+      "tool": "fs.stat",
+      "summary": "Check report.pdf",
+      "status": "waiting",
+      "reversible": false
     }
   ]
 }

@@ -250,6 +250,9 @@ pub struct CardDetail {
 }
 
 /// A card in the side panel (section 3, `Card`).
+///
+/// `detail` and `raw` are optional; every other field is required. An
+/// unknown `status` rejects the whole message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card {
     /// Card id; cards are matched by it.
@@ -264,10 +267,12 @@ pub struct Card {
     pub status: CardStatus,
     /// Whether the call can be undone.
     pub reversible: bool,
-    /// Detail.
-    pub detail: CardDetail,
-    /// The exact text exchanged with the AI for this call.
-    pub raw: String,
+    /// Detail, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<CardDetail>,
+    /// The exact text exchanged with the AI for this call, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
 }
 
 /// Risk of a call that needs approval (section 3, `CallPreview.risk`).
@@ -322,6 +327,8 @@ pub struct Effect {
 }
 
 /// A call shown for approval (section 3, `CallPreview`).
+///
+/// Every field is required. An unknown `risk` rejects the whole message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallPreview {
     /// The call id.
@@ -382,11 +389,12 @@ pub enum ExtensionMessage {
         /// Tab id.
         tab: TabId,
     },
-    /// The user sent a message in the chat.
+    /// The user sent a message in the chat. Sent before the AI starts
+    /// answering.
     UserMessage {
         /// Tab id.
         tab: TabId,
-        /// The user's text.
+        /// What the user typed, without the instruction block.
         text: String,
     },
     /// The AI finished a reply.
@@ -400,13 +408,16 @@ pub enum ExtensionMessage {
         /// False when the reply was cut off or stopped.
         complete: bool,
     },
-    /// Answers `send_text`.
+    /// Answers `send_text`: the text was typed and sent, or why not.
     Delivery {
         /// The `send_text` this answers.
         re: MessageId,
         /// Whether the text was typed and sent.
         ok: bool,
-        /// Why not.
+        /// Why not. `page_left_during_send` means the page reloaded or closed
+        /// while the text was being typed, so it may or may not have been
+        /// sent; `missing_marker` means the text did not start with a
+        /// `[galamay` marker and was refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -457,20 +468,31 @@ pub enum EngineMessage {
         /// The engine's version.
         app_version: String,
     },
-    /// The instruction block (section 5).
+    /// The instruction block (section 5). The extension puts it in front of
+    /// the user's next message in that tab, once per chat; a later block with
+    /// different text goes in front of the next message once more, the same
+    /// text never twice. Sent after each `chat_ready` with state `ready` and
+    /// whenever the tool list or the scopes change.
     Instructions {
         /// Tab id.
         tab: TabId,
-        /// The block.
+        /// The block. The extension ignores a text that does not start with
+        /// `[galamay instructions]`.
         text: String,
     },
-    /// Type this into the composer and send it.
+    /// Type this into the composer and send it. Answer: `delivery`. The
+    /// extension types each `(task, seq)` at most once, even across
+    /// reconnects; a repeat is answered with the earlier `delivery` result.
     SendText {
         /// Tab id.
         tab: TabId,
         /// Task id.
         task: String,
-        /// The text.
+        /// Starts at 1 and goes up by one for each new text in a task; a
+        /// repeat of the same text carries the same `seq`.
+        seq: u64,
+        /// The text. Must start with a `[galamay` marker, or the extension
+        /// refuses it.
         text: String,
     },
     /// Create or update cards.
@@ -1065,6 +1087,113 @@ mod tests {
         for frame in cases {
             assert_eq!(code_of(ext(frame)), Some(ErrorCode::BadMessage), "{frame}");
         }
+    }
+
+    #[test]
+    fn send_text_carries_seq() {
+        let env = eng(r#"{"v":1,"type":"send_text","id":"e1","tab":2,"task":"t1","seq":3,"text":"[galamay results]"}"#)
+            .unwrap();
+        assert_eq!(
+            env.message,
+            EngineMessage::SendText {
+                tab: 2,
+                task: "t1".into(),
+                seq: 3,
+                text: "[galamay results]".into(),
+            }
+        );
+        let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
+        assert_eq!(again["seq"], json!(3));
+    }
+
+    #[test]
+    fn send_text_without_integer_seq_is_bad_message() {
+        for seq in [
+            "",
+            r#","seq":null"#,
+            r#","seq":"1""#,
+            r#","seq":1.5"#,
+            r#","seq":-1"#,
+            r#","seq":true"#,
+        ] {
+            let frame = format!(
+                r#"{{"v":1,"type":"send_text","id":"e1","tab":2,"task":"t1","text":"x"{seq}}}"#
+            );
+            assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage), "{frame}");
+        }
+    }
+
+    fn cards_frame(card: &str) -> String {
+        format!(r#"{{"v":1,"type":"cards","id":"e1","tab":2,"task":"t1","cards":[{card}]}}"#)
+    }
+
+    #[test]
+    fn card_detail_and_raw_are_optional() {
+        let env = eng(&cards_frame(
+            r#"{"id":"t1:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"waiting","reversible":false}"#,
+        ))
+        .unwrap();
+        let EngineMessage::Cards { cards, .. } = &env.message else {
+            panic!("not cards");
+        };
+        assert_eq!(cards[0].detail, None);
+        assert_eq!(cards[0].raw, None);
+        let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
+        assert!(again["cards"][0].get("detail").is_none());
+        assert!(again["cards"][0].get("raw").is_none());
+    }
+
+    #[test]
+    fn card_other_fields_are_required() {
+        let full = json!({"id":"t1:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"waiting","reversible":false});
+        for field in ["id", "call_id", "tool", "summary", "status", "reversible"] {
+            let mut card = full.clone();
+            card.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                code_of(eng(&cards_frame(&card.to_string()))),
+                Some(ErrorCode::BadMessage),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_card_status_rejects_the_message() {
+        let frame = cards_frame(
+            r#"{"id":"t1:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"paused","reversible":false}"#,
+        );
+        assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage));
+    }
+
+    #[test]
+    fn call_preview_fields_are_required_and_unknown_risk_rejects_the_message() {
+        let full = json!({"call_id":"c1","tool":"fs.delete","summary":"s","risk":"delete","reversible":true,
+            "reason":"r","effects":[{"op":"delete","path":"C:/a"}]});
+        let frame = |preview: &Value| {
+            json!({"v":1,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[preview]})
+                .to_string()
+        };
+        assert!(eng(&frame(&full)).is_ok());
+        for field in [
+            "call_id",
+            "tool",
+            "summary",
+            "risk",
+            "reversible",
+            "reason",
+            "effects",
+        ] {
+            let mut preview = full.clone();
+            preview.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                code_of(eng(&frame(&preview))),
+                Some(ErrorCode::BadMessage),
+                "{field}"
+            );
+        }
+        let mut risky = full.clone();
+        risky["risk"] = json!("chaos");
+        assert_eq!(code_of(eng(&frame(&risky))), Some(ErrorCode::BadMessage));
     }
 
     #[test]
