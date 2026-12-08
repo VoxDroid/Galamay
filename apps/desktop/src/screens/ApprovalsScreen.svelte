@@ -1,0 +1,203 @@
+<script lang="ts">
+  // Every call waiting for approval, grouped by task, newest request last.
+  // Each card is keyed by everything it shows, so a call that is withdrawn and
+  // replaced, even under the same id, gets a new card that starts locked.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import type { PendingApproval } from '../lib/types.ts';
+  import ApprovalCall from './ApprovalCall.svelte';
+  import HoldButton from '../lib/components/HoldButton.svelte';
+  import Glyph from '../lib/components/Glyph.svelte';
+  import SafeText from '../lib/components/SafeText.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import { ARM_DELAY_MS, canRememberForTask, fingerprint, needsHold } from '../lib/approval.ts';
+  import { allowAllLabel, plural } from '../lib/text.ts';
+
+  let { app }: { app: AppState } = $props();
+
+  /** Cards whose "what will change" list has been on screen. */
+  const seenKeys = new SvelteSet<string>();
+  /** Tasks whose batch buttons are unlocked (all seen, then the delay). */
+  const armedBatches = new SvelteSet<string>();
+  const batchErrors = $state<Record<string, string | undefined>>({});
+  const batchRemember = $state<Record<string, boolean | undefined>>({});
+
+  function keysOf(p: PendingApproval): string[] {
+    return p.calls.map((c) => fingerprint(p.task, c));
+  }
+
+  /** The batch key changes whenever the set of calls changes. */
+  function batchKey(p: PendingApproval): string {
+    return JSON.stringify(keysOf(p));
+  }
+
+  /** Batches whose unlock is already scheduled. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const scheduled = new Set<string>();
+
+  // A batch unlocks a moment after every one of its cards has been seen. The
+  // batch key changes when a call is answered on its own or replaced, so the
+  // smaller batch is checked again.
+  $effect(() => {
+    for (const p of app.approvals) {
+      const bk = batchKey(p);
+      if (!scheduled.has(bk) && keysOf(p).every((k) => seenKeys.has(k))) {
+        scheduled.add(bk);
+        setTimeout(() => armedBatches.add(bk), ARM_DELAY_MS);
+      }
+    }
+  });
+
+  async function answerAll(p: PendingApproval, allow: boolean): Promise<void> {
+    if (!armedBatches.has(batchKey(p))) return;
+    const remember = allow && batchRemember[p.task] === true && canRememberForTask(p.calls) ? 'task' : 'once';
+    const r = await app.decide(p.task, p.calls, allow, remember);
+    batchErrors[p.task] = r.ok || r.error.code === 'busy' ? undefined : r.error.message;
+  }
+
+  function goalOf(task: string): string | null {
+    return app.task(task)?.goal ?? null;
+  }
+</script>
+
+<section aria-labelledby="approvals-title" class="screen">
+  <h1 id="approvals-title" class="display d2">Approvals</h1>
+
+  {#if app.withdrawn}
+    <Alert text={app.withdrawn} tone="note" ondismiss={() => (app.withdrawn = null)} testid="withdrawn" />
+  {/if}
+
+  {#if app.approvals.length === 0}
+    <div class="empty" data-testid="no-approvals">
+      <p class="display d3">Nothing is waiting for you.</p>
+      <p class="lg muted">
+        When an AI chat asks to create, move, replace or delete files, the request appears here and in the browser's side
+        panel. Nothing changes until you answer.
+      </p>
+    </div>
+  {:else}
+    <p class="lg lead">
+      {app.waitingCount === 1 ? 'One request is waiting.' : `${String(app.waitingCount)} requests are waiting.`}
+      Read what each one will change before you answer.
+    </p>
+    {#each app.approvals as p (p.task)}
+      {@const goal = goalOf(p.task)}
+      {@const bk = batchKey(p)}
+      <section class="group" data-testid="approval-group" data-task={p.task} aria-label="Requests for one task">
+        <header class="group-head">
+          <p class="sm muted">For the request</p>
+          <p class="goal">
+            {#if goal}<SafeText value={goal} max={300} />{:else}<span class="muted">No request text was recorded for this task.</span>{/if}
+          </p>
+          <p class="sm faint">{plural(p.calls.length, 'change asks', 'changes ask')} for your answer.</p>
+        </header>
+
+        <div class="calls">
+          {#each p.calls as c (fingerprint(p.task, c))}
+            {@const key = fingerprint(p.task, c)}
+            <ApprovalCall {app} task={p.task} call={c} onseen={() => seenKeys.add(key)} />
+          {/each}
+        </div>
+
+        {#if p.calls.length > 1}
+          {@const armed = armedBatches.has(bk) && !app.busy.has(`decide:${p.task}`)}
+          <div class="batch" data-testid="batch">
+            <p class="strong">All {plural(p.calls.length, 'change', 'changes')} for this request at once</p>
+            {#if batchErrors[p.task]}
+              <Alert text={batchErrors[p.task] ?? ''} ondismiss={() => (batchErrors[p.task] = undefined)} />
+            {/if}
+            {#if canRememberForTask(p.calls)}
+              <label class="remember sm">
+                <input
+                  type="checkbox"
+                  disabled={!armed}
+                  checked={batchRemember[p.task] === true}
+                  onchange={(e) => (batchRemember[p.task] = e.currentTarget.checked)}
+                />
+                <span>Also allow these kinds of change for the rest of this task without asking</span>
+              </label>
+            {/if}
+            <div class="buttons">
+              {#if needsHold(p.calls)}
+                <HoldButton label={allowAllLabel(p.calls)} glyph="approve" disabled={!armed} testid="allow-all" onconfirm={() => void answerAll(p, true)} />
+              {:else}
+                <button type="button" class="btn btn-accent" data-testid="allow-all" disabled={!armed} onclick={() => void answerAll(p, true)}
+                  ><Glyph name="approve" size={16} /> {allowAllLabel(p.calls)}</button
+                >
+              {/if}
+              <button type="button" class="btn btn-outline" data-testid="deny-all" disabled={!armed} onclick={() => void answerAll(p, false)}
+                ><Glyph name="deny" size={16} /> Deny all</button
+              >
+              {#if !armedBatches.has(bk)}
+                <span class="muted sm">Unlocks once every change above has been on screen.</span>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </section>
+    {/each}
+  {/if}
+</section>
+
+<style>
+  .screen {
+    display: grid;
+    gap: var(--gm-space-5);
+  }
+
+  .empty {
+    display: grid;
+    gap: var(--gm-space-4);
+    max-width: 620px;
+    padding-top: var(--gm-space-5);
+  }
+
+  .lead {
+    color: var(--gm-text-muted);
+  }
+
+  .group {
+    display: grid;
+    gap: var(--gm-space-4);
+    padding-top: var(--gm-space-4);
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .group-head {
+    display: grid;
+    gap: var(--gm-space-1);
+  }
+
+  .goal {
+    font-size: var(--gm-size-lg);
+    line-height: var(--gm-leading-lg);
+    min-width: 0;
+  }
+
+  .calls {
+    display: grid;
+    gap: var(--gm-space-3);
+  }
+
+  .batch {
+    display: grid;
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-4);
+    background: var(--gm-surface);
+    border-radius: var(--gm-radius-md);
+  }
+
+  .remember {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gm-space-3);
+    cursor: pointer;
+  }
+
+  .buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+</style>

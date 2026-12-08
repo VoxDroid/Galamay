@@ -1,0 +1,26 @@
+//! The Galamay desktop app.
+//!
+//! It hosts the engine (`galamay-engine`) in its own process, with the data
+//! in the app's data folder, and is where the user pairs the browser
+//! extension, grants folders, answers approvals, and looks at history and
+//! undoes changes.
+//!
+//! - [`core`]: the command layer over a real engine, with no Tauri in it,
+//!   so it can be tested against a temporary data folder.
+//! - [`validate`]: checks on everything the window sends.
+//! - [`store`]: the app's own small files (task goals and states,
+//!   preferences).
+//! - `commands` and `shell`: the Tauri side (commands, window, tray, single
+//!   instance, quitting).
+
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+mod commands;
+pub mod core;
+pub mod error;
+pub mod model;
+mod shell;
+pub mod store;
+pub mod validate;
+
+pub use shell::{DATA_DIR_ENV, DATA_DIR_FLAG, run};

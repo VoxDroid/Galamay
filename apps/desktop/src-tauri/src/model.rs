@@ -1,0 +1,226 @@
+//! What the commands send to the window. Field names are snake_case JSON,
+//! mirrored by `src/lib/types.ts`.
+
+use galamay_engine::{
+    Access, EngineEvent, JournalEntry, PendingApproval, RecoveryReport, UndoReport,
+};
+use galamay_protocol::wire::{CallPreview, Remember, TaskState};
+use serde::{Deserialize, Serialize};
+
+/// Why the engine could not start, sorted so the window can say what to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// Every port from 47615 to 47624 is taken.
+    Ports,
+    /// Another running copy holds the data folder.
+    InUse,
+    /// The data folder could not be created, opened or written.
+    DataFolder,
+    /// The journal database could not be opened.
+    Journal,
+    /// Anything else.
+    Other,
+}
+
+/// The engine's life, as the window shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EngineView {
+    /// Starting (or restarting after "Try again").
+    Starting,
+    /// Running and serving the extension.
+    Running,
+    /// It could not start.
+    Failed {
+        /// What kind of problem.
+        kind: FailureKind,
+        /// What to do, in plain language.
+        message: String,
+        /// The engine's own words, for the "details" line.
+        detail: String,
+    },
+    /// Stopped because the app is quitting.
+    Stopped,
+}
+
+/// The pairing code on screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PairingView {
+    /// Six digits.
+    pub code: String,
+    /// Milliseconds the code stays valid, from now.
+    pub expires_in_ms: u64,
+    /// The full lifetime of a code, for the time bar.
+    pub lifetime_ms: u64,
+}
+
+/// The connection and pairing state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatusView {
+    /// The port the link listens on.
+    pub port: u16,
+    /// Whether the extension has a session open.
+    pub connected: bool,
+    /// The extension's version, when connected.
+    pub ext_version: Option<String>,
+    /// The paired extension's origin, when paired.
+    pub paired_origin: Option<String>,
+    /// The code on screen, while pairing.
+    pub pairing: Option<PairingView>,
+    /// Tasks that are not ended.
+    pub open_tasks: usize,
+}
+
+/// A granted folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScopeView {
+    /// The folder's real location, as the engine records it.
+    pub path: String,
+    /// Read only or read and write.
+    pub access: Access,
+    /// When it was granted, seconds since 1970.
+    pub added_at: i64,
+    /// Whether the folder is still there.
+    pub exists: bool,
+}
+
+/// A task's state in the history, including states the engine itself does
+/// not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryState {
+    /// Calls are running.
+    Running,
+    /// Waiting for the user's approval.
+    WaitingApproval,
+    /// Paused; the user is asked.
+    Paused,
+    /// Finished.
+    Done,
+    /// Stopped by the user.
+    Stopped,
+    /// Failed.
+    Failed,
+    /// Was open when Galamay last closed; tasks do not survive a restart.
+    Interrupted,
+    /// The journal has it but the app never saw its state.
+    Unknown,
+}
+
+impl From<TaskState> for HistoryState {
+    fn from(s: TaskState) -> Self {
+        match s {
+            TaskState::Running => HistoryState::Running,
+            TaskState::WaitingApproval => HistoryState::WaitingApproval,
+            TaskState::Paused => HistoryState::Paused,
+            TaskState::Done => HistoryState::Done,
+            TaskState::Stopped => HistoryState::Stopped,
+            TaskState::Failed => HistoryState::Failed,
+        }
+    }
+}
+
+/// One task in the history list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HistoryRow {
+    /// Task id.
+    pub task: String,
+    /// The user's request, when known.
+    pub goal: Option<String>,
+    /// Its state.
+    pub state: HistoryState,
+    /// Why, when there is a reason.
+    pub reason: Option<String>,
+    /// When it started, seconds since 1970.
+    pub started_at: i64,
+    /// Whether it is still open.
+    pub live: bool,
+    /// Journal rows.
+    pub steps: u32,
+    /// Rows that changed something and can be undone.
+    pub done: u32,
+    /// Rows that were undone.
+    pub undone: u32,
+    /// Whether file content was shown to the AI in this task.
+    pub tainted: bool,
+    /// Whether recovery found an interrupted step in it at start.
+    pub recovered: bool,
+}
+
+/// Everything the window needs at once.
+#[derive(Debug, Clone, Serialize)]
+pub struct Snapshot {
+    /// The engine's life.
+    pub engine: EngineView,
+    /// The data folder.
+    pub data_dir: String,
+    /// The app's version.
+    pub app_version: String,
+    /// Connection and pairing, while the engine runs.
+    pub status: Option<StatusView>,
+    /// Granted folders.
+    pub scopes: Vec<ScopeView>,
+    /// Calls waiting for approval.
+    pub approvals: Vec<PendingApproval>,
+    /// Tasks, newest first.
+    pub history: Vec<HistoryRow>,
+    /// What recovery found at start.
+    pub recovery: RecoveryReport,
+    /// Warnings from the start.
+    pub warnings: Vec<String>,
+    /// Whether the close notice was answered.
+    pub close_notice_seen: bool,
+    /// How paths are written on this system: `windows` (backslashes) or
+    /// `posix`. Display only; paths sent to the engine are never rewritten.
+    pub path_style: &'static str,
+}
+
+/// A decision the user made on calls they were shown.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DecideInput {
+    /// The task.
+    pub task: String,
+    /// The calls exactly as they were shown. The decision applies only if
+    /// each one is still waiting, unchanged.
+    pub calls: Vec<CallPreview>,
+    /// Allow or deny.
+    pub allow: bool,
+    /// For this call only, or for the tool for the rest of the task.
+    pub remember: Remember,
+}
+
+/// The result of an undo, with the task's journal after it.
+#[derive(Debug, Clone, Serialize)]
+pub struct UndoOutcome {
+    /// What was restored and what was not.
+    pub report: UndoReport,
+    /// The task's steps after the undo.
+    pub journal: Vec<JournalEntry>,
+}
+
+/// Something for the window. Serialized with a `kind` tag.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UiEvent {
+    /// An engine event, as the engine serializes it.
+    Engine {
+        /// The event.
+        event: EngineEvent,
+    },
+    /// Events were missed; reload everything.
+    Resync,
+    /// The engine started, failed or stopped.
+    EngineState {
+        /// Its life now.
+        engine: EngineView,
+    },
+    /// The user closed the window for the first time; ask what they want.
+    CloseRequested,
+}
+
+/// Preview equality used by [`crate::core::AppCore::decide`]: the call as
+/// shown must equal the call waiting, field by field.
+pub fn same_preview(a: &CallPreview, b: &CallPreview) -> bool {
+    a == b
+}

@@ -1,0 +1,281 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  allowAllLabel,
+  allowLabel,
+  charCount,
+  codeGroups,
+  countdown,
+  displayPath,
+  displayPathText,
+  endTruncate,
+  graphemes,
+  middleTruncate,
+  nativePath,
+  nativePathsIn,
+  oneLine,
+  plural,
+  setPathStyle,
+  toolInfo,
+  visiblePath,
+  visibleProse,
+  when,
+} from '../../src/lib/text.ts';
+import { HOSTILE, preview } from './helpers.ts';
+
+describe('visiblePath', () => {
+  it('shows direction controls as escapes so a name cannot read as another', () => {
+    const v = visiblePath(HOSTILE.rtl);
+    expect(v).toBe('C:/Users/me/Downloads/invoice\\u{202E}txt.exe');
+    expect(v).not.toContain('\u{202E}');
+  });
+
+  it('shows every bidirectional control as an escape', () => {
+    for (const cp of [0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0x200e, 0x200f, 0x061c]) {
+      const c = String.fromCodePoint(cp);
+      expect(visiblePath(`a${c}b`)).toBe(`a\\u{${cp.toString(16).toUpperCase()}}b`);
+    }
+  });
+
+  it('shows zero-width characters and the byte order mark', () => {
+    expect(visiblePath(HOSTILE.zeroWidth)).toBe('C:/Users/me/l\\u{200B}og\\u{200D}.txt');
+    expect(visiblePath('a\u{FEFF}b\u{2060}c\u{00AD}d')).toBe('a\\u{FEFF}b\\u{2060}c\\u{AD}d');
+  });
+
+  it('shows line breaks and other controls instead of breaking the line', () => {
+    expect(visiblePath(HOSTILE.newline)).toBe('C:/Users/me/a\\u{A}C:/Windows/System32/evil.dll');
+    expect(visiblePath('a\r\tb\u{0}c\u{7F}d\u{85}e\u{2028}f')).toBe(
+      'a\\u{D}\\u{9}b\\u{0}c\\u{7F}d\\u{85}e\\u{2028}f',
+    );
+  });
+
+  it('shows blank-looking letters', () => {
+    expect(visiblePath('a\u{3164}b\u{2800}c')).toBe('a\\u{3164}b\\u{2800}c');
+  });
+
+  it('keeps at most three combining marks in a row', () => {
+    const v = visiblePath(HOSTILE.zalgo);
+    expect(v).toBe('C:/Users/me/Z\u{0301}\u{0302}\u{0303}\\u{304}\\u{305}\\u{306}a.txt');
+  });
+
+  it('leaves ordinary names alone, in any script', () => {
+    for (const s of ['C:/Users/me/report (2).pdf', 'D:/Fotos/Ma\u{00F1}ana.jpg', 'C:/\u{6587}\u{4EF6}/\u{05E9}\u{05DC}\u{05D5}\u{05DD}.txt']) {
+      expect(visiblePath(s)).toBe(s);
+    }
+  });
+
+  it('keeps HTML as plain characters', () => {
+    expect(visiblePath(HOSTILE.html)).toBe(HOSTILE.html);
+  });
+});
+
+describe('visibleProse', () => {
+  it('keeps line breaks and tabs but drops carriage returns', () => {
+    expect(visibleProse('one\r\ntwo\tthree')).toBe('one\ntwo\tthree');
+  });
+
+  it('escapes direction controls and zero-width spaces', () => {
+    expect(visibleProse('pay \u{202E}0001\u{202C} now\u{200B}')).toBe('pay \\u{202E}0001\\u{202C} now\\u{200B}');
+  });
+
+  it('keeps the zero-width joiner that some scripts need', () => {
+    expect(visibleProse('\u{0915}\u{094D}\u{200D}\u{0937}')).toBe('\u{0915}\u{094D}\u{200D}\u{0937}');
+  });
+
+  it('keeps a paragraph break but no run of empty lines', () => {
+    expect(visibleProse('a\n\nb')).toBe('a\n\nb');
+    expect(visibleProse('a\n\n\n\n \n\t\nb\n\n\nc')).toBe('a\n\nb\n\nc');
+  });
+
+  it('escapes other controls', () => {
+    expect(visibleProse('a\u{0}b\u{1B}[31mc')).toBe('a\\u{0}b\\u{1B}[31mc');
+  });
+});
+
+describe('truncation', () => {
+  it('cuts the middle of a 10,000-character path and keeps both ends', () => {
+    const { text, cut } = middleTruncate(HOSTILE.longPath, 64);
+    expect(cut).toBe(true);
+    expect(graphemes(text)).toHaveLength(64);
+    expect(text.startsWith('C:/Users/me/')).toBe(true);
+    expect(text.endsWith('/final.txt')).toBe(true);
+    expect(text).toContain('\u{2026}');
+  });
+
+  it('leaves short strings whole', () => {
+    expect(middleTruncate('C:/a.txt', 64)).toEqual({ text: 'C:/a.txt', cut: false });
+  });
+
+  it('never splits a character made of several code points', () => {
+    const family = '\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}';
+    const s = family.repeat(40);
+    const { text } = middleTruncate(s, 11);
+    expect(text).toBe(`${family.repeat(4)}\u{2026}${family.repeat(6)}`);
+    const end = endTruncate(s, 3);
+    expect(end.text).toBe(`${family.repeat(2)}\u{2026}`);
+  });
+
+  it('counts characters, not UTF-16 units', () => {
+    expect(charCount('a\u{1F600}b')).toBe(3);
+    expect(charCount(HOSTILE.longPath)).toBe(HOSTILE.longPath.length);
+  });
+
+  it('flattens to one line', () => {
+    expect(oneLine('  a\n\n b\t c  ')).toBe('a b c');
+  });
+});
+
+describe('words', () => {
+  it('counts exactly', () => {
+    expect(plural(1, 'file', 'files')).toBe('1 file');
+    expect(plural(214, 'file', 'files')).toBe('214 files');
+    expect(plural(1200, 'file', 'files')).toBe('1,200 files');
+  });
+
+  it('formats the time left on a code', () => {
+    expect(countdown(120_000)).toBe('2:00');
+    expect(countdown(107_100)).toBe('1:48');
+    expect(countdown(999)).toBe('0:01');
+    expect(countdown(-5)).toBe('0:00');
+  });
+
+  it('groups the code', () => {
+    expect(codeGroups('482913')).toEqual(['482', '913']);
+  });
+
+  it('says today, yesterday or the date', () => {
+    const now = new Date(2026, 11, 8, 15, 0);
+    expect(when(new Date(2026, 11, 8, 9, 5).getTime() / 1000, now)).toMatch(/^Today /);
+    expect(when(new Date(2026, 11, 7, 23, 5).getTime() / 1000, now)).toMatch(/^Yesterday /);
+    expect(when(new Date(2026, 0, 2, 9, 5).getTime() / 1000, now)).toMatch(/2026/);
+    expect(when(Number.NaN, now)).toBe('unknown time');
+  });
+
+  it('names known tools in words and shows unknown ones safely', () => {
+    expect(toolInfo('fs.move')).toEqual({ words: 'Move or rename', glyph: 'move', known: true });
+    const odd = toolInfo('fs.<b>x\u{202E}y\n</b>');
+    expect(odd.known).toBe(false);
+    expect(odd.words).toBe('fs.<b>x\\u{202E}y\\u{A}</b>');
+    expect(toolInfo('').words).toBe('Unknown tool');
+  });
+
+  it('labels approve buttons with the action, never OK or Approve', () => {
+    expect(allowLabel(preview({ tool: 'fs.move' }))).toBe('Move');
+    expect(allowLabel(preview({ tool: 'fs.write', risk: 'write' }))).toBe('Create file');
+    expect(allowLabel(preview({ tool: 'fs.write', risk: 'overwrite' }))).toBe('Replace file');
+    expect(allowLabel(preview({ tool: 'fs.delete', risk: 'delete' }))).toBe('Delete');
+    expect(allowLabel(preview({ tool: 'fs.mkdir' }))).toBe('Create folder');
+    expect(allowLabel(preview({ tool: 'fs.copy' }))).toBe('Copy file');
+    expect(allowLabel(preview({ tool: 'other' }))).toBe('Allow this change');
+    expect(allowAllLabel([preview(), preview({ call_id: 'c2' })])).toBe('Allow all 2 changes');
+    for (const p of [preview(), preview({ risk: 'delete' })]) {
+      expect(allowLabel(p)).not.toMatch(/^(OK|Yes|Approve)$/i);
+    }
+  });
+});
+
+describe('paths as shown on this system', () => {
+  // Backslashes are built, not typed, so the expectations read plainly.
+  const BS = String.fromCharCode(92);
+  const win = (s: string): string => s.split('/').join(BS);
+  const esc = (hexDigits: string): string => `${BS}u{${hexDigits}}`;
+
+  afterEach(() => {
+    setPathStyle('posix');
+  });
+
+  it('uses backslashes on Windows and leaves other systems alone', () => {
+    expect(displayPathText('C:/Users/me/Documents/report.pdf')).toBe('C:/Users/me/Documents/report.pdf');
+    setPathStyle('windows');
+    expect(displayPathText('C:/Users/me/Documents/report.pdf')).toBe(win('C:/Users/me/Documents/report.pdf'));
+    expect(displayPathText(win('C:/Users/me/data'))).toBe(win('C:/Users/me/data'));
+    expect(nativePath('C:/a/b')).toBe(win('C:/a/b'));
+  });
+
+  it('shows the same characters as before, apart from the separators', () => {
+    for (const s of Object.values(HOSTILE)) expect(displayPathText(s)).toBe(visiblePath(s));
+    setPathStyle('windows');
+    for (const s of Object.values(HOSTILE)) expect(displayPathText(s)).toBe(win(visiblePath(s)));
+  });
+
+  it('keeps an escape apart from the text, so it cannot read as a folder name', () => {
+    setPathStyle('windows');
+    expect(displayPath(HOSTILE.rtl).pieces).toEqual([
+      { text: win('C:/Users/me/Downloads/invoice'), escape: false },
+      { text: esc('202E'), escape: true },
+      { text: 'txt.exe', escape: false },
+    ]);
+    const zw = displayPath(HOSTILE.zeroWidth).pieces.filter((x) => x.escape).map((x) => x.text);
+    expect(zw).toEqual([esc('200B'), esc('200D')]);
+    const marks = displayPath(HOSTILE.zalgo).pieces.filter((x) => x.escape).map((x) => x.text);
+    expect(marks).toEqual([esc('304'), esc('305'), esc('306')]);
+    const lines = displayPath(HOSTILE.newline).pieces.filter((x) => x.escape).map((x) => x.text);
+    expect(lines).toEqual([esc('A')]);
+  });
+
+  it('cuts the middle of a 10,000-character path and keeps both ends', () => {
+    setPathStyle('windows');
+    const { pieces, cut } = displayPath(HOSTILE.longPath, 64);
+    const text = pieces.map((x) => x.text).join('');
+    expect(cut).toBe(true);
+    expect(graphemes(text)).toHaveLength(64);
+    expect(text.startsWith(win('C:/Users/me/'))).toBe(true);
+    expect(text.endsWith(win('/final.txt'))).toBe(true);
+    expect(displayPath('C:/a.txt', 64)).toEqual({ pieces: [{ text: win('C:/a.txt'), escape: false }], cut: false });
+  });
+
+  it('never splits an escape when cutting', () => {
+    const s = `C:/${'\u{202E}'.repeat(200)}/x.txt`;
+    const { pieces, cut } = displayPath(s, 20);
+    expect(cut).toBe(true);
+    for (const p of pieces) if (p.escape) expect(p.text).toBe(esc('202E'));
+    // 19 characters kept around the cut: "C:/", 5 escapes, 5 escapes, "/x.txt".
+    expect(pieces.filter((p) => p.escape)).toHaveLength(10);
+  });
+
+  it('rewrites only the known paths inside engine prose', () => {
+    setPathStyle('windows');
+    const from = 'C:/Users/me/Downloads/report.pdf';
+    const to = 'C:/Users/me/Documents/report.pdf';
+    expect(nativePathsIn(`Move ${from} to ${to} (read/write)`, [from, to, null])).toBe(
+      `Move ${win(from)} to ${win(to)} (read/write)`,
+    );
+    // The engine quotes a direction control in its own text as an escape.
+    const odd = 'C:/Users/me/invoice\u{202E}fdp.exe';
+    const quoted = `C:/Users/me/invoice${esc('202E')}fdp.exe`;
+    expect(nativePathsIn(`Move ${quoted}`, [odd])).toBe(`Move ${win(quoted)}`);
+    setPathStyle('posix');
+    expect(nativePathsIn(`Move ${from}`, [from])).toBe(`Move ${from}`);
+  });
+});
+
+describe('escapes the engine already wrote into a path', () => {
+  const BS = String.fromCharCode(92);
+  const esc = (hexDigits: string): string => `${BS}u{${hexDigits}}`;
+
+  afterEach(() => {
+    setPathStyle('posix');
+  });
+
+  it('are marked as escapes, not read as a backslash and a folder', () => {
+    setPathStyle('windows');
+    const fromEngine = `C:/Users/me/invoice${esc('202E')}fdp.exe`;
+    expect(displayPath(fromEngine).pieces).toEqual([
+      { text: `C:${BS}Users${BS}me${BS}invoice`, escape: false },
+      { text: esc('202E'), escape: true },
+      { text: 'fdp.exe', escape: false },
+    ]);
+    expect(displayPath(`C:/a${esc('1b')}b`).pieces.filter((x) => x.escape)).toEqual([{ text: esc('1B'), escape: true }]);
+  });
+
+  it('leave text that only looks like an escape of an ordinary letter alone', () => {
+    expect(displayPath(`/home/me/a${esc('41')}b`).pieces).toEqual([{ text: `/home/me/a${esc('41')}b`, escape: false }]);
+    expect(displayPath(`/home/me/${esc('110000')}`).pieces).toEqual([{ text: `/home/me/${esc('110000')}`, escape: false }]);
+  });
+
+  it('count as one character when a path is cut', () => {
+    const fromEngine = `C:/${esc('202E').repeat(100)}/x.txt`;
+    const { pieces, cut } = displayPath(fromEngine, 20);
+    expect(cut).toBe(true);
+    expect(pieces.filter((p) => p.escape)).toHaveLength(10);
+  });
+});

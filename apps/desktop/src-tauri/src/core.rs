@@ -1,0 +1,711 @@
+//! The command layer: everything the window can ask for, on top of a real
+//! [`Engine`], with no dependency on Tauri so it can be tested on its own.
+//!
+//! The engine lives in a slot behind a read-write lock. Commands hold the
+//! read side while they talk to the engine; quitting takes the write side,
+//! so it waits for commands in flight and then stops the engine cleanly.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use galamay_engine::{
+    Access, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry, NodeOptions,
+    PAIRING_CODE_TTL, PendingApproval, RecoveryReport, Remember,
+};
+use galamay_node::NodeError;
+use galamay_protocol::wire::{Risk, TaskState};
+use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
+
+use crate::error::AppError;
+use crate::model::{
+    DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView, ScopeView,
+    Snapshot, StatusView, UiEvent, UndoOutcome, same_preview,
+};
+use crate::store::{PrefsFile, TaskNotes};
+use crate::validate;
+
+/// How the app starts its engine.
+#[derive(Debug, Clone, Default)]
+pub struct CoreOptions {
+    /// The port; `None` scans 47615 to 47624 as the protocol says. Tests use
+    /// `Some(0)`.
+    pub port: Option<u16>,
+    /// Options for the node, such as the home folder for `~`.
+    pub node_options: NodeOptions,
+}
+
+enum Slot {
+    Starting,
+    Running(Engine),
+    Failed {
+        kind: FailureKind,
+        message: String,
+        detail: String,
+    },
+    Stopped,
+}
+
+impl Slot {
+    fn view(&self) -> EngineView {
+        match self {
+            Slot::Starting => EngineView::Starting,
+            Slot::Running(_) => EngineView::Running,
+            Slot::Failed {
+                kind,
+                message,
+                detail,
+            } => EngineView::Failed {
+                kind: *kind,
+                message: message.clone(),
+                detail: detail.clone(),
+            },
+            Slot::Stopped => EngineView::Stopped,
+        }
+    }
+}
+
+struct ActivePairing {
+    code: String,
+    deadline: Instant,
+}
+
+/// Removes a task from the set of undos in flight when dropped.
+struct UndoGuard<'a> {
+    set: &'a Mutex<HashSet<String>>,
+    task: String,
+}
+
+impl Drop for UndoGuard<'_> {
+    fn drop(&mut self) {
+        lock(self.set).remove(&self.task);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Sorts a start failure and words it for the user.
+pub fn describe_start_failure(e: &EngineError, data_dir: &Path) -> (FailureKind, String) {
+    let shown = data_dir.display();
+    match e {
+        EngineError::NoPort => (
+            FailureKind::Ports,
+            "Galamay could not open its connection for the browser extension, because ports 47615 to 47624 on this computer are all in use by other programs. Close the program that uses them, or restart the computer, then press Try again.".into(),
+        ),
+        EngineError::Bind { port, .. } => (
+            FailureKind::Ports,
+            format!(
+                "Galamay could not open its connection for the browser extension on port {port}, because another program uses it. Close that program, then press Try again."
+            ),
+        ),
+        EngineError::Node(NodeError::InUse(_)) => (
+            FailureKind::InUse,
+            format!(
+                "Another copy of Galamay is already using its data folder ({shown}). Close the other copy, then press Try again."
+            ),
+        ),
+        EngineError::Node(NodeError::DataDir { .. }) | EngineError::Io(_) => (
+            FailureKind::DataFolder,
+            format!(
+                "Galamay could not use its data folder ({shown}). Check that the folder exists, is not read-only and that the disk is not full, then press Try again."
+            ),
+        ),
+        EngineError::Node(NodeError::Database(_)) => (
+            FailureKind::Journal,
+            format!(
+                "Galamay could not open its journal, the record it keeps so changes can be undone. It is in {shown}. Check that the disk is not full and that no other program has the file open, then press Try again."
+            ),
+        ),
+        _ => (
+            FailureKind::Other,
+            "Galamay's engine could not start. Press Try again. If it keeps failing, restart the computer.".into(),
+        ),
+    }
+}
+
+/// The app's state around one engine.
+pub struct AppCore {
+    data_dir: PathBuf,
+    opts: CoreOptions,
+    slot: RwLock<Slot>,
+    notes: Mutex<TaskNotes>,
+    prefs: Mutex<PrefsFile>,
+    pairing: Mutex<Option<ActivePairing>>,
+    decide_gate: tokio::sync::Mutex<()>,
+    undoing: Mutex<HashSet<String>>,
+    unpairing: AtomicBool,
+    quitting: AtomicBool,
+    events: broadcast::Sender<UiEvent>,
+}
+
+impl std::fmt::Debug for AppCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppCore")
+            .field("data_dir", &self.data_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppCore {
+    /// The app around a data folder. Nothing starts until [`AppCore::start`].
+    pub fn new(data_dir: impl Into<PathBuf>, opts: CoreOptions) -> Arc<Self> {
+        let data_dir = data_dir.into();
+        let (events, _) = broadcast::channel(1024);
+        Arc::new(Self {
+            notes: Mutex::new(TaskNotes::open(&data_dir)),
+            prefs: Mutex::new(PrefsFile::open(&data_dir)),
+            data_dir,
+            opts,
+            slot: RwLock::new(Slot::Starting),
+            pairing: Mutex::new(None),
+            decide_gate: tokio::sync::Mutex::new(()),
+            undoing: Mutex::new(HashSet::new()),
+            unpairing: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            events,
+        })
+    }
+
+    /// The data folder.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// A new receiver of the events for the window.
+    pub fn subscribe(&self) -> broadcast::Receiver<UiEvent> {
+        self.events.subscribe()
+    }
+
+    fn emit(&self, e: UiEvent) {
+        let _ = self.events.send(e);
+    }
+
+    /// Starts the engine, or does nothing if it runs. On failure the reason
+    /// is kept for [`AppCore::engine_view`] and returned.
+    pub async fn start(self: &Arc<Self>) -> Result<(), AppError> {
+        if self.quitting.load(Ordering::SeqCst) {
+            return Err(AppError::engine_down());
+        }
+        let mut slot = self.slot.write().await;
+        if matches!(*slot, Slot::Running(_)) {
+            return Ok(());
+        }
+        *slot = Slot::Starting;
+        self.emit(UiEvent::EngineState {
+            engine: EngineView::Starting,
+        });
+        // The files may have been unreadable before the folder was fixed.
+        *lock(&self.notes) = TaskNotes::open(&self.data_dir);
+        *lock(&self.prefs) = PrefsFile::open(&self.data_dir);
+        let mut cfg = EngineConfig::new(&self.data_dir);
+        cfg.port = self.opts.port;
+        cfg.node_options = self.opts.node_options.clone();
+        cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
+        let result = match Engine::start(cfg).await {
+            Ok(engine) => {
+                let rx = engine.subscribe();
+                tokio::spawn(forward(Arc::downgrade(self), rx));
+                *slot = Slot::Running(engine);
+                Ok(())
+            }
+            Err(e) => {
+                let (kind, message) = describe_start_failure(&e, &self.data_dir);
+                let detail = e.to_string();
+                *slot = Slot::Failed {
+                    kind,
+                    message: message.clone(),
+                    detail,
+                };
+                Err(AppError::EngineDown(message))
+            }
+        };
+        self.emit(UiEvent::EngineState {
+            engine: slot.view(),
+        });
+        result
+    }
+
+    /// Stops the engine and waits until its data folder is released. Safe to
+    /// call more than once.
+    pub async fn shutdown(&self) {
+        self.quitting.store(true, Ordering::SeqCst);
+        let mut slot = self.slot.write().await;
+        let old = std::mem::replace(&mut *slot, Slot::Stopped);
+        if let Slot::Running(engine) = old {
+            engine.stop().await;
+        }
+        *lock(&self.pairing) = None;
+        self.emit(UiEvent::EngineState {
+            engine: EngineView::Stopped,
+        });
+    }
+
+    /// Whether the engine runs or is starting, without waiting. While the
+    /// slot is busy (starting or stopping) the answer is yes.
+    pub fn engine_may_be_running(&self) -> bool {
+        match self.slot.try_read() {
+            Ok(s) => matches!(*s, Slot::Running(_) | Slot::Starting),
+            Err(_) => true,
+        }
+    }
+
+    /// The engine's life.
+    pub async fn engine_view(&self) -> EngineView {
+        self.slot.read().await.view()
+    }
+
+    async fn engine(&self) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
+        let guard = self.slot.read().await;
+        RwLockReadGuard::try_map(guard, |s| match s {
+            Slot::Running(e) => Some(e),
+            _ => None,
+        })
+        .map_err(|_| AppError::engine_down())
+    }
+
+    /// Keeps the app's notes in step with an engine event.
+    fn on_engine_event(&self, ev: &EngineEvent) {
+        match ev {
+            EngineEvent::Task {
+                task,
+                state,
+                reason,
+                goal,
+                ..
+            } => {
+                lock(&self.notes).record(task, goal, *state, reason.as_deref(), now_secs());
+            }
+            EngineEvent::Paired { .. } | EngineEvent::PairingClosed { .. } => {
+                *lock(&self.pairing) = None;
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Reading
+
+    /// Connection and pairing.
+    pub async fn status(&self) -> Result<StatusView, AppError> {
+        let engine = self.engine().await?;
+        let s = engine.status().await?;
+        let pairing = {
+            let mut p = lock(&self.pairing);
+            let now = Instant::now();
+            let live = p
+                .as_ref()
+                .is_some_and(|a| s.pairing_open && a.deadline > now);
+            if !live {
+                *p = None;
+            }
+            p.as_ref().map(|a| PairingView {
+                code: a.code.clone(),
+                expires_in_ms: u64::try_from(a.deadline.saturating_duration_since(now).as_millis())
+                    .unwrap_or(u64::MAX),
+                lifetime_ms: u64::try_from(PAIRING_CODE_TTL.as_millis()).unwrap_or(u64::MAX),
+            })
+        };
+        Ok(StatusView {
+            port: s.port,
+            connected: s.connected,
+            ext_version: s.ext_version,
+            paired_origin: s.paired_origin,
+            pairing,
+            open_tasks: s.open_tasks,
+        })
+    }
+
+    /// Granted folders, each with whether it is still there.
+    pub async fn scopes(&self) -> Result<Vec<ScopeView>, AppError> {
+        let engine = self.engine().await?;
+        let scopes = engine.scopes().await?;
+        let views = tokio::task::spawn_blocking(move || {
+            scopes
+                .into_iter()
+                .map(|s| ScopeView {
+                    exists: Path::new(&s.path).is_dir(),
+                    path: s.path,
+                    access: s.access,
+                    added_at: s.added_at,
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|_| AppError::Failed("The folder list could not be read.".into()))?;
+        Ok(views)
+    }
+
+    /// Calls waiting for approval.
+    pub async fn approvals(&self) -> Result<Vec<PendingApproval>, AppError> {
+        let engine = self.engine().await?;
+        Ok(engine.pending_approvals().await?)
+    }
+
+    /// Every task the journal or the app knows, newest first.
+    pub async fn history(&self) -> Result<Vec<HistoryRow>, AppError> {
+        let engine = self.engine().await?;
+        let journal = engine.tasks().await?;
+        let live = engine.live_tasks().await?;
+        let recovered: HashSet<String> = engine.recovery().tasks().into_iter().collect();
+        drop(engine);
+        let mut notes = lock(&self.notes);
+        // Keep the notes current even if an event was missed.
+        for l in &live {
+            let stale = notes
+                .get(&l.task)
+                .is_none_or(|n| n.state != l.state || n.goal != l.goal);
+            if stale {
+                notes.record(&l.task, &l.goal, l.state, l.reason.as_deref(), now_secs());
+            }
+        }
+        let notes = notes;
+        let live: HashMap<&str, _> = live.iter().map(|l| (l.task.as_str(), l)).collect();
+        let mut rows: HashMap<String, HistoryRow> = HashMap::new();
+        let row_for = |task: &str, started_at: i64| {
+            let note = notes.get(task);
+            let (state, reason, goal) = if let Some(l) = live.get(task) {
+                (
+                    HistoryState::from(l.state),
+                    l.reason.clone(),
+                    Some(l.goal.clone()),
+                )
+            } else if let Some(n) = note {
+                let state = match n.state {
+                    TaskState::Running | TaskState::WaitingApproval | TaskState::Paused => {
+                        HistoryState::Interrupted
+                    }
+                    s => HistoryState::from(s),
+                };
+                (state, n.reason.clone(), Some(n.goal.clone()))
+            } else {
+                (HistoryState::Unknown, None, None)
+            };
+            HistoryRow {
+                task: task.to_owned(),
+                goal: goal.filter(|g| !g.trim().is_empty()),
+                state,
+                reason,
+                started_at: note.map_or(started_at, |n| n.first_seen.min(started_at)),
+                live: live.contains_key(task),
+                steps: 0,
+                done: 0,
+                undone: 0,
+                tainted: false,
+                recovered: recovered.contains(task),
+            }
+        };
+        for t in &journal {
+            let mut row = row_for(&t.id, t.created_at);
+            row.started_at = t.created_at;
+            row.steps = t.steps;
+            row.done = t.done;
+            row.undone = t.undone;
+            row.tainted = t.tainted;
+            rows.insert(t.id.clone(), row);
+        }
+        for (task, note) in notes.all() {
+            if !rows.contains_key(task) {
+                rows.insert(task.clone(), row_for(task, note.first_seen));
+            }
+        }
+        for task in live.keys() {
+            if !rows.contains_key(*task) {
+                rows.insert((*task).to_owned(), row_for(task, now_secs()));
+            }
+        }
+        let mut out: Vec<HistoryRow> = rows.into_values().collect();
+        out.sort_by(|a, b| {
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| a.task.cmp(&b.task))
+        });
+        Ok(out)
+    }
+
+    /// One task's steps.
+    pub async fn journal(&self, task: &str) -> Result<Vec<JournalEntry>, AppError> {
+        let task = validate::task_id(task)?;
+        let engine = self.engine().await?;
+        match engine.journal(task).await {
+            Ok(j) => Ok(j),
+            // A task that never changed a file has no journal yet.
+            Err(EngineError::Node(NodeError::UnknownTask(_))) => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// What recovery found at start.
+    pub async fn recovery(&self) -> RecoveryReport {
+        match self.engine().await {
+            Ok(e) => e.recovery().clone(),
+            Err(_) => RecoveryReport::default(),
+        }
+    }
+
+    /// Everything at once.
+    pub async fn snapshot(&self) -> Snapshot {
+        let engine = self.engine_view().await;
+        let running = engine == EngineView::Running;
+        let (warnings, recovery) = match self.engine().await {
+            Ok(e) => (e.start_warnings().to_vec(), e.recovery().clone()),
+            Err(_) => (Vec::new(), RecoveryReport::default()),
+        };
+        Snapshot {
+            engine,
+            data_dir: self.data_dir.display().to_string(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            status: if running {
+                self.status().await.ok()
+            } else {
+                None
+            },
+            scopes: if running {
+                self.scopes().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            approvals: if running {
+                self.approvals().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            history: if running {
+                self.history().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            recovery,
+            warnings,
+            close_notice_seen: self.close_notice_seen(),
+            path_style: if cfg!(windows) { "windows" } else { "posix" },
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Pairing
+
+    /// Opens a new pairing code (voiding any earlier one).
+    pub async fn start_pairing(&self) -> Result<PairingView, AppError> {
+        let engine = self.engine().await?;
+        let code = engine.start_pairing()?;
+        let view = PairingView {
+            code: code.code.clone(),
+            expires_in_ms: u64::try_from(code.expires_in.as_millis()).unwrap_or(u64::MAX),
+            lifetime_ms: u64::try_from(PAIRING_CODE_TTL.as_millis()).unwrap_or(u64::MAX),
+        };
+        *lock(&self.pairing) = Some(ActivePairing {
+            code: code.code,
+            deadline: Instant::now() + code.expires_in,
+        });
+        Ok(view)
+    }
+
+    /// Voids the pairing code. Returns whether one was active.
+    pub async fn cancel_pairing(&self) -> Result<bool, AppError> {
+        let engine = self.engine().await?;
+        *lock(&self.pairing) = None;
+        Ok(engine.cancel_pairing())
+    }
+
+    /// Forgets the paired extension. A second call while one runs is refused.
+    pub async fn unpair(&self) -> Result<bool, AppError> {
+        if self.unpairing.swap(true, Ordering::SeqCst) {
+            return Err(AppError::Busy("Unpairing is already in progress.".into()));
+        }
+        let result = async {
+            let engine = self.engine().await?;
+            Ok(engine.unpair().await?)
+        }
+        .await;
+        self.unpairing.store(false, Ordering::SeqCst);
+        result
+    }
+
+    // ------------------------------------------------------------------
+    // Folders
+
+    /// Grants a folder.
+    pub async fn add_folder(&self, path: &str, access: Access) -> Result<ScopeView, AppError> {
+        let path = validate::folder_path(path)?;
+        let engine = self.engine().await?;
+        let s = engine.add_scope(&path, access).await?;
+        Ok(ScopeView {
+            exists: true,
+            path: s.path,
+            access: s.access,
+            added_at: s.added_at,
+        })
+    }
+
+    async fn listed(&self, engine: &Engine, path: &str) -> Result<(), AppError> {
+        let scopes = engine.scopes().await?;
+        if scopes.iter().any(|s| s.path == path) {
+            Ok(())
+        } else {
+            Err(AppError::Changed(
+                "This folder is no longer in the list. It may have been removed already.".into(),
+            ))
+        }
+    }
+
+    /// Changes a granted folder between read only and read and write.
+    pub async fn set_folder_access(
+        &self,
+        path: &str,
+        access: Access,
+    ) -> Result<ScopeView, AppError> {
+        let engine = self.engine().await?;
+        self.listed(&engine, path).await?;
+        if !Path::new(path).is_dir() {
+            return Err(AppError::Refused(
+                "This folder is no longer there, so its access cannot be changed. Remove it from the list, or put the folder back and try again.".into(),
+            ));
+        }
+        let s = engine.add_scope(path, access).await?;
+        Ok(ScopeView {
+            exists: true,
+            path: s.path,
+            access: s.access,
+            added_at: s.added_at,
+        })
+    }
+
+    /// Removes a granted folder. Returns whether it was granted.
+    pub async fn remove_folder(&self, path: &str) -> Result<bool, AppError> {
+        let engine = self.engine().await?;
+        self.listed(&engine, path).await?;
+        Ok(engine.remove_scope(path).await?)
+    }
+
+    // ------------------------------------------------------------------
+    // Approvals, tasks, undo
+
+    /// Applies the user's decision, but only to calls that are still waiting
+    /// exactly as they were shown. A call that was withdrawn or replaced in
+    /// the meantime, even by one with the same id, is never decided.
+    pub async fn decide(&self, input: DecideInput) -> Result<(), AppError> {
+        let task = validate::task_id(&input.task)?.to_owned();
+        let ids = validate::call_ids(input.calls.iter().map(|c| c.call_id.as_str()))?;
+        let remember = if input.allow {
+            input.remember
+        } else {
+            Remember::Once
+        };
+        if remember == Remember::Task && input.calls.iter().any(|c| c.risk != Risk::Write) {
+            return Err(AppError::Invalid(
+                "Deleting and replacing files always needs your answer each time, so it cannot be allowed for the whole task.".into(),
+            ));
+        }
+        let Ok(_gate) = self.decide_gate.try_lock() else {
+            return Err(AppError::Busy(
+                "Your previous answer is still being sent.".into(),
+            ));
+        };
+        let engine = self.engine().await?;
+        let pending = engine.pending_approvals().await?;
+        let Some(waiting) = pending.iter().find(|p| p.task == task) else {
+            return Err(AppError::approval_changed());
+        };
+        let unchanged = input
+            .calls
+            .iter()
+            .all(|shown| waiting.calls.iter().any(|w| same_preview(shown, w)));
+        if !unchanged {
+            return Err(AppError::approval_changed());
+        }
+        engine
+            .decide(&task, ids, input.allow, remember)
+            .await
+            .map_err(|e| match e {
+                EngineError::Refused(_) | EngineError::UnknownTask(_) => {
+                    AppError::approval_changed()
+                }
+                other => other.into(),
+            })
+    }
+
+    /// Stops an open task.
+    pub async fn stop_task(&self, task: &str) -> Result<(), AppError> {
+        let task = validate::task_id(task)?;
+        let engine = self.engine().await?;
+        Ok(engine.stop_task(task).await?)
+    }
+
+    /// Undoes a task, or one step of it. A second undo of the same task while
+    /// one runs is refused.
+    pub async fn undo(&self, task: &str, step: Option<u32>) -> Result<UndoOutcome, AppError> {
+        let task = validate::task_id(task)?.to_owned();
+        let step = step.map(validate::step).transpose()?;
+        if !lock(&self.undoing).insert(task.clone()) {
+            return Err(AppError::Busy("This task is already being undone.".into()));
+        }
+        let _guard = UndoGuard {
+            set: &self.undoing,
+            task: task.clone(),
+        };
+        let engine = self.engine().await?;
+        let report = engine.undo(&task, step).await?;
+        let journal = match engine.journal(&task).await {
+            Ok(j) => j,
+            Err(EngineError::Node(NodeError::UnknownTask(_))) => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(UndoOutcome { report, journal })
+    }
+
+    // ------------------------------------------------------------------
+    // Preferences
+
+    /// Whether the user answered the close notice.
+    pub fn close_notice_seen(&self) -> bool {
+        lock(&self.prefs).prefs.close_notice_seen
+    }
+
+    /// Records that the user answered the close notice.
+    pub fn set_close_notice_seen(&self) {
+        let mut p = lock(&self.prefs);
+        p.prefs.close_notice_seen = true;
+        // If the folder cannot be written the notice shows again next time,
+        // which is harmless.
+        let _ = p.save();
+    }
+
+    /// Whether the app is quitting.
+    pub fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    /// Emits a [`UiEvent::CloseRequested`].
+    pub fn ask_about_close(&self) {
+        self.emit(UiEvent::CloseRequested);
+    }
+}
+
+/// Forwards engine events to the window, keeping the app's notes in step.
+async fn forward(core: Weak<AppCore>, mut rx: broadcast::Receiver<EngineEvent>) {
+    loop {
+        match rx.recv().await {
+            Ok(ev) => {
+                let Some(core) = core.upgrade() else { return };
+                core.on_engine_event(&ev);
+                core.emit(UiEvent::Engine { event: ev });
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                let Some(core) = core.upgrade() else { return };
+                core.emit(UiEvent::Resync);
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}

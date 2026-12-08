@@ -1,0 +1,275 @@
+<script lang="ts">
+  // The window: a masthead with the connection line, a row of sections, and
+  // one page at a time on the paper. A band under the sections says when a
+  // request waits for an answer, wherever the user is.
+  import type { AppState, Screen } from './lib/state.svelte.ts';
+  import Glyph from './lib/components/Glyph.svelte';
+  import Mark from './lib/components/Mark.svelte';
+  import { plural } from './lib/text.ts';
+  import StatusScreen from './screens/StatusScreen.svelte';
+  import PairingScreen from './screens/PairingScreen.svelte';
+  import FoldersScreen from './screens/FoldersScreen.svelte';
+  import ApprovalsScreen from './screens/ApprovalsScreen.svelte';
+  import HistoryScreen from './screens/HistoryScreen.svelte';
+  import StartFailure from './screens/StartFailure.svelte';
+  import CloseNotice from './screens/CloseNotice.svelte';
+
+  let { app }: { app: AppState } = $props();
+
+  const SECTIONS: { id: Screen; label: string }[] = [
+    { id: 'status', label: 'Status' },
+    { id: 'pairing', label: 'Pairing' },
+    { id: 'folders', label: 'Folders' },
+    { id: 'approvals', label: 'Approvals' },
+    { id: 'history', label: 'History' },
+  ];
+
+  let page = $state<HTMLElement | null>(null);
+
+  function go(s: Screen): void {
+    app.screen = s;
+    app.withdrawn = null;
+    page?.scrollTo({ top: 0 });
+  }
+
+  const waiting = $derived(app.waitingCount);
+</script>
+
+{#if !app.ready && app.loadError === null}
+  <div class="boot" aria-busy="true">
+    <Mark size={48} />
+  </div>
+{:else if !app.ready}
+  <div class="boot-error">
+    <Mark size={48} />
+    <h1 class="display d3">Galamay could not show its window.</h1>
+    <p class="lg">{app.loadError}</p>
+    <div>
+      <button type="button" class="btn btn-ink" onclick={() => void app.start()}>Try again</button>
+    </div>
+  </div>
+{:else if app.engine.state === 'failed'}
+  <StartFailure {app} />
+{:else}
+  <div class="shell">
+    <header class="masthead">
+      <div class="brand">
+        <Mark size={32} />
+        <span class="display d1 wordmark">Galamay</span>
+      </div>
+      <div class="link" data-testid="connection">
+        {#if app.engine.state === 'starting'}
+          <span class="muted">Starting</span>
+        {:else if app.engine.state === 'stopped'}
+          <span class="muted">Quitting</span>
+        {:else if app.status?.connected}
+          <span class="on"><Glyph name="connected" size={16} /> Connected</span>
+          <span class="faint sm">port {app.status.port}</span>
+        {:else}
+          <span class="off"><Glyph name="disconnected" size={16} /> Not connected</span>
+          {#if app.status}<span class="faint sm">port {app.status.port}</span>{/if}
+        {/if}
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="Sections">
+      {#each SECTIONS as s (s.id)}
+        <button
+          type="button"
+          class="tab"
+          aria-current={app.screen === s.id ? 'page' : undefined}
+          data-testid={`tab-${s.id}`}
+          onclick={() => go(s.id)}
+        >
+          {s.label}
+          {#if s.id === 'approvals' && waiting > 0}
+            <span class="count" data-palette="approval" aria-label={plural(waiting, 'waiting', 'waiting')}>{waiting}</span>
+          {/if}
+        </button>
+      {/each}
+    </nav>
+
+    {#if waiting > 0 && app.screen !== 'approvals'}
+      <div class="band raised reach" role="status" data-palette="approval" data-testid="approval-band">
+        <Glyph name="needs-approval" size={20} />
+        <p>
+          <span class="strong">{waiting === 1 ? 'A request needs your answer.' : `${String(waiting)} requests need your answer.`}</span>
+          <span class="muted">Nothing changes until you answer.</span>
+        </p>
+        <button type="button" class="btn btn-ink" onclick={() => go('approvals')}>Review</button>
+      </div>
+    {/if}
+
+    <main class="page" bind:this={page}>
+      <div class="column">
+        {#if app.screen === 'status'}
+          <StatusScreen {app} {go} />
+        {:else if app.screen === 'pairing'}
+          <PairingScreen {app} />
+        {:else if app.screen === 'folders'}
+          <FoldersScreen {app} />
+        {:else if app.screen === 'approvals'}
+          <ApprovalsScreen {app} />
+        {:else}
+          <HistoryScreen {app} />
+        {/if}
+      </div>
+    </main>
+  </div>
+{/if}
+
+{#if app.closeAsked}
+  <CloseNotice {app} />
+{/if}
+
+<style>
+  .boot,
+  .boot-error {
+    height: 100%;
+    display: grid;
+    place-content: center;
+    gap: var(--gm-space-5);
+    padding: var(--gm-space-8);
+  }
+
+  .boot-error {
+    place-content: center start;
+    max-width: 720px;
+  }
+
+  .shell {
+    height: 100%;
+    display: grid;
+    grid-template-rows: auto auto auto 1fr;
+    min-width: 0;
+  }
+
+  .masthead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gm-space-5);
+    padding: var(--gm-space-5) var(--gm-space-7) var(--gm-space-3);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+
+  .wordmark {
+    padding-top: 2px;
+  }
+
+  .link {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gm-space-3);
+    font-weight: var(--gm-weight-strong);
+  }
+
+  .on {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gm-space-2);
+    color: var(--gm-status-done-fg);
+    align-self: center;
+  }
+
+  .off {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gm-space-2);
+    color: var(--gm-text-muted);
+    align-self: center;
+  }
+
+  .tabs {
+    display: flex;
+    gap: var(--gm-space-6);
+    padding: 0 var(--gm-space-7);
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+    min-height: 40px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--gm-text-muted);
+    font: inherit;
+    font-weight: var(--gm-weight-strong);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .tab:hover {
+    color: var(--gm-text);
+  }
+
+  .tab[aria-current='page'] {
+    color: var(--gm-text);
+  }
+
+  .tab[aria-current='page']::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 3px;
+    background: var(--gm-text);
+  }
+
+  .count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 20px;
+    height: var(--gm-chip-height);
+    padding: 0 var(--gm-space-2);
+    border-radius: var(--gm-radius-sm);
+    background: var(--st-bg);
+    color: var(--st-fg);
+    font-size: var(--gm-size-xs);
+    line-height: var(--gm-leading-xs);
+  }
+
+  .band {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-4);
+    margin: var(--gm-space-4) var(--gm-space-7) 0;
+    padding: var(--gm-space-3) var(--gm-space-4);
+    max-width: 780px;
+    color: var(--gm-text);
+  }
+
+  .band > :global(svg) {
+    color: var(--st-fg);
+  }
+
+  .band p {
+    flex: 1;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--gm-space-3);
+  }
+
+  .page {
+    overflow-y: auto;
+    min-height: 0;
+    scroll-padding: var(--gm-space-6);
+  }
+
+  .column {
+    max-width: 780px;
+    padding: var(--gm-space-7) var(--gm-space-7) var(--gm-space-8);
+  }
+</style>

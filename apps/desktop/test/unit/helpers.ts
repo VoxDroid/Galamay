@@ -1,0 +1,209 @@
+// Shared pieces for the unit tests: a fake backend, sample data, hostile
+// strings, and mounting components into jsdom.
+
+import { flushSync, mount, unmount, type Component } from 'svelte';
+import { vi, type Mock } from 'vitest';
+import type { Backend } from '../../src/lib/backend.ts';
+import { AppState } from '../../src/lib/state.svelte.ts';
+import type {
+  CallPreview,
+  HistoryRow,
+  JournalEntry,
+  PendingApproval,
+  ScopeView,
+  Snapshot,
+  StatusView,
+  UiEvent,
+} from '../../src/lib/types.ts';
+
+/** Strings an AI or a file name could carry to break or fool the UI. */
+export const HOSTILE = {
+  html: '<img src=x onerror="window.__pwned=1"><b>bold</b>',
+  script: '<script>window.__pwned = 1</script>',
+  longPath: `C:/Users/me/${'a'.repeat(9_000)}/${'b'.repeat(985)}/final.txt`,
+  rtl: 'C:/Users/me/Downloads/invoice\u{202E}txt.exe',
+  zeroWidth: 'C:/Users/me/l\u{200B}og\u{200D}.txt',
+  newline: 'C:/Users/me/a\nC:/Windows/System32/evil.dll',
+  zalgo: 'C:/Users/me/Z\u{0301}\u{0302}\u{0303}\u{0304}\u{0305}\u{0306}a.txt',
+} as const;
+
+export const status = (over: Partial<StatusView> = {}): StatusView => ({
+  port: 47615,
+  connected: true,
+  ext_version: '1.0.0',
+  paired_origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
+  pairing: null,
+  open_tasks: 0,
+  ...over,
+});
+
+export const preview = (over: Partial<CallPreview> = {}): CallPreview => ({
+  call_id: 'c1',
+  tool: 'fs.move',
+  summary: 'Move report.pdf to C:/Users/me/Documents/report.pdf',
+  risk: 'write',
+  reversible: true,
+  reason: 'Moving a file changes your folders.',
+  effects: [{ op: 'move', from: 'C:/Users/me/Downloads/report.pdf', to: 'C:/Users/me/Documents/report.pdf' }],
+  ...over,
+});
+
+export const approval = (task: string, calls: CallPreview[]): PendingApproval => ({ task, tab: 1, calls });
+
+export const row = (over: Partial<HistoryRow> = {}): HistoryRow => ({
+  task: 't0000000000000001',
+  goal: 'Sort my downloads',
+  state: 'done',
+  reason: null,
+  started_at: 1_765_180_800,
+  live: false,
+  steps: 2,
+  done: 2,
+  undone: 0,
+  tainted: false,
+  recovered: false,
+  ...over,
+});
+
+export const entry = (over: Partial<JournalEntry> = {}): JournalEntry => ({
+  step: 1,
+  call_id: 'c1',
+  tool: 'fs.write',
+  status: 'done',
+  summary: 'Write notes.txt',
+  paths: ['C:/Users/me/notes.txt'],
+  note: null,
+  created_at: 1_765_180_800,
+  updated_at: 1_765_180_800,
+  ...over,
+});
+
+export const scope = (over: Partial<ScopeView> = {}): ScopeView => ({
+  path: 'C:/Users/me/Downloads',
+  access: 'read',
+  added_at: 1_765_180_800,
+  exists: true,
+  ...over,
+});
+
+export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
+  engine: { state: 'running' },
+  data_dir: 'C:/Users/me/AppData/Local/com.galamay.desktop/engine',
+  app_version: '0.1.0',
+  status: status(),
+  scopes: [],
+  approvals: [],
+  history: [],
+  recovery: { steps: [] },
+  warnings: [],
+  close_notice_seen: false,
+  path_style: 'posix',
+  ...over,
+});
+
+export type FakeBackend = { [K in keyof Backend]: Mock<Backend[K]> } & {
+  emit: (e: UiEvent) => void;
+};
+
+/** A backend whose every command is a mock; `emit` plays an app event. */
+export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
+  let handler: ((e: UiEvent) => void) | null = null;
+  const b = {
+    subscribe: vi.fn((h: (e: UiEvent) => void) => {
+      handler = h;
+      return Promise.resolve();
+    }),
+    snapshot: vi.fn(() => Promise.resolve(snap)),
+    status: vi.fn(() => Promise.resolve(snap.status ?? status())),
+    scopes: vi.fn(() => Promise.resolve(snap.scopes)),
+    approvals: vi.fn(() => Promise.resolve(snap.approvals)),
+    history: vi.fn(() => Promise.resolve(snap.history)),
+    journal: vi.fn(() => Promise.resolve<JournalEntry[]>([])),
+    startPairing: vi.fn(() => Promise.resolve({ code: '482913', expires_in_ms: 120_000, lifetime_ms: 120_000 })),
+    cancelPairing: vi.fn(() => Promise.resolve(true)),
+    unpair: vi.fn(() => Promise.resolve(true)),
+    pickFolder: vi.fn(() => Promise.resolve<string | null>(null)),
+    addFolder: vi.fn((path: string, access: 'read' | 'read_write') =>
+      Promise.resolve(scope({ path, access })),
+    ),
+    setFolderAccess: vi.fn((path: string, access: 'read' | 'read_write') =>
+      Promise.resolve(scope({ path, access })),
+    ),
+    removeFolder: vi.fn(() => Promise.resolve(true)),
+    decide: vi.fn(() => Promise.resolve()),
+    undo: vi.fn((task: string) =>
+      Promise.resolve({ report: { task, restored: 1, failed: [] }, journal: [entry({ status: 'undone' })] }),
+    ),
+    stopTask: vi.fn(() => Promise.resolve()),
+    retryStart: vi.fn(() => Promise.resolve({ state: 'running' as const })),
+    closeNoticeAnswer: vi.fn(() => Promise.resolve()),
+    quitApp: vi.fn(() => Promise.resolve()),
+    emit: (e: UiEvent) => {
+      if (!handler) throw new Error('not subscribed');
+      handler(e);
+    },
+  };
+  return b;
+}
+
+/** An AppState started against a fake backend. */
+export async function started(snap: Snapshot = snapshot()): Promise<{ app: AppState; backend: FakeBackend }> {
+  const backend = fakeBackend(snap);
+  const app = new AppState(backend);
+  await app.start();
+  return { app, backend };
+}
+
+export interface Mounted {
+  target: HTMLElement;
+  destroy: () => void;
+}
+
+/** Mounts a component into the document and flushes its first render. */
+export function render<P extends Record<string, unknown>>(component: Component<P>, props: P): Mounted {
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const instance = mount(component, { target, props });
+  flushSync();
+  return {
+    target,
+    destroy: () => {
+      void unmount(instance);
+    },
+  };
+}
+
+/** Lets pending promises settle and flushes Svelte. */
+export async function settle(): Promise<void> {
+  for (let i = 0; i < 40; i++) {
+    await Promise.resolve();
+  }
+  flushSync();
+}
+
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- lets a test name the element type it expects
+export function byTestId<T extends Element = HTMLElement>(root: ParentNode, id: string): T {
+  const el = root.querySelector<T>(`[data-testid="${id}"]`);
+  if (!el) throw new Error(`no element with data-testid=${id}`);
+  return el;
+}
+
+export function allByTestId<T extends Element = HTMLElement>(root: ParentNode, id: string): T[] {
+  return [...root.querySelectorAll<T>(`[data-testid="${id}"]`)];
+}
+
+/** Every element below `root` that was created from untrusted text by mistake. */
+export function injected(root: ParentNode): Element[] {
+  return [...root.querySelectorAll('script, img[src="x"], b, iframe, object, embed')];
+}
+
+export function click(el: Element): void {
+  (el as HTMLElement).click();
+  flushSync();
+}
+
+export function buttonByText(root: ParentNode, text: string): HTMLButtonElement {
+  const b = [...root.querySelectorAll('button')].find((x) => x.textContent.replace(/\s+/g, ' ').trim().includes(text));
+  if (!b) throw new Error(`no button with text ${text}`);
+  return b;
+}

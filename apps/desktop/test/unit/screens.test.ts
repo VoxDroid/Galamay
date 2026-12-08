@@ -1,0 +1,631 @@
+import { flushSync } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
+import FoldersScreen from '../../src/screens/FoldersScreen.svelte';
+import PairingScreen from '../../src/screens/PairingScreen.svelte';
+import HistoryScreen from '../../src/screens/HistoryScreen.svelte';
+import StatusScreen from '../../src/screens/StatusScreen.svelte';
+import StartFailure from '../../src/screens/StartFailure.svelte';
+import CloseNotice from '../../src/screens/CloseNotice.svelte';
+import App from '../../src/App.svelte';
+import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
+import type { AppState } from '../../src/lib/state.svelte.ts';
+import type { PendingApproval } from '../../src/lib/types.ts';
+import { showAll } from './setup.ts';
+import {
+  HOSTILE,
+  allByTestId,
+  approval,
+  buttonByText,
+  byTestId,
+  click,
+  entry,
+  injected,
+  preview,
+  render,
+  row,
+  scope,
+  settle,
+  snapshot,
+  started,
+  status,
+  type FakeBackend,
+} from './helpers.ts';
+
+declare global {
+  interface Window {
+    __pwned?: number;
+  }
+}
+
+const T1 = 't00000000000000a1';
+const T2 = 't00000000000000b2';
+
+function isDisabled(el: Element): boolean {
+  return (el as HTMLButtonElement).disabled;
+}
+
+/** Shows every "what will change" list and lets the arming delay pass. */
+function readAndWait(): void {
+  showAll();
+  flushSync();
+  vi.advanceTimersByTime(ARM_DELAY_MS + 10);
+  flushSync();
+}
+
+async function newApprovals(app: AppState, backend: FakeBackend, list: PendingApproval[]): Promise<void> {
+  backend.approvals.mockResolvedValue(list);
+  app.invalidate('approvals');
+  await app.flush();
+  flushSync();
+}
+
+describe('Approvals', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function setup(list: PendingApproval[], goal = 'Sort my downloads'): Promise<{
+    app: AppState;
+    backend: FakeBackend;
+    target: HTMLElement;
+  }> {
+    const { app, backend } = await started(
+      snapshot({ approvals: list, history: list.map((p) => row({ task: p.task, goal, live: true, state: 'running' })) }),
+    );
+    app.screen = 'approvals';
+    const { target } = render(ApprovalsScreen, { app });
+    return { app, backend, target };
+  }
+
+  it('keeps the buttons locked until the changes were on screen and a moment passed', async () => {
+    const { backend, target } = await setup([approval(T1, [preview()])]);
+    const allow = byTestId(target, 'allow');
+    const deny = byTestId(target, 'deny');
+    expect(isDisabled(allow)).toBe(true);
+    expect(isDisabled(deny)).toBe(true);
+    expect(byTestId(target, 'locked-hint').textContent).toBe('Read what will change first.');
+    click(allow);
+    expect(backend.decide).not.toHaveBeenCalled();
+
+    showAll();
+    flushSync();
+    vi.advanceTimersByTime(ARM_DELAY_MS - 50);
+    flushSync();
+    expect(isDisabled(allow)).toBe(true);
+    vi.advanceTimersByTime(60);
+    flushSync();
+    expect(isDisabled(allow)).toBe(false);
+    expect(document.activeElement).not.toBe(allow);
+  });
+
+  it('shows what will change before the buttons', async () => {
+    const { target } = await setup([approval(T1, [preview()])]);
+    const effects = byTestId(target, 'effects');
+    const allow = byTestId(target, 'allow');
+    expect(effects.compareDocumentPosition(allow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(effects.textContent).toContain('C:/Users/me/Downloads/report.pdf');
+    expect(effects.textContent).toContain('C:/Users/me/Documents/report.pdf');
+    expect(target.textContent).toContain('Can be undone from History');
+  });
+
+  it('sends exactly the request it shows, once', async () => {
+    const p = preview();
+    const { backend, target } = await setup([approval(T1, [p])]);
+    readAndWait();
+    const allow = byTestId(target, 'allow');
+    expect(allow.textContent.trim()).toBe('Move');
+    click(allow);
+    click(allow);
+    click(allow);
+    await settle();
+    expect(backend.decide).toHaveBeenCalledTimes(1);
+    expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [p], allow: true, remember: 'once' });
+    expect(isDisabled(byTestId(target, 'allow'))).toBe(true);
+    expect(target.textContent).toContain('Answer sent.');
+  });
+
+  it('denies', async () => {
+    const p = preview();
+    const { backend, target } = await setup([approval(T1, [p])]);
+    readAndWait();
+    click(byTestId(target, 'deny'));
+    await settle();
+    expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [p], allow: false, remember: 'once' });
+  });
+
+  it('allows for the rest of the task only when asked, and only for plain writes', async () => {
+    const p = preview({ risk: 'write' });
+    const { backend, target } = await setup([approval(T1, [p])]);
+    const box = byTestId<HTMLInputElement>(target, 'remember-task');
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    readAndWait();
+    click(box);
+    click(byTestId(target, 'allow'));
+    await settle();
+    expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [p], allow: true, remember: 'task' });
+  });
+
+  it('never offers to remember deletes or replacements, and needs a hold for them', async () => {
+    const del = preview({ call_id: 'c1', tool: 'fs.delete', risk: 'delete', effects: [{ op: 'delete', path: 'C:/Users/me/a.txt' }] });
+    const over = preview({ call_id: 'c2', tool: 'fs.write', risk: 'overwrite', effects: [{ op: 'overwrite', path: 'C:/Users/me/b.txt' }] });
+    const { backend, target } = await setup([approval(T1, [del, over])]);
+    expect(target.querySelector('[data-testid="remember-task"]')).toBeNull();
+    readAndWait();
+    const allows = allByTestId(target, 'allow');
+    expect(allows.map((b) => b.textContent.trim())).toEqual(['Hold to delete', 'Hold to replace file']);
+    for (const b of allows) click(b);
+    vi.advanceTimersByTime(2000);
+    await settle();
+    expect(backend.decide).not.toHaveBeenCalled();
+  });
+
+  it('starts a replaced request locked again, even under the same id', async () => {
+    const first = preview({ effects: [{ op: 'move', from: 'C:/Users/me/a.txt', to: 'C:/Users/me/b.txt' }] });
+    const { app, backend, target } = await setup([approval(T1, [first])]);
+    readAndWait();
+    expect(isDisabled(byTestId(target, 'allow'))).toBe(false);
+
+    const replaced = preview({ effects: [{ op: 'move', from: 'C:/Users/me/a.txt', to: 'C:/Windows/b.txt' }] });
+    await newApprovals(app, backend, [approval(T1, [replaced])]);
+    const allow = byTestId(target, 'allow');
+    expect(isDisabled(allow)).toBe(true);
+    expect(byTestId(target, 'effects').textContent).toContain('C:/Windows/b.txt');
+    click(allow);
+    await settle();
+    expect(backend.decide).not.toHaveBeenCalled();
+    expect(byTestId(target, 'withdrawn').textContent).toContain('no longer waiting');
+  });
+
+  it('says so when a request is withdrawn while it is on screen', async () => {
+    const { app, backend, target } = await setup([approval(T1, [preview()])]);
+    readAndWait();
+    await newApprovals(app, backend, []);
+    expect(byTestId(target, 'withdrawn').textContent).toContain('Nothing was decided here.');
+    expect(byTestId(target, 'no-approvals')).toBeTruthy();
+  });
+
+  it('unlocks the batch buttons only after every card was seen', async () => {
+    const a = preview({ call_id: 'c1' });
+    const b = preview({ call_id: 'c2', summary: 'Move notes.txt', effects: [{ op: 'move', from: 'C:/x/n.txt', to: 'C:/y/n.txt' }] });
+    const { backend, target } = await setup([approval(T1, [a, b])]);
+    const all = byTestId(target, 'allow-all');
+    expect(all.textContent.trim()).toBe('Allow all 2 changes');
+    expect(isDisabled(all)).toBe(true);
+    readAndWait();
+    flushSync();
+    vi.advanceTimersByTime(ARM_DELAY_MS + 10);
+    flushSync();
+    expect(isDisabled(byTestId(target, 'allow-all'))).toBe(false);
+    click(byTestId(target, 'allow-all'));
+    await settle();
+    expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [a, b], allow: true, remember: 'once' });
+  });
+
+  it('keeps two tasks apart', async () => {
+    const { backend, target } = await setup([approval(T1, [preview()]), approval(T2, [preview()])]);
+    expect(allByTestId(target, 'approval-group')).toHaveLength(2);
+    readAndWait();
+    const second = allByTestId(target, 'approval-group')[1];
+    if (!second) throw new Error('no second group');
+    click(byTestId(second, 'deny'));
+    await settle();
+    expect(backend.decide).toHaveBeenCalledTimes(1);
+    expect(backend.decide).toHaveBeenCalledWith(expect.objectContaining({ task: T2, allow: false }));
+  });
+
+  it('shows hostile summaries, reasons, goals and paths as text', async () => {
+    const p = preview({
+      tool: HOSTILE.html,
+      summary: `${HOSTILE.script} ${HOSTILE.rtl}`,
+      reason: `${HOSTILE.html}\nline two`,
+      effects: [
+        { op: 'write', path: HOSTILE.longPath },
+        { op: 'move', from: HOSTILE.rtl, to: HOSTILE.zeroWidth },
+        { op: 'delete', path: HOSTILE.newline },
+      ],
+    });
+    const { target } = await setup([approval(T1, [p])], `${HOSTILE.script}${'goal '.repeat(500)}`);
+    expect(injected(target)).toEqual([]);
+    expect(window.__pwned).toBeUndefined();
+    const text = target.textContent;
+    expect(text).toContain('<script>');
+    expect(text).not.toContain('\u{202E}');
+    expect(text).not.toContain('\u{200B}');
+    expect(text).toContain('\\u{202E}');
+    expect(text).toContain('\\u{A}');
+    const paths = allByTestId(target, 'path');
+    expect(paths[0]?.dataset['cut']).toBe('true');
+    expect(Array.from(paths[0]?.textContent ?? '')).toHaveLength(64);
+  });
+
+  it('asks to scroll a long list before it unlocks', async () => {
+    const effects = Array.from({ length: 30 }, (_, i) => ({ op: 'move' as const, from: `C:/a/${String(i)}`, to: `C:/b/${String(i)}` }));
+    const { target } = await setup([approval(T1, [preview({ effects })])]);
+    expect(byTestId(target, 'locked-hint').textContent).toBe('Scroll through the whole list to unlock the buttons.');
+    expect(target.textContent).toContain('What will change (30 items)');
+  });
+});
+
+describe('Folders', () => {
+  it('asks for the access with nothing chosen, then grants exactly that', async () => {
+    const { app, backend } = await started();
+    const { target } = render(FoldersScreen, { app });
+    expect(byTestId(target, 'no-folders')).toBeTruthy();
+    const input = byTestId<HTMLInputElement>(target, 'typed-path');
+    input.value = '  C:/Users/me/Projects  ';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    click(byTestId(target, 'typed-next'));
+    const panel = byTestId(target, 'grant-panel');
+    const radios = [...panel.querySelectorAll<HTMLInputElement>('input[type=radio]')];
+    expect(radios.map((r) => r.checked)).toEqual([false, false]);
+    const grant = byTestId(target, 'grant');
+    expect(isDisabled(grant)).toBe(true);
+    expect(grant.textContent).toBe('Choose the access first');
+    radios[0]?.click();
+    flushSync();
+    expect(byTestId(target, 'grant').textContent).toBe('Grant read only');
+    click(byTestId(target, 'grant'));
+    await settle();
+    expect(backend.addFolder).toHaveBeenCalledWith('C:/Users/me/Projects', 'read');
+  });
+
+  it('explains an empty location instead of sending it', async () => {
+    const { app, backend } = await started();
+    const { target } = render(FoldersScreen, { app });
+    click(byTestId(target, 'typed-next'));
+    expect(byTestId(target, 'folders-error').textContent).toContain('Type the location of a folder first');
+    expect(backend.addFolder).not.toHaveBeenCalled();
+  });
+
+  it('shows the engine refusing a sensitive folder in plain words', async () => {
+    const { app, backend } = await started();
+    backend.addFolder.mockRejectedValue({ code: 'refused', message: 'That folder holds keys or passwords, so it cannot be granted.' });
+    const { target } = render(FoldersScreen, { app });
+    const input = byTestId<HTMLInputElement>(target, 'typed-path');
+    input.value = 'C:/Users/me/.ssh';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    click(byTestId(target, 'typed-next'));
+    byTestId(target, 'grant-panel').querySelector<HTMLInputElement>('input[value=read]')?.click();
+    flushSync();
+    click(byTestId(target, 'grant'));
+    await settle();
+    expect(byTestId(target, 'folders-error').textContent).toContain('cannot be granted');
+  });
+
+  it('lists folders, marks missing ones, and asks before allowing changes', async () => {
+    const { app, backend } = await started(
+      snapshot({ scopes: [scope({ path: 'C:/Users/me/Gone', exists: false }), scope({ path: 'C:/Users/me/Docs' })] }),
+    );
+    const { target } = render(FoldersScreen, { app });
+    const rows = allByTestId(target, 'folder-row');
+    expect(rows).toHaveLength(2);
+    expect(byTestId(rows[0] as HTMLElement, 'folder-missing').textContent).toContain('Missing.');
+    expect(rows[0]?.textContent).not.toContain('Allow changes');
+    click(buttonByText(rows[1] as HTMLElement, 'Allow changes'));
+    expect(backend.setFolderAccess).not.toHaveBeenCalled();
+    click(buttonByText(target, 'Change to read and write'));
+    await settle();
+    expect(backend.setFolderAccess).toHaveBeenCalledWith('C:/Users/me/Docs', 'read_write');
+  });
+
+  it('removes a folder', async () => {
+    const { app, backend } = await started(snapshot({ scopes: [scope()] }));
+    const { target } = render(FoldersScreen, { app });
+    click(byTestId(target, 'remove-folder'));
+    await settle();
+    expect(backend.removeFolder).toHaveBeenCalledWith('C:/Users/me/Downloads');
+  });
+
+  it('shows a hostile granted path as text', async () => {
+    const { app } = await started(snapshot({ scopes: [scope({ path: `${HOSTILE.html}${HOSTILE.rtl}` }), scope({ path: HOSTILE.longPath })] }));
+    const { target } = render(FoldersScreen, { app });
+    expect(injected(target)).toEqual([]);
+    expect(target.textContent).toContain('\\u{202E}');
+  });
+});
+
+describe('Pairing', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('shows the code large with the time left, and goes back when it runs out', async () => {
+    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
+    const { target } = render(PairingScreen, { app });
+    click(byTestId(target, 'start-pairing'));
+    await settle();
+    expect(byTestId(target, 'pairing-code').textContent).toBe('482913');
+    expect(byTestId(target, 'pairing-code').getAttribute('aria-label')).toBe('Pairing code 4 8 2 9 1 3');
+    expect(byTestId(target, 'pairing-left').textContent).toContain('2:00');
+    vi.advanceTimersByTime(121_000);
+    flushSync();
+    expect(target.querySelector('[data-testid="pairing-code"]')).toBeNull();
+    expect(byTestId(target, 'start-pairing')).toBeTruthy();
+  });
+
+  it('cancels a code', async () => {
+    const { app, backend } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
+    const { target } = render(PairingScreen, { app });
+    click(byTestId(target, 'start-pairing'));
+    await settle();
+    click(buttonByText(target, 'Cancel pairing'));
+    await settle();
+    expect(backend.cancelPairing).toHaveBeenCalledTimes(1);
+    expect(target.querySelector('[data-testid="pairing-code"]')).toBeNull();
+  });
+
+  it('unpairs only after the confirmation, once however fast it is clicked', async () => {
+    const { app, backend } = await started();
+    let release = (): void => {};
+    backend.unpair.mockImplementation(
+      () =>
+        new Promise<boolean>((r) => {
+          release = () => r(true);
+        }),
+    );
+    const { target } = render(PairingScreen, { app });
+    click(byTestId(target, 'unpair'));
+    expect(backend.unpair).not.toHaveBeenCalled();
+    const yes = byTestId(target, 'unpair-confirm-yes');
+    click(yes);
+    click(yes);
+    click(yes);
+    release();
+    await settle();
+    expect(backend.unpair).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows why a pairing ended, as text', async () => {
+    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
+    app.pairingClosedReason = HOSTILE.script;
+    const { target } = render(PairingScreen, { app });
+    expect(injected(target)).toEqual([]);
+    expect(target.textContent).toContain('<script>');
+  });
+});
+
+describe('History', () => {
+  it('shows 500 tasks a hundred at a time, newest first as given', async () => {
+    const history = Array.from({ length: 500 }, (_, i) =>
+      row({ task: `t${i.toString(16).padStart(16, '0')}`, goal: `Task ${String(500 - i)}`, started_at: 1_765_180_800 - i * 60 }),
+    );
+    const { app } = await started(snapshot({ history }));
+    const { target } = render(HistoryScreen, { app });
+    expect(allByTestId(target, 'history-row')).toHaveLength(100);
+    expect(target.textContent).toContain('500 tasks, newest first.');
+    expect(allByTestId(target, 'history-row')[0]?.textContent).toContain('Task 500');
+    for (let i = 0; i < 4; i++) click(byTestId(target, 'show-more'));
+    expect(allByTestId(target, 'history-row')).toHaveLength(500);
+    expect(target.querySelector('[data-testid="show-more"]')).toBeNull();
+  });
+
+  it('opens a task with its steps, undoes it after a confirmation and reports what was not restored', async () => {
+    const { app, backend } = await started(snapshot({ history: [row({ task: T1, steps: 2, done: 2 })] }));
+    backend.journal.mockResolvedValue([
+      entry({ step: 1, summary: 'Write notes.txt' }),
+      entry({ step: 2, tool: 'fs.move', summary: 'Move a.txt', paths: ['C:/a.txt', 'C:/b.txt'] }),
+    ]);
+    backend.undo.mockResolvedValue({
+      report: { task: T1, restored: 1, failed: [{ step: 2, path: HOSTILE.rtl, reason: 'It was changed after Galamay moved it.' }] },
+      journal: [entry({ step: 1, status: 'undone' }), entry({ step: 2, tool: 'fs.move', status: 'failed' })],
+    });
+    const { target } = render(HistoryScreen, { app });
+    click(target.querySelector('.row-btn') as HTMLElement);
+    await settle();
+    expect(allByTestId(target, 'step')).toHaveLength(2);
+    click(byTestId(target, 'undo-task'));
+    expect(backend.undo).not.toHaveBeenCalled();
+    click(byTestId(target, 'undo-task-confirm-yes'));
+    await settle();
+    expect(backend.undo).toHaveBeenCalledWith(T1, null);
+    expect(byTestId(target, 'undo-restored').textContent).toContain('Restored 1 change.');
+    expect(byTestId(target, 'undo-failed').textContent).toContain('\\u{202E}');
+    expect(byTestId(target, 'undo-failed').textContent).toContain('changed after');
+  });
+
+  it('undoes one step after a confirmation', async () => {
+    const { app, backend } = await started(snapshot({ history: [row({ task: T1 })] }));
+    backend.journal.mockResolvedValue([entry({ step: 1 }), entry({ step: 2 })]);
+    const { target } = render(HistoryScreen, { app });
+    click(target.querySelector('.row-btn') as HTMLElement);
+    await settle();
+    const second = allByTestId(target, 'step')[1] as HTMLElement;
+    click(byTestId(second, 'undo-step'));
+    click(byTestId(second, 'undo-step-confirm-yes'));
+    await settle();
+    expect(backend.undo).toHaveBeenCalledWith(T1, 2);
+  });
+
+  it('shows the recovery notice after a crash', async () => {
+    const { app } = await started(
+      snapshot({
+        history: [row({ task: T1, recovered: true, state: 'interrupted' })],
+        recovery: { steps: [{ task: T1, step: 1, tool: 'fs.write', status: 'failed', summary: 'Write a.txt', note: 'It did not finish.' }] },
+      }),
+    );
+    const { target } = render(HistoryScreen, { app });
+    expect(byTestId(target, 'recovery').textContent).toContain('Galamay was closed while it was changing files.');
+    expect(byTestId(target, 'recovery').textContent).toContain('It did not finish.');
+  });
+
+  it('shows hostile goals and step text as text', async () => {
+    const { app, backend } = await started(snapshot({ history: [row({ task: T1, goal: `${HOSTILE.html}\n${HOSTILE.rtl}` })] }));
+    backend.journal.mockResolvedValue([entry({ summary: HOSTILE.script, paths: [HOSTILE.longPath, HOSTILE.newline], note: HOSTILE.html })]);
+    const { target } = render(HistoryScreen, { app });
+    click(target.querySelector('.row-btn') as HTMLElement);
+    await settle();
+    expect(injected(target)).toEqual([]);
+    expect(window.__pwned).toBeUndefined();
+    expect(target.textContent).toContain('\\u{A}');
+  });
+
+  it('says when there is nothing yet', async () => {
+    const { app } = await started();
+    const { target } = render(HistoryScreen, { app });
+    expect(byTestId(target, 'no-history').textContent).toContain('Nothing has happened yet.');
+  });
+});
+
+describe('Status, start failure and the window', () => {
+  it('tells a new user what to do first', async () => {
+    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
+    const go = vi.fn();
+    const { target } = render(StatusScreen, { app, go });
+    expect(byTestId(target, 'status-headline').textContent).toBe('Pair your browser to begin.');
+    click(buttonByText(target, 'Go to pairing'));
+    expect(go).toHaveBeenCalledWith('pairing');
+    expect(byTestId(target, 'port').textContent).toBe('47615');
+  });
+
+  it('says when all is set up', async () => {
+    const { app } = await started(snapshot({ scopes: [scope()] }));
+    const { target } = render(StatusScreen, { app, go: vi.fn() });
+    expect(byTestId(target, 'status-headline').textContent).toBe('Galamay is connected to your browser.');
+  });
+
+  it('explains a start failure and tries again', async () => {
+    const { app, backend } = await started(
+      snapshot({
+        engine: { state: 'failed', kind: 'in_use', message: 'Another copy of Galamay is using its data folder.', detail: HOSTILE.script },
+        status: null,
+      }),
+    );
+    const { target } = render(StartFailure, { app });
+    expect(byTestId(target, 'failure-title').textContent).toBe('Galamay is already running.');
+    expect(injected(target)).toEqual([]);
+    click(byTestId(target, 'retry'));
+    await settle();
+    expect(backend.retryStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks what closing the window should do', async () => {
+    const { app, backend } = await started();
+    app.closeAsked = true;
+    const { target } = render(CloseNotice, { app });
+    expect(target.textContent).toContain('keeps running');
+    click(byTestId(target, 'close-hide'));
+    await settle();
+    expect(backend.closeNoticeAnswer).toHaveBeenCalledWith('hide');
+  });
+
+  it('shows a band when a request waits on another screen', async () => {
+    const { app } = await started(snapshot({ approvals: [approval(T1, [preview(), preview({ call_id: 'c2' })])] }));
+    const { target } = render(App, { app });
+    expect(byTestId(target, 'approval-band').textContent).toContain('2 requests need your answer.');
+    expect(byTestId(target, 'tab-approvals').textContent).toContain('2');
+    click(byTestId(target, 'tab-approvals'));
+    expect(target.querySelector('[data-testid="approval-band"]')).toBeNull();
+    expect(allByTestId(target, 'approval-call')).toHaveLength(2);
+  });
+
+  it('shows the start failure instead of the app', async () => {
+    const { app } = await started(
+      snapshot({ engine: { state: 'failed', kind: 'data_folder', message: 'm', detail: 'd' }, status: null }),
+    );
+    const { target } = render(App, { app });
+    expect(byTestId(target, 'start-failure')).toBeTruthy();
+    expect(target.querySelector('nav')).toBeNull();
+  });
+});
+
+describe('Paths on Windows', () => {
+  const BS = String.fromCharCode(92);
+  const win = (s: string): string => s.split('/').join(BS);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('shows backslashes everywhere but sends the request exactly as the engine wrote it', async () => {
+    const p = preview();
+    const { app, backend } = await started(
+      snapshot({ path_style: 'windows', approvals: [approval(T1, [p])], scopes: [scope()], history: [row({ task: T1 })] }),
+    );
+    app.screen = 'approvals';
+    const { target } = render(ApprovalsScreen, { app });
+    const summary = byTestId(target, 'approval-summary').textContent;
+    expect(summary).toContain(win('C:/Users/me/Documents/report.pdf'));
+    expect(summary).not.toContain('C:/');
+    const effects = byTestId(target, 'effects').textContent;
+    expect(effects).toContain(win('C:/Users/me/Downloads/report.pdf'));
+    expect(effects).not.toContain('C:/');
+    readAndWait();
+    click(byTestId(target, 'allow'));
+    await settle();
+    expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [p], allow: true, remember: 'once' });
+
+    const folders = render(FoldersScreen, { app });
+    expect(byTestId(folders.target, 'path').textContent).toBe(win('C:/Users/me/Downloads'));
+    click(byTestId(folders.target, 'remove-folder'));
+    await settle();
+    expect(backend.removeFolder).toHaveBeenCalledWith('C:/Users/me/Downloads');
+  });
+
+  it('grants a typed path as typed, and shows it with backslashes', async () => {
+    const { app, backend } = await started(snapshot({ path_style: 'windows' }));
+    const { target } = render(FoldersScreen, { app });
+    expect(byTestId<HTMLInputElement>(target, 'typed-path').placeholder).toBe(win('C:/Users/you/Documents'));
+    const input = byTestId<HTMLInputElement>(target, 'typed-path');
+    input.value = 'D:/Work/Projects';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    click(byTestId(target, 'typed-next'));
+    expect(byTestId(target, 'grant-panel').textContent).toContain(win('D:/Work/Projects'));
+    byTestId(target, 'grant-panel').querySelector<HTMLInputElement>('input[value=read]')?.click();
+    flushSync();
+    click(byTestId(target, 'grant'));
+    await settle();
+    expect(backend.addFolder).toHaveBeenCalledWith('D:/Work/Projects', 'read');
+  });
+
+  it('shows the steps of a task and their summaries with backslashes', async () => {
+    vi.useRealTimers();
+    const { app, backend } = await started(snapshot({ path_style: 'windows', history: [row({ task: T1 })] }));
+    backend.journal.mockResolvedValue([entry({ summary: 'Write C:/Users/me/notes.txt (6 bytes)' })]);
+    const { target } = render(HistoryScreen, { app });
+    click(target.querySelector('.row-btn') as HTMLElement);
+    await settle();
+    const step = byTestId(target, 'step').textContent;
+    expect(step).toContain(`Write ${win('C:/Users/me/notes.txt')} (6 bytes)`);
+    expect(step).not.toContain('C:/');
+  });
+});
+
+describe('Trying again after a failed start', () => {
+  it('ends on the running app, whatever order the answer and the events arrive in', async () => {
+    const failed = snapshot({ engine: { state: 'failed', kind: 'data_folder', message: 'm', detail: 'd' }, status: null });
+    const { app, backend } = await started(failed);
+    const running = snapshot({ status: status({ paired_origin: null, connected: false }) });
+    backend.snapshot.mockResolvedValue(running);
+    const done = app.retryStart();
+    // The events of the start can come after the answer to the command.
+    await done;
+    backend.emit({ kind: 'engine_state', engine: { state: 'starting' } });
+    expect(app.engine.state).toBe('starting');
+    backend.emit({ kind: 'engine_state', engine: { state: 'running' } });
+    await settle();
+    expect(app.engine.state).toBe('running');
+    expect(app.status).not.toBeNull();
+    const { target } = render(StatusScreen, { app, go: vi.fn() });
+    expect(byTestId(target, 'status-headline').textContent).toBe('Pair your browser to begin.');
+  });
+
+  it('asks again for the status if a running engine came without one', async () => {
+    const { app, backend } = await started(snapshot({ status: null }));
+    expect(app.engine.state).toBe('running');
+    await new Promise((r) => setTimeout(r, 100));
+    await settle();
+    expect(backend.status).toHaveBeenCalled();
+    expect(app.status).not.toBeNull();
+  });
+});

@@ -1,0 +1,842 @@
+//! The command layer against a real engine over a temporary data folder,
+//! with a real WebSocket client playing the extension.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::time::Duration;
+
+use common::{Client, Env, core_at, fwd};
+use galamay_desktop::error::AppError;
+use galamay_desktop::model::{DecideInput, EngineView, FailureKind, HistoryState};
+use galamay_desktop::store::{TASKS_FILE, TaskNote};
+use galamay_engine::{Access, EngineEvent, Remember, StepStatus};
+use galamay_protocol::wire::{CallPreview, TaskState};
+use serde_json::json;
+
+fn input(task: &str, calls: Vec<CallPreview>, allow: bool) -> DecideInput {
+    DecideInput {
+        task: task.to_owned(),
+        calls,
+        allow,
+        remember: Remember::Once,
+    }
+}
+
+/// A session with tab 1 ready and a goal typed.
+async fn chat(env: &mut Env, goal: &str) -> Client {
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    c.user(1, goal).await;
+    c
+}
+
+async fn pending(env: &Env, task: &str) -> Vec<CallPreview> {
+    env.core
+        .approvals()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.task == task)
+        .map(|p| p.calls)
+        .unwrap_or_default()
+}
+
+/// Waits until `f` holds, polling.
+async fn until(mut f: impl AsyncFnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !f().await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition never held"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_start_shows_an_empty_unpaired_app() {
+    let env = Env::new().await;
+    let s = env.core.snapshot().await;
+    assert_eq!(s.engine, EngineView::Running);
+    let status = s.status.unwrap();
+    assert!(status.port > 0);
+    assert!(!status.connected);
+    assert!(status.paired_origin.is_none());
+    assert!(status.pairing.is_none());
+    assert!(s.scopes.is_empty());
+    assert!(s.approvals.is_empty());
+    assert!(s.history.is_empty());
+    assert!(s.recovery.steps.is_empty());
+    assert!(!s.close_notice_seen);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_data_folder_that_is_a_file_fails_with_a_plain_reason_and_can_be_retried() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("data");
+    std::fs::write(&path, b"not a folder").unwrap();
+    let core = core_at(&path);
+    let err = core.start().await.unwrap_err();
+    assert!(matches!(err, AppError::EngineDown(_)));
+    match core.engine_view().await {
+        EngineView::Failed { kind, message, .. } => {
+            assert_eq!(kind, FailureKind::DataFolder);
+            assert!(message.contains("data folder"), "{message}");
+            assert!(message.contains("Try again"), "{message}");
+        }
+        other => panic!("expected a failure, got {other:?}"),
+    }
+    // Commands answer that the engine is not running.
+    assert!(matches!(core.status().await, Err(AppError::EngineDown(_))));
+    assert!(matches!(
+        core.add_folder("C:/x", Access::Read).await,
+        Err(AppError::EngineDown(_))
+    ));
+    // The user fixes it and presses Try again.
+    std::fs::remove_file(&path).unwrap();
+    core.start().await.unwrap();
+    assert_eq!(core.engine_view().await, EngineView::Running);
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_port_fails_with_a_plain_reason() {
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let d = tempfile::tempdir().unwrap();
+    let core = galamay_desktop::core::AppCore::new(
+        d.path(),
+        galamay_desktop::core::CoreOptions {
+            port: Some(port),
+            ..Default::default()
+        },
+    );
+    assert!(core.start().await.is_err());
+    match core.engine_view().await {
+        EngineView::Failed { kind, message, .. } => {
+            assert_eq!(kind, FailureKind::Ports);
+            assert!(message.contains(&port.to_string()), "{message}");
+        }
+        other => panic!("expected a failure, got {other:?}"),
+    }
+    drop(taken);
+    core.start().await.unwrap();
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_copy_on_the_same_data_folder_is_told_so() {
+    let env = Env::new().await;
+    let second = core_at(env.data.path());
+    assert!(second.start().await.is_err());
+    match second.engine_view().await {
+        EngineView::Failed { kind, .. } => assert_eq!(kind, FailureKind::InUse),
+        other => panic!("expected a failure, got {other:?}"),
+    }
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_releases_the_data_folder_and_is_idempotent() {
+    let env = Env::new().await;
+    let dir = env.data.path().to_owned();
+    env.core.shutdown().await;
+    env.core.shutdown().await;
+    assert_eq!(env.core.engine_view().await, EngineView::Stopped);
+    // Quitting is final: the core does not start again.
+    assert!(env.core.start().await.is_err());
+    let again = core_at(&dir);
+    again.start().await.unwrap();
+    again.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_shows_the_code_until_the_extension_pairs_then_unpair_forgets_it() {
+    let mut env = Env::new().await;
+    let view = env.core.start_pairing().await.unwrap();
+    assert_eq!(view.code.len(), 6);
+    assert!(view.code.chars().all(|c| c.is_ascii_digit()));
+    assert!(view.expires_in_ms <= 120_000 && view.expires_in_ms > 100_000);
+    let status = env.core.status().await.unwrap();
+    assert_eq!(status.pairing.unwrap().code, view.code);
+
+    let mut c = Client::connect(env.port().await).await;
+    c.send(json!({"type": "pair", "code": view.code})).await;
+    c.expect_type("paired").await;
+    env.engine_event(|e| matches!(e, EngineEvent::Paired { .. }))
+        .await;
+    let status = env.core.status().await.unwrap();
+    assert!(status.pairing.is_none(), "the used code is gone");
+    assert_eq!(status.paired_origin.as_deref(), Some(common::ORIGIN));
+
+    assert!(env.core.unpair().await.unwrap());
+    let status = env.core.status().await.unwrap();
+    assert!(status.paired_origin.is_none());
+    assert!(!env.core.unpair().await.unwrap(), "nothing left to unpair");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_pairing_voids_the_code() {
+    let mut env = Env::new().await;
+    let view = env.core.start_pairing().await.unwrap();
+    assert!(env.core.cancel_pairing().await.unwrap());
+    assert!(env.core.status().await.unwrap().pairing.is_none());
+    let mut c = Client::connect(env.port().await).await;
+    c.send(json!({"type": "pair", "code": view.code})).await;
+    let e = c.expect_type("error").await;
+    assert_eq!(e["code"], "pairing_closed");
+    env.engine_event(|e| matches!(e, EngineEvent::PairingClosed { .. }))
+        .await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rapid_unpair_clicks_unpair_once() {
+    let mut env = Env::new().await;
+    env.pair().await;
+    let core = env.core.clone();
+    let results = futures_util::future::join_all((0..5).map(|_| {
+        let core = core.clone();
+        async move { core.unpair().await }
+    }))
+    .await;
+    let unpaired = results.iter().filter(|r| matches!(r, Ok(true))).count();
+    assert_eq!(unpaired, 1, "{results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|r| matches!(r, Ok(_) | Err(AppError::Busy(_))))
+    );
+    assert!(env.core.status().await.unwrap().paired_origin.is_none());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_are_granted_changed_and_removed() {
+    let env = Env::new().await;
+    let s = env.core.add_folder(&env.dir(), Access::Read).await.unwrap();
+    assert_eq!(s.access, Access::Read);
+    let scopes = env.core.scopes().await.unwrap();
+    assert_eq!(scopes.len(), 1);
+    assert!(scopes[0].exists);
+    let path = scopes[0].path.clone();
+
+    let s = env
+        .core
+        .set_folder_access(&path, Access::ReadWrite)
+        .await
+        .unwrap();
+    assert_eq!(s.access, Access::ReadWrite);
+    let scopes = env.core.scopes().await.unwrap();
+    assert_eq!(
+        scopes.len(),
+        1,
+        "changing access does not add a second grant"
+    );
+    assert_eq!(scopes[0].access, Access::ReadWrite);
+
+    assert!(env.core.remove_folder(&path).await.unwrap());
+    assert!(env.core.scopes().await.unwrap().is_empty());
+    assert!(matches!(
+        env.core.remove_folder(&path).await,
+        Err(AppError::Changed(_))
+    ));
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_input_is_checked() {
+    let env = Env::new().await;
+    for bad in ["", "   ", "relative/path", "C:/a\nC:/b", "C:/a\u{0}"] {
+        assert!(
+            matches!(
+                env.core.add_folder(bad, Access::Read).await,
+                Err(AppError::Invalid(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    let long = format!("C:/{}", "a".repeat(40_000));
+    assert!(matches!(
+        env.core.add_folder(&long, Access::Read).await,
+        Err(AppError::Invalid(_))
+    ));
+    // A folder that does not exist, a file, a sensitive place: refused by
+    // the engine with its reason.
+    let missing = env.at("nope");
+    assert!(matches!(
+        env.core.add_folder(&missing, Access::Read).await,
+        Err(AppError::Refused(_))
+    ));
+    std::fs::write(env.path("f.txt"), "x").unwrap();
+    assert!(matches!(
+        env.core.add_folder(&env.at("f.txt"), Access::Read).await,
+        Err(AppError::Refused(_))
+    ));
+    std::fs::create_dir(env.path(".ssh")).unwrap();
+    assert!(matches!(
+        env.core.add_folder(&env.at(".ssh"), Access::Read).await,
+        Err(AppError::Refused(_))
+    ));
+    // Its own data folder cannot be granted.
+    assert!(matches!(
+        env.core
+            .add_folder(&fwd(env.data.path()), Access::ReadWrite)
+            .await,
+        Err(AppError::Refused(_))
+    ));
+    // Only listed folders can be changed or removed.
+    assert!(matches!(
+        env.core.set_folder_access(&env.dir(), Access::Read).await,
+        Err(AppError::Changed(_))
+    ));
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_disappears_is_shown_missing_and_can_be_removed() {
+    let env = Env::new().await;
+    let sub = env.path("granted");
+    std::fs::create_dir(&sub).unwrap();
+    env.core
+        .add_folder(&fwd(&sub), Access::ReadWrite)
+        .await
+        .unwrap();
+    let path = env.core.scopes().await.unwrap()[0].path.clone();
+    std::fs::remove_dir(&sub).unwrap();
+    let scopes = env.core.scopes().await.unwrap();
+    assert!(!scopes[0].exists);
+    assert!(matches!(
+        env.core.set_folder_access(&path, Access::Read).await,
+        Err(AppError::Refused(_))
+    ));
+    assert!(env.core.remove_folder(&path).await.unwrap());
+    assert!(env.core.scopes().await.unwrap().is_empty());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allowed_write_changes_the_file_shows_in_history_and_undoes_byte_for_byte() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let original: Vec<u8> = (0u8..=255).chain(b"\r\nend\n".iter().copied()).collect();
+    std::fs::write(env.path("notes.txt"), &original).unwrap();
+    let mut c = chat(&mut env, "Tidy my notes <script>alert(1)</script>").await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.write", "args": {"path": env.at("notes.txt"), "content": "tidied", "overwrite": true}},
+            {"id": "c2", "tool": "fs.write", "args": {"path": env.at("new.txt"), "content": "new file"}}
+        ]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    assert_eq!(calls.len(), 2);
+    env.core.decide(input(&task, calls, true)).await.unwrap();
+    c.deliver_next(1).await;
+    until(async || std::fs::read(env.path("new.txt")).is_ok()).await;
+    assert_eq!(std::fs::read(env.path("notes.txt")).unwrap(), b"tidied");
+
+    let history = env.core.history().await.unwrap();
+    let row = history.iter().find(|h| h.task == task).unwrap();
+    assert_eq!(
+        row.goal.as_deref(),
+        Some("Tidy my notes <script>alert(1)</script>")
+    );
+    assert_eq!(row.done, 2);
+    let journal = env.core.journal(&task).await.unwrap();
+    assert_eq!(journal.len(), 2);
+    assert!(journal.iter().all(|j| j.status == StepStatus::Done));
+
+    let out = env.core.undo(&task, None).await.unwrap();
+    assert_eq!(out.report.restored, 2);
+    assert!(out.report.failed.is_empty());
+    assert!(out.journal.iter().all(|j| j.status == StepStatus::Undone));
+    assert_eq!(std::fs::read(env.path("notes.txt")).unwrap(), original);
+    assert!(!env.path("new.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_of_one_step_and_a_report_of_what_was_not_restored() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Make two files").await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "a", "tool": "fs.write", "args": {"path": env.at("a.txt"), "content": "A"}},
+            {"id": "b", "tool": "fs.write", "args": {"path": env.at("b.txt"), "content": "B"}}
+        ]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    env.core.decide(input(&task, calls, true)).await.unwrap();
+    c.deliver_next(1).await;
+    until(async || env.path("b.txt").exists()).await;
+    let journal = env.core.journal(&task).await.unwrap();
+    let step_b = journal.iter().find(|j| j.call_id == "b").unwrap().step;
+    let step_a = journal.iter().find(|j| j.call_id == "a").unwrap().step;
+
+    // The user edits a.txt after Galamay made it.
+    std::fs::write(env.path("a.txt"), "changed by me").unwrap();
+
+    let out = env.core.undo(&task, Some(step_b)).await.unwrap();
+    assert_eq!(out.report.restored, 1);
+    assert!(!env.path("b.txt").exists());
+    assert!(env.path("a.txt").exists());
+
+    let out = env.core.undo(&task, Some(step_a)).await.unwrap();
+    assert_eq!(out.report.restored, 0);
+    assert_eq!(out.report.failed.len(), 1);
+    assert_eq!(out.report.failed[0].step, step_a);
+    assert!(!out.report.failed[0].reason.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(env.path("a.txt")).unwrap(),
+        "changed by me"
+    );
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_call_changes_nothing() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Delete my report").await;
+    std::fs::write(env.path("report.pdf"), "pdf").unwrap();
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.delete", "args": {"path": env.at("report.pdf")}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    assert_eq!(calls[0].risk, galamay_protocol::wire::Risk::Delete);
+    env.core.decide(input(&task, calls, false)).await.unwrap();
+    let text = c.deliver_next(1).await;
+    assert!(text.contains("status=denied"), "{text}");
+    assert!(env.path("report.pdf").exists());
+    assert!(pending(&env, &task).await.is_empty());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remembering_a_delete_for_the_task_is_refused() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Delete").await;
+    std::fs::write(env.path("x.txt"), "x").unwrap();
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.delete", "args": {"path": env.at("x.txt")}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    let mut i = input(&task, calls, true);
+    i.remember = Remember::Task;
+    assert!(matches!(
+        env.core.decide(i).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(env.path("x.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_approval_is_never_applied_to_its_replacement() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Write a file").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("first.txt"), "content": "1"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let shown = pending(&env, &task).await;
+
+    // The user writes in the chat: the approval is withdrawn. The AI then
+    // asks again in the same task, with the same call id, for another file.
+    c.user(1, "Actually, use another name").await;
+    env.engine_event(|e| matches!(e, EngineEvent::ApprovalClosed { .. }))
+        .await;
+    c.calls(
+        1,
+        2,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("second.txt"), "content": "2"}}]),
+    )
+    .await;
+    let again = env.pending_task().await;
+    assert_eq!(again, task, "same task");
+    let now = pending(&env, &task).await;
+    assert_eq!(now[0].call_id, shown[0].call_id);
+    assert_ne!(now[0], shown[0]);
+
+    // Allow, as the user clicked on the old card: refused, nothing decided.
+    let r = env.core.decide(input(&task, shown, true)).await;
+    assert!(matches!(r, Err(AppError::Changed(_))), "{r:?}");
+    assert_eq!(pending(&env, &task).await, now, "the new call still waits");
+    assert!(!env.path("first.txt").exists());
+    assert!(!env.path("second.txt").exists());
+
+    // The new card, once shown and allowed, works.
+    env.core.decide(input(&task, now, true)).await.unwrap();
+    c.deliver_next(1).await;
+    until(async || env.path("second.txt").exists()).await;
+    assert!(!env.path("first.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_approvals_at_once_are_decided_separately() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    c.chat_ready(2).await;
+    c.user(1, "First").await;
+    c.user(2, "Second").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("one.txt"), "content": "1"}}]),
+    )
+    .await;
+    let t1 = env.pending_task().await;
+    c.calls(
+        2,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("two.txt"), "content": "2"}}]),
+    )
+    .await;
+    let t2 = env.pending_task().await;
+    assert_ne!(t1, t2);
+    let all = env.core.approvals().await.unwrap();
+    assert_eq!(all.len(), 2);
+
+    // The preview of task 2 cannot be used to decide task 1.
+    let p2 = pending(&env, &t2).await;
+    assert!(matches!(
+        env.core.decide(input(&t1, p2.clone(), true)).await,
+        Err(AppError::Changed(_))
+    ));
+
+    env.core.decide(input(&t2, p2, false)).await.unwrap();
+    c.deliver_next(2).await;
+    let left = env.core.approvals().await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].task, t1);
+    let p1 = pending(&env, &t1).await;
+    env.core.decide(input(&t1, p1, true)).await.unwrap();
+    c.deliver_next(1).await;
+    until(async || env.path("one.txt").exists()).await;
+    assert!(!env.path("two.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_extension_disconnecting_during_an_approval_keeps_it_answerable() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Write while I am away").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("away.txt"), "content": "x"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    c.close().await;
+    env.engine_event(|e| {
+        matches!(
+            e,
+            EngineEvent::Connection {
+                connected: false,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(!env.core.status().await.unwrap().connected);
+    assert_eq!(pending(&env, &task).await, calls, "still waiting");
+
+    env.core.decide(input(&task, calls, true)).await.unwrap();
+    until(async || env.path("away.txt").exists()).await;
+
+    // The results are delivered once the extension is back.
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    let text = c.deliver_next(1).await;
+    assert!(text.contains("status=ok"), "{text}");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rapid_allow_clicks_decide_once() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Once").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("once.txt"), "content": "x"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    let results = futures_util::future::join_all((0..8).map(|_| {
+        let core = env.core.clone();
+        let i = input(&task, calls.clone(), true);
+        async move { core.decide(i).await }
+    }))
+    .await;
+    let ok = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(ok, 1, "{results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|r| matches!(r, Ok(()) | Err(AppError::Busy(_) | AppError::Changed(_))))
+    );
+    c.deliver_next(1).await;
+    until(async || env.path("once.txt").exists()).await;
+    assert_eq!(env.core.journal(&task).await.unwrap().len(), 1);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rapid_undo_clicks_undo_once() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Undo me").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("u.txt"), "content": "x"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    env.core.decide(input(&task, calls, true)).await.unwrap();
+    c.deliver_next(1).await;
+    until(async || env.path("u.txt").exists()).await;
+    let results = futures_util::future::join_all((0..6).map(|_| {
+        let core = env.core.clone();
+        let t = task.clone();
+        async move { core.undo(&t, None).await }
+    }))
+    .await;
+    let restored: u32 = results
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .map(|o| o.report.restored)
+        .sum();
+    assert_eq!(restored, 1, "{results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|r| r.is_ok() || matches!(r, Err(AppError::Busy(_))))
+    );
+    assert!(!env.path("u.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ids_and_steps_are_checked() {
+    let env = Env::new().await;
+    for bad in ["", "../t1", "t 1", "<b>", &"t".repeat(65)] {
+        assert!(matches!(
+            env.core.journal(bad).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert!(matches!(
+            env.core.undo(bad, None).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert!(matches!(
+            env.core.stop_task(bad).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        env.core.undo("t1", Some(0)).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        env.core.undo("tunknown", None).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        env.core.decide(input("t1", Vec::new(), true)).await,
+        Err(AppError::Invalid(_))
+    ));
+    let call: CallPreview = serde_json::from_value(json!({
+        "call_id": "c 1", "tool": "fs.write", "summary": "s", "risk": "write",
+        "reversible": true, "reason": "r", "effects": []
+    }))
+    .unwrap();
+    assert!(matches!(
+        env.core.decide(input("t1", vec![call], true)).await,
+        Err(AppError::Invalid(_))
+    ));
+    // Nothing waits, so a well-formed decision is "changed", not applied.
+    let call: CallPreview = serde_json::from_value(json!({
+        "call_id": "c1", "tool": "fs.write", "summary": "s", "risk": "write",
+        "reversible": true, "reason": "r", "effects": []
+    }))
+    .unwrap();
+    assert!(matches!(
+        env.core.decide(input("t1", vec![call], true)).await,
+        Err(AppError::Changed(_))
+    ));
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_keeps_goals_and_states_across_a_restart() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Remember this goal").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("g.txt"), "content": "x"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    env.core.decide(input(&task, calls, true)).await.unwrap();
+    c.deliver_next(1).await;
+    until(async || env.path("g.txt").exists()).await;
+    // A prose reply ends the task.
+    c.send(json!({"type": "assistant_done", "tab": 1, "chat": "chat1", "turn": 2, "text": "All done.", "complete": true}))
+        .await;
+    env.engine_event(|e| {
+        matches!(
+            e,
+            EngineEvent::Task {
+                state: TaskState::Done,
+                ..
+            }
+        )
+    })
+    .await;
+    // The forwarder records the state before the window hears of it.
+    until(async || {
+        env.core
+            .history()
+            .await
+            .unwrap()
+            .iter()
+            .any(|h| h.task == task && h.state == HistoryState::Done)
+    })
+    .await;
+    c.close().await;
+
+    let dir = env.data.path().to_owned();
+    env.core.shutdown().await;
+    let again = core_at(&dir);
+    again.start().await.unwrap();
+    let history = again.history().await.unwrap();
+    let row = history.iter().find(|h| h.task == task).unwrap();
+    assert_eq!(row.goal.as_deref(), Some("Remember this goal"));
+    assert_eq!(row.state, HistoryState::Done);
+    assert!(!row.live);
+    assert_eq!(row.done, 1);
+    // Still undoable after the restart.
+    let out = again.undo(&task, None).await.unwrap();
+    assert_eq!(out.report.restored, 1);
+    again.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_open_at_restart_shows_as_interrupted() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Interrupted").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("i.txt"), "content": "x"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    until(async || {
+        env.core
+            .history()
+            .await
+            .unwrap()
+            .iter()
+            .any(|h| h.task == task && h.state == HistoryState::WaitingApproval)
+    })
+    .await;
+    let dir = env.data.path().to_owned();
+    env.core.shutdown().await;
+    drop(c);
+    let again = core_at(&dir);
+    again.start().await.unwrap();
+    let history = again.history().await.unwrap();
+    let row = history.iter().find(|h| h.task == task).unwrap();
+    assert_eq!(row.state, HistoryState::Interrupted);
+    assert_eq!(row.goal.as_deref(), Some("Interrupted"));
+    assert!(again.approvals().await.unwrap().is_empty());
+    again.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn five_hundred_history_entries_come_newest_first() {
+    let d = tempfile::tempdir().unwrap();
+    let mut tasks = serde_json::Map::new();
+    for i in 0..500_i64 {
+        let note = TaskNote {
+            goal: format!("Goal number {i}"),
+            state: TaskState::Done,
+            reason: None,
+            first_seen: 1_700_000_000 + i * 60,
+            updated: 1_700_000_000 + i * 60,
+        };
+        tasks.insert(format!("t{i:016x}"), serde_json::to_value(note).unwrap());
+    }
+    std::fs::write(
+        d.path().join(TASKS_FILE),
+        serde_json::to_vec(&json!({ "tasks": tasks })).unwrap(),
+    )
+    .unwrap();
+    let core = core_at(d.path());
+    core.start().await.unwrap();
+    let started = std::time::Instant::now();
+    let history = core.history().await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(history.len(), 500);
+    assert_eq!(history[0].goal.as_deref(), Some("Goal number 499"));
+    assert_eq!(history[499].goal.as_deref(), Some("Goal number 0"));
+    assert!(
+        history
+            .windows(2)
+            .all(|w| w[0].started_at >= w[1].started_at)
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_close_notice_is_remembered() {
+    let env = Env::new().await;
+    assert!(!env.core.close_notice_seen());
+    env.core.set_close_notice_seen();
+    let dir = env.data.path().to_owned();
+    env.core.shutdown().await;
+    let again = core_at(&dir);
+    assert!(again.close_notice_seen());
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+public/
+src/generated/
+src-tauri/gen/
+.tools/
+test/e2e/.run/

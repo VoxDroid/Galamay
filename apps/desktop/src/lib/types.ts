@@ -1,0 +1,179 @@
+// What the Rust side sends, mirrored from src-tauri/src/model.rs and the
+// engine's own types (galamay-engine, galamay-node, galamay-protocol wire).
+// Every string in here may come from an AI's output or from a file name:
+// render it as text only.
+
+export type Access = 'read' | 'read_write';
+export type Remember = 'once' | 'task';
+export type Risk = 'write' | 'delete' | 'overwrite';
+export type TaskState = 'running' | 'waiting_approval' | 'paused' | 'done' | 'stopped' | 'failed';
+export type HistoryState = TaskState | 'interrupted' | 'unknown';
+export type StepStatus = 'pending' | 'done' | 'failed' | 'undoing' | 'undone';
+export type EffectOp =
+  | 'list'
+  | 'stat'
+  | 'read'
+  | 'mkdir'
+  | 'write'
+  | 'overwrite'
+  | 'copy'
+  | 'move'
+  | 'delete';
+
+export interface Effect {
+  op: EffectOp;
+  path?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface CallPreview {
+  call_id: string;
+  tool: string;
+  summary: string;
+  risk: Risk;
+  reversible: boolean;
+  reason: string;
+  effects: Effect[];
+}
+
+export interface PendingApproval {
+  task: string;
+  tab: number;
+  calls: CallPreview[];
+}
+
+export type FailureKind = 'ports' | 'in_use' | 'data_folder' | 'journal' | 'other';
+
+export type EngineView =
+  | { state: 'starting' }
+  | { state: 'running' }
+  | { state: 'stopped' }
+  | { state: 'failed'; kind: FailureKind; message: string; detail: string };
+
+export interface PairingView {
+  code: string;
+  expires_in_ms: number;
+  lifetime_ms: number;
+}
+
+export interface StatusView {
+  port: number;
+  connected: boolean;
+  ext_version: string | null;
+  paired_origin: string | null;
+  pairing: PairingView | null;
+  open_tasks: number;
+}
+
+export interface ScopeView {
+  path: string;
+  access: Access;
+  added_at: number;
+  exists: boolean;
+}
+
+export interface HistoryRow {
+  task: string;
+  goal: string | null;
+  state: HistoryState;
+  reason: string | null;
+  started_at: number;
+  live: boolean;
+  steps: number;
+  done: number;
+  undone: number;
+  tainted: boolean;
+  recovered: boolean;
+}
+
+export interface JournalEntry {
+  step: number;
+  call_id: string;
+  tool: string;
+  status: StepStatus;
+  summary: string;
+  paths: string[];
+  note: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UndoFailure {
+  step: number;
+  path: string;
+  reason: string;
+}
+
+export interface UndoReport {
+  task: string;
+  restored: number;
+  failed: UndoFailure[];
+}
+
+export interface UndoOutcome {
+  report: UndoReport;
+  journal: JournalEntry[];
+}
+
+export interface RecoveredStep {
+  task: string;
+  step: number;
+  tool: string;
+  summary: string;
+  status: StepStatus;
+  note: string;
+}
+
+export interface RecoveryReport {
+  steps: RecoveredStep[];
+}
+
+export interface Snapshot {
+  engine: EngineView;
+  data_dir: string;
+  app_version: string;
+  status: StatusView | null;
+  scopes: ScopeView[];
+  approvals: PendingApproval[];
+  history: HistoryRow[];
+  recovery: RecoveryReport;
+  warnings: string[];
+  close_notice_seen: boolean;
+  path_style: PathStyle;
+}
+
+/** How paths are written on this system. */
+export type PathStyle = 'windows' | 'posix';
+
+export interface DecideInput {
+  task: string;
+  calls: CallPreview[];
+  allow: boolean;
+  remember: Remember;
+}
+
+/** An engine event, as the engine serializes it (tagged by `event`). */
+export type EngineEvent =
+  | { event: 'listening'; port: number }
+  | { event: 'recovered'; report: RecoveryReport }
+  | { event: 'connection'; connected: boolean; ext_version?: string }
+  | { event: 'pairing_opened'; expires_in_secs: number }
+  | { event: 'pairing_closed'; reason: string }
+  | { event: 'paired'; origin: string }
+  | { event: 'unpaired' }
+  | { event: 'task'; task: string; tab: number; state: TaskState; reason?: string; goal: string }
+  | { event: 'cards'; task: string; tab: number; cards: unknown[] }
+  | { event: 'approval_pending'; task: string; tab: number; calls: CallPreview[] }
+  | { event: 'approval_closed'; task: string }
+  | { event: 'undo_report'; task: string; restored: number; failed: UndoFailure[] }
+  | { event: 'reply_ignored'; tab: number; turn: number; reason: string }
+  | { event: 'warning'; message: string };
+
+export type UiEvent =
+  | { kind: 'engine'; event: EngineEvent }
+  | { kind: 'resync' }
+  | { kind: 'engine_state'; engine: EngineView }
+  | { kind: 'close_requested' };
+
+export type ErrorCode = 'invalid' | 'engine_down' | 'changed' | 'busy' | 'refused' | 'failed';

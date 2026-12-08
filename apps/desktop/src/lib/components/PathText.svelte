@@ -1,0 +1,63 @@
+<script lang="ts">
+  // A path or file name from the engine, shown the one way paths are shown:
+  // in Mono, with this system's separators, hidden and direction-changing
+  // characters as marked escapes, and cut in the middle when long so both
+  // the start and the file name stay in view. Nothing is hidden for good:
+  // "Show all" reveals the whole path, wrapped.
+  import { charCount, displayPath, plural } from '../text.ts';
+
+  let { value, max = 64 }: { value: string; max?: number } = $props();
+
+  let whole = $state(false);
+  const full = $derived(displayPath(value));
+  const cut = $derived(displayPath(value, max));
+  const shown = $derived(whole || !cut.cut ? full.pieces : cut.pieces);
+</script>
+
+<span class="path">
+  <span
+    class="mono untrusted-path"
+    class:whole={whole && cut.cut}
+    data-testid="path"
+    data-cut={cut.cut && !whole ? 'true' : undefined}
+    >{#each shown as p, i (i)}{#if p.escape}<span class="esc" title="A hidden character, shown as its code">{p.text}</span>{:else}{p.text}{/if}{/each}</span
+  >
+  {#if cut.cut}
+    <button type="button" class="text-btn sm toggle" onclick={() => (whole = !whole)}>
+      {whole ? 'Show less' : `Show all ${plural(charCount(value), 'character', 'characters')}`}
+    </button>
+  {/if}
+</span>
+
+<style>
+  .path {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--gm-space-3);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .whole {
+    display: block;
+    max-height: 12em;
+    overflow-y: auto;
+    width: 100%;
+    background: var(--gm-sunk);
+    border-radius: var(--gm-radius-sm);
+    padding: var(--gm-space-2) var(--gm-space-3);
+  }
+
+  .esc {
+    color: var(--gm-accent);
+    background: var(--gm-accent-tint);
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+
+  .toggle {
+    font-size: var(--gm-size-sm);
+    min-height: 0;
+  }
+</style>

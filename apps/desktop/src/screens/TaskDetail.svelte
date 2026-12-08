@@ -1,0 +1,156 @@
+<script lang="ts">
+  // A task opened in the history: its request, state, steps from the journal,
+  // undo of the whole task or one step, and the report of the last undo.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import type { HistoryRow } from '../lib/types.ts';
+  import Glyph from '../lib/components/Glyph.svelte';
+  import SafeText from '../lib/components/SafeText.svelte';
+  import Confirm from '../lib/components/Confirm.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+  import StepCard from './StepCard.svelte';
+  import UndoReportView from './UndoReportView.svelte';
+  import { TASK_STATE_SENTENCE, plural, when } from '../lib/text.ts';
+
+  let { app, row }: { app: AppState; row: HistoryRow } = $props();
+
+  const journal = $derived(app.journals[row.task]);
+  const loadError = $derived(app.journalErrors[row.task]);
+  const report = $derived(app.undoReports[row.task]);
+  const undoable = $derived(journal ? journal.filter((j) => j.status === 'done').length : row.done);
+  const undoBusy = $derived(app.busy.has(`undo:${row.task}`));
+
+  let asking = $state(false);
+  let error = $state<string | null>(null);
+
+  $effect(() => {
+    const task = row.task;
+    void app.openTask(task);
+    return () => app.closeTask(task);
+  });
+
+  async function undo(step: number | null): Promise<void> {
+    asking = false;
+    const r = await app.undo(row.task, step);
+    error = r.ok || r.error.code === 'busy' ? null : r.error.message;
+  }
+
+  async function stop(): Promise<void> {
+    const r = await app.stopTask(row.task);
+    error = r.ok ? null : r.error.message;
+  }
+</script>
+
+<div class="detail" data-testid="task-detail">
+  {#if row.goal}
+    <div class="goal well"><SafeText value={row.goal} max={2000} /></div>
+  {/if}
+  <p class="sm">{TASK_STATE_SENTENCE[row.state]}</p>
+  {#if row.reason}<p class="sm muted"><SafeText value={row.reason} max={600} /></p>{/if}
+  {#if row.tainted}
+    <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><span class="strong">Tainted.</span> File content was shown to the AI in this task, so every change after that asked for your answer.</span></p>
+  {/if}
+  <p class="faint xs">Started {when(row.started_at)} <span class="mono task-id">{row.task}</span></p>
+
+  {#if error}<Alert text={error} ondismiss={() => (error = null)} testid="undo-error" />{/if}
+  {#if report}<UndoReportView {report} />{/if}
+
+  <div class="actions">
+    {#if undoable > 0 && !asking}
+      <button type="button" class="btn btn-accent" data-testid="undo-task" disabled={undoBusy} onclick={() => (asking = true)}
+        ><Glyph name="undo" size={16} /> Undo {undoable === 1 ? 'the change' : `all ${String(undoable)} changes`}</button
+      >
+    {/if}
+    {#if row.live}
+      <button type="button" class="btn btn-outline" disabled={app.busy.has(`stop:${row.task}`)} onclick={stop}
+        ><Glyph name="stop" size={16} /> Stop this task</button
+      >
+    {/if}
+    {#if undoBusy}<span class="muted sm" role="status">Undoing</span>{/if}
+  </div>
+  {#if asking}
+    <Confirm
+      question={undoable === 1 ? 'Undo the change this task made?' : `Undo all ${String(undoable)} changes this task made?`}
+      confirmLabel={undoable === 1 ? 'Undo the change' : `Undo ${String(undoable)} changes`}
+      changesFiles
+      busy={undoBusy}
+      testid="undo-task-confirm"
+      onconfirm={() => void undo(null)}
+      oncancel={() => (asking = false)}
+    >
+      Galamay puts the files back as they were before this task, newest change first. A file that was changed again
+      since is left alone and listed in the report. {row.live ? 'The task is stopped first.' : ''}
+    </Confirm>
+  {/if}
+
+  <h3 class="strong steps-title">Steps</h3>
+  {#if loadError}
+    <Alert text={loadError} />
+  {:else if !journal}
+    <p class="muted sm">Loading the steps.</p>
+  {:else if journal.length === 0}
+    <p class="muted sm" data-testid="no-steps">This task did not change any files.</p>
+  {:else}
+    <ol class="steps">
+      {#each journal as entry (entry.step)}
+        <StepCard {entry} busy={undoBusy} onundo={(s: number) => void undo(s)} />
+      {/each}
+    </ol>
+    <p class="faint xs">{plural(journal.length, 'step', 'steps')}, {plural(journal.filter((j) => j.status === 'undone').length, 'undone', 'undone')}.</p>
+  {/if}
+</div>
+
+<style>
+  .detail {
+    display: grid;
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-4) 0 var(--gm-space-5) calc(var(--gm-space-4) + 100px);
+    min-width: 0;
+  }
+
+  .goal {
+    min-width: 0;
+  }
+
+  .tainted {
+    display: flex;
+    gap: var(--gm-space-2);
+    align-items: flex-start;
+    color: var(--gm-text);
+  }
+
+  .tainted :global(svg) {
+    color: var(--gm-status-approval-fg);
+    margin-top: 1px;
+  }
+
+  .task-id {
+    margin-left: var(--gm-space-3);
+    font-size: var(--gm-size-xs);
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-3);
+    align-items: center;
+  }
+
+  .steps-title {
+    margin: var(--gm-space-3) 0 0;
+    font-size: var(--gm-size-md);
+  }
+
+  .steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--gm-space-3);
+  }
+
+  @media (max-width: 860px) {
+    .detail {
+      padding-left: 0;
+    }
+  }
+</style>

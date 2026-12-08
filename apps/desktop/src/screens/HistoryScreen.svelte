@@ -1,0 +1,208 @@
+<script lang="ts">
+  // Tasks, newest first, with their request, state and time. A task opens in
+  // place to show its steps and undo. Recovery notices after a crash come
+  // first.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import Chip from '../lib/components/Chip.svelte';
+  import SafeText from '../lib/components/SafeText.svelte';
+  import Glyph from '../lib/components/Glyph.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+  import TaskDetail from './TaskDetail.svelte';
+  import { STEP_LOOK, TASK_LOOK, plural, when } from '../lib/text.ts';
+
+  let { app }: { app: AppState } = $props();
+
+  /** Rows drawn at first; more on request, so a long history stays quick. */
+  const PAGE = 100;
+  let shown = $state(PAGE);
+  let open = $state<string | null>(null);
+  let recoveryError = $state<string | null>(null);
+
+  const rows = $derived(app.history.slice(0, shown));
+  const recoveredTasks = $derived([...new Set(app.recovery.steps.map((s) => s.task))]);
+
+  function toggle(task: string): void {
+    open = open === task ? null : task;
+  }
+
+  async function undoRecovered(task: string): Promise<void> {
+    const r = await app.undo(task, null);
+    recoveryError = r.ok || r.error.code === 'busy' ? null : r.error.message;
+    if (r.ok) open = task;
+  }
+</script>
+
+<section aria-labelledby="history-title" class="screen">
+  <h1 id="history-title" class="display d2">History</h1>
+
+  {#if app.recovery.steps.length > 0 && !app.recoveryDismissed}
+    <div class="recovery raised" data-testid="recovery">
+      <p class="lg strong">Galamay was closed while it was changing files.</p>
+      <p class="sm">
+        When it started again it checked each change that was under way and finished the record. Here is what it found.
+        You can undo these tasks if the result is not what you wanted.
+      </p>
+      {#if recoveryError}<Alert text={recoveryError} ondismiss={() => (recoveryError = null)} />{/if}
+      {#each recoveredTasks as task (task)}
+        {@const goal = app.task(task)?.goal}
+        <div class="rec-task">
+          <p class="strong">
+            {#if goal}<SafeText value={goal} max={200} oneLine />{:else}A task without a recorded request{/if}
+          </p>
+          <ul class="rec-steps">
+            {#each app.recovery.steps.filter((s) => s.task === task) as s (s.step)}
+              <li class="sm">
+                <Chip look={STEP_LOOK[s.status]} />
+                <span class="untrusted"><SafeText value={s.summary} max={200} oneLine /></span>
+                <span class="muted untrusted"><SafeText value={s.note} max={300} /></span>
+              </li>
+            {/each}
+          </ul>
+          <button type="button" class="btn btn-accent" disabled={app.busy.has(`undo:${task}`)} onclick={() => void undoRecovered(task)}
+            ><Glyph name="undo" size={16} /> Undo this task</button
+          >
+        </div>
+      {/each}
+      <div>
+        <button type="button" class="text-btn sm" onclick={() => (app.recoveryDismissed = true)}>Dismiss</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if app.history.length === 0}
+    <div class="empty" data-testid="no-history">
+      <p class="display d3">Nothing has happened yet.</p>
+      <p class="lg muted">Every task an AI chat runs through Galamay is listed here, with each change it made and a way to undo it.</p>
+    </div>
+  {:else}
+    <p class="muted sm">{plural(app.history.length, 'task', 'tasks')}, newest first.</p>
+    <ol class="list" data-testid="history-list">
+      {#each rows as row (row.task)}
+        {@const look = TASK_LOOK[row.state]}
+        <li class="item" data-testid="history-row" data-task={row.task} data-state={row.state}>
+          <button type="button" class="row-btn" aria-expanded={open === row.task} onclick={() => toggle(row.task)}>
+            <span class="time faint xs">{when(row.started_at)}</span>
+            <span class="goal">
+              {#if row.goal}<SafeText value={row.goal} max={180} oneLine />{:else}<span class="muted">No request was recorded</span>{/if}
+              <span class="counts faint xs">
+                {#if row.steps === 0}no file changes{:else}{plural(row.steps, 'step', 'steps')}{#if row.undone > 0}, {row.undone} undone{/if}{/if}
+                {#if row.recovered}, interrupted by a crash{/if}
+              </span>
+            </span>
+            <Chip {look} />
+            <span class="chev muted" class:open={open === row.task}><Glyph name="expand" size={16} /></span>
+          </button>
+          {#if open === row.task}
+            <TaskDetail {app} {row} />
+          {/if}
+        </li>
+      {/each}
+    </ol>
+    {#if app.history.length > shown}
+      <div>
+        <button type="button" class="btn btn-outline" data-testid="show-more" onclick={() => (shown += PAGE)}
+          >Show {Math.min(PAGE, app.history.length - shown)} more</button
+        >
+      </div>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .screen {
+    display: grid;
+    gap: var(--gm-space-5);
+  }
+
+  .recovery {
+    display: grid;
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-5);
+  }
+
+  .rec-task {
+    display: grid;
+    gap: var(--gm-space-3);
+    justify-items: start;
+    padding-top: var(--gm-space-3);
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .rec-steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--gm-space-2);
+  }
+
+  .rec-steps li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+
+  .empty {
+    display: grid;
+    gap: var(--gm-space-4);
+    max-width: 620px;
+    padding-top: var(--gm-space-5);
+  }
+
+  .list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .item {
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .row-btn {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 100px minmax(0, 1fr) auto 16px;
+    align-items: start;
+    gap: var(--gm-space-4);
+    padding: var(--gm-space-3) 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .row-btn:hover .goal {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .time {
+    padding-top: 2px;
+  }
+
+  .goal {
+    display: grid;
+    gap: var(--gm-space-1);
+    min-width: 0;
+  }
+
+  .counts {
+    font-weight: var(--gm-weight-regular);
+  }
+
+  .chev {
+    display: inline-flex;
+    padding-top: 2px;
+    transition: transform var(--gm-dur-reach) var(--gm-ease-reach);
+  }
+
+  .chev.open {
+    transform: rotate(180deg);
+  }
+</style>

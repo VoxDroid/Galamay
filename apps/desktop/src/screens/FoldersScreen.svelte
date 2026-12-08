@@ -1,0 +1,385 @@
+<script lang="ts">
+  // Granted folders: list them with their access, add one with the system
+  // folder picker (or by typing its location), change or remove one.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import type { Access, ScopeView } from '../lib/types.ts';
+  import Glyph from '../lib/components/Glyph.svelte';
+  import PathText from '../lib/components/PathText.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+  import Confirm from '../lib/components/Confirm.svelte';
+  import { nativePath, nativePathsIn, when } from '../lib/text.ts';
+  import { onMount } from 'svelte';
+
+  let { app }: { app: AppState } = $props();
+
+  // A granted folder can be moved or deleted at any time; look again while
+  // this screen is open.
+  onMount(() => {
+    app.invalidate('scopes');
+    const id = setInterval(() => {
+      app.invalidate('scopes');
+    }, 4000);
+    return () => clearInterval(id);
+  });
+
+  /** A folder chosen but not granted yet, and the access the user picked. */
+  let pending = $state<{ path: string; access: Access | null } | null>(null);
+  let typed = $state('');
+  let error = $state<string | null>(null);
+  let note = $state<string | null>(null);
+  let widen = $state<string | null>(null);
+  let picking = $state(false);
+
+  const busy = $derived(app.busy.has('folders'));
+
+  async function pick(): Promise<void> {
+    if (picking) return;
+    picking = true;
+    error = null;
+    const r = await app.pickFolder();
+    picking = false;
+    if (r.error) {
+      if (r.error.code !== 'busy') error = r.error.message;
+      return;
+    }
+    if (r.path) pending = { path: r.path, access: null };
+  }
+
+  function useTyped(e: SubmitEvent): void {
+    e.preventDefault();
+    const t = typed.trim();
+    if (t === '') {
+      error = `Type the location of a folder first, for example ${nativePath('C:/Users/you/Documents')}.`;
+      return;
+    }
+    error = null;
+    pending = { path: t, access: null };
+  }
+
+  async function grant(): Promise<void> {
+    if (!pending?.access) return;
+    const { path, access } = pending;
+    const r = await app.addFolder(path, access);
+    if (r.ok) {
+      note = access === 'read' ? 'Folder granted, read only.' : 'Folder granted, read and write.';
+      pending = null;
+      typed = '';
+      error = null;
+    } else {
+      error = r.error.message;
+    }
+  }
+
+  async function change(s: ScopeView, access: Access): Promise<void> {
+    const r = await app.setFolderAccess(s.path, access);
+    widen = null;
+    if (r.ok) {
+      error = null;
+      note = access === 'read' ? 'Changed to read only.' : 'Changed to read and write.';
+    } else {
+      error = r.error.message;
+    }
+  }
+
+  async function remove(s: ScopeView): Promise<void> {
+    const r = await app.removeFolder(s.path);
+    if (r.ok) {
+      error = null;
+      note = 'Folder removed. Galamay can no longer see or change it.';
+    } else {
+      error = r.error.message;
+    }
+  }
+</script>
+
+<section aria-labelledby="folders-title" class="screen">
+  <h1 id="folders-title" class="display d2">Folders</h1>
+  <div class="explain">
+    <p class="lg">An AI chat can only see and change files inside the folders you grant here.</p>
+    <dl class="kinds">
+      <div>
+        <dt class="strong">Read only</dt>
+        <dd class="muted">It can list folders and read files. Nothing is changed.</dd>
+      </div>
+      <div>
+        <dt class="strong">Read and write</dt>
+        <dd class="muted">
+          It can also create, copy, move and delete files. Each change asks you first, unless you allowed that kind of
+          change for the rest of a task. Deleting and replacing files always asks. Deleted files go to Galamay's own
+          trash, and changes can be undone from History.
+        </dd>
+      </div>
+    </dl>
+    <p class="muted sm">
+      Some places stay blocked even inside a granted folder: SSH and cloud keys, files named .env, password and token
+      files such as .npmrc and .git-credentials, browser profiles, and Galamay's own data folder. A whole drive cannot
+      be granted.
+    </p>
+  </div>
+
+  {#if error}<Alert text={nativePathsIn(error, [pending?.path, ...app.scopes.map((s) => s.path)])} ondismiss={() => (error = null)} testid="folders-error" />{/if}
+  {#if note && !error}<Alert text={note} tone="note" ondismiss={() => (note = null)} />{/if}
+
+  {#if pending}
+    <div class="grant raised reach" data-testid="grant-panel">
+      <p class="lg">Grant this folder to Galamay?</p>
+      <PathText value={pending.path} max={70} />
+      <fieldset class="choices">
+        <legend class="strong">How much access?</legend>
+        <label class="choice">
+          <input type="radio" name="access" value="read" checked={pending.access === 'read'} onchange={() => pending && (pending.access = 'read')} />
+          <span><span class="strong">Read only</span> <span class="muted">Look, never change.</span></span>
+        </label>
+        <label class="choice">
+          <input
+            type="radio"
+            name="access"
+            value="read_write"
+            checked={pending.access === 'read_write'}
+            onchange={() => pending && (pending.access = 'read_write')}
+          />
+          <span><span class="strong">Read and write</span> <span class="muted">Changes ask you first and can be undone.</span></span>
+        </label>
+      </fieldset>
+      <div class="actions">
+        <button type="button" class="btn btn-outline" onclick={() => (pending = null)}>Cancel</button>
+        <button
+          type="button"
+          class="btn btn-ink"
+          data-testid="grant"
+          disabled={pending.access === null || busy}
+          onclick={grant}
+          >{pending.access === 'read_write'
+            ? 'Grant read and write'
+            : pending.access === 'read'
+              ? 'Grant read only'
+              : 'Choose the access first'}</button
+        >
+      </div>
+    </div>
+  {:else}
+    <div class="add">
+      <button type="button" class="btn btn-ink" data-testid="pick-folder" disabled={picking || busy} onclick={pick}
+        ><Glyph name="folder" size={16} /> Choose a folder</button
+      >
+      <form class="typed" onsubmit={useTyped}>
+        <label for="typed-path" class="muted sm">Or type its location</label>
+        <div class="typed-row">
+          <input
+            id="typed-path"
+            type="text"
+            data-testid="typed-path"
+            placeholder={nativePath('C:/Users/you/Documents')}
+            autocomplete="off"
+            spellcheck="false"
+            bind:value={typed}
+          />
+          <button type="submit" class="btn btn-outline" data-testid="typed-next">Next</button>
+        </div>
+      </form>
+    </div>
+  {/if}
+
+  <h2 class="display d1 sub">Granted folders</h2>
+  {#if app.scopes.length === 0}
+    <p class="muted" data-testid="no-folders">None yet. Until you grant a folder, nothing on this computer can be read or changed.</p>
+  {:else}
+    <ul class="list" data-testid="folder-list">
+      {#each app.scopes as s (s.path)}
+        <li class="row" data-testid="folder-row">
+          <div class="what">
+            <span class="glyph muted"><Glyph name="folder" size={20} /></span>
+            <div class="main">
+              <PathText value={s.path} max={60} />
+              <p class="sm meta">
+                <span class="strong" data-testid="folder-access">{s.access === 'read' ? 'Read only' : 'Read and write'}</span>
+                <span class="faint">granted {when(s.added_at)}</span>
+              </p>
+              {#if !s.exists}
+                <p class="sm missing" data-testid="folder-missing">
+                  <Glyph name="failed" size={16} />
+                  <span><span class="strong">Missing.</span> This folder is not there any more. Nothing in it can be used. If it comes back
+                    under the same name, it must be granted again; remove it from the list to tidy up.</span>
+                </p>
+              {/if}
+            </div>
+          </div>
+          {#if widen === s.path}
+            <div class="confirm-slot">
+              <Confirm
+                question="Allow changes in this folder?"
+                confirmLabel="Change to read and write"
+                busy={busy}
+                onconfirm={() => change(s, 'read_write')}
+                oncancel={() => (widen = null)}
+              >
+                An AI chat will be able to ask to create, move and delete files here. Each change still asks you first.
+              </Confirm>
+            </div>
+          {:else}
+            <div class="row-actions">
+              {#if s.exists}
+                {#if s.access === 'read'}
+                  <button type="button" class="text-btn sm" disabled={busy} onclick={() => (widen = s.path)}>Allow changes</button>
+                {:else}
+                  <button type="button" class="text-btn sm" disabled={busy} onclick={() => change(s, 'read')}>Make read only</button>
+                {/if}
+              {/if}
+              <button type="button" class="btn btn-outline" data-testid="remove-folder" disabled={busy} onclick={() => remove(s)}>Remove</button>
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+
+<style>
+  .screen {
+    display: grid;
+    gap: var(--gm-space-5);
+  }
+
+  .explain {
+    display: grid;
+    gap: var(--gm-space-4);
+    max-width: 660px;
+  }
+
+  .kinds {
+    margin: 0;
+    display: grid;
+    gap: var(--gm-space-3);
+  }
+
+  .kinds > div {
+    display: grid;
+    grid-template-columns: 140px minmax(0, 1fr);
+    gap: var(--gm-space-4);
+  }
+
+  dd {
+    margin: 0;
+  }
+
+  .add {
+    display: grid;
+    gap: var(--gm-space-4);
+    justify-items: start;
+  }
+
+  .typed {
+    display: grid;
+    gap: var(--gm-space-2);
+    width: 100%;
+    max-width: 560px;
+  }
+
+  .typed-row {
+    display: flex;
+    gap: var(--gm-space-3);
+  }
+
+  .grant {
+    display: grid;
+    gap: var(--gm-space-4);
+    padding: var(--gm-space-5);
+    max-width: 640px;
+  }
+
+  .choices {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--gm-space-3);
+  }
+
+  .choices legend {
+    padding: 0;
+    margin-bottom: var(--gm-space-3);
+  }
+
+  .choice {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-3);
+    border: var(--gm-border-hair) solid var(--gm-line-strong);
+    border-radius: var(--gm-radius-sm);
+    cursor: pointer;
+  }
+
+  .choice:has(input:checked) {
+    background: var(--gm-sunk);
+    border-color: var(--gm-keyline);
+  }
+
+  .actions {
+    display: flex;
+    gap: var(--gm-space-3);
+    flex-wrap: wrap;
+  }
+
+  .sub {
+    margin-top: var(--gm-space-4);
+  }
+
+  .list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .row {
+    display: grid;
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-4) 0;
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .what {
+    display: flex;
+    gap: var(--gm-space-4);
+    min-width: 0;
+  }
+
+  .glyph {
+    padding-top: 1px;
+  }
+
+  .main {
+    display: grid;
+    gap: var(--gm-space-2);
+    min-width: 0;
+    flex: 1;
+  }
+
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-3);
+  }
+
+  .missing {
+    display: flex;
+    gap: var(--gm-space-2);
+    align-items: flex-start;
+  }
+
+  .missing :global(svg) {
+    margin-top: 1px;
+  }
+
+  .row-actions {
+    display: flex;
+    gap: var(--gm-space-4);
+    align-items: center;
+    padding-left: calc(20px + var(--gm-space-4));
+  }
+
+  .confirm-slot {
+    padding-left: calc(20px + var(--gm-space-4));
+  }
+</style>

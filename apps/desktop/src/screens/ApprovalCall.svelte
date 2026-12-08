@@ -1,0 +1,263 @@
+<script lang="ts">
+  // One call waiting for approval. What will change comes first; the buttons
+  // stay locked until the end of that list has been on screen and a moment
+  // has passed, so an approval that appears under the pointer cannot be
+  // clicked through. Nothing is pre-selected. Deletes and replacements need a
+  // press and hold.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import type { CallPreview } from '../lib/types.ts';
+  import Glyph from '../lib/components/Glyph.svelte';
+  import Chip from '../lib/components/Chip.svelte';
+  import SafeText from '../lib/components/SafeText.svelte';
+  import PathText from '../lib/components/PathText.svelte';
+  import HoldButton from '../lib/components/HoldButton.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+  import { ARM_DELAY_MS, canRememberForTask, needsHold } from '../lib/approval.ts';
+  import { OP_WORDS, RISK_WORDS, allowLabel, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
+  import { seen } from '../lib/seen.ts';
+
+  let {
+    app,
+    task,
+    call,
+    onseen,
+  }: { app: AppState; task: string; call: CallPreview; onseen: () => void } = $props();
+
+  const tool = $derived(toolInfo(call.tool));
+  const hold = $derived(needsHold([call]));
+  const rememberable = $derived(canRememberForTask([call]));
+  const long = $derived(call.effects.length > 8);
+  const paths = $derived(call.effects.flatMap((e) => [e.path, e.from, e.to]));
+
+  let listSeen = $state(false);
+  let armed = $state(false);
+  let remember = $state(false);
+  let sent = $state(false);
+  let error = $state<string | null>(null);
+
+  function markSeen(): void {
+    if (listSeen) return;
+    listSeen = true;
+    onseen();
+    setTimeout(() => {
+      armed = true;
+    }, ARM_DELAY_MS);
+  }
+
+  const busy = $derived(app.busy.has(`decide:${task}`));
+  const locked = $derived(!armed || sent || busy);
+
+  async function answer(allow: boolean): Promise<void> {
+    if (locked) return;
+    const r = await app.decide(task, [call], allow, allow && remember ? 'task' : 'once');
+    if (r.ok) {
+      sent = true;
+      error = null;
+    } else if (r.error.code !== 'busy') {
+      error = r.error.message;
+    }
+  }
+</script>
+
+<article class="card call" data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed}>
+  <header class="head">
+    <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
+    <span class="strong sm tool">{tool.words}</span>
+    <span class="spacer"></span>
+    <Chip look={{ palette: 'approval', glyph: 'needs-approval', word: 'needs approval' }} />
+  </header>
+
+  <div class="prompt raised">
+    <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(call.summary, paths)} max={400} /></p>
+
+    <div class="change">
+      <p class="strong sm">What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}</p>
+      <ul class="effects" class:long data-testid="effects">
+        {#each call.effects as e, i (i)}
+          <li class="effect">
+            <span class="op sm strong">{OP_WORDS[e.op]}</span>
+            <span class="paths">
+              {#if e.op === 'move' || e.op === 'copy'}
+                <PathText value={e.from ?? ''} max={64} />
+                <span class="muted sm">to</span>
+                <PathText value={e.to ?? ''} max={64} />
+              {:else}
+                <PathText value={e.path ?? ''} max={64} />
+              {/if}
+            </span>
+          </li>
+        {:else}
+          <li class="muted sm">The engine did not list the paths for this request.</li>
+        {/each}
+        <li class="end" aria-hidden="true" use:seen={markSeen}></li>
+      </ul>
+    </div>
+
+    <dl class="facts sm">
+      <div>
+        <dt class="muted">Kind of change</dt>
+        <dd class="strong">{RISK_WORDS[call.risk]}</dd>
+      </div>
+      <div>
+        <dt class="muted">Undo</dt>
+        <dd>{call.reversible ? 'Can be undone from History' : 'Cannot be undone'}</dd>
+      </div>
+      <div>
+        <dt class="muted">Why it asks</dt>
+        <dd><SafeText value={nativePathsIn(call.reason, paths)} max={400} /></dd>
+      </div>
+    </dl>
+
+    {#if error}<Alert text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
+
+    {#if rememberable}
+      <label class="remember sm">
+        <input type="checkbox" bind:checked={remember} disabled={locked} data-testid="remember-task" />
+        <span>Also allow this kind of change for the rest of this task without asking</span>
+      </label>
+    {/if}
+
+    <div class="buttons">
+      {#if hold}
+        <HoldButton
+          label={allowLabel(call)}
+          glyph={call.risk === 'delete' ? 'delete' : 'write'}
+          disabled={locked}
+          testid="allow"
+          onconfirm={() => void answer(true)}
+        />
+      {:else}
+        <button type="button" class="btn btn-accent" data-testid="allow" disabled={locked} onclick={() => void answer(true)}
+          ><Glyph name="approve" size={16} /> {allowLabel(call)}</button
+        >
+      {/if}
+      <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}
+        ><Glyph name="deny" size={16} /> Deny</button
+      >
+      {#if sent}
+        <span class="muted sm" role="status">Answer sent.</span>
+      {:else if !armed}
+        <span class="muted sm" data-testid="locked-hint"
+          >{long ? 'Scroll through the whole list to unlock the buttons.' : 'Read what will change first.'}</span
+        >
+      {/if}
+    </div>
+  </div>
+</article>
+
+<style>
+  .call {
+    display: grid;
+    gap: var(--gm-space-4);
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+    min-width: 0;
+  }
+
+  .tool-glyph {
+    color: var(--gm-text-muted);
+    display: inline-flex;
+  }
+
+  .tool {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  .prompt {
+    display: grid;
+    gap: var(--gm-space-4);
+    padding: var(--gm-space-5);
+    min-width: 0;
+  }
+
+  .question {
+    min-width: 0;
+  }
+
+  .change {
+    display: grid;
+    gap: var(--gm-space-2);
+    min-width: 0;
+  }
+
+  .effects {
+    list-style: none;
+    margin: 0;
+    padding: var(--gm-space-3) var(--gm-space-4);
+    background: var(--gm-sunk);
+    border-radius: var(--gm-radius-sm);
+    display: grid;
+    gap: var(--gm-space-3);
+    min-width: 0;
+  }
+
+  .effects.long {
+    max-height: 340px;
+    overflow-y: auto;
+  }
+
+  .effect {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    gap: var(--gm-space-4);
+    align-items: baseline;
+  }
+
+  .op {
+    color: var(--gm-text-muted);
+  }
+
+  .paths {
+    display: grid;
+    gap: var(--gm-space-1);
+    min-width: 0;
+  }
+
+  .end {
+    height: 1px;
+  }
+
+  .facts {
+    margin: 0;
+    display: grid;
+    gap: var(--gm-space-2);
+  }
+
+  .facts > div {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    gap: var(--gm-space-4);
+  }
+
+  dd {
+    margin: 0;
+    min-width: 0;
+  }
+
+  .remember {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gm-space-3);
+    cursor: pointer;
+  }
+
+  .buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-3);
+    padding-top: var(--gm-space-3);
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+</style>

@@ -1,0 +1,227 @@
+//! The Tauri commands: thin wrappers over [`AppCore`]. Each one is listed in
+//! `build.rs` and granted in `capabilities/main.json`; the window can call
+//! nothing else. Arguments keep their snake_case names on the JavaScript side.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use galamay_engine::{Access, JournalEntry, PendingApproval};
+use serde::Deserialize;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager as _, State};
+use tauri_plugin_dialog::DialogExt as _;
+use tokio::sync::oneshot;
+
+use crate::core::AppCore;
+use crate::error::AppError;
+use crate::model::{
+    DecideInput, EngineView, HistoryRow, PairingView, ScopeView, Snapshot, StatusView, UiEvent,
+    UndoOutcome,
+};
+use crate::shell;
+use crate::validate::MAX_PATH_CHARS;
+
+type Core<'a> = State<'a, Arc<AppCore>>;
+
+/// Where events for the window go: the channel the window opened last.
+#[derive(Default)]
+pub struct Hub {
+    channel: Mutex<Option<Channel<UiEvent>>>,
+    picking: AtomicBool,
+}
+
+impl Hub {
+    /// Sends an event to the window, if one is listening.
+    pub fn send(&self, e: UiEvent) {
+        let ch = self
+            .channel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(ch) = ch {
+            let _ = ch.send(e);
+        }
+    }
+
+    /// Whether a window is listening.
+    pub fn has_listener(&self) -> bool {
+        self.channel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+}
+
+fn path_len_ok(path: &str) -> Result<(), AppError> {
+    if path.chars().count() > MAX_PATH_CHARS {
+        return Err(AppError::Invalid(
+            "That folder location is too long.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Opens the event stream for the window and shows the window, which stays
+/// hidden until its page has loaded so it never flashes blank.
+#[tauri::command(rename_all = "snake_case")]
+pub fn subscribe(app: AppHandle, hub: State<'_, Hub>, on_event: Channel<UiEvent>) {
+    *hub.channel.lock().unwrap_or_else(PoisonError::into_inner) = Some(on_event);
+    shell::show_main(&app);
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn snapshot(core: Core<'_>) -> Result<Snapshot, AppError> {
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn status(core: Core<'_>) -> Result<StatusView, AppError> {
+    core.status().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn scopes(core: Core<'_>) -> Result<Vec<ScopeView>, AppError> {
+    core.scopes().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn approvals(core: Core<'_>) -> Result<Vec<PendingApproval>, AppError> {
+    core.approvals().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn history(core: Core<'_>) -> Result<Vec<HistoryRow>, AppError> {
+    core.history().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn journal(core: Core<'_>, task: String) -> Result<Vec<JournalEntry>, AppError> {
+    core.journal(&task).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn start_pairing(core: Core<'_>) -> Result<PairingView, AppError> {
+    core.start_pairing().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn cancel_pairing(core: Core<'_>) -> Result<bool, AppError> {
+    core.cancel_pairing().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn unpair(core: Core<'_>) -> Result<bool, AppError> {
+    core.unpair().await
+}
+
+/// Opens the system folder picker. Returns the chosen folder, or nothing if
+/// the user cancelled. It grants nothing: the window asks how much access
+/// to give and then calls [`add_folder`].
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_folder(app: AppHandle, hub: State<'_, Hub>) -> Result<Option<String>, AppError> {
+    if hub.picking.swap(true, Ordering::SeqCst) {
+        return Err(AppError::Busy("The folder picker is already open.".into()));
+    }
+    let (tx, rx) = oneshot::channel();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Choose a folder to grant to Galamay");
+    if let Some(w) = app.get_webview_window(shell::MAIN) {
+        dialog = dialog.set_parent(&w);
+    }
+    dialog.pick_folder(move |p| {
+        let _ = tx.send(p);
+    });
+    let picked = rx.await;
+    hub.picking.store(false, Ordering::SeqCst);
+    let Ok(Some(path)) = picked else {
+        return Ok(None);
+    };
+    let path = path
+        .into_path()
+        .map_err(|_| AppError::Invalid("That location cannot be used as a folder.".into()))?;
+    let Some(s) = path.to_str() else {
+        return Err(AppError::Invalid(
+            "Galamay cannot use this folder because its name is not valid text.".into(),
+        ));
+    };
+    Ok(Some(s.replace('\\', "/")))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn add_folder(
+    core: Core<'_>,
+    path: String,
+    access: Access,
+) -> Result<ScopeView, AppError> {
+    path_len_ok(&path)?;
+    core.add_folder(&path, access).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_folder_access(
+    core: Core<'_>,
+    path: String,
+    access: Access,
+) -> Result<ScopeView, AppError> {
+    path_len_ok(&path)?;
+    core.set_folder_access(&path, access).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remove_folder(core: Core<'_>, path: String) -> Result<bool, AppError> {
+    path_len_ok(&path)?;
+    core.remove_folder(&path).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn decide(core: Core<'_>, input: DecideInput) -> Result<(), AppError> {
+    core.decide(input).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn undo(
+    core: Core<'_>,
+    task: String,
+    step: Option<u32>,
+) -> Result<UndoOutcome, AppError> {
+    core.undo(&task, step).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_task(core: Core<'_>, task: String) -> Result<(), AppError> {
+    core.stop_task(&task).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn retry_start(core: Core<'_>) -> Result<EngineView, AppError> {
+    let core = core.inner().clone();
+    let _ = core.start().await;
+    Ok(core.engine_view().await)
+}
+
+/// What the user chose in the close notice.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseChoice {
+    /// Hide the window; the engine keeps running in the tray.
+    Hide,
+    /// Quit Galamay.
+    Quit,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn close_notice_answer(app: AppHandle, core: Core<'_>, choice: CloseChoice) {
+    core.set_close_notice_seen();
+    match choice {
+        CloseChoice::Hide => shell::hide_main(&app),
+        CloseChoice::Quit => shell::quit(&app),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn quit_app(app: AppHandle) {
+    shell::quit(&app);
+}

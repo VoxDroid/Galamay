@@ -1,0 +1,210 @@
+<script lang="ts">
+  // Start pairing, show the six-digit code large with the time left, cancel;
+  // unpair with a confirmation.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import Glyph from '../lib/components/Glyph.svelte';
+  import Confirm from '../lib/components/Confirm.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+  import SafeText from '../lib/components/SafeText.svelte';
+  import { codeGroups, countdown } from '../lib/text.ts';
+
+  let { app }: { app: AppState } = $props();
+
+  const s = $derived(app.status);
+  const pairing = $derived(s?.pairing ?? null);
+  const paired = $derived(s?.paired_origin ?? null);
+
+  let now = $state(performance.now());
+  let error = $state<string | null>(null);
+  let confirmUnpair = $state(false);
+
+  const left = $derived(pairing ? pairing.expires_in_ms - (now - app.pairingAt) : 0);
+
+  $effect(() => {
+    if (!pairing) return;
+    now = performance.now();
+    const id = setInterval(() => {
+      now = performance.now();
+    }, 250);
+    return () => clearInterval(id);
+  });
+
+  $effect(() => {
+    if (pairing && left <= 0) app.pairingExpired();
+  });
+
+  async function start(): Promise<void> {
+    const r = await app.startPairing();
+    error = r.ok ? null : r.error.message;
+  }
+
+  async function cancel(): Promise<void> {
+    const r = await app.cancelPairing();
+    error = r.ok ? null : r.error.message;
+  }
+
+  async function unpair(): Promise<void> {
+    const r = await app.unpair();
+    if (r.ok) confirmUnpair = false;
+    else if (r.error.code !== 'busy') error = r.error.message;
+  }
+
+  const fraction = $derived(pairing ? Math.max(0, Math.min(1, left / pairing.lifetime_ms)) : 0);
+</script>
+
+<section aria-labelledby="pairing-title" class="screen">
+  <h1 id="pairing-title" class="display d2">Pairing</h1>
+  <p class="lg lead">
+    Pairing lets the Galamay extension in your browser talk to this app. Only the browser you pair can connect, and
+    only from this computer.
+  </p>
+
+  {#if error}<Alert text={error} ondismiss={() => (error = null)} />{/if}
+
+  {#if !s}
+    <p class="muted">Galamay is starting.</p>
+  {:else if pairing && left > 0}
+    <div class="code-panel" data-testid="pairing-code-panel">
+      <p class="lg">Type this code into the Galamay side panel in your browser:</p>
+      <p class="code" data-testid="pairing-code" aria-label={`Pairing code ${pairing.code.split('').join(' ')}`}>
+        <span>{codeGroups(pairing.code)[0]}</span><span>{codeGroups(pairing.code)[1]}</span>
+      </p>
+      <div class="timer">
+        <div class="bar" aria-hidden="true"><div class="bar-fill" style:transform={`scaleX(${String(fraction)})`}></div></div>
+        <p class="sm" data-testid="pairing-left">
+          Works once, for <span class="mono strong">{countdown(left)}</span> more.
+        </p>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn btn-outline" disabled={app.busy.has('pairing')} onclick={cancel}>Cancel pairing</button>
+        <button type="button" class="text-btn" disabled={app.busy.has('pairing')} onclick={start}>Get a new code</button>
+      </div>
+    </div>
+  {:else if paired}
+    <div class="state" data-testid="paired">
+      <p class="lg strong paired"><Glyph name="connected" size={20} /> Paired</p>
+      <p>
+        {app.justPaired ? 'Your browser is now paired with Galamay.' : 'This app is paired with the Galamay extension'}
+        <span class="mono untrusted-path faint sm">{paired.replace(/^chrome-extension:\/\//, '')}</span>
+      </p>
+      <p class="muted">
+        {s.connected ? 'It is connected right now.' : 'It is not connected right now. It connects by itself while the browser is open.'}
+      </p>
+    </div>
+    {#if confirmUnpair}
+      <Confirm
+        question="Unpair this browser?"
+        confirmLabel="Unpair"
+        cancelLabel="Keep paired"
+        busy={app.busy.has('unpair')}
+        testid="unpair-confirm"
+        onconfirm={unpair}
+        oncancel={() => (confirmUnpair = false)}
+      >
+        The extension stops working with Galamay at once, and anything waiting for an answer in the browser is cancelled.
+        To use it again, pair it again with a new code. Your granted folders and history stay as they are.
+      </Confirm>
+    {:else}
+      <div>
+        <button type="button" class="btn btn-outline" data-testid="unpair" onclick={() => (confirmUnpair = true)}>Unpair</button>
+      </div>
+    {/if}
+  {:else}
+    <div class="state">
+      {#if app.pairingClosedReason}
+        <p class="strong"><SafeText value={app.pairingClosedReason} max={200} oneLine /></p>
+        <p class="muted">Start pairing again to get a new code.</p>
+      {:else}
+        <p>No browser is paired yet.</p>
+      {/if}
+      <ol class="how muted">
+        <li>Install the Galamay extension in Chrome or Edge.</li>
+        <li>Press Start pairing. A six-digit code appears here.</li>
+        <li>Open the Galamay side panel in the browser and type the code. It works once and for two minutes.</li>
+      </ol>
+    </div>
+    <div>
+      <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing')} onclick={start}
+        ><Glyph name="pair" size={16} /> Start pairing</button
+      >
+    </div>
+  {/if}
+</section>
+
+<style>
+  .screen {
+    display: grid;
+    gap: var(--gm-space-5);
+  }
+
+  .lead {
+    max-width: 640px;
+    color: var(--gm-text-muted);
+  }
+
+  .code-panel {
+    display: grid;
+    gap: var(--gm-space-5);
+    padding: var(--gm-space-6) var(--gm-space-6) var(--gm-space-5);
+    background: var(--gm-surface);
+    border-radius: var(--gm-radius-md);
+    max-width: 560px;
+  }
+
+  .code {
+    display: flex;
+    gap: var(--gm-space-6);
+    font-family: var(--gm-font-mono);
+    font-weight: var(--gm-weight-strong);
+    font-variation-settings: normal;
+    font-size: var(--gm-size-d4);
+    line-height: var(--gm-leading-d4);
+    letter-spacing: 0.08em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .timer {
+    display: grid;
+    gap: var(--gm-space-3);
+  }
+
+  .bar {
+    height: 4px;
+    background: var(--gm-sunk);
+    overflow: hidden;
+  }
+
+  .bar-fill {
+    height: 100%;
+    background: var(--gm-text-muted);
+    transform-origin: left center;
+    transition: transform 250ms linear;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-4);
+  }
+
+  .state {
+    display: grid;
+    gap: var(--gm-space-3);
+    max-width: 640px;
+  }
+
+  .paired {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+    color: var(--gm-status-done-fg);
+  }
+
+  .how {
+    margin: var(--gm-space-2) 0 0;
+    padding-left: var(--gm-space-6);
+    display: grid;
+    gap: var(--gm-space-2);
+  }
+</style>

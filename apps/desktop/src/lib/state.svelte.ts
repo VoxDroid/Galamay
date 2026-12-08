@@ -1,0 +1,500 @@
+// The window's state. It is loaded once with a snapshot and then kept
+// current by the app's events: each event marks the parts it affects as
+// stale, and those parts are fetched again together a moment later. A
+// response that arrives after a newer request for the same part is dropped,
+// so the screen never goes back to an older state.
+
+import { SvelteSet } from 'svelte/reactivity';
+import { AppFailure, type Backend } from './backend.ts';
+import { fingerprint } from './approval.ts';
+import { setPathStyle } from './text.ts';
+import type {
+  Access,
+  CallPreview,
+  EngineEvent,
+  EngineView,
+  HistoryRow,
+  JournalEntry,
+  PendingApproval,
+  RecoveryReport,
+  Remember,
+  ScopeView,
+  Snapshot,
+  StatusView,
+  UiEvent,
+  UndoReport,
+} from './types.ts';
+
+export type Screen = 'status' | 'pairing' | 'folders' | 'approvals' | 'history';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history';
+
+export interface Notice {
+  id: number;
+  text: string;
+}
+
+/** How long changes are gathered before the affected parts are fetched. */
+export const REFRESH_DELAY_MS = 40;
+/** Most notices kept. */
+export const MAX_NOTICES = 20;
+
+export type Result = { ok: true } | { ok: false; error: AppFailure };
+
+export class AppState {
+  readonly backend: Backend;
+  /** The first snapshot has arrived. */
+  ready = $state(false);
+  /** The first snapshot could not be loaded. */
+  loadError = $state<string | null>(null);
+  engine = $state<EngineView>({ state: 'starting' });
+  dataDir = $state('');
+  appVersion = $state('');
+  status = $state<StatusView | null>(null);
+  /** When the pairing code on screen was received (performance.now()). */
+  pairingAt = $state(0);
+  scopes = $state<ScopeView[]>([]);
+  approvals = $state<PendingApproval[]>([]);
+  history = $state<HistoryRow[]>([]);
+  recovery = $state<RecoveryReport>({ steps: [] });
+  recoveryDismissed = $state(false);
+  notices = $state<Notice[]>([]);
+  closeNoticeSeen = $state(false);
+  /** The user closed the window and has not answered the notice yet. */
+  closeAsked = $state(false);
+  /** Why the last pairing code stopped working, unless the user cancelled it. */
+  pairingClosedReason = $state<string | null>(null);
+  /** The origin that paired while this window was open. */
+  justPaired = $state<string | null>(null);
+  /** Journals of the tasks the user opened. */
+  journals = $state<Record<string, JournalEntry[]>>({});
+  journalErrors = $state<Record<string, string>>({});
+  /** The last undo of each task. */
+  undoReports = $state<Record<string, UndoReport>>({});
+  /** A request the user was looking at stopped waiting without an answer from here. */
+  withdrawn = $state<string | null>(null);
+  screen = $state<Screen>('status');
+  /** Actions in flight, such as `unpair` or `undo:<task>`. */
+  readonly busy = new SvelteSet<string>();
+
+  private gen: Record<Slice, number> = {
+    status: 0,
+    scopes: 0,
+    approvals: 0,
+    history: 0,
+  };
+  // Bookkeeping below is never rendered, so it need not be reactive.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  private journalGen = new Map<string, number>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  private stale = new Set<Slice>();
+  private staleJournals = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  private openTasks = new Set<string>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  private decidedHere = new Set<string>();
+  private cancelledHere = false;
+  private noticeId = 0;
+
+  constructor(backend: Backend) {
+    this.backend = backend;
+  }
+
+  /** Subscribes to events first, then loads everything. */
+  async start(): Promise<void> {
+    try {
+      await this.backend.subscribe((e) => {
+        this.onEvent(e);
+      });
+      await this.reload();
+    } catch (e) {
+      this.loadError = AppFailure.from(e).message;
+    }
+  }
+
+  /** Loads everything again. */
+  async reload(): Promise<void> {
+    const g = this.bump(['status', 'scopes', 'approvals', 'history']);
+    const s = await this.backend.snapshot();
+    this.applySnapshot(s, g);
+    this.ready = true;
+    this.loadError = null;
+    await this.refreshJournals();
+  }
+
+  private bump(slices: Slice[]): Record<Slice, number> {
+    const out = {} as Record<Slice, number>;
+    for (const s of slices) {
+      this.gen[s] += 1;
+      out[s] = this.gen[s];
+    }
+    return out;
+  }
+
+  private applySnapshot(s: Snapshot, g: Record<Slice, number>): void {
+    setPathStyle(s.path_style);
+    this.engine = s.engine;
+    this.dataDir = s.data_dir;
+    this.appVersion = s.app_version;
+    this.closeNoticeSeen = s.close_notice_seen;
+    this.recovery = s.recovery;
+    for (const w of s.warnings) this.notice(w);
+    if (g.status === this.gen.status) this.setStatus(s.status);
+    if (g.scopes === this.gen.scopes) this.scopes = s.scopes;
+    if (g.approvals === this.gen.approvals) this.setApprovals(s.approvals);
+    if (g.history === this.gen.history) this.history = s.history;
+    // A running engine whose status could not be read in this snapshot
+    // would leave the window saying it is starting; ask for it again.
+    if (s.engine.state === 'running' && s.status === null) this.invalidate('status');
+  }
+
+  private setStatus(s: StatusView | null): void {
+    const before = this.status?.pairing?.code;
+    this.status = s;
+    if (s?.pairing && s.pairing.code !== before) this.pairingAt = performance.now();
+  }
+
+  private setApprovals(next: PendingApproval[]): void {
+    const keys = (list: PendingApproval[]): Set<string> =>
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity
+      new Set(list.flatMap((p) => p.calls.map((c) => fingerprint(p.task, c))));
+    const now = keys(next);
+    const gone = [...keys(this.approvals)].filter((k) => !now.has(k) && !this.decidedHere.has(k));
+    if (gone.length > 0 && this.screen === 'approvals') {
+      this.withdrawn =
+        gone.length === 1
+          ? 'A request you had not answered here is no longer waiting. It was answered in the browser, or withdrawn because the chat moved on. Nothing was decided here.'
+          : `${String(gone.length)} requests you had not answered here are no longer waiting. They were answered in the browser, or withdrawn because the chat moved on. Nothing was decided here.`;
+    }
+    for (const k of this.decidedHere) if (!now.has(k)) this.decidedHere.delete(k);
+    this.approvals = next;
+  }
+
+  notice(text: string): void {
+    if (this.notices.some((n) => n.text === text)) return;
+    this.noticeId += 1;
+    this.notices = [...this.notices, { id: this.noticeId, text }].slice(-MAX_NOTICES);
+  }
+
+  dismissNotice(id: number): void {
+    this.notices = this.notices.filter((n) => n.id !== id);
+  }
+
+  /** Handles one event from the app. */
+  onEvent(e: UiEvent): void {
+    switch (e.kind) {
+      case 'engine_state':
+        this.engine = e.engine;
+        if (e.engine.state === 'running') {
+          void this.reload().catch((err: unknown) => {
+            this.loadError = AppFailure.from(err).message;
+          });
+        }
+        return;
+      case 'resync':
+        void this.reload().catch((err: unknown) => {
+          this.loadError = AppFailure.from(err).message;
+        });
+        return;
+      case 'close_requested':
+        this.closeAsked = true;
+        return;
+      case 'engine':
+        this.onEngineEvent(e.event);
+        return;
+    }
+  }
+
+  private onEngineEvent(e: EngineEvent): void {
+    switch (e.event) {
+      case 'listening':
+      case 'connection':
+      case 'pairing_opened':
+      case 'unpaired':
+        this.invalidate('status');
+        return;
+      case 'paired':
+        this.justPaired = e.origin;
+        this.pairingClosedReason = null;
+        this.invalidate('status');
+        return;
+      case 'pairing_closed':
+        if (!this.cancelledHere) this.pairingClosedReason = e.reason;
+        this.cancelledHere = false;
+        this.invalidate('status');
+        return;
+      case 'task':
+        this.invalidate('status', 'history', 'approvals');
+        this.staleJournals = true;
+        return;
+      case 'cards':
+      case 'undo_report':
+        this.invalidate('history');
+        this.staleJournals = true;
+        return;
+      case 'approval_pending':
+      case 'approval_closed':
+        this.invalidate('approvals');
+        return;
+      case 'recovered':
+        this.recovery = e.report;
+        this.recoveryDismissed = false;
+        return;
+      case 'reply_ignored':
+        this.notice(`A reply in a chat was not acted on: ${e.reason}`);
+        return;
+      case 'warning':
+        this.notice(e.message);
+        return;
+    }
+  }
+
+  /** Marks parts as stale; they are fetched again shortly, together. */
+  invalidate(...slices: Slice[]): void {
+    for (const s of slices) this.stale.add(s);
+    if (this.timer === null) {
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        void this.flush();
+      }, REFRESH_DELAY_MS);
+    }
+  }
+
+  /** Fetches every stale part now. */
+  async flush(): Promise<void> {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const slices = [...this.stale];
+    this.stale.clear();
+    const journals = this.staleJournals;
+    this.staleJournals = false;
+    const g = this.bump(slices);
+    const jobs: Promise<unknown>[] = [];
+    const take = <T>(slice: Slice, p: Promise<T>, apply: (v: T) => void): void => {
+      jobs.push(
+        p.then(
+          (v) => {
+            if (g[slice] === this.gen[slice]) apply(v);
+          },
+          (err: unknown) => {
+            const f = AppFailure.from(err);
+            if (f.code !== 'engine_down') this.notice(f.message);
+          },
+        ),
+      );
+    };
+    for (const s of slices) {
+      switch (s) {
+        case 'status':
+          take(s, this.backend.status(), (v) => this.setStatus(v));
+          break;
+        case 'scopes':
+          take(s, this.backend.scopes(), (v) => (this.scopes = v));
+          break;
+        case 'approvals':
+          take(s, this.backend.approvals(), (v) => this.setApprovals(v));
+          break;
+        case 'history':
+          take(s, this.backend.history(), (v) => (this.history = v));
+          break;
+      }
+    }
+    if (journals) jobs.push(this.refreshJournals());
+    await Promise.all(jobs);
+  }
+
+  /** Shows a task's steps and keeps them current while open. */
+  async openTask(task: string): Promise<void> {
+    this.openTasks.add(task);
+    await this.loadJournal(task);
+  }
+
+  closeTask(task: string): void {
+    this.openTasks.delete(task);
+  }
+
+  private async loadJournal(task: string): Promise<void> {
+    const g = (this.journalGen.get(task) ?? 0) + 1;
+    this.journalGen.set(task, g);
+    try {
+      const j = await this.backend.journal(task);
+      if (g === this.journalGen.get(task)) {
+        this.journals = { ...this.journals, [task]: j };
+        if (task in this.journalErrors) {
+          this.journalErrors = Object.fromEntries(Object.entries(this.journalErrors).filter(([k]) => k !== task));
+        }
+      }
+    } catch (e) {
+      this.journalErrors = { ...this.journalErrors, [task]: AppFailure.from(e).message };
+    }
+  }
+
+  private async refreshJournals(): Promise<void> {
+    await Promise.all([...this.openTasks].map((t) => this.loadJournal(t)));
+  }
+
+  private async guarded(key: string, f: () => Promise<void>): Promise<Result> {
+    if (this.busy.has(key)) {
+      return { ok: false, error: new AppFailure('busy', 'This is already in progress.') };
+    }
+    this.busy.add(key);
+    try {
+      await f();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: AppFailure.from(e) };
+    } finally {
+      this.busy.delete(key);
+    }
+  }
+
+  startPairing(): Promise<Result> {
+    return this.guarded('pairing', async () => {
+      this.pairingClosedReason = null;
+      this.justPaired = null;
+      const view = await this.backend.startPairing();
+      this.gen.status += 1;
+      if (this.status) {
+        this.status = { ...this.status, pairing: view };
+        this.pairingAt = performance.now();
+      }
+      this.invalidate('status');
+    });
+  }
+
+  cancelPairing(): Promise<Result> {
+    return this.guarded('pairing', async () => {
+      this.cancelledHere = true;
+      this.pairingClosedReason = null;
+      await this.backend.cancelPairing();
+      this.gen.status += 1;
+      if (this.status) this.status = { ...this.status, pairing: null };
+      this.invalidate('status');
+    });
+  }
+
+  /** The code on screen ran out: drop it and ask the app. */
+  pairingExpired(): void {
+    if (this.status?.pairing) {
+      this.gen.status += 1;
+      this.status = { ...this.status, pairing: null };
+      this.pairingClosedReason ??= 'The pairing code expired.';
+    }
+    this.invalidate('status');
+  }
+
+  unpair(): Promise<Result> {
+    return this.guarded('unpair', async () => {
+      await this.backend.unpair();
+      this.justPaired = null;
+      this.invalidate('status');
+    });
+  }
+
+  pickFolder(): Promise<{ path: string | null; error: AppFailure | null }> {
+    return this.backend.pickFolder().then(
+      (path) => ({ path, error: null }),
+      (e: unknown) => ({ path: null, error: AppFailure.from(e) }),
+    );
+  }
+
+  addFolder(path: string, access: Access): Promise<Result> {
+    return this.guarded('folders', async () => {
+      await this.backend.addFolder(path, access);
+      this.invalidate('scopes');
+      await this.flush();
+    });
+  }
+
+  setFolderAccess(path: string, access: Access): Promise<Result> {
+    return this.guarded('folders', async () => {
+      try {
+        await this.backend.setFolderAccess(path, access);
+      } finally {
+        this.invalidate('scopes');
+        await this.flush();
+      }
+    });
+  }
+
+  removeFolder(path: string): Promise<Result> {
+    return this.guarded('folders', async () => {
+      try {
+        await this.backend.removeFolder(path);
+      } finally {
+        this.invalidate('scopes');
+        await this.flush();
+      }
+    });
+  }
+
+  /** Answers calls exactly as they were shown. */
+  decide(task: string, calls: CallPreview[], allow: boolean, remember: Remember): Promise<Result> {
+    return this.guarded(`decide:${task}`, async () => {
+      const keys = calls.map((c) => fingerprint(task, c));
+      for (const k of keys) this.decidedHere.add(k);
+      try {
+        await this.backend.decide({ task, calls, allow, remember });
+      } catch (e) {
+        for (const k of keys) this.decidedHere.delete(k);
+        throw e;
+      } finally {
+        this.invalidate('approvals', 'history');
+        await this.flush();
+      }
+    });
+  }
+
+  undo(task: string, step: number | null): Promise<Result> {
+    return this.guarded(`undo:${task}`, async () => {
+      try {
+        const out = await this.backend.undo(task, step);
+        this.journalGen.set(task, (this.journalGen.get(task) ?? 0) + 1);
+        this.undoReports = { ...this.undoReports, [task]: out.report };
+        this.journals = { ...this.journals, [task]: out.journal };
+      } finally {
+        this.invalidate('history', 'status');
+        await this.flush();
+      }
+    });
+  }
+
+  stopTask(task: string): Promise<Result> {
+    return this.guarded(`stop:${task}`, async () => {
+      await this.backend.stopTask(task);
+      this.invalidate('history', 'status', 'approvals');
+      await this.flush();
+    });
+  }
+
+  retryStart(): Promise<Result> {
+    return this.guarded('retry', async () => {
+      this.engine = await this.backend.retryStart();
+      if (this.engine.state === 'running') await this.reload();
+    });
+  }
+
+  answerClose(choice: 'hide' | 'quit'): Promise<Result> {
+    return this.guarded('close', async () => {
+      await this.backend.closeNoticeAnswer(choice);
+      this.closeAsked = false;
+      this.closeNoticeSeen = true;
+    });
+  }
+
+  quit(): Promise<Result> {
+    return this.guarded('quit', () => this.backend.quitApp());
+  }
+
+  /** Calls waiting for an answer, across tasks. */
+  get waitingCount(): number {
+    return this.approvals.reduce((n, p) => n + p.calls.length, 0);
+  }
+
+  /** The history row of a task, if known. */
+  task(task: string): HistoryRow | undefined {
+    return this.history.find((h) => h.task === task);
+  }
+}

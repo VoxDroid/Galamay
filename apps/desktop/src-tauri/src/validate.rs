@@ -1,0 +1,153 @@
+//! Checks on everything the window sends. The window is trusted to show what
+//! the user chose, not to send well-formed requests, so every command checks
+//! its input here before it reaches the engine.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use crate::error::AppError;
+
+/// Longest folder location accepted, in characters (the Windows limit for
+/// extended paths).
+pub const MAX_PATH_CHARS: usize = 32_767;
+/// Longest task id, in characters (protocol section 3 ids are at most 64).
+pub const MAX_TASK_CHARS: usize = 64;
+/// Longest call id, in characters (protocol section 4).
+pub const MAX_CALL_CHARS: usize = 32;
+/// Most calls in one batch (protocol section 4).
+pub const MAX_CALLS: usize = 50;
+
+fn id_chars(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// A task id: 1 to 64 characters from `A-Z a-z 0-9 _ -`.
+pub fn task_id(s: &str) -> Result<&str, AppError> {
+    let n = s.chars().count();
+    if n == 0 || n > MAX_TASK_CHARS || !id_chars(s) {
+        return Err(AppError::Invalid(
+            "That is not a task Galamay knows.".into(),
+        ));
+    }
+    Ok(s)
+}
+
+/// A call id: 1 to 32 characters from `A-Z a-z 0-9 _ -`.
+pub fn call_id(s: &str) -> Result<&str, AppError> {
+    let n = s.chars().count();
+    if n == 0 || n > MAX_CALL_CHARS || !id_chars(s) {
+        return Err(AppError::Invalid(
+            "That is not a request Galamay knows.".into(),
+        ));
+    }
+    Ok(s)
+}
+
+/// A list of call ids for one decision: 1 to 50, no repeats.
+pub fn call_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<Vec<String>, AppError> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        call_id(id)?;
+        if !seen.insert(id) {
+            return Err(AppError::Invalid(
+                "The same request was named twice.".into(),
+            ));
+        }
+        out.push(id.to_owned());
+    }
+    if out.is_empty() {
+        return Err(AppError::Invalid("No request was chosen.".into()));
+    }
+    if out.len() > MAX_CALLS {
+        return Err(AppError::Invalid("Too many requests at once.".into()));
+    }
+    Ok(out)
+}
+
+/// A journal step: from 1.
+pub fn step(n: u32) -> Result<u32, AppError> {
+    if n == 0 {
+        return Err(AppError::Invalid(
+            "There is no step with that number.".into(),
+        ));
+    }
+    Ok(n)
+}
+
+/// A folder location typed or picked by the user: absolute (or starting with
+/// `~`), no control characters, not too long. Returns it trimmed.
+pub fn folder_path(s: &str) -> Result<String, AppError> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Err(AppError::Invalid("Type or choose a folder first.".into()));
+    }
+    if t.chars().count() > MAX_PATH_CHARS {
+        return Err(AppError::Invalid(
+            "That folder location is too long.".into(),
+        ));
+    }
+    if t.chars().any(char::is_control) {
+        return Err(AppError::Invalid(
+            "That folder location contains characters that cannot be part of a folder name, such as a line break.".into(),
+        ));
+    }
+    let home = t == "~" || t.starts_with("~/") || t.starts_with("~\\");
+    if !home && !Path::new(t).is_absolute() {
+        return Err(AppError::Invalid(
+            "Give the folder's full location, starting with a drive letter, such as C:/Users/you/Documents.".into(),
+        ));
+    }
+    Ok(t.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_ids() {
+        assert!(task_id("t0123456789abcdef").is_ok());
+        assert!(task_id("").is_err());
+        assert!(task_id(&"a".repeat(65)).is_err());
+        assert!(task_id("t1; DROP").is_err());
+        assert!(task_id("t\u{202e}1").is_err());
+        assert!(task_id("../t1").is_err());
+    }
+
+    #[test]
+    fn call_id_lists() {
+        assert_eq!(
+            call_ids(["c1", "c2"]).ok(),
+            Some(vec!["c1".into(), "c2".into()])
+        );
+        assert!(call_ids(["c1", "c1"]).is_err());
+        assert!(call_ids([]).is_err());
+        assert!(call_ids(["<b>"]).is_err());
+        let many: Vec<String> = (0..51).map(|i| format!("c{i}")).collect();
+        assert!(call_ids(many.iter().map(String::as_str)).is_err());
+    }
+
+    #[test]
+    fn steps() {
+        assert!(step(0).is_err());
+        assert_eq!(step(3).ok(), Some(3));
+    }
+
+    #[test]
+    fn folder_paths() {
+        assert!(folder_path("").is_err());
+        assert!(folder_path("   ").is_err());
+        assert!(folder_path("relative/folder").is_err());
+        assert!(folder_path("C:/Users/me\nC:/Windows").is_err());
+        assert!(folder_path("C:/a\u{0}b").is_err());
+        assert!(folder_path(&format!("C:/{}", "a".repeat(MAX_PATH_CHARS))).is_err());
+        assert_eq!(folder_path("~/Documents").ok(), Some("~/Documents".into()));
+        #[cfg(windows)]
+        assert_eq!(
+            folder_path("  C:/Users/me  ").ok(),
+            Some("C:/Users/me".into())
+        );
+    }
+}

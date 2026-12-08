@@ -1,0 +1,103 @@
+<script lang="ts">
+  // One journal step of a task: what was changed, its state, and undo for
+  // this step alone.
+  import type { JournalEntry } from '../lib/types.ts';
+  import Glyph from '../lib/components/Glyph.svelte';
+  import Chip from '../lib/components/Chip.svelte';
+  import SafeText from '../lib/components/SafeText.svelte';
+  import PathText from '../lib/components/PathText.svelte';
+  import Confirm from '../lib/components/Confirm.svelte';
+  import { STEP_LOOK, nativePathsIn, toolInfo, when } from '../lib/text.ts';
+
+  let {
+    entry,
+    busy,
+    onundo,
+  }: { entry: JournalEntry; busy: boolean; onundo: (step: number) => void } = $props();
+
+  const tool = $derived(toolInfo(entry.tool));
+  const look = $derived(STEP_LOOK[entry.status]);
+  let asking = $state(false);
+</script>
+
+<li class="card step reach" data-palette={look.palette} data-testid="step" data-step={entry.step} data-status={entry.status}>
+  <header class="head">
+    <span class="muted glyph"><Glyph name={tool.glyph} size={16} /></span>
+    <span class="strong sm">{tool.words}</span>
+    <span class="faint xs">step {entry.step}</span>
+    <span class="spacer"></span>
+    {#if entry.status === 'done' && !asking}
+      <button type="button" class="text-btn sm" data-testid="undo-step" disabled={busy} onclick={() => (asking = true)}
+        ><Glyph name="undo" size={16} /> Undo this step</button
+      >
+    {/if}
+    <Chip {look} />
+  </header>
+  <p class="summary"><SafeText value={nativePathsIn(entry.summary, entry.paths)} max={300} /></p>
+  {#if entry.paths.length > 0}
+    <ul class="paths">
+      {#each entry.paths as p, i (i)}
+        <li><PathText value={p} max={72} /></li>
+      {/each}
+    </ul>
+  {/if}
+  {#if entry.note}
+    <p class="sm muted note"><SafeText value={nativePathsIn(entry.note, entry.paths)} max={500} /></p>
+  {/if}
+  <p class="faint xs">{when(entry.created_at)}</p>
+  {#if asking}
+    <Confirm
+      question="Undo this step?"
+      confirmLabel="Undo this step"
+      changesFiles
+      {busy}
+      testid="undo-step-confirm"
+      onconfirm={() => {
+        asking = false;
+        onundo(entry.step);
+      }}
+      oncancel={() => (asking = false)}
+    >
+      Galamay puts the files back as they were before this step, if nobody changed them since. If the task is still
+      running, it is stopped first.
+    </Confirm>
+  {/if}
+</li>
+
+<style>
+  .step {
+    display: grid;
+    gap: var(--gm-space-2);
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+    flex-wrap: wrap;
+  }
+
+  .glyph {
+    display: inline-flex;
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  .summary {
+    min-width: 0;
+  }
+
+  .paths {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--gm-space-1);
+  }
+
+  .note {
+    min-width: 0;
+  }
+</style>

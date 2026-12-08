@@ -1,0 +1,117 @@
+<script lang="ts">
+  // Press and hold to confirm, for deletes and replacements. The button fills
+  // from left to right while held; letting go early cancels. A click, a tap or
+  // a single press of Enter never confirms. Keyboard: hold Enter or Space.
+  import Glyph from './Glyph.svelte';
+  import type { GlyphName } from '../../generated/glyphs.ts';
+
+  let {
+    label,
+    glyph = null,
+    disabled = false,
+    // The same time as --gm-dur-hold, which the fill animates over.
+    holdMs = 600,
+    onconfirm,
+    testid,
+  }: {
+    label: string;
+    glyph?: GlyphName | null;
+    disabled?: boolean;
+    holdMs?: number;
+    onconfirm: () => void;
+    testid?: string | undefined;
+  } = $props();
+
+  let holding = $state(false);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  function enabled(): boolean {
+    return !disabled;
+  }
+
+  function begin(): void {
+    if (disabled || holding) return;
+    holding = true;
+    timer = setTimeout(() => {
+      timer = null;
+      holding = false;
+      // The button may have been locked while it was held.
+      if (enabled()) onconfirm();
+    }, holdMs);
+  }
+
+  function end(): void {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    holding = false;
+  }
+
+  function keydown(e: KeyboardEvent): void {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    if (!e.repeat) begin();
+  }
+
+  function keyup(e: KeyboardEvent): void {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    end();
+  }
+
+  $effect(() => {
+    if (disabled) end();
+    return end;
+  });
+</script>
+
+<button
+  type="button"
+  class="btn btn-accent hold"
+  class:holding
+  {disabled}
+  data-testid={testid}
+  title="Press and hold to confirm"
+  onpointerdown={(e) => {
+    if (e.button === 0) begin();
+  }}
+  onpointerup={end}
+  onpointerleave={end}
+  onpointercancel={end}
+  onkeydown={keydown}
+  onkeyup={keyup}
+  onblur={end}
+  onclick={(e) => e.preventDefault()}
+>
+  <span class="fill" aria-hidden="true"></span>
+  {#if glyph}<Glyph name={glyph} size={16} />{/if}
+  <span class="label">Hold to {label.toLowerCase()}</span>
+</button>
+
+<style>
+  .hold {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    user-select: none;
+    touch-action: none;
+  }
+
+  .fill {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--gm-accent-strong);
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition: transform var(--gm-dur-tap) var(--gm-ease-return);
+  }
+
+  .holding .fill {
+    transform: scaleX(1);
+    transition: transform var(--gm-dur-hold) linear;
+  }
+
+  .hold:disabled .fill {
+    display: none;
+  }
+</style>
