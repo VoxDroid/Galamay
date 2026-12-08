@@ -1054,3 +1054,190 @@ fn attack_writing_through_a_scope_removed_and_relinked_is_blocked() {
     remove_dir_link(&real_scope);
     assert!(Path::new(&e.outside.join("secret.txt")).exists());
 }
+
+/// A node that treats every move as crossing volumes and calls `on` at each
+/// checkpoint with the path set in the returned slot.
+fn cross_volume_env_with_hook(
+    on: fn(galamay_node::Checkpoint, &Path),
+) -> (
+    Env,
+    std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
+) {
+    use std::sync::{Arc, Mutex};
+    let slot: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let hook = {
+        let slot = slot.clone();
+        Arc::new(move |c: galamay_node::Checkpoint| {
+            if let Some(p) = slot.lock().unwrap().as_ref() {
+                on(c, p);
+            }
+        })
+    };
+    let e = Env::with(galamay_node::NodeOptions {
+        force_copy_moves: true,
+        checkpoint: Some(hook),
+        ..galamay_node::NodeOptions::default()
+    });
+    (e, slot)
+}
+
+#[test]
+fn attack_cross_volume_move_of_a_file_that_keeps_changing_fails_and_keeps_the_original() {
+    let (e, slot) = cross_volume_env_with_hook(|c, p| {
+        if c == galamay_node::Checkpoint::CopyChunk {
+            let mut f = fs::OpenOptions::new().append(true).open(p).unwrap();
+            std::io::Write::write_all(&mut f, b" + another edit").unwrap();
+        }
+    });
+    fs::write(e.sp("live.txt"), "being edited").unwrap();
+    *slot.lock().unwrap() = Some(e.sp("live.txt"));
+    let o = e.run1(
+        "t",
+        "fs.move",
+        json!({"from": e.p("live.txt"), "to": e.p("moved.txt")}),
+    );
+    *slot.lock().unwrap() = None;
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("kept changing"), "{}", o.body);
+    assert!(!e.sp("moved.txt").exists());
+    let now = fs::read_to_string(e.sp("live.txt")).unwrap();
+    assert!(now.starts_with("being edited + another edit"), "{now}");
+    assert_no_temps(&e.scope);
+}
+
+#[test]
+fn attack_cross_volume_delete_puts_everything_back_when_a_file_changes_before_removal() {
+    // The edit lands after the copy was verified and placed, while the
+    // original is being removed: the removed files come back from the copy
+    // and the copy goes away.
+    let (e, slot) = cross_volume_env_with_hook(|c, p| {
+        if c == galamay_node::Checkpoint::Copied {
+            fs::write(p, "the user's late edit").unwrap();
+        }
+    });
+    fs::create_dir_all(e.sp("proj/sub")).unwrap();
+    fs::write(e.sp("proj/a.txt"), "a").unwrap();
+    fs::write(e.sp("proj/sub/b.txt"), "b").unwrap();
+    fs::write(e.sp("proj/z.txt"), "z").unwrap();
+    *slot.lock().unwrap() = Some(e.sp("proj/sub/b.txt"));
+    let mut expected = snapshot(&e.scope);
+    expected.insert(
+        "proj/sub/b.txt".into(),
+        Some(b"the user's late edit".to_vec()),
+    );
+    let o = e.run1("t", "fs.delete", json!({"path": e.p("proj")}));
+    *slot.lock().unwrap() = None;
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("put back"), "{}", o.body);
+    assert_eq!(snapshot(&e.scope), expected);
+    assert_no_temps(&e.scope);
+    // Nothing was left in the trash.
+    let trash_files = snapshot(&e.data.join("trash"))
+        .into_iter()
+        .filter(|(_, v)| v.is_some())
+        .count();
+    assert_eq!(trash_files, 0);
+    let (_e, report) = e.reopen();
+    assert!(report.is_empty(), "{report:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn attack_fs_copy_keeps_the_mark_of_the_web_and_attributes() {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const HIDDEN: u32 = 0x2;
+    let e = Env::new();
+    let src = e.sp("download.docm");
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .attributes(HIDDEN)
+            .open(&src)
+            .unwrap();
+        std::io::Write::write_all(&mut f, b"macro document").unwrap();
+    }
+    let zone = |p: &Path| std::path::PathBuf::from(format!("{}:Zone.Identifier", p.display()));
+    fs::write(zone(&src), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+    e.ok1(
+        "t",
+        "fs.copy",
+        json!({"from": e.p("download.docm"), "to": e.p("copy.docm")}),
+    );
+    let dst = e.sp("copy.docm");
+    assert!(fs::read_to_string(zone(&dst)).unwrap().contains("ZoneId=3"));
+    assert!(fs::metadata(&dst).unwrap().file_attributes() & HIDDEN != 0);
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    assert!(!dst.exists());
+}
+
+#[test]
+fn attack_a_damaged_saved_old_version_is_replaced_and_undo_still_works() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "first version").unwrap();
+    e.ok1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("a.txt"), "content": "second", "overwrite": true}),
+    );
+    // Damage every saved blob.
+    let blobs = e.data.join("blobs");
+    for (rel, v) in snapshot(&blobs) {
+        if v.is_some() {
+            fs::write(blobs.join(rel), "damaged").unwrap();
+        }
+    }
+    // Saving the same old content again repairs the blob in place.
+    fs::write(e.sp("b.txt"), "first version").unwrap();
+    e.ok1(
+        "t2",
+        "fs.write",
+        json!({"path": e.p("b.txt"), "content": "other", "overwrite": true}),
+    );
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    assert_eq!(fs::read_to_string(e.sp("a.txt")).unwrap(), "first version");
+}
+
+#[test]
+fn attack_a_case_or_look_alike_spelling_of_a_new_name_never_reaches_the_parent() {
+    // The scope is a folder whose name has a k; names that do not exist yet
+    // are compared exactly, so neither a Kelvin sign nor another case makes
+    // the parent count as granted.
+    let e = Env::new();
+    let work = e.base().join("work");
+    fs::create_dir(&work).unwrap();
+    e.node.add_scope(&fwd(&work), Access::ReadWrite).unwrap();
+    let parent = fwd(&e.base());
+    for name in ["wor\u{212A}", "wor\u{212A}/new.txt", "worK2", "WORK-not"] {
+        let p = e.plan(
+            "t",
+            &[req(
+                "c1",
+                "fs.write",
+                json!({"path": format!("{parent}/{name}"), "content": "x"}),
+            )],
+        );
+        assert_eq!(p[0].verdict, Verdict::Blocked, "{name}: {}", p[0].reason);
+    }
+    // A spelling the filesystem itself says is the granted folder still works.
+    if cfg!(any(windows, target_os = "macos")) {
+        let p = e.plan(
+            "t",
+            &[req(
+                "c1",
+                "fs.write",
+                json!({"path": format!("{parent}/WORK/new.txt"), "content": "x"}),
+            )],
+        );
+        assert_eq!(p[0].verdict, Verdict::NeedsApproval, "{}", p[0].reason);
+        assert!(
+            p[0].effects[0]
+                .to
+                .as_deref()
+                .unwrap()
+                .contains("/work/new.txt")
+        );
+    }
+}

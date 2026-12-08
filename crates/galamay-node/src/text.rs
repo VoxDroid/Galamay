@@ -65,8 +65,21 @@ fn lower_first(s: &str) -> String {
     }
 }
 
-/// Quotes an untrusted string for a message: control characters are escaped
-/// and the result is cut to `max` characters.
+/// Unicode characters that change the direction of the text around them:
+/// the bidirectional embeddings, overrides and isolates (section 7 item 11).
+pub(crate) fn is_direction_char(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Characters never shown as themselves and never put into a new name:
+/// control characters and direction-changing characters.
+pub(crate) fn is_hidden_char(c: char) -> bool {
+    c.is_control() || is_direction_char(c)
+}
+
+/// Quotes an untrusted string for a message: control and direction-changing
+/// characters are shown as visible escapes such as `\u{202E}`, and the result
+/// is cut to `max` characters.
 pub(crate) fn quote(s: &str, max: usize) -> String {
     let mut out = String::new();
     for (count, c) in s.chars().enumerate() {
@@ -74,8 +87,8 @@ pub(crate) fn quote(s: &str, max: usize) -> String {
             out.push('…');
             break;
         }
-        if c.is_control() {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        if is_hidden_char(c) {
+            out.push_str(&format!("\\u{{{:X}}}", c as u32));
         } else {
             out.push(c);
         }
@@ -83,7 +96,7 @@ pub(crate) fn quote(s: &str, max: usize) -> String {
     out
 }
 
-/// Escapes control characters (including tabs and line breaks) in a name.
+/// Escapes control and direction-changing characters in a name.
 pub(crate) fn escape_name(s: &str) -> String {
     quote(s, usize::MAX)
 }
@@ -191,8 +204,20 @@ mod tests {
 
     #[test]
     fn quote_escapes_control_characters_and_cuts() {
-        assert_eq!(quote("a\nb", 10), "a\\u{a}b");
+        assert_eq!(quote("a\nb", 10), "a\\u{A}b");
         assert_eq!(quote("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn rule11_direction_characters_are_shown_as_escapes() {
+        assert_eq!(
+            escape_name("invoice\u{202E}fdp.exe"),
+            "invoice\\u{202E}fdp.exe"
+        );
+        assert_eq!(escape_name("a\u{2066}b\u{2069}"), "a\\u{2066}b\\u{2069}");
+        assert_eq!(escape_name("a\u{7F}b"), "a\\u{7F}b");
+        // Right-to-left text itself is ordinary and shown as is.
+        assert_eq!(escape_name("שלום.txt"), "שלום.txt");
     }
 
     #[test]

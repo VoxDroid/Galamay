@@ -635,3 +635,202 @@ fn error_text_never_contains_a_debug_dump() {
         }
     }
 }
+
+#[test]
+fn rule2_a_scope_granted_with_any_accepted_spelling_is_one_stored_root() {
+    let e = Env::new();
+    let work = e.base().join("Work Folder");
+    fs::create_dir(&work).unwrap();
+    let canonical = e
+        .node
+        .add_scope(&fwd(&work), Access::ReadWrite)
+        .unwrap()
+        .path;
+    let mut spellings = vec![format!("{}/", fwd(&work)), fwd(&work).replace('/', "\\")];
+    if cfg!(any(windows, target_os = "macos")) {
+        spellings.push(fwd(&work).to_uppercase());
+        spellings.push(fwd(&work).to_lowercase());
+    }
+    for s in &spellings {
+        let added = e.node.add_scope(s, Access::ReadWrite).unwrap();
+        assert_eq!(added.path, canonical, "{s}");
+    }
+    let n = |e: &Env| e.node.scopes().unwrap().len();
+    assert_eq!(n(&e), 2, "{:?}", e.node.scopes().unwrap());
+    // Removing works with any spelling the system accepts...
+    assert!(e.node.remove_scope(spellings.last().unwrap()).unwrap());
+    assert_eq!(n(&e), 1);
+    // ...and, once the folder is gone, with a spelling that differs in case.
+    e.node.add_scope(&fwd(&work), Access::ReadWrite).unwrap();
+    fs::remove_dir(&work).unwrap();
+    let other_case = if cfg!(any(windows, target_os = "macos")) {
+        fwd(&work).replace("Work Folder", "WORK FOLDER")
+    } else {
+        fwd(&work)
+    };
+    assert!(e.node.remove_scope(&other_case).unwrap());
+    assert_eq!(n(&e), 1);
+}
+
+#[test]
+fn rule12_an_approved_delete_is_blocked_when_the_file_changed_since_the_preview() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "as shown").unwrap();
+    let calls = [req("c1", "fs.delete", json!({"path": e.p("a.txt")}))];
+    e.plan("t", &calls);
+    fs::write(e.sp("a.txt"), "written after the preview, longer").unwrap();
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::allow_once("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Blocked, "{}", o[0].body);
+    assert!(
+        o[0].body.contains("no longer what the preview showed"),
+        "{}",
+        o[0].body
+    );
+    assert!(e.sp("a.txt").exists());
+}
+
+#[test]
+fn rule12_earlier_calls_cannot_put_a_folder_where_an_approved_delete_saw_a_file() {
+    let e = Env::new();
+    fs::write(e.sp("file.txt"), "a file").unwrap();
+    let calls = [
+        req(
+            "c1",
+            "fs.move",
+            json!({"from": e.p("file.txt"), "to": e.p("other.txt")}),
+        ),
+        req("c2", "fs.mkdir", json!({"path": e.p("file.txt")})),
+        req(
+            "c3",
+            "fs.write",
+            json!({"path": e.p("file.txt/inner.txt"), "content": "x"}),
+        ),
+        req("c4", "fs.delete", json!({"path": e.p("file.txt")})),
+    ];
+    let p = e.plan("t", &calls);
+    assert_eq!(p[3].verdict, Verdict::NeedsApproval, "{}", p[3].reason);
+    let o = e.run("t", &calls);
+    assert_eq!(o[0].status, Status::Ok, "{}", o[0].body);
+    assert_eq!(o[1].status, Status::Ok, "{}", o[1].body);
+    assert_eq!(o[2].status, Status::Ok, "{}", o[2].body);
+    assert_eq!(o[3].status, Status::Blocked, "{}", o[3].body);
+    assert!(o[3].body.contains("it was a file"), "{}", o[3].body);
+    assert!(o[3].body.contains("now it is a folder"), "{}", o[3].body);
+    assert!(e.sp("file.txt/inner.txt").exists());
+}
+
+#[test]
+fn rule12_a_file_changed_by_an_earlier_call_of_the_batch_can_still_be_moved() {
+    let e = Env::new();
+    fs::write(e.sp("x.txt"), "old").unwrap();
+    let calls = [
+        req(
+            "c1",
+            "fs.write",
+            json!({"path": e.p("x.txt"), "content": "new and longer", "overwrite": true}),
+        ),
+        req(
+            "c2",
+            "fs.move",
+            json!({"from": e.p("x.txt"), "to": e.p("y.txt")}),
+        ),
+    ];
+    let o = e.run("t", &calls);
+    assert!(o.iter().all(|x| x.status == Status::Ok), "{o:?}");
+    assert_eq!(fs::read_to_string(e.sp("y.txt")).unwrap(), "new and longer");
+}
+
+#[test]
+fn rule11_names_with_direction_or_control_characters_are_never_created() {
+    let e = Env::new();
+    fs::write(e.sp("src.txt"), "x").unwrap();
+    fs::create_dir(e.sp("d")).unwrap();
+    for bad in [
+        "invoice\u{202E}fdp.exe",
+        "a\u{2066}b",
+        "line\nbreak",
+        "bell\u{7}",
+    ] {
+        let calls = [
+            req("c1", "fs.write", json!({"path": e.p(bad), "content": "x"})),
+            req(
+                "c1",
+                "fs.mkdir",
+                json!({"path": e.p(&format!("{bad}/sub"))}),
+            ),
+            req(
+                "c1",
+                "fs.copy",
+                json!({"from": e.p("src.txt"), "to": e.p(bad)}),
+            ),
+            req("c1", "fs.move", json!({"from": e.p("d"), "to": e.p(bad)})),
+        ];
+        for c in &calls {
+            let p = e.plan("t", std::slice::from_ref(c));
+            assert_eq!(p[0].verdict, Verdict::Blocked, "{} {:?}", c.tool, bad);
+            for text in [&p[0].reason, &p[0].summary] {
+                assert!(
+                    !text.contains(['\u{202E}', '\u{2066}', '\n', '\u{7}']),
+                    "{text}"
+                );
+            }
+            let o = e.run("t", std::slice::from_ref(c));
+            assert_eq!(o[0].status, Status::Blocked);
+        }
+    }
+    let mut names: Vec<String> = fs::read_dir(&e.scope)
+        .unwrap()
+        .map(|d| d.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["d", "src.txt"]);
+}
+
+#[test]
+fn rule11_existing_names_with_direction_characters_are_shown_as_escapes() {
+    let e = Env::new();
+    let name = "report\u{202E}fdp.exe";
+    fs::write(e.sp(name), "x").unwrap();
+    let raw = |s: &str| s.contains('\u{202E}');
+    let list = e.ok1("t", "fs.list", json!({"path": e.p("")}));
+    assert!(
+        !raw(&list.body) && list.body.contains("report\\u{202E}fdp.exe"),
+        "{}",
+        list.body
+    );
+    let stat = e.ok1("t", "fs.stat", json!({"path": e.p(name)}));
+    assert!(
+        !raw(&stat.body) && stat.body.contains("\\u{202E}"),
+        "{}",
+        stat.body
+    );
+    let read = e.ok1("t", "fs.read", json!({"path": e.p(name)}));
+    assert!(!raw(&read.body), "{}", read.body);
+    // Deleting and renaming it away are allowed, and shown escaped.
+    let calls = [req(
+        "c1",
+        "fs.move",
+        json!({"from": e.p(name), "to": e.p("renamed.exe")}),
+    )];
+    let p = e.plan("t2", &calls);
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval, "{}", p[0].reason);
+    assert!(!raw(&p[0].summary) && p[0].summary.contains("\\u{202E}"));
+    for eff in &p[0].effects {
+        assert!(!eff.from.as_deref().is_some_and(raw));
+        assert!(!eff.to.as_deref().is_some_and(raw));
+    }
+    let o = e.run("t2", &calls);
+    assert_eq!(o[0].status, Status::Ok, "{}", o[0].body);
+    assert!(!raw(&o[0].body), "{}", o[0].body);
+    let j = e.node.journal("t2").unwrap();
+    assert!(
+        j.iter()
+            .all(|r| !raw(&r.summary) && r.paths.iter().all(|p| !raw(p)))
+    );
+    let r = e.node.undo("t2", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    assert!(e.sp(name).exists());
+}

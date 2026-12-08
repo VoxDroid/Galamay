@@ -77,9 +77,18 @@ pub(crate) struct Inner {
     pub blobs: PathBuf,
     pub scopes: Vec<ScopeEntry>,
     /// Per task, the last plan shown for each call id, with a hash of the
-    /// exact request, so an approval applies only to what was shown.
-    pub previews: HashMap<String, HashMap<String, (Planned, String)>>,
+    /// exact request, so an approval applies only to what was shown, and what
+    /// the entries the call changes were at that moment.
+    pub previews: HashMap<String, HashMap<String, Preview>>,
     pub opts: NodeOptions,
+}
+
+/// What `plan` showed for one call (section 7 item 12).
+#[derive(Debug, Clone)]
+pub(crate) struct Preview {
+    pub planned: Planned,
+    pub request_hash: String,
+    pub stamps: Vec<(PathBuf, policy::Stamp)>,
 }
 
 /// SHA-256 of a request's tool and arguments, with the argument names sorted
@@ -257,8 +266,10 @@ impl Node {
             .comps
             .iter()
             .fold(parsed.root.clone(), |acc, c| acc.join(c));
-        let resolved = paths::resolve(&parsed).ok().map(|r| r.path);
-        let found: Vec<ScopeEntry> = inner
+        let resolved = paths::resolve(&parsed).ok();
+        let gone = resolved.as_ref().is_none_or(|r| !r.exists());
+        let resolved = resolved.map(|r| r.path);
+        let mut found: Vec<ScopeEntry> = inner
             .scopes
             .iter()
             .filter(|s| {
@@ -267,6 +278,25 @@ impl Node {
             })
             .cloned()
             .collect();
+        if found.is_empty() && gone {
+            // The folder no longer exists, so the filesystem cannot say how it
+            // was spelled. Removing a grant is the safe direction, so any
+            // spelling that differs only in case is accepted here.
+            let folded = |p: &Path| -> Vec<String> {
+                p.components()
+                    .map(|c| paths::fold(&c.as_os_str().to_string_lossy()))
+                    .collect()
+            };
+            let want: Vec<Vec<String>> = std::iter::once(folded(&lexical))
+                .chain(resolved.as_deref().map(folded))
+                .collect();
+            found = inner
+                .scopes
+                .iter()
+                .filter(|s| want.contains(&folded(&s.root)))
+                .cloned()
+                .collect();
+        }
         for s in &found {
             if let Some(k) = s.root.to_str() {
                 inner.db.delete_scope(k)?;
@@ -310,18 +340,25 @@ impl Node {
         let mut tainted = state.tainted;
         let mut seen: HashSet<&str> = HashSet::new();
         let mut out = Vec::with_capacity(requests.len());
-        let mut previews: HashMap<String, (Planned, String)> = HashMap::new();
+        let mut previews: HashMap<String, Preview> = HashMap::new();
         for r in requests {
             if !seen.insert(r.id.as_str()) {
                 out.push(blocked_plan(r, duplicate_reason(&r.id)));
                 continue;
             }
-            let p = inner.plan_one(r, &state, tainted).planned;
+            let PlanResult { planned: p, action } = inner.plan_one(r, &state, tainted);
             if r.tool == "fs.read" && p.verdict == Verdict::Allowed {
                 tainted = true;
             }
-            if p.verdict != Verdict::Blocked {
-                previews.insert(r.id.clone(), (p.clone(), request_hash(r)));
+            if let (Some(action), true) = (action, p.verdict != Verdict::Blocked) {
+                previews.insert(
+                    r.id.clone(),
+                    Preview {
+                        planned: p.clone(),
+                        request_hash: request_hash(r),
+                        stamps: policy::stamps(&action),
+                    },
+                );
             }
             out.push(p);
         }
@@ -350,6 +387,7 @@ impl Node {
                 .collect());
         }
         let previews = inner.previews.get(task).cloned().unwrap_or_default();
+        let mut written: HashSet<PathBuf> = HashSet::new();
         let mut seen: HashSet<&str> = HashSet::new();
         let mut stop: Option<String> = None;
         let mut out = Vec::with_capacity(requests.len());
@@ -364,7 +402,7 @@ impl Node {
                 continue;
             }
             let o = if seen.insert(r.id.as_str()) {
-                inner.execute_one(task, r, approvals, previews.get(&r.id))
+                inner.execute_one(task, r, approvals, previews.get(&r.id), &mut written)
             } else {
                 outcome(r, Status::Blocked, duplicate_reason(&r.id), None)
             };
@@ -481,7 +519,8 @@ impl Inner {
         task: &str,
         r: &Request,
         approvals: &[Approval],
-        preview: Option<&(Planned, String)>,
+        preview: Option<&Preview>,
+        written: &mut HashSet<PathBuf>,
     ) -> Outcome {
         let state: TaskState = match self.db.task_state(task) {
             Ok(s) => s,
@@ -493,7 +532,19 @@ impl Inner {
         let Some(action) = action else {
             return outcome(r, Status::Blocked, planned.reason, None);
         };
-        match planned.verdict {
+        // Section 7 item 12: an approval counts only for the exact request
+        // that was previewed, and only while what it changes is what the
+        // preview showed.
+        let previewed = preview.filter(|p| p.request_hash == request_hash(r));
+        if let Some(p) = previewed {
+            if planned.verdict != Verdict::Blocked {
+                if let Err(why) = policy::check_stamps(&p.stamps, written) {
+                    return outcome(r, Status::Blocked, why, None);
+                }
+            }
+        }
+        let changes = policy::changed_entries(&action);
+        let o = match planned.verdict {
             Verdict::Blocked => outcome(r, Status::Blocked, planned.reason, None),
             Verdict::Allowed => self.run(task, r, &planned, action),
             Verdict::NeedsApproval => {
@@ -516,14 +567,8 @@ impl Inner {
                         None,
                     );
                 }
-                // Section 7 item 11: an approval counts only for the exact
-                // request that was previewed; anything else is not approved.
-                let previewed = match preview {
-                    Some((p, h)) if *h == request_hash(r) => Some(p),
-                    _ => None,
-                };
                 match previewed {
-                    Some(p) if policy::matches_preview(p, &planned) => {}
+                    Some(p) if policy::matches_preview(&p.planned, &planned) => {}
                     Some(_) => {
                         return outcome(
                             r,
@@ -552,6 +597,10 @@ impl Inner {
                 }
                 self.run(task, r, &planned, action)
             }
+        };
+        if o.status == Status::Ok {
+            written.extend(changes);
         }
+        o
     }
 }

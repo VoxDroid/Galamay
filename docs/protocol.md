@@ -286,6 +286,7 @@ Item 5 is applied on Windows only.
 - Between the last check of a path and the operation on it there is a short gap in which another program could change the path.
 - A folder counts as unchanged for undo when its entries have the same names, sizes and modified times; file contents inside it are not hashed.
 - Replacing a file with `fs.write` does not carry over the old file's attributes or permissions.
+- A scope is stored as its folder is spelled on disk. If the user renames the granted folder, even only changing the case of its name, calls into it are blocked until the folder is granted again.
 - Cloud-synced folders with files that exist only online (OneDrive, Dropbox placeholders) are untested. Moving such a file may download it.
 
 ## 8. Journal and undo
@@ -304,7 +305,7 @@ Item 5 is applied on Windows only.
 - Undo walks a task's `done` rows from newest to oldest. Before reversing a row it checks that the file is still as Galamay left it (same hash, same existence). If the user changed it since, that row is not reversed and is reported as a failure with the reason; undo continues with the other rows. Undo never overwrites and never deletes something it did not create.
 - Recovery: on start, the node finds `pending` rows. For each, it works out from the disk whether the change happened, then marks the row `done` or `failed`. It reports what it found so the user can choose to undo the task.
 - The trash and the blob store are not emptied in version 1.
-- A move or delete that has to cross volumes copies the entry, verifies the copy by hash, checks that the original still matches the copy, and only then removes the original. If the original changed during the copy, or any file in it cannot be read or removed, the step fails, the copy is removed and the original is left as it was. The copy keeps file attributes and, on Windows, alternate data streams (which carry the Mark of the Web). The steps are journaled so a crash between them is recoverable.
+- A move or delete that has to cross volumes copies the entry, verifies the copy by hash, checks that the original still matches the copy, and only then removes the original. If the original changed during the copy, the node copies again, up to 3 times in all. If it still does not match, or any file in it cannot be read or removed, the step fails, the copy is removed and the original is left as it was. The copy keeps file attributes and, on Windows, alternate data streams (which carry the Mark of the Web). The steps are journaled so a crash between them is recoverable.
 
 ## 9. Tasks
 

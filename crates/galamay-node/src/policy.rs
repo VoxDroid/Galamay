@@ -95,6 +95,27 @@ fn refuse_link(c: &Checked, doing: &str) -> Result<(), String> {
     }
 }
 
+/// Section 7 item 11 for one name the call would create.
+fn refuse_hidden_name(name: &str) -> Result<(), String> {
+    if name.chars().any(crate::text::is_hidden_char) {
+        return Err(format!(
+            "The name `{}` contains a control character or a character that changes the direction of text, which can make a name read as something it is not. Galamay does not create such names.",
+            crate::text::quote(name, 200)
+        ));
+    }
+    Ok(())
+}
+
+/// Section 7 item 11 for the names below the deepest existing folder, which
+/// are the ones the call would create.
+fn refuse_hidden_new_names(c: &Checked) -> Result<(), String> {
+    let n = c.parsed.comps.len();
+    for name in &c.parsed.comps[n.saturating_sub(c.res.missing)..] {
+        refuse_hidden_name(name)?;
+    }
+    Ok(())
+}
+
 fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect {
     Effect {
         op: op.to_string(),
@@ -207,6 +228,7 @@ impl Inner {
             ToolCall::Mkdir { path } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
                 refuse_link(&c, "create a folder at").map_err(|e| (rough(), e))?;
+                refuse_hidden_new_names(&c).map_err(|e| (rough(), e))?;
                 let p = c.res.path.clone();
                 let summary = format!("Create folder {}", display(&p));
                 let mut create: Vec<PathBuf> = Vec::new();
@@ -236,6 +258,7 @@ impl Inner {
             } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
                 refuse_link(&c, "write to").map_err(|e| (rough(), e))?;
+                refuse_hidden_new_names(&c).map_err(|e| (rough(), e))?;
                 let existed = c.res.exists();
                 let p = c.res.path;
                 let is_file = existed && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
@@ -273,6 +296,7 @@ impl Inner {
                 let f = self.check_path(from, false).map_err(|e| (rough(), e))?;
                 let t = self.check_path(to, true).map_err(|e| (rough(), e))?;
                 refuse_link(&t, "copy onto").map_err(|e| (rough(), e))?;
+                refuse_hidden_new_names(&t).map_err(|e| (rough(), e))?;
                 let summary = format!("Copy {} to {}", display(&f.res.path), display(&t.res.path));
                 let eff = vec![effect("copy", Some(&f.res.path), Some(&t.res.path))];
                 (
@@ -290,6 +314,7 @@ impl Inner {
                 let t = self.check_path(to, true).map_err(|e| (rough(), e))?;
                 refuse_link(&f, "move").map_err(|e| (rough(), e))?;
                 refuse_link(&t, "move onto").map_err(|e| (rough(), e))?;
+                refuse_hidden_new_names(&t).map_err(|e| (rough(), e))?;
                 let rough_move =
                     format!("Move {} to {}", display(&f.res.path), display(&t.res.path));
                 self.check_subtree(&f.res.path)
@@ -304,6 +329,7 @@ impl Inner {
                         t.res.path.file_name().and_then(|n| n.to_str()),
                     ) {
                         if literal != on_disk && fold(literal) == fold(on_disk) {
+                            refuse_hidden_name(literal).map_err(|e| (rough(), e))?;
                             if let Some(parent) = t.res.path.parent() {
                                 target = parent.join(literal);
                                 case_rename = true;
@@ -529,6 +555,106 @@ fn decide(kind: Kind, tool: &str, state: &TaskState, tainted: bool) -> (Verdict,
     }
 }
 
+/// What an existing entry was when a call was previewed (section 7 item 12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stamp {
+    File { len: u64, mtime: Option<i128> },
+    Folder,
+    Other,
+}
+
+impl Stamp {
+    /// The entry at `p` now, without following a link; `None` if absent.
+    pub(crate) fn of(p: &Path) -> Option<Stamp> {
+        let m = fs::symlink_metadata(p).ok()?;
+        let t = m.file_type();
+        Some(if t.is_symlink() {
+            Stamp::Other
+        } else if t.is_dir() {
+            Stamp::Folder
+        } else if t.is_file() {
+            Stamp::File {
+                len: m.len(),
+                mtime: m.modified().ok().and_then(crate::text::nanos),
+            }
+        } else {
+            Stamp::Other
+        })
+    }
+
+    fn describe(s: Option<&Stamp>) -> String {
+        match s {
+            None => "gone".into(),
+            Some(Stamp::Folder) => "a folder".into(),
+            Some(Stamp::Other) => "neither a file nor a folder".into(),
+            Some(Stamp::File { len, mtime }) => {
+                let when = mtime
+                    .and_then(|n| u64::try_from(n).ok())
+                    .map(|n| std::time::UNIX_EPOCH + std::time::Duration::from_nanos(n));
+                format!(
+                    "a file of {}, modified {}",
+                    bytes(*len),
+                    crate::text::utc(when)
+                )
+            }
+        }
+    }
+}
+
+/// The existing entries a call changes: the file an overwrite replaces, the
+/// source of a move and the target of a delete. (Targets that are created
+/// are not stamped; a call never replaces anything there.)
+pub(crate) fn changed_entries(a: &Action) -> Vec<PathBuf> {
+    match a {
+        Action::Write {
+            path,
+            replace: true,
+            ..
+        } => vec![path.clone()],
+        Action::Move { from, .. } => vec![from.clone()],
+        Action::Delete { path } => vec![path.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// The stamps a preview records for a call.
+pub(crate) fn stamps(a: &Action) -> Vec<(PathBuf, Stamp)> {
+    changed_entries(a)
+        .into_iter()
+        .filter_map(|p| Stamp::of(&p).map(|s| (p, s)))
+        .collect()
+}
+
+/// Section 7 item 12: every entry stamped at preview must still be what it
+/// was. A file that an earlier call of the same batch wrote may have a new
+/// size and time, but it must still be a file. Returns the reason to block.
+pub(crate) fn check_stamps(
+    stamped: &[(PathBuf, Stamp)],
+    written_in_batch: &std::collections::HashSet<PathBuf>,
+) -> Result<(), String> {
+    for (p, then) in stamped {
+        let now = Stamp::of(p);
+        if now.as_ref() == Some(then) {
+            continue;
+        }
+        if written_in_batch.contains(p)
+            && matches!(
+                (then, now.as_ref()),
+                (Stamp::File { .. }, Some(Stamp::File { .. }))
+            )
+        {
+            continue;
+        }
+        return Err(format!(
+            "{} is no longer what the preview showed: it was {}, and now it is {}. Nothing was changed; ask again.",
+            display(p),
+            Stamp::describe(Some(then)),
+            Stamp::describe(now.as_ref())
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a fresh plan is still what the user approved: same tool, same
 /// paths, and no riskier kind.
 pub(crate) fn matches_preview(preview: &Planned, fresh: &Planned) -> bool {
@@ -539,19 +665,12 @@ pub(crate) fn matches_preview(preview: &Planned, fresh: &Planned) -> bool {
         (Some(a), Some(b)) if b.rank() <= a.rank() => {}
         _ => return false,
     }
-    let norm = |s: &Option<String>| {
-        s.as_ref().map(|v| {
-            if paths::CASE_INSENSITIVE {
-                fold(v)
-            } else {
-                v.clone()
-            }
-        })
-    };
+    // Effect paths are resolved paths, spelled as the disk spells them; they
+    // are compared exactly (section 7 item 2).
     preview.effects.len() == fresh.effects.len()
         && preview
             .effects
             .iter()
             .zip(&fresh.effects)
-            .all(|(a, b)| norm(&a.from) == norm(&b.from) && norm(&a.to) == norm(&b.to))
+            .all(|(a, b)| a.from == b.from && a.to == b.to)
 }

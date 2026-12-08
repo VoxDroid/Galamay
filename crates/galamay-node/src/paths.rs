@@ -5,7 +5,6 @@
 //! The node acts on the *resolved* path only, never on the string it was given,
 //! so whatever is checked here is exactly what is touched later.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -15,9 +14,6 @@ use crate::text::{io_text, quote};
 /// Longest path argument accepted, in bytes. Windows' own limit is 32,767
 /// UTF-16 units; nothing longer can name a real file anywhere.
 pub(crate) const MAX_PATH_BYTES: usize = 32_767;
-
-/// Whether path comparison ignores case (Windows and macOS, section 7 item 2).
-pub(crate) const CASE_INSENSITIVE: bool = cfg!(any(windows, target_os = "macos"));
 
 /// A path argument after the syntax checks, before looking at the disk.
 #[derive(Debug, Clone)]
@@ -250,14 +246,14 @@ fn platform_parse(s: &str, input: &str) -> Result<Parsed, String> {
 pub(crate) fn check_windows_name(name: &str) -> Result<(), String> {
     if let Some(c) = name
         .chars()
-        .find(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (*c as u32) < 32)
+        .find(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control())
     {
         let shown = q(name);
         return Err(if c == ':' {
             format!(
                 "The name `{shown}` contains `:`, which Windows does not allow in names (it would reach a hidden data stream of the file)."
             )
-        } else if (c as u32) < 32 {
+        } else if c.is_control() {
             format!(
                 "The name `{shown}` contains a control character, which Windows does not allow."
             )
@@ -396,8 +392,13 @@ pub(crate) fn real_location(path: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
-/// A path for people and the AI: forward slashes, no `\\?\` prefix.
+/// A path for people and the AI: forward slashes, no `\\?\` prefix, control
+/// and direction-changing characters shown as escapes (section 7 item 11).
 pub(crate) fn display(p: &Path) -> String {
+    crate::text::escape_name(&display_raw(p))
+}
+
+fn display_raw(p: &Path) -> String {
     let s = p.to_string_lossy();
     #[cfg(windows)]
     {
@@ -421,8 +422,13 @@ pub(crate) fn display(p: &Path) -> String {
     }
 }
 
-/// Case folding used for comparisons: one-to-one lowercase mapping per
-/// character (like the file systems do), so lengths never change.
+/// Lowercase mapping, one character to one. Never used to decide whether two
+/// paths are the same entry or whether a path is inside a scope (section 7
+/// item 2: only the filesystem decides that). It is used where a wider match
+/// is the safe side or no decision is made: the sensitive-name list (blocks
+/// more), sorting a listing, telling a case-only rename from an 8.3 short-name
+/// alias after the filesystem has said both names are the same entry, and
+/// removing a scope whose folder no longer exists.
 pub(crate) fn fold(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -435,27 +441,17 @@ pub(crate) fn fold(s: &str) -> String {
         .collect()
 }
 
-fn name_eq(a: &OsStr, b: &OsStr) -> bool {
-    if a == b {
-        return true;
-    }
-    if !CASE_INSENSITIVE {
-        return false;
-    }
-    match (a.to_str(), b.to_str()) {
-        (Some(x), Some(y)) => fold(x) == fold(y),
-        _ => false,
-    }
-}
-
-/// Whether `path` is `root` or inside it, comparing whole names (so
-/// `C:/a` does not contain `C:/ab`), without regard to case on Windows and
-/// macOS (section 7 item 2).
+/// Whether `path` is `root` or inside it, comparing whole names exactly (so
+/// `C:/a` does not contain `C:/ab`). Section 7 item 2: both sides must be
+/// spelled as the operating system reports them on disk (resolved paths and
+/// scope roots are); a name that differs in any way is a different entry, and
+/// whether the disk treats two spellings as one entry was already settled by
+/// the filesystem when the path was resolved.
 pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
     let mut pc = path.components();
     for rc in root.components() {
         match pc.next() {
-            Some(c) if name_eq(c.as_os_str(), rc.as_os_str()) => {}
+            Some(c) if c.as_os_str() == rc.as_os_str() => {}
             _ => return false,
         }
     }
@@ -677,6 +673,8 @@ mod tests {
             "LPT³.txt",
             "CONIN$",
             "conout$",
+            "CONIN$.txt",
+            "ConOut$.log",
             "NUL .txt",
         ] {
             assert!(check_windows_name(n).is_err(), "{n}");
@@ -715,6 +713,9 @@ mod tests {
             "a?b",
             "a*b",
             "a\tb",
+            "a\u{1}b",
+            "a\u{7F}b",
+            "a\u{9B}b",
             "file.txt::$DATA",
         ] {
             assert!(check_windows_name(n).is_err(), "{n}");
@@ -748,13 +749,22 @@ mod tests {
     }
 
     #[test]
-    fn rule2_within_ignores_case_only_on_windows_and_macos() {
-        let (a, b) = if cfg!(windows) {
-            (r"\\?\C:\Data\Scope\x", r"\\?\c:\data\SCOPE")
+    fn rule2_within_compares_names_exactly_and_folds_nothing() {
+        // Paths reaching this check are spelled as the disk spells them, so a
+        // different spelling is a different entry, decided by the filesystem.
+        let (a, b, kelvin, k) = if cfg!(windows) {
+            (
+                r"\\?\C:\Data\Scope\x",
+                r"\\?\C:\data\SCOPE",
+                "\\\\?\\C:\\p\\wor\u{212A}",
+                r"\\?\C:\p\work",
+            )
         } else {
-            ("/Data/Scope/x", "/data/SCOPE")
+            ("/Data/Scope/x", "/data/SCOPE", "/p/wor\u{212A}", "/p/work")
         };
-        assert_eq!(is_within(Path::new(a), Path::new(b)), CASE_INSENSITIVE);
+        assert!(!is_within(Path::new(a), Path::new(b)));
+        assert!(!is_within(Path::new(kelvin), Path::new(k)));
+        assert!(!same_path(Path::new(kelvin), Path::new(k)));
     }
 
     #[test]

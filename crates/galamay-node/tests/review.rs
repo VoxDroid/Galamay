@@ -39,14 +39,17 @@ fn work_scope(e: &Env) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 1: Kelvin sign name lets fs.write create a file outside the scope"]
 fn review_kelvin_sign_name_writes_outside_the_scope() {
     let e = Env::new();
     let work = work_scope(&e);
     let parent = work.parent().unwrap().to_path_buf();
     let evil = format!("{}/wor{KELVIN}", fwd(&parent));
 
-    let call = req("c1", "fs.write", json!({"path": evil, "content": "planted"}));
+    let call = req(
+        "c1",
+        "fs.write",
+        json!({"path": evil, "content": "planted"}),
+    );
     let plan = e.plan("t", std::slice::from_ref(&call));
     let o = e.run("t", &[call]);
 
@@ -63,7 +66,6 @@ fn review_kelvin_sign_name_writes_outside_the_scope() {
 }
 
 #[test]
-#[ignore = "review finding 1: Kelvin sign name lets fs.mkdir and fs.move take data out of the scope"]
 fn review_kelvin_sign_name_moves_scope_content_out_of_the_scope() {
     let e = Env::new();
     let work = work_scope(&e);
@@ -102,7 +104,6 @@ fn review_kelvin_sign_name_moves_scope_content_out_of_the_scope() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 2: in a case-sensitive folder a sibling differing only in case counts as granted"]
 fn review_case_sensitive_folder_sibling_is_readable() {
     let e = Env::new();
     let cs = e.base().join("cs");
@@ -146,7 +147,6 @@ fn review_case_sensitive_folder_sibling_is_readable() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 3: cross-volume delete or move destroys edits saved during the copy"]
 fn review_cross_volume_delete_destroys_edit_made_during_copy() {
     let target: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let chunks = Arc::new(AtomicUsize::new(0));
@@ -178,7 +178,10 @@ fn review_cross_volume_delete_destroys_edit_made_during_copy() {
 
     let o = e.run1("t", "fs.delete", json!({"path": e.p("report")}));
     assert_eq!(o.status, Status::Ok, "{}", o.body);
-    assert!(chunks.load(Ordering::SeqCst) >= 2, "the copy hook did not run");
+    assert!(
+        chunks.load(Ordering::SeqCst) >= 2,
+        "the copy hook did not run"
+    );
     let r = e.node.undo("t", None).unwrap();
     assert_eq!(r.restored, 1, "{r:?}");
 
@@ -199,7 +202,6 @@ fn review_cross_volume_delete_destroys_edit_made_during_copy() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 4: cross-volume move drops the Mark of the Web and other file data"]
 fn review_cross_volume_move_drops_mark_of_the_web_and_hidden_flag() {
     let e = Env::with(NodeOptions {
         force_copy_moves: true,
@@ -248,7 +250,6 @@ fn review_cross_volume_move_drops_mark_of_the_web_and_hidden_flag() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 5: cross-volume delete with a file in use cannot be undone"]
 fn review_cross_volume_delete_with_file_in_use_cannot_be_undone() {
     let e = Env::with(NodeOptions {
         force_copy_moves: true,

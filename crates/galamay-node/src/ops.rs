@@ -20,6 +20,10 @@ use crate::text::{bytes, escape_name, io_text, nanos, thousands, utc};
 use crate::tools::LIST_PAGE_SIZE;
 use crate::types::{Checkpoint, Outcome, Planned, Request, Status, StepStatus};
 
+/// How often a cross-volume copy is made before giving up, when the original
+/// keeps changing while it is being copied.
+const COPY_ATTEMPTS: u32 = 3;
+
 /// A failed call: the text for the AI and the journal step, if one was written.
 struct Fail {
     body: String,
@@ -640,7 +644,8 @@ impl Inner {
         };
         let (id, step) = self.begin(task, r, summary, &rec, None)?;
         let chunk = || self.cp(Checkpoint::CopyChunk);
-        let h = match copy_file_verified(from, &temp, false, &chunk) {
+        // Copied whole: attributes and, on Windows, the Mark of the Web stay.
+        let h = match copy_file_verified(from, &temp, true, &chunk) {
             Ok(h) => h,
             Err(e) => {
                 return Err(self.fail_row(
@@ -867,31 +872,62 @@ impl Inner {
         let parent = dst
             .parent()
             .ok_or_else(|| "the target has no parent folder".to_string())?;
-        let temp = temp_in(parent);
-        self.db
-            .update(
-                id,
-                status,
-                rec,
-                Some(&Progress::Copying { temp: s(&temp) }),
-                None,
-            )
-            .map_err(|e| format!("Galamay could not record progress in its journal ({e})"))?;
-        let chunk = || self.cp(Checkpoint::CopyChunk);
-        let copied = if is_dir {
-            copy_tree_verified(src, &temp, &chunk)
-        } else {
-            copy_file_verified(src, &temp, true, &chunk).map(|_| ())
-        };
-        let reset = |why: String| {
-            remove_temp(&temp);
+        let reset_progress = || {
             let _ = self
                 .db
                 .update(id, status, rec, Some(&Progress::Rename), None);
+        };
+        // Copy and verify. If the original is edited while it is being
+        // copied, the copy is thrown away and made again, a few times at most.
+        let mut attempt = 0;
+        let temp = loop {
+            let temp = temp_in(parent);
+            self.db
+                .update(
+                    id,
+                    status,
+                    rec,
+                    Some(&Progress::Copying { temp: s(&temp) }),
+                    None,
+                )
+                .map_err(|e| format!("Galamay could not record progress in its journal ({e})"))?;
+            let chunk = || self.cp(Checkpoint::CopyChunk);
+            let copied = if is_dir {
+                copy_tree_verified(src, &temp, &chunk)
+            } else {
+                copy_file_verified(src, &temp, true, &chunk).map(|_| ())
+            };
+            match copied {
+                Ok(()) => break temp,
+                Err(e) => {
+                    remove_temp(&temp);
+                    if durable::is_changed(&e) && attempt < COPY_ATTEMPTS - 1 {
+                        attempt += 1;
+                        continue;
+                    }
+                    reset_progress();
+                    return Err(if durable::is_changed(&e) {
+                        "it kept changing while Galamay was copying it to the other drive. Try again when nothing is editing it".into()
+                    } else {
+                        io_text(&e)
+                    });
+                }
+            }
+        };
+        let reset = |why: String| {
+            remove_temp(&temp);
+            reset_progress();
             why
         };
-        if let Err(e) = copied {
-            return Err(reset(io_text(&e)));
+        // Everything must be removable from the old place before anything is
+        // placed at the new one, so a file held open by another program
+        // cannot leave the item half at each place.
+        if let Err((p, e)) = durable::check_removable(src) {
+            return Err(reset(format!(
+                "{} cannot be removed from the old place now ({})",
+                display(&p),
+                io_text(&e)
+            )));
         }
         let src_read_only =
             !is_dir && fs::symlink_metadata(src).is_ok_and(|m| m.permissions().readonly());
@@ -927,23 +963,38 @@ impl Inner {
             )));
         }
         self.cp(Checkpoint::Copied);
+        // Remove the original, each file only if it still matches its copy.
         let kept = if is_dir {
-            remove_tree_checked(src, None).unwrap_or_else(|_| vec![src.to_path_buf()])
-        } else if remove_file_forced(src).is_err() {
-            vec![src.to_path_buf()]
-        } else {
+            remove_tree_checked(src, Some(dst)).unwrap_or_else(|_| vec![src.to_path_buf()])
+        } else if hash_file(src)
+            .ok()
+            .is_some_and(|a| hash_file(dst).ok() == Some(a))
+            && remove_file_forced(src).is_ok()
+        {
             Vec::new()
+        } else {
+            vec![src.to_path_buf()]
         };
         sync_parent(src);
         if kept.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(format!(
-                "The copy is complete, but {} item{} could not be removed from the old place, for example {}.",
-                kept.len(),
-                if kept.len() == 1 { "" } else { "s" },
-                display(&kept[0])
-            )))
+            return Ok(None);
+        }
+        // Something changed or could not be removed: put back what was
+        // removed and take the copy away, so the original is as it was.
+        match durable::restore_from_copy(src, dst, is_dir) {
+            Ok(()) => {
+                sync_parent(dst);
+                reset_progress();
+                Err(format!(
+                    "{} changed or could not be removed from the old place, so everything was put back as it was",
+                    display(&kept[0])
+                ))
+            }
+            Err(e) => Ok(Some(format!(
+                "The copy is complete, but {} could not be removed from the old place, and putting the rest back failed ({}). The item is now partly at both places.",
+                display(&kept[0]),
+                io_text(&e)
+            ))),
         }
     }
 
@@ -960,10 +1011,16 @@ impl Inner {
         if hash_file(&fin).is_ok_and(|x| x == h) {
             let _ = fs::remove_file(&tmp);
         } else {
-            if exists(&fin) {
-                remove_file_forced(&fin)?;
+            // A damaged blob is replaced in one rename, never removed first,
+            // so there is no moment without a blob under this name.
+            let mut placed = rename_retry(&tmp, &fin);
+            if placed.is_err() && fs::symlink_metadata(&fin).is_ok_and(|m| m.is_file()) {
+                // A read-only damaged blob cannot be replaced by a rename on
+                // Windows; make it writable and try once more.
+                let _ = durable::set_read_only(&fin, false);
+                placed = rename_retry(&tmp, &fin);
             }
-            if let Err(e) = rename_retry(&tmp, &fin) {
+            if let Err(e) = placed {
                 let _ = fs::remove_file(&tmp);
                 return Err(e);
             }

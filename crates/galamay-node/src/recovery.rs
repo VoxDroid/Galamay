@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::db::{OpRecord, Progress, Row};
 use crate::durable::{
     is_placeholder, place_file_no_clobber, remove_file_forced, remove_placeholder, remove_temp,
-    remove_tree_checked,
+    remove_tree_checked, restore_from_copy,
 };
 use crate::error::NodeError;
 use crate::hash::{fingerprint, hash_file};
@@ -71,11 +71,14 @@ fn identical(a: &Path, b: &Path, is_dir: bool) -> bool {
     }
 }
 
-/// Removes what is left of a source after a complete, verified copy:
-/// only files identical to their copy are removed.
-fn finish_source(src: &Path, dst: &Path, is_dir: bool) -> Option<String> {
+/// Finishes a relocation after a complete, verified copy: removes what is
+/// left of the source, each file only if it is identical to its copy. If
+/// something differs or cannot be removed, the move is taken back instead:
+/// what was removed is copied back and the copy is removed, so the item is
+/// whole at its old place (section 8).
+fn finish_source(src: &Path, dst: &Path, is_dir: bool) -> Reloc {
     if !exists(src) {
-        return None;
+        return Reloc::Completed(None);
     }
     let kept = if is_dir {
         remove_tree_checked(src, Some(dst)).unwrap_or_else(|_| vec![src.to_path_buf()])
@@ -85,13 +88,15 @@ fn finish_source(src: &Path, dst: &Path, is_dir: bool) -> Option<String> {
         vec![src.to_path_buf()]
     };
     if kept.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "{} item(s) were left at the old place because they differ from the copy, for example {}.",
-            kept.len(),
-            crate::paths::display(&kept[0])
-        ))
+        return Reloc::Completed(None);
+    }
+    match restore_from_copy(src, dst, is_dir) {
+        Ok(()) => Reloc::NotDone,
+        Err(e) => Reloc::Completed(Some(format!(
+            "{} could not be removed from the old place and putting the rest back failed ({}); the item is partly at both places.",
+            crate::paths::display(&kept[0]),
+            crate::text::io_text(&e)
+        ))),
     }
 }
 
@@ -113,7 +118,7 @@ fn reloc_recover(src: &Path, dst: &Path, is_dir: bool, progress: Option<&Progres
                     if identical(src, dst, is_dir)
                         && !(is_dir && is_empty_dir(dst) && !is_empty_dir(src))
                     {
-                        Reloc::Completed(finish_source(src, dst, is_dir))
+                        finish_source(src, dst, is_dir)
                     } else {
                         drop_reservation();
                         Reloc::NotDone
@@ -125,7 +130,7 @@ fn reloc_recover(src: &Path, dst: &Path, is_dir: bool, progress: Option<&Progres
             }
         }
         Some(Progress::Copied) => match (exists(src), exists(dst)) {
-            (_, true) => Reloc::Completed(finish_source(src, dst, is_dir)),
+            (_, true) => finish_source(src, dst, is_dir),
             (true, false) => Reloc::NotDone,
             (false, false) => Reloc::Lost,
         },

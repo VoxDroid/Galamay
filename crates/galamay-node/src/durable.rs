@@ -163,29 +163,60 @@ pub(crate) fn place_dir_no_clobber(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
-/// Copies one file to a new file `dst`, flushes it, then reads the copy back
-/// and checks its SHA-256 against what was read from `src`. Returns the hash.
-/// `on_chunk` runs after every chunk written. If `src` changes during the copy
-/// the copy fails. On failure `dst` is removed.
+/// The error a copy returns when its original changed while it was being
+/// copied. Callers can tell it apart with [`is_changed`].
+#[derive(Debug)]
+pub(crate) struct Changed;
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the original changed while it was being copied")
+    }
+}
+
+impl std::error::Error for Changed {}
+
+pub(crate) fn changed_error() -> io::Error {
+    io::Error::other(Changed)
+}
+
+/// Whether `e` says the original changed during a copy.
+pub(crate) fn is_changed(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<Changed>())
+}
+
+/// Copies one file to the new file `dst`, flushes it, then checks the copy's
+/// SHA-256 against the original. Returns the hash. If `src` changes during
+/// the copy the copy fails with [`is_changed`]. On failure `dst` is removed.
+///
+/// With `whole` the file is copied the way the operating system copies it,
+/// keeping its attributes, its modified time and, on Windows, its alternate
+/// data streams (which carry the Mark of the Web); on macOS its extended
+/// attributes. This is what moving across volumes and `fs.copy` use. Without
+/// `whole` only the content is copied (the blob store). `on_chunk` runs after
+/// every chunk of the content.
 pub(crate) fn copy_file_verified(
     src: &Path,
     dst: &Path,
-    preserve_mtime: bool,
+    whole: bool,
     on_chunk: &dyn Fn(),
 ) -> io::Result<String> {
-    let result = copy_file_inner(src, dst, preserve_mtime, on_chunk);
+    let result = if whole {
+        copy_whole(src, dst, on_chunk)
+    } else {
+        copy_content(src, dst, on_chunk)
+    };
     if result.is_err() {
-        let _ = fs::remove_file(dst);
+        let _ = remove_file_forced(dst);
     }
     result
 }
 
-fn copy_file_inner(
-    src: &Path,
-    dst: &Path,
-    preserve_mtime: bool,
-    on_chunk: &dyn Fn(),
-) -> io::Result<String> {
+fn stamp(m: &fs::Metadata) -> (u64, Option<SystemTime>) {
+    (m.len(), m.modified().ok())
+}
+
+fn copy_content(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<String> {
     let mut input = File::open(src)?;
     let before = input.metadata()?;
     let mut out = OpenOptions::new().write(true).create_new(true).open(dst)?;
@@ -200,18 +231,10 @@ fn copy_file_inner(
         out.write_all(&buf[..n])?;
         on_chunk();
     }
-    if preserve_mtime {
-        if let Ok(t) = before.modified() {
-            let _ = out.set_modified(t);
-        }
-    }
     out.sync_all()?;
     drop(out);
-    let after = fs::metadata(src)?;
-    if after.len() != before.len() || after.modified().ok() != before.modified().ok() {
-        return Err(io::Error::other(
-            "the original changed while it was being copied",
-        ));
+    if stamp(&fs::metadata(src)?) != stamp(&before) {
+        return Err(changed_error());
     }
     let expected = hex(&h.finalize());
     if hash_file(dst)? != expected {
@@ -220,10 +243,173 @@ fn copy_file_inner(
     Ok(expected)
 }
 
+fn copy_whole(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<String> {
+    let before = fs::symlink_metadata(src)?;
+    if !before.is_file() {
+        return Err(io::Error::other("it is not a regular file"));
+    }
+    // `fs::copy` replaces an existing file; Galamay's targets are fresh
+    // temporary names, and this keeps it that way.
+    if fs::symlink_metadata(dst).is_ok() {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    // Windows: CopyFileEx, with streams, attributes and times. macOS:
+    // fcopyfile with extended attributes. Linux: content and permissions.
+    fs::copy(src, dst)?;
+    #[cfg(not(windows))]
+    {
+        if let Ok(t) = before.modified() {
+            File::open(dst)?.set_modified(t)?;
+        }
+    }
+    // Read the copy back (reporting progress), then the original again.
+    let mut f = File::open(dst)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        on_chunk();
+    }
+    drop(f);
+    let copy_hash = hex(&h.finalize());
+    let src_hash = hash_file(src)?;
+    if stamp(&fs::symlink_metadata(src)?) != stamp(&before) {
+        return Err(changed_error());
+    }
+    if src_hash != copy_hash {
+        return Err(io::Error::other("the copy did not match the original"));
+    }
+    flush_file(dst)?;
+    Ok(copy_hash)
+}
+
+/// Flushes a file's content to disk. On Windows a read-only file is made
+/// writable for the moment it takes, because flushing needs write access.
+pub(crate) fn flush_file(p: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let ro = fs::symlink_metadata(p)?.permissions().readonly();
+        if ro {
+            set_read_only(p, false)?;
+        }
+        let r = OpenOptions::new()
+            .write(true)
+            .open(p)
+            .and_then(|f| f.sync_all());
+        if ro {
+            set_read_only(p, true)?;
+        }
+        r
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(p)?.sync_all()
+    }
+}
+
+/// Checks, without changing anything, that every entry of `root` (itself
+/// included; links are not followed) could be removed now. On Windows each one
+/// is opened for deletion, which fails while another program holds it open
+/// without allowing that. Elsewhere open files can be removed, so this only
+/// returns `Ok`. Returns the first entry that cannot be removed.
+pub(crate) fn check_removable(root: &Path) -> Result<(), (PathBuf, io::Error)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let open = |p: &Path| {
+            OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(SHARE_ALL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(p)
+                .map(drop)
+                .map_err(|e| (p.to_path_buf(), e))
+        };
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(p) = stack.pop() {
+            open(&p)?;
+            let meta = fs::symlink_metadata(&p).map_err(|e| (p.clone(), e))?;
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                for entry in fs::read_dir(&p).map_err(|e| (p.clone(), e))? {
+                    stack.push(entry.map_err(|e| (p.clone(), e))?.path());
+                }
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Ok(())
+    }
+}
+
+/// Takes back a cross-volume move whose source could not be removed
+/// completely: everything that was already removed from `src` is copied back
+/// from the verified `copy` (nothing at `src` is replaced), and then the copy
+/// is removed. If putting something back fails, the copy is kept, because it
+/// may hold the only remaining version.
+pub(crate) fn restore_from_copy(src: &Path, copy: &Path, is_dir: bool) -> io::Result<()> {
+    let put_back = |from: &Path, to: &Path| -> io::Result<()> {
+        let parent = to
+            .parent()
+            .ok_or_else(|| io::Error::other("it has no parent folder"))?;
+        let temp = temp_in(parent);
+        copy_file_verified(from, &temp, true, &|| {})?;
+        if let Err(e) = place_file_no_clobber(&temp, to) {
+            let _ = remove_file_forced(&temp);
+            return Err(e);
+        }
+        sync_dir(parent);
+        Ok(())
+    };
+    if !is_dir {
+        if fs::symlink_metadata(src).is_err() {
+            put_back(copy, src)?;
+        }
+        return remove_file_forced(copy);
+    }
+    if fs::symlink_metadata(src).is_err() {
+        fs::create_dir(src)?;
+    }
+    let mut stack: Vec<(PathBuf, PathBuf)> = vec![(copy.to_path_buf(), src.to_path_buf())];
+    while let Some((from_dir, to_dir)) = stack.pop() {
+        for entry in fs::read_dir(&from_dir)? {
+            let entry = entry?;
+            let from = entry.path();
+            let to = to_dir.join(entry.file_name());
+            let ft = fs::symlink_metadata(&from)?.file_type();
+            if ft.is_symlink() {
+                return Err(io::Error::other("the copy holds a link"));
+            }
+            if ft.is_dir() {
+                if fs::symlink_metadata(&to).is_err() {
+                    fs::create_dir(&to)?;
+                }
+                stack.push((from, to));
+            } else if fs::symlink_metadata(&to).is_err() {
+                put_back(&from, &to)?;
+            }
+        }
+        sync_dir(&to_dir);
+    }
+    remove_tree(copy)
+}
+
 /// Copies a folder tree to the new folder `dst`, verifying every file by
-/// SHA-256 and keeping file times and read-only flags. Links and special files
-/// are refused (they cannot be recreated faithfully everywhere). On failure the
-/// partial copy is removed.
+/// SHA-256 and copying each file whole (see [`copy_file_verified`]). Links and
+/// special files are refused (they cannot be recreated faithfully
+/// everywhere). After the copy the original is listed again and must still
+/// match the copy entry for entry (names, sizes, modified times), or the copy
+/// fails with [`is_changed`]. On failure the partial copy is removed.
 pub(crate) fn copy_tree_verified(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<()> {
     let result = copy_tree_inner(src, dst, on_chunk);
     if result.is_err() {
@@ -267,6 +453,11 @@ fn copy_tree_inner(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<()
     }
     for p in read_only {
         set_read_only(&p, true)?;
+    }
+    // A file saved after its own copy was made would otherwise be lost when
+    // the original is removed.
+    if crate::hash::dir_manifest(src)? != crate::hash::dir_manifest(dst)? {
+        return Err(changed_error());
     }
     Ok(())
 }
@@ -439,6 +630,42 @@ mod tests {
         let kept = remove_tree_checked(&src, Some(&dst)).unwrap();
         assert!(kept.is_empty(), "{kept:?}");
         assert!(!src.exists());
+    }
+
+    #[test]
+    fn restore_from_copy_puts_back_what_was_removed_and_keeps_what_was_not() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), "a").unwrap();
+        fs::write(src.join("sub/b.txt"), "b").unwrap();
+        let copy = d.path().join("copy");
+        copy_tree_verified(&src, &copy, &|| {}).unwrap();
+        // Half removed, and one file edited by the user meanwhile.
+        fs::remove_file(src.join("a.txt")).unwrap();
+        fs::write(src.join("sub/b.txt"), "b, edited").unwrap();
+        restore_from_copy(&src, &copy, true).unwrap();
+        assert_eq!(fs::read_to_string(src.join("a.txt")).unwrap(), "a");
+        assert_eq!(
+            fs::read_to_string(src.join("sub/b.txt")).unwrap(),
+            "b, edited"
+        );
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn copy_whole_reports_an_original_that_changes_during_the_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.txt");
+        fs::write(&src, "start").unwrap();
+        let dst = d.path().join("b.txt");
+        let e = copy_file_verified(&src, &dst, true, &|| {
+            let mut f = OpenOptions::new().append(true).open(&src).unwrap();
+            f.write_all(b" and more").unwrap();
+        })
+        .unwrap_err();
+        assert!(is_changed(&e), "{e}");
+        assert!(!dst.exists());
     }
 
     #[test]
