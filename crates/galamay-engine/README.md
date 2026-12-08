@@ -15,7 +15,7 @@ The crate has two faces:
 ## Rust API
 
 ```rust
-let mut cfg = EngineConfig::new(data_dir);   // ports 47615..=47624, system clock
+let cfg = EngineConfig::new(data_dir);       // ports 47615..=47624, system clock
 let engine = Engine::start(cfg).await?;      // opens the node (runs its recovery), binds 127.0.0.1
 let report = engine.recovery();              // what the node's recovery found at start
 let warnings = engine.start_warnings();      // warnings from the start
@@ -75,8 +75,9 @@ origin and the link key `K` that pairing derived (`docs/protocol.md` section
 2). Anyone who reads it can act as either side of the link. A version 1 or 2
 file is treated as no pairing, with a start warning to pair again.
 `engine-tasks.jsonl` is the task record: one line per
-change of a task's state, compacted at start to the latest line of the newest
-1000 tasks. A task that was open when the engine last stopped is recorded as
+change of a task's state, compacted at start, and during a run once it holds
+more than 2000 tasks, to the latest line of the 1000 most recently changed
+tasks. A task that was open when the engine last stopped is recorded as
 `stopped` after an orderly stop and as `failed` after a crash.
 
 ## galamayd
@@ -189,7 +190,8 @@ details are noted.
   `pair_confirm`, `hello` and `prove` are read, each only in its place, and
   each connection may run one pairing and one session exchange; anything
   else is answered `error` `bad_message` (`unknown_type` for an unknown
-  type) naming what was refused, is not acted on, and the connection is then
+  type, `bad_version` for another version; a frame that is not JSON or is
+  over 1 MiB is closed without an answer) naming what was refused, is not acted on, and the connection is then
   closed with code 1008. Pairing is CPace over ristretto255
   (`galamay_protocol::auth`); an attempt is counted when `pair_share` arrives,
   five per code, and fails at a wrong tag, a refused share, or when its
@@ -219,7 +221,8 @@ details are noted.
   `chat` ends the tab's open task with `stopped` and cancels its approval. An
   `assistant_done` whose `chat` is not the tab's current one gets `error`
   `bad_message` and is not acted on. Calls run at most once per
-  `(tab, chat, turn, call id)`; keys of earlier chats are kept, so going back
+  `(tab, chat, turn, call id)`; keys of earlier chats are kept (the newest
+  20,000 per tab, in memory only), so going back
   to an earlier conversation runs nothing twice.
 - **Card ids** are `<task>:<step>:<call id>`, so ids stay unique across steps.
 - **Frame size.** No message to the extension exceeds 1 MiB (`docs/protocol.md`

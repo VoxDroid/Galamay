@@ -32,8 +32,11 @@ pnpm check
 
 runs, in order: the emoji check, type checks, lint, the unit tests (Vitest),
 `cargo fmt`, `cargo clippy`, the command-layer tests against a real engine,
-the release build, a start-and-stop smoke test and the real-window tests
-(tauri-driver and the Edge WebDriver, set up by `pnpm e2e:setup`). The
+the release build, a start-and-stop smoke test and the real-window tests.
+The real-window tests need tauri-driver
+(`cargo install tauri-driver --locked`), the release build and the Edge
+WebDriver that matches the installed WebView2, which `pnpm e2e:setup`
+downloads into `.tools/`; `pnpm e2e` runs that setup first. The
 real-window tests keep their temporary folders under `%PUBLIC%\galamay-e2e`,
 or under `GALAMAY_E2E_ROOT` when it is set, and write screenshots to
 `test/screenshots`. The real-window tests play the extension with a WebSocket
