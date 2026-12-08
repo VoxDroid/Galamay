@@ -10,10 +10,10 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
-import { test, expect, mock, userSends, reply, parseResults, type Harness } from '../lib/harness.ts';
+import { test, expect, mock, userSends, reply, parseResults, avoidForeignEngines, type Harness } from '../lib/harness.ts';
 import { snapshot, diff, fwd, noise, type Snapshot } from '../lib/files.ts';
 import { allowAll, press, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
-import { pairAs, wsOpen, openSession, type Ws } from '../lib/link.ts';
+import { pairAs, wsOpen, openSession, WsServer, LABELS, b64, unb64, nonce, proof, type Ws } from '../lib/link.ts';
 import type { Json } from '../lib/galamayd.ts';
 
 async function makeFiles(dir: string, n: number): Promise<string[]> {
@@ -460,16 +460,25 @@ test('a reply reported again after galamayd is killed and restarted is not acted
   const seen = ws.received.length;
   // The same two replies, and the first reply's turn again with other text
   // but the same call ids.
+  // The same reply reported again gets no answer; another text for a turn
+  // whose calls were accepted (a regenerated reply) gets `turn_used`, and
+  // that one reported again gets no answer either.
+  const regenerated = done(1, reply([{ id: 'l1', tool: 'fs.list', args: { path: `${d}/` } }], 'Once more.'));
   ws.send(done(1, withCalls));
   ws.send(done(2, malformed));
-  ws.send(done(1, reply([{ id: 'l1', tool: 'fs.list', args: { path: `${d}/` } }], 'Once more.')));
-  await expect.poll(() => h.engine.events((e) => e.event === 'reply_ignored', since).length, { timeout: 10_000 }).toBe(3);
+  const regenId = ws.send(regenerated);
+  ws.send(regenerated);
+  await expect.poll(() => h.engine.events((e) => e.event === 'reply_ignored', since).length, { timeout: 10_000 }).toBe(4);
+  expect(await ws.next(3_000)).toMatchObject({ type: 'error', code: 'turn_used', re: regenId });
   expect(await ws.next(3_000)).toEqual({ __: 'timeout' });
-  expect(ws.received.slice(seen)).toEqual([]);
+  const answers = ws.received.slice(seen);
+  expect(answers).toHaveLength(1);
+  expect(String(answers[0]!.message)).toMatch(/turn 1/);
   expect(h.engine.events((e) => e.event === 'reply_ignored', since).map((e) => `${e.turn}: ${e.reason}`)).toEqual([
     '1: The same reply was reported again.',
     '2: The same reply was reported again.',
     '1: Calls of this turn were already accepted; each call runs at most once.',
+    '1: The same reply was reported again.',
   ]);
   expect(h.engine.events((e) => e.event === 'task', since)).toEqual([]);
 
@@ -479,4 +488,82 @@ test('a reply reported again after galamayd is killed and restarted is not acted
   expect(statuses(parseResults(fresh.text as string))).toEqual({ l3: 'ok' });
   expect(h.engine.events((e) => e.event === 'task', since).length).toBeGreaterThan(0);
   ws.destroy();
+});
+
+/**
+ * The app's side of the link with the key the extension paired with, on
+ * `port`: it opens every session, gives each ready chat `instructions`,
+ * answers `ping`, and otherwise only listens. The test sends the rest.
+ */
+async function appWithKey(port: number, key: Buffer, instructions: string): Promise<{ server: WsServer; sessions: Ws[] }> {
+  const sessions: Ws[] = [];
+  const server = new WsServer((ws) => {
+    let ne: Buffer | null = null;
+    let ng: Buffer | null = null;
+    void (async () => {
+      for (;;) {
+        const m = await ws.next(600_000);
+        if (m.__) return;
+        if (m.type === 'ping') ws.send({ type: 'pong', re: m.id });
+        else if (m.type === 'hello') {
+          ne = unb64(m.nonce);
+          ng = nonce();
+          ws.send({ type: 'challenge', re: m.id, nonce: b64(ng), proof: proof(key, LABELS.linkEngine, port, ne, ng) });
+        } else if (m.type === 'prove' && ne && ng) {
+          if (m.proof !== proof(key, LABELS.linkExtension, port, ne, ng)) {
+            ws.send({ type: 'error', re: m.id, code: 'unauthorized', message: 'wrong proof' });
+            return ws.close(1008);
+          }
+          ws.send({ type: 'welcome', re: m.id, app_version: '0.0.0-e2e', path_style: 'windows' });
+          ws.send({ type: 'synced', tasks: 0 });
+          sessions.push(ws);
+        } else if (m.type === 'chat_ready' && m.state === 'ready') {
+          ws.send({ type: 'instructions', tab: m.tab, text: instructions });
+        }
+      }
+    })();
+  });
+  await server.listen(port);
+  return { server, sessions };
+}
+
+test('a message delivered before the browser restarts is not typed again when the same send arrives after the restart', async ({ h }) => {
+  // Pair with the real galamayd, then put the app's side of the link in its
+  // place with the same key, so the test can send the same `send_text` twice.
+  await h.startEngine();
+  await h.launchBrowser();
+  await avoidForeignEngines(h);
+  await h.pair();
+  const first = await h.openChat();
+  const instructions = String((await h.extState()).tabs[String(first.tab)].instructions);
+  const key = Buffer.from((await h.extLinkKey())!, 'hex');
+  const port = h.engine.port;
+  await h.engine.stop();
+  const app = await appWithKey(port, key, instructions);
+  h.onDispose(() => app.server.close());
+  await expect.poll(() => app.sessions.length, { timeout: 60_000, message: 'the extension never opened a session with the app' }).toBe(1);
+  await h.waitTabReady(first.tab, 60_000);
+
+  const text = '[galamay results]\nThe one message of this test.';
+  const send = (ws: Ws, tab: number): string => ws.send({ type: 'send_text', tab, task: 't-restart', seq: 1, text });
+  const deliveryOf = async (ws: Ws, re: string): Promise<Json> => {
+    await expect.poll(() => ws.received.filter((m) => m.type === 'delivery' && m.re === re).length, { timeout: 60_000 }).toBe(1);
+    return ws.received.find((m) => m.type === 'delivery' && m.re === re);
+  };
+  const id1 = send(app.sessions[0]!, first.tab);
+  expect(await deliveryOf(app.sessions[0]!, id1)).toMatchObject({ ok: true });
+  expect(await mock.sent(first.page)).toEqual([text]);
+  expect(JSON.stringify((await h.extLocal())['galamay.durable'] ?? null)).not.toBe('null');
+
+  // The browser closes and starts again on the same profile; the chat is opened anew.
+  await h.closeBrowser();
+  await h.launchBrowser();
+  await expect.poll(() => app.sessions.length, { timeout: 60_000, message: 'the extension never came back to the app' }).toBe(2);
+  const again = await h.openChat();
+  // The app did not hear of the delivery (say) and sends the same text again.
+  const id2 = send(app.sessions[1]!, again.tab);
+  expect(await deliveryOf(app.sessions[1]!, id2)).toMatchObject({ ok: true });
+  await sleep(5_000);
+  expect(await mock.sent(again.page)).toEqual([]);
+  expect((await mock.composer(again.page)).trim()).toBe('');
 });

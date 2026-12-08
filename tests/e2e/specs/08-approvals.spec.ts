@@ -266,6 +266,135 @@ test('calls answered in the Galamay app leave the side panel: it offers only wha
   await noCodes('after undo');
 });
 
+/** Fails if the side panel shows any error code of the link. */
+async function noCodes(panel: Page, when: string): Promise<void> {
+  expect(await panel.locator('body').innerText(), `an error code in the side panel ${when}`).not.toMatch(ERROR_CODES);
+}
+
+/** The mock chat's own "regenerate": the last reply is written anew from the next scripted reply. */
+function regenerate(page: Page): Promise<boolean> {
+  return page.evaluate(() => (window as unknown as { mockChat: { regenerate(): boolean } }).mockChat.regenerate());
+}
+
+test('a call denied in the panel never runs, even when another call of its batch was allowed for the rest of the task; that grant serves later calls only', async ({ g }) => {
+  const dir = await g.folder('deny-beside-task');
+  await g.grant(dir);
+  const d = fwd(dir);
+  const { page, tab } = await g.openChat();
+  const panel = await g.panel(tab);
+  await mock.enqueue(
+    page,
+    reply([
+      { id: 'w1', tool: 'fs.write', args: { path: `${d}/keep.txt`, content: 'allowed' } },
+      { id: 'w2', tool: 'fs.write', args: { path: `${d}/never.txt`, content: 'denied' } },
+    ]),
+    reply([{ id: 'w3', tool: 'fs.write', args: { path: `${d}/later.txt`, content: 'later' } }]),
+    'Done.',
+  );
+  await userSends(page, 'write two files');
+  const task = await taskOf(g, tab);
+  const box = panel.getByTestId('approval');
+  await expect(box.getByTestId('approval-call')).toHaveCount(2, { timeout: 30_000 });
+  // The first is allowed "for the rest of this task" (offered: both create something).
+  await box.getByTestId('remember-task').check();
+  await press(callBox(panel, 'w1').getByTestId('allow-call'));
+  await expect(callBox(panel, 'w1')).toHaveCount(0, { timeout: 30_000 });
+  // The second still waits for its own answer: the grant does not answer it.
+  await expect(box.getByTestId('approval-call')).toHaveCount(1);
+  expect((await g.engine.waiting(task)).map((c) => c.call_id)).toEqual(['w2']);
+  await press(callBox(panel, 'w2').getByTestId('deny-call'));
+  await waitState(g, task, 'done');
+  const results = await mock.results(page);
+  expect(statuses(parseResults(results[0]!))).toEqual({ w1: 'ok', w2: 'denied' });
+  expect(statuses(parseResults(results[1]!))).toEqual({ w3: 'ok' });
+  expect(await readFile(path.join(dir, 'keep.txt'), 'utf8')).toBe('allowed');
+  expect(existsSync(path.join(dir, 'never.txt'))).toBe(false);
+  // The later write ran on the remembered grant, without asking.
+  expect(await readFile(path.join(dir, 'later.txt'), 'utf8')).toBe('later');
+  expect(g.engine.events((e) => e.event === 'approval_pending' && e.task === task && e.calls.some((c: Json) => c.call_id === 'w3'))).toEqual([]);
+  await noCodes(panel, 'after the batch');
+});
+
+test('a regenerated reply for a turn Galamay already acted on runs nothing: the panel says so plainly and the waiting approval stays as it was', async ({ g }) => {
+  const dir = await g.folder('regenerated');
+  await g.grant(dir);
+  const d = fwd(dir);
+  const { page, tab } = await g.openChat();
+  const panel = await g.panel(tab);
+  await mock.enqueue(
+    page,
+    reply([{ id: 'w1', tool: 'fs.write', args: { path: `${d}/first.txt`, content: 'first' } }], 'I will write the first file.'),
+    reply([{ id: 'w1', tool: 'fs.write', args: { path: `${d}/other.txt`, content: 'other' } }], 'On second thought, another file.'),
+    'Done.',
+  );
+  await userSends(page, 'write a file');
+  const task = await taskOf(g, tab);
+  await expect(callBox(panel, 'w1')).toHaveCount(1, { timeout: 30_000 });
+  const since = g.engine.mark();
+  // The page writes the reply anew, with no new message from the user.
+  expect(await regenerate(page)).toBe(true);
+  const notice = panel.getByTestId('tab-notice').filter({ hasText: "The AI's new answer for this turn was not used" });
+  await expect(notice).toBeVisible({ timeout: 30_000 });
+  await expect(notice).toContainText('Nothing ran.');
+  const ignored = await g.engine.waitEvent((e) => e.event === 'reply_ignored' && e.tab === tab, { since });
+  expect(ignored.turn).toBe(1);
+  await noCodes(panel, 'after the regenerated reply');
+  // The approval offered for the first answer is the one still waiting.
+  await expect(panel.getByTestId('approval-call')).toHaveCount(1);
+  await expect(callBox(panel, 'w1')).toContainText('first.txt');
+  await expect(callBox(panel, 'w1')).not.toContainText('other.txt');
+  expect(await g.engine.waiting(task)).toHaveLength(1);
+  await press(callBox(panel, 'w1').getByTestId('allow-call'));
+  await waitState(g, task, 'done');
+  expect(statuses(parseResults((await mock.results(page))[0]!))).toEqual({ w1: 'ok' });
+  expect(await readFile(path.join(dir, 'first.txt'), 'utf8')).toBe('first');
+  expect(existsSync(path.join(dir, 'other.txt'))).toBe(false);
+  expect(g.engine.events((e) => e.event === 'task' && e.tab === tab && e.task !== task)).toEqual([]);
+});
+
+test("Enter pressed while Galamay's results wait in the composer sends them once, as Galamay's own text and never as the user's message", async ({ g }) => {
+  const dir = await g.folder('enter-on-results');
+  await g.grant(dir);
+  const d = fwd(dir);
+  const { page, tab } = await g.openChat();
+  const panel = await g.panel(tab);
+  await mock.enqueue(
+    page,
+    reply([{ id: 'w1', tool: 'fs.write', args: { path: `${d}/a.txt`, content: 'a' } }]),
+    'Done.',
+    reply([{ id: 'l9', tool: 'fs.list', args: { path: d } }], 'Let me look once more.'),
+  );
+  await userSends(page, 'first job');
+  const task = await taskOf(g, tab);
+  await expect(panel.getByTestId('approval')).toBeVisible({ timeout: 30_000 });
+  // A slow page: the send button stays disabled, so the results wait in the composer.
+  await mock.holdSend(page, 60_000);
+  await allowAll(panel);
+  await expect.poll(() => mock.composer(page), { timeout: 30_000 }).toContain('[galamay results]');
+  // The user presses Enter on them.
+  await page.locator('#composer').click();
+  await page.keyboard.press('Enter');
+  await waitState(g, task, 'done', 60_000);
+  const sentResults = (): Promise<string[]> => mock.results(page);
+  expect(await sentResults()).toHaveLength(1);
+  expect(statuses(parseResults((await sentResults())[0]!))).toEqual({ w1: 'ok' });
+  // Nothing is typed again, past the extension's 10 seconds for a send to be seen.
+  await sleep(12_000);
+  expect(await sentResults()).toHaveLength(1);
+  expect((await mock.composer(page)).trim()).toBe('');
+  expect(g.engine.events((e) => e.event === 'task' && e.task === task).map((e) => e.state)).not.toContain('paused');
+  // The engine's idea of the user's last message is still the user's own: a
+  // reply the page writes anew starts a new task, whose goal is that message.
+  await mock.holdSend(page, 0);
+  const since = g.engine.mark();
+  expect(await regenerate(page)).toBe(true);
+  const next = await g.engine.waitTask((t) => t.tab === tab && t.task !== task, { since, timeoutMs: 30_000 });
+  expect(next.goal).toBe('first job');
+  await waitState(g, next.task as string, 'done', 30_000);
+  expect(await sentResults()).toHaveLength(2);
+  expect(statuses(parseResults((await sentResults())[1]!))).toEqual({ l9: 'ok' });
+});
+
 // ---- reply size --------------------------------------------------------------
 
 test('replies at the size limit are read; one character over and megabytes over are not, the AI is told, and two in a row pause the task', async ({ g }) => {
@@ -355,9 +484,11 @@ test('a folder of exactly 100,000 entries shows its whole count before a delete;
   await expect(contents.getByTestId('contents-counts')).toContainText('99,900 files');
   await expect(contents.getByTestId('contents-counts')).toContainText('100 folders');
   await expect(contents.getByTestId('contents-more')).toContainText('99,980');
-  // One more entry before the AI asks again.
-  await denyAll(panel);
+  // One more entry before the AI asks again. It is made before the deny:
+  // once denied, the batch ends and the AI's next reply can be planned at
+  // once, and its plan must see the folder already holding 100,001 entries.
   closeSync(openSync(path.join(big, 'one-more.txt'), 'w'));
+  await denyAll(panel);
   await waitState(g, task, 'done', 120_000);
   const r2 = parseResults((await mock.results(page))[1]!).get('del2')!;
   expect(r2.status).toBe('blocked');

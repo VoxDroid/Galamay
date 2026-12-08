@@ -195,18 +195,27 @@ test('delete goes to the trash and undo restores it; overwrite keeps the old con
   );
   await userSends(page, 'Clean up.');
   const task = await taskOf(g, tab);
-  // Each delete and each overwrite asks, even after "for this task".
+  // Each delete and each overwrite asks every time. "For the rest of this
+  // task" is not offered for them in the panel, and the same choice made
+  // from the app (galamayd's decide) is refused and decides nothing.
+  const onlyOnce = async (callId: string, risk: string): Promise<void> => {
+    const ap = await g.engine.waitEvent((e) => e.event === 'approval_pending' && e.task === task && e.calls[0]?.call_id === callId);
+    expect(ap.calls[0].risk).toBe(risk);
+    await expect(panel.getByTestId('approval')).toBeVisible({ timeout: 20_000 });
+    await expect(panel.getByTestId('approval').locator(`[data-call-id="${callId}"]`)).toHaveCount(1);
+    await expect(panel.getByTestId('remember-task')).toHaveCount(0);
+    expect((await g.engine.waiting(task)).map((c) => c.call_id)).toEqual([callId]);
+    const forTask = await g.engine.decide(task, [callId], true, 'task');
+    expect(forTask.ok, `allowing ${callId} for the rest of the task`).toBe(false);
+    expect((await g.engine.waiting(task)).map((c) => c.call_id)).toEqual([callId]);
+    await allowAll(panel);
+  };
   const a1 = await g.engine.waitApproval({ task });
   expect(a1.calls[0]).toMatchObject({ risk: 'delete', reversible: true, effects: [{ op: 'delete', path: `${d}/old.txt` }] });
-  await allowAll(panel, 'task');
-  const a2 = await g.engine.waitEvent((e) => e.event === 'approval_pending' && e.calls[0]?.call_id === 'del2');
-  expect(a2.calls[0].risk).toBe('delete');
-  await allowAll(panel, 'task');
-  const a3 = await g.engine.waitEvent((e) => e.event === 'approval_pending' && e.calls[0]?.call_id === 'ow1');
-  expect(a3.calls[0]).toMatchObject({ risk: 'overwrite' });
-  await allowAll(panel, 'task');
-  await g.engine.waitEvent((e) => e.event === 'approval_pending' && e.calls[0]?.call_id === 'ow2');
-  await allowAll(panel, 'task');
+  await onlyOnce('del1', 'delete');
+  await onlyOnce('del2', 'delete');
+  await onlyOnce('ow1', 'overwrite');
+  await onlyOnce('ow2', 'overwrite');
   await waitState(g, task, 'done');
 
   expect(existsSync(path.join(dir, 'old.txt'))).toBe(false);

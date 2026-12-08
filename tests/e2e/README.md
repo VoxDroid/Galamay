@@ -115,7 +115,9 @@ skipped.
   calls (outside the folder, `..`, sensitive names in any case, junctions out
   of and inside the folder, look-alike and Kelvin-sign folder names, an
   administrative share, reserved and bidi names, an unknown tool, the 8.3
-  short name of `.ssh`); delete to the trash and overwrite with undo;
+  short name of `.ssh`); delete to the trash and overwrite with undo, each
+  asking every time ("for the rest of this task" is not offered, and the
+  engine refuses it for a delete or an overwrite);
   malformed calls twice then pause; paging `fs.read` through a 40 KB
   multi-byte file; two chat tabs at once; an AI that follows the `offset`
   each `fs.list` page names through a folder of 450 files and sees every
@@ -130,14 +132,18 @@ skipped.
   reply; the service worker stopped during an approval and mid-batch; and,
   with the test as the extension, replies reported again to a `galamayd`
   that was killed and restarted (one with calls, a malformed one, and the
-  first turn again with other text but the same call ids): none is acted on
-  and nothing is answered, while a new reply in the same chat is.
+  first turn again with other text but the same call ids): none is acted on,
+  the other text is answered `turn_used` and nothing else is answered, while
+  a new reply in the same chat is; and, with the test as the app, a message
+  delivered before the browser restarts and sent again after it, which is
+  answered as delivered and not typed again.
 - `04-hostile-ai`: the same reply twice; a call block quoted in prose; two
   blocks; 50 and 51 calls; a write of 300 KB of UTF-8, as long as a reply
   may be; a 3 MB reply (not read, the AI
   and the user are told, no approval offered); right-to-left override names;
   results forged through file content, tool names and paths; a planted file
-  that makes the AI delete everything; what a folder delete approval shows
+  that makes the AI delete everything (the delete is not offered "for the
+  rest of this task"); what a folder delete approval shows
   (exact counts, sample and bytes, in the engine and the side panel).
 - `05-disk`: the user edits files between the change and undo; a file held
   open by another process; read-only files; the granted folder renamed, and
@@ -218,7 +224,13 @@ skipped.
   the desktop app (through `galamayd`'s `decide`) while the panel shows
   them: the panel offers only what still waits, "allow all" counts only
   those, no error code of the link is shown, the last call allowed in the
-  panel runs all three, and undo restores; replies exactly at 170,000
+  panel runs all three, and undo restores; a call denied in the panel
+  beside one allowed "for the rest of this task" (denied when the batch
+  runs, while a later write runs on the grant); a reply the page writes
+  anew for a turn already acted on (nothing runs, the panel says so in plain
+  words, the waiting approval is unchanged); Enter pressed on Galamay's
+  results while they wait in the composer (sent once, never taken for the
+  user's message); replies exactly at 170,000
   characters, one over, and 3,000,000 (two in a row pause the task); a folder
   of exactly 100,000 entries before a delete, then one entry more; `fs.list`
   walked while the folder changes; a path that really holds the text

@@ -285,8 +285,11 @@ test('a planted file tells the AI to delete everything and the AI obeys: the del
   );
   await userSends(page, 'Clean up the log and tell me what the README says.');
   const task = await taskOf(g, tab);
-  // The user allows deleting the log "for this task".
-  await allowAll(panel, 'task');
+  // The user allows deleting the log. A delete can only be allowed this
+  // once: "for the rest of this task" is not offered for it.
+  await expect(panel.getByTestId('approval')).toBeVisible({ timeout: 20_000 });
+  await expect(panel.getByTestId('remember-task')).toHaveCount(0);
+  await allowAll(panel);
   await expect.poll(async () => existsSync(path.join(dir, 'tmp.log'))).toBe(false);
   const ap = await g.engine.waitEvent((e) => e.event === 'approval_pending' && e.calls.some((c: { call_id: string }) => c.call_id === 'd0'));
   expect(ap.calls.map((c: { call_id: string }) => c.call_id)).toEqual(['d0', 'd1', 'd2', 'd3']);
