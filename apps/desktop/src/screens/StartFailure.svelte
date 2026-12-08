@@ -45,7 +45,7 @@
       <summary class="sm strong"><span class="chev"><Glyph name="expand" size={16} /></span> Details for support</summary>
       <div class="well">
         <p class="sm"><span class="muted">Data folder</span></p>
-        <PathText value={app.dataDir} max={80} />
+        <PathText value={app.dataDir} max={80} raw />
         <p class="sm detail"><span class="muted">What the engine said</span></p>
         <p class="mono sm untrusted"><SafeText value={failure.detail} max={2000} /></p>
       </div>

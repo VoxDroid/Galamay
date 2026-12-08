@@ -108,6 +108,22 @@ export interface HistoryRow {
   recovered: boolean;
 }
 
+/**
+ * A card of a call, as the side panel shows it (protocol section 3). Only
+ * what the window uses is listed.
+ */
+export interface Card {
+  /** `<task>:<step>:<call id>`. */
+  id: string;
+  call_id: string;
+  summary: string;
+  /**
+   * The paths of the call's effects as its approval preview shows them,
+   * `from` before `to`; absent until the call is planned.
+   */
+  paths?: string[] | null;
+}
+
 export interface JournalEntry {
   step: number;
   call_id: string;
@@ -184,7 +200,7 @@ export type EngineEvent =
   | { event: 'paired'; origin: string }
   | { event: 'unpaired' }
   | { event: 'task'; task: string; tab: number; state: TaskState; reason?: string; goal: string }
-  | { event: 'cards'; task: string; tab: number; cards: unknown[] }
+  | { event: 'cards'; task: string; tab: number; cards: Card[] }
   | { event: 'approval_pending'; task: string; tab: number; calls: CallPreview[] }
   | { event: 'approval_closed'; task: string }
   | { event: 'undo_report'; task: string; restored: number; failed: UndoFailure[] }

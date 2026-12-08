@@ -12,7 +12,9 @@ data folder (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
 
 - The engine's files: `pairing.json`, `engine-tasks.jsonl` (each task's goal,
   state and reason, kept across restarts) and the node's journal. See
-  `crates/galamay-engine/README.md`.
+  `crates/galamay-engine/README.md`. A `pairing.json` written by an earlier
+  version (link version 1 or 2) is not carried over: the app starts unpaired
+  and says on the Status screen that the extension has to pair again.
 - `desktop-prefs.json`: whether the "keeps running in the tray" notice was
   answered.
 - `desktop-tasks.json`: written by earlier versions of this app, which kept
@@ -34,4 +36,6 @@ the release build, a start-and-stop smoke test and the real-window tests
 (tauri-driver and the Edge WebDriver, set up by `pnpm e2e:setup`). The
 real-window tests keep their temporary folders under `%PUBLIC%\galamay-e2e`,
 or under `GALAMAY_E2E_ROOT` when it is set, and write screenshots to
-`test/screenshots`.
+`test/screenshots`. The real-window tests play the extension with a WebSocket
+client that pairs by CPace as the extension does (`test/e2e/cpace.ts`, checked
+against `crates/galamay-protocol/fixtures/link/vectors.json` by a unit test).

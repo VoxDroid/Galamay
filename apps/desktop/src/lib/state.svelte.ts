@@ -14,6 +14,7 @@ import type {
   EngineEvent,
   EngineView,
   HistoryRow,
+  Card,
   JournalEntry,
   PendingApproval,
   RecoveryReport,
@@ -37,6 +38,8 @@ export interface Notice {
 export const REFRESH_DELAY_MS = 40;
 /** Most notices kept. */
 export const MAX_NOTICES = 20;
+/** Most cards whose paths are kept. */
+export const MAX_CARD_PATHS_KEPT = 2000;
 
 export type Result = { ok: true } | { ok: false; error: AppFailure };
 
@@ -65,6 +68,12 @@ export class AppState {
   pairingClosedReason = $state<string | null>(null);
   /** The origin that paired while this window was open. */
   justPaired = $state<string | null>(null);
+  /**
+   * The paths of each call's card as its approval preview showed them, by
+   * card id (`<task>:<step>:<call id>`), from the engine's card events: the
+   * forms in which a step's text names its paths.
+   */
+  cardPaths = $state<Record<string, string[]>>({});
   /** Journals of the tasks the user opened. */
   journals = $state<Record<string, JournalEntry[]>>({});
   journalErrors = $state<Record<string, string>>({});
@@ -103,6 +112,21 @@ export class AppState {
 
   constructor(backend: Backend) {
     this.backend = backend;
+  }
+
+  /** The paths of a step's card, as its approval preview showed them. */
+  stepPaths(task: string, step: number, callId: string): string[] {
+    return this.cardPaths[`${task}:${String(step)}:${callId}`] ?? [];
+  }
+
+  private keepCardPaths(cards: readonly Card[]): void {
+    const fresh = cards.filter((c) => c.paths && c.paths.length > 0).map((c): [string, string[]] => [c.id, [...(c.paths ?? [])]]);
+    if (fresh.length === 0) return;
+    const ids = fresh.map(([id]) => id);
+    // Only the newest cards are kept, so a long session cannot grow this
+    // without end; a card that changed counts as new.
+    const kept = Object.entries(this.cardPaths).filter(([id]) => !ids.includes(id));
+    this.cardPaths = Object.fromEntries([...kept, ...fresh].slice(-MAX_CARD_PATHS_KEPT));
   }
 
   /** Subscribes to events first, then loads everything. */
@@ -271,6 +295,10 @@ export class AppState {
         this.staleJournals = true;
         return;
       case 'cards':
+        this.keepCardPaths(e.cards);
+        this.invalidate('history');
+        this.staleJournals = true;
+        return;
       case 'undo_report':
         this.invalidate('history');
         this.staleJournals = true;

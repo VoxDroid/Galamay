@@ -92,7 +92,7 @@
   {:else}
     <ol class="steps">
       {#each journal as entry (entry.step)}
-        <StepCard {entry} busy={undoBusy} onundo={(s: number) => void undo(s)} />
+        <StepCard {entry} cardPaths={app.stepPaths(row.task, entry.step, entry.call_id)} busy={undoBusy} onundo={(s: number) => void undo(s)} />
       {/each}
     </ol>
     <p class="faint xs">{plural(journal.length, 'step', 'steps')}, {plural(journal.filter((j) => j.status === 'undone').length, 'undone', 'undone')}.</p>

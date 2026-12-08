@@ -11,12 +11,21 @@
 
   let {
     entry,
+    cardPaths = [],
     busy,
     onundo,
-  }: { entry: JournalEntry; busy: boolean; onundo: (step: number) => void } = $props();
+  }: {
+    entry: JournalEntry;
+    /** The paths of the step's card, as its approval preview showed them. */
+    cardPaths?: readonly string[];
+    busy: boolean;
+    onundo: (step: number) => void;
+  } = $props();
 
   const tool = $derived(toolInfo(entry.tool));
   const look = $derived(STEP_LOOK[entry.status]);
+  // Every form in which the step's text may name its paths.
+  const named = $derived([...entry.paths, ...cardPaths]);
   let asking = $state(false);
 </script>
 
@@ -33,7 +42,7 @@
     {/if}
     <Chip {look} />
   </header>
-  <p class="summary"><SafeText value={nativePathsIn(entry.summary, entry.paths)} max={300} /></p>
+  <p class="summary"><SafeText value={nativePathsIn(entry.summary, named)} max={300} /></p>
   {#if entry.paths.length > 0}
     <ul class="paths">
       {#each entry.paths as p, i (i)}
@@ -42,7 +51,7 @@
     </ul>
   {/if}
   {#if entry.note}
-    <p class="sm muted note"><SafeText value={nativePathsIn(entry.note, entry.paths)} max={500} /></p>
+    <p class="sm muted note"><SafeText value={nativePathsIn(entry.note, named)} max={500} /></p>
   {/if}
   <p class="faint xs">{when(entry.created_at)}</p>
   {#if asking}

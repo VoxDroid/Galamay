@@ -17,6 +17,7 @@ import {
   plural,
   replyTooLargeText,
   setPathStyle,
+  shownPath,
   size,
   splitShortened,
   toolInfo,
@@ -54,6 +55,25 @@ describe('visiblePath', () => {
 
   it('shows blank-looking letters', () => {
     expect(visiblePath('a\u{3164}b\u{2800}c')).toBe('a\\u{3164}b\\u{2800}c');
+    expect(visiblePath('a\u{115F}b\u{1160}c\u{FFA0}d')).toBe('a\\u{115F}b\\u{1160}c\\u{FFA0}d');
+  });
+
+  it('shows tag characters and every other format character', () => {
+    expect(visiblePath('a\u{E0001}b\u{E0041}c\u{600}d')).toBe('a\\u{E0001}b\\u{E0041}c\\u{600}d');
+  });
+
+  it('shows an unpaired surrogate as its code unit, as the engine does on Windows', () => {
+    const lone = String.fromCharCode(0xd800);
+    const low = String.fromCharCode(0xdfff);
+    expect(visiblePath(`C:/a${lone}b${low}.txt`)).toBe('C:/a\\u{D800}b\\u{DFFF}.txt');
+    // A real pair is one character and stays itself.
+    expect(visiblePath('a\u{1F600}b')).toBe('a\u{1F600}b');
+  });
+
+  it('writes a backslash before u{ as an escape, so a name cannot spell one', () => {
+    const BS = String.fromCharCode(92);
+    expect(visiblePath(`/x/a${BS}u{202E}b`)).toBe(`/x/a${BS}u{5C}u{202E}b`);
+    expect(visiblePath(`/x/a${BS}b${BS}u`)).toBe(`/x/a${BS}b${BS}u`);
   });
 
   it('keeps at most three combining marks in a row', () => {
@@ -81,8 +101,19 @@ describe('visibleProse', () => {
     expect(visibleProse('pay \u{202E}0001\u{202C} now\u{200B}')).toBe('pay \\u{202E}0001\\u{202C} now\\u{200B}');
   });
 
-  it('keeps the zero-width joiner that some scripts need', () => {
-    expect(visibleProse('\u{0915}\u{094D}\u{200D}\u{0937}')).toBe('\u{0915}\u{094D}\u{200D}\u{0937}');
+  it('escapes the zero-width joiners too, as the engine does in names', () => {
+    expect(visibleProse('\u{0915}\u{094D}\u{200D}\u{0937}')).toBe('\u{0915}\u{094D}\\u{200D}\u{0937}');
+    expect(visibleProse('a\u{200C}b')).toBe('a\\u{200C}b');
+  });
+
+  it('escapes every character the engine escapes, apart from line breaks and tabs', () => {
+    expect(visibleProse('a\u{2028}b\u{2029}c\u{3164}d\u{FEFF}e')).toBe('a\\u{2028}b\\u{2029}c\\u{3164}d\\u{FEFF}e');
+    expect(visibleProse(`x${String.fromCharCode(0xd800)}y`)).toBe('x\\u{D800}y');
+    expect(visibleProse('Z\u{0301}\u{0302}\u{0303}\u{0304}')).toBe('Z\u{0301}\u{0302}\u{0303}\\u{304}');
+  });
+
+  it('leaves the escapes the engine already wrote as they are', () => {
+    expect(visibleProse('Move C:/a\\u{202E}b and C:/c\\u{5C}u{41}')).toBe('Move C:/a\\u{202E}b and C:/c\\u{5C}u{41}');
   });
 
   it('keeps a paragraph break but no run of empty lines', () => {
@@ -271,9 +302,26 @@ describe('escapes the engine already wrote into a path', () => {
     expect(displayPath(`C:/a${esc('1b')}b`).pieces.filter((x) => x.escape)).toEqual([{ text: esc('1B'), escape: true }]);
   });
 
-  it('leave text that only looks like an escape of an ordinary letter alone', () => {
-    expect(displayPath(`/home/me/a${esc('41')}b`).pieces).toEqual([{ text: `/home/me/a${esc('41')}b`, escape: false }]);
-    expect(displayPath(`/home/me/${esc('110000')}`).pieces).toEqual([{ text: `/home/me/${esc('110000')}`, escape: false }]);
+  it('are all marked, whatever they stand for, and never turned back into characters', () => {
+    // In the engine's text a backslash and u{ always start an escape.
+    for (const code of ['41', '200D', 'FEFF', '2028', '2029', '115F', '1160', '3164', 'FFA0', '2800', '301', 'E0041', 'D800', 'DFFF', 'DC80', '5C']) {
+      expect(displayPath(`/home/me/a${esc(code)}b`).pieces).toEqual([
+        { text: '/home/me/a', escape: false },
+        { text: esc(code), escape: true },
+        { text: 'b', escape: false },
+      ]);
+    }
+  });
+
+  it('keep a name with an unpaired surrogate apart from every other name', () => {
+    setPathStyle('windows');
+    const fromEngine = `C:/x/bad${esc('D800')}name.txt`;
+    expect(displayPath(fromEngine).pieces).toEqual([
+      { text: `C:${BS}x${BS}bad`, escape: false },
+      { text: esc('D800'), escape: true },
+      { text: 'name.txt', escape: false },
+    ]);
+    expect(displayPathText(fromEngine)).not.toBe(displayPathText(`C:/x/bad${esc('DC00')}name.txt`));
   });
 
   it('count as one character when a path is cut', () => {
@@ -307,6 +355,33 @@ describe('escapes the engine already wrote into a path', () => {
     expect(nativePathsIn(`Delete C:/a/${'x'.repeat(5)}\u{2026}/z.txt`, [`C:/a/${'x'.repeat(5)}\u{2026}/z.txt (shortened: 900 characters in full)`])).toBe(
       `Delete C:${BS}a${BS}${'x'.repeat(5)}\u{2026}${BS}z.txt`,
     );
+  });
+});
+
+describe('paths that did not come from the engine', () => {
+  const BS = String.fromCharCode(92);
+  const esc = (hexDigits: string): string => `${BS}u{${hexDigits}}`;
+
+  afterEach(() => {
+    setPathStyle('posix');
+  });
+
+  it('are put in the form the engine shows paths, escaped the same way', () => {
+    setPathStyle('windows');
+    const lone = String.fromCharCode(0xdc00);
+    expect(shownPath(`C:${BS}Users${BS}me${BS}a${lone}b\u{202E}c`)).toBe(`C:/Users/me/a${esc('DC00')}b${esc('202E')}c`);
+    // On Windows a backslash is a separator, never part of a name.
+    expect(shownPath(`C:${BS}u{41}`)).toBe('C:/u{41}');
+    expect(displayPath(shownPath(`C:${BS}u{41}`)).pieces).toEqual([{ text: `C:${BS}u{41}`, escape: false }]);
+    setPathStyle('posix');
+    // Elsewhere it is part of the name, and is escaped before u{.
+    expect(shownPath(`/home/me/a${BS}u{41}`)).toBe(`/home/me/a${esc('5C')}u{41}`);
+  });
+
+  it('are found in engine prose in the form the engine writes them', () => {
+    setPathStyle('windows');
+    const raw = `C:${BS}Users${BS}me${BS}l\u{200B}og`;
+    expect(nativePathsIn(`Grant C:/Users/me/l${esc('200B')}og now`, [raw])).toBe(`Grant C:${BS}Users${BS}me${BS}l${esc('200B')}og now`);
   });
 });
 

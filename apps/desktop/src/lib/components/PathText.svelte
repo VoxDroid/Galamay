@@ -4,13 +4,15 @@
   // characters as marked escapes, and cut in the middle when long so both
   // the start and the file name stay in view. Nothing is hidden for good:
   // "Show all" reveals the whole path, wrapped. A path the engine already
-  // shortened says so, with its full length.
-  import { charCount, displayPath, plural, splitShortened } from '../text.ts';
+  // shortened says so, with its full length. A path that did not come from
+  // the engine (`raw`: the data folder, a folder the user typed) is first
+  // put in the form the engine shows paths, so it is escaped the same way.
+  import { charCount, displayPath, plural, shownPath, splitShortened } from '../text.ts';
 
-  let { value, max = 64 }: { value: string; max?: number } = $props();
+  let { value, max = 64, raw = false }: { value: string; max?: number; raw?: boolean } = $props();
 
   let whole = $state(false);
-  const split = $derived(splitShortened(value));
+  const split = $derived(raw ? { path: shownPath(value), fullLength: null } : splitShortened(value));
   const full = $derived(displayPath(split.path));
   const cut = $derived(displayPath(split.path, max));
   const shown = $derived(whole || !cut.cut ? full.pieces : cut.pieces);

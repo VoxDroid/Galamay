@@ -13,7 +13,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use galamay_desktop::core::{AppCore, CoreOptions};
 use galamay_desktop::model::UiEvent;
 use galamay_engine::{Access, EngineEvent};
-use galamay_protocol::auth::{self, Label};
+use galamay_protocol::auth::{self, Label, Party, Role};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpStream;
@@ -26,25 +26,31 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 pub const ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 pub const WAIT: Duration = Duration::from_secs(20);
 
-/// 32 fresh random bytes, for a nonce.
+/// A fresh random nonce, as the extension makes one.
 pub fn nonce() -> [u8; 32] {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let mut out = [0u8; 32];
-    for chunk in out.chunks_mut(8) {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        );
-        chunk.copy_from_slice(&h.finish().to_le_bytes());
-    }
-    out
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).unwrap();
+    b
+}
+
+/// 64 random bytes for a CPace scalar, as the extension draws them.
+pub fn seed() -> [u8; 64] {
+    let mut b = [0u8; 64];
+    getrandom::fill(&mut b).unwrap();
+    b
+}
+
+/// base64url text of 32 bytes.
+pub fn b64(b: &[u8; 32]) -> String {
+    auth::encode_b64(b)
 }
 
 fn raw32(v: &Value) -> [u8; 32] {
     auth::decode_b64(v.as_str().unwrap()).unwrap()
+}
+
+fn raw64(v: &Value) -> [u8; 64] {
+    auth::decode_b64_exact::<64>(v.as_str().unwrap()).unwrap()
 }
 
 pub fn fwd(p: &Path) -> String {
@@ -65,7 +71,8 @@ pub struct Env {
     pub root: TempDir,
     pub core: Arc<AppCore>,
     pub events: broadcast::Receiver<UiEvent>,
-    pub token: Option<String>,
+    /// The link key `K` from pairing.
+    pub link_key: Option<[u8; 32]>,
 }
 
 impl Env {
@@ -80,7 +87,7 @@ impl Env {
             root,
             core,
             events,
-            token: None,
+            link_key: None,
         }
     }
 
@@ -105,25 +112,25 @@ impl Env {
     }
 
     /// Pairs a new client with a fresh code from the app (section 2);
-    /// returns the token.
-    pub async fn pair(&mut self) -> String {
+    /// returns the link key.
+    pub async fn pair(&mut self) -> [u8; 32] {
         let code = self.core.start_pairing().await.unwrap().code;
         let port = self.port().await;
         let mut c = Client::connect(port).await;
-        let token = c.pair(port, &code).await;
-        self.token = Some(token.clone());
-        token
+        let key = c.pair(port, &code).await;
+        self.link_key = Some(key);
+        key
     }
 
     /// An authenticated session, pairing first if needed.
     pub async fn session(&mut self) -> Client {
-        let token = match &self.token {
-            Some(t) => t.clone(),
+        let key = match self.link_key {
+            Some(t) => t,
             None => self.pair().await,
         };
         let port = self.port().await;
         let mut c = Client::connect(port).await;
-        c.hello(port, &token).await;
+        c.hello(port, &key).await;
         c
     }
 
@@ -193,7 +200,7 @@ impl Client {
     pub async fn send(&mut self, mut v: Value) -> String {
         self.n += 1;
         let obj = v.as_object_mut().unwrap();
-        obj.entry("v").or_insert(json!(2));
+        obj.entry("v").or_insert(json!(3));
         let id = obj
             .entry("id")
             .or_insert_with(|| json!(format!("x{}", self.n)))
@@ -236,55 +243,61 @@ impl Client {
         self.expect(id, |v| v["re"] == id).await
     }
 
-    /// The pairing exchange (section 2); checks the engine's proof of the
-    /// code before taking the token.
-    pub async fn pair(&mut self, port: u16, code: &str) -> String {
+    /// The pairing exchange up to the engine's `pair_reply` (section 2):
+    /// `pair`, then the extension's CPace share after a `pair_challenge`.
+    pub async fn pair_to_reply(&mut self, port: u16, code: &str) -> (Party, Value) {
         let ne = nonce();
-        let id = self
-            .send(json!({"type": "pair", "nonce": auth::encode_b64(&ne)}))
-            .await;
+        let id = self.send(json!({"type": "pair", "nonce": b64(&ne)})).await;
         let ch = self.answer_to(&id).await;
         assert_eq!(ch["type"], "pair_challenge", "{ch}");
         let ng = raw32(&ch["nonce"]);
-        let key = auth::code_key(code);
-        let proof = auth::proof(&key, Label::PairExtension, port, &ne, &ng);
+        let party = Party::new(Role::Extension, code, ORIGIN, port, &ne, &ng, &seed()).unwrap();
         let id = self
-            .send(json!({"type": "pair_proof", "proof": auth::encode_b64(&proof)}))
+            .send(json!({"type": "pair_share", "share": b64(&party.share())}))
+            .await;
+        let reply = self.answer_to(&id).await;
+        assert_eq!(reply["type"], "pair_reply", "{reply}");
+        (party, reply)
+    }
+
+    /// The pairing exchange as the extension runs it (section 2): the tag
+    /// `Ta` after checking the engine's share, and the link key kept only if
+    /// the engine's tag `Tb` is right.
+    pub async fn pair(&mut self, port: u16, code: &str) -> [u8; 32] {
+        let (party, reply) = self.pair_to_reply(port, code).await;
+        let keys = party
+            .finish(&raw32(&reply["share"]))
+            .expect("the engine's share is valid");
+        let id = self
+            .send(json!({"type": "pair_confirm", "confirm": auth::encode_b64(&keys.ta)}))
             .await;
         let paired = self.answer_to(&id).await;
         assert_eq!(paired["type"], "paired", "{paired}");
-        assert!(auth::verify(
-            &key,
-            Label::PairEngine,
-            port,
-            &ne,
-            &ng,
-            &raw32(&paired["proof"])
-        ));
-        paired["token"].as_str().unwrap().to_owned()
+        assert!(keys.check_peer_tag(&raw64(&paired["confirm"])));
+        keys.link_key
     }
 
-    /// The session exchange (section 2); returns the `welcome`.
-    pub async fn hello(&mut self, port: u16, token: &str) -> Value {
+    /// The session exchange (section 2) with the link key; returns the
+    /// `welcome`.
+    pub async fn hello(&mut self, port: u16, key: &[u8; 32]) -> Value {
         let ne = nonce();
         let id = self
-            .send(json!({"type": "hello", "nonce": auth::encode_b64(&ne), "ext_version": "1.2.3"}))
+            .send(json!({"type": "hello", "nonce": b64(&ne), "ext_version": "1.2.3"}))
             .await;
         let ch = self.answer_to(&id).await;
         assert_eq!(ch["type"], "challenge", "{ch}");
         let ng = raw32(&ch["nonce"]);
-        let key = auth::link_key(token);
         assert!(auth::verify(
-            &key,
+            key,
             Label::LinkEngine,
             port,
             &ne,
             &ng,
             &raw32(&ch["proof"])
         ));
-        let proof = auth::proof(&key, Label::LinkExtension, port, &ne, &ng);
+        let proof = auth::proof(key, Label::LinkExtension, port, &ne, &ng);
         let id = self
-            .send(json!({"type": "prove", "proof": auth::encode_b64(&proof)}))
+            .send(json!({"type": "prove", "proof": b64(&proof)}))
             .await;
         let w = self.answer_to(&id).await;
         assert_eq!(w["type"], "welcome", "{w}");

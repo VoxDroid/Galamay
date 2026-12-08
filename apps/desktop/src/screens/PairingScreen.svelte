@@ -74,6 +74,10 @@
         <p class="sm" data-testid="pairing-left">
           Works once, for <span class="mono strong">{countdown(left)}</span> more.
         </p>
+        <p class="sm muted" data-testid="pairing-tries">
+          After five tries that were wrong or not finished, the code stops working even if time is left. Then get a
+          new code.
+        </p>
       </div>
       <div class="actions">
         <button type="button" class="btn btn-outline" disabled={app.busy.has('pairing')} onclick={cancel}>Cancel pairing</button>
@@ -115,12 +119,15 @@
         <p class="strong"><SafeText value={app.pairingClosedReason} max={200} oneLine /></p>
         <p class="muted">Start pairing again to get a new code.</p>
       {:else}
-        <p>No browser is paired yet.</p>
+        <p>No browser is paired.</p>
       {/if}
       <ol class="how muted">
         <li>Install the Galamay extension in Chrome or Edge.</li>
         <li>Press Start pairing. A six-digit code appears here.</li>
-        <li>Open the Galamay side panel in the browser and type the code. It works once and for two minutes.</li>
+        <li>
+          Open the Galamay side panel in the browser and type the code. It works once, for two minutes and at most
+          five tries.
+        </li>
       </ol>
     </div>
     <div>

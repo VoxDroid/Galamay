@@ -1192,6 +1192,7 @@ dependencies = [
  "futures-util",
  "galamay-engine",
  "galamay-protocol",
+ "getrandom 0.4.4",
  "serde",
  "serde_json",
  "tauri",

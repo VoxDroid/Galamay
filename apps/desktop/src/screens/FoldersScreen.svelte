@@ -123,7 +123,7 @@
   {#if pending}
     <div class="grant raised reach" data-testid="grant-panel">
       <p class="lg">Grant this folder to Galamay?</p>
-      <PathText value={pending.path} max={70} />
+      <PathText value={pending.path} max={70} raw />
       <fieldset class="choices">
         <legend class="strong">How much access?</legend>
         <label class="choice">

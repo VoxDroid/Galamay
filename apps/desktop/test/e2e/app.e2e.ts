@@ -20,9 +20,11 @@ import {
   engineApprovals,
   fwd,
   groupFor,
+  hasNameWithUnpairedSurrogate,
   heldDecisions,
   holdApprovalRefresh,
   releaseApprovalRefresh,
+  removeTree,
   rowFor,
   launch,
   shots,
@@ -32,6 +34,7 @@ import {
   textOf,
   until,
   untilText,
+  writeFileWithUnpairedSurrogate,
   type App,
   type Browser,
 } from './harness.ts';
@@ -48,7 +51,7 @@ describe('Galamay, from first start to undo', () => {
   let app: App;
   let b: Browser;
   let ext: Extension;
-  let token = '';
+  let linkKey: Uint8Array = new Uint8Array(0);
   let port = 0;
   const at = (rel: string): string => `${fwd(dirs.root)}/${rel}`;
 
@@ -60,7 +63,7 @@ describe('Galamay, from first start to undo', () => {
 
   async function reconnect(): Promise<void> {
     ext = await Extension.connect(port);
-    await ext.hello(token);
+    await ext.hello(linkKey);
   }
 
   beforeAll(async () => {
@@ -103,7 +106,7 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '06-pairing-code');
 
     const pairing = await Extension.connect(port);
-    token = await pairing.pair(code);
+    linkKey = await pairing.pair(code);
     await pairing.close();
     await reconnect();
 
@@ -235,6 +238,46 @@ describe('Galamay, from first start to undo', () => {
     expect(existsSync(path.join(old, '2019', 'summer', 'boat.jpg'))).toBe(true);
   });
 
+  it('marks every hidden part of a name, a part that is not valid Unicode too', async () => {
+    const odd = path.join(dirs.root, 'odd-names');
+    mkdirSync(odd);
+    // A real file whose name holds an unpaired surrogate, which Windows
+    // allows; next to it the name it would turn into if it were cleaned up.
+    writeFileWithUnpairedSurrogate(odd, 'bad', 'name.txt');
+    expect(hasNameWithUnpairedSurrogate(odd)).toBe(true);
+    writeFileSync(path.join(odd, 'bad\u{FFFD}name.txt'), 'x');
+    // A blank-looking letter, a joiner, and five combining marks in a row.
+    writeFileSync(path.join(odd, 'blank\u{3164}.txt'), 'x');
+    writeFileSync(path.join(odd, 'join\u{200D}er.txt'), 'x');
+    writeFileSync(path.join(odd, 'e\u{301}\u{302}\u{303}\u{304}\u{305}.txt'), 'x');
+    try {
+      await chat(13, 'Remove the odd names folder');
+      ext.calls(13, 1, [{ id: 'c1', tool: 'fs.delete', args: { path: at('odd-names') } }]);
+      await tab(b, 'approvals');
+      const g = await groupFor(b, 'Remove the odd names');
+      const card = g.$('[data-call="c1"]');
+      await card.$('[data-testid="contents-counts"]').waitForExist({ timeout: WAIT });
+      expect(await card.$('[data-testid="contents-counts"]').getText()).toMatch(/^5 files and 0 folders/);
+      const sample = await card.$('[data-testid="contents-sample"]').getText();
+      expect(sample).toContain('bad\\u{D800}name.txt');
+      expect(sample).toContain('bad\u{FFFD}name.txt');
+      expect(sample).toContain('blank\\u{3164}.txt');
+      expect(sample).toContain('join\\u{200D}er.txt');
+      expect(sample).toContain('e\u{301}\u{302}\u{303}\\u{304}\\u{305}.txt');
+      const marked = await card.$$('[data-testid="contents-sample"] .esc');
+      const escapes: string[] = [];
+      for (const m of marked) escapes.push(await m.getText());
+      expect(escapes.sort()).toEqual(['\\u{200D}', '\\u{304}', '\\u{305}', '\\u{3164}', '\\u{D800}']);
+      await card.$('[data-testid="contents-sample"]').scrollIntoView({ block: 'center' });
+      await shots(b, '17c-approvals-unpaired-surrogate');
+      await answer(b, g, 'c1', 'deny');
+      expect(await ext.deliverNext(13)).toContain('status=denied');
+      expect(hasNameWithUnpairedSurrogate(odd)).toBe(true);
+    } finally {
+      removeTree(odd);
+    }
+  });
+
   it('shows hostile names, long paths and markup as plain text', async () => {
     const folders = 'a-long-folder-name-for-testing/'.repeat(6);
     mkdirSync(path.join(dirs.root, folders), { recursive: true });
@@ -356,7 +399,7 @@ describe('Galamay, from first start to undo', () => {
     expect(await g.$('[data-call="c1"]').getText()).toContain('summary-old.txt');
 
     // The user allows what is on screen: the engine sees the old preview
-    // token and decides nothing.
+    // and decides nothing.
     expect(await oldAllow.isEnabled()).toBe(true);
     await oldAllow.click();
     await until('the answer to come back', async () => (await heldDecisions(b)) === 1);
@@ -562,10 +605,10 @@ describe('History after the app restarts', () => {
     await clickTestId(b, 'start-pairing');
     const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
     const pairing = await Extension.connect(port);
-    const token = await pairing.pair(code);
+    const linkKey = await pairing.pair(code);
     await pairing.close();
     const ext = await Extension.connect(port);
-    await ext.hello(token);
+    await ext.hello(linkKey);
     await tab(b, 'folders');
     await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
     await clickTestId(b, 'typed-next');
@@ -627,8 +670,11 @@ describe('Data from an earlier version', () => {
 
   beforeAll(async () => {
     mkdirSync(dirs.data, { recursive: true });
-    // A pairing record of the first link version.
-    writeFileSync(path.join(dirs.data, 'pairing.json'), JSON.stringify({ version: 1, origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', token_hash: 'AAAA' }));
+    // A pairing record of the second link version, which cannot be carried over.
+    writeFileSync(
+      path.join(dirs.data, 'pairing.json'),
+      JSON.stringify({ version: 2, origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', link_key: 'ab'.repeat(32) }),
+    );
     app = await launch(dirs.data);
   });
 
@@ -640,8 +686,13 @@ describe('Data from an earlier version', () => {
   it('asks to pair again', async () => {
     const b = app.browser;
     await untilText(b, 'status-headline', 'Pair your browser to begin.');
+    expect(await textOf(b, 'notices')).toContain('paired with an earlier version of Galamay');
     expect(await textOf(b, 'notices')).toContain('Pair the extension again');
     await shots(b, '29-status-pair-again');
+    await tab(b, 'pairing');
+    await byTestId(b, 'start-pairing');
+    expect(await b.$('main').getText()).toContain('No browser is paired.');
+    await shots(b, '29b-pairing-pair-again');
   });
 });
 

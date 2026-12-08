@@ -214,6 +214,37 @@ async fn cancel_pairing_voids_the_code() {
     env.stop().await;
 }
 
+/// Five exchanges that were started and never finished use up the code
+/// (protocol section 2). The engine tells the window when an extension next
+/// tries the code: the code then leaves the window, with the engine's
+/// reason. (Until then the engine's status still lists the code.)
+#[tokio::test(flavor = "multi_thread")]
+async fn five_unfinished_pairings_void_the_code() {
+    let mut env = Env::new().await;
+    let view = env.core.start_pairing().await.unwrap();
+    let port = env.port().await;
+    for _ in 0..5 {
+        let mut c = Client::connect(port).await;
+        let _ = c.pair_to_reply(port, &view.code).await;
+        drop(c);
+    }
+    let mut c = Client::connect(port).await;
+    let nonce = galamay_protocol::auth::encode_b64(&common::nonce());
+    let id = c.send(json!({"type": "pair", "nonce": nonce})).await;
+    let e = c.answer_to(&id).await;
+    assert_eq!(e["type"], "error", "{e}");
+    assert_eq!(e["code"], "pairing_closed", "{e}");
+    let EngineEvent::PairingClosed { reason } = env
+        .engine_event(|e| matches!(e, EngineEvent::PairingClosed { .. }))
+        .await
+    else {
+        unreachable!()
+    };
+    assert!(!reason.is_empty());
+    until(async || env.core.status().await.unwrap().pairing.is_none()).await;
+    env.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rapid_unpair_clicks_unpair_once() {
     let mut env = Env::new().await;
@@ -804,25 +835,34 @@ async fn the_path_style_comes_from_the_engine() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pairing_from_the_first_link_version_asks_to_pair_again() {
-    let d = tempfile::tempdir().unwrap();
-    std::fs::write(
-        d.path().join(PAIRING_FILE),
-        serde_json::to_vec(&json!({"version": 1, "origin": ORIGIN, "token_hash": "AAAA"})).unwrap(),
-    )
-    .unwrap();
-    let core = core_at(d.path());
-    core.start().await.unwrap();
-    let s = core.snapshot().await;
-    assert!(s.status.unwrap().paired_origin.is_none(), "not paired");
-    assert!(
-        s.warnings
-            .iter()
-            .any(|w| w.contains("Pair the extension again")),
-        "{:?}",
-        s.warnings
-    );
-    core.shutdown().await;
+async fn a_pairing_from_an_earlier_link_version_asks_to_pair_again() {
+    for old in [
+        json!({"version": 1, "origin": ORIGIN, "token_sha256": "ab".repeat(32)}),
+        json!({"version": 2, "origin": ORIGIN, "link_key": "ab".repeat(32)}),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join(PAIRING_FILE),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        let core = core_at(d.path());
+        core.start().await.unwrap();
+        let s = core.snapshot().await;
+        assert!(
+            s.status.unwrap().paired_origin.is_none(),
+            "not paired: {old}"
+        );
+        assert!(
+            s.warnings
+                .iter()
+                .any(|w| w.contains("earlier version of Galamay")
+                    && w.contains("Pair the extension again")),
+            "{old}: {:?}",
+            s.warnings
+        );
+        core.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

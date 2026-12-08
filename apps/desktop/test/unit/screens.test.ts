@@ -741,6 +741,45 @@ describe('Paths on Windows', () => {
     expect(step).toContain(`Write ${win('C:/Users/me/notes.txt')} (6 bytes)`);
     expect(step).not.toContain('C:/');
   });
+
+  it("shows a step's text with backslashes in the paths its card names, shortened ones too", async () => {
+    vi.useRealTimers();
+    const { app, backend } = await started(snapshot({ path_style: 'windows', history: [row({ task: T1 })] }));
+    const short = `C:/Users/me/${'a'.repeat(200)}\u{2026}${'b'.repeat(200)}/final.txt`;
+    backend.journal.mockResolvedValue([
+      entry({ step: 1, call_id: 'c1', summary: `Delete ${short}`, paths: [`C:/Users/me/${'a'.repeat(400)}/${'b'.repeat(400)}/final.txt`] }),
+    ]);
+    const { target } = render(HistoryScreen, { app });
+    click(target.querySelector('.row-btn') as HTMLElement);
+    await settle();
+    // The journal names the whole path; the text names it as the preview showed it.
+    expect(byTestId(target, 'step').querySelector('.summary')?.textContent).toContain('C:/');
+    backend.emit({
+      kind: 'engine',
+      event: {
+        event: 'cards',
+        task: T1,
+        tab: 1,
+        cards: [{ id: `${T1}:1:c1`, call_id: 'c1', summary: `Delete ${short}`, paths: [`${short} (shortened: 818 characters in full)`] }],
+      },
+    });
+    await settle();
+    const summary = byTestId(target, 'step').querySelector('.summary')?.textContent ?? '';
+    expect(summary).toContain(`Delete ${win('C:/Users/me/')}`);
+    expect(summary).not.toContain('C:/');
+  });
+
+  it('shows a folder the user typed escaped and marked as the engine would show it', async () => {
+    const { app } = await started(snapshot({ path_style: 'windows' }));
+    const { target } = render(FoldersScreen, { app });
+    const input = byTestId<HTMLInputElement>(target, 'typed-path');
+    input.value = `D:/Work/a${String.fromCharCode(0xd800)}b\u{202E}c`;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    click(byTestId(target, 'typed-next'));
+    const path = byTestId(byTestId(target, 'grant-panel'), 'path');
+    expect(path.textContent).toBe(`${win('D:/Work/a')}\\u{D800}b\\u{202E}c`);
+    expect(Array.from(path.querySelectorAll('.esc'), (e) => e.textContent)).toEqual(['\\u{D800}', '\\u{202E}']);
+  });
 });
 
 describe('Trying again after a failed start', () => {

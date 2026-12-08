@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppFailure } from '../../src/lib/backend.ts';
-import { AppState, MAX_NOTICES, REFRESH_DELAY_MS } from '../../src/lib/state.svelte.ts';
+import { AppState, MAX_CARD_PATHS_KEPT, MAX_NOTICES, REFRESH_DELAY_MS } from '../../src/lib/state.svelte.ts';
 import { approval, entry, fakeBackend, preview, row, scope, snapshot, started, status } from './helpers.ts';
 
 beforeEach(() => {
@@ -149,6 +149,20 @@ describe('events keep the state current', () => {
     backend.emit({ kind: 'engine', event: { event: 'cards', task: 't0000000000000001', tab: 1, cards: [] } });
     await vi.advanceTimersByTimeAsync(REFRESH_DELAY_MS + 1);
     expect(backend.journal).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the paths of each call's card, and only the newest cards", async () => {
+    const { app, backend } = await started(snapshot({ history: [row()] }));
+    const card = (n: number, paths: string[] | null = null) => ({ id: `t1:${String(n)}:c${String(n)}`, call_id: `c${String(n)}`, summary: 's', paths });
+    backend.emit({ kind: 'engine', event: { event: 'cards', task: 't1', tab: 1, cards: [card(1), card(2, ['C:/a.txt', 'C:/b.txt']), card(3, null)] } });
+    expect(app.stepPaths('t1', 2, 'c2')).toEqual(['C:/a.txt', 'C:/b.txt']);
+    expect(app.stepPaths('t1', 1, 'c1')).toEqual([]);
+    expect(app.stepPaths('t1', 3, 'c3')).toEqual([]);
+    const many = Array.from({ length: MAX_CARD_PATHS_KEPT + 5 }, (_, i) => card(i + 10, [`C:/f${String(i)}`]));
+    backend.emit({ kind: 'engine', event: { event: 'cards', task: 't1', tab: 1, cards: many } });
+    expect(Object.keys(app.cardPaths)).toHaveLength(MAX_CARD_PATHS_KEPT);
+    expect(app.stepPaths('t1', 2, 'c2')).toEqual([]);
+    expect(app.stepPaths('t1', MAX_CARD_PATHS_KEPT + 14, `c${String(MAX_CARD_PATHS_KEPT + 14)}`)).toEqual([`C:/f${String(MAX_CARD_PATHS_KEPT + 4)}`]);
   });
 
   it('records a journal that cannot be read', async () => {

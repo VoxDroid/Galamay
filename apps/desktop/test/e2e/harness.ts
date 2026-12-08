@@ -3,7 +3,7 @@
 // client, as the engine's own tests do.
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { remote } from 'webdriverio';
 import WebSocket from 'ws';
 import { appPath, edgeDriverPath, tauriDriverPath, webview2Version } from '../../scripts/e2e-setup.ts';
+import { ExtensionParty, b64, sessionProof, unb64 } from './cpace.ts';
 
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SHOTS = path.join(APP_DIR, 'test', 'screenshots');
@@ -93,6 +94,42 @@ export function tempDirs(): { data: string; root: string; cleanup: () => void } 
       }
     },
   };
+}
+
+/**
+ * Runs a PowerShell script with `GALAMAY_E2E_DIR` set to `dir`. For names
+ * Node cannot write or remove: it turns an unpaired surrogate into U+FFFD.
+ */
+function powershell(dir: string, script: string): void {
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env: { ...process.env, GALAMAY_E2E_DIR: dir },
+    stdio: 'pipe',
+  });
+}
+
+/**
+ * Creates a file in `dir` named `before`, an unpaired surrogate (U+D800)
+ * and `after`, as a name that is not valid Unicode can be on Windows. The
+ * script itself holds only ASCII.
+ */
+export function writeFileWithUnpairedSurrogate(dir: string, before: string, after: string): void {
+  if (!/^[\w.-]*$/.test(before + after)) throw new Error('plain names only');
+  powershell(dir, `[System.IO.File]::WriteAllText((Join-Path $env:GALAMAY_E2E_DIR ('${before}' + [char]0xD800 + '${after}')), 'x')`);
+}
+
+/** Whether `dir` holds a file whose name has an unpaired surrogate. */
+export function hasNameWithUnpairedSurrogate(dir: string): boolean {
+  const out = execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', '@([System.IO.Directory]::GetFiles($env:GALAMAY_E2E_DIR) | Where-Object { $_.Contains([char]0xD800) }).Count'],
+    { env: { ...process.env, GALAMAY_E2E_DIR: dir }, encoding: 'utf8' },
+  );
+  return out.trim() !== '0';
+}
+
+/** Removes a folder and everything in it, whatever the names. */
+export function removeTree(dir: string): void {
+  powershell(dir, '[System.IO.Directory]::Delete($env:GALAMAY_E2E_DIR, $true)');
 }
 
 export interface App {
@@ -330,26 +367,9 @@ export async function enginePort(browser: Browser): Promise<number> {
 
 type Json = Record<string, unknown>;
 
-/** The browser extension's side of the link. */
-/** SHA-256 of a label, a zero byte and a secret (protocol section 2). */
-function keyOf(label: string, secret: string): Buffer {
-  return createHash('sha256')
-    .update(Buffer.concat([Buffer.from(label, 'ascii'), Buffer.from([0]), Buffer.from(secret, 'ascii')]))
-    .digest();
-}
-
-/** A proof: HMAC-SHA-256 over the label, a zero byte, the port and both nonces. */
-function proofOf(key: Buffer, label: string, port: number, ne: Buffer, ng: Buffer): Buffer {
-  const p = Buffer.alloc(2);
-  p.writeUInt16BE(port);
-  return createHmac('sha256', key)
-    .update(Buffer.concat([Buffer.from(label, 'ascii'), Buffer.from([0]), p, ne, ng]))
-    .digest();
-}
-
-function raw32(v: unknown): Buffer {
-  const b = Buffer.from(String(v), 'base64url');
-  if (b.length !== 32) throw new Error('not 32 bytes');
+function raw(v: unknown, len: number): Uint8Array {
+  const b = unb64(v);
+  if (b.length !== len) throw new Error(`not ${String(len)} bytes`);
   return b;
 }
 
@@ -470,7 +490,7 @@ export class Extension {
   send(m: Json): string {
     this.n += 1;
     const id = typeof m['id'] === 'string' ? m['id'] : `e${String(this.n)}`;
-    this.ws.send(JSON.stringify({ v: 2, id, ...m }));
+    this.ws.send(JSON.stringify({ v: 3, id, ...m }));
     return id;
   }
 
@@ -498,35 +518,35 @@ export class Extension {
     return this.expect(`answer to ${id}`, (x) => x['re'] === id);
   }
 
-  /** Pairs with a code; the token is taken only if the engine proves the code too. */
-  async pair(code: string): Promise<string> {
-    const ne = randomBytes(32);
-    const ch = await this.answerTo(this.send({ type: 'pair', nonce: ne.toString('base64url') }));
+  /**
+   * The pairing exchange with a code (protocol section 2): `pair`, the
+   * extension's CPace share after the `pair_challenge`, its tag after the
+   * engine's share, and the link key kept only if the engine's tag is right.
+   */
+  async pair(code: string): Promise<Uint8Array> {
+    const ne = new Uint8Array(randomBytes(32));
+    const ch = await this.answerTo(this.send({ type: 'pair', nonce: b64(ne) }));
     if (ch['type'] !== 'pair_challenge') throw new Error(`pairing refused: ${JSON.stringify(ch)}`);
-    const ng = raw32(ch['nonce']);
-    const key = keyOf('galamay pairing code v2', code);
-    const proof = proofOf(key, 'galamay pair extension v2', this.port, ne, ng);
-    const m = await this.answerTo(this.send({ type: 'pair_proof', proof: proof.toString('base64url') }));
+    const party = new ExtensionParty(code, ORIGIN, this.port, ne, raw(ch['nonce'], 32));
+    const reply = await this.answerTo(this.send({ type: 'pair_share', share: b64(party.share) }));
+    if (reply['type'] !== 'pair_reply') throw new Error(`pairing refused: ${JSON.stringify(reply)}`);
+    const keys = party.finish(raw(reply['share'], 32));
+    const m = await this.answerTo(this.send({ type: 'pair_confirm', confirm: b64(keys.ta) }));
     if (m['type'] !== 'paired') throw new Error(`pairing refused: ${JSON.stringify(m)}`);
-    if (!timingSafeEqual(raw32(m['proof']), proofOf(key, 'galamay pair engine v2', this.port, ne, ng))) {
-      throw new Error('the engine did not prove the code');
-    }
-    return String(m['token']);
+    if (!timingSafeEqual(raw(m['confirm'], 64), keys.tb)) throw new Error('the engine did not confirm the code');
+    return keys.linkKey;
   }
 
-  /** Opens a session with the token from pairing. */
-  async hello(token: string): Promise<void> {
-    const ne = randomBytes(32);
-    const ch = await this.answerTo(this.send({ type: 'hello', nonce: ne.toString('base64url'), ext_version: '0.1.0-test' }));
+  /** Opens a session with the link key from pairing. */
+  async hello(key: Uint8Array): Promise<void> {
+    const ne = new Uint8Array(randomBytes(32));
+    const ch = await this.answerTo(this.send({ type: 'hello', nonce: b64(ne), ext_version: '0.1.0-test' }));
     if (ch['type'] !== 'challenge') throw new Error(`session refused: ${JSON.stringify(ch)}`);
-    const ng = raw32(ch['nonce']);
-    const key = keyOf('galamay link key v2', token);
-    if (!timingSafeEqual(raw32(ch['proof']), proofOf(key, 'galamay link engine v2', this.port, ne, ng))) {
-      throw new Error('the engine did not prove the token');
+    const ng = raw(ch['nonce'], 32);
+    if (!timingSafeEqual(raw(ch['proof'], 32), sessionProof(key, 'galamay link engine v2', this.port, ne, ng))) {
+      throw new Error('the engine did not prove the link key');
     }
-    const w = await this.answerTo(
-      this.send({ type: 'prove', proof: proofOf(key, 'galamay link extension v2', this.port, ne, ng).toString('base64url') }),
-    );
+    const w = await this.answerTo(this.send({ type: 'prove', proof: b64(sessionProof(key, 'galamay link extension v2', this.port, ne, ng)) }));
     if (w['type'] !== 'welcome') throw new Error(`session refused: ${JSON.stringify(w)}`);
   }
 
