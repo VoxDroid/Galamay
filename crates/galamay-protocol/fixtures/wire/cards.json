@@ -6,7 +6,7 @@
   "task": "t1",
   "cards": [
     {
-      "id": "t1:c1",
+      "id": "t1:3:c1",
       "call_id": "c1",
       "tool": "fs.move",
       "summary": "Move 214 files into ~/Downloads/Images",
@@ -16,7 +16,7 @@
       "raw": "{\"id\":\"c1\",\"tool\":\"fs.move\",\"args\":{\"from\":\"C:/Users/me/Downloads/IMG_0001.jpg\",\"to\":\"C:/Users/me/Downloads/Images/IMG_0001.jpg\"}}"
     },
     {
-      "id": "t1:c2",
+      "id": "t1:3:c2",
       "call_id": "c2",
       "tool": "fs.read",
       "summary": "Read notes.txt",
@@ -26,11 +26,11 @@
       "raw": "{\"id\":\"c2\",\"tool\":\"fs.read\",\"args\":{\"path\":\"C:/Users/me/notes.txt\"}}"
     },
     {
-      "id": "t1:c3",
+      "id": "t1:3:c3",
       "call_id": "c3",
       "tool": "fs.stat",
       "summary": "Check report.pdf",
-      "status": "waiting",
+      "status": "skipped",
       "reversible": false
     }
   ]

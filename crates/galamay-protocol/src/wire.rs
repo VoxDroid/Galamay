@@ -215,6 +215,8 @@ pub enum CardStatus {
     Blocked,
     /// The user said no.
     Denied,
+    /// Not run because an earlier call in the same batch did not succeed.
+    Skipped,
     /// Undone.
     Undone,
 }
@@ -287,13 +289,17 @@ pub enum Risk {
     Overwrite,
 }
 
-/// Operation of an effect (section 3, `CallPreview.effects[].op`).
-///
-/// The spec shows only `move`. The other values are the operations of
-/// section 8 ("What is saved per operation").
+/// Operation of an effect (section 3, `CallPreview.effects[].op`). A closed
+/// list: any other value rejects the whole message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectOp {
+    /// List a folder.
+    List,
+    /// Read the metadata of one entry.
+    Stat,
+    /// Read a file.
+    Read,
     /// Create a folder.
     Mkdir,
     /// Write a new file.
@@ -310,8 +316,11 @@ pub enum EffectOp {
 
 /// One effect of a call (section 3, `CallPreview.effects[]`).
 ///
-/// `move` and `copy` use `from` and `to`; the other operations use `path`.
+/// `copy` and `move` carry `from` and `to`; every other operation carries
+/// `path`. Decoding rejects an effect whose fields do not fit its operation:
+/// a missing field, or a field that belongs to the other shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "EffectFields")]
 pub struct Effect {
     /// The operation.
     pub op: EffectOp,
@@ -324,6 +333,49 @@ pub struct Effect {
     /// The target, for `move` and `copy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+}
+
+/// The fields of an effect as they arrive, before the shape check.
+#[derive(Deserialize)]
+struct EffectFields {
+    op: EffectOp,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+}
+
+impl TryFrom<EffectFields> for Effect {
+    type Error = String;
+
+    fn try_from(e: EffectFields) -> Result<Self, Self::Error> {
+        let two_paths = matches!(e.op, EffectOp::Copy | EffectOp::Move);
+        let fits = if two_paths {
+            e.from.is_some() && e.to.is_some() && e.path.is_none()
+        } else {
+            e.path.is_some() && e.from.is_none() && e.to.is_none()
+        };
+        if !fits {
+            let op = serde_json::to_value(e.op)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let want = if two_paths {
+                "`from` and `to` and no `path`"
+            } else {
+                "`path` and no `from` or `to`"
+            };
+            return Err(format!("an effect with op `{op}` must carry {want}"));
+        }
+        Ok(Effect {
+            op: e.op,
+            path: e.path,
+            from: e.from,
+            to: e.to,
+        })
+    }
 }
 
 /// A call shown for approval (section 3, `CallPreview`).
@@ -358,6 +410,27 @@ pub struct UndoFailure {
     pub reason: String,
 }
 
+/// Largest length of a `chat` value, in characters (section 3, `chat_ready`).
+const MAX_CHAT_CHARS: usize = 64;
+
+/// Reads a `chat` value and checks the section 3 rule: 1 to 64 characters
+/// from `A-Z a-z 0-9 _ -`.
+fn chat_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let chat = String::deserialize(deserializer)?;
+    let valid = !chat.is_empty()
+        && chat.len() <= MAX_CHAT_CHARS
+        && chat
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if valid {
+        Ok(chat)
+    } else {
+        Err(serde::de::Error::custom(
+            "field `chat` must be 1 to 64 characters from A-Z a-z 0-9 _ -",
+        ))
+    }
+}
+
 /// Messages from the extension to the engine (section 3, "Extension to
 /// engine"). Tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,12 +448,17 @@ pub enum ExtensionMessage {
         /// The extension's version.
         ext_version: String,
     },
-    /// A supported chat page is open, or its adapter state changed.
+    /// A supported chat page is open, or its adapter state changed. A new
+    /// `chat` value in a tab means a new conversation.
     ChatReady {
         /// Tab id.
         tab: TabId,
         /// Provider name.
         provider: String,
+        /// Names the conversation: 1 to 64 characters from
+        /// `A-Z a-z 0-9 _ -`; anything else is `bad_message`.
+        #[serde(deserialize_with = "chat_id")]
+        chat: String,
         /// Adapter state.
         state: AdapterState,
     },
@@ -397,10 +475,14 @@ pub enum ExtensionMessage {
         /// What the user typed, without the instruction block.
         text: String,
     },
-    /// The AI finished a reply.
+    /// The AI finished a reply that the extension watched arrive.
     AssistantDone {
         /// Tab id.
         tab: TabId,
+        /// The conversation, as in `chat_ready`. Section 4 runs each
+        /// `(tab, chat, turn, call id)` at most once.
+        #[serde(deserialize_with = "chat_id")]
+        chat: String,
         /// Counts assistant replies in this chat from 1.
         turn: NonZeroU64,
         /// The reply as markdown.
@@ -1057,10 +1139,10 @@ mod tests {
         let cases = [
             r#"{"v":1,"type":"pair","id":"m"}"#,
             r#"{"v":1,"type":"hello","id":"m","token":"t"}"#,
-            r#"{"v":1,"type":"chat_ready","id":"m","tab":1,"provider":"p"}"#,
+            r#"{"v":1,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p"}"#,
             r#"{"v":1,"type":"chat_closed","id":"m"}"#,
             r#"{"v":1,"type":"user_message","id":"m","tab":1}"#,
-            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"turn":1,"text":"x"}"#,
+            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x"}"#,
             r#"{"v":1,"type":"decision","id":"m","task":"t","call_ids":[],"allow":true}"#,
             r#"{"v":1,"type":"stop","id":"m"}"#,
             r#"{"v":1,"type":"undo","id":"m"}"#,
@@ -1075,9 +1157,9 @@ mod tests {
         let cases = [
             r#"{"v":1,"type":"chat_closed","id":"m","tab":"1"}"#,
             r#"{"v":1,"type":"chat_closed","id":"m","tab":1.5}"#,
-            r#"{"v":1,"type":"chat_ready","id":"m","tab":1,"provider":"p","state":"sleepy"}"#,
-            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"turn":1,"text":"x","complete":"yes"}"#,
-            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"turn":-1,"text":"x","complete":true}"#,
+            r#"{"v":1,"type":"chat_ready","id":"m","tab":1,"chat":"k1","provider":"p","state":"sleepy"}"#,
+            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":1,"text":"x","complete":"yes"}"#,
+            r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":-1,"text":"x","complete":true}"#,
             r#"{"v":1,"type":"decision","id":"m","task":"t","call_ids":[1],"allow":true,"remember":"once"}"#,
             r#"{"v":1,"type":"decision","id":"m","task":"t","call_ids":[],"allow":true,"remember":"forever"}"#,
             r#"{"v":1,"type":"delivery","id":"m","re":"x","ok":true,"error":5}"#,
@@ -1130,7 +1212,7 @@ mod tests {
     #[test]
     fn card_detail_and_raw_are_optional() {
         let env = eng(&cards_frame(
-            r#"{"id":"t1:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"waiting","reversible":false}"#,
+            r#"{"id":"t1:3:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"waiting","reversible":false}"#,
         ))
         .unwrap();
         let EngineMessage::Cards { cards, .. } = &env.message else {
@@ -1145,7 +1227,7 @@ mod tests {
 
     #[test]
     fn card_other_fields_are_required() {
-        let full = json!({"id":"t1:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"waiting","reversible":false});
+        let full = json!({"id":"t1:3:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"waiting","reversible":false});
         for field in ["id", "call_id", "tool", "summary", "status", "reversible"] {
             let mut card = full.clone();
             card.as_object_mut().unwrap().remove(field);
@@ -1160,7 +1242,7 @@ mod tests {
     #[test]
     fn unknown_card_status_rejects_the_message() {
         let frame = cards_frame(
-            r#"{"id":"t1:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"paused","reversible":false}"#,
+            r#"{"id":"t1:3:c1","call_id":"c1","tool":"fs.stat","summary":"s","status":"paused","reversible":false}"#,
         );
         assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage));
     }
@@ -1196,9 +1278,142 @@ mod tests {
         assert_eq!(code_of(eng(&frame(&risky))), Some(ErrorCode::BadMessage));
     }
 
+    fn with_chat(chat: Option<&str>) -> [String; 2] {
+        let field = chat.map(|c| format!(r#""chat":{c},"#)).unwrap_or_default();
+        [
+            format!(
+                r#"{{"v":1,"type":"chat_ready","id":"m","tab":1,{field}"provider":"p","state":"ready"}}"#
+            ),
+            format!(
+                r#"{{"v":1,"type":"assistant_done","id":"m","tab":1,{field}"turn":1,"text":"x","complete":true}}"#
+            ),
+        ]
+    }
+
+    #[test]
+    fn chat_is_required_on_chat_ready_and_assistant_done() {
+        for frame in with_chat(Some(r#""k-1_Z9""#)) {
+            assert!(ext(&frame).is_ok(), "{frame}");
+        }
+        let max = format!("\"{}\"", "a".repeat(64));
+        for frame in with_chat(Some(&max)) {
+            assert!(ext(&frame).is_ok(), "{frame}");
+        }
+        for frame in with_chat(None) {
+            assert_eq!(code_of(ext(&frame)), Some(ErrorCode::BadMessage), "{frame}");
+        }
+    }
+
+    #[test]
+    fn chat_must_be_1_to_64_safe_characters() {
+        let too_long = format!("\"{}\"", "a".repeat(65));
+        for bad in [
+            r#""""#,
+            too_long.as_str(),
+            r#""a b""#,
+            r#""a.b""#,
+            r#""a/b""#,
+            r#""chät""#,
+            "7",
+            "null",
+            "[]",
+        ] {
+            for frame in with_chat(Some(bad)) {
+                assert_eq!(code_of(ext(&frame)), Some(ErrorCode::BadMessage), "{frame}");
+            }
+        }
+    }
+
+    #[test]
+    fn chat_round_trips() {
+        let env = ext(&with_chat(Some(r#""conv_42""#))[1]).unwrap();
+        let ExtensionMessage::AssistantDone { chat, .. } = &env.message else {
+            panic!("not assistant_done");
+        };
+        assert_eq!(chat, "conv_42");
+        assert_eq!(
+            decode::<ExtensionMessage>(&encode(&env).unwrap()).unwrap(),
+            env
+        );
+    }
+
+    #[test]
+    fn skipped_is_a_card_status() {
+        let env = eng(&cards_frame(
+            r#"{"id":"t1:3:c2","call_id":"c2","tool":"fs.stat","summary":"s","status":"skipped","reversible":false}"#,
+        ))
+        .unwrap();
+        let EngineMessage::Cards { cards, .. } = &env.message else {
+            panic!("not cards");
+        };
+        assert_eq!(cards[0].status, CardStatus::Skipped);
+    }
+
+    fn approval_with(effect: Value) -> String {
+        json!({"v":1,"type":"approval","id":"e1","tab":2,"task":"t1","calls":[{"call_id":"c1",
+            "tool":"fs.move","summary":"s","risk":"write","reversible":true,"reason":"r",
+            "effects":[effect]}]})
+        .to_string()
+    }
+
+    #[test]
+    fn every_effect_op_of_the_spec_is_accepted_with_its_fields() {
+        for op in [
+            "list",
+            "stat",
+            "read",
+            "mkdir",
+            "write",
+            "overwrite",
+            "delete",
+        ] {
+            let frame = approval_with(json!({"op": op, "path": "C:/a"}));
+            let env = eng(&frame).unwrap_or_else(|e| panic!("{op}: {e}"));
+            let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
+            assert_eq!(
+                again["calls"][0]["effects"][0],
+                json!({"op": op, "path": "C:/a"})
+            );
+        }
+        for op in ["copy", "move"] {
+            let frame = approval_with(json!({"op": op, "from": "C:/a", "to": "C:/b"}));
+            assert!(eng(&frame).is_ok(), "{op}");
+        }
+    }
+
+    #[test]
+    fn effect_whose_fields_do_not_fit_its_op_is_bad_message() {
+        let cases = [
+            json!({"op": "list"}),
+            json!({"op": "list", "from": "C:/a"}),
+            json!({"op": "delete", "path": "C:/a", "to": "C:/b"}),
+            json!({"op": "write", "from": "C:/a", "to": "C:/b"}),
+            json!({"op": "move", "path": "C:/a"}),
+            json!({"op": "move", "from": "C:/a"}),
+            json!({"op": "copy", "to": "C:/b"}),
+            json!({"op": "copy", "from": "C:/a", "to": "C:/b", "path": "C:/c"}),
+            json!({"op": "read", "path": 5}),
+        ];
+        for effect in cases {
+            assert_eq!(
+                code_of(eng(&approval_with(effect.clone()))),
+                Some(ErrorCode::BadMessage),
+                "{effect}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_effect_op_is_bad_message() {
+        for op in ["rename", "MOVE", "exec", ""] {
+            let frame = approval_with(json!({"op": op, "path": "C:/a"}));
+            assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage), "{op}");
+        }
+    }
+
     #[test]
     fn turn_counts_from_one() {
-        let frame = r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"turn":0,"text":"x","complete":true}"#;
+        let frame = r#"{"v":1,"type":"assistant_done","id":"m","tab":1,"chat":"k1","turn":0,"text":"x","complete":true}"#;
         assert_eq!(code_of(ext(frame)), Some(ErrorCode::BadMessage));
     }
 
@@ -1400,6 +1615,7 @@ mod tests {
             CardStatus::Failed,
             CardStatus::Blocked,
             CardStatus::Denied,
+            CardStatus::Skipped,
             CardStatus::Undone,
         ]
         .iter()
@@ -1415,7 +1631,36 @@ mod tests {
                 "failed",
                 "blocked",
                 "denied",
+                "skipped",
                 "undone"
+            ])
+        );
+        let ops: Vec<Value> = [
+            EffectOp::List,
+            EffectOp::Stat,
+            EffectOp::Read,
+            EffectOp::Mkdir,
+            EffectOp::Write,
+            EffectOp::Overwrite,
+            EffectOp::Copy,
+            EffectOp::Move,
+            EffectOp::Delete,
+        ]
+        .iter()
+        .map(|s| serde_json::to_value(s).unwrap())
+        .collect();
+        assert_eq!(
+            Value::Array(ops),
+            json!([
+                "list",
+                "stat",
+                "read",
+                "mkdir",
+                "write",
+                "overwrite",
+                "copy",
+                "move",
+                "delete"
             ])
         );
         assert_eq!(serde_json::to_value(Remember::Once).unwrap(), json!("once"));
