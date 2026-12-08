@@ -1,0 +1,1 @@
+//! galamay-protocol

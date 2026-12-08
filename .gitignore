@@ -1,0 +1,14 @@
+target/
+node_modules/
+dist/
+build/
+.svelte-kit/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+/test-results/
+/playwright-report/
+*.blend1
