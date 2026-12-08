@@ -297,3 +297,24 @@ Item 5 is applied on Windows only.
 - Recovery: on start, the node finds `pending` rows. For each, it works out from the disk whether the change happened, then marks the row `done` or `failed`. It reports what it found so the user can choose to undo the task.
 - The trash and the blob store are not emptied in version 1.
 - If the trash is on another volume than the entry being deleted, the node copies the entry into the trash, verifies the copy by hash, and only then removes the original. The steps are journaled so a crash between them is recoverable.
+
+## 9. Tasks
+
+A task is one piece of work in one chat tab. It is the unit of approval memory, of taint and of undo. Tasks live in the engine's memory; the journal that makes undo possible lives in the node's database.
+
+- **Start.** A task starts when the engine accepts the first batch of calls in a tab that has no open task. Its goal is the text of the latest `user_message` in that tab, cut to 500 characters, or empty if none was seen.
+- **One step** is: an `assistant_done` that yields calls, the node's plan, an `approval` round if any call needs one, execution, and one results message sent with `send_text`.
+- **Approval.** The engine sends one `approval` message listing every call in the batch that needs approval. It waits without a time limit. Calls can be decided in several `decision` messages. When every listed call has a decision, the batch runs: calls that were denied get status `denied`, and the calls after a denied call are `skipped`.
+- **Cards.** Every call gets a card when it is planned, and the card is updated as its status changes. Blocked calls get a card too.
+- **The user speaks.** A `user_message` in a tab with an open task cancels a pending approval (nothing from that batch runs and no results message is sent) and the task stays open. The user's message is theirs; the engine adds nothing to it.
+- **Prose reply.** An `assistant_done` that yields no calls ends the open task with state `done`.
+- **Stop.** `stop` ends the task with state `stopped`. A call that is already running finishes; no further call starts; no results message is sent.
+- **Step limit.** A task that reaches 40 steps goes to `paused` with a reason. The next `user_message` in the tab resumes it and resets the count.
+- **Format errors.** Section 5: two in a row, then `paused`. A step that parses resets the count.
+- **Delivery.** If `delivery` reports `ok: false`, or no `delivery` arrives within 30 seconds, the engine sends the same `send_text` once more. If that fails too, the task goes to `paused` with the reason.
+- **Adapter state.** While a tab's adapter state is anything other than `ready` or `busy`, the engine sends no `send_text` to it. It holds the message and sends it when the state returns to `ready`.
+- **Tab closed.** `chat_closed` ends the tab's open task with state `stopped`.
+- **Connection lost.** Open tasks stay open. A batch that is running finishes. Results and approvals that could not be delivered are sent again after the extension reconnects and reports the tab with `chat_ready`. A task whose tab has not come back after 10 minutes ends with state `failed`.
+- **Engine restart.** Tasks do not survive a restart of the engine. The journal does, so a task from before the restart can still be undone.
+- **Undo.** `undo` works on any task in the journal, open or ended. Undoing an open task ends it with state `stopped` first.
+- **One at a time.** The node runs one batch at a time across all tabs. A second tab's batch waits its turn.
