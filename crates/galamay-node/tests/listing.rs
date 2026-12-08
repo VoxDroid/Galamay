@@ -305,6 +305,18 @@ fn offsets_past_the_end_are_errors_and_page_is_refused() {
             o.body
         );
     }
+    // That is how every call with an argument the tool does not take, or a
+    // malformed one, is answered (section 6): blocked, nothing runs.
+    for args in [
+        json!({"path": e.p("d"), "recursive": true}),
+        json!({"path": e.p("d"), "offset": "1"}),
+        json!({"path": e.p("d"), "offset": -1}),
+        json!({"path": e.p("d"), "offset": 1.5}),
+        json!({"offset": 1}),
+    ] {
+        let o = e.run1("t", "fs.list", args.clone());
+        assert_eq!(o.status, Status::Blocked, "{args}: {}", o.body);
+    }
     let o = e.run1("t", "fs.list", json!({"path": e.p("d"), "offset": 300}));
     assert_eq!(o.status, Status::Error);
     assert!(o.body.contains("offsets go from 0 to 299"), "{}", o.body);

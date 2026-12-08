@@ -117,6 +117,204 @@ fn plans_for_32000_character_paths_stay_within_the_limits() {
     }
 }
 
+/// A message that names a long path: it states that the path is shortened,
+/// and with at most `paths` such paths it stays short.
+fn assert_names_long_path_bounded(what: &str, text: &str, paths: usize) {
+    assert!(
+        text.contains(" (shortened: "),
+        "{what}: the long path is not named: {text}"
+    );
+    let max = paths * PREVIEW_PATH_CHARS + 600;
+    assert!(len(text) <= max, "{what}: {} > {max}: {text}", len(text));
+}
+
+#[test]
+fn every_message_that_names_a_long_path_shows_it_shortened() {
+    let e = Env::new();
+    // Paths as written that are refused before they are resolved.
+    let inputs = [
+        // Not absolute: the message quotes the input.
+        ("relative", "x".repeat(32_000)),
+        // A name made of escapes: 250 characters, each shown as 8.
+        (
+            "hidden name",
+            format!("{}/{}", e.p(""), "\u{202E}".repeat(250)),
+        ),
+        // The same inside a long path.
+        (
+            "hidden deep name",
+            format!(
+                "{}/{}",
+                e.p(&long_rel(&e.p(""), 31_000)),
+                "\u{202E}".repeat(250)
+            ),
+        ),
+    ];
+    for (what, path) in inputs {
+        let p = e
+            .plan(
+                "t",
+                &[req("c1", "fs.write", json!({"path": path, "content": "x"}))],
+            )
+            .remove(0);
+        assert_eq!(p.verdict, Verdict::Blocked, "{what}");
+        assert_bounded(&p);
+        assert!(
+            len(&p.reason) <= PREVIEW_PATH_CHARS + 600,
+            "{what}: {}",
+            p.reason
+        );
+    }
+
+    // Sites that need a real path of 32,000 characters on disk.
+    let rel = long_rel(&e.p(""), 32_000);
+    if let Err(err) = fs::create_dir_all(e.sp(&rel)) {
+        skip(&format!(
+            "this system cannot make a 32,000-character path: {err}"
+        ));
+        return;
+    }
+    let deep = e.sp(&rel);
+    let deep_p = e.p(&rel);
+
+    // A name the system cannot even look up (longer than 255 characters):
+    // "Galamay could not check ...".
+    let p = e
+        .plan(
+            "t",
+            &[req(
+                "c1",
+                "fs.read",
+                json!({"path": format!("{deep_p}/{}/f.txt", "w".repeat(300))}),
+            )],
+        )
+        .remove(0);
+    assert_eq!(p.verdict, Verdict::Blocked);
+    assert_bounded(&p);
+    assert_names_long_path_bounded("unreadable name", &p.reason, 1);
+
+    // A link to something that does not exist: "... is a link to something
+    // that does not exist". The link is made where cmd can reach and moved
+    // into the deep folder.
+    #[cfg(windows)]
+    {
+        fs::create_dir(e.sp("target")).unwrap();
+        junction(&e.sp("dangling"), &e.sp("target"));
+        fs::remove_dir(e.sp("target")).unwrap();
+        fs::rename(e.sp("dangling"), deep.join("dangling")).unwrap();
+        let p = e
+            .plan(
+                "t",
+                &[req(
+                    "c1",
+                    "fs.read",
+                    json!({"path": format!("{deep_p}/dangling/f.txt")}),
+                )],
+            )
+            .remove(0);
+        assert_eq!(p.verdict, Verdict::Blocked);
+        assert_bounded(&p);
+        assert!(p.reason.contains("does not exist"), "{}", p.reason);
+        assert_names_long_path_bounded("dangling link", &p.reason, 1);
+    }
+
+    // Granted folders: every grant message names the folder shortened.
+    let err = e
+        .node
+        .add_scope(&format!("{deep_p}/missing"), galamay_node::Access::Read)
+        .unwrap_err()
+        .to_string();
+    assert_names_long_path_bounded("grant of a missing folder", &err, 1);
+    let granted = e
+        .node
+        .add_scope(&deep_p, galamay_node::Access::Read)
+        .unwrap();
+    // The list of granted folders keeps the whole path: it is not message
+    // text, and the desktop app removes a grant by it.
+    assert!(len(&granted.path) >= 32_000);
+    assert!(
+        e.node
+            .scopes()
+            .unwrap()
+            .iter()
+            .any(|s| len(&s.path) >= 32_000)
+    );
+    // Read-only inside read and write: removing it would make it writable.
+    let note = e.node.scope_removal_notice(&deep_p).unwrap().unwrap();
+    assert_names_long_path_bounded("removal warning", &note, 2);
+    // A write into it: "... is in ..., which Galamay may only read".
+    let p = e
+        .plan(
+            "t",
+            &[req(
+                "c1",
+                "fs.write",
+                json!({"path": format!("{deep_p}/f.txt"), "content": "x"}),
+            )],
+        )
+        .remove(0);
+    assert_eq!(p.verdict, Verdict::Blocked);
+    assert_bounded(&p);
+    assert_names_long_path_bounded("read-only folder", &p.reason, 2);
+    // Reached through the local administrative share: "... is a granted
+    // folder reached another way than the one it was granted through".
+    #[cfg(windows)]
+    {
+        let s = fwd(&deep);
+        let s = s.trim_start_matches("//?/");
+        let (drive, rest) = s.split_at(1);
+        let share = format!(
+            "//localhost/{drive}$/{}",
+            rest.trim_start_matches(':').trim_start_matches('/')
+        );
+        let p = e
+            .plan(
+                "t",
+                &[req(
+                    "c1",
+                    "fs.read",
+                    json!({"path": format!("{share}/f.txt")}),
+                )],
+            )
+            .remove(0);
+        assert_eq!(p.verdict, Verdict::Blocked);
+        assert_bounded(&p);
+        if p.reason.contains("reached another way") {
+            assert_names_long_path_bounded("another way", &p.reason, 2);
+        } else {
+            skip(&format!(
+                "the local administrative share is not reachable here: {}",
+                p.reason
+            ));
+        }
+    }
+    // The folder is renamed: removing the grant by its old path only
+    // updates the list, and the note says where it is now.
+    let (parent, last) = rel.rsplit_once('/').unwrap();
+    let moved_rel = format!("{parent}/{}", "m".repeat(last.len()));
+    fs::rename(&deep, e.sp(&moved_rel)).unwrap();
+    let note = e.node.scope_removal_notice(&deep_p).unwrap().unwrap();
+    assert!(note.contains("out of date"), "{note}");
+    assert_names_long_path_bounded("relisting", &note, 5);
+    // A new folder at the old path cannot be granted while the old grant
+    // is listed there.
+    fs::create_dir(&deep).unwrap();
+    let err = e
+        .node
+        .add_scope(&deep_p, galamay_node::Access::ReadWrite)
+        .unwrap_err()
+        .to_string();
+    assert_names_long_path_bounded("older grant", &err, 6);
+    // The granted folder is gone: removing the grant warns that it may
+    // still exist unseen.
+    fs::remove_dir_all(e.sp(&moved_rel)).unwrap();
+    fs::remove_dir(&deep).unwrap();
+    let note = e.node.scope_removal_notice(&deep_p).unwrap().unwrap();
+    assert!(note.contains("could not find"), "{note}");
+    assert_names_long_path_bounded("grant not found", &note, 1);
+    assert!(e.node.remove_scope(&deep_p).unwrap());
+}
+
 #[test]
 fn a_32000_character_path_is_shortened_in_the_preview_and_the_real_one_is_used() {
     let e = Env::new();

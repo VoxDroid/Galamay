@@ -11,7 +11,7 @@ use crate::node::Inner;
 // Every path in a plan's text (summary, reason, effects) is shown shortened
 // when it is very long, so one plan has a fixed largest size; decisions use
 // the real paths, never this text.
-use crate::paths::{self, Parsed, Resolved, display_short as display, fold, is_within};
+use crate::paths::{self, Parsed, Resolved, display, fold, is_within};
 use crate::text::{bytes, thousands};
 use crate::tools::{self, ToolCall};
 use crate::types::{Access, Effect, FolderContents, Kind, Planned, Request, Verdict};
@@ -104,7 +104,7 @@ fn refuse_hidden_name(name: &str) -> Result<(), String> {
     if name.chars().any(crate::text::is_hidden_char) {
         return Err(format!(
             "The name `{}` contains a control character or a character that changes the direction of text, which can make a name read as something it is not. Galamay does not create such names.",
-            crate::text::quote(name, 200)
+            paths::q(name)
         ));
     }
     Ok(())

@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::text::{io_text, quote};
+use crate::text::io_text;
 
 /// Longest path argument accepted, in bytes. Windows' own limit is 32,767
 /// UTF-16 units; nothing longer can name a real file anywhere.
@@ -54,9 +54,14 @@ impl Resolved {
     }
 }
 
-/// Short form of an untrusted path for messages.
+/// An untrusted path or name as written, for messages: escaped like
+/// [`display`] and bounded the same way, so it never puts more than
+/// [`crate::PREVIEW_PATH_CHARS`] characters into a message.
 pub(crate) fn q(input: &str) -> String {
-    quote(input, 200)
+    crate::text::shorten_shown(
+        &crate::text::shown_str(input),
+        crate::tools::PREVIEW_PATH_CHARS,
+    )
 }
 
 /// Parses a path argument (section 6: absolute, `~` for home, `/` or `\`).
@@ -553,14 +558,28 @@ pub(crate) mod test_hook {
     }
 }
 
-/// A path for people and the AI: forward slashes, no `\\?\` prefix, and
-/// hidden characters and parts that are not valid Unicode shown as escapes
-/// (section 7 item 11), so two different paths are never shown the same.
+/// A path for people and the AI, as it is put into every summary, reason,
+/// note and error message: [`display_full`], and when that is longer than
+/// [`crate::PREVIEW_PATH_CHARS`] characters, its start and end around `…`
+/// with a note giving its full length (section 7 item 14). Every message
+/// that names a path goes through this function (or [`q`] for a path as
+/// written), so the bound holds by construction. For showing only, never
+/// for deciding.
 pub(crate) fn display(p: &Path) -> String {
+    crate::text::shorten_shown(&display_full(p), crate::tools::PREVIEW_PATH_CHARS)
+}
+
+/// A whole path for people and the AI: forward slashes, no `\\?\` prefix,
+/// and hidden characters and parts that are not valid Unicode shown as
+/// escapes (section 7 item 11), so two different paths are never shown the
+/// same. Not bounded: only for what needs the whole path and is not message
+/// text, or bounds it itself (a listing's first line, the list of granted
+/// folders, the data folder's location).
+pub(crate) fn display_full(p: &Path) -> String {
     crate::text::shown(&display_units(p))
 }
 
-/// The units of [`display`], before escaping: the same steps as
+/// The units of [`display_full`], before escaping: the same steps as
 /// [`display_raw`], on the path as the system stores it.
 fn display_units(p: &Path) -> Vec<crate::text::Unit> {
     let units = crate::text::os_units(p.as_os_str());
@@ -597,14 +616,7 @@ fn display_units(p: &Path) -> Vec<crate::text::Unit> {
     }
 }
 
-/// [`display`] for a plan: at most [`crate::PREVIEW_PATH_CHARS`]
-/// characters, a longer path keeping its start and end and stating its full
-/// length (see `text::shorten_shown`). For showing only, never for deciding.
-pub(crate) fn display_short(p: &Path) -> String {
-    crate::text::shorten_shown(&display(p), crate::tools::PREVIEW_PATH_CHARS)
-}
-
-/// [`display`] without the escapes, for talking to the system.
+/// [`display_full`] without the escapes, for talking to the system.
 pub(crate) fn display_raw(p: &Path) -> String {
     let s = p.to_string_lossy();
     #[cfg(windows)]
@@ -659,6 +671,15 @@ pub(crate) fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
         .map(fold_char)
         .cmp(b.chars().map(fold_char))
         .then_with(|| a.cmp(b))
+}
+
+/// The order of entry names wherever Galamay shows several (section 6): a
+/// fs.list page and the sample of a folder's contents. Names are compared
+/// by [`name_order`], each read with U+FFFD in place of a part that is not
+/// valid Unicode; names still equal that way (they differ only in such
+/// parts) are ordered by the name as the system stores it.
+pub(crate) fn entry_order(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> std::cmp::Ordering {
+    name_order(&a.to_string_lossy(), &b.to_string_lossy()).then_with(|| a.cmp(b))
 }
 
 /// Whether `path` is `root` or inside it, comparing whole names exactly (so

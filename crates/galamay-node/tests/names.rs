@@ -78,6 +78,26 @@ fn names_that_are_not_valid_unicode_are_shown_distinctly_and_still_handled() {
             "{expected} not in {sample:?}"
         );
     }
+    // The sample is in the order of the listing (section 6): names that
+    // are not valid Unicode sort where U+FFFD would, between the names
+    // around them, not first.
+    fs::write(dir.join("0.txt"), b"x").unwrap();
+    fs::write(dir.join("b.txt"), b"x").unwrap();
+    let o = e.ok1("t", "fs.list", json!({"path": e.p("odd")}));
+    let listed: Vec<String> = o
+        .body
+        .lines()
+        .skip(2)
+        .filter_map(|l| l.rsplit('\t').next())
+        .map(String::from)
+        .collect();
+    let p = e.plan("t", &[req("c1", "fs.delete", json!({"path": e.p("odd")}))]);
+    let sample = &p[0].contents.as_ref().unwrap().sample;
+    assert_eq!(sample, &listed);
+    assert_eq!(listed.first().map(String::as_str), Some("0.txt"));
+    assert_eq!(listed.last().map(String::as_str), Some("b.txt"));
+    fs::remove_file(dir.join("0.txt")).unwrap();
+    fs::remove_file(dir.join("b.txt")).unwrap();
     // Deleting and undoing act on the real names.
     let o = e.run1("t", "fs.delete", json!({"path": e.p("odd")}));
     assert_eq!(o.status, Status::Ok, "{}", o.body);

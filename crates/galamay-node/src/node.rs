@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::db::{Db, TaskState};
 use crate::error::NodeError;
-use crate::paths::{self, display, is_within};
+use crate::paths::{self, display, display_full, is_within};
 use crate::policy::{self, PlanResult};
 use crate::tools;
 use crate::types::{
@@ -178,7 +178,7 @@ impl fmt::Debug for Node {
 
 fn data_err(dir: &Path, e: &std::io::Error) -> NodeError {
     NodeError::DataDir {
-        path: dir.display().to_string(),
+        path: display(dir),
         message: crate::text::io_text(e),
     }
 }
@@ -202,7 +202,7 @@ impl Node {
         let data = fs::canonicalize(dir).map_err(|e| data_err(dir, &e))?;
         if data.to_str().is_none() {
             return Err(NodeError::DataDir {
-                path: dir.display().to_string(),
+                path: display(dir),
                 message: "its path is not valid Unicode".into(),
             });
         }
@@ -245,7 +245,7 @@ impl Node {
 
     /// The data folder's real location, with `/` separators.
     pub fn data_dir(&self) -> Result<String, NodeError> {
-        Ok(display(&self.lock()?.data_dir))
+        Ok(display_full(&self.lock()?.data_dir))
     }
 
     /// Grants a folder. The folder must exist; it is stored by its real
@@ -306,7 +306,7 @@ impl Node {
         let added_at = inner.db.grant_scope(&ident, &key, access)?;
         inner.load_scopes()?;
         Ok(Scope {
-            path: shown,
+            path: display_full(&res.path),
             access,
             added_at,
         })
@@ -362,7 +362,7 @@ impl Node {
             .scopes
             .iter()
             .map(|s| Scope {
-                path: display(&s.root),
+                path: display_full(&s.root),
                 access: s.access,
                 added_at: s.added_at,
             })
@@ -764,7 +764,20 @@ impl Inner {
                 grant,
                 now: Some(place),
             } => self.writable_after_removal(grant, place),
-            RemovalStep::Delete { now: None, .. } => None,
+            // The folder was not found (deleted, moved out of every granted
+            // folder, or beyond the search). It may still be inside a folder
+            // Galamay may change, unseen; say so for a read-only grant.
+            RemovalStep::Delete { grant, now: None } => (grant.access == Access::Read
+                && self
+                    .scopes
+                    .iter()
+                    .any(|s| s.key != grant.key && s.access == Access::ReadWrite))
+            .then(|| {
+                format!(
+                    "Galamay could not find the folder this read-only grant was for ({} when last seen), so removing it deletes the grant. If that folder still exists inside a folder Galamay may read and change, it becomes writable.",
+                    display(&grant.root)
+                )
+            }),
             RemovalStep::Relist { grant, now } => {
                 let mut s = format!(
                     "{} is out of date: the folder granted under that name ({}) is now at {}. Removing it under the old name only updates the list; {} keeps its grant.",
