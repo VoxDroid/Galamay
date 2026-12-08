@@ -1,0 +1,12 @@
+{
+  "name": "@galamay/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-component end-to-end and break-it tests: real galamayd, real extension in Chromium, mock chat, real files",
+  "type": "module",
+  "scripts": {
+    "e2e": "node scripts/run.ts",
+    "test": "node scripts/run.ts",
+    "build": "node scripts/build-extension.ts"
+  }
+}
