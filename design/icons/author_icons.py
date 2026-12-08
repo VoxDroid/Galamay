@@ -6,22 +6,28 @@ Build or rebuild galamay-icons.blend from this file:
 
 Coordinates are the 24-unit glyph grid with y pointing down, as in SVG. Each
 curve object carries how it is inked, which export_icons.py reads:
-  w0, w1   open stroke, width at its root and at its tip (the arm's taper)
-  w        closed curve inked as a line of constant width
-  fill     closed curve filled solid; hole=1 cuts it out of the fill beneath
+  w0, w1        open stroke, width at its start and at its end
+  wm, a, b      optional: the stroke swells from w0 to wm over the first a of
+                its length, holds, and goes to w1 after b (a brush stroke)
+  cap0, cap1    "flat" for a cut end instead of a round one
+  w             closed curve inked as a line of constant width
+  fill          closed curve filled solid; hole=1 cuts it out of what is beneath
 A collection "<name>" is the 24 px drawing and "<name>-16" the 16 px drawing.
 
-The 16 px drawings are the same pictures redrawn for the pixel grid: every
-corner and line centre snaps to whole pixels (1.5 units), lines are 2 px, and
-small parts are left out.
+The hand is the app icon's, cut as a block print:
+- strokes enter as a hairline and swell, like a brush or a gouge, then lift;
+- objects are solid shapes, cut rather than outlined: corners are chamfered,
+  parts are separated by a carved gap, marks are carved out of the ink;
+- the top-left corner of a container stays sharp (the root corner);
+- dots are suckers: a disc with a pale centre at 24 px, a plain disc at 16 px;
+- the arm's curl carries the meanings of motion and return (undo, move,
+  history, running, undone, pair);
+- states in progress sit in a brush ring that is heavier at the bottom;
+  settled states are a solid seal with the mark carved out.
 
-Shared hand, used with restraint:
-- open strokes taper from a heavier root to a finer round tip, like the arm;
-- containers have one tight corner, top left, where things are held (the
-  same "root corner" as the cards in the UI); the other corners are soft;
-- dots are suckers (list bullets, slider knobs, link ends);
-- only the glyphs about coming back (undo, undone) and the page corner
-  (file) use the arm's curl.
+The 16 px drawings are the same pictures redrawn for the pixel grid: corners of
+solid shapes snap to whole pixels (1.5 units), carved gaps are at least one
+pixel, and small parts are left out.
 """
 import math
 import os
@@ -29,14 +35,19 @@ import sys
 
 import bpy
 
-S = {}  # drawing context: grid, line, root, tip, small
+S = {}  # drawing context: grid, small
 
 
 def size(px):
     if px == 24:
-        S.update(grid=1.0, line=2.0, root=2.7, tip=1.6, small=False)
+        S.update(grid=1.0, small=False)
     else:
-        S.update(grid=1.5, line=3.0, root=3.3, tip=2.2, small=True)
+        S.update(grid=1.5, small=True)
+
+
+def sm(big, small):
+    """Pick the 24 px or the 16 px value."""
+    return small if S["small"] else big
 
 
 def sn(v):
@@ -54,12 +65,12 @@ def lerp(a, b, t):
 
 
 class Path:
-    """Cubic segments [(p0, c1, c2, p1)] in glyph units. Line ends snap to the grid."""
+    """Cubic segments [(p0, c1, c2, p1)] in glyph units."""
 
-    def __init__(self, x, y, snap=True):
+    def __init__(self, x, y, snap=False):
         self.segs, self.cur = [], (snp((x, y)) if snap else (x, y))
 
-    def L(self, x, y, snap=True):
+    def L(self, x, y, snap=False):
         a, b = self.cur, (snp((x, y)) if snap else (x, y))
         self.segs.append((a, lerp(a, b, 1 / 3), lerp(a, b, 2 / 3), b))
         self.cur = b
@@ -92,43 +103,57 @@ class Path:
             self.cur = p1
         return self
 
+    def map(self, f):
+        self.segs = [tuple(f(p) for p in s) for s in self.segs]
+        self.cur = f(self.cur)
+        return self
 
-def rpoly(pts, r, closed=False):
-    """Polyline through grid-snapped points with each corner rounded (one radius or one per point)."""
-    pts = [snp(p) for p in pts]
+
+def rot(cx, cy, deg):
+    a = math.radians(deg)
+    ca, sa = math.cos(a), math.sin(a)
+    return lambda p: (cx + p[0] * ca - p[1] * sa, cy + p[0] * sa + p[1] * ca)
+
+
+def mirror_x(p):
+    return (24 - p[0], p[1])
+
+
+def mirror_y(p):
+    return (p[0], 24 - p[1])
+
+
+def cpoly(pts, k=0, snap=True):
+    """Closed polygon with its corners cut straight (a chamfer of k, or one k per corner)."""
+    pts = [snp(p) for p in pts] if snap else list(pts)
     n = len(pts)
-    rr = list(r) if isinstance(r, (list, tuple)) else [r] * n
+    kk = list(k) if isinstance(k, (list, tuple)) else [k] * n
 
     def corner(i):
         p, a, b = pts[i], pts[i - 1], pts[(i + 1) % n]
+        if kk[i] <= 0:
+            return p, p
         da, db = math.dist(p, a), math.dist(p, b)
-        k = max(0.05, min(rr[i], da / 2, db / 2))
-        return lerp(p, a, k / da), p, lerp(p, b, k / db)
+        kx = min(kk[i], da / 2, db / 2)
+        return lerp(p, a, kx / da), lerp(p, b, kx / db)
 
-    if closed:
-        e = corner(0)[2]
-        path = Path(*e, snap=False)
-        for i in list(range(1, n)) + [0]:
-            s, p, e = corner(i)
-            path.L(*s, snap=False).Q(*p, *e)
-        return path
-    path = Path(*pts[0], snap=False)
-    for i in range(1, n - 1):
-        s, p, e = corner(i)
-        path.L(*s, snap=False).Q(*p, *e)
-    return path.L(*pts[-1], snap=False)
+    path = Path(*corner(0)[1])
+    for i in list(range(1, n)) + [0]:
+        s, e = corner(i)
+        path.L(*s)
+        if math.dist(s, e) > 1e-6:
+            path.L(*e)
+    return path
 
 
-def circle(cx, cy, r, snap=True):
-    if snap:
-        cx, cy, r = sn(cx), sn(cy), sn(r)
-    return Path(cx + r, cy, snap=False).arc(cx, cy, r, 0, 360)
+def circle(cx, cy, r):
+    return Path(cx + r, cy).arc(cx, cy, r, 0, 360)
 
 
-def box(x0, y0, x1, y1, root=0.6, soft=None):
-    """Container outline with the tight 'root' corner at top left."""
-    soft = soft if soft is not None else (2.5 if not S["small"] else 1.5)
-    return rpoly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], [root, soft, soft, soft], True)
+def stadium(L, W):
+    """A rounded bar of length L and width W centred on the origin, along x."""
+    r, h = W / 2, L / 2 - W / 2
+    return Path(h, -r).arc(h, 0, r, -90, 90).L(-h, r).arc(-h, 0, r, 90, 270).L(h, -r)
 
 
 # ------------------------------------------------------------ blender objects
@@ -166,31 +191,62 @@ def put(coll, path, closed=False, **ink):
     return ob
 
 
-def stroke(c, path, w0=None, w1=None):
-    return put(c, path, w0=w0 or S["root"], w1=w1 or S["tip"])
-
-
-def even(c, path, w=None):
-    """An open stroke with no taper."""
-    w = w or S["line"]
-    return put(c, path, w0=w, w1=w)
-
-
-def line(c, path, w=None):
-    return put(c, path, closed=True, w=w or S["line"])
-
-
 def fill(c, path, hole=False):
     return put(c, path, closed=True, fill=1, hole=int(hole))
 
 
-def chevron(c, tip, d, size, w=None, spread=42):
-    """Open arrowhead: two barbs meeting at the tip, pointing along angle d (degrees)."""
-    w = w or S["line"]
-    a, b = math.radians(d + 180 - spread), math.radians(d + 180 + spread)
-    p1 = (tip[0] + size * math.cos(a), tip[1] + size * math.sin(a))
-    p2 = (tip[0] + size * math.cos(b), tip[1] + size * math.sin(b))
-    return put(c, rpoly([p1, tip, p2], 0.6), w0=w, w1=w)
+def brush(c, path, w0, wm=None, w1=None, a=0.3, b=0.7, hole=False, flat0=False, flat1=False):
+    """An open stroke. With wm it swells like a brush: w0 -> wm -> w1."""
+    ink = dict(w0=w0, w1=w1 if w1 is not None else w0)
+    if wm is not None:
+        ink.update(wm=wm, a=a, b=b)
+    if hole:
+        ink["hole"] = 1
+    if flat0:
+        ink["cap0"] = "flat"
+    if flat1:
+        ink["cap1"] = "flat"
+    return put(c, path, **ink)
+
+
+def dart(c, p, ang, L, W, notch=0.22, bk=0.12, hole=False):
+    """A cut arrowhead: a solid wedge with a notch in its back, its base centred on p."""
+    d = (math.cos(math.radians(ang)), math.sin(math.radians(ang)))
+    n = (-d[1], d[0])
+    tip = (p[0] + d[0] * L, p[1] + d[1] * L)
+    bk = -bk * L
+    b1 = (p[0] + d[0] * bk + n[0] * W, p[1] + d[1] * bk + n[1] * W)
+    b2 = (p[0] + d[0] * bk - n[0] * W, p[1] + d[1] * bk - n[1] * W)
+    nt = (p[0] + d[0] * notch * L, p[1] + d[1] * notch * L)
+    fill(c, cpoly([tip, b1, nt, b2] if notch > 0 else [tip, b1, b2], 0, snap=False), hole=hole)
+
+
+def arrow(c, path, w0, wm, a, L, W, hole=False):
+    """The arm as an arrow: a stroke that swells from a hairline into a cut head.
+    Carved (hole=True), the head is a plain wedge butted to the stroke so the two cuts never overlap."""
+    brush(c, path, w0, wm, wm, a=a, b=0.99, flat1=True, hole=hole)
+    c2, end = path.segs[-1][2], path.segs[-1][3]
+    ang = math.degrees(math.atan2(end[1] - c2[1], end[0] - c2[0]))
+    if hole:
+        dart(c, end, ang, L, W, notch=0, bk=0, hole=True)
+    else:
+        dart(c, end, ang, L, W)
+
+
+def sucker(c, x, y, r):
+    fill(c, circle(x, y, r))
+    if not S["small"]:
+        fill(c, circle(x, y, r * 0.36), hole=True)
+
+
+def ring(c):
+    """The brush ring: heavier at the bottom left, as if pressed there."""
+    fill(c, circle(12, 12, sm(9.6, 9.75)))
+    fill(c, circle(sm(12.35, 12.2), sm(11.35, 11.55), sm(7.1, 6.75)), hole=True)
+
+
+def seal(c):
+    fill(c, circle(12, 12, sm(10, 10.5)))
 
 
 # ------------------------------------------------------------------ the glyphs
@@ -203,11 +259,13 @@ def glyph(fn):
 
 
 def folder_body(c):
-    # tab on the left; its top-left corner is the tight root corner
-    s = S["small"]
-    soft = 2.5 if not s else 1.5
-    line(c, rpoly([(3, 4.5), (9, 4.5), (11, 7), (21, 7), (21, 19.5), (3, 19.5)],
-                  [0.6, 1.0, 1.0, soft, soft, soft], True))
+    # back with its tab, then the front cut away from it by a wedge-shaped gouge
+    if not S["small"]:
+        fill(c, cpoly([(2.5, 4), (9.5, 4), (11.5, 6.5), (21.5, 6.5), (21.5, 8.8), (2.5, 10.2)], [0, 0.8, 0.8, 1.2, 0, 0], snap=False))
+        fill(c, cpoly([(2.5, 11.0), (21.5, 10.4), (21.5, 20), (2.5, 20)], [0, 0, 2.2, 1.2], snap=False))
+    else:
+        fill(c, cpoly([(1.5, 3), (9, 3), (10.5, 4.5), (22.5, 4.5), (22.5, 9), (1.5, 9)], [0, 0, 0, 1.5, 0, 0]))
+        fill(c, cpoly([(1.5, 10.5), (22.5, 10.5), (22.5, 21), (1.5, 21)], [0, 0, 1.5, 1.5]))
 
 
 # tools -----------------------------------------------------------------------
@@ -218,331 +276,372 @@ def folder(c):
 
 @glyph
 def file(c):
-    s = S["small"]
-    # the page; its top edge rolls over at the corner into a small curl (the arm's curl)
-    even(c, rpoly([(19, 9), (19, 21), (5, 21), (5, 3), (13, 3)], [0, 2.5 if not s else 1.5, 2.5 if not s else 1.5, 0.6, 0]))
-    if not s:
-        stroke(c, Path(13, 3).C(17.4, 3, 19.6, 5.2, 19.3, 7.4).C(19.0, 9.4, 16.2, 9.4, 16.0, 7.5), 2.0, 1.4)
+    # a solid page with its corner cut off, and two lines gouged into it
+    if not S["small"]:
+        fill(c, cpoly([(4.5, 2.5), (13.5, 2.5), (19.5, 8.5), (19.5, 21.5), (4.5, 21.5)], [0, 0, 0, 1.5, 1.5]))
+        brush(c, Path(7.6, 12.5).L(16.4, 12.5), 1.7, 1.7, 0.5, a=0.01, b=0.5, hole=True)
+        brush(c, Path(7.6, 16.5).L(13.6, 16.5), 1.7, 1.7, 0.5, a=0.01, b=0.5, hole=True)
     else:
-        # at 16 px the curl would be a blot: the corner is simply turned down
-        even(c, rpoly([(13.5, 3), (13.5, 9), (19, 9)], 0.6))
-        even(c, Path(13.5, 3).L(19, 9))
+        fill(c, cpoly([(4.5, 1.5), (13.5, 1.5), (19.5, 7.5), (19.5, 22.5), (4.5, 22.5)], [0, 0, 0, 1.5, 1.5]))
+        brush(c, Path(8.25, 12.75).L(15.75, 12.75), 1.5, hole=True)
+        brush(c, Path(8.25, 17.25).L(12.75, 17.25), 1.5, hole=True)
 
 
 @glyph
 def read(c):
-    s = S["small"]
-    # an eye with the octopus's own pupil, a horizontal bar
-    if not s:
-        line(c, Path(2.5, 12, snap=False).C(6.2, 6.3, 17.8, 6.3, 21.5, 12).C(17.8, 17.7, 6.2, 17.7, 2.5, 12))
-        fill(c, rpoly([(9, 10.5), (15, 10.5), (15, 13.5), (9, 13.5)], 1.4, True))
+    # a solid eye with the iris carved round the octopus's bar-shaped pupil
+    if not S["small"]:
+        fill(c, Path(1.5, 12).C(5.8, 5.4, 18.2, 5.4, 22.5, 12).C(18.2, 19.0, 5.8, 19.0, 1.5, 12))
+        fill(c, circle(12, 12.2, 4.6), hole=True)
+        fill(c, cpoly([(8.2, 11.0), (15.8, 11.0), (15.8, 13.4), (8.2, 13.4)], 0.7, snap=False))
     else:
-        line(c, Path(1.5, 12, snap=False).C(5.6, 5.4, 18.4, 5.4, 22.5, 12).C(18.4, 18.6, 5.6, 18.6, 1.5, 12))
-        fill(c, rpoly([(7.5, 10.5), (16.5, 10.5), (16.5, 13.5), (7.5, 13.5)], 1.2, True))
+        fill(c, Path(0.75, 12).C(5.2, 4.5, 18.8, 4.5, 23.25, 12).C(18.8, 19.5, 5.2, 19.5, 0.75, 12))
+        fill(c, circle(12, 12, 5.25), hole=True)
+        fill(c, cpoly([(7.5, 10.5), (16.5, 10.5), (16.5, 13.5), (7.5, 13.5)]))
 
 
 @glyph
 def list_(c):
-    s = S["small"]
-    rows = (6, 12, 18) if not s else (4.5, 12, 19.5)
-    for y in rows:
-        fill(c, circle(4.5 if not s else 4.5, y, 2.0 if not s else 1.5 * 1.0 + 0.6, snap=False))
-        stroke(c, Path(9.5 if not s else 9, y).L(21, y), S["root"], S["tip"] if not s else 2.4)
+    # sucker bullets, each line pressed hard and lifted off
+    if not S["small"]:
+        for y, x1 in ((5.5, 21.5), (12, 18.5), (18.5, 20.5)):
+            sucker(c, 4.6, y, 2.4)
+            brush(c, Path(9.2, y).L(x1, y), 2.8, 2.8, 0.7, a=0.01, b=0.35)
+    else:
+        for y, x1 in ((4.5, 22.5), (12, 19.5), (19.5, 21)):
+            sucker(c, 4.5, y, 2.4)
+            brush(c, Path(9.75, y).L(x1, y), 3.0, 3.0, 1.4, a=0.01, b=0.45)
 
 
 @glyph
 def write(c):
+    # a solid pencil cut into three pieces: point, shaft, cap
     s = S["small"]
-    # a pencil on the slant
+    p0 = sm((3.0, 20.5), (2.25, 21.75))
+    L, h = sm(22.0, 25.0), sm(3.0, 3.3)
+    g = sm(1.2, 1.6)
+    d = (math.sqrt(0.5), -math.sqrt(0.5))
+    n = (math.sqrt(0.5), math.sqrt(0.5))
+    W = lambda x, y: (p0[0] + d[0] * x + n[0] * y, p0[1] + d[1] * x + n[1] * y)
+    cone = sm(5.6, 6.6)
+    capl = sm(3.4, 4.2)
+    fill(c, cpoly([W(0, 0), W(cone, h), W(cone, -h)], 0, snap=False))
+    fill(c, cpoly([W(cone + g, h), W(L - capl - g, h), W(L - capl - g, -h), W(cone + g, -h)], 0, snap=False))
+    fill(c, cpoly([W(L - capl, h), W(L, h), W(L, -h), W(L - capl, -h)], [0, 1.2, 1.2, 0], snap=False))
     if not s:
-        line(c, rpoly([(15, 4), (20, 9), (10, 19), (5, 19), (5, 14)], [1.0, 1.0, 0.6, 0.6, 0.6], True))
-        even(c, Path(12.5, 6.5).L(17.5, 11.5))
-        # the line it writes, ending in a small curl
-        stroke(c, Path(12, 21.5, snap=False).C(15, 21.5, 18.5, 21.6, 20.2, 20.6).C(21.4, 19.8, 20.4, 18.4, 19.4, 19.4), 1.9, 1.3)
-    else:
-        line(c, rpoly([(15, 3), (21, 9), (10.5, 19.5), (4.5, 19.5), (4.5, 13.5)], [0.8, 0.8, 0.4, 0.4, 0.4], True))
-        even(c, Path(12, 6).L(18, 12))
+        # the line it leaves, ink running out
+        brush(c, Path(6.0, 22.2).C(10.5, 22.0, 15.5, 21.3, 21.6, 21.7), 2.2, 2.2, 0.4, a=0.01, b=0.3)
 
 
 @glyph
 def copy(c):
-    s = S["small"]
-    if not s:
-        line(c, box(9, 8, 20, 21))
-        even(c, rpoly([(4, 16), (4, 3), (15, 3), (15, 5)], [0, 0.6, 2.5, 0]))
+    # a second sheet behind the first: only its edge shows, cut away by a gap
+    if not S["small"]:
+        fill(c, cpoly([(3, 2.5), (15.5, 2.5), (15.5, 6.2), (7.2, 6.2), (7.2, 16.5), (3, 16.5)], [0, 1.0, 0, 0, 0, 1.0]))
+        fill(c, cpoly([(9, 8), (17, 8), (21, 12), (21, 21.5), (9, 21.5)], [0, 0, 0, 1.5, 1.5]))
     else:
-        line(c, box(9, 9, 21, 21))
-        even(c, rpoly([(3, 16.5), (3, 3), (16.5, 3), (16.5, 4.5)], [0, 0.6, 1.5, 0]))
+        fill(c, cpoly([(1.5, 1.5), (16.5, 1.5), (16.5, 6), (7.5, 6), (7.5, 16.5), (1.5, 16.5)], [0, 1.5, 0, 0, 0, 1.5]))
+        fill(c, cpoly([(9, 7.5), (18, 7.5), (22.5, 12), (22.5, 22.5), (9, 22.5)], [0, 0, 0, 1.5, 1.5]))
 
 
 @glyph
 def move(c):
-    s = S["small"]
-    if not s:
-        line(c, box(13, 6, 21, 18 + 1))
-        stroke(c, Path(2, 12.5).L(10, 12.5), 2.8, 1.8)
-        chevron(c, (10.5, 12.5), 0, 4.6)
+    # the arm swings up from below and puts its tip against the page
+    if not S["small"]:
+        fill(c, cpoly([(13.5, 3.5), (18.5, 3.5), (21.5, 6.5), (21.5, 20.5), (13.5, 20.5)], [0, 0, 0, 1.5, 1.5]))
+        arrow(c, Path(1.8, 20.5).C(2.4, 14.6, 4.8, 11.8, 8.6, 11.8), 0.5, 3.0, 0.55, 3.8, 3.3)
     else:
-        line(c, box(13.5, 4.5, 21, 19.5, soft=1.5))
-        stroke(c, Path(1.5, 12).L(9, 12), 3.3, 2.6)
-        chevron(c, (9.6, 12), 0, 5.0)
+        fill(c, cpoly([(13.5, 3), (18, 3), (22.5, 7.5), (22.5, 21), (13.5, 21)], [0, 0, 0, 1.5, 1.5]))
+        arrow(c, Path(1.5, 21).C(1.9, 15, 4.2, 12, 7.8, 12), 2.0, 3.6, 0.4, 4.6, 4.2)
 
 
 @glyph
 def delete(c):
-    s = S["small"]
-    # a bin with its lid lifted: it goes to Galamay's trash and can come back out
-    if not s:
-        line(c, rpoly([(6, 9), (18, 9), (17, 21), (7, 21)], [0.6, 0.8, 2.0, 2.0], True))
-        even(c, Path(4, 6.6, snap=False).L(19.6, 4.2, snap=False))
-        even(c, Path(9.6, 5.9, snap=False).C(9.4, 3.4, 13.6, 2.6, 14.3, 5.0), 1.8)
-        even(c, Path(10.5, 12.5, snap=False).L(10.7, 17.8, snap=False), 1.6)
-        even(c, Path(13.5, 12.5, snap=False).L(13.3, 17.8, snap=False), 1.6)
+    # the bin: heavy body with two gouged slits, the lid lifted at an angle so it can come back out
+    if not S["small"]:
+        fill(c, cpoly([(5, 9.5), (19, 9.5), (17.6, 21.5), (6.4, 21.5)], [0, 0, 2.0, 2.0], snap=False))
+        brush(c, Path(10.0, 12.2).L(10.3, 18.8), 1.8, 1.8, 0.5, a=0.01, b=0.3, hole=True)
+        brush(c, Path(14.0, 12.2).L(13.7, 18.8), 1.8, 1.8, 0.5, a=0.01, b=0.3, hole=True)
+        lid = [(-8, 1.2), (8, 1.2), (8, -1.2), (2.3, -1.2), (2.3, -3.0), (-2.3, -3.0), (-2.3, -1.2), (-8, -1.2)]
+        f = rot(12.2, 6.0, -11)
+        fill(c, cpoly([f(p) for p in lid], [0, 0.8, 0.8, 0, 0.5, 0.5, 0, 0], snap=False))
     else:
-        line(c, rpoly([(6, 10.5), (18, 10.5), (16.5, 21), (7.5, 21)], [0.4, 0.4, 1.2, 1.2], True))
-        even(c, Path(3, 6.8, snap=False).L(21, 4.4, snap=False))
+        fill(c, cpoly([(4.5, 10.5), (19.5, 10.5), (18, 22.5), (6, 22.5)], [0, 0, 1.5, 1.5]))
+        brush(c, Path(9.75, 13.5).L(9.75, 19.5), 1.5, hole=True)
+        brush(c, Path(14.25, 13.5).L(14.25, 19.5), 1.5, hole=True)
+        lid = [(-9.4, 1.5), (9.4, 1.5), (9.4, -1.5), (2.6, -1.5), (2.6, -3.4), (-2.6, -3.4), (-2.6, -1.5), (-9.4, -1.5)]
+        f = rot(12.0, 6.4, -9)
+        fill(c, cpoly([f(p) for p in lid], 0, snap=False))
+
+
+def carved_plus(c, cx, cy, h, L):
+    pts = [(-h, -L), (h, -L), (h, -h), (L, -h), (L, h), (h, h), (h, L), (-h, L), (-h, h), (-L, h), (-L, -h), (-h, -h)]
+    fill(c, cpoly([(cx + x, cy + y) for x, y in pts], 0, snap=False), hole=True)
 
 
 @glyph
 def mkdir(c):
-    s = S["small"]
     folder_body(c)
-    even(c, Path(12, 10).L(12, 16.5 if not s else 16.5))
-    even(c, Path(9 if not s else 7.5, 13.5 if not s else 13.5).L(15 if not s else 16.5, 13.5))
+    if not S["small"]:
+        carved_plus(c, 12, 15.4, 1.1, 3.6)
+    else:
+        carved_plus(c, 11.25, 15.75, 0.75, 3.75)
 
 
 # actions ---------------------------------------------------------------------
 @glyph
 def approve(c):
-    s = S["small"]
-    # one brush movement: a short press down, then a long flick that thins out
-    stroke(c, rpoly([(3.5, 12.5), (9, 18), (21, 5.5)], 1.0), 3.0 if not s else 3.4, 1.6 if not s else 2.4)
+    # one brush movement: touch down, press into the turn, flick out long and fine
+    if not S["small"]:
+        brush(c, Path(3, 12.6).L(8.4, 18.0).Q(9.0, 18.6, 9.7, 17.9).L(21.6, 5.0), 0.9, 4.2, 1.0, a=0.3, b=0.42)
+    else:
+        brush(c, Path(2.6, 12.4).L(8.4, 18.2).Q(9.0, 18.8, 9.7, 18.1).L(21.6, 5.2), 1.6, 4.8, 2.0, a=0.3, b=0.45)
 
 
 @glyph
 def deny(c):
-    line(c, circle(12, 12, 9 if not S["small"] else 9))
-    even(c, Path(5.9, 5.9, snap=False).L(18.1, 18.1, snap=False))
+    # the counter-stroke to approve: two heavy gouge cuts crossed, ends cut square, each
+    # heavier where the gouge went in (no pointed tips: it must never read as a star)
+    e0, e1 = sm(4.6, 4.2), sm(19.4, 19.8)
+    w0, w1 = sm(4.0, 4.4), sm(2.6, 3.2)
+    brush(c, Path(e0, e0).L(e1, e1), w0, None, w1, flat0=True, flat1=True)
+    brush(c, Path(e1, e0).L(e0, e1), w0 - 0.4, None, w1, flat0=True, flat1=True)
 
 
 @glyph
 def undo(c):
-    s = S["small"]
-    # the app icon's gesture: the arm sweeps back over itself, root heavy, tip fine
-    stroke(c, Path(19.5, 20, snap=False).C(22, 13.5, 18.8, 6.2, 12.2, 6.0).C(8.8, 5.9, 6.0, 7.4, 4.8, 10.6),
-           3.0 if not s else 3.4, 1.8 if not s else 2.4)
-    chevron(c, (4.3, 12.2), 112, 5.0 if not s else 5.6, 2.1 if not s else 2.8, spread=44)
+    # the app icon's gesture: the arm rises from a hairline, sweeps back over itself, cut head at its tip
+    if not S["small"]:
+        arrow(c, Path(19.6, 20.6).C(22.2, 13.8, 18.8, 6.2, 12.4, 6.0).C(9.2, 5.9, 6.6, 7.2, 5.4, 9.4), 0.5, 3.2, 0.45, 4.2, 3.6)
+    else:
+        arrow(c, Path(19.8, 21.0).C(22.6, 13.8, 19.0, 5.6, 12.6, 5.4).C(9.8, 5.3, 7.6, 6.4, 6.4, 8.4), 2.0, 3.8, 0.35, 5.0, 4.6)
 
 
 @glyph
 def stop(c):
-    s = S["small"]
-    fill(c, box(5, 5, 19, 19, soft=2.5 if not s else 1.5) if not s else box(4.5, 4.5, 19.5, 19.5, soft=1.5))
+    if not S["small"]:
+        fill(c, cpoly([(5, 5), (19, 5), (19, 19), (5, 19)], [0, 2, 2, 2]))
+    else:
+        fill(c, cpoly([(4.5, 4.5), (19.5, 4.5), (19.5, 19.5), (4.5, 19.5)], [0, 1.5, 1.5, 1.5]))
 
 
 @glyph
 def view_raw(c):
-    s = S["small"]
-    # the exact text: square brackets round lines of it
-    if not s:
-        even(c, rpoly([(8, 3), (4, 3), (4, 21), (8, 21)], [0, 0.6, 0.6, 0]))
-        even(c, rpoly([(16, 3), (20, 3), (20, 21), (16, 21)], [0, 0.6, 0.6, 0]))
-        stroke(c, Path(8.5, 9).L(15.5, 9), 2.4, 1.6)
-        stroke(c, Path(8.5, 15).L(13.5, 15), 2.4, 1.6)
+    # the raw text: a pair of braces cut like type, thin at the ends and heavy in the stems
+    if not S["small"]:
+        top = Path(10.0, 3.0).C(7.4, 3.0, 6.8, 4.2, 6.8, 6.6).L(6.8, 9.4).C(6.8, 11.0, 6.0, 12.0, 3.6, 12.0)
+        w = (1.0, 2.8, 0.8)
     else:
-        even(c, rpoly([(7.5, 3), (3, 3), (3, 21), (7.5, 21)], [0, 0.4, 0.4, 0]))
-        even(c, rpoly([(16.5, 3), (21, 3), (21, 21), (16.5, 21)], [0, 0.4, 0.4, 0]))
-        even(c, Path(9, 9).L(15, 9))
-        even(c, Path(9, 15).L(13.5, 15))
+        top = Path(10.5, 2.25).C(7.4, 2.25, 6.75, 3.6, 6.75, 6.2).L(6.75, 9.4).C(6.75, 11.1, 5.8, 12.0, 3.0, 12.0)
+        w = (1.8, 3.2, 1.6)
+    for f in (None, mirror_y, mirror_x, lambda p: mirror_x(mirror_y(p))):
+        p = Path(0, 0)
+        p.segs, p.cur = list(top.segs), top.cur
+        if f:
+            p.map(f)
+        brush(c, p, *w, a=0.25, b=0.7)
 
 
 @glyph
 def pair(c):
-    s = S["small"]
-    # two links hooked through each other
-    a, d = math.radians(-45), (3.8 if not s else 3.9)
-    for sx in (-1, 1):
-        cx, cy = 12 + sx * d * math.cos(a), 12 + sx * d * math.sin(a)
-        L_, H = (6.4, 3.4) if not s else (6.6, 3.6)
-        pts = [(cx + px * math.cos(a) - py * math.sin(a), cy + px * math.sin(a) + py * math.cos(a))
-               for px, py in ((-L_, -H), (L_, -H), (L_, H), (-L_, H))]
-        line(c, rpoly_free(pts, 3.3))
-
-
-def rpoly_free(pts, r):
-    """rpoly without grid snapping, for shapes on the diagonal."""
-    g = S["grid"]
-    S["grid"] = 1e-6
-    try:
-        return rpoly(pts, r, True)
-    finally:
-        S["grid"] = g
+    # two brush rings through each other, pressed heavier where they cross
+    if not S["small"]:
+        r, t, d = 6.3, 2.2, 3.6
+    else:
+        r, t, d = 6.6, 2.6, 3.75
+    for cx, k in ((12 - d, -1), (12 + d, 1)):
+        fill(c, circle(cx, 12, r))
+        fill(c, circle(cx + 0.25 * k, 11.7, r - t), hole=True)
 
 
 @glyph
 def settings(c):
-    s = S["small"]
-    # sliders: lines with a sucker set at its own place on each
-    rows = ((6, 16), (12, 8), (18, 14)) if not s else ((6, 15), (18, 9))
-    for y, x in rows:
-        even(c, Path(3, y).L(21, y), 1.8 if not s else S["line"])
-        fill(c, circle(x, y, 3.0 if not s else 3.0))
+    # sliders: each track is broken where its sucker sits
+    if not S["small"]:
+        r = 3.0
+        for y, x in ((5.5, 15.5), (12, 8), (18.5, 13.5)):
+            if x - r - 1.0 > 3:
+                brush(c, Path(2.5, y).L(x - r - 1.0, y), 1.9, flat1=True)
+            brush(c, Path(x + r + 1.0, y).L(21.5, y), 1.9, flat0=True)
+            sucker(c, x, y, r)
+    else:
+        for y, x in ((6, 15), (18, 9)):
+            brush(c, Path(1.5, y).L(22.5, y), 3.0)
+            sucker(c, x, y, 3.75)
 
 
 @glyph
 def history(c):
-    s = S["small"]
-    # a dial whose rim runs back on itself, with two hands
-    r = 8.5 if not s else 9
-    stroke(c, Path(0, 0, snap=False).arc(12, 12, r, 150.0, 150.0 + 295), S["line"], S["line"])
-    tip = (12 + r * math.cos(math.radians(150)), 12 + r * math.sin(math.radians(150)))
-    chevron(c, (tip[0] - 0.2, tip[1] + 0.6), 118, 4.4 if not s else 5.2, spread=46)
-    even(c, rpoly([(12, 7.5), (12, 12), (15, 14)] if not s else [(12, 7.5), (12, 12), (15, 13.5)], 0.6))
+    # the rim of a dial is the arm running backwards; the hands are two short brush strokes
+    if not S["small"]:
+        arrow(c, Path(0, 0).arc(12, 12, 8.6, 452, 168), 0.5, 2.8, 0.45, 3.6, 3.2)
+        brush(c, Path(12, 12.4).L(12, 7.4), 2.6, None, 1.2)
+        brush(c, Path(11.8, 12.2).L(15.4, 14.4), 2.6, None, 1.2)
+    else:
+        arrow(c, Path(0, 0).arc(12, 12, 8.8, 452, 172), 1.2, 3.2, 0.45, 4.2, 3.8)
+        brush(c, Path(12, 12.6).L(12, 7.2), 3.2, None, 2.2)
+        brush(c, Path(11.8, 12.2).L(15.6, 14.4), 3.2, None, 2.2)
 
 
 @glyph
 def scope(c):
-    s = S["small"]
-    # a folder you have granted: it carries a check
+    # a folder you have granted: the check is carved into its front
     folder_body(c)
-    stroke(c, rpoly([(8, 13.5), (11, 16.5), (16, 11)] if not s else [(7.5, 13.5), (10.5, 16.5), (16.5, 10.5)], 0.6),
-           2.4 if not s else 3.0, 1.8 if not s else 2.6)
+    if not S["small"]:
+        brush(c, Path(7.4, 14.8).L(10.2, 17.4).Q(10.8, 18.0, 11.4, 17.4).L(16.8, 12.6), 1.2, 2.8, 1.0, a=0.3, b=0.45, hole=True)
+    else:
+        brush(c, Path(6.75, 15.0).L(9.9, 18.0).Q(10.5, 18.6, 11.1, 18.0).L(17.4, 12.6), 1.6, 3.0, 1.6, a=0.3, b=0.45, hole=True)
 
 
 @glyph
 def close(c):
-    s = S["small"]
-    a, b = (6, 18) if not s else (6, 18)
-    even(c, Path(a, a).L(b, b))
-    even(c, Path(b, a).L(a, b))
+    # lighter and smaller than deny: two short strokes that thin as they go
+    a, b = sm(6.5, 6.0), sm(17.5, 18.0)
+    w0, w1 = sm(2.6, 3.2), sm(1.3, 2.2)
+    brush(c, Path(a, a).L(b, b), w0, None, w1)
+    brush(c, Path(b, a).L(a, b), w0, None, w1)
 
 
 @glyph
 def expand(c):
-    s = S["small"]
-    even(c, rpoly([(5, 9), (12, 16), (19, 9)] if not s else [(4.5, 9), (12, 16.5), (19.5, 9)], 0.8), 2.2 if not s else S["line"])
+    # one brush stroke: in fine, pressed at the turn, out fine
+    if not S["small"]:
+        brush(c, Path(4.6, 8.6).L(11.2, 15.4).Q(12, 16.2, 12.8, 15.4).L(19.4, 8.6), 1.0, 3.8, 1.0, a=0.42, b=0.58)
+    else:
+        brush(c, Path(4.0, 8.4).L(11.1, 15.6).Q(12, 16.5, 12.9, 15.6).L(20.0, 8.4), 2.0, 4.2, 2.0, a=0.42, b=0.58)
 
 
-# status: the sucker family. A ring that fills, opens, is crossed or marked.
-def ring(c, r=None):
-    line(c, circle(12, 12, r or 9))
-
-
+# status ----------------------------------------------------------------------
+# In progress (and tainted): the brush ring with something in its mouth.
+# Settled: a solid seal with the mark carved out of it.
 @glyph
 def waiting(c):
-    # a sucker with nothing in it yet: three small dots, still
+    # three small suckers in the ring, still
     ring(c)
-    for x in ((8.5, 12, 15.5) if not S["small"] else (7.5, 12, 16.5)):
-        fill(c, circle(x, 12, 1.25 if not S["small"] else 1.5, snap=False))
+    if not S["small"]:
+        for x in (8.6, 12.2, 15.8):
+            sucker(c, x, 11.8, 1.6)
+    else:
+        for x in (8.0, 12.0, 16.0):
+            sucker(c, x, 12.0, 1.4)
 
 
 @glyph
 def needs_approval(c):
-    # the sucker opens to you: a ring with a full dot in its mouth
+    # one big sucker in the mouth of the ring, held out to you
     ring(c)
-    fill(c, circle(12, 12, 4.0 if not S["small"] else 4.5))
+    sucker(c, sm(12.25, 12.1), sm(11.5, 11.7), sm(4.3, 4.1))
 
 
 @glyph
 def running(c):
-    s = S["small"]
-    # a thin ring with a heavy arc travelling round it (still; the motion is in the card spine)
-    line(c, circle(12, 12, 9), 1.4 if not s else 2.0)
-    stroke(c, Path(0, 0, snap=False).arc(12, 12, 9, -90, 40), 4.0 if not s else 4.8, 1.4 if not s else 2.0)
+    # the loop from the app icon: in from a hairline, round, out to a fine tip
+    if not S["small"]:
+        brush(c, Path(0, 0).arc(12, 12, 8.4, 125, 125 + 305), 0.5, 3.8, 1.0, a=0.35, b=0.72)
+    else:
+        brush(c, Path(0, 0).arc(12, 12, 8.4, 125, 125 + 305), 1.2, 4.4, 2.0, a=0.35, b=0.72)
 
 
 @glyph
 def done(c):
-    s = S["small"]
-    fill(c, circle(12, 12, 10 if not s else 10.5))
-    stroke(c, rpoly([(7, 12.5), (10.5, 16), (17, 9)] if not s else [(6, 12), (10.5, 16.5), (18, 9)], 0.8),
-           2.8 if not s else 3.2, 2.2 if not s else 2.8)["hole"] = 1
+    seal(c)
+    if not S["small"]:
+        brush(c, Path(6.8, 12.4).L(9.8, 15.4).Q(10.4, 16.0, 11.0, 15.4).L(17.4, 8.8), 1.2, 3.0, 1.2, a=0.3, b=0.45, hole=True)
+    else:
+        brush(c, Path(6.4, 12.2).L(9.8, 15.6).Q(10.5, 16.3, 11.2, 15.6).L(17.8, 8.8), 1.8, 3.4, 2.0, a=0.3, b=0.45, hole=True)
 
 
 @glyph
 def failed(c):
-    s = S["small"]
-    # an ink blot, a little uneven, with a cross cut out of it as one shape
-    fill(c, Path(21.6, 12, snap=False).C(21.7, 16.9, 17.6, 21.9, 12.3, 21.6).C(6.7, 21.4, 2.4, 17.4, 2.5, 11.9)
+    # an ink blot, a little uneven, with a mark of alarm carved out of it
+    fill(c, Path(21.6, 12).C(21.7, 16.9, 17.6, 21.9, 12.3, 21.6).C(6.7, 21.4, 2.4, 17.4, 2.5, 11.9)
          .C(2.6, 6.4, 6.6, 2.4, 12.2, 2.5).C(17.9, 2.6, 21.5, 6.8, 21.6, 12))
-    h, L = (1.3, 5.0) if not s else (1.6, 5.4)
-    arm = [(-h, -L), (h, -L), (h, -h), (L, -h), (L, h), (h, h), (h, L), (-h, L), (-h, h), (-L, h), (-L, -h), (-h, -h)]
-    a = math.radians(45)
-    pts = [(12 + x * math.cos(a) - y * math.sin(a), 12 + x * math.sin(a) + y * math.cos(a)) for x, y in arm]
-    g = S["grid"]
-    S["grid"] = 1e-6
-    fill(c, rpoly(pts, [h * 0.9, h * 0.9, 0.2] * 4, True), hole=True)
-    S["grid"] = g
+    if not S["small"]:
+        brush(c, Path(12, 6.4).L(12.1, 13.4), 3.2, None, 1.5, hole=True)
+        fill(c, circle(12.1, 17.0, 1.6), hole=True)
+    else:
+        brush(c, Path(12, 5.6).L(12, 13.2), 3.6, None, 2.2, hole=True)
+        fill(c, circle(12, 17.4, 1.8), hole=True)
 
 
 @glyph
 def blocked(c):
-    s = S["small"]
-    # no entry: a ring with a bar across
-    ring(c)
-    even(c, Path(7.5, 12).L(16.5, 12), 3.0 if not s else 3.0)
+    # a rule said no: the bar of a closed road, carved across the seal
+    seal(c)
+    if not S["small"]:
+        fill(c, cpoly([(6, 10.5), (18, 10.5), (18, 13.5), (6, 13.5)], 0.8, snap=False), hole=True)
+    else:
+        fill(c, cpoly([(5.25, 10.5), (18.75, 10.5), (18.75, 13.5), (5.25, 13.5)], 0, snap=False), hole=True)
 
 
 @glyph
 def denied(c):
-    deny(c)
+    # what deny leaves behind: its cross carved into the seal
+    seal(c)
+    h, L = sm((1.25, 5.0), (1.6, 5.6))
+    arm = [(-h, -L), (h, -L), (h, -h), (L, -h), (L, h), (h, h), (h, L), (-h, L), (-h, h), (-L, h), (-L, -h), (-h, -h)]
+    f = rot(12, 12, 45)
+    fill(c, cpoly([f(p) for p in arm], 0, snap=False), hole=True)
 
 
 @glyph
 def undone(c):
-    s = S["small"]
-    # the status ring with the undo gesture inside it: done, then taken back
-    ring(c)
-    if not s:
-        stroke(c, Path(15.4, 16.4, snap=False).C(17.2, 12.8, 15.2, 8.9, 11.4, 8.9).L(8.4, 8.9), 2.6, 1.7)
-        chevron(c, (7.9, 8.9), 180, 3.3, 1.8, spread=44)
+    # what undo leaves behind: its arm carved into the seal
+    seal(c)
+    if not S["small"]:
+        arrow(c, Path(15.4, 17.4).C(17.8, 13.2, 15.6, 8.6, 11.6, 8.6), 0.8, 2.6, 0.4, 3.8, 3.2, hole=True)
     else:
-        stroke(c, Path(15.6, 16.6, snap=False).C(17.4, 12.6, 15.4, 9.0, 11.6, 9.0).L(8.6, 9.0), 3.0, 2.4)
-        chevron(c, (7.6, 9.0), 180, 3.4, 2.5, spread=46)
+        arrow(c, Path(15.6, 17.8).C(18.2, 13.2, 15.9, 8.7, 11.4, 8.7), 1.6, 3.0, 0.4, 4.2, 3.6, hole=True)
 
 
 @glyph
 def paused(c):
-    s = S["small"]
     ring(c)
-    for x in ((9.5, 14.5) if not s else (9, 15)):
-        even(c, Path(x, 8.5 if not s else 7.5).L(x, 15.5 if not s else 16.5), 2.2 if not s else 3.0)
+    if not S["small"]:
+        for x in (8.6, 13.6):
+            fill(c, cpoly([(x, 8.0), (x + 2.2, 8.0), (x + 2.2, 15.6), (x, 15.6)], [0, 0, 0.6, 0.6], snap=False))
+    else:
+        for x in (7.5, 13.5):
+            fill(c, cpoly([(x, 9), (x + 3, 9), (x + 3, 15), (x, 15)]))
 
 
 @glyph
 def tainted(c):
-    s = S["small"]
     # a drop of outside ink has got into the ring
     ring(c)
-    k = 1.0 if not s else 1.12
-    pts = [(12, 6.4), (15.6, 13.2), (12, 16.9), (8.4, 13.2)]
+    k = sm(1.0, 1.12)
     f = lambda x, y: (12 + (x - 12) * k, 12.2 + (y - 12.2) * k)
-    p = Path(*f(12, 6.4), snap=False)
+    p = Path(*f(12, 6.4))
     p.C(*f(13.2, 8.4), *f(15.6, 10.6), *f(15.6, 13.2)).C(*f(15.6, 15.3), *f(14.0, 16.9), *f(12, 16.9)) \
         .C(*f(10.0, 16.9), *f(8.4, 15.3), *f(8.4, 13.2)).C(*f(8.4, 10.6), *f(10.8, 8.4), *f(12, 6.4))
     fill(c, p)
 
 
+def link(c, cx, cy, L, W, t, ang=-45):
+    f = rot(cx, cy, ang)
+    fill(c, stadium(L, W).map(f))
+    fill(c, stadium(L - 2 * t, W - 2 * t).map(f), hole=True)
+
+
 @glyph
 def connected(c):
-    s = S["small"]
-    # two suckers holding one line
-    r = 3.5 if not s else 3.75
-    fill(c, circle(5, 12, r, snap=False))
-    fill(c, circle(19, 12, r, snap=False))
-    even(c, Path(7, 12).L(17, 12), 2.4 if not s else 3.0)
+    # a link made: two solid links hooked through each other
+    L, W, t, o = sm((11.6, 6.8, 2.2, 3.5), (12.0, 7.5, 2.4, 3.5))
+    k = o * math.sqrt(0.5)
+    link(c, 12 - k, 12 + k, L, W, t)
+    link(c, 12 + k, 12 - k, L, W, t)
 
 
 @glyph
 def disconnected(c):
-    s = S["small"]
-    r = 3.5 if not s else 3.75
-    fill(c, circle(5, 12, r, snap=False))
-    fill(c, circle(19, 12, r, snap=False))
-    w = 2.4 if not s else 3.0
-    even(c, Path(7, 12).L(9.5, 12, snap=False), w)
-    even(c, Path(14.5, 12, snap=False).L(17, 12), w)
-    even(c, Path(13.6, 7, snap=False).L(10.4, 17, snap=False), 2.0 if not s else 2.6)
+    # a link broken: the two links pulled apart, with the two cut ends marked
+    L, W, t, o = sm((9.6, 6.8, 2.2, 6.4), (9.6, 7.5, 2.4, 6.6))
+    k = o * math.sqrt(0.5)
+    link(c, 12 - k, 12 + k, L, W, t)
+    link(c, 12 + k, 12 - k, L, W, t)
+    if not S["small"]:
+        brush(c, Path(14.4, 14.4).L(16.6, 16.6), 1.8, None, 0.6)
+        brush(c, Path(9.6, 9.6).L(7.4, 7.4), 1.8, None, 0.6)
 
 
 def build(save_to=None):

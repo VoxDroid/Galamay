@@ -6,7 +6,8 @@ Every collection holding inked curves becomes design/icons/out/<collection>.svg:
 one <path fill="currentColor"> in a 0 0 24 24 viewBox, nonzero fill, no ids,
 no inline colours, no metadata. Strokes are turned into filled outlines here,
 so the arm's taper (width w0 at the root, w1 at the tip) survives in any
-renderer. See author_icons.py for what the custom properties mean.
+renderer; a stroke with a middle width wm swells like a brush (see widths()).
+See author_icons.py for what the custom properties mean.
 """
 import math
 import os
@@ -87,16 +88,30 @@ def cap(p, d, h):
     return [(p[0] + math.cos(a0 - math.pi * j / 10) * h, p[1] + math.sin(a0 - math.pi * j / 10) * h) for j in range(1, 10)]
 
 
-def widths(pts, w0, w1):
+def smooth(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * (3 - 2 * t)
+
+
+def widths(pts, w0, w1, wm=None, a=0.3, b=0.7):
+    """Half-widths along the stroke. Two widths: an even taper from w0 to w1.
+    With wm: the brush swells from w0 to wm over [0, a], holds, then goes to w1 over [b, 1]."""
     acc = [0.0]
-    for a, b in zip(pts[:-1], pts[1:]):
-        acc.append(acc[-1] + math.dist(a, b))
+    for p, q in zip(pts[:-1], pts[1:]):
+        acc.append(acc[-1] + math.dist(p, q))
     tot = acc[-1] or 1.0
     res = []
-    for a in acc:
-        u = a / tot
-        u = u * u * (3 - 2 * u)
-        res.append((w0 + (w1 - w0) * u) / 2)
+    for d in acc:
+        u = d / tot
+        if wm is None:
+            w = w0 + (w1 - w0) * smooth(u)
+        elif u < a:
+            w = w0 + (wm - w0) * smooth(u / a)
+        elif u > b:
+            w = wm + (w1 - wm) * smooth((u - b) / (1 - b))
+        else:
+            w = wm
+        res.append(w / 2)
     return res
 
 
@@ -146,11 +161,13 @@ def loops_for(ob):
             res.append(oriented(outer, not hole))
             res.append(oriented(inner, hole))
         else:
-            half = widths(pts, ob["w0"], ob["w1"])
+            half = widths(pts, ob["w0"], ob["w1"], ob.get("wm"), ob.get("a", 0.3), ob.get("b", 0.7))
             left, right = side(pts, half, 1, False), side(pts, half, -1, False)
             d_end = unit((pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1]))
             d_start = unit((pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]))
-            loop = left + cap(pts[-1], d_end, half[-1]) + right[::-1] + cap(pts[0], d_start, half[0])
+            end_cap = [] if ob.get("cap1") == "flat" else cap(pts[-1], d_end, half[-1])
+            start_cap = [] if ob.get("cap0") == "flat" else cap(pts[0], d_start, half[0])
+            loop = left + end_cap + right[::-1] + start_cap
             res.append(oriented(loop, not hole))
     return res
 

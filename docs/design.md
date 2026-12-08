@@ -10,7 +10,7 @@ Four rules come out of that picture, and everything below follows from them:
 
 1. **Print, not glass.** Flat inks, a keyline, hard edges. No gradients, blur or glow. A print looks made by a hand and holds up at small sizes.
 2. **The taper means "acting".** Anything that acts on your computer (a tool card) carries a spine that tapers like an arm, from its root to its tip.
-3. **The sucker means "state".** Circles are reserved for status glyphs. A sucker either grips or it doesn't, so state is shown as a ring that fills, opens or closes.
+3. **The sucker means "state".** Circles are reserved for suckers: status glyphs and the sucker dots of the icon set. A sucker either grips or it doesn't, so state is shown as a ring that fills, opens or closes.
 4. **Every motion can run backwards.** Undo plays the original animation in reverse. Nothing moves in a way that can't be taken back.
 
 ## App icon
@@ -250,23 +250,31 @@ A card for a move that needs approval, from top to bottom (the spine runs down t
 
 ### Status chips
 
-Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-space-3) 0 var(--gm-space-2)`, `--gm-size-xs` Text 600, `-fg` on `-bg`. The glyph (`--gm-icon-sm`, the 16 px drawing) comes first, then the word. The glyphs are sucker forms from the UI icon set (see Icons below).
+Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-space-3) 0 var(--gm-space-2)`, `--gm-size-xs` Text 600, `-fg` on `-bg`. The glyph (`--gm-icon-sm`, the 16 px drawing) comes first, then the word. States still in progress sit in the brush ring; settled states are a solid seal with their mark carved out (see Icons below).
 
 | Status | Glyph file | Glyph | Word |
 | --- | --- | --- | --- |
-| waiting | `waiting` | ring with three small dots | waiting |
-| approval | `needs-approval` | ring with a full dot in its mouth | needs approval |
-| running | `running` | thin ring with one heavy, tapering arc | running |
-| done | `done` | filled disc with the check cut out | done |
-| failed | `failed` | filled disc with an X cut out | failed |
-| blocked | `blocked` | ring with a bar across (in blue) | blocked |
-| paused | `paused` | ring with two short bars | paused |
+| waiting | `waiting` | brush ring with three small suckers | waiting |
+| approval | `needs-approval` | brush ring with one large sucker in its mouth | needs approval |
+| running | `running` | the open loop of the arm, in from a hairline, out to a fine tip | running |
+| done | `done` | seal with the check carved out | done |
+| failed | `failed` | uneven ink blot with "!" carved out | failed |
+| blocked | `blocked` | seal with a road bar carved across (in blue) | blocked |
+| paused | `paused` | brush ring with two cut bars | paused |
 
 The chip the extension puts in the provider's page shows the glyph and one word (idle, working, needs approval, paused) and nothing else. It never shows local file names or content.
 
 ### Icons
 
-The UI glyphs live in `design/icons/out/`, one SVG per glyph, each a single filled path on a 24-unit grid. They are drawn in Blender (`design/icons/galamay-icons.blend`, authored by `design/icons/author_icons.py`) in the app icon's hand: strokes that start heavy at the root and thin toward the tip, a tight root corner on boxes, sucker dots, and a curl only where something turns back (undo, undone, the corner of a file). `design/icons/contact-sheet.png` shows every glyph at 16, 20 and 24 px on both grounds.
+The UI glyphs live in `design/icons/out/`, one SVG per glyph, each a single filled path on a 24-unit grid. They are drawn in Blender (`design/icons/galamay-icons.blend`, authored by `design/icons/author_icons.py`) in the app icon's hand, cut like a block print rather than outlined:
+
+- Strokes enter as a hairline and swell, like the arm's root or a gouge going in, then lift off to a fine tip or end in a square cut. No stroke is the same width end to end.
+- Objects (folder, file, page, bin, pencil) are solid shapes. Corners are cut straight, not rounded; the top-left corner of a container stays sharp. Parts are separated by a carved gap (the folder's front, the pencil's point), and marks are carved out of the ink (the plus in mkdir, the check in scope).
+- Dots are suckers: a disc with a pale centre at 24 px, a plain disc at 16 px (list, waiting, needs-approval, settings).
+- The arm's curl means motion or return, and only that: undo, undone, move, history and running. Arrowheads are cut wedges at the end of the arm.
+- Status has two forms. In progress (waiting, needs-approval, paused, tainted) is the brush ring, pressed heavier at the bottom. Settled (done, failed, blocked, denied, undone) is a solid seal with its mark carved out; failed is an uneven blot instead of a seal. Running is the loop alone.
+
+`design/icons/contact-sheet.png` shows every glyph at 16, 20 and 24 px on both grounds, and a last row puts six glyphs beside the 32 px app icon.
 
 | Group | Glyphs |
 | --- | --- |
@@ -276,7 +284,7 @@ The UI glyphs live in `design/icons/out/`, one SVG per glyph, each a single fill
 
 Sizes. Use only `--gm-icon-sm` (16px), `--gm-icon-md` (20px) and `--gm-icon-lg` (24px). Never scale a glyph to another size, and never below 16px.
 
-The 16 px drawing. Every glyph has a second drawing, `<name>-16.svg`, snapped to whole pixels at 16 px with 2 px lines and fewer details. Use it at `--gm-icon-sm`, which includes every status chip. Use `<name>.svg` at 20 and 24 px.
+The 16 px drawing. Every glyph has a second drawing, `<name>-16.svg`, with its solid shapes and carved gaps snapped to whole pixels at 16 px, heavier strokes and fewer details (no pale sucker centres, no pencil line). Use it at `--gm-icon-sm`, which includes every status chip. Use `<name>.svg` at 20 and 24 px.
 
 Colour. Inline the SVG (or use it as a CSS mask) so `fill="currentColor"` follows the CSS `color`. Set `color` from role tokens only, never a hex value and never a colour inside the SVG:
 
@@ -293,7 +301,17 @@ Colour. Inline the SVG (or use it as a CSS mask) so `fill="currentColor"` follow
 
 Status is never a glyph alone. Every status glyph sits next to its word (the Word column under Status chips, or "denied", "undone", "tainted", "connected", "not connected"). Action glyphs that stand alone in an icon button carry an `aria-label` and a tooltip with the same word; delete and deny always show their word.
 
-delete moves files to the recoverable trash, so its glyph is a bin with the lid lifted, not a cross. deny is a ring with a slash, so it never looks like close (a plain X).
+Meanings that sit close together get different drawings:
+
+| Glyph | Drawing | Not to be confused with |
+| --- | --- | --- |
+| delete | bin with the lid lifted: files go to the recoverable trash | close, deny |
+| deny | the action: two heavy gouge cuts crossed, ends cut square | close (light, small, thinning X) |
+| denied | the result of deny: its cross carved into a seal | failed (blot with "!"), blocked (seal with a bar) |
+| blocked | a rule said no: a road bar carved across a seal, in blue | denied |
+| pair | the action: two brush rings through each other | connected |
+| connected / disconnected | a chain of two links made / pulled apart with the cut ends marked | pair |
+| undo / undone | the arm with a cut head / the same arm carved into a seal | history (the arm round a dial) |
 
 To change a glyph, edit `design/icons/author_icons.py`, then run:
 
@@ -309,13 +327,13 @@ Look at the result at 16, 20 and 24 px on both grounds before using it. Do not h
 - Purple-to-blue gradients, glassmorphism, blur, glow, or soft drop shadows.
 - Sparkles, stars, magic wands, robots, brains, neural-net nodes or chat bubbles to mean "AI". The product is the hands, not the mind.
 - The mark on a rounded-square tile, or as a letter in a shape.
-- Pills, toggles shaped like pills, or circles used for anything except status glyphs.
+- Pills, toggles shaped like pills, or circles used as decoration. A circle in the UI is a sucker, a status glyph or part of a glyph.
 - Spinners, skeleton shimmer, typing dots or confetti. Running is the spine wave, and success is the chip turning `done`.
 - Colour as the only signal for a status or a diff line.
 - Madder on anything that doesn't change files, and blue on anything that isn't a block.
 - Fraunces under 20 px or inside dense UI. Default system fonts on grey.
 - Approve buttons that say "OK", "Yes" or "Approve", approvals pre-selected, or single-key approval of deletes.
-- Icons from a stock pack. UI glyphs come only from `design/icons/out/`, drawn in Blender in the icon's tapered stroke. A glyph that is missing gets drawn there, in the same hand.
+- Icons from a stock pack. UI glyphs come only from `design/icons/out/`, drawn in Blender in the app icon's block-print hand. A glyph that is missing gets drawn there, in the same hand.
 - Local file names or content anywhere inside the provider's page.
 - Emoji, anywhere: in UI text, labels, empty states, notifications, release notes, code comments or docs. Use a word or one of our own glyphs instead.
 - Anything that makes the product look AI-made: sparkle or star glyphs, "magic" wording, gradient text, glowing borders, decorative symbols used as bullets or headings, and template layouts such as a centred hero with three feature cards. Write plain prose and plain tables.
