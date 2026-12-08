@@ -11,7 +11,7 @@ import { readdir, writeFile, mkdir } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { test, expect, mock, userSends, reply, parseResults, type Harness } from '../lib/harness.ts';
 import { snapshot, diff, fwd, noise, type Snapshot } from '../lib/files.ts';
-import { allowAll, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
+import { allowAll, press, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
 
 async function makeFiles(dir: string, n: number): Promise<string[]> {
   const names: string[] = [];
@@ -23,13 +23,21 @@ async function makeFiles(dir: string, n: number): Promise<string[]> {
   return names;
 }
 
-/** Every original file is in exactly one place, with its original bytes. */
-function consistent(before: Snapshot, after: Snapshot, moved: (rel: string) => string): string[] {
+/**
+ * Every original file is in exactly one place, with its original bytes.
+ * Right after a crash (`reservation` true) the one move that was under way
+ * may have left the empty file that reserves its target name next to the
+ * intact original (crates/galamay-node, durable.rs, `place_file_no_clobber`);
+ * recovery must remove it.
+ */
+function consistent(before: Snapshot, after: Snapshot, moved: (rel: string) => string, reservation = false): string[] {
   const problems: string[] = [];
+  let reserved = 0;
   for (const [rel, e] of before) {
     if (e.type !== 'file') continue;
     const a = after.get(rel);
-    const b = after.get(moved(rel));
+    let b = after.get(moved(rel));
+    if (reservation && a && b && b.type === 'file' && b.size === 0 && a.sha === e.sha && reserved++ === 0) b = undefined;
     if (a && b) problems.push(`both copies exist: ${rel}`);
     const found = a ?? b;
     if (!found) problems.push(`lost: ${rel}`);
@@ -40,6 +48,7 @@ function consistent(before: Snapshot, after: Snapshot, moved: (rel: string) => s
     const orig = k.startsWith('Dest/') ? k.slice(5) : null;
     if (!orig || !before.has(orig)) problems.push(`unexpected entry: ${k}`);
   }
+  if (reserved > 0) test.info().annotations.push({ type: 'crash point', description: 'killed between reserving a target name and the move itself' });
   return problems;
 }
 
@@ -61,7 +70,7 @@ for (const point of [0, 1, 17, 34, 49, 'results'] as const) {
     await expect(panel.getByTestId('approval')).toBeVisible();
     if (point === 'results') await mock.holdSend(page, 60_000);
     const since = g.engine.mark();
-    await panel.getByTestId('allow-all').click();
+    await press(panel.getByTestId('allow-all'));
     if (point === 'results') {
       await g.engine.waitEvent((e) => e.event === 'cards' && e.cards.some((c: { id: string; status: string }) => c.id === `${task}:1:m49` && c.status === 'done'), { since });
       await expect.poll(() => mock.composer(page)).toContain('[galamay results]');
@@ -79,7 +88,7 @@ for (const point of [0, 1, 17, 34, 49, 'results'] as const) {
 
     // The disk right after the crash: nothing lost, nothing doubled.
     const crashed = await snapshot(dir);
-    expect(consistent(before, crashed, (r) => `Dest/${r}`)).toEqual([]);
+    expect(consistent(before, crashed, (r) => `Dest/${r}`, true)).toEqual([]);
 
     // Restart on the same data folder: recovery runs, the extension comes back.
     await g.restartEngine();
@@ -87,6 +96,8 @@ for (const point of [0, 1, 17, 34, 49, 'results'] as const) {
     for (const r of recovered) for (const s of r.report.steps) expect(['done', 'failed', 'undone']).toContain(s.status);
     await g.waitConnected();
     expect(await g.engine.cmd('live_tasks')).toEqual([]);
+    // After recovery: nothing doubled, and no reservation left behind.
+    expect(consistent(before, await snapshot(dir), (r) => `Dest/${r}`)).toEqual([]);
     const entries = await journal(g, task);
     const doneMoves = entries.filter((e) => e.status === 'done').length;
     const movedOnDisk = (await readdir(path.join(dir, 'Dest'))).length;
@@ -140,7 +151,7 @@ test('galamayd is hard-killed in the middle of copying a large file; restart lea
   const task = await taskOf(g, tab);
   await expect(panel.getByTestId('approval')).toBeVisible();
   const since = g.engine.mark();
-  await panel.getByTestId('allow-all').click();
+  await press(panel.getByTestId('allow-all'));
   await g.engine.waitEvent((e) => e.event === 'cards' && e.cards.some((c: { id: string; status: string }) => c.id === `${task}:1:c1` && c.status === 'running'), { since });
   await sleep(60);
   await g.engine.kill();
@@ -195,7 +206,10 @@ test('the browser closes while an approval waits: the tab closing withdraws it; 
   const stopped = await waitState(g, task, 'stopped');
   expect(stopped.reason).toMatch(/closed/);
   expect(await g.engine.cmd('approvals')).toEqual([]);
-  await expect(g.engine.cmd('decide', { task, call_ids: ['c1'], allow: true })).rejects.toThrow();
+  // The preview it was offered with no longer opens anything.
+  const offered = g.engine.events((e) => e.event === 'approval_pending' && e.task === task)[0].calls[0];
+  const late = await g.engine.request('decide', { task, calls: [{ call_id: 'c1', preview: offered.preview }], allow: true });
+  expect(late.ok).toBe(false);
   await g.launchBrowser();
   await g.waitConnected();
   const again = await g.openChat();
@@ -235,11 +249,19 @@ test('the browser crashes while an approval waits: nothing runs; after reopening
   await expect(panel2.getByTestId('approval')).toHaveCount(0);
   expect(await g.engine.cmd('approvals')).toHaveLength(1);
   // The user approves in the desktop app: it runs once.
-  await g.engine.cmd('decide', { task, call_ids: ['c1'], allow: true });
+  const [waiting] = await g.engine.waiting(task);
+  // The old form without the preview is refused and decides nothing.
+  const old = await g.engine.request('decide', { task, call_ids: ['c1'], allow: true });
+  expect(old.ok).toBe(false);
+  expect(old.error).toMatch(/call_ids/);
+  expect(await g.engine.cmd('approvals')).toHaveLength(1);
+  expect((await g.engine.decide(task, ['c1'], true)).ok).toBe(true);
   await expect.poll(async () => (await journal(g, task)).filter((e) => e.status === 'done').length).toBe(1);
   expect(existsSync(path.join(dir, 'b.txt'))).toBe(true);
   expect(existsSync(path.join(dir, 'a.txt'))).toBe(false);
-  await expect(g.engine.cmd('decide', { task, call_ids: ['c1'], allow: true })).rejects.toThrow();
+  // The same decision again, with the same preview, decides nothing more.
+  const again2 = await g.engine.request('decide', { task, calls: [{ call_id: 'c1', preview: waiting.preview }], allow: true });
+  expect(again2.ok).toBe(false);
   await sleep(1000);
   expect((await journal(g, task)).length).toBe(1);
   expect(await mock.sent(again.page)).toEqual([]);
@@ -355,7 +377,7 @@ test('the service worker is stopped while an approval waits and again mid-batch:
   await g.waitConnected();
   await expect(panel.getByTestId('approval')).toBeVisible();
   await expect(panel.getByTestId('allow-all')).toBeEnabled({ timeout: 30_000 });
-  await panel.getByTestId('allow-all').click();
+  await press(panel.getByTestId('allow-all'));
   await stopServiceWorker(g);
   await waitState(g, task, 'done', 60_000);
   expect((await readdir(path.join(dir, 'Dest'))).length).toBe(40);

@@ -44,6 +44,17 @@ export async function freeLinkPort(): Promise<number> {
   throw new Error('no free port in 47615..47624 for galamayd');
 }
 
+/** The `n` lowest free ports of the link range, lowest first. */
+export async function freeLinkPorts(n: number): Promise<number[]> {
+  const out: number[] = [];
+  for (const p of LINK_PORTS) {
+    if (out.length === n) break;
+    if (await portFree(p)) out.push(p);
+  }
+  if (out.length < n) throw new Error(`fewer than ${n} free ports in 47615..47624`);
+  return out;
+}
+
 /** Ports below `port` in the range that something else listens on. */
 export async function busyPortsBelow(port: number): Promise<number[]> {
   const out: number[] = [];
@@ -245,6 +256,24 @@ export class Galamayd {
 
   async waitTask(pred: (e: Json) => boolean, opts: { since?: number; timeoutMs?: number } = {}): Promise<Json> {
     return this.waitEvent((e) => e.event === 'task' && pred(e), opts);
+  }
+
+  /** Calls waiting for a decision in `task`, with their previews (the `approvals` command). */
+  async waiting(task: string): Promise<Json[]> {
+    const all = (await this.cmd('approvals')) as Json[];
+    return all.filter((a) => a.task === task).flatMap((a) => a.calls);
+  }
+
+  /**
+   * Decides calls the way the desktop app does: each named with the
+   * `preview` it is waiting with. `which` is a list of call ids or `all`.
+   * Returns the whole reply, so a refusal can be checked.
+   */
+  async decide(task: string, which: string[] | 'all', allow: boolean, remember: 'once' | 'task' = 'once'): Promise<Json> {
+    const waiting = await this.waiting(task);
+    const ids = which === 'all' ? waiting.map((c) => c.call_id as string) : which;
+    const calls = ids.map((id) => ({ call_id: id, preview: waiting.find((c) => c.call_id === id)?.preview ?? 'A'.repeat(43) }));
+    return this.request('decide', { task, calls, allow, remember });
   }
 
   async waitApproval(opts: { since?: number; timeoutMs?: number; task?: string } = {}): Promise<Json> {

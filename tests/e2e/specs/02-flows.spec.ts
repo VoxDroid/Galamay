@@ -9,7 +9,11 @@ import { mkdir, readFile, readdir, writeFile, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { test, expect, mock, userSends, reply, block, parseResults } from '../lib/harness.ts';
 import { snapshot, diff, fwd, sha256 } from '../lib/files.ts';
-import { allowAll, taskOf, waitState, statuses, sleep } from '../lib/steps.ts';
+import { allowAll, press, taskOf, waitState, statuses, sleep, LIST_WALKER, listPages, pageNames } from '../lib/steps.ts';
+
+/** The engine's reason for pausing after two unreadable replies (crates/galamay-engine, core.rs). */
+const PAUSE_REASON =
+  'The AI sent two replies in a row that Galamay could not read (malformed tool calls, or replies too large). Send a message in the chat to let it go on.';
 
 test('reading a file taints the task: a later write needs approval even after "for this task"', async ({ g }) => {
   const dir = await g.folder('notes');
@@ -67,9 +71,9 @@ test('deny: the denied call does not run, later calls are skipped, and the AI is
   const task = await taskOf(g, tab);
   const box = panel.getByTestId('approval');
   await expect(box.getByTestId('approval-call')).toHaveCount(3);
-  await box.locator('[data-call-id="c1"]').getByTestId('allow-call').click();
-  await box.locator('[data-call-id="c2"]').getByTestId('deny-call').click();
-  await box.locator('[data-call-id="c3"]').getByTestId('allow-call').click();
+  await press(box.locator('[data-call-id="c1"]').getByTestId('allow-call'));
+  await press(box.locator('[data-call-id="c2"]').getByTestId('deny-call'));
+  await press(box.locator('[data-call-id="c3"]').getByTestId('allow-call'));
   const r = parseResults(await mock.waitResults(page, 1));
   expect(statuses(r)).toEqual({ c1: 'ok', c2: 'denied', c3: 'skipped' });
   await waitState(g, task, 'done');
@@ -238,7 +242,7 @@ test('malformed tool calls twice, then the task pauses; nothing runs while pause
   await userSends(page, 'Make a folder.');
   const task = await taskOf(g, tab);
   const paused = await waitState(g, task, 'paused');
-  expect(paused.reason).toMatch(/could not be read/);
+  expect(paused.reason).toBe(PAUSE_REASON);
   const results = await mock.waitResults(page, 2);
   for (const r of await mock.results(page)) {
     expect(r).toContain('[result id=- tool=- status=error]');
@@ -246,7 +250,7 @@ test('malformed tool calls twice, then the task pauses; nothing runs while pause
   }
   expect(results).toContain('Send one ```galamay block with valid JSON.');
   await expect(panel.getByTestId('task-state')).toHaveText(/paused/i);
-  await expect(panel.getByTestId('task-reason')).toContainText('could not be read');
+  await expect(panel.getByTestId('task-reason')).toHaveText(PAUSE_REASON);
   // The third reply arrives and is ignored.
   await g.engine.waitEvent((e) => e.event === 'reply_ignored' && e.tab === tab, { timeoutMs: 20_000 });
   await sleep(1000);
@@ -362,8 +366,7 @@ test('two chat tabs at once keep separate tasks, approvals, results and undo', a
   await expect(panelB.getByTestId('undo-report')).toHaveCount(0);
 });
 
-test('fs.list lets the AI see every entry of a folder of 450 files', async ({ g }) => {
-  test.fail(!process.env['GALAMAY_E2E_SHOW_KNOWN'], 'node and spec: an fs.list page of 200 entries is longer than the 8,000-character result body, so entries near the end of each page are cut and no page or offset reaches them');
+test('fs.list lets the AI see every entry of a folder of 450 files, page by page, by the offset each page names', async ({ g }) => {
   const dir = await g.folder('many');
   const names: string[] = [];
   for (let i = 0; i < 450; i++) {
@@ -374,18 +377,40 @@ test('fs.list lets the AI see every entry of a folder of 450 files', async ({ g 
   await g.grant(dir);
   const d = fwd(dir);
   const { page, tab } = await g.openChat();
-  await mock.enqueue(
-    page,
-    reply([{ id: 'l1', tool: 'fs.list', args: { path: d } }]),
-    reply([{ id: 'l2', tool: 'fs.list', args: { path: d, page: 2 } }]),
-    reply([{ id: 'l3', tool: 'fs.list', args: { path: d, page: 3 } }]),
-    'I have seen them all.',
-  );
+  // The AI follows the offset each page names, as the results tell it to.
+  await mock.enqueueFn(page, 20, LIST_WALKER, { path: d, prefix: 'l', done: 'I have seen them all.' });
   await userSends(page, 'What is in there?');
   const task = await taskOf(g, tab);
-  await waitState(g, task, 'done');
-  const seen = (await mock.results(page)).join('\n');
-  const missing = names.filter((n) => !seen.includes(n));
-  expect(missing.length, `the AI never saw ${missing.length} of ${names.length} names, e.g. ${missing.slice(0, 3).join(', ')}`).toBe(0);
+  await waitState(g, task, 'done', 60_000);
+  const bodies = listPages(await mock.results(page), 'l');
+  // Several pages, each no longer than one result body, none cut.
+  expect(bodies.length).toBeGreaterThanOrEqual(4);
+  for (const b of bodies) {
+    expect(b.length).toBeLessThanOrEqual(8000);
+    expect(b).not.toMatch(/characters were left out|left out to keep/);
+  }
+  // Every page says where it starts, and the next page starts exactly there.
+  let at = 0;
+  const seen: string[] = [];
+  bodies.forEach((b, i) => {
+    const lines = b.split(String.fromCharCode(10));
+    expect(lines[0]).toContain(`450 entries, sorted by name. This page shows ${pageNames(b).length} of them, from offset ${at}.`);
+    seen.push(...pageNames(b));
+    at += pageNames(b).length;
+    if (i < bodies.length - 1) expect(lines.at(-1)).toBe(`There are more entries: call fs.list with "offset": ${at} to see the next ones.`);
+    else expect(b).not.toContain('There are more entries');
+  });
+  // The AI saw every name exactly once, in the listing's order.
+  expect(seen).toEqual([...names].sort());
   expect((await stat(dir)).isDirectory()).toBe(true);
+  // An AI that asks for a page number instead is told to use the offset.
+  const other = await g.openChat();
+  await mock.enqueue(other.page, reply([{ id: 'pg', tool: 'fs.list', args: { path: d, page: 2 } }], 'The second page, please.'), 'I will use the offset.');
+  await userSends(other.page, 'And the second page?');
+  const refused = parseResults(await mock.waitResults(other.page, 1)).get('pg')!;
+  // Refused before it runs (`blocked`) or when it runs (`error`); either way not listed.
+  expect(['blocked', 'error']).toContain(refused.status);
+  expect(refused.body).toMatch(/offset/);
+  test.info().annotations.push({ type: 'page refused', description: `${refused.status}: ${refused.body.slice(0, 300)}` });
+  expect(refused.body).not.toContain('photo_from_the_summer_holiday_');
 });

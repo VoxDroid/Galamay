@@ -5,7 +5,7 @@
  * files; everything is removed afterwards and no process is left behind.
  */
 import { test as base, chromium, expect, type BrowserContext, type Page, type Worker } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Galamayd, busyPortsBelow, type Json } from './galamayd.ts';
 import { EXTENSION_DIR } from './paths.ts';
@@ -105,8 +105,9 @@ export class Harness {
 
   readonly retired: Galamayd[] = [];
 
-  async launchBrowser(): Promise<BrowserContext> {
-    const context = await chromium.launchPersistentContext(this.profileDir, {
+  /** Starts Chromium with the extension, on this test's profile or on `profileDir`. */
+  async launchBrowser(profileDir = this.profileDir): Promise<BrowserContext> {
+    const context = await chromium.launchPersistentContext(profileDir, {
       channel: 'chromium',
       headless: true,
       args: [`--disable-extensions-except=${EXTENSION_DIR}`, `--load-extension=${EXTENSION_DIR}`],
@@ -156,6 +157,17 @@ export class Harness {
     return sw;
   }
 
+  /** Stops the extension's service worker the way the browser does when it is idle. */
+  async stopServiceWorker(): Promise<void> {
+    const page = await this.ctx.newPage();
+    await page.goto(this.pageUrl('pair'));
+    const cdp = await this.ctx.newCDPSession(page);
+    await cdp.send('ServiceWorker.enable');
+    await cdp.send('ServiceWorker.stopAllWorkers');
+    await cdp.detach();
+    await page.close();
+  }
+
   pageUrl(page: 'sidepanel' | 'pair', tab?: number): string {
     const b = `chrome-extension://${this.extensionId}/${page}/index.html`;
     return tab === undefined ? b : `${b}?tab=${tab}`;
@@ -187,6 +199,80 @@ export class Harness {
       const got = await c.storage.session.get('galamay.state');
       return got['galamay.state'] ?? null;
     });
+  }
+
+  /** What the extension keeps in chrome.storage.local (its pairing, and anything else). */
+  async extLocal(): Promise<Record<string, Json>> {
+    const sw = await this.serviceWorker();
+    return sw.evaluate(async () => {
+      const c = (globalThis as unknown as { chrome: { storage: { local: { get(k: null): Promise<Record<string, unknown>> } } } }).chrome;
+      return (await c.storage.local.get(null)) as Record<string, Json>;
+    });
+  }
+
+  /** Writes into the extension's chrome.storage.local, as an older version would have left it. */
+  async setExtLocal(items: Record<string, unknown>, remove: string[] = []): Promise<void> {
+    const sw = await this.serviceWorker();
+    await sw.evaluate(
+      async ({ items, remove }) => {
+        const c = (globalThis as unknown as { chrome: { storage: { local: { set(i: object): Promise<void>; remove(k: string[]): Promise<void> } } } }).chrome;
+        if (remove.length) await c.storage.local.remove(remove);
+        await c.storage.local.set(items);
+      },
+      { items, remove },
+    );
+  }
+
+  /** The link key the extension stored when it paired (64 hex digits), or null. */
+  async extLinkKey(): Promise<string | null> {
+    const p = (await this.extLocal())['galamay.pairing'];
+    return p && p.version === 3 && typeof p.link_key === 'string' ? p.link_key : null;
+  }
+
+  /**
+   * Starts keeping the lines the extension's service worker logs (its own
+   * `[galamay]` lines), from now until the worker stops. `extLog` reads them.
+   */
+  async captureExtLog(): Promise<void> {
+    const sw = await this.serviceWorker();
+    await sw.evaluate(() => {
+      const g = globalThis as unknown as { __e2eLog?: string[]; console: Console };
+      if (g.__e2eLog) {
+        g.__e2eLog.length = 0;
+        return;
+      }
+      g.__e2eLog = [];
+      const info = g.console.info.bind(g.console);
+      g.console.info = (...a: unknown[]) => {
+        g.__e2eLog!.push(a.map(String).join(' '));
+        info(...a);
+      };
+    });
+  }
+
+  /** The lines kept since `captureExtLog`, or null when the worker was restarted since. */
+  async extLog(): Promise<string[] | null> {
+    const sw = await this.serviceWorker();
+    return sw.evaluate(() => (globalThis as unknown as { __e2eLog?: string[] }).__e2eLog ?? null);
+  }
+
+  /** The engine's pairing record (pairing.json in its data folder), or null. */
+  async enginePairing(): Promise<Json> {
+    try {
+      return JSON.parse(await readFile(path.join(this.dataDir, 'pairing.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  /** The link status the side panel shows: its kind and, when looking, what it found. */
+  async linkStatus(page: Page): Promise<{ kind: string | null; found: string | null; text: string }> {
+    const el = page.getByTestId('link-status');
+    return {
+      kind: await el.getAttribute('data-kind'),
+      found: await el.getAttribute('data-found'),
+      text: (await el.innerText()).replace(/\s+/g, ' ').trim(),
+    };
   }
 
   async tabIdOf(marker: string): Promise<number> {
@@ -256,8 +342,22 @@ export class Harness {
     return p;
   }
 
+  private cleanups: Array<() => unknown> = [];
+
+  /** Runs `fn` when the test ends, before the browser and engines are stopped. */
+  onDispose(fn: () => unknown): void {
+    this.cleanups.push(fn);
+  }
+
   async dispose(): Promise<string[]> {
     const problems: string[] = [];
+    for (const fn of this.cleanups.reverse()) {
+      try {
+        await fn();
+      } catch {
+        // keep cleaning up
+      }
+    }
     for (const c of this.contexts) await c.close().catch(() => undefined);
     for (const e of [...this.retired, this.engine]) {
       if (!e) continue;
@@ -289,6 +389,44 @@ export const mock = {
   resume(page: Page): Promise<void> {
     return page.evaluate(() => (window as unknown as MockWindow).mockChat.resume());
   },
+  /**
+   * Queues `n` replies that are written only when the AI starts each one,
+   * by `body`: the source of a function `(sent, step, ctx)` that gets every
+   * message sent so far in the chat (results included), the reply's number
+   * from 0, and `ctx`, and returns the reply text. So the "AI" can read the
+   * results it was given, like a real one. Steps listed in `ctx.stallAt`
+   * stream one chunk and wait for `mock.resume`.
+   */
+  async enqueueFn(page: Page, n: number, body: string, ctx: Record<string, unknown> = {}): Promise<void> {
+    await page.evaluate(
+      ({ n, body, ctx }) => {
+        const w = window as unknown as MockWindow;
+        const fn = new Function('sent', 'step', 'ctx', body) as (sent: string[], step: number, ctx: unknown) => string;
+        const stallAt = (ctx['stallAt'] as number[] | undefined) ?? [];
+        const counter = ((window as unknown as { __scripted?: { step: number } }).__scripted ??= { step: 0 });
+        for (let i = 0; i < n; i++) {
+          let text: string | null = null;
+          let mine = -1;
+          const entry = {
+            // Saved to sessionStorage without running the script.
+            toJSON: () => ({ text: '(scripted reply)' }),
+            get text(): string {
+              if (text === null) {
+                mine = counter.step++;
+                text = String(fn(w.mockChat.sent(), mine, ctx));
+              }
+              return text;
+            },
+            get stallAfterChunks(): number | undefined {
+              return stallAt.includes(mine) ? 1 : undefined;
+            },
+          };
+          w.mockChat.enqueue(entry as unknown as MockReply);
+        }
+      },
+      { n, body, ctx },
+    );
+  },
   composer(page: Page): Promise<string> {
     return page.evaluate(() => (window as unknown as MockWindow).mockChat.composerModel());
   },
@@ -316,6 +454,31 @@ export function parseResults(text: string): Map<string, { tool: string; status: 
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) out.set(m[1]!, { tool: m[2]!, status: m[3]!, body: m[4]! });
   return out;
+}
+
+/**
+ * The suite never lets the extension talk to an engine it did not start. A
+ * program on a lower port of the range that accepts this extension's origin
+ * (another Galamay engine, usually) would be asked first, so the test waits
+ * up to a minute for it to go away and is skipped if it stays.
+ */
+export async function avoidForeignEngines(h: Harness): Promise<void> {
+  const origin = `chrome-extension://${h.extensionId}`;
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const busy = await busyPortsBelow(h.engine.port);
+    const open: number[] = [];
+    for (const p of busy) if ((await upgrade(p, { Origin: origin }).catch(() => 0)) === 101) open.push(p);
+    if (open.length === 0) {
+      if (busy.length > 0) test.info().annotations.push({ type: 'environment', description: `ports ${busy.join(', ')} were in use; galamayd ran on ${h.engine.port}` });
+      return;
+    }
+    if (Date.now() > deadline) {
+      test.skip(true, `another program on port ${open.join(', ')} accepts this extension and would be asked before galamayd on ${h.engine.port}`);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
 }
 
 // ---- fixtures -------------------------------------------------------------
@@ -349,17 +512,8 @@ export const test = base.extend<Fixtures>({
   },
   g: async ({ h }, use) => {
     await h.startEngine();
-    const busy = await busyPortsBelow(h.engine.port);
-    if (busy.length > 0) {
-      // Another program (often another Galamay engine) listens where the extension looks first.
-      test.info().annotations.push({ type: 'environment', description: `ports ${busy.join(', ')} were in use; galamayd ran on ${h.engine.port}` });
-    }
     await h.launchBrowser();
-    // An engine on a lower port that accepts this extension would answer pairing first.
-    for (const p of busy) {
-      const status = await upgrade(p, { Origin: `chrome-extension://${h.extensionId}` }).catch(() => 0);
-      test.skip(status === 101, `another Galamay engine on port ${p} accepts this extension and would answer before galamayd on ${h.engine.port}`);
-    }
+    await avoidForeignEngines(h);
     await h.pair();
     await use(h);
   },

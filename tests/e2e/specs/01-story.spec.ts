@@ -51,9 +51,18 @@ test('organize a downloads folder of 300 real files, then undo it all from the s
   for (let i = 0; i < moves.length; i += 50) moveBatches.push(moves.slice(i, i + 50));
   expect(moveBatches.length).toBeGreaterThanOrEqual(6);
 
+  // The second listing asks for the exact offset the first page names, as a
+  // model reading the result would; it is written when the AI starts it.
+  const secondPage = [
+    "const fence = '\\u0060\\u0060\\u0060';",
+    "const first = sent.filter((t) => t.startsWith('[galamay results]')).at(-1) || '';",
+    "const m = /call fs\\.list with \"offset\": (\\d+)/.exec(first);",
+    "const call = { id: 'list2', tool: 'fs.list', args: { path: ctx.path, offset: m ? Number(m[1]) : -1 } };",
+    "return 'There is a second page.\\n\\n' + fence + 'galamay\\n' + JSON.stringify({ calls: [call] }) + '\\n' + fence;",
+  ].join('\n');
   const replies = [
     reply([{ id: 'list1', tool: 'fs.list', args: { path: d } }], 'Let me look at your Downloads folder first.'),
-    reply([{ id: 'list2', tool: 'fs.list', args: { path: d, page: 2 } }], 'There is a second page.'),
+    'second page',
     reply(
       folders.map((f, i) => ({ id: `mk${i}`, tool: 'fs.mkdir', args: { path: `${d}/${f}` } })),
       'I will make one folder per kind of file.',
@@ -66,7 +75,9 @@ test('organize a downloads folder of 300 real files, then undo it all from the s
     ),
     `Done. I sorted ${top.length} items into ${folders.length} folders: ${folders.join(', ')}.`,
   ];
-  await mock.enqueue(page, ...replies);
+  await mock.enqueue(page, replies[0]!);
+  await mock.enqueueFn(page, 1, secondPage, { path: d });
+  await mock.enqueue(page, ...replies.slice(2));
   await userSends(page, 'Please organize my Downloads folder by kind of file.');
 
   // The instruction block went in front of the user's first message and names the folder.
@@ -81,7 +92,15 @@ test('organize a downloads folder of 300 real files, then undo it all from the s
   // The first batch of moves asks again (another tool); later batches run on the remembered approval.
   await allowAll(panel, 'task');
   await waitState(g, task, 'done', 180_000);
-  await expect(panel.getByTestId('task-state')).toHaveText('Done');
+  // The extension's own record has the end at once; the side panel should
+  // show it within the usual 15 seconds. (Checked softly, so undo below
+  // still runs; the panel's delay is recorded.)
+  const doneAt = Date.now();
+  await expect.poll(async () => (await g.extState())?.tasks?.[task]?.state, { timeout: 15_000 }).toBe('done');
+  const extLag = Date.now() - doneAt;
+  await expect.soft(panel.getByTestId('task-state'), 'the side panel shows the finished task within 15 s of the extension knowing it').toHaveText('Done', { timeout: 15_000 });
+  await expect(panel.getByTestId('task-state')).toHaveText('Done', { timeout: 120_000 });
+  test.info().annotations.push({ type: 'side panel delay', description: `extension state after ${extLag} ms, side panel after ${Date.now() - doneAt} ms, ${await panel.getByTestId('card').count()} cards shown` });
 
   // Only two approvals were asked for.
   expect(g.engine.events((e) => e.event === 'approval_pending' && e.task === task).length).toBe(2);
@@ -89,6 +108,10 @@ test('organize a downloads folder of 300 real files, then undo it all from the s
   // Every result went back into the chat, all ok.
   const results = await mock.results(page);
   expect(results).toHaveLength(replies.length - 1);
+  // The first page named where the second starts, and the second started there.
+  const firstOffset = Number(/call fs\.list with "offset": (\d+)/.exec(results[0]!)?.[1] ?? NaN);
+  expect(firstOffset).toBeGreaterThan(0);
+  expect(results[1]).toContain(`of them, from offset ${firstOffset}.`);
   for (const r of results) {
     const parsed = parseResults(r);
     expect(parsed.size).toBeGreaterThan(0);

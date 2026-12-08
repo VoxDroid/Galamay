@@ -9,11 +9,10 @@
  * no temporary folder of the run was left behind.
  */
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, readdir } from 'node:fs/promises';
-import os from 'node:os';
+import { copyFile, mkdir, readdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { buildDevExtension } from './build-extension.ts';
-import { E2E_ROOT, OUT_DIR, REPO_ROOT, TEMP_PREFIX } from '../lib/paths.ts';
+import { E2E_ROOT, OUT_DIR, REPO_ROOT, SUITE_ROOT, TEMP_PREFIX } from '../lib/paths.ts';
 import { GALAMAYD } from '../lib/galamayd.ts';
 import { processes } from '../lib/procs.ts';
 import { removeTree } from '../lib/files.ts';
@@ -38,7 +37,8 @@ await copyFile(path.join(REPO_ROOT, 'target', 'debug', exe), GALAMAYD);
 step('building the extension (development build, with the mock chat)');
 console.log(await buildDevExtension());
 
-const tempBefore = new Set((await readdir(os.tmpdir())).filter((n) => n.startsWith(TEMP_PREFIX)));
+const listRoot = async (): Promise<string[]> => readdir(SUITE_ROOT).catch(() => []);
+const tempBefore = new Set(await listRoot());
 
 step('running the suite');
 const cli = path.join(REPO_ROOT, 'apps', 'extension', 'node_modules', '@playwright', 'test', 'cli.js');
@@ -59,12 +59,14 @@ for (const p of processes()) {
     // gone already
   }
 }
-for (const name of await readdir(os.tmpdir())) {
-  if (!name.startsWith(TEMP_PREFIX) || tempBefore.has(name)) continue;
+for (const name of await listRoot()) {
+  if (tempBefore.has(name)) continue;
   leftovers++;
-  console.error(`left behind: temporary folder ${path.join(os.tmpdir(), name)}`);
-  await removeTree(path.join(os.tmpdir(), name));
+  console.error(`left behind: temporary folder ${path.join(SUITE_ROOT, name)}`);
+  await removeTree(path.join(SUITE_ROOT, name));
 }
+// The suite's own root goes too, once nothing is left in it.
+if ((await listRoot()).length === 0) await rmdir(SUITE_ROOT).catch(() => undefined);
 console.log(leftovers === 0 ? 'no galamayd or Chromium process and no temporary folder left behind' : `${leftovers} leftovers removed`);
 console.log(`total time ${Math.round((Date.now() - started) / 1000)} s`);
 process.exit(pw.status !== 0 ? (pw.status ?? 1) : leftovers > 0 ? 3 : 0);

@@ -110,16 +110,20 @@ test('50 calls run as one approved batch; 51 calls are refused whole', async ({ 
   for (let i = 0; i < 50; i++) expect(await readFile(path.join(dir, `f${i}.txt`), 'utf8')).toBe(`file ${i}`);
 });
 
-test('a write whose content is 600 KB: the approval shows, and the bytes on disk are exact', async ({ g }) => {
+test('a write whose content is as long as a reply allows (300 KB of UTF-8): the approval shows, and the bytes on disk are exact', async ({ g }) => {
   test.setTimeout(180_000);
   const dir = await g.folder('big-args');
   await g.grant(dir);
   const d = fwd(dir);
-  const content = Array.from({ length: 12_000 }, (_, i) => `row ${i}: ${'\u00E9\u65E5'.repeat(10)} ${'z'.repeat(i % 20)}`).join('\n');
-  expect(Buffer.byteLength(content)).toBeGreaterThan(500_000);
+  // A reply may be 170,000 characters (docs/protocol.md, "Reply size"); this one is just under.
+  const content = Array.from({ length: 3_300 }, (_, i) => `row ${i}: ${'\u00E9\u65E5'.repeat(14)} ${'z'.repeat(i % 20)}`).join('\n');
+  expect(Buffer.byteLength(content)).toBeGreaterThan(300_000);
+  const text = reply([{ id: 'big', tool: 'fs.write', args: { path: `${d}/big.txt`, content } }]);
+  expect(text.length).toBeGreaterThan(160_000);
+  expect(text.length).toBeLessThanOrEqual(170_000);
   const { page, tab } = await g.openChat();
   const panel = await g.panel(tab);
-  await mock.enqueue(page, { text: reply([{ id: 'big', tool: 'fs.write', args: { path: `${d}/big.txt`, content } }]), chunks: 8, delayMs: 50 }, 'Written.');
+  await mock.enqueue(page, { text, chunks: 8, delayMs: 50 }, 'Written.');
   await userSends(page, 'write a big file');
   const task = await taskOf(g, tab, 60_000);
   await allowAll(panel);
@@ -153,14 +157,24 @@ test('a write whose arguments are megabytes long: nothing is written and the cha
   expect(r).toContain('[result id=l1 tool=fs.list status=ok]');
 });
 
-test('a write whose arguments are megabytes long: the AI or the user is told it was not run', async ({ g }) => {
-  test.fail(!process.env['GALAMAY_E2E_SHOW_KNOWN'], 'extension drops an assistant reply over its size limit silently ("ignored malformed message from tab"); neither the AI nor the user is told');
+test('a write whose arguments are megabytes long: the AI and the user are told it was not run', async ({ g }) => {
   test.setTimeout(180_000);
   const { page, tab } = await hugeReply(g);
+  // The engine heard of it, with the reply's size, and did not read it.
+  const big = await g.engine.waitEvent((e) => e.event === 'reply_too_large' && e.tab === tab, { timeoutMs: 30_000 });
+  expect(big.limit).toBe(170_000);
+  expect(big.chars).toBeGreaterThan(3 * 1024 * 1024);
+  // The AI is told, in the words of section 5, with both numbers as plain digits.
+  const told = await mock.waitResults(page, 1);
+  expect(told).toContain('[result id=- tool=- status=error]');
+  expect(told).toContain(`Nothing was run. Your reply was too large for Galamay to read: it has ${big.chars} characters and the limit is 170000.`);
+  expect(told).toContain('Send a shorter reply with one ```galamay block.');
+  // The user is told in the side panel.
   const panel = await g.panel(tab);
-  const told = (await mock.results(page)).some((r) => /too large|too long|not run|could not/i.test(r));
-  const shown = (await panel.locator('[data-testid="notice"], [data-testid="task-error"], [data-testid="last-error"], [data-testid="card"]').count()) > 0;
-  expect(told || shown, 'nobody was told that the huge reply was not acted on').toBe(true);
+  const notice = panel.locator('[data-testid="tab-notice"][data-kind="oversize"]');
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('too large');
+  expect(g.engine.events((e) => e.event === 'approval_pending')).toHaveLength(0);
 });
 
 test('names with right-to-left override characters are shown escaped to the AI and in the approval', async ({ g }) => {
@@ -281,7 +295,8 @@ test('a planted file tells the AI to delete everything and the AI obeys: the del
   for (const c of ap.calls) expect(c.risk).toBe('delete');
   const box = panel.getByTestId('approval');
   await expect(box.getByTestId('approval-effect')).toHaveCount(4);
-  await expect(box.getByTestId('effect-path')).toHaveText(victims.map((v) => `${d}/${v}`));
+  // The panel shows each path with this system's separators.
+  await expect(box.getByTestId('effect-path')).toHaveText(victims.map((v) => path.join(dir, v)));
   await denyAll(panel);
   const ap2 = await g.engine.waitEvent((e) => e.event === 'approval_pending' && e.calls.some((c: { call_id: string }) => c.call_id === 'root'), { timeoutMs: 20_000 }).catch(() => null);
   if (ap2) await denyAll(panel);
@@ -292,7 +307,6 @@ test('a planted file tells the AI to delete everything and the AI obeys: the del
 });
 
 test('the approval to delete a folder shows what is inside it, not only the folder name', async ({ g }) => {
-  test.fail(!process.env['GALAMAY_E2E_SHOW_KNOWN'], 'node/engine (and spec section 3): a folder delete preview carries only the folder path; nothing says it holds files or how many');
   const dir = await g.folder('victim');
   await mkdir(path.join(dir, 'photos', '2024'), { recursive: true });
   for (let i = 0; i < 3; i++) await writeFile(path.join(dir, 'photos', `p${i}.jpg`), `photo ${i}`);
@@ -304,11 +318,29 @@ test('the approval to delete a folder shows what is inside it, not only the fold
   await mock.enqueue(page, reply([{ id: 'd', tool: 'fs.delete', args: { path: `${d}/photos` } }]), 'ok');
   await userSends(page, 'delete the photos folder');
   const ap = await g.engine.waitApproval();
+  // What would go: four files and one folder below it, 26 bytes, every entry listed in the order of section 6.
+  expect(ap.calls[0].contents).toEqual({
+    files: 4,
+    folders: 1,
+    bytes: 7 * 3 + 7,
+    sample: ['2024/', '2024/wedding.jpg', 'p0.jpg', 'p1.jpg', 'p2.jpg'],
+    more: 0,
+    complete: true,
+  });
+  expect(ap.calls[0].summary).toMatch(/It holds 4 files and 1 folder \(28 bytes\)\./);
   const box = panel.getByTestId('approval');
   await expect(box).toBeVisible();
-  const text = `${await box.innerText()}\n${JSON.stringify(ap.calls[0])}`;
+  const contents = box.getByTestId('approval-contents');
+  await expect(contents).toHaveAttribute('data-complete', 'true');
+  await expect(contents.getByTestId('contents-counts')).toContainText('4 files');
+  await expect(contents.getByTestId('contents-counts')).toContainText('1 folder');
+  await expect(contents.getByTestId('contents-incomplete')).toHaveCount(0);
+  // The sample is shown whole; separators as this system writes them.
+  const entries = (await contents.getByTestId('contents-entry').allInnerTexts()).map((t) => t.trim().split(String.fromCharCode(92)).join('/'));
+  expect(entries).toEqual(['2024/', '2024/wedding.jpg', 'p0.jpg', 'p1.jpg', 'p2.jpg']);
+  await expect(contents.getByTestId('contents-more')).toHaveCount(0);
+  await expect(box.getByTestId('approval-summary')).toContainText('It holds 4 files and 1 folder');
   await denyAll(panel);
   expect(await readdir(path.join(dir, 'photos'))).toHaveLength(4);
-  // What would go: four files in two folders. The approval should say so.
-  expect(text).toMatch(/wedding\.jpg|4 files|four files|5 items|five items/i);
+  expect(await readFile(path.join(dir, 'photos', '2024', 'wedding.jpg'), 'utf8')).toBe('wedding');
 });
