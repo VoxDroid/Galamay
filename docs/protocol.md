@@ -33,8 +33,8 @@ The extension talks to the engine over one WebSocket.
   - the `Origin` header starts with `chrome-extension://`;
   - once an extension is paired, the `Origin` equals the paired origin exactly.
 - Frames are UTF-8 text, one JSON object per frame, at most 1 MiB. A binary frame, an oversized frame or invalid JSON closes the connection with code 1008.
-- Until `hello` succeeds, the only messages the engine accepts are `hello` and `pair`. Anything else closes the connection with code 1008.
-- The engine sends WebSocket pings every 20 seconds and drops a connection that misses two.
+- Until `hello` succeeds, the only messages the engine accepts are `hello`, `pair` and `ping`. Anything else closes the connection with code 1008.
+- Keepalive: the extension sends `ping` every 20 seconds and the engine answers `pong`. These are ordinary JSON messages, not WebSocket ping frames, because only real messages keep a Manifest V3 service worker awake. The engine drops a connection that has sent nothing for 60 seconds.
 
 ### Pairing
 
@@ -73,6 +73,7 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | `decision` | `task`, `call_ids: string[]`, `allow: boolean`, `remember: "once" \| "task"` | The user approved or denied calls in the side panel. |
 | `stop` | `task` | The user pressed stop. |
 | `undo` | `task`, `step: number` (optional) | The user asked to undo a task, or one step of it. |
+| `ping` | none | Keepalive. Answer: `pong`. Allowed before `hello`. |
 
 `AdapterState` is one of `ready`, `busy`, `signed_out`, `message_cap`, `captcha`, `needs_user`, `error`.
 
@@ -88,6 +89,7 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 | `approval` | `tab`, `task`, `calls: CallPreview[]` | Ask the user to approve these calls. Answer: one or more `decision` messages. |
 | `task_state` | `tab`, `task`, `state: TaskState`, `reason: string` (optional) | The task changed state. |
 | `undo_report` | `re`, `task`, `restored: number`, `failed: UndoFailure[]` | Result of `undo`. |
+| `pong` | `re` | Answers `ping`. |
 | `error` | `re` (optional), `code: string`, `message: string` | Something was refused. |
 
 `TaskState` is one of `running`, `waiting_approval`, `paused`, `done`, `stopped`, `failed`.
