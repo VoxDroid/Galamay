@@ -82,11 +82,28 @@ pub(crate) struct Inner {
     pub opts: NodeOptions,
 }
 
-/// SHA-256 of a request's tool and arguments. Only computed for requests whose
-/// arguments passed the checks (flat objects), never for rejected ones.
+/// SHA-256 of a request's tool and arguments, with the argument names sorted
+/// so the order they arrive in does not matter. Only computed for requests
+/// whose arguments passed the checks (flat objects), never for rejected ones.
 fn request_hash(r: &Request) -> String {
-    let args = serde_json::to_string(&r.args).unwrap_or_default();
-    crate::hash::hash_bytes(format!("{}\n{}", r.tool, args).as_bytes())
+    let mut text = serde_json::to_string(&r.tool).unwrap_or_default();
+    match &r.args {
+        serde_json::Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            for k in keys {
+                text.push('\n');
+                text.push_str(&serde_json::to_string(k).unwrap_or_default());
+                text.push('=');
+                text.push_str(&serde_json::to_string(&m[k]).unwrap_or_default());
+            }
+        }
+        other => {
+            text.push('\n');
+            text.push_str(&serde_json::to_string(other).unwrap_or_default());
+        }
+    }
+    crate::hash::hash_bytes(text.as_bytes())
 }
 
 impl Inner {
@@ -499,9 +516,14 @@ impl Inner {
                         None,
                     );
                 }
-                match preview {
-                    Some((p, h))
-                        if *h == request_hash(r) && policy::matches_preview(p, &planned) => {}
+                // Section 7 item 11: an approval counts only for the exact
+                // request that was previewed; anything else is not approved.
+                let previewed = match preview {
+                    Some((p, h)) if *h == request_hash(r) => Some(p),
+                    _ => None,
+                };
+                match previewed {
+                    Some(p) if policy::matches_preview(p, &planned) => {}
                     Some(_) => {
                         return outcome(
                             r,
@@ -516,8 +538,8 @@ impl Inner {
                     None => {
                         return outcome(
                             r,
-                            Status::Blocked,
-                            "This call was not shown to the user before it was approved. Nothing was changed."
+                            Status::Denied,
+                            "This exact call was not shown to the user, so the approval does not count for it. Nothing was changed."
                                 .into(),
                             None,
                         );

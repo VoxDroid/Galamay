@@ -434,7 +434,7 @@ fn execute_refuses_an_approval_for_a_call_never_previewed() {
         .node
         .execute("t", &calls, &[Approval::allow_once("c1")])
         .unwrap();
-    assert_eq!(o[0].status, Status::Blocked);
+    assert_eq!(o[0].status, Status::Denied, "{}", o[0].body);
     assert!(!e.sp("a").exists());
 }
 
@@ -451,7 +451,7 @@ fn execute_refuses_an_approval_whose_paths_changed() {
             &[Approval::allow_once("c1")],
         )
         .unwrap();
-    assert_eq!(o[0].status, Status::Blocked);
+    assert_eq!(o[0].status, Status::Denied, "{}", o[0].body);
     assert!(!e.sp("b").exists());
 }
 

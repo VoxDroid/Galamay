@@ -123,6 +123,8 @@ Unknown extra fields are ignored. A missing or wrongly typed required field gets
 }
 ```
 
+An effect's `op` is one of `list`, `stat`, `read`, `mkdir`, `write`, `overwrite`, `copy`, `move`, `delete`. `from` and `to` are present where the operation has them.
+
 In a `Card`, `detail` and `raw` are optional; every other field is required. In a `CallPreview` every field is required. A message with an unknown `status` or `risk` value is rejected as a whole.
 
 `UndoFailure`: `{ "step": 3, "path": "C:/…", "reason": "…" }`.
@@ -268,9 +270,9 @@ The node decides, per call, one of: **allowed**, **needs approval** or **blocked
 6. Kind `read` inside a scope: **allowed**.
 7. Kinds `write`, `overwrite` and `delete` inside a write scope: **needs approval**, unless the user approved that tool for the task (`remember: "task"`). `delete` and `overwrite` need approval every time, whatever was remembered.
 8. Once a task is tainted, every `write`, `overwrite` and `delete` call needs approval, whatever was remembered. A task becomes tainted when `fs.read` returns at least one byte of file content to the AI. Listing a folder does not taint a task.
-9. Links: a path that passes through a symlink or junction is judged by where it really leads. A call that would write to, move, copy onto or delete an entry that is itself a symlink or junction is **blocked**; version 1 changes real files and folders only. Reading through a link is allowed when the real location is inside a scope.
+9. Links: a path that passes through a symlink or junction is judged by where it really leads. A call that would write to, move, copy onto or delete an entry that is itself a symlink or junction is **blocked**; version 1 changes real files and folders only. Reading through a link is allowed when the real location is inside a scope. A folder that contains links can be moved or deleted as a whole: the links move as links and are never followed, and undo moves them back the same way. The exception is a delete that has to cross volumes into the trash: for a folder that contains links it fails and changes nothing.
 10. A scope must be a folder. A whole drive or the filesystem root cannot be a scope.
-11. An approval counts only for the exact call that was previewed. The node keeps a hash of the previewed request (tool and arguments); if the call that arrives for execution differs in any way, it is treated as not approved.
+11. An approval counts only for the exact call that was previewed. The node keeps a hash of the previewed request (tool and arguments); if the call that arrives for execution differs in any way (the order of arguments does not count), or was never previewed, its status is `denied`. A call that matches its preview but whose paths or risk have changed on disk since then is `blocked`.
 
 There is no setting that allows everything.
 

@@ -45,6 +45,11 @@ pub(crate) struct Resolved {
     pub path: PathBuf,
     /// How many trailing names do not exist yet. Zero means the path exists.
     pub missing: usize,
+    /// Where the link is, when the entry the path names is itself a symlink
+    /// or junction (section 7 item 9). Links met earlier on the way are not
+    /// recorded: a path that only passes through a link is judged by where
+    /// it leads.
+    pub link: Option<PathBuf>,
 }
 
 impl Resolved {
@@ -309,7 +314,10 @@ pub(crate) fn resolve(p: &Parsed) -> Result<Resolved, String> {
         )
     })?;
     let mut missing: Vec<&str> = Vec::new();
+    // The entry named last, if it exists and is a link.
+    let mut link: Option<PathBuf> = None;
     for c in &p.comps {
+        link = None;
         if !missing.is_empty() {
             if c == ".." {
                 return Err(
@@ -328,8 +336,15 @@ pub(crate) fn resolve(p: &Parsed) -> Result<Resolved, String> {
         }
         let cand = cur.join(c);
         match fs::symlink_metadata(&cand) {
-            Ok(_) => match fs::canonicalize(&cand) {
-                Ok(real) => cur = real,
+            // On Windows `is_symlink` is true for symlinks and junctions
+            // (every name-surrogate reparse point).
+            Ok(meta) => match fs::canonicalize(&cand) {
+                Ok(real) => {
+                    if meta.file_type().is_symlink() {
+                        link = Some(cand);
+                    }
+                    cur = real;
+                }
                 Err(e) if is_missing(&e) => {
                     return Err(format!(
                         "{} is a link to something that does not exist, so Galamay cannot tell where it leads.",
@@ -367,6 +382,7 @@ pub(crate) fn resolve(p: &Parsed) -> Result<Resolved, String> {
     Ok(Resolved {
         path: cur,
         missing: n,
+        link,
     })
 }
 

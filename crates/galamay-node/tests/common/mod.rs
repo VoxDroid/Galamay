@@ -160,7 +160,12 @@ pub fn snapshot(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
                 format!("{rel}/{name}")
             };
             let m = fs::symlink_metadata(e.path()).unwrap();
-            if m.is_dir() {
+            if m.file_type().is_symlink() {
+                // A link is recorded as a link with its target, never followed.
+                let target = fs::read_link(e.path()).unwrap();
+                let marker = format!("<link to {}>", target.to_string_lossy());
+                out.insert(r, Some(marker.into_bytes()));
+            } else if m.is_dir() {
                 out.insert(r.clone(), None);
                 stack.push((e.path(), r));
             } else {

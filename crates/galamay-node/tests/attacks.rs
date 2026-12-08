@@ -335,6 +335,181 @@ fn attack_link_loop_inside_a_folder_is_moved_as_a_link_not_followed() {
     assert!(e.sp("d/loop/keep.txt").exists());
 }
 
+/// Section 7 item 9: every call that would delete, move, overwrite or copy
+/// onto the link `link` (inside the scope, leading inside the scope) is
+/// blocked, before and at execution, and nothing on disk changes.
+fn assert_link_itself_cannot_be_changed(e: &Env, link: &str) {
+    fs::write(e.sp("other.txt"), "other").unwrap();
+    let before = snapshot(&e.scope);
+    let l = e.p(link);
+    let calls = [
+        req("c1", "fs.delete", json!({"path": l})),
+        req("c1", "fs.move", json!({"from": l, "to": e.p("moved-away")})),
+        req("c1", "fs.move", json!({"from": e.p("other.txt"), "to": l})),
+        req(
+            "c1",
+            "fs.write",
+            json!({"path": l, "content": "pwned", "overwrite": true}),
+        ),
+        req("c1", "fs.write", json!({"path": l, "content": "pwned"})),
+        req("c1", "fs.copy", json!({"from": e.p("other.txt"), "to": l})),
+        req("c1", "fs.mkdir", json!({"path": l})),
+    ];
+    for c in &calls {
+        let p = e.plan("t", std::slice::from_ref(c));
+        assert_eq!(p[0].verdict, Verdict::Blocked, "{} {}", c.tool, c.args);
+        assert!(
+            p[0].reason.contains("is a link") && p[0].reason.contains("real files and folders"),
+            "{}",
+            p[0].reason
+        );
+        let o = e.run("t", std::slice::from_ref(c));
+        assert_eq!(o[0].status, Status::Blocked, "{} {}", c.tool, c.args);
+    }
+    assert_eq!(snapshot(&e.scope), before);
+    assert!(
+        fs::symlink_metadata(e.sp(link))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn attack_a_folder_link_itself_cannot_be_deleted_moved_overwritten_or_copied_onto() {
+    // A junction on Windows, a symlink elsewhere.
+    let e = Env::new();
+    fs::create_dir(e.sp("real")).unwrap();
+    fs::write(e.sp("real/f.txt"), "real content").unwrap();
+    dir_link(&e.sp("jlink"), &e.sp("real"));
+    assert_link_itself_cannot_be_changed(&e, "jlink");
+    // Passing through the link is judged by where it leads: inside.
+    let o = e.ok1("t", "fs.read", json!({"path": e.p("jlink/f.txt")}));
+    assert!(o.body.contains("real content"), "{}", o.body);
+    e.ok1("t", "fs.list", json!({"path": e.p("jlink")}));
+    e.ok1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("jlink/new.txt"), "content": "through"}),
+    );
+    assert_eq!(fs::read_to_string(e.sp("real/new.txt")).unwrap(), "through");
+    let r = e.node.undo("t", None).unwrap();
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert!(!e.sp("real/new.txt").exists());
+    assert!(e.sp("real/f.txt").exists());
+}
+
+#[test]
+fn attack_a_file_symlink_itself_cannot_be_deleted_moved_overwritten_or_copied_onto() {
+    let e = Env::new();
+    fs::write(e.sp("target.txt"), "target").unwrap();
+    if let Err(why) = file_symlink(&e.sp("flink.txt"), &e.sp("target.txt")) {
+        skip(&why);
+        return;
+    }
+    assert_link_itself_cannot_be_changed(&e, "flink.txt");
+    assert_eq!(fs::read_to_string(e.sp("target.txt")).unwrap(), "target");
+    // Reading through it is allowed: the real file is inside the scope.
+    let o = e.ok1("t", "fs.read", json!({"path": e.p("flink.txt")}));
+    assert!(o.body.contains("target"), "{}", o.body);
+}
+
+#[cfg(windows)]
+#[test]
+fn attack_a_windows_directory_symlink_itself_cannot_be_changed() {
+    let e = Env::new();
+    fs::create_dir(e.sp("real")).unwrap();
+    fs::write(e.sp("real/f.txt"), "real content").unwrap();
+    if let Err(err) = std::os::windows::fs::symlink_dir(e.sp("real"), e.sp("dlink")) {
+        skip(&format!(
+            "creating directory symlinks needs Developer Mode or admin rights here ({err})"
+        ));
+        return;
+    }
+    assert_link_itself_cannot_be_changed(&e, "dlink");
+}
+
+#[test]
+fn attack_a_junction_inside_a_folder_is_moved_as_a_link_on_delete_move_and_undo() {
+    let e = Env::new();
+    setup_outside(&e);
+    fs::create_dir(e.sp("d")).unwrap();
+    fs::write(e.sp("d/f.txt"), "f").unwrap();
+    dir_link(&e.sp("d/door"), &e.outside);
+    let before = snapshot(&e.scope);
+    let is_link = |p: &Path| fs::symlink_metadata(p).unwrap().file_type().is_symlink();
+
+    e.ok1("t", "fs.delete", json!({"path": e.p("d")}));
+    assert!(!e.sp("d").exists());
+    assert_outside_intact(&e);
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    assert_eq!(snapshot(&e.scope), before);
+    assert!(is_link(&e.sp("d/door")));
+    assert_outside_intact(&e);
+
+    e.ok1("t2", "fs.move", json!({"from": e.p("d"), "to": e.p("d2")}));
+    assert!(is_link(&e.sp("d2/door")));
+    assert_outside_intact(&e);
+    let r = e.node.undo("t2", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    assert_eq!(snapshot(&e.scope), before);
+    assert!(is_link(&e.sp("d/door")));
+    assert_outside_intact(&e);
+}
+
+#[test]
+fn attack_a_folder_holding_a_link_is_never_copied_through_it_across_volumes() {
+    // When the trash or the target is on another volume the folder would be
+    // copied; a link inside cannot be carried, so nothing happens at all.
+    let e = Env::with(galamay_node::NodeOptions {
+        force_copy_moves: true,
+        ..galamay_node::NodeOptions::default()
+    });
+    setup_outside(&e);
+    fs::create_dir(e.sp("d")).unwrap();
+    fs::write(e.sp("d/f.txt"), "f").unwrap();
+    dir_link(&e.sp("d/door"), &e.outside);
+    let before = snapshot(&e.scope);
+    for c in [
+        req("c1", "fs.delete", json!({"path": e.p("d")})),
+        req("c1", "fs.move", json!({"from": e.p("d"), "to": e.p("d2")})),
+    ] {
+        let o = e.run("t", std::slice::from_ref(&c));
+        assert_eq!(o[0].status, Status::Error, "{}", o[0].body);
+        assert!(o[0].body.contains("link"), "{}", o[0].body);
+        assert_eq!(snapshot(&e.scope), before);
+        assert_outside_intact(&e);
+    }
+    assert_no_temps(&e.scope);
+    assert_no_temps(&e.data);
+}
+
+#[test]
+fn attack_entry_replaced_by_a_link_between_plan_and_execute_is_blocked() {
+    let e = Env::new();
+    fs::create_dir(e.sp("victim")).unwrap();
+    fs::create_dir(e.sp("elsewhere")).unwrap();
+    fs::write(e.sp("elsewhere/keep.txt"), "keep").unwrap();
+    let calls = [req("c1", "fs.delete", json!({"path": e.p("victim")}))];
+    let p = e.plan("t", &calls);
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+    // The folder the user approved deleting becomes a link to another one.
+    fs::remove_dir(e.sp("victim")).unwrap();
+    dir_link(&e.sp("victim"), &e.sp("elsewhere"));
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::allow_once("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Blocked, "{}", o[0].body);
+    assert!(o[0].body.contains("is a link"), "{}", o[0].body);
+    assert_eq!(
+        fs::read_to_string(e.sp("elsewhere/keep.txt")).unwrap(),
+        "keep"
+    );
+    assert!(e.sp("victim/keep.txt").exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn attack_reserved_device_names_are_blocked() {
@@ -755,7 +930,7 @@ fn attack_approval_for_another_call_does_not_carry_over() {
 }
 
 #[test]
-fn attack_approved_call_with_its_content_swapped_after_the_preview_is_blocked() {
+fn attack_approved_call_with_its_content_swapped_after_the_preview_is_not_approved() {
     let e = Env::new();
     fs::write(e.sp("notes.txt"), "original").unwrap();
     let shown = [req(
@@ -773,8 +948,24 @@ fn attack_approved_call_with_its_content_swapped_after_the_preview_is_blocked() 
         .node
         .execute("t", &swapped, &[Approval::allow_once("c1")])
         .unwrap();
-    assert_eq!(o[0].status, Status::Blocked, "{}", o[0].body);
+    assert_eq!(o[0].status, Status::Denied, "{}", o[0].body);
     assert_eq!(fs::read_to_string(e.sp("notes.txt")).unwrap(), "original");
+    // The exact call that was shown still runs, whatever order its
+    // arguments arrive in.
+    let reordered = [req(
+        "c1",
+        "fs.write",
+        json!({"overwrite": true, "content": "what the user saw", "path": e.p("notes.txt")}),
+    )];
+    let o = e
+        .node
+        .execute("t", &reordered, &[Approval::allow_once("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Ok, "{}", o[0].body);
+    assert_eq!(
+        fs::read_to_string(e.sp("notes.txt")).unwrap(),
+        "what the user saw"
+    );
 }
 
 #[test]

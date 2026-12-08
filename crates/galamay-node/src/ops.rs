@@ -62,6 +62,17 @@ fn require_folder(dir: &Path) -> Result<(), Fail> {
     }
 }
 
+/// Last check before moving or deleting an entry: it must not have become a
+/// link since it was planned (section 7 item 9).
+fn refuse_link_entry(meta: &fs::Metadata, shown: &str) -> Result<(), Fail> {
+    if meta.file_type().is_symlink() {
+        return Err(Fail::new(format!(
+            "{shown} became a link (a symlink or junction) after it was checked. Galamay version 1 changes real files and folders only. Nothing was changed."
+        )));
+    }
+    Ok(())
+}
+
 fn exists(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
@@ -693,6 +704,7 @@ impl Inner {
         let (fs_, ts) = (display(from), display(to));
         let meta = fs::symlink_metadata(from)
             .map_err(|e| Fail::new(format!("Could not move {fs_}: {}.", io_text(&e))))?;
+        refuse_link_entry(&meta, &fs_)?;
         let is_dir = meta.is_dir();
         if !case_rename {
             if is_dir && is_within(to, from) {
@@ -765,6 +777,7 @@ impl Inner {
         let shown = display(path);
         let meta = fs::symlink_metadata(path)
             .map_err(|e| Fail::new(format!("Could not delete {shown}: {}.", io_text(&e))))?;
+        refuse_link_entry(&meta, &shown)?;
         let is_dir = meta.is_dir();
         let name = path
             .file_name()

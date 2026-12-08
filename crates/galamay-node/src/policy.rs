@@ -82,6 +82,19 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
     }
 }
 
+/// Section 7 item 9: a call may pass through links, but the entry it writes
+/// to, moves, copies onto or deletes must not itself be a link.
+fn refuse_link(c: &Checked, doing: &str) -> Result<(), String> {
+    match &c.res.link {
+        None => Ok(()),
+        Some(link) => Err(format!(
+            "{} is a link (a symlink or junction) that leads to {}. Galamay version 1 changes real files and folders only, so it will not {doing} a link.",
+            display(link),
+            display(&c.res.path)
+        )),
+    }
+}
+
 fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect {
     Effect {
         op: op.to_string(),
@@ -193,6 +206,7 @@ impl Inner {
             }
             ToolCall::Mkdir { path } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "create a folder at").map_err(|e| (rough(), e))?;
                 let p = c.res.path.clone();
                 let summary = format!("Create folder {}", display(&p));
                 let mut create: Vec<PathBuf> = Vec::new();
@@ -221,6 +235,7 @@ impl Inner {
                 overwrite,
             } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "write to").map_err(|e| (rough(), e))?;
                 let existed = c.res.exists();
                 let p = c.res.path;
                 let is_file = existed && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
@@ -257,6 +272,7 @@ impl Inner {
             ToolCall::Copy { from, to } => {
                 let f = self.check_path(from, false).map_err(|e| (rough(), e))?;
                 let t = self.check_path(to, true).map_err(|e| (rough(), e))?;
+                refuse_link(&t, "copy onto").map_err(|e| (rough(), e))?;
                 let summary = format!("Copy {} to {}", display(&f.res.path), display(&t.res.path));
                 let eff = vec![effect("copy", Some(&f.res.path), Some(&t.res.path))];
                 (
@@ -272,6 +288,8 @@ impl Inner {
             ToolCall::Move { from, to } => {
                 let f = self.check_path(from, true).map_err(|e| (rough(), e))?;
                 let t = self.check_path(to, true).map_err(|e| (rough(), e))?;
+                refuse_link(&f, "move").map_err(|e| (rough(), e))?;
+                refuse_link(&t, "move onto").map_err(|e| (rough(), e))?;
                 let rough_move =
                     format!("Move {} to {}", display(&f.res.path), display(&t.res.path));
                 self.check_subtree(&f.res.path)
@@ -312,6 +330,7 @@ impl Inner {
             }
             ToolCall::Delete { path } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "delete").map_err(|e| (rough(), e))?;
                 let p = c.res.path;
                 let summary = format!("Delete {} (move it to Galamay's trash)", display(&p));
                 self.check_subtree(&p).map_err(|e| (summary.clone(), e))?;
