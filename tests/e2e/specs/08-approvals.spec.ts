@@ -401,6 +401,8 @@ test('a file whose path really contains the text \\u{202E} is never shown like a
   const ap = await g.engine.waitApproval({ task });
   const sum = ap.calls.map((c: Json) => `${c.summary}\n${JSON.stringify(c.effects)}`);
   expect(sum[0]).not.toBe(sum[1]);
+  await expect(panel.getByTestId('approval').getByTestId('approval-call')).toHaveCount(2, { timeout: 30_000 });
+  await expect(panel.getByTestId('approval')).toHaveAttribute('data-checking', 'false');
   const shown = await panel.getByTestId('approval').getByTestId('effect-path').allInnerTexts();
   expect(shown).toHaveLength(2);
   test.info().annotations.push({ type: 'paths shown in the side panel', description: JSON.stringify(shown) });

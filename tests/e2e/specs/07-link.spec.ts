@@ -45,6 +45,8 @@ const HELLO_KEYS = ['ext_version', 'id', 'nonce', 'type', 'v'];
 /** What the extension tells the user (section 2, "If no port pairs" and "Why pairing is closed"). */
 const WORDS = {
   incomplete: 'Pairing did not complete. Start pairing in the Galamay app again and type the new code.',
+  failed_check:
+    'Pairing did not complete: a program on this computer answered for Galamay but failed the pairing check, so nothing was paired with it. Start pairing in the Galamay app again. If this keeps happening, look for programs you do not know.',
   bad_code: 'The code was not accepted. Check the code the Galamay app shows.',
   busy: 'The Galamay app is handling other pairing attempts. Wait a few seconds and try again.',
   none_open: 'No Galamay app is waiting for a code. Start pairing in the Galamay app.',
@@ -285,10 +287,11 @@ test('a program that pretends to be the extension: wrong, reflected and out-of-p
   ]) {
     ws = await wsOpen(port, { origin });
     ws.send(first);
-    // Closed with 1008; at most a bad_message comes first, and nothing else ever.
+    // Answered with one error naming what was refused, then closed with 1008; nothing else ever.
     expect(await ws.waitClosed(), JSON.stringify(first)).toBe(1008);
-    expect(ws.received.map((m) => `${m.type} ${m.code}`).filter((t) => t !== 'error bad_message'), JSON.stringify(first)).toEqual([]);
-    outOfPlace.push(`${first.type}: ${ws.received.length ? 'bad_message, then 1008' : '1008 only'}`);
+    expect(ws.received.map((m) => `${m.type} ${m.code}`), JSON.stringify(first)).toEqual([expect.stringMatching(/^error (bad_message|unknown_type)$/)]);
+    expect(String(ws.received[0]?.message ?? '').length, JSON.stringify(first)).toBeGreaterThan(0);
+    outOfPlace.push(`${first.type}: ${ws.received.map((m) => m.code).join(', ')}, then 1008`);
   }
   test.info().annotations.push({ type: 'out of place before welcome', description: outOfPlace.join('; ') });
   ws = await wsOpen(port, { origin });
@@ -619,7 +622,10 @@ async function pairingEngine(
           ws.send({ type: 'challenge', re: m.id, nonce: b64(session.ng), proof: proof(x.keys.linkKey, LABELS.linkEngine, port, session.ne, session.ng) });
         } else if (m.type === 'prove' && x.keys && session) {
           x.proveRight = m.proof === proof(x.keys.linkKey, LABELS.linkExtension, port, session.ne, session.ng);
-          return ws.destroy();
+          // Cut before welcome, and gone: an answer of `not_paired` from here
+          // would let the extension drop the new key before the test looks.
+          void server.close();
+          return;
         } else if (m.type === 'hello') {
           ws.send({ type: 'error', re: m.id, code: 'not_paired', message: 'not paired' });
           return ws.close(1008);
@@ -1034,9 +1040,11 @@ test('a pairing cut after prove: the extension keeps both keys until the engine\
   expect(x.proveRight).toBe(true);
   expect(x.types).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello', 'prove']);
   const newer = x.keys!.linkKey.toString('hex');
-  // The extension cannot tell which key that engine kept: it keeps both, the earlier one in force.
+  // The extension cannot tell which key that engine kept: it keeps both, the
+  // earlier one in force, while no engine answers at all.
   expect((await h.extLocal())['galamay.pairing']).toEqual({ version: 3, link_key: before, unconfirmed: [newer] });
-  await cutter.server.close();
+  await sleep(5_000);
+  expect((await h.extLocal())['galamay.pairing']).toEqual({ version: 3, link_key: before, unconfirmed: [newer] });
   // The real engine comes back holding the earlier key: its proof settles it.
   await h.restartEngine();
   await h.waitConnected(60_000);
@@ -1166,9 +1174,11 @@ test('a flood that keeps the extension from the real engine while a program wait
     const what = `try ${i + 1}: ${t.ok ? 'paired' : t.reason}; extension log:\n${t.log.join('\n')}`;
     if (t.ok) continue;
     // Not paired: the user is told so in plain words, and nothing was kept.
-    expect(t.reason, what).toBe(t.exchange ? 'incomplete' : t.reason);
-    expect(['incomplete', 'bad_code', 'pairing_closed'], what).toContain(t.reason);
-    if (t.reason === 'incomplete') expect(says(t.text, WORDS.incomplete), what).toBe(true);
+    // An exchange cut on the real engine comes first; otherwise the program's
+    // failed check is named.
+    if (t.exchange) expect(t.reason, what).toBe(t.spentOnReal ? 'incomplete' : 'failed_check');
+    expect(['incomplete', 'failed_check', 'bad_code', 'pairing_closed'], what).toContain(t.reason);
+    if (t.reason === 'incomplete' || t.reason === 'failed_check') expect(says(t.text, WORDS[t.reason]), what).toBe(true);
     if (t.exchange) {
       // The program got one exchange with one guess, and the guess failed.
       expect(t.exchange.types, what).toEqual(['pair', 'pair_share', 'pair_confirm']);
@@ -1227,6 +1237,8 @@ test('after pairing, the extension stores only its version 3 link key and the en
   expect(rec).toEqual({ version: 3, origin: `chrome-extension://${g.extensionId}`, link_key: local['galamay.pairing'].link_key });
   // The session works from that key alone.
   const ws = await openSession(g.engine.port, `chrome-extension://${g.extensionId}`, Buffer.from(rec.link_key, 'hex'));
+  // Right after welcome the engine sends its view of the tasks; it has none yet.
+  expect(await ws.next()).toMatchObject({ v: 3, type: 'synced', tasks: 0 });
   ws.close();
   await g.waitConnected(60_000);
   // A task still runs end to end after the test's own session came and went.

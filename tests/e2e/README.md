@@ -116,13 +116,14 @@ reason, if another program takes that port while the test runs.
     session frames (the proof names the engine's port, so the extension never
     sends `prove` through it); programs that pretend to be the extension with
     wrong, reflected and replayed proofs, out-of-place messages (pairing
-    steps included), a second `hello` and bad nonces, while the real session
-    goes on untouched; clients of link versions 1 and 2.
+    steps included; each answered with one error naming it, then 1008), a
+    second `hello` and bad nonces, while the real session goes on untouched;
+    clients of link versions 1 and 2; and `synced` right after `welcome`.
   - Pairing: a program posing as the engine on an earlier port that runs the
     whole exchange with a guessed code (its tag check fails, its recorded
     half of the exchange replayed at the real engine is refused with
-    `bad_code`, its key opens nothing, the extension pairs with the real
-    engine); a relay of pairing messages to the real engine, with the
+    `bad_code`, its key opens nothing, the extension moves on and pairs with
+    the real engine); a relay of pairing messages to the real engine, with the
     extension's origin and with another one (the engine refuses the tag, one
     attempt is spent, the extension then pairs directly); five exchanges
     that start and never finish (a sixth is refused with `all_started`, four
@@ -135,8 +136,9 @@ reason, if another program takes that port while the test runs.
     extension (an engine that knows the code cuts the connection at `hello`:
     "Pairing did not complete", the earlier key kept, the real engine's code
     untouched); a pairing cut after `prove` (the extension keeps both keys,
-    and the engine's next proof settles them, whether the engine holds the
-    earlier key, the newer one, or the newer one was the first pairing);
+    and, while no engine answers, keeps them; the engine's next proof
+    settles them, whether the engine holds the earlier key, the newer one, or
+    the newer one was the first pairing);
     pairing records of versions 1 and 2 on both sides (warning, "pair
     again", the old secret removed, only a version 3 key stored afterwards);
     pairing beside another, unpaired engine on a lower port; another engine
@@ -147,9 +149,9 @@ reason, if another program takes that port while the test runs.
     flood holds every connection slot of the real engine with pairing
     exchanges (and adds bare connections) while a program waits on the next
     port with the engine side of the exchange and a guess. Over up to three
-    tries the user either pairs with the real engine or is told "Pairing did
-    not complete"; the program's guess fails every time and its keys open
-    nothing; the recorded exchange replayed at the real engine is refused;
+    tries the user either pairs with the real engine or is told that pairing
+    did not complete because a program failed the pairing check; the
+    program's guess fails every time and its keys open nothing; the recorded exchange replayed at the real engine is refused;
     and the code's attempt count is checked exactly (the wrong tags it takes
     to void the code are five minus the replay minus any exchange the
     extension had with the real engine, read from the extension's own log).
@@ -183,7 +185,9 @@ plainly; the assertion's message says what is wrong.
   by an engine of the test's that knows the code, towards the real
   extension. The engine holding the newer key after a cut is set up by the
   test's own pairing, with the extension's storage written as such a cut
-  leaves it.
+  leaves it. So the pairing page's "the Galamay app kept the new pairing"
+  and the "Pairing not confirmed yet" status are not produced, and neither is
+  an engine that cannot save a pairing (`internal` after `prove`).
 - An offline search of all codes against a recorded exchange: CPace gives a
   recorder nothing to test codes against, so the tests show the one guess
   failing and the replay refused instead.

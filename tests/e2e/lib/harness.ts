@@ -76,9 +76,19 @@ export class Harness {
   async startEngine(port?: number): Promise<Galamayd> {
     await mkdir(this.dataDir, { recursive: true });
     await mkdir(this.filesDir, { recursive: true });
-    this.engine = new Galamayd(this.dataDir, port);
-    await this.engine.start();
-    return this.engine;
+    for (let i = 0; ; i++) {
+      this.engine = new Galamayd(this.dataDir, port);
+      try {
+        await this.engine.start();
+        return this.engine;
+      } catch (e) {
+        // Another program took the free port it picked before galamayd could
+        // bind it: pick again. A port the test asked for is the test's to handle.
+        if (port !== undefined || i === 4 || !/could not be used/.test(String(e))) throw e;
+        this.retired.push(this.engine);
+        test.info().annotations.push({ type: 'environment', description: `a port was taken by another program while galamayd started: ${String(e)}` });
+      }
+    }
   }
 
   /** Starts `galamayd` again on the same data folder and port, after a stop or kill. */
