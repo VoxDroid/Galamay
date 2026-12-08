@@ -66,7 +66,7 @@
   <h1 id="approvals-title" class="display d2">Approvals</h1>
 
   {#if app.withdrawn}
-    <Alert text={app.withdrawn} tone="note" ondismiss={() => (app.withdrawn = null)} testid="withdrawn" />
+    <Alert text={app.withdrawn} kind="note" ondismiss={() => (app.withdrawn = null)} testid="withdrawn" />
   {/if}
 
   {#if app.approvals.length === 0}
@@ -106,7 +106,7 @@
           <div class="batch" data-testid="batch">
             <p class="strong">All {plural(p.calls.length, 'change', 'changes')} for this request at once</p>
             {#if batchErrors[p.task]}
-              <Alert text={batchErrors[p.task] ?? ''} ondismiss={() => (batchErrors[p.task] = undefined)} />
+              <Alert kind="failed" text={batchErrors[p.task] ?? ''} ondismiss={() => (batchErrors[p.task] = undefined)} />
             {/if}
             {#if canRememberForTask(p.calls)}
               <label class="remember sm">

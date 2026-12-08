@@ -1,8 +1,10 @@
 <script lang="ts">
-  // Prose that came from an AI or a chat: a goal, a summary, a reason. Always
-  // a text node, never HTML; hidden and direction-changing characters are made
-  // visible, long words wrap, and very long text is cut with "Show all".
-  import { charCount, endTruncate, oneLine as flatten, plural, visibleProse } from '../text.ts';
+  // Prose that came from an AI, a chat or the engine: a goal, a summary, a
+  // reason, an error. Always text nodes, never HTML; hidden and
+  // direction-changing characters are shown as marked escapes, long words
+  // wrap, and very long text is cut with "Show all".
+  import Pieces from './Pieces.svelte';
+  import { charCount, cutEnd, plural, proseParts } from '../text.ts';
 
   let {
     value,
@@ -12,11 +14,15 @@
   }: { value: string; max?: number; oneLine?: boolean; class?: string } = $props();
 
   let whole = $state(false);
-  const shown = $derived(oneLine ? flatten(visibleProse(value)) : visibleProse(value));
-  const cut = $derived(endTruncate(shown, max));
+  const parts = $derived(proseParts(value, oneLine));
+  // One place is kept for the ellipsis.
+  const cut = $derived(cutEnd(parts, max - 1));
+  const long = $derived(cutEnd(parts, max).cut);
 </script>
 
-<span class="safe untrusted {cls}" class:multi={!oneLine}>{whole ? shown : cut.text}</span>{#if cut.cut}
+<span class="safe untrusted {cls}" class:multi={!oneLine}
+  >{#if whole || !long}<Pieces pieces={parts} />{:else}<Pieces pieces={cut.shown} />{'\u{2026}'}{/if}</span
+>{#if long}
   <button type="button" class="text-btn sm more" onclick={() => (whole = !whole)}>
     {whole ? 'Show less' : `Show all ${plural(charCount(value), 'character', 'characters')}`}
   </button>

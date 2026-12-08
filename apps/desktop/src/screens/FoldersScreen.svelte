@@ -117,8 +117,8 @@
     </p>
   </div>
 
-  {#if error}<Alert text={nativePathsIn(error, [pending?.path, ...app.scopes.map((s) => s.path)])} ondismiss={() => (error = null)} testid="folders-error" />{/if}
-  {#if note && !error}<Alert text={note} tone="note" ondismiss={() => (note = null)} />{/if}
+  {#if error}<Alert kind="failed" text={nativePathsIn(error, [pending?.path, ...app.scopes.map((s) => s.path)])} ondismiss={() => (error = null)} testid="folders-error" />{/if}
+  {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} />{/if}
 
   {#if pending}
     <div class="grant raised reach" data-testid="grant-panel">

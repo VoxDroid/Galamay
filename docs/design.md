@@ -11,7 +11,7 @@ Four rules come out of that picture, and everything below follows from them:
 1. **Print, not glass.** Flat inks, a keyline, hard edges. No gradients, blur or glow. A print looks made by a hand and holds up at small sizes.
 2. **The taper means "acting".** Anything that acts on your computer (a tool card) carries a spine that tapers like an arm, from its root to its tip.
 3. **The sucker means "state".** Circles are reserved for suckers: status glyphs and the sucker dots of the icon set. A sucker either grips or it doesn't, so state is shown as a ring that fills, opens or closes.
-4. **Every motion can run backwards.** Undo plays the original animation in reverse. Nothing moves in a way that can't be taken back.
+4. **Every motion can run backwards.** Undo is to play the original animation in reverse (not built yet; see Motion). Nothing moves in a way that can't be taken back.
 
 ## App icon
 
@@ -51,9 +51,9 @@ The five inks of the icon. They belong to the mark and to illustrations. Don't u
 | `--gm-accent` | `#A63E25` | `#E5805F` | madder: buttons that change files, the running arm |
 | `--gm-accent-strong` | `#8E3220` | `#F0A084` | accent hover and pressed |
 | `--gm-on-accent` | `#FFF8EE` | `#1C1214` | text on an accent fill |
-| `--gm-accent-tint` | `#F5DDD3` | `#3A1D15` | accent wash behind selected rows |
+| `--gm-accent-tint` | `#F5DDD3` | `#3A1D15` | accent wash behind escapes and selected text |
 
-- `--gm-accent` (madder) means **"this changes your files"** and nothing else. It is used for the approve button of a write, move, rename or delete, for the running state and for the brand. It is not used for links (those use `--gm-text` with an underline), for decoration or for read-only actions. In the light theme it is darker than the pigment so that it passes 4.5:1 as text.
+- `--gm-accent` (madder) means **"this changes your files"**. It is used for the approve button of a write, move, rename or delete, for the running state and for the brand. There are two named exceptions, both in both apps: the escapes of hidden characters (see "Hidden and look-alike characters" below) are madder on `--gm-accent-tint`, because an escape is a warning that a name is not what it looks like; and selected text is highlighted in `--gm-accent-tint` behind `--gm-text`. It is not used for links (those use `--gm-text` with an underline), for decoration or for read-only actions. In the light theme it is darker than the pigment so that it passes 4.5:1 as text.
 - The backgrounds are warm paper and warm ink, never neutral grey. The page is the paper the print sits on.
 
 ### Status
@@ -106,6 +106,7 @@ Text pairs need 4.5:1. Control borders, glyphs and spines need 3:1. Decorative h
 | `--gm-on-accent` | `--gm-accent` | 6.0 | 6.6 | 4.5 |
 | `--gm-on-accent` | `--gm-accent-strong` | 7.6 | 8.8 | 4.5 |
 | `--gm-text` | `--gm-accent-tint` | 14.1 | 12.6 | 4.5 |
+| `--gm-accent` | `--gm-accent-tint` | 4.8 | 5.6 | 4.5 |
 | `--gm-line-strong` | `--gm-surface` | 4.1 | 3.2 | 3 |
 | `--gm-line-strong` | `--gm-bg` | 3.7 | 3.5 | 3 |
 | `--gm-keyline` | `--gm-surface` | 17.3 | 14.2 | 3 |
@@ -138,7 +139,7 @@ Text pairs need 4.5:1. Control borders, glyphs and spines need 3:1. Decorative h
 | Text | **Atkinson Hyperlegible Next** (Braille Institute), variable weight | SIL Open Font License 1.1 | Built to keep look-alike characters apart (I l 1, O 0, rn m). The UI asks people to approve file names, paths and counts, so telling `l0g` from `log` is a safety feature. |
 | Mono | **Atkinson Hyperlegible Mono** (Braille Institute) | SIL Open Font License 1.1 | Same skeleton as the text face, for paths, diffs, terminal output and "View raw". |
 
-- Bundle the `.woff2` files and each family's `OFL.txt` with the app and load them with `@font-face` from local files. Never fetch fonts from a CDN: Galamay is local-first and must render offline. Confirm the licence file in each download before shipping.
+- Bundle each family's upright variable `.woff2` and its `OFL.txt` with the app (the italic files are in `design/fonts` but are not shipped) and load them with `@font-face` from local files. Never fetch fonts from a CDN: Galamay is local-first and must render offline. Confirm the licence file in each download before shipping.
 | Token | Value |
 | --- | --- |
 | `--gm-font-display` | `"Fraunces", "Iowan Old Style", Georgia, serif` |
@@ -153,12 +154,12 @@ The fallbacks are only there for a broken install. The bundled faces are the des
 | `--gm-size-xs` / `--gm-leading-xs` | 12px / 16px | Text 600 | chips, counts, timestamps |
 | `--gm-size-sm` / `--gm-leading-sm` | 13px / 18px | Text 400 and 600 | card summaries, secondary rows |
 | `--gm-size-md` / `--gm-leading-md` | 14px / 20px | Text 400 | default UI text, buttons (600) |
-| `--gm-size-lg` / `--gm-leading-lg` | 16px / 24px | Text 400 | the one-sentence approval question, settings help |
+| `--gm-size-lg` / `--gm-leading-lg` | 16px / 24px | Text 400 | the one-sentence approval question, notice headlines |
 | `--gm-size-mono` / `--gm-leading-mono` | 13px / 20px | Mono 400 | paths, diffs, terminal, raw view |
-| `--gm-size-d1` / `--gm-leading-d1` | 20px / 26px | Display 620 | section titles in the app window |
-| `--gm-size-d2` / `--gm-leading-d2` | 26px / 32px | Display 620 | page titles (History, Memory, Settings) |
-| `--gm-size-d3` / `--gm-leading-d3` | 34px / 40px | Display 620 | onboarding and pairing steps |
-| `--gm-size-d4` / `--gm-leading-d4` | 48px / 52px | Display 620 | empty states, the first-run screen |
+| `--gm-size-d1` / `--gm-leading-d1` | 20px / 26px | Display 620 | section titles in the app window, the Galamay wordmark |
+| `--gm-size-d2` / `--gm-leading-d2` | 26px / 32px | Display 620 | page titles (Approvals, Folders, History, Pairing; the extension's pairing page) |
+| `--gm-size-d3` / `--gm-leading-d3` | 34px / 40px | Display 620 | the status headline, empty states, start-failure titles |
+| `--gm-size-d4` / `--gm-leading-d4` | 48px / 52px | Mono 600 | the pairing code (the only use; set in Mono, not Display) |
 
 Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-display` 620.
 
@@ -168,11 +169,11 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 
 ## Shape, space, borders, elevation
 
-**Space** is a 4 px grid with one half step: `--gm-space-1` 2px, `--gm-space-2` 4px, `--gm-space-3` 8px, `--gm-space-4` 12px, `--gm-space-5` 16px, `--gm-space-6` 24px, `--gm-space-7` 32px, `--gm-space-8` 48px. Card padding is `--gm-space-4`, the gap between cards is `--gm-space-3`, and section gaps are `--gm-space-6`. Minimum hit target is `--gm-hit-min` (28px). Glyphs come in `--gm-icon-sm` 16px, `--gm-icon-md` 20px and `--gm-icon-lg` 24px.
+**Space** is a 4 px grid with one half step: `--gm-space-1` 2px, `--gm-space-2` 4px, `--gm-space-3` 8px, `--gm-space-4` 12px, `--gm-space-5` 16px, `--gm-space-6` 24px, `--gm-space-7` 32px, `--gm-space-8` 48px. Card padding is `--gm-space-4`, the gap between cards is `--gm-space-3`, and section gaps are `--gm-space-5`. Minimum hit target is `--gm-hit-min` (28px). Glyphs come in `--gm-icon-sm` 16px, `--gm-icon-md` 20px and `--gm-icon-lg` 24px.
 
-**Radius.** `--gm-radius-sm` 4px for chips, inputs and buttons. `--gm-radius-md` 10px for cards. `--gm-radius-lg` 16px for sheets and dialogs. A card's top-left corner is `--gm-radius-root` 2px, because that is where the arm's spine is rooted, so cards are `border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md)`. No pill shapes: circles are kept for status glyphs.
+**Radius.** `--gm-radius-sm` 4px for chips, inputs and buttons. `--gm-radius-md` 10px for cards. `--gm-radius-lg` 16px for sheets (none is built yet); dialogs use `--gm-radius-md`. A card's top-left corner is `--gm-radius-root` 2px, because that is where the arm's spine is rooted, so cards are `border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md)`. No pill shapes: circles are kept for status glyphs.
 
-**Borders.** `--gm-border-hair` (1px) in `--gm-line` divides rows. Controls are outlined in `--gm-line-strong`. The ink keyline, `--gm-border-key` (1.5px) in `--gm-keyline`, is used only for keyboard focus (offset by `--gm-focus-offset`) and for the edge of an approval prompt. It is the same keyline that outlines the icon.
+**Borders.** `--gm-border-hair` (1px) in `--gm-line` divides rows. Controls are outlined in `--gm-line-strong`. The ink keyline, `--gm-border-key` (1.5px) in `--gm-keyline`, is used only for keyboard focus (offset by `--gm-focus-offset`) and for the edge of raised panels (see Elevation). It is the same keyline that outlines the icon.
 
 **The spine.** Every tool card has a spine on its left edge in its status `-mark` colour, tapering from `--gm-spine-width` (4px) at the top to `--gm-spine-tip` (1px) at the bottom:
 
@@ -188,7 +189,7 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 
 `--gm-spine-color` defaults to `var(--gm-status-waiting-mark)` in `tokens.css`. A card sets it to the `-mark` token of its current status, as in the last line.
 
-**Elevation.** Prints don't float, so nothing has a blurred shadow. There are two levels. **Flat** (the default): separate things by surface tone (`--gm-bg`, `--gm-surface`, `--gm-sunk`) and hairlines. **Raised** is only for the approval prompt, menus and toasts: `box-shadow: var(--gm-elev-raised)`, a hard plate offset 3 px down, like a second print pass. Its value is `0 3px 0 0 rgba(28, 18, 20, 0.18)` in light and `0 3px 0 0 rgba(0, 0, 0, 0.55)` in dark.
+**Elevation.** Prints don't float, so nothing has a blurred shadow. There are two levels. **Flat** (the default): separate things by surface tone (`--gm-bg`, `--gm-surface`, `--gm-sunk`) and hairlines. **Raised** is only for the approval prompt, the desktop app's approval band, confirmations, notices and the folder-grant panel: `box-shadow: var(--gm-elev-raised)`, a hard plate offset 3 px down, like a second print pass. Its value is `0 3px 0 0 rgba(28, 18, 20, 0.18)` in light and `0 3px 0 0 rgba(0, 0, 0, 0.55)` in dark.
 
 ## Motion
 
@@ -196,17 +197,17 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 | --- | --- | --- |
 | `--gm-dur-tap` | 120ms | hover, press, chip colour change |
 | `--gm-dur-reach` | 200ms | a card arriving, a row expanding |
-| `--gm-dur-undo` | 240ms | an undo playing the original motion backwards |
-| `--gm-dur-sheet` | 320ms | the batch-preview sheet |
+| `--gm-dur-undo` | 240ms | an undo playing the original motion backwards (reserved; not used yet) |
+| `--gm-dur-sheet` | 320ms | the batch-preview sheet (reserved; not used yet) |
 | `--gm-dur-hold` | 600ms | press-and-hold to approve a delete |
 | `--gm-dur-wave` | 1600ms | one pass of the running wave down a spine |
 | `--gm-ease-reach` | `cubic-bezier(0.2, 0, 0, 1)` | anything entering: quick start, long settle |
 | `--gm-ease-return` | `cubic-bezier(0.4, 0, 1, 1)` | anything leaving or drawing back |
 
-- **Reach and settle.** Things enter by growing from their root (a card from its spine's top-left corner, a sheet from the bottom edge) with `--gm-ease-reach`. There is no bounce or overshoot: careful hands don't wobble.
+- **Reach and settle.** Things enter with a short fade and a 4 px drop into place (the `gm-reach` animation, `--gm-dur-reach`, `--gm-ease-reach`). There is no bounce or overshoot: careful hands don't wobble.
 - **Running** is a wave, not a spinner: a band of `--gm-status-running-bg` travels down the spine from root to tip every `--gm-dur-wave`, like a contraction moving along an arm. It is the only looping animation in the product.
-- **Undo** reverses whatever happened. A moved row slides back to where it came from, a deleted row reappears from where it left, and the card's spine retracts and re-extends in the `done` colour.
-- **Hold to approve deletes.** For deletes and overwrites the approve button fills its own spine from left to right over `--gm-dur-hold` while it is held, and releasing early cancels. Keyboard: hold Enter for the same time. It stands for the grip of the suckers: a delete needs a deliberate hold, not a twitch.
+- **Undo** (not built yet: undo has no motion of its own so far) is to reverse whatever happened. A moved row slides back to where it came from, a deleted row reappears from where it left, and the card's spine retracts and re-extends in the `done` colour.
+- **Hold to approve deletes.** For deletes and overwrites the approve button fills from left to right in `--gm-accent-strong` over `--gm-dur-hold` while it is held, and releasing early cancels. Keyboard: hold Enter or Space for the same time. It stands for the grip of the suckers: a delete needs a deliberate hold, not a twitch.
 - **Reduced motion.** `tokens.css` sets every animation duration to 0. `--gm-dur-hold` stays, because it is a safety delay, not an animation. The running wave becomes a static spine in `--gm-status-running-mark`, and the word "running" stays.
 
 ## Components
@@ -217,26 +218,30 @@ A card for a move that needs approval, from top to bottom (the spine runs down t
 
 | Row | Content in the example |
 | --- | --- |
-| Header | folder glyph, "Move files", "on: this PC", chip "needs approval" |
-| Summary | `~/Downloads to ~/Downloads/Images, PDFs, Archives and 3 more` |
-| Body | "214 files into 6 folders. 3 names change." |
-| Actions | button "Move 214 files", button "Deny", text button "View raw" on the right |
+| Header | move glyph, "Move or rename", chip "needs approval" |
+| Summary | "Move report.pdf to ~/Documents/Reports/report.pdf" |
+| Body | none until the call has a result |
+| Raw | text button "View raw" on the right |
 
-- Header row: tool glyph (`--gm-icon-sm`, `--gm-text-muted`), tool name (Text 600, `--gm-size-sm`), the node it runs on (Mono, `--gm-text-muted`) and the status chip on the right.
-- Summary line: one line of arguments in Mono, with paths truncated in the middle.
-- Body by output type: diff, terminal (on `--gm-sunk`, ANSI colours mapped to the status and diff tokens), thumbnail grid, before-and-after list, or a plain-language error.
-- Cards needing approval, and failed or blocked cards, open expanded. Done cards collapse to the header and summary, and keep **Undo** visible on the header row.
-- "View raw" is a text button at the bottom right. It opens the exact text exchanged with the chat, in Mono, read-only.
+In the side panel the approve and deny buttons sit in the approval prompt (below), not in the card itself.
+
+- Header row: tool glyph (`--gm-icon-sm`, `--gm-text-muted`), tool name (Text 600, `--gm-size-sm`) and the status chip on the right.
+- Summary line: the engine's one-sentence summary of the call in Text, with paths written with the system's separators.
+- Body by output type: diff, a list of paths, a plain-language error, or raw text. (A terminal view, a thumbnail grid and a before-and-after list are not built yet.)
+- Cards do not collapse. In the desktop app a done step keeps **Undo this step** on its header row; the side panel offers **Undo this task** for the whole task.
+- "View raw" is a text button at the bottom right. It shows, in place, the call as Galamay read it (`id`, `tool` and `args` as compact JSON), in Mono, read-only.
 
 ### Approval prompt
 
-- It lives inside its card, not in a modal. It has a 1.5px keyline edge and `--gm-elev-raised`, and it is the only raised thing on the panel.
+- It lives in the task's section of the side panel, above the task's cards, not in a modal. It has a 1.5px keyline edge and `--gm-elev-raised`, and it is the only raised thing on the panel.
 - It opens with one sentence in Text at `--gm-size-lg` that says exactly what will happen, with counts and places: "Move 214 files from Downloads into 6 folders." It never says "The AI wants to".
-- Buttons name the action and the count: **Move 214 files**, never "OK", "Yes" or "Approve". The approve button is madder when it changes files and ink (`--gm-text` fill, `--gm-bg` text) when it only reads. **Deny** is an outline button beside it. "Always allow in this folder" is a text button, never pre-selected.
+- Buttons name the action: **Move**, **Delete**, **Replace file**, **Create folder**, **Create file**, **Copy file** (or **Allow this change**), never "OK", "Yes" or "Approve". Only calls that change files ask for approval, so the approve button is always madder. **Deny** is an outline button beside it. Remembering the answer for the rest of the task is a separate choice that is never pre-selected: "Only this time" or "For the rest of this task" in the side panel, an unticked box in the desktop app.
 - Deletes and overwrites use hold-to-approve (see Motion). Enter never approves them with a single press.
-- A batch (more than 5 items) adds **Preview all** and opens the batch sheet.
+- A request with more than one change adds **Allow all N changes** and **Deny all N** below the cards. (The batch sheet below is not built yet.)
 
 ### Batch preview sheet
+
+Not built yet.
 
 - A sheet that rises from the bottom of the side panel (`--gm-radius-lg` top corners). Items are grouped by destination with counts ("Images: 88"). Each group shows its first 5 items and "Show all 88".
 - Every row is before-and-after in Mono, with the part of the path that changes set in `--gm-accent` (text, not fill).
@@ -244,9 +249,9 @@ A card for a move that needs approval, from top to bottom (the spine runs down t
 
 ### Diffs
 
-- Mono, `--gm-size-mono` / `--gm-leading-mono`, on `--gm-sunk`, with line numbers in `--gm-text-muted`.
-- Added lines use `--gm-diff-add-bg` with `--gm-diff-add-fg` text, and removed lines use `--gm-diff-del-bg` with `--gm-diff-del-fg`. The changed words inside a line get the `-word` fill. The gutter always shows `+` or `-`, so colour isn't the only signal.
-- For renames and moves, show the before-and-after list (as in the batch sheet) instead of a text diff. For binary files, show the thumbnail and size before and after.
+- Mono, `--gm-size-mono` / `--gm-leading-mono`, on `--gm-sunk`.
+- Added lines use `--gm-diff-add-bg` with `--gm-diff-add-fg` text, and removed lines use `--gm-diff-del-bg` with `--gm-diff-del-fg`. Each line keeps its `+` or `-` at the start, so colour isn't the only signal.
+- Not built yet: line numbers, the `-word` fill for changed words inside a line, the before-and-after list for renames and moves, and thumbnails for binary files.
 
 ### Status chips
 
@@ -262,13 +267,48 @@ Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-s
 | blocked | `blocked` | seal with a road bar carved across (in blue) | blocked |
 | paused | `paused` | brush ring with two cut bars | paused |
 
-The chip the extension puts in the provider's page shows the glyph and one word (idle, working, needs approval, paused) and nothing else. It never shows local file names or content.
+Other words use these palettes: "stopped", "skipped" and "ended" use the `stop` glyph on the `paused` palette; "denied" and "undone" use their own glyphs on the `waiting` palette; "undoing" uses the `running` palette and "not finished" the `waiting` palette.
+
+The chip the extension puts in the provider's page shows the glyph and one word (idle, working, needs approval, paused) and nothing else. It never shows local file names or content. Unlike the panel chips it has a `--gm-border-hair` edge in `--gm-line-strong`, so it reads on light and dark chat pages.
+
+### Hidden and look-alike characters
+
+Text that came from the AI, the engine or the disk (paths, summaries, reasons, errors, raw text) is only ever put on the page as text, never as markup. Characters that cannot be seen, or that change the reading direction, are shown as escapes `\u{X}` (X in uppercase hexadecimal) instead of as themselves: controls, format characters (direction controls, zero-width characters, the byte order mark, the soft hyphen, tags), the line and paragraph separators, the blank-looking letters U+115F, U+1160, U+3164, U+FFA0 and U+2800, a fourth or later combining mark in a row, and an unpaired surrogate. Line breaks and tabs in prose are kept for layout. The engine writes the same escapes into its own text (`docs/protocol.md` section 7 item 11), and both apps recognise those and mark them the same way.
+
+- An escape is set apart as its own span: Mono at the regular weight, `--gm-accent` on `--gm-accent-tint`, a 2px radius, with the tooltip "A hidden character, shown as its code". It is madder because it is a warning: the name is not what it looks like.
+- A path shown on its own line or in a path box is isolated from the text around it and always reads left to right, and the escapes inside it keep a direction character from reordering it.
+- The text face is part of this: Atkinson Hyperlegible keeps look-alike letters and digits apart (see Typography).
+
+### Notices
+
+A notice reports something that did not happen, an error, or a plain note. It sits on `--gm-sunk` with a 3px left edge: `--gm-text` for a notice that needs attention (announced as an alert), `--gm-line-strong` for the others (announced as a status). It opens with its fixed words in Text 600, followed by the message as safe text. The glyph, its colour and the opening words come from one table per app, never chosen freely:
+
+| App | Kind | Glyph | Glyph colour | Opening words | Edge |
+| --- | --- | --- | --- | --- | --- |
+| desktop | `failed` | `failed` | `--gm-status-failed-mark` | "Not done." | `--gm-text` |
+| desktop | `done` | `done` | `--gm-status-done-mark` | "Done." | `--gm-line-strong` |
+| desktop | `note` | none | none | none | `--gm-line-strong` |
+| extension | `not_done` | `failed` | `--gm-status-failed-mark` | "Not done." | `--gm-text` |
+| extension | `app_error` | `failed` | `--gm-status-failed-mark` | "The app reported an error:" | `--gm-text` |
+| extension | `not_passed` | `failed` | `--gm-status-failed-mark` | "Not passed on." | `--gm-text` |
+| extension | `not_read` | `blocked` | `--gm-status-blocked-mark` | "Not read." | `--gm-text` |
+| extension | `shortened` | none | none | "Shortened." | `--gm-line-strong` |
+
+The desktop table is `NOTICE_LOOK` in `apps/desktop/src/lib/text.ts`; the extension's is `ALERT_LOOK` in `apps/extension/src/ui/lib/text.ts`. A desktop notice can also carry a **Dismiss** text button.
+
+### Check boxes and choices
+
+- Square, never round and never pre-filled in madder: `--gm-radius-sm`, a 1.5px `--gm-line-strong` border on `--gm-surface`. Checked, the box fills with `--gm-text`.
+- The tick is the drawn `approve` glyph at 16 px (`approve-16.svg`), used as a mask in the ground colour `--gm-bg`, so it is carved out of the ink in both themes.
+- A chosen radio shows an 8px square with a 1px radius in `--gm-bg`.
+- Disabled, the box loses its fill and its border turns dashed.
+- Sizes, the same in the desktop app and the extension: a check box is 20px, so the 16 px tick has room, centred on the first line of a small label (18px); a radio is 18px.
 
 ### Icons
 
-The UI glyphs live in `design/icons/out/`, one SVG per glyph, each a single filled path on a 24-unit grid. They are drawn in Blender (`design/icons/galamay-icons.blend`, authored by `design/icons/author_icons.py`) in the app icon's hand, cut like a block print rather than outlined:
+The UI glyphs live in `design/icons/out/`, two SVGs per glyph (`<name>.svg` and `<name>-16.svg`), each a single filled path on a 24-unit grid. They are drawn in Blender (`design/icons/galamay-icons.blend`, authored by `design/icons/author_icons.py`) in the app icon's hand, cut like a block print rather than outlined:
 
-- Strokes enter as a hairline and swell, like the arm's root or a gouge going in, then lift off to a fine tip or end in a square cut. No stroke is the same width end to end.
+- Strokes enter as a hairline and swell, like the arm's root or a gouge going in, then lift off to a fine tip or end in a square cut. Almost no stroke is the same width end to end (the exceptions are the settings slider tracks and, at 16 px, the gouged lines in file and delete).
 - Objects (folder, file, page, bin, pencil) are solid shapes. Corners are cut straight, not rounded; the top-left corner of a container stays sharp. Parts are separated by a carved gap (the folder's front, the pencil's point), and marks are carved out of the ink (the plus in mkdir, the check in scope).
 - Dots are suckers: a disc with a pale centre at 24 px, a plain disc at 16 px (list, waiting, needs-approval, settings).
 - The arm's curl means motion or return, and only that: undo, undone, move, history and running. Arrowheads are cut wedges at the end of the arm.
@@ -284,7 +324,7 @@ The UI glyphs live in `design/icons/out/`, one SVG per glyph, each a single fill
 
 Sizes. Use only `--gm-icon-sm` (16px), `--gm-icon-md` (20px) and `--gm-icon-lg` (24px). Never scale a glyph to another size, and never below 16px.
 
-The 16 px drawing. Every glyph has a second drawing, `<name>-16.svg`, with its solid shapes and carved gaps snapped to whole pixels at 16 px, heavier strokes and fewer details (no pale sucker centres, no pencil line). Use it at `--gm-icon-sm`, which includes every status chip. Use `<name>.svg` at 20 and 24 px.
+The 16 px drawing. Every glyph has a second drawing, `<name>-16.svg`, with most of its solid shapes and carved gaps snapped to whole pixels at 16 px, heavier strokes and fewer details (no pale sucker centres, no pencil line). Use it at `--gm-icon-sm`, which includes every status chip. Use `<name>.svg` at 20 and 24 px.
 
 Colour. Inline the SVG (or use it as a CSS mask) so `fill="currentColor"` follows the CSS `color`. Set `color` from role tokens only, never a hex value and never a colour inside the SVG:
 
@@ -299,7 +339,7 @@ Colour. Inline the SVG (or use it as a CSS mask) so `fill="currentColor"` follow
 | tainted | `--gm-status-approval-fg` |
 | connected, disconnected | `--gm-status-done-fg`, `--gm-text-muted` |
 
-Status is never a glyph alone. Every status glyph sits next to its word (the Word column under Status chips, or "denied", "undone", "tainted", "connected", "not connected"). Action glyphs that stand alone in an icon button carry an `aria-label` and a tooltip with the same word; delete and deny always show their word.
+Status is never a glyph alone. Every status glyph sits next to its word (the Word column under Status chips, or "denied", "undone", "tainted", "connected", "not connected"). In a notice the word is its opening words from the Notices table: the `failed` glyph sits next to "Not done.", for example. Action glyphs that stand alone in an icon button carry an `aria-label` and a tooltip with the same word; delete and deny always show their word.
 
 Meanings that sit close together get different drawings:
 
@@ -310,7 +350,7 @@ Meanings that sit close together get different drawings:
 | denied | the result of deny: its cross carved into a seal | failed (blot with "!"), blocked (seal with a bar) |
 | blocked | a rule said no: a road bar carved across a seal, in blue | denied |
 | pair | the action: two brush rings through each other | connected |
-| connected / disconnected | a chain of two links made / pulled apart with the cut ends marked | pair |
+| connected / disconnected | a chain of two links made / pulled apart, with the cut ends marked at 24 px | pair |
 | undo / undone | the arm with a cut head / the same arm carved into a seal | history (the arm round a dial) |
 
 To change a glyph, edit `design/icons/author_icons.py`, then run:
@@ -330,7 +370,7 @@ Look at the result at 16, 20 and 24 px on both grounds before using it. Do not h
 - Pills, toggles shaped like pills, or circles used as decoration. A circle in the UI is a sucker, a status glyph or part of a glyph.
 - Spinners, skeleton shimmer, typing dots or confetti. Running is the spine wave, and success is the chip turning `done`.
 - Colour as the only signal for a status or a diff line.
-- Madder on anything that doesn't change files, and blue on anything that isn't a block.
+- Madder on anything that doesn't change files (the escapes of hidden characters and the selection tint are the only exceptions, see Colour), and blue on anything that isn't a block.
 - Fraunces under 20 px or inside dense UI. Default system fonts on grey.
 - Approve buttons that say "OK", "Yes" or "Approve", approvals pre-selected, or single-key approval of deletes.
 - Icons from a stock pack. UI glyphs come only from `design/icons/out/`, drawn in Blender in the app icon's block-print hand. A glyph that is missing gets drawn there, in the same hand.

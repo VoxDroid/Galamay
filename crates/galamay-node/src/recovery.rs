@@ -44,7 +44,7 @@ fn content_listing(root: &Path) -> std::io::Result<Vec<(String, String)>> {
     while let Some((dir, rel)) = stack.pop() {
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = crate::hash::exact_text(&entry.file_name());
             let r = if rel.is_empty() {
                 name
             } else {

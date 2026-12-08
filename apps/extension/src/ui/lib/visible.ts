@@ -149,11 +149,37 @@ function units(s: string, mode: Mode): Piece[] {
  * Line breaks and tabs stay, carriage returns go, every other hidden
  * character becomes an escape (the zero-width joiner and non-joiner too, as
  * the engine writes them). A run of empty lines becomes one.
+ *
+ * With `flat`, the prose is shown on one line, as the desktop app does
+ * (apps/desktop/src/lib/text.ts): hidden characters are escaped first, then
+ * in the plain text only, every run of `FLAT_SPACE` becomes one space and
+ * the ends are trimmed. A hidden character such as U+2028, U+2029, U+FEFF or
+ * U+000B is an escape by then, so it is never turned into a space.
  */
-export function proseParts(s: string): Piece[] {
+export function proseParts(s: string, flat = false): Piece[] {
   const tidy = s.replace(/\r\n?/g, '\n').replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
-  return merge(units(tidy, 'prose'));
+  const parts = merge(units(tidy, 'prose'));
+  if (!flat) return parts;
+  const out = parts.map((x) => (x.escape ? x : { text: x.text.replace(FLAT_SPACE, ' '), escape: false }));
+  const first = out.at(0);
+  const last = out.at(-1);
+  if (first && !first.escape) first.text = first.text.replace(LEADING_SPACE, '');
+  if (last && !last.escape) last.text = last.text.replace(TRAILING_SPACE, '');
+  return out.filter((x) => x.text !== '');
 }
+
+/**
+ * The white space flattened on one line: the line break and the tab (the
+ * only controls prose keeps plain; a carriage return is already dropped) and
+ * the space separators (Zs: the space, the no-break space U+00A0, U+1680,
+ * U+2000 to U+200A, U+202F, U+205F and U+3000). The other characters `\s`
+ * matches (U+000B, U+000C, U+2028, U+2029, U+FEFF) are hidden and already
+ * escapes, so on the plain text this is the same set as the `\s` the desktop
+ * app uses.
+ */
+const FLAT_SPACE = /[\n\t\p{Zs}]+/gu;
+const LEADING_SPACE = /^[\n\t\p{Zs}]+/u;
+const TRAILING_SPACE = /[\n\t\p{Zs}]+$/u;
 
 /**
  * The exact text exchanged with the chat (the raw view): nothing is dropped,
@@ -161,11 +187,6 @@ export function proseParts(s: string): Piece[] {
  */
 export function rawParts(s: string): Piece[] {
   return merge(units(s, 'raw'));
-}
-
-/** One line: line breaks and runs of white space become one space. */
-export function oneLine(s: string): string {
-  return s.replace(/\s+/gu, ' ').trim();
 }
 
 /** How this system writes paths; set when the engine reports its system. */

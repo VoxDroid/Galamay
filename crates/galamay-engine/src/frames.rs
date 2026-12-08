@@ -7,7 +7,7 @@
 //! limit of their own are cut. [`encode_checked`] is the last guard: a frame
 //! over the limit is never sent.
 
-use galamay_node::{CONTENTS_SAMPLE, PLANNED_TEXT_MAX, PREVIEW_TEXT_CHARS};
+use galamay_node::{CONTENTS_SAMPLE, PLANNED_TEXT_MAX};
 use galamay_protocol::parse::{MAX_CALL_ID_CHARS, MAX_TOOL_CHARS};
 use galamay_protocol::text::MAX_MESSAGE_CHARS;
 use galamay_protocol::wire::{
@@ -30,10 +30,6 @@ pub(crate) const ENVELOPE_BYTES: usize = 2_048;
 
 /// What is left of a frame for the lists and long texts of one message.
 pub(crate) const BUDGET: usize = MAX_FRAME_BYTES - ENVELOPE_BYTES;
-
-/// Most effects a preview may have: the node makes one per call (section 7
-/// item 14), and a preview with more is not offered.
-pub(crate) use galamay_protocol::wire::MAX_PREVIEW_EFFECTS;
 
 /// Most bytes of one `CallPreview` outside its call id, tool and texts:
 /// field names, punctuation, `risk`, `reversible`, `preview`, the effects'
@@ -65,13 +61,27 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_DETAIL_CHARS
             + MAX_RAW_CHARS);
 const _: () = assert!(MAX_CARD_BYTES == 86_728);
-const _: () = assert!(MAX_DETAIL_CHARS == galamay_protocol::wire::MAX_DETAIL_TEXT_CHARS);
 const _: () = assert!(MAX_PREVIEW_BYTES == 93_856);
 
+// The engine's limits are the receiver's (section 3, "Limits are strict on
+// receipt"), so nothing it sends can be refused for its size.
+const _: () = {
+    use galamay_protocol::wire as w;
+    assert!(MAX_DETAIL_CHARS == w::MAX_DETAIL_TEXT_CHARS);
+    assert!(MAX_RAW_CHARS == w::MAX_RAW_CHARS);
+    assert!(MAX_SUMMARY_CHARS == w::MAX_SUMMARY_CHARS);
+    assert!(MAX_CARD_ID_CHARS == w::MAX_CARD_ID_CHARS);
+    assert!(MAX_MESSAGE_CHARS == w::MAX_SEND_TEXT_CHARS);
+    assert!(galamay_node::PREVIEW_TEXT_CHARS == w::MAX_SUMMARY_CHARS);
+    assert!(galamay_node::PREVIEW_PATH_CHARS == w::MAX_EFFECT_PATH_CHARS);
+    assert!(galamay_node::PREVIEW_PATH_CHARS == w::MAX_SAMPLE_ENTRY_CHARS);
+    assert!(CONTENTS_SAMPLE == w::MAX_SAMPLE_ENTRIES);
+};
+
 /// Longest path of a listed undo failure, in characters.
-pub(crate) const MAX_UNDO_PATH_CHARS: usize = 512;
+pub(crate) use galamay_protocol::wire::MAX_UNDO_PATH_CHARS;
 /// Longest reason of a listed undo failure, in characters.
-pub(crate) const MAX_UNDO_REASON_CHARS: usize = 500;
+pub(crate) use galamay_protocol::wire::MAX_UNDO_REASON_CHARS;
 /// Most bytes of one listed undo failure outside its texts.
 const UNDO_FAILURE_FIXED_BYTES: usize = 64;
 /// Most bytes of one listed undo failure as JSON.
@@ -79,11 +89,11 @@ pub(crate) const MAX_UNDO_FAILURE_BYTES: usize =
     UNDO_FAILURE_FIXED_BYTES + BYTES_PER_CHAR * (MAX_UNDO_PATH_CHARS + MAX_UNDO_REASON_CHARS);
 
 /// Longest `task_state.reason` and `error.message`, in characters.
-pub(crate) const MAX_NOTE_CHARS: usize = 2_000;
+pub(crate) use galamay_protocol::wire::MAX_NOTE_CHARS;
 
 /// Longest instruction block, in characters. A folder that would make it
 /// longer is not granted.
-pub(crate) const MAX_INSTRUCTIONS_CHARS: usize = 100_000;
+pub(crate) use galamay_protocol::wire::MAX_INSTRUCTIONS_CHARS;
 
 // One preview and one card always fit a message on their own, with the
 // comma that follows them; a full undo list fits; the texts fit.
@@ -127,15 +137,11 @@ fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
-/// Whether a preview is within the limits [`MAX_PREVIEW_BYTES`] is computed
-/// from. A preview that is not is never offered (fail closed).
+/// Whether a preview is within the limits a receiver checks and those
+/// [`MAX_PREVIEW_BYTES`] is computed from. A preview that is not is never
+/// offered (fail closed).
 pub(crate) fn preview_fits(p: &CallPreview) -> bool {
-    if chars(&p.call_id) > MAX_CALL_ID_CHARS
-        || chars(&p.tool) > MAX_TOOL_CHARS
-        || chars(&p.summary) > PREVIEW_TEXT_CHARS
-        || chars(&p.reason) > PREVIEW_TEXT_CHARS
-        || p.effects.len() > MAX_PREVIEW_EFFECTS
-    {
+    if p.check().is_err() {
         return false;
     }
     let mut text = chars(&p.summary) + chars(&p.reason);
@@ -294,12 +300,13 @@ pub(crate) fn too_large_warning(kind: &str, len: usize) -> String {
 mod tests {
     use super::*;
     use galamay_node::{
-        Effect as NodeEffect, FolderContents as NodeContents, Kind, Outcome, Planned, Status,
-        Verdict,
+        Effect as NodeEffect, FolderContents as NodeContents, Kind, Outcome, PREVIEW_TEXT_CHARS,
+        Planned, Status, Verdict,
     };
     use galamay_protocol::CallId;
     use galamay_protocol::parse::Call;
     use galamay_protocol::text::format_error_message;
+    use galamay_protocol::wire::MAX_PREVIEW_EFFECTS;
     use galamay_protocol::wire::{
         Bytes32, CardDetail, CardStatus, ClosedCause, DetailKind, Effect, EffectOp, ErrorCode,
         FolderContents, MessageId, Risk, TaskState, WireMessage as _, decode,

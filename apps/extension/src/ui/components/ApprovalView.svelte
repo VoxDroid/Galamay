@@ -93,7 +93,7 @@
       <li class="card call reach" data-palette="approval" data-testid="approval-call" data-call-id={call.call_id}>
         <header class="head">
           <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
-          <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words)} /></span>
+          <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
           <span class="spacer"></span>
           <Chip look={{ palette: 'approval', glyph: 'needs-approval', word: 'needs approval' }} />
         </header>

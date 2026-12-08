@@ -1,5 +1,7 @@
 # Galamay — Concept v3
 
+This is a historical concept document, kept for reference. It does not describe the code; `docs/protocol.md` is the contract.
+
 Dec 8, 2026 · @vox
 
 ## What it is

@@ -12,8 +12,9 @@
 //! - The **harness** (the private `core` module): per-tab chat state and the task
 //!   lifecycle: steps, approvals bound to their previews, cards, format
 //!   errors (including replies too large), the step limit, delivery retry,
-//!   held messages, connection loss, stop and undo, and the task record
-//!   that keeps goals and states across a restart.
+//!   held messages, connection loss, stop and undo, the task record that
+//!   keeps goals and states across a restart, and the record of accepted
+//!   calls that keeps a call from running twice across a restart.
 //! - The **API** ([`Engine`]): start and stop, pairing, scopes, tasks and
 //!   journal, undo, approvals and a stream of [`EngineEvent`]s for the
 //!   desktop app. The `galamayd` binary exposes the same API as
@@ -22,6 +23,7 @@
 //! Every time rule reads an injectable [`Clock`], so tests can move time
 //! forward instead of waiting.
 
+mod callstore;
 mod clock;
 mod config;
 mod core;
@@ -36,6 +38,7 @@ mod secure;
 mod shared;
 mod taskstore;
 
+pub use callstore::{CALLS_FILE, MAX_KEPT_CALLS};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use config::{
     DELIVERY_TIMEOUT, EngineConfig, FIRST_PORT, IDLE_TIMEOUT, LAST_PORT, Limits, MAX_FORMAT_ERRORS,

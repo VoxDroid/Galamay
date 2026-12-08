@@ -11,7 +11,7 @@ name if one is reserved (none is).
 
 Files are the upstream-built variable WOFF2 files, copied byte for byte and
 renamed only to drop the brackets from the file names. They were not converted
-or subset. Each file has an upright and an italic variant.
+or subset. Each family has an upright and an italic file.
 
 Note: the default instance recorded in each variable font is not Regular
 (Fraunces defaults to wght 900 and WONK 1, Atkinson Hyperlegible Mono to

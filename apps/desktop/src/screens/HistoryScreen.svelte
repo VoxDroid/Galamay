@@ -43,7 +43,7 @@
         When it started again it checked each change that was under way and finished the record. Here is what it found.
         You can undo these tasks if the result is not what you wanted.
       </p>
-      {#if recoveryError}<Alert text={recoveryError} ondismiss={() => (recoveryError = null)} />{/if}
+      {#if recoveryError}<Alert kind="failed" text={recoveryError} ondismiss={() => (recoveryError = null)} />{/if}
       {#each recoveredTasks as task (task)}
         {@const goal = app.task(task)?.goal}
         <div class="rec-task">

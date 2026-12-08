@@ -74,7 +74,7 @@
     </div>
   {/if}
   {#if task.reason}<p class="sm muted"><SafeText value={nativePathsIn(task.reason, paths)} max={400} testid="task-reason" /></p>{/if}
-  {#if task.error}<Alert text={nativePathsIn(task.error, paths)} lead="Not done." testid="task-error" code={task.errorCode ?? undefined} />{/if}
+  {#if task.error}<Alert kind="not_done" text={nativePathsIn(task.error, paths)} testid="task-error" code={task.errorCode ?? undefined} />{/if}
 
   {#if task.undo}
     <div class="undo-report well" data-testid="undo-report" role="status">

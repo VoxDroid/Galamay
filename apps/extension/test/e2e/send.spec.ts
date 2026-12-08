@@ -64,6 +64,22 @@ test.describe('send_text by (task, seq)', () => {
     expect(await count(page, text)).toBe(2);
   });
 
+  test('the worker stops the moment it has answered: the stored result answers the repeat', async ({ context, extensionId, engine }) => {
+    // The answer goes out only once the result is stored. Were it sent first, a stop in
+    // between would leave the send pending in storage, to be taken for one the page lost.
+    await pair(context, extensionId, engine);
+    const { page, tab } = await openChat(context, engine);
+    const text = '[galamay results]\nanswered, then stopped';
+    expect(await deliver(engine, { tab, task: 'q8', seq: 1, text })).toMatchObject({ ok: true });
+    const before = engine.mark();
+    await stopServiceWorker(context, extensionId);
+    await engine.waitSession(before);
+    await engine.waitFor('chat_ready', (m) => m.tab === tab, 15_000, before);
+    expect(await deliver(engine, { tab, task: 'q8', seq: 1, text })).toMatchObject({ ok: true });
+    await page.waitForTimeout(700);
+    expect(await count(page, text)).toBe(1);
+  });
+
   test('the worker restarts while the text is being typed: it is typed once and the repeat gets the result', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
     const { page, tab } = await openChat(context, engine);

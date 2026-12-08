@@ -146,6 +146,17 @@ p {
   min-width: 0;
 }
 
+/* A hidden character, shown as its code and set apart in madder, in a path
+   box and in prose alike. */
+.esc {
+  color: var(--gm-accent);
+  background: var(--gm-accent-tint);
+  border-radius: 2px;
+  padding: 0 1px;
+  font-family: var(--gm-font-mono);
+  font-weight: var(--gm-weight-regular);
+}
+
 /* Buttons. Madder fills only for actions that change files. */
 .btn {
   display: inline-flex;
@@ -272,20 +283,28 @@ input[type='radio'] {
   cursor: pointer;
 }
 
+/* A check box holds the 16 px check, so it is a little larger, centred on
+   the first line of a small label (18 px). */
+input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  margin: -1px 0 0;
+}
+
 input[type='checkbox']:checked,
 input[type='radio']:checked {
   background: var(--gm-text);
   border-color: var(--gm-text);
 }
 
+/* The tick is the drawn check (approve, its 16 px drawing), as the buttons
+   use it, cut out of the ink in the ground colour. */
 input[type='checkbox']:checked::before {
   content: '';
-  width: 10px;
-  height: 5px;
-  margin-top: -2px;
-  border-left: 2px solid var(--gm-bg);
-  border-bottom: 2px solid var(--gm-bg);
-  transform: rotate(-45deg);
+  width: var(--gm-icon-sm);
+  height: var(--gm-icon-sm);
+  background: var(--gm-bg);
+  mask: url('/glyphs/approve-16.svg') center / var(--gm-icon-sm) var(--gm-icon-sm) no-repeat;
 }
 
 input[type='radio']:checked::before {

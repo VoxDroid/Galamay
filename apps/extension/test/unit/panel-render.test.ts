@@ -12,8 +12,10 @@ import SafeText from '../../src/ui/components/SafeText.svelte';
 import PathText from '../../src/ui/components/PathText.svelte';
 import LinkStatusLine from '../../src/ui/components/LinkStatusLine.svelte';
 import { CARD_STATUSES, type Card } from '../../src/shared/protocol.ts';
-import type { TaskView } from '../../src/shared/internal.ts';
-import { bytesText, cardStatusText, diffLines, linkStatusText, pairFailureText } from '../../src/ui/lib/text.ts';
+import type { NoticeKind, TaskView } from '../../src/shared/internal.ts';
+import { ALERT_LOOK, bytesText, cardStatusText, diffLines, linkStatusText, noticeAlertKind, pairFailureText, type AlertKind } from '../../src/ui/lib/text.ts';
+import Alert from '../../src/ui/components/Alert.svelte';
+import { GLYPHS } from '../../src/generated/glyphs.ts';
 import FolderContents from '../../src/ui/components/FolderContents.svelte';
 import { setPathStyle } from '../../src/ui/lib/visible.ts';
 import type { CallPreview } from '../../src/shared/protocol.ts';
@@ -235,12 +237,16 @@ describe('panel text helpers', () => {
     expect(linkStatusText({ kind: 'disconnected', retryInMs: 500, found: 'needs_update' })).toContain('needs an update');
     expect(linkStatusText({ kind: 'old_pairing' })).toContain('Pair this browser with the app again');
     expect(linkStatusText({ kind: 'pairing_failed', reason: 'bad_code', message: '' })).toContain('code was not accepted');
-    for (const r of ['bad_code', 'incomplete', 'busy', 'pairing_closed', 'needs_update', 'interrupted'] as const) {
+    for (const r of ['bad_code', 'incomplete', 'app_problem', 'busy', 'pairing_closed', 'needs_update', 'interrupted'] as const) {
       expect(pairFailureText(r, 'not this')).not.toBe('not this');
     }
     // Section 2's words, going on in lower case after "Pairing failed:".
     expect(pairFailureText('bad_code', '')).toBe('the code was not accepted. Check the code the Galamay app shows.');
     expect(pairFailureText('incomplete', '')).toBe('pairing did not complete. Start pairing in the Galamay app again and type the new code.');
+    // `internal` after the share: a problem of the app, never "not accepted".
+    expect(pairFailureText('app_problem', 'engine text')).toBe(
+      'the Galamay app had a problem and could not finish pairing. Try again; the same code still works if it has not expired.',
+    );
     expect(pairFailureText('busy', '')).toBe('the Galamay app is handling other pairing attempts. Wait a few seconds and try again.');
     expect(pairFailureText('pairing_closed', '', 'none_open')).toBe('no Galamay app is waiting for a code. Start pairing in the Galamay app.');
     expect(pairFailureText('pairing_closed', '', 'expired')).toBe('the code expired. Start pairing in the Galamay app again for a new code.');
@@ -438,5 +444,39 @@ describe('paths in the app text on Windows', () => {
     } finally {
       setPathStyle('posix');
     }
+  });
+});
+
+describe('notices', () => {
+  it('take their glyph and opening words from the kind alone', () => {
+    for (const kind of Object.keys(ALERT_LOOK) as AlertKind[]) {
+      const look = ALERT_LOOK[kind];
+      const { body } = render(Alert, { props: { kind, text: 'Something happened.' } });
+      expect(body).toContain(`data-kind="${kind}"`);
+      expect(body).toContain(`${look.lead} `);
+      expect(body).toContain(look.urgent ? 'role="alert"' : 'role="status"');
+      if (look.glyph) {
+        // The status glyph, in its palette, beside the words of its state.
+        expect(body).toContain(`data-palette="${look.glyph.palette}"`);
+        expect(body).toContain(GLYPHS[look.glyph.name].d16);
+      } else {
+        expect(body).not.toContain('<svg');
+      }
+    }
+    // The blot only where something did not happen; the blue seal only where a rule said no.
+    expect(ALERT_LOOK.not_done.glyph?.name).toBe('failed');
+    expect(ALERT_LOOK.app_error.glyph?.name).toBe('failed');
+    expect(ALERT_LOOK.not_passed.glyph?.name).toBe('failed');
+    expect(ALERT_LOOK.not_read.glyph?.name).toBe('blocked');
+    expect(ALERT_LOOK.shortened.glyph).toBeNull();
+  });
+
+  it('every stored notice has a kind of alert', () => {
+    const kinds: NoticeKind[] = ['oversize', 'lost', 'unreadable', 'cut'];
+    expect(kinds.map(noticeAlertKind)).toEqual(['not_read', 'not_passed', 'not_passed', 'shortened']);
+  });
+
+  it('show the message as text', () => {
+    noMarkup(render(Alert, { props: { kind: 'app_error', text: EVIL } }).body);
   });
 });

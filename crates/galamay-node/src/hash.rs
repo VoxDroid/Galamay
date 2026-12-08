@@ -78,9 +78,9 @@ pub(crate) struct FolderWalk {
 #[derive(Default)]
 struct Seen {
     lines: Vec<String>,
-    /// Relative path (as in the fingerprint), the same as shown, and
-    /// whether it is a folder, for the sample.
-    entries: Vec<(String, String, bool)>,
+    /// Relative path as the system stores it (for the order), the same as
+    /// shown, and whether it is a folder, for the sample.
+    entries: Vec<(PathBuf, String, bool)>,
     files: u64,
     folders: u64,
     bytes: u64,
@@ -155,21 +155,22 @@ fn walk_into(root: &Path, limit: usize, seen: &mut Seen) -> io::Result<bool> {
             } else {
                 (format!("{rel}/{name}"), format!("{rel_shown}/{shown}"))
             };
-            let meta = fs::symlink_metadata(entry.path())?;
+            let path = entry.path();
+            let rel_os = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            let meta = fs::symlink_metadata(&path)?;
             let ft = meta.file_type();
             if ft.is_symlink() {
-                let target = fs::read_link(entry.path())
+                let target = fs::read_link(&path)
                     .map(|t| exact_text(t.as_os_str()))
                     .unwrap_or_default();
                 seen.lines.push(format!("L\0{rel_name}\0{target}"));
                 seen.files += 1;
-                seen.entries.push((rel_name, rel_shown_name, false));
+                seen.entries.push((rel_os, rel_shown_name, false));
             } else if ft.is_dir() {
                 seen.lines.push(format!("D\0{rel_name}"));
                 seen.folders += 1;
-                seen.entries
-                    .push((rel_name.clone(), rel_shown_name.clone(), true));
-                stack.push((entry.path(), rel_name, rel_shown_name));
+                seen.entries.push((rel_os, rel_shown_name.clone(), true));
+                stack.push((path, rel_name, rel_shown_name));
             } else {
                 let mtime = meta
                     .modified()
@@ -182,7 +183,7 @@ fn walk_into(root: &Path, limit: usize, seen: &mut Seen) -> io::Result<bool> {
                 if ft.is_file() {
                     seen.bytes = seen.bytes.saturating_add(meta.len());
                 }
-                seen.entries.push((rel_name, rel_shown_name, false));
+                seen.entries.push((rel_os, rel_shown_name, false));
             }
         }
     }
@@ -194,7 +195,7 @@ fn walk_into(root: &Path, limit: usize, seen: &mut Seen) -> io::Result<bool> {
 /// NUL, which no real name contains, followed by the shown form, which keeps
 /// every unit that is not valid Unicode. Two different names never give the
 /// same text.
-fn exact_text(s: &std::ffi::OsStr) -> String {
+pub(crate) fn exact_text(s: &std::ffi::OsStr) -> String {
     match s.to_str() {
         Some(t) => t.to_string(),
         None => format!("\0{}", crate::text::shown_os(s)),
@@ -202,17 +203,17 @@ fn exact_text(s: &std::ffi::OsStr) -> String {
 }
 
 /// The order of relative paths in a sample: name by name from the top, each
-/// name ordered as in a listing ([`crate::paths::name_order`]); a folder
-/// comes right before what is inside it.
-pub(crate) fn rel_order(a: &str, b: &str) -> Ordering {
-    let mut x = a.split('/');
-    let mut y = b.split('/');
+/// name ordered exactly as in a listing ([`crate::paths::entry_order`]); a
+/// folder comes right before what is inside it.
+pub(crate) fn rel_order(a: &Path, b: &Path) -> Ordering {
+    let mut x = a.components();
+    let mut y = b.components();
     loop {
         match (x.next(), y.next()) {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
-            (Some(p), Some(q)) => match crate::paths::name_order(p, q) {
+            (Some(p), Some(q)) => match crate::paths::entry_order(p.as_os_str(), q.as_os_str()) {
                 Ordering::Equal => {}
                 o => return o,
             },
@@ -284,7 +285,7 @@ mod tests {
     #[test]
     fn sample_order_is_name_by_name_without_case_first() {
         let mut v = vec!["b", "A/z", "a", "A", "a b", "a/b", "B"];
-        v.sort_by(|x, y| rel_order(x, y));
+        v.sort_by(|x, y| rel_order(Path::new(x), Path::new(y)));
         assert_eq!(v, ["A", "A/z", "a", "a/b", "a b", "B", "b"]);
     }
 

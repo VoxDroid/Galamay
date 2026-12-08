@@ -51,7 +51,7 @@
   {/if}
   <p class="faint xs">Started {when(row.started_at)} <span class="mono task-id">{row.task}</span></p>
 
-  {#if error}<Alert text={error} ondismiss={() => (error = null)} testid="undo-error" />{/if}
+  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="undo-error" />{/if}
   {#if report}<UndoReportView {report} />{/if}
 
   <div class="actions">
@@ -84,7 +84,7 @@
 
   <h3 class="strong steps-title">Steps</h3>
   {#if loadError}
-    <Alert text={loadError} />
+    <Alert kind="failed" text={loadError} />
   {:else if !journal}
     <p class="muted sm">Loading the steps.</p>
   {:else if journal.length === 0}

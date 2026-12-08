@@ -79,6 +79,20 @@ describe('SafeText', () => {
     const { target } = render(SafeText, { value: 'Rename to gpj.\u{202E}exe' });
     expect(target.textContent).toContain('\\u{202E}');
   });
+
+  it('marks escapes in prose as the path box does, and only real ones', () => {
+    const { target } = render(SafeText, { value: 'Rename a\\u{202E}b, c\u{200B}d and the file named \\u{41}' });
+    const escs = [...target.querySelectorAll('.safe .esc')].map((e) => e.textContent);
+    expect(escs).toEqual(['\\u{202E}', '\\u{200B}', '\\u{5C}']);
+    expect(target.querySelector('.safe')?.textContent).toBe('Rename a\\u{202E}b, c\\u{200B}d and the file named \\u{5C}u{41}');
+  });
+
+  it('never cuts through an escape', () => {
+    const value = `${'x'.repeat(8)}\u{202E}${'y'.repeat(20)}`;
+    const { target } = render(SafeText, { value, max: 10 });
+    expect(target.querySelector('.safe')?.textContent).toBe(`${'x'.repeat(8)}\\u{202E}\u{2026}`);
+    expect(target.querySelector('.safe .esc')?.textContent).toBe('\\u{202E}');
+  });
 });
 
 describe('Chip and Glyph', () => {
@@ -222,9 +236,21 @@ describe('Confirm', () => {
 
 describe('Alert', () => {
   it('starts errors with words, not only colour, and renders text only', () => {
-    const { target } = render(Alert, { text: HOSTILE.script });
+    const { target } = render(Alert, { text: HOSTILE.script, kind: 'failed' });
     expect(target.textContent).toContain('Not done.');
+    expect(target.querySelector('[role="alert"]')).not.toBeNull();
     expect(injected(target)).toEqual([]);
+  });
+
+  it('takes its glyph and word from its kind, and puts no glyph beside a plain note', () => {
+    const glyphOf = (kind: 'failed' | 'done' | 'note'): { word: string; paths: number } => {
+      const { target } = render(Alert, { text: 'Something happened.', kind });
+      const alert = target.querySelector('.alert');
+      return { word: alert?.querySelector('p')?.textContent ?? '', paths: alert?.querySelectorAll('svg path').length ?? -1 };
+    };
+    expect(glyphOf('failed')).toEqual({ word: 'Not done. Something happened.', paths: 1 });
+    expect(glyphOf('done')).toEqual({ word: 'Done. Something happened.', paths: 1 });
+    expect(glyphOf('note')).toEqual({ word: 'Something happened.', paths: 0 });
   });
 });
 

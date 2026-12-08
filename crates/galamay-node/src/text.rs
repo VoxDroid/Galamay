@@ -160,6 +160,11 @@ fn str_units(s: &str) -> Vec<Unit> {
     s.chars().map(Unit::Char).collect()
 }
 
+/// Text as shown (see [`pieces`]), whole.
+pub(crate) fn shown_str(s: &str) -> String {
+    shown(&str_units(s))
+}
+
 /// One unit as it is shown: itself, or an escape `\u{HEX}`.
 #[derive(Debug, Clone, Copy)]
 enum Piece {

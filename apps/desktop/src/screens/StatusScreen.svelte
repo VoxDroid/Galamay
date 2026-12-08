@@ -139,7 +139,7 @@
 
   {#if live.length > 0}
     <h2 class="display d1 sub">Running now</h2>
-    {#if stopError}<Alert text={stopError} ondismiss={() => (stopError = null)} />{/if}
+    {#if stopError}<Alert kind="failed" text={stopError} ondismiss={() => (stopError = null)} />{/if}
     <ul class="live">
       {#each live as t (t.task)}
         <li class="card" data-palette={TASK_LOOK[t.state].palette}>

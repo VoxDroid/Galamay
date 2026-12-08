@@ -28,7 +28,7 @@
 <li class="card reach" data-palette={look.palette} data-testid="card" data-card-id={card.id} data-status={card.status} data-paths-from={named === paths ? 'task' : 'card'}>
   <header class="head">
     <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
-    <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words)} /></span>
+    <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
     <span class="spacer"></span>
     <Chip {look} testid="card-status" />
   </header>

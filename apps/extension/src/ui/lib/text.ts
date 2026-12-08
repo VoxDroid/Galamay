@@ -3,8 +3,55 @@ import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
-import type { Withdrawn } from '../../shared/internal.ts';
-import { oneLine } from './visible.ts';
+import type { NoticeKind, Withdrawn } from '../../shared/internal.ts';
+import { proseParts } from './visible.ts';
+
+/**
+ * The kinds of notice the panel shows, and the one place that says how each
+ * looks. A status glyph always sits next to the words of its state (the
+ * design's rule that a status glyph never stands beside other text):
+ *
+ * - `not_done`: something the user asked for, or a step of a task, did not
+ *   happen. The `failed` blot, after which comes "Not done.".
+ * - `app_error`: the app reported an error that belongs to no task. The
+ *   `failed` blot and "The app reported an error:".
+ * - `not_passed`: a message between the chat page and the app was lost. The
+ *   `failed` blot and "Not passed on.".
+ * - `not_read`: the AI's reply was over the size limit, so Galamay refused to
+ *   read it. A rule said no: the `blocked` seal, in blue, and "Not read.".
+ * - `shortened`: the user's message was passed on only in part. Not a state
+ *   of anything, so no status glyph; the plain edge and "Shortened." mark it.
+ */
+export type AlertKind = 'not_done' | 'app_error' | 'not_passed' | 'not_read' | 'shortened';
+
+export interface AlertLook {
+  /** The status glyph, drawn in its palette's mark colour; null for none. */
+  glyph: { name: GlyphName; palette: 'failed' | 'blocked' } | null;
+  lead: string;
+  /** Announced at once (role "alert") or politely (role "status"). */
+  urgent: boolean;
+}
+
+export const ALERT_LOOK: Readonly<Record<AlertKind, AlertLook>> = {
+  not_done: { glyph: { name: 'failed', palette: 'failed' }, lead: 'Not done.', urgent: true },
+  app_error: { glyph: { name: 'failed', palette: 'failed' }, lead: 'The app reported an error:', urgent: true },
+  not_passed: { glyph: { name: 'failed', palette: 'failed' }, lead: 'Not passed on.', urgent: true },
+  not_read: { glyph: { name: 'blocked', palette: 'blocked' }, lead: 'Not read.', urgent: true },
+  shortened: { glyph: null, lead: 'Shortened.', urgent: false },
+};
+
+/** The kind of alert a stored notice is shown as. */
+export function noticeAlertKind(kind: NoticeKind): AlertKind {
+  switch (kind) {
+    case 'oversize':
+      return 'not_read';
+    case 'lost':
+    case 'unreadable':
+      return 'not_passed';
+    case 'cut':
+      return 'shortened';
+  }
+}
 
 const retry = (ms: number): string => `Trying again in ${Math.ceil(ms / 1000)} s.`;
 
@@ -201,7 +248,8 @@ export function withdrawnText(why: Withdrawn): string {
 export function toolInfo(tool: string): { words: string; glyph: GlyphName; known: boolean } {
   const known = TOOLS[tool];
   if (known) return { ...known, known: true };
-  return { words: oneLine(tool) || 'Unknown tool', glyph: 'file', known: false };
+  // Shown with proseParts(words, true): on one line, hidden characters escaped before white space is flattened.
+  return { words: proseParts(tool, true).length > 0 ? tool : 'Unknown tool', glyph: 'file', known: false };
 }
 
 const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {

@@ -24,7 +24,7 @@ import { readEditable, toMarkdown, toPlainText } from './extract.ts';
 import {
   InstructionGate,
   composeWithInstructions,
-  isInstructionBlock,
+  startsWithBlock,
   stripInstructions,
   type DeliveryRecord,
 } from './instructions.ts';
@@ -430,12 +430,17 @@ export class ChatAdapter {
     if (userText.trim() === '') return;
     this.userIntentAt = Date.now();
     const block = this.gate.pending(this.chatId());
-    if (block === null || isInstructionBlock(userText)) return;
+    if (block === null) return;
+    // The exact block is already at the start (the user sends again what Galamay put in): it goes
+    // out with this message, so it counts as delivered and no second copy is put in. Text that only
+    // looks like a block does not count, so the real block still goes in front of it.
+    if (startsWithBlock(userText, block)) {
+      this.delivered(block);
+      return;
+    }
     e.preventDefault();
     e.stopImmediatePropagation();
     const composed = composeWithInstructions(block, userText);
-    const record = this.gate.markDelivered(this.chatId());
-    if (record) this.hooks.onInstructionsDelivered?.(record);
     this.lastInsertedBlock = block;
     void this.writeComposer(composer, composed)
       .then(() => this.waitFor(() => this.enabled(this.one(this.spec.sendButton)), 3000))
@@ -443,9 +448,18 @@ export class ChatAdapter {
         const now = this.one(this.spec.composer.selector);
         const btn = this.one(this.spec.sendButton);
         if (!ok || !now || normalize(this.readComposer(now)) !== normalize(composed) || !this.enabled(btn)) return;
+        // Counted only now, as it is sent: a page that does not take the text or never enables
+        // its send button cannot make the block count as delivered without it being sent.
+        this.delivered(block);
         this.userIntentAt = Date.now();
         btn.click();
       });
+  }
+
+  /** Records that this block goes into the chat shown now. */
+  private delivered(block: string): void {
+    const record = this.gate.markDelivered(this.chatId(), block);
+    if (record) this.hooks.onInstructionsDelivered?.(record);
   }
 
   /** Runs after every DOM change: chat switches, new user messages, reply progress, state. */

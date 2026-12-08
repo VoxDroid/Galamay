@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use galamay_protocol::auth::{Keys, Party, Role as PairRole};
+use galamay_protocol::auth::{Keys, Party, Role as PairRole, is_code};
 use galamay_protocol::text::shown;
 use galamay_protocol::wire::{
     Bytes32, Bytes64, EngineMessage, Envelope, ErrorCode, ExtensionMessage, MAX_FRAME_BYTES,
@@ -342,7 +342,9 @@ enum Stage {
     /// accepted.
     Fresh,
     /// `pair_challenge` sent; only `pair_share` (or `ping`) may follow.
-    PairOpen(Exchange),
+    /// `serial`: the code that was open at `pair`, the only one its share
+    /// may count against.
+    PairOpen { ex: Exchange, serial: u64 },
     /// `pair_reply` sent; only `pair_confirm` (or `ping`) may follow.
     PairShared { serial: u64, keys: Box<Keys> },
     /// `challenge` sent; only `prove` (or `ping`) may follow. `pending`:
@@ -370,10 +372,6 @@ const INTERNAL: Kill = Kill {
     code: 1011,
     reason: "internal error",
 };
-
-/// Draws for a nonzero scalar before giving up. One draw in 2^252 is zero,
-/// so a second draw is already never needed in practice.
-const SCALAR_DRAWS: usize = 4;
 
 struct Conn {
     shared: Arc<Shared>,
@@ -568,8 +566,8 @@ impl Conn {
             (Stage::Fresh, ExtensionMessage::Pair { nonce }) if !self.pair_used => {
                 self.on_pair(id, *nonce.bytes())
             }
-            (Stage::PairOpen(ex), ExtensionMessage::PairShare { share }) => {
-                self.on_pair_share(id, &ex, share.bytes())
+            (Stage::PairOpen { ex, serial }, ExtensionMessage::PairShare { share }) => {
+                self.on_pair_share(id, &ex, serial, share.bytes())
             }
             (Stage::PairShared { serial, keys }, ExtensionMessage::PairConfirm { confirm }) => {
                 self.on_pair_confirm(id, serial, &keys, confirm.bytes())
@@ -632,9 +630,10 @@ impl Conn {
         let now = self.shared.now();
         let query = self.shared.pairing().query(now);
         self.shared.report_pairing_ends();
-        if let Err(why) = query {
-            return Self::keep(self.closed(id, why));
-        }
+        let serial = match query {
+            Ok(serial) => serial,
+            Err(why) => return Self::keep(self.closed(id, why)),
+        };
         let ng = match new_nonce() {
             Ok(n) => n,
             Err(e) => {
@@ -646,11 +645,14 @@ impl Conn {
                 return Flow::Close(INTERNAL);
             }
         };
-        self.stage = Stage::PairOpen(Exchange {
-            port: self.shared.port,
-            ne,
-            ng,
-        });
+        self.stage = Stage::PairOpen {
+            ex: Exchange {
+                port: self.shared.port,
+                ne,
+                ng,
+            },
+            serial,
+        };
         self.set_phase(Phase::Exchange { since: now });
         Self::keep(self.send(EngineMessage::PairChallenge {
             re: id,
@@ -661,9 +663,15 @@ impl Conn {
     /// `pair_share`: counts an attempt first, then runs the engine's side of
     /// CPace and answers with its share. Its tag waits until the
     /// extension's has been checked.
-    fn on_pair_share(&mut self, id: MessageId, ex: &Exchange, share: &[u8; 32]) -> Flow {
+    fn on_pair_share(
+        &mut self,
+        id: MessageId,
+        ex: &Exchange,
+        serial: u64,
+        share: &[u8; 32],
+    ) -> Flow {
         let now = self.shared.now();
-        let begun = self.shared.pairing().begin_attempt(now);
+        let begun = self.shared.pairing().begin_attempt(serial, now);
         self.shared.report_pairing_ends();
         let attempt = match begun {
             Ok(a) => a,
@@ -675,8 +683,21 @@ impl Conn {
         // From here the attempt ends exactly once: failed below, by the tag,
         // or when the connection ends.
         self.attempt.serial = Some(attempt.serial);
-        let mut party = None;
-        for _ in 0..SCALAR_DRAWS {
+        // The engine makes its own codes, always six digits; the check keeps
+        // the draw below from looping on anything else.
+        if !is_code(&attempt.code) {
+            let _ = self.attempt.fail();
+            let _ = self.error(
+                Some(id),
+                ErrorCode::Internal,
+                "Pairing did not finish: the pairing code is not six digits.",
+            );
+            return Flow::Close(INTERNAL);
+        }
+        // A scalar of zero is drawn again (section 2). With 64 random bytes
+        // reduced modulo the group order that happens once in about 2^252
+        // draws, so the loop runs once.
+        let party = loop {
             let seed = match new_scalar_seed() {
                 Ok(s) => s,
                 Err(e) => {
@@ -689,7 +710,7 @@ impl Conn {
                     return Flow::Close(INTERNAL);
                 }
             };
-            party = Party::new(
+            if let Some(p) = Party::new(
                 PairRole::Engine,
                 &attempt.code,
                 &self.origin,
@@ -697,13 +718,11 @@ impl Conn {
                 &ex.ne,
                 &ex.ng,
                 &seed,
-            );
-            if party.is_some() {
-                break;
+            ) {
+                break p;
             }
-        }
-        let keys = party.as_ref().and_then(|p| p.finish(share));
-        let (Some(party), Some(keys)) = (party, keys) else {
+        };
+        let Some(keys) = party.finish(share) else {
             // A share that must be refused: the attempt stays counted and
             // failed.
             let _ = self.attempt.fail();

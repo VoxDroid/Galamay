@@ -14,7 +14,7 @@ use crate::durable::{
 };
 use crate::hash::{self, hash_bytes, hash_file};
 use crate::node::{Inner, outcome};
-use crate::paths::{display, is_within, name_order};
+use crate::paths::{display, display_full, entry_order, is_within};
 use crate::policy::Action;
 use crate::text::{bytes, cut_shown_end, io_text, nanos, shown_os, thousands, utc};
 use crate::tools::RESULT_BODY_CHARS;
@@ -112,19 +112,18 @@ fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
-/// One entry of a listing, in the listing's order (section 6): by name as
-/// `paths::name_order` compares names, then by the entry's own path, which
-/// only matters for names that are not valid Unicode.
+/// One entry of a listing, in the listing's order (section 6), which
+/// [`entry_order`] gives.
 #[derive(PartialEq, Eq)]
 struct ListKey {
-    /// The name for ordering; not valid Unicode parts read as U+FFFD.
-    name: String,
+    /// The name as the system stores it.
+    name: std::ffi::OsString,
     path: PathBuf,
 }
 
 impl Ord for ListKey {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        name_order(&self.name, &other.name).then_with(|| self.path.cmp(&other.path))
+        entry_order(&self.name, &other.name).then_with(|| self.path.cmp(&other.path))
     }
 }
 
@@ -236,7 +235,7 @@ impl Inner {
     /// of the first entry it does not show. Only the entries up to the end
     /// of the page are kept in memory.
     fn op_list(&self, path: &Path, offset: u64) -> Result<String, Fail> {
-        let (shown, _) = cut_shown_end(&display(path), LIST_PATH_CHARS);
+        let (shown, _) = cut_shown_end(&display_full(path), LIST_PATH_CHARS);
         let meta = fs::metadata(path)
             .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
         if !meta.is_dir() {
@@ -255,9 +254,8 @@ impl Inner {
         for entry in entries {
             let entry = entry
                 .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
             heap.push(ListKey {
-                name,
+                name: entry.file_name(),
                 path: entry.path(),
             });
             if heap.len() > keep {
@@ -1250,7 +1248,7 @@ mod tests {
         // page always has room for at least one entry.
         let long = "\u{202E}".repeat(5_000);
         let key = ListKey {
-            name: long.clone(),
+            name: long.clone().into(),
             path: PathBuf::from("/no/such/place/for/galamay/tests").join(&long),
         };
         let (line, cut) = list_line(&key);
@@ -1271,7 +1269,7 @@ mod tests {
         let name = "\u{202E}".repeat(255);
         let key = ListKey {
             path: PathBuf::from("/no/such/place/for/galamay/tests").join(&name),
-            name,
+            name: name.into(),
         };
         assert!(!list_line(&key).1);
     }

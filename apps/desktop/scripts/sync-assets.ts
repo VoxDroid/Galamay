@@ -6,6 +6,8 @@
 // - design/icons/out/*.svg       -> src/generated/glyphs.ts (the path data of
 //   each glyph and its 16 px drawing, so components draw them as inline SVG
 //   elements that follow `currentColor`, with no HTML parsing at run time)
+// - design/icons/out/approve-16.svg -> public/glyphs/ (a CSS mask, for the
+//   tick of a checked box; a file of the app, as the content policy allows)
 //
 // Every glyph file must be exactly one filled path on the 24-unit grid; any
 // other shape stops the build rather than drawing something unchecked.
@@ -72,5 +74,14 @@ for (const [name, g] of glyphs) {
 }
 lines.push('} as const;', '', 'export type GlyphName = keyof typeof GLYPHS;', '');
 writeFileSync(path.join(GEN, 'glyphs.ts'), lines.join('\n'));
+
+// The few glyphs drawn from CSS, where no element can hold an inline SVG
+// (the tick of a checked box): their 16 px drawing, copied unchanged, used as
+// a mask so it takes the colour the CSS sets.
+const CSS_GLYPHS = ['approve'];
+mkdirSync(path.join(PUB, 'glyphs'), { recursive: true });
+for (const name of CSS_GLYPHS) {
+  copyFileSync(path.join(dir, `${name}-16.svg`), path.join(PUB, 'glyphs', `${name}-16.svg`));
+}
 
 console.log(`assets: ${String(glyphs.size)} glyphs, 3 font families, tokens`);

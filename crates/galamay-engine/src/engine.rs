@@ -12,6 +12,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::callstore::CallStore;
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
 use crate::error::EngineError;
@@ -115,6 +116,7 @@ impl Engine {
 
         let (pairing, warning) = Pairing::load(&dir);
         let (task_store, task_warnings) = TaskStore::open(&dir);
+        let (call_store, call_warnings) = CallStore::open(&dir);
         let listener = bind(cfg.port).await?;
         let port = listener
             .local_addr()
@@ -141,6 +143,7 @@ impl Engine {
                 core_rx,
                 cfg.tick,
                 instructions,
+                call_store,
             )
             .run(),
         );
@@ -158,7 +161,11 @@ impl Engine {
                 report: recovery.clone(),
             });
         }
-        let warnings: Vec<String> = warning.into_iter().chain(task_warnings).collect();
+        let warnings: Vec<String> = warning
+            .into_iter()
+            .chain(task_warnings)
+            .chain(call_warnings)
+            .collect();
         for message in &warnings {
             shared.emit(EngineEvent::Warning {
                 message: message.clone(),

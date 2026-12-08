@@ -286,20 +286,31 @@ input[type='radio'] {
   cursor: pointer;
 }
 
+/* A check box holds the 16 px check, so it is a little larger (20 px, as in
+   the desktop app), centred on the first line of a small label (18 px). */
+input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  margin: -1px 0 0;
+}
+
 input[type='checkbox']:checked,
 input[type='radio']:checked {
   background: var(--gm-text);
   border-color: var(--gm-text);
 }
 
+/* The tick is the 16 px drawing of the `approve` glyph (design/icons/out/
+   approve-16.svg, copied to /glyphs by scripts/sync-assets.ts), used as a mask
+   so its colour comes from the tokens: --gm-bg on the ink fill, in light and
+   dark. It is drawn at 16 px, its own size, centred on the box. */
 input[type='checkbox']:checked::before {
   content: '';
-  width: 10px;
-  height: 5px;
-  margin-top: -2px;
-  border-left: 2px solid var(--gm-bg);
-  border-bottom: 2px solid var(--gm-bg);
-  transform: rotate(-45deg);
+  width: 16px;
+  height: 16px;
+  background: var(--gm-bg);
+  -webkit-mask: url('/glyphs/approve-16.svg') center / 16px 16px no-repeat;
+  mask: url('/glyphs/approve-16.svg') center / 16px 16px no-repeat;
 }
 
 input[type='radio']:checked::before {

@@ -446,7 +446,7 @@ export async function releaseApprovalRefresh(browser: Browser): Promise<void> {
   });
 }
 
-/** The browser extension's side of the link, protocol version 2. */
+/** The browser extension's side of the link, link version 3. */
 export class Extension {
   private ws: WebSocket;
   private readonly port: number;
