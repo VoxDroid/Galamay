@@ -16,8 +16,33 @@ pub const TOOLS: &[&str] = &[
     "fs.delete",
 ];
 
-/// Entries per `fs.list` page.
+/// The old fixed number of entries per `fs.list` page. Pages are now as
+/// long as fits in [`RESULT_BODY_CHARS`]; this is no longer used and is kept
+/// only so code that names it still builds.
 pub const LIST_PAGE_SIZE: u64 = 200;
+/// Longest result body the node returns, in characters (Unicode scalar
+/// values). Section 5 cuts a body after 8,000 characters; every body the
+/// node makes fits, so the cut never hides part of a result. It must equal
+/// `galamay_protocol::text::MAX_BODY_CHARS`; the engine, which depends on
+/// both crates, checks that when it is compiled.
+pub const RESULT_BODY_CHARS: usize = 8_000;
+/// Most entries named in [`crate::FolderContents::sample`].
+pub const CONTENTS_SAMPLE: usize = 20;
+/// Longest path shown in a plan, in characters: each effect path, each
+/// sample path and each path inside a summary or reason. A longer one keeps
+/// its start and end around `…` and ends with a note giving its full length
+/// in characters. Only what is shown is shortened; the call acts on the real
+/// path.
+pub const PREVIEW_PATH_CHARS: usize = 512;
+/// Longest summary, and longest reason, of a plan, in characters. A longer
+/// one loses its middle, replaced by a note saying how much was left out.
+pub const PREVIEW_TEXT_CHARS: usize = 2_048;
+/// Most characters of text in one [`crate::Planned`]: its summary, reason,
+/// effect (one per call: operation name and up to two paths) and folder
+/// sample together. The call id and tool name are not counted; they are
+/// returned exactly as they were received.
+pub const PLANNED_TEXT_MAX: usize =
+    2 * PREVIEW_TEXT_CHARS + 16 + 2 * PREVIEW_PATH_CHARS + CONTENTS_SAMPLE * PREVIEW_PATH_CHARS;
 /// Default `max_bytes` for `fs.read`.
 pub const READ_DEFAULT: u64 = 6_000;
 /// Largest `max_bytes` for `fs.read` (a result body holds at most 8,000
@@ -30,12 +55,21 @@ pub const WRITE_MAX: usize = 10 * 1024 * 1024;
 /// Largest page number accepted (far beyond any real folder).
 const PAGE_MAX: u64 = 100_000_000;
 
+/// Where an `fs.list` page starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListStart {
+    /// The n-th page (from 1), counting pages from the first entry.
+    Page(u64),
+    /// The entry at this index (from 0) in the listing's order.
+    Offset(u64),
+}
+
 /// A call whose arguments passed the checks.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToolCall {
     List {
         path: String,
-        page: u64,
+        start: ListStart,
     },
     Stat {
         path: String,
@@ -114,10 +148,16 @@ impl<'a> Args<'a> {
     }
 
     fn opt_uint(&self, key: &str, default: u64, min: u64, max: u64) -> Result<u64, String> {
+        Ok(self.maybe_uint(key, min, max)?.unwrap_or(default))
+    }
+
+    /// A whole number from `min` to `max`, or `None` when it is absent or
+    /// null.
+    fn maybe_uint(&self, key: &str, min: u64, max: u64) -> Result<Option<u64>, String> {
         match self.get(key) {
-            None | Some(Value::Null) => Ok(default),
+            None | Some(Value::Null) => Ok(None),
             Some(Value::Number(n)) => match n.as_u64() {
-                Some(v) if (min..=max).contains(&v) => Ok(v),
+                Some(v) if (min..=max).contains(&v) => Ok(Some(v)),
                 _ => Err(format!(
                     "Argument `{key}` of {} must be a whole number from {} to {}.",
                     self.tool,
@@ -139,7 +179,7 @@ impl<'a> Args<'a> {
 /// echoes more than a short piece of the input.
 pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let allowed: &[&str] = match tool {
-        "fs.list" => &["path", "page"],
+        "fs.list" => &["path", "page", "offset"],
         "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
         "fs.read" => &["path", "offset", "max_bytes"],
         "fs.write" => &["path", "content", "overwrite"],
@@ -173,10 +213,23 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     }
     let a = Args { tool, map };
     Ok(match tool {
-        "fs.list" => ToolCall::List {
-            path: a.string("path")?.to_string(),
-            page: a.opt_uint("page", 1, 1, PAGE_MAX)?,
-        },
+        "fs.list" => {
+            let path = a.string("path")?.to_string();
+            let page = a.maybe_uint("page", 1, PAGE_MAX)?;
+            let offset = a.maybe_uint("offset", 0, OFFSET_MAX)?;
+            let start = match (page, offset) {
+                (None, None) => ListStart::Page(1),
+                (Some(p), None) => ListStart::Page(p),
+                (None, Some(o)) => ListStart::Offset(o),
+                (Some(_), Some(_)) => {
+                    return Err(
+                        "fs.list takes either `page` or `offset`, not both. Use `offset` from the last result to continue."
+                            .into(),
+                    );
+                }
+            };
+            ToolCall::List { path, start }
+        }
         "fs.stat" => ToolCall::Stat {
             path: a.string("path")?.to_string(),
         },
@@ -279,6 +332,9 @@ mod tests {
             ("fs.list", json!({"path": "/x", "page": 0})),
             ("fs.list", json!({"path": "/x", "page": 1.5})),
             ("fs.list", json!({"path": "/x", "page": -1})),
+            ("fs.list", json!({"path": "/x", "offset": -1})),
+            ("fs.list", json!({"path": "/x", "offset": "10"})),
+            ("fs.list", json!({"path": "/x", "offset": 2.5})),
             ("fs.read", json!({"path": "/x", "max_bytes": 6_001})),
             ("fs.read", json!({"path": "/x", "max_bytes": 0})),
             ("fs.read", json!({"path": "/x", "max_bytes": true})),
@@ -314,9 +370,25 @@ mod tests {
             parse_call("fs.list", &json!({"path": "/x"})).unwrap(),
             ToolCall::List {
                 path: "/x".into(),
-                page: 1
+                start: ListStart::Page(1)
             }
         );
+        assert_eq!(
+            parse_call("fs.list", &json!({"path": "/x", "offset": 0})).unwrap(),
+            ToolCall::List {
+                path: "/x".into(),
+                start: ListStart::Offset(0)
+            }
+        );
+        assert_eq!(
+            parse_call("fs.list", &json!({"path": "/x", "page": 3, "offset": null})).unwrap(),
+            ToolCall::List {
+                path: "/x".into(),
+                start: ListStart::Page(3)
+            }
+        );
+        let e = parse_call("fs.list", &json!({"path": "/x", "page": 1, "offset": 0})).unwrap_err();
+        assert!(e.contains("not both"), "{e}");
         assert_eq!(
             parse_call("fs.write", &json!({"path": "/x", "content": ""})).unwrap(),
             ToolCall::Write {

@@ -19,6 +19,11 @@
 //!
 //! Every path is resolved to its real location (links and junctions followed)
 //! and checked there; the node acts on that resolved location only.
+//!
+//! Every result body the node returns has at most [`RESULT_BODY_CHARS`]
+//! characters (Unicode scalar values), the length at which section 5 cuts a
+//! body, so nothing the node returns is ever cut. The engine checks at
+//! compile time that the two numbers agree.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -38,11 +43,14 @@ mod undo;
 
 pub use error::NodeError;
 pub use node::{CheckpointHook, MAX_CALLS, Node, NodeOptions};
-pub use tools::{LIST_PAGE_SIZE, READ_DEFAULT, READ_MAX, TOOLS, WRITE_MAX};
+pub use tools::{
+    CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS, PREVIEW_TEXT_CHARS,
+    READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS, TOOLS, WRITE_MAX,
+};
 pub use types::{
-    Access, Approval, Checkpoint, Effect, JournalEntry, Kind, Outcome, Planned, RecoveredStep,
-    RecoveryReport, Remember, Request, Scope, Status, StepStatus, TaskInfo, UndoFailure,
-    UndoReport, Verdict,
+    Access, Approval, Checkpoint, Effect, FolderContents, JournalEntry, Kind, Outcome, Planned,
+    RecoveredStep, RecoveryReport, Remember, Request, Scope, Status, StepStatus, TaskInfo,
+    UndoFailure, UndoReport, Verdict,
 };
 
 /// Prefix of the temporary names Galamay creates next to user files while it

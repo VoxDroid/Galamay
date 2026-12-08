@@ -1,10 +1,14 @@
 //! SHA-256 of files and folder fingerprints.
 
+use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+
+use crate::tools::{CONTENTS_SAMPLE, PREVIEW_PATH_CHARS};
+use crate::types::FolderContents;
 
 pub(crate) const CHUNK: usize = 256 * 1024;
 
@@ -57,13 +61,89 @@ pub(crate) fn dir_manifest(root: &Path) -> io::Result<String> {
 
 /// [`dir_manifest`], but `None` once more than `limit` entries were seen.
 pub(crate) fn dir_manifest_bounded(root: &Path, limit: usize) -> io::Result<Option<String>> {
-    let mut lines: Vec<String> = Vec::new();
+    walk_folder(root, limit).manifest
+}
+
+/// One walk below a folder, giving both its fingerprint and what is inside
+/// it, so a preview never walks a folder twice.
+pub(crate) struct FolderWalk {
+    /// The fingerprint ([`dir_manifest`]); `Ok(None)` when the folder holds
+    /// more than the limit, and the error when part of it could not be read.
+    pub manifest: io::Result<Option<String>>,
+    /// What the walk saw. Not complete when `manifest` is not `Ok(Some(_))`.
+    pub contents: FolderContents,
+}
+
+/// What the walk collects.
+#[derive(Default)]
+struct Seen {
+    lines: Vec<String>,
+    /// Relative path and whether it is a folder, for the sample.
+    entries: Vec<(String, bool)>,
+    files: u64,
+    folders: u64,
+    bytes: u64,
+}
+
+/// Walks below `root` without following links, stopping after `limit`
+/// entries. Never fails: an error ends the walk and is returned in
+/// `manifest`, with what was seen until then.
+pub(crate) fn walk_folder(root: &Path, limit: usize) -> FolderWalk {
+    let mut seen = Seen::default();
+    let walked = walk_into(root, limit, &mut seen);
+    let manifest = walked.map(|within| {
+        within.then(|| {
+            seen.lines.sort();
+            let mut h = Sha256::new();
+            for l in &seen.lines {
+                h.update(l.as_bytes());
+                h.update(b"\n");
+            }
+            hex(&h.finalize())
+        })
+    });
+    let complete = matches!(manifest, Ok(Some(_)));
+    let mut entries = seen.entries;
+    let total = entries.len();
+    if total > CONTENTS_SAMPLE {
+        entries.select_nth_unstable_by(CONTENTS_SAMPLE - 1, |a, b| rel_order(&a.0, &b.0));
+        entries.truncate(CONTENTS_SAMPLE);
+    }
+    entries.sort_by(|a, b| rel_order(&a.0, &b.0));
+    let sample: Vec<String> = entries
+        .iter()
+        .map(|(rel, is_dir)| {
+            // A folder's `/` counts toward the limit.
+            let shown = if *is_dir {
+                format!("{rel}/")
+            } else {
+                rel.clone()
+            };
+            crate::text::escape_middle(&shown, PREVIEW_PATH_CHARS)
+        })
+        .collect();
+    let more = (total - sample.len()) as u64;
+    FolderWalk {
+        manifest,
+        contents: FolderContents {
+            files: seen.files,
+            folders: seen.folders,
+            bytes: seen.bytes,
+            sample,
+            more,
+            complete,
+        },
+    }
+}
+
+/// `Ok(false)` when there were more than `limit` entries.
+fn walk_into(root: &Path, limit: usize, seen: &mut Seen) -> io::Result<bool> {
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
-            if lines.len() >= limit {
-                return Ok(None);
+            if seen.lines.len() >= limit {
+                return Ok(false);
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             let rel_name = if rel.is_empty() {
@@ -77,9 +157,13 @@ pub(crate) fn dir_manifest_bounded(root: &Path, limit: usize) -> io::Result<Opti
                 let target = fs::read_link(entry.path())
                     .map(|t| t.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                lines.push(format!("L\0{rel_name}\0{target}"));
+                seen.lines.push(format!("L\0{rel_name}\0{target}"));
+                seen.files += 1;
+                seen.entries.push((rel_name, false));
             } else if ft.is_dir() {
-                lines.push(format!("D\0{rel_name}"));
+                seen.lines.push(format!("D\0{rel_name}"));
+                seen.folders += 1;
+                seen.entries.push((rel_name.clone(), true));
                 stack.push((entry.path(), rel_name));
             } else {
                 let mtime = meta
@@ -87,17 +171,36 @@ pub(crate) fn dir_manifest_bounded(root: &Path, limit: usize) -> io::Result<Opti
                     .ok()
                     .and_then(crate::text::nanos)
                     .unwrap_or(0);
-                lines.push(format!("F\0{rel_name}\0{}\0{mtime}", meta.len()));
+                seen.lines
+                    .push(format!("F\0{rel_name}\0{}\0{mtime}", meta.len()));
+                seen.files += 1;
+                if ft.is_file() {
+                    seen.bytes = seen.bytes.saturating_add(meta.len());
+                }
+                seen.entries.push((rel_name, false));
             }
         }
     }
-    lines.sort();
-    let mut h = Sha256::new();
-    for l in &lines {
-        h.update(l.as_bytes());
-        h.update(b"\n");
+    Ok(true)
+}
+
+/// The order of relative paths in a sample: name by name from the top, each
+/// name ordered as in a listing ([`crate::paths::name_order`]); a folder
+/// comes right before what is inside it.
+pub(crate) fn rel_order(a: &str, b: &str) -> Ordering {
+    let mut x = a.split('/');
+    let mut y = b.split('/');
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => match crate::paths::name_order(p, q) {
+                Ordering::Equal => {}
+                o => return o,
+            },
+        }
     }
-    Ok(Some(hex(&h.finalize())))
 }
 
 #[cfg(test)]
@@ -135,6 +238,37 @@ mod tests {
             dir_manifest_bounded(d.path(), 5).unwrap().unwrap(),
             dir_manifest(d.path()).unwrap()
         );
+    }
+
+    #[test]
+    fn the_walk_that_stamps_a_folder_also_counts_it_and_says_when_it_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("sub")).unwrap();
+        for i in 0..4 {
+            fs::write(d.path().join(format!("sub/{i}.txt")), "xy").unwrap();
+        }
+        let w = walk_folder(d.path(), 5);
+        assert_eq!(w.manifest.unwrap(), Some(dir_manifest(d.path()).unwrap()));
+        assert_eq!(
+            (w.contents.files, w.contents.folders, w.contents.bytes),
+            (4, 1, 8)
+        );
+        assert!(w.contents.complete);
+        assert_eq!(w.contents.sample[0], "sub/");
+        assert_eq!(w.contents.more, 0);
+        // Over the limit: no stamp, and the counts are marked incomplete.
+        let w = walk_folder(d.path(), 3);
+        assert!(matches!(w.manifest, Ok(None)));
+        assert!(!w.contents.complete);
+        assert_eq!(w.contents.files + w.contents.folders, 3);
+        assert_eq!(w.contents.more + w.contents.sample.len() as u64, 3);
+    }
+
+    #[test]
+    fn sample_order_is_name_by_name_without_case_first() {
+        let mut v = vec!["b", "A/z", "a", "A", "a b", "a/b", "B"];
+        v.sort_by(|x, y| rel_order(x, y));
+        assert_eq!(v, ["A", "A/z", "a", "a/b", "a b", "B", "b"]);
     }
 
     #[test]

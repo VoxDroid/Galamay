@@ -10,26 +10,64 @@ use galamay_node::{NodeOptions, Status, StepStatus};
 use serde_json::json;
 
 #[test]
-fn list_pages_200_entries_sorted_by_name() {
+fn list_pages_fit_one_result_body_sorted_by_name() {
     let e = Env::new();
     for i in 0..450 {
         fs::write(e.sp(&format!("f{i:03}.txt")), "").unwrap();
     }
     fs::create_dir(e.sp("Zfolder")).unwrap();
     let o = e.ok1("t", "fs.list", json!({"path": e.p("")}));
-    assert!(o.body.contains("451 entries, page 1 of 3"), "{}", o.body);
-    assert!(o.body.contains("call fs.list with \"page\": 2"));
-    let lines: Vec<&str> = o.body.lines().skip(2).take(200).collect();
-    assert_eq!(lines.len(), 200);
+    assert!(
+        o.body
+            .contains("451 entries, sorted by name. This page shows"),
+        "{}",
+        o.body
+    );
+    assert!(o.body.chars().count() <= galamay_node::RESULT_BODY_CHARS);
+    let lines: Vec<&str> = o
+        .body
+        .lines()
+        .skip(2)
+        .filter(|l| l.contains('\t'))
+        .collect();
+    assert!(lines.len() > 100, "{}", lines.len());
     assert!(lines[0].ends_with("\tf000.txt"), "{}", lines[0]);
-    assert!(lines[199].ends_with("\tf199.txt"));
-    let o = e.ok1("t", "fs.list", json!({"path": e.p(""), "page": 3}));
-    assert!(o.body.contains("page 3 of 3"));
-    assert!(o.body.contains("folder\t-\t"));
-    assert!(o.body.trim_end().ends_with("\tZfolder"));
-    let o = e.run1("t", "fs.list", json!({"path": e.p(""), "page": 4}));
+    let next = lines.len();
+    assert!(lines[next - 1].ends_with(&format!("\tf{:03}.txt", next - 1)));
+    assert!(
+        o.body.contains(&format!(
+            "call fs.list with \"offset\": {next} (or \"page\": 2)"
+        )),
+        "{}",
+        o.body
+    );
+    let o = e.ok1("t", "fs.list", json!({"path": e.p(""), "offset": next}));
+    assert!(
+        o.body
+            .lines()
+            .nth(2)
+            .unwrap()
+            .ends_with(&format!("\tf{next:03}.txt")),
+        "{}",
+        o.body
+    );
+    // The folder sorts last (`f` before `Z` without regard to case).
+    let mut page = 1;
+    let last = loop {
+        let o = e.ok1("t", "fs.list", json!({"path": e.p(""), "page": page}));
+        if !o.body.contains("There are more entries") {
+            break o;
+        }
+        page += 1;
+    };
+    assert!(last.body.contains("folder\t-\t"));
+    assert!(last.body.trim_end().ends_with("\tZfolder"));
+    let o = e.run1("t", "fs.list", json!({"path": e.p(""), "page": page + 1}));
     assert_eq!(o.status, Status::Error);
-    assert!(o.body.contains("Page 4 does not exist"));
+    assert!(
+        o.body
+            .contains(&format!("Page {} does not exist", page + 1))
+    );
 }
 
 #[test]
@@ -374,10 +412,23 @@ fn copy_copies_one_file_and_refuses_existing_targets_and_folders() {
     );
     assert_eq!(o.status, Status::Error);
     assert!(o.body.contains("never replaces anything"));
+    // A folder copy is refused when it is planned, so the user is never
+    // asked to approve it.
     fs::create_dir(e.sp("d")).unwrap();
+    let p = e.plan(
+        "t",
+        &[req(
+            "c1",
+            "fs.copy",
+            json!({"from": e.p("d"), "to": e.p("d2")}),
+        )],
+    );
+    assert_eq!(p[0].verdict, galamay_node::Verdict::Blocked);
+    assert!(p[0].reason.contains("is a folder"), "{}", p[0].reason);
     let o = e.run1("t", "fs.copy", json!({"from": e.p("d"), "to": e.p("d2")}));
-    assert_eq!(o.status, Status::Error);
+    assert_eq!(o.status, Status::Blocked);
     assert!(o.body.contains("is a folder"));
+    assert!(!e.sp("d2").exists());
     let r = e.node.undo("t", None).unwrap();
     assert_eq!(r.restored, 1);
     assert!(!e.sp("b.bin").exists());

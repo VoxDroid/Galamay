@@ -559,6 +559,13 @@ pub(crate) fn display(p: &Path) -> String {
     crate::text::escape_name(&display_raw(p))
 }
 
+/// [`display`] for a plan: at most [`crate::PREVIEW_PATH_CHARS`]
+/// characters, a longer path keeping its start and end and stating its full
+/// length (see `text::escape_middle`). For showing only, never for deciding.
+pub(crate) fn display_short(p: &Path) -> String {
+    crate::text::escape_middle(&display_raw(p), crate::tools::PREVIEW_PATH_CHARS)
+}
+
 /// [`display`] without the escapes, for talking to the system.
 pub(crate) fn display_raw(p: &Path) -> String {
     let s = p.to_string_lossy();
@@ -592,15 +599,28 @@ pub(crate) fn display_raw(p: &Path) -> String {
 /// alias after the filesystem has said both names are the same entry, and
 /// removing a scope whose folder no longer exists.
 pub(crate) fn fold(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            let mut l = c.to_lowercase();
-            match (l.next(), l.next()) {
-                (Some(x), None) => x,
-                _ => c,
-            }
-        })
-        .collect()
+    s.chars().map(fold_char).collect()
+}
+
+/// One character of [`fold`]: its lowercase form when that is a single
+/// character, otherwise the character itself.
+fn fold_char(c: char) -> char {
+    let mut l = c.to_lowercase();
+    match (l.next(), l.next()) {
+        (Some(x), None) => x,
+        _ => c,
+    }
+}
+
+/// The order of names in a listing (section 6): character by character after
+/// [`fold`], and names that fold alike by their characters' code points. Two
+/// different names never compare equal, so the order is total and the same
+/// on every system.
+pub(crate) fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.chars()
+        .map(fold_char)
+        .cmp(b.chars().map(fold_char))
+        .then_with(|| a.cmp(b))
 }
 
 /// Whether `path` is `root` or inside it, comparing whole names exactly (so

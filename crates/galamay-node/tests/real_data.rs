@@ -144,16 +144,27 @@ fn organize_a_downloads_folder_end_to_end_and_undo_it() {
 
     // 1. Look around: list every page, stat and read a few files.
     let first = e.ok1("t", "fs.list", json!({"path": d("")}));
-    let pages = total_entries.div_ceil(200);
     assert!(
-        first.body.contains(&format!("page 1 of {pages}")),
+        first
+            .body
+            .contains(&format!("{total_entries} entries, sorted by name")),
         "{}",
         first.body.lines().next().unwrap()
     );
+    // Follow the offsets each page gives, as the AI does.
     let mut listed = 0;
-    for page in 1..=pages {
-        let o = e.ok1("t", "fs.list", json!({"path": d(""), "page": page}));
+    let mut offset = Some(0u64);
+    while let Some(at) = offset {
+        let o = e.ok1("t", "fs.list", json!({"path": d(""), "offset": at}));
+        assert!(o.body.chars().count() <= galamay_node::RESULT_BODY_CHARS);
         listed += o.body.lines().skip(2).filter(|l| l.contains('\t')).count();
+        offset = o.body.split_once("\"offset\": ").map(|(_, rest)| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse()
+                .unwrap()
+        });
     }
     assert_eq!(listed, total_entries);
     e.ok1("t", "fs.stat", json!({"path": d("big video.mp4")}));

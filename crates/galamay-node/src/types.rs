@@ -101,10 +101,47 @@ pub struct Planned {
     pub kind: Option<Kind>,
     /// Whether undo can reverse it.
     pub reversible: bool,
-    /// One line for the card and the approval preview.
+    /// One line for the card and the approval preview. At most
+    /// [`crate::PREVIEW_TEXT_CHARS`] characters, like `reason`; the whole
+    /// plan's text is at most [`crate::PLANNED_TEXT_MAX`] characters.
     pub summary: String,
-    /// The exact paths involved, resolved to their real locations.
+    /// The paths involved, resolved to their real locations. A path longer
+    /// than [`crate::PREVIEW_PATH_CHARS`] is shown shortened in the middle,
+    /// with a note giving its full length; the call acts on the real path.
     pub effects: Vec<Effect>,
+    /// What is inside the folder a call would delete or move, as it was when
+    /// the call was planned, so the approval shows it. `None` for every
+    /// other call. It comes from the same walk as the preview's stamp
+    /// (section 7 item 12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contents: Option<FolderContents>,
+}
+
+/// What is inside a folder, for the approval preview. Entries are counted
+/// all the way down. A symlink or junction inside counts as a file and is not
+/// followed; what it leads to is not counted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderContents {
+    /// Files below the folder, at any depth, links included.
+    pub files: u64,
+    /// Folders below the folder, at any depth, not counting the folder itself.
+    pub folders: u64,
+    /// Total size of the files, in bytes. Links add nothing.
+    pub bytes: u64,
+    /// Up to 20 entries, as paths relative to the folder with `/` between
+    /// names, in a fixed order: name by name, letters compared without case
+    /// first, then exactly. Folders end with `/`. Control and
+    /// direction-changing characters are shown as escapes such as
+    /// `\u{202E}`, and a backslash followed by `u{` as `\u{5C}`. A path
+    /// longer than [`crate::PREVIEW_PATH_CHARS`] is shortened in the middle
+    /// and states its full length.
+    pub sample: Vec<String>,
+    /// How many entries were counted but are not in `sample`.
+    pub more: u64,
+    /// `false` when the count stopped early: the folder holds more than
+    /// 100,000 entries, or part of it could not be read. The numbers are
+    /// then a lower bound.
+    pub complete: bool,
 }
 
 /// Whether an approval is for this call only or for the tool for the task.

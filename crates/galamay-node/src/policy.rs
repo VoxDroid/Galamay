@@ -8,10 +8,13 @@ use serde_json::Value;
 
 use crate::db::TaskState;
 use crate::node::Inner;
-use crate::paths::{self, Parsed, Resolved, display, fold, is_within};
+// Every path in a plan's text (summary, reason, effects) is shown shortened
+// when it is very long, so one plan has a fixed largest size; decisions use
+// the real paths, never this text.
+use crate::paths::{self, Parsed, Resolved, display_short as display, fold, is_within};
 use crate::text::{bytes, thousands};
-use crate::tools::{self, ToolCall};
-use crate::types::{Access, Effect, Kind, Planned, Request, Verdict};
+use crate::tools::{self, ListStart, ToolCall};
+use crate::types::{Access, Effect, FolderContents, Kind, Planned, Request, Verdict};
 
 /// Most entries examined below a folder before moving or deleting it.
 pub(crate) const SUBTREE_LIMIT: usize = 100_000;
@@ -21,7 +24,7 @@ pub(crate) const SUBTREE_LIMIT: usize = 100_000;
 pub(crate) enum Action {
     List {
         path: PathBuf,
-        page: u64,
+        start: ListStart,
     },
     Stat {
         path: PathBuf,
@@ -77,6 +80,7 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             reversible: false,
             summary,
             effects: Vec::new(),
+            contents: None,
         },
         action: None,
     }
@@ -152,6 +156,12 @@ impl Inner {
     /// Plans one call. `tainted` is the task's taint as it will be when this
     /// call runs (earlier reads in the same batch count).
     pub(crate) fn plan_one(&self, req: &Request, state: &TaskState, tainted: bool) -> PlanResult {
+        let mut r = self.plan_unbounded(req, state, tainted);
+        bound_text(&mut r.planned);
+        r
+    }
+
+    fn plan_unbounded(&self, req: &Request, state: &TaskState, tainted: bool) -> PlanResult {
         if let Err(e) = tools::check_call_id(&req.id) {
             return blocked(req, None, rough_summary(req), e);
         }
@@ -175,20 +185,22 @@ impl Inner {
     ) -> Result<PlanResult, (String, String)> {
         let rough = || rough_summary(req);
         let (kind, action, summary, effects): (Kind, Action, String, Vec<Effect>) = match call {
-            ToolCall::List { path, page } => {
+            ToolCall::List { path, start } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
                 let p = c.res.path;
-                let summary = if *page > 1 {
-                    format!("List {} (page {page})", display(&p))
-                } else {
-                    format!("List {}", display(&p))
+                let summary = match start {
+                    ListStart::Page(1) | ListStart::Offset(0) => format!("List {}", display(&p)),
+                    ListStart::Page(n) => format!("List {} (page {n})", display(&p)),
+                    ListStart::Offset(n) => {
+                        format!("List {} from entry {}", display(&p), thousands(*n))
+                    }
                 };
                 let eff = vec![effect("list", Some(&p), None)];
                 (
                     Kind::Read,
                     Action::List {
                         path: p,
-                        page: *page,
+                        start: *start,
                     },
                     summary,
                     eff,
@@ -298,6 +310,17 @@ impl Inner {
                 refuse_link(&t, "copy onto").map_err(|e| (rough(), e))?;
                 refuse_hidden_new_names(&t).map_err(|e| (rough(), e))?;
                 let summary = format!("Copy {} to {}", display(&f.res.path), display(&t.res.path));
+                // Refused here, not only when it runs, so the user is never
+                // asked to approve a folder copy that cannot happen.
+                if fs::metadata(&f.res.path).is_ok_and(|m| m.is_dir()) {
+                    return Err((
+                        summary,
+                        format!(
+                            "fs.copy copies one file, and {} is a folder. Create the new folder with fs.mkdir and copy the files one by one.",
+                            display(&f.res.path)
+                        ),
+                    ));
+                }
                 let eff = vec![effect("copy", Some(&f.res.path), Some(&t.res.path))];
                 (
                     Kind::Write,
@@ -384,6 +407,7 @@ impl Inner {
                 reversible: kind != Kind::Read,
                 summary,
                 effects,
+                contents: None,
             },
             action: Some(action),
         })
@@ -616,19 +640,27 @@ pub(crate) enum Stamp {
 impl Stamp {
     /// The entry at `p` now, without following a link.
     pub(crate) fn of(p: &Path) -> Stamp {
+        Self::with_contents(p).0
+    }
+
+    /// [`Stamp::of`], and for a folder what is inside it, from the same walk.
+    pub(crate) fn with_contents(p: &Path) -> (Stamp, Option<FolderContents>) {
         let m = match fs::symlink_metadata(p) {
             Ok(m) => m,
-            Err(e) if paths::is_missing(&e) => return Stamp::Absent,
-            Err(_) => return Stamp::Unreadable,
+            Err(e) if paths::is_missing(&e) => return (Stamp::Absent, None),
+            Err(_) => return (Stamp::Unreadable, None),
         };
         let t = m.file_type();
-        if t.is_symlink() {
-            Stamp::Other
-        } else if t.is_dir() {
-            match crate::hash::dir_manifest_bounded(p, SUBTREE_LIMIT) {
+        if t.is_dir() && !t.is_symlink() {
+            let walk = crate::hash::walk_folder(p, SUBTREE_LIMIT);
+            let stamp = match walk.manifest {
                 Ok(Some(contents)) => Stamp::Folder { contents },
                 _ => Stamp::FolderUnchecked,
-            }
+            };
+            return (stamp, Some(walk.contents));
+        }
+        let stamp = if t.is_symlink() {
+            Stamp::Other
         } else if t.is_file() {
             Stamp::File {
                 len: m.len(),
@@ -636,7 +668,8 @@ impl Stamp {
             }
         } else {
             Stamp::Other
-        }
+        };
+        (stamp, None)
     }
 
     /// Whether this stamp can ever count as unchanged.
@@ -696,15 +729,39 @@ pub(crate) fn made_entries(a: &Action) -> Vec<PathBuf> {
     }
 }
 
-/// The stamps a preview records for a call.
-pub(crate) fn stamps(a: &Action) -> Vec<(PathBuf, Stamp)> {
-    changed_entries(a)
+/// The stamps a preview records for a call and, when the call deletes or
+/// moves a folder, what is inside it, from the walk that made the stamp.
+pub(crate) fn stamps_and_contents(a: &Action) -> (Vec<(PathBuf, Stamp)>, Option<FolderContents>) {
+    let mut found = None;
+    let stamps = changed_entries(a)
         .into_iter()
         .map(|p| {
-            let s = Stamp::of(&p);
+            let (s, contents) = Stamp::with_contents(&p);
+            if found.is_none() {
+                found = contents;
+            }
             (p, s)
         })
-        .collect()
+        .collect();
+    (stamps, found)
+}
+
+/// The words the summary of a folder delete or move ends with, such as "It
+/// holds 4 files and 1 folder (5,120 bytes)."
+pub(crate) fn contents_sentence(c: &FolderContents) -> String {
+    let count = |n: u64, one: &str, many: &str| {
+        format!("{} {}", thousands(n), if n == 1 { one } else { many })
+    };
+    if c.complete && c.files == 0 && c.folders == 0 {
+        return "It is empty.".into();
+    }
+    let at_least = if c.complete { "" } else { "at least " };
+    format!(
+        "It holds {at_least}{} and {} ({}).",
+        count(c.files, "file", "files"),
+        count(c.folders, "folder", "folders"),
+        bytes(c.bytes)
+    )
 }
 
 /// Section 7 item 12: every entry stamped at preview must still be what it
@@ -754,9 +811,31 @@ pub(crate) fn check_stamps(
     Ok(())
 }
 
+/// The real paths behind a call's effects, in the same order as the
+/// effects show them.
+pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
+    match a {
+        Action::List { path, .. }
+        | Action::Stat { path }
+        | Action::Read { path, .. }
+        | Action::Mkdir { path, .. }
+        | Action::Write { path, .. }
+        | Action::Delete { path } => vec![path.clone()],
+        Action::Copy { from, to } | Action::Move { from, to, .. } => {
+            vec![from.clone(), to.clone()]
+        }
+    }
+}
+
 /// Whether a fresh plan is still what the user approved: same tool, same
-/// paths, and no riskier kind.
-pub(crate) fn matches_preview(preview: &Planned, fresh: &Planned) -> bool {
+/// paths, and no riskier kind. The paths compared are the real resolved
+/// paths (`effect_paths`), never the shown text, which may be shortened.
+pub(crate) fn matches_preview(
+    preview: &Planned,
+    preview_paths: &[PathBuf],
+    fresh: &Planned,
+    fresh_paths: &[PathBuf],
+) -> bool {
     if preview.verdict == Verdict::Blocked || preview.tool != fresh.tool {
         return false;
     }
@@ -764,12 +843,16 @@ pub(crate) fn matches_preview(preview: &Planned, fresh: &Planned) -> bool {
         (Some(a), Some(b)) if b.rank() <= a.rank() => {}
         _ => return false,
     }
-    // Effect paths are resolved paths, spelled as the disk spells them; they
-    // are compared exactly (section 7 item 2).
-    preview.effects.len() == fresh.effects.len()
-        && preview
-            .effects
-            .iter()
-            .zip(&fresh.effects)
-            .all(|(a, b)| a.from == b.from && a.to == b.to)
+    // Resolved paths, spelled as the disk spells them, compared exactly
+    // (section 7 item 2).
+    preview.effects.len() == fresh.effects.len() && preview_paths == fresh_paths
+}
+
+/// Holds a plan's text to its fixed largest size: summary and reason at most
+/// [`crate::PREVIEW_TEXT_CHARS`] characters each. Paths in them, in the
+/// effects and in the sample are already shortened where they are made.
+pub(crate) fn bound_text(p: &mut Planned) {
+    use crate::tools::PREVIEW_TEXT_CHARS;
+    p.summary = crate::text::cut_middle(&p.summary, PREVIEW_TEXT_CHARS);
+    p.reason = crate::text::cut_middle(&p.reason, PREVIEW_TEXT_CHARS);
 }

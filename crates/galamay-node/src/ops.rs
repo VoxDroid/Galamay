@@ -14,10 +14,10 @@ use crate::durable::{
 };
 use crate::hash::{self, hash_bytes, hash_file};
 use crate::node::{Inner, outcome};
-use crate::paths::{display, fold, is_within};
+use crate::paths::{display, display_raw, is_within, name_order};
 use crate::policy::Action;
-use crate::text::{bytes, escape_name, io_text, nanos, thousands, utc};
-use crate::tools::LIST_PAGE_SIZE;
+use crate::text::{bytes, escape_within, io_text, nanos, thousands, utc};
+use crate::tools::{ListStart, RESULT_BODY_CHARS};
 use crate::types::{Checkpoint, Outcome, Planned, Request, Status, StepStatus};
 
 /// How often a cross-volume copy is made before giving up, when the original
@@ -94,6 +94,88 @@ fn kind_word(m: &fs::Metadata) -> &'static str {
     }
 }
 
+/// Most characters of a name in a listing line, escapes included. A name of
+/// 255 characters that all have to be escaped (at most 8 characters each)
+/// still fits, so no name a real filesystem allows is ever cut.
+const LIST_NAME_CHARS: usize = 2_048;
+/// Most characters of the folder's path in a listing, escapes included.
+const LIST_PATH_CHARS: usize = 1_024;
+/// The shortest listing line, `gone\t-\t-\tx` and its line end.
+const MIN_LINE_CHARS: usize = 11;
+/// More entries than any page can hold.
+const MAX_PAGE_ENTRIES: usize = RESULT_BODY_CHARS / MIN_LINE_CHARS + 1;
+/// Said under the lines when a name had to be cut.
+const LIST_CUT_NOTE: &str = "A name that ends in … was cut: it is longer than 2,048 characters.";
+
+/// Length in characters (Unicode scalar values), as section 5 counts.
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// One entry of a listing, in the listing's order (section 6): by name as
+/// `paths::name_order` compares names, then by the entry's own path, which
+/// only matters for names that are not valid Unicode.
+#[derive(PartialEq, Eq)]
+struct ListKey {
+    name: String,
+    path: PathBuf,
+}
+
+impl Ord for ListKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        name_order(&self.name, &other.name).then_with(|| self.path.cmp(&other.path))
+    }
+}
+
+impl PartialOrd for ListKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The line for one entry, and whether its name had to be cut.
+fn list_line(key: &ListKey) -> (String, bool) {
+    let (name, cut) = escape_within(&key.name, LIST_NAME_CHARS);
+    let line = match fs::symlink_metadata(&key.path) {
+        Ok(m) => {
+            let size = if m.is_file() {
+                bytes(m.len())
+            } else {
+                "-".into()
+            };
+            format!(
+                "{}\t{size}\t{}\t{name}",
+                kind_word(&m),
+                utc(m.modified().ok())
+            )
+        }
+        Err(_) => format!("gone\t-\t-\t{name}"),
+    };
+    (line, cut)
+}
+
+/// The first two lines of a listing page.
+fn list_head(shown: &str, total: u64, from: u64, count: u64, page: Option<u64>) -> String {
+    let page = page
+        .map(|p| format!(", which is page {p}"))
+        .unwrap_or_default();
+    format!(
+        "{shown}: {} entries, sorted by name. This page shows {} of them, from offset {from}{page}.\ntype\tsize\tmodified\tname\n",
+        thousands(total),
+        thousands(count)
+    )
+}
+
+/// The last line of a listing page that is not the last page.
+fn list_tail(next: u64, next_page: Option<u64>) -> String {
+    let page = next_page
+        .map(|p| format!(" (or \"page\": {p})"))
+        .unwrap_or_default();
+    format!(
+        "There are more entries: call fs.list with \"offset\": {next}{page} to see the next ones."
+    )
+}
+
 /// Sets a file's modified time from nanoseconds since 1970.
 pub(crate) fn set_mtime(p: &Path, ns: i64) -> io::Result<()> {
     let Ok(ns) = u64::try_from(ns) else {
@@ -116,7 +198,7 @@ impl Inner {
     ) -> Outcome {
         let summary = planned.summary.as_str();
         let result: OpResult = match action {
-            Action::List { path, page } => self.op_list(&path, page).map(|b| (b, None)),
+            Action::List { path, start } => self.op_list(&path, start).map(|b| (b, None)),
             Action::Stat { path } => op_stat(&path).map(|b| (b, None)),
             Action::Read {
                 path,
@@ -152,8 +234,12 @@ impl Inner {
 
     // ---- reads -------------------------------------------------------------
 
-    fn op_list(&self, path: &Path, page: u64) -> Result<String, Fail> {
-        let shown = display(path);
+    /// Lists one page of a folder (section 6). A page holds the entries, in
+    /// order, that fit in one result body, so nothing is ever cut; it says
+    /// the exact offset of the first entry it does not show. Only the
+    /// entries up to the end of the page asked for are kept in memory.
+    fn op_list(&self, path: &Path, start: ListStart) -> Result<String, Fail> {
+        let (shown, _) = escape_within(&display_raw(path), LIST_PATH_CHARS);
         let meta = fs::metadata(path)
             .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
         if !meta.is_dir() {
@@ -161,68 +247,123 @@ impl Inner {
                 "{shown} is a file, not a folder. Use fs.stat or fs.read for files."
             )));
         }
-        let keep = usize::try_from(page.saturating_mul(LIST_PAGE_SIZE)).unwrap_or(usize::MAX);
+        let keep = match start {
+            ListStart::Page(p) => p.saturating_mul(MAX_PAGE_ENTRIES as u64),
+            ListStart::Offset(o) => o.saturating_add(MAX_PAGE_ENTRIES as u64),
+        };
+        let keep = usize::try_from(keep).unwrap_or(usize::MAX);
         // Keep only the first `keep` names in sort order, so a huge folder
-        // never sits in memory or in the reply.
-        let mut heap: BinaryHeap<(String, String, PathBuf)> = BinaryHeap::new();
+        // never sits in memory.
+        let mut heap: BinaryHeap<ListKey> = BinaryHeap::new();
         let mut total: u64 = 0;
         let entries = fs::read_dir(path)
             .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
         for entry in entries {
             let entry = entry
                 .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
-            let raw = entry.file_name();
-            let name = raw.to_string_lossy().into_owned();
-            heap.push((fold(&name), name, entry.path()));
+            let name = entry.file_name().to_string_lossy().into_owned();
+            heap.push(ListKey {
+                name,
+                path: entry.path(),
+            });
             if heap.len() > keep {
                 heap.pop();
             }
             total += 1;
         }
-        let pages = total.div_ceil(LIST_PAGE_SIZE).max(1);
-        if page > pages {
-            return Err(Fail::new(format!(
-                "Page {page} does not exist: {shown} has {} entries, which is {pages} page{}.",
-                thousands(total),
-                if pages == 1 { "" } else { "s" }
-            )));
-        }
-        if total == 0 {
-            return Ok(format!("{shown} is empty."));
-        }
         let sorted = heap.into_sorted_vec();
-        let start = usize::try_from((page - 1) * LIST_PAGE_SIZE).unwrap_or(usize::MAX);
-        let mut out = format!(
-            "{shown}: {} entries, page {page} of {pages} ({LIST_PAGE_SIZE} per page, sorted by name).\ntype\tsize\tmodified\tname\n",
-            thousands(total)
-        );
-        for (_, name, p) in sorted.iter().skip(start) {
-            let line = match fs::symlink_metadata(p) {
-                Ok(m) => {
-                    let size = if m.is_file() {
-                        bytes(m.len())
-                    } else {
-                        "-".into()
-                    };
-                    format!(
-                        "{}\t{size}\t{}\t{}",
-                        kind_word(&m),
-                        utc(m.modified().ok()),
-                        escape_name(name)
-                    )
-                }
-                Err(_) => format!("gone\t-\t-\t{}", escape_name(name)),
+        if total == 0 {
+            return match start {
+                ListStart::Page(1) | ListStart::Offset(0) => Ok(format!("{shown} is empty.")),
+                ListStart::Page(p) => Err(Fail::new(format!(
+                    "Page {} does not exist: {shown} is empty.",
+                    thousands(p)
+                ))),
+                ListStart::Offset(o) => Err(Fail::new(format!(
+                    "Offset {} is past the end: {shown} is empty.",
+                    thousands(o)
+                ))),
             };
-            out.push_str(&line);
+        }
+        // The room for the lines: one body, less the longest first line,
+        // last line and note this listing can have (every number in them
+        // is at most `total + 1`).
+        let big = total.saturating_add(1);
+        let room = RESULT_BODY_CHARS
+            .saturating_sub(chars(&list_head(&shown, total, big, big, Some(big))))
+            .saturating_sub(chars(&list_tail(big, Some(big))) + 1)
+            .saturating_sub(chars(LIST_CUT_NOTE) + 1);
+        let fill = |from: usize| -> (Vec<String>, bool) {
+            let mut lines = Vec::new();
+            let mut used = 0usize;
+            let mut cut = false;
+            for key in sorted.iter().skip(from) {
+                let (line, shortened) = list_line(key);
+                let n = chars(&line) + 1;
+                // A page always shows at least one entry, so paging never
+                // stalls; names are cut short enough that one always fits.
+                if !lines.is_empty() && used + n > room {
+                    break;
+                }
+                used += n;
+                cut |= shortened;
+                lines.push(line);
+            }
+            (lines, cut)
+        };
+        let len = sorted.len();
+        let (from, page) = match start {
+            ListStart::Offset(o) => {
+                let from = usize::try_from(o).unwrap_or(usize::MAX);
+                if o >= total || from >= len {
+                    return Err(Fail::new(format!(
+                        "Offset {o} is past the end: {shown} has {} entries, so offsets go from 0 to {}.",
+                        thousands(total),
+                        total - 1
+                    )));
+                }
+                (from, None)
+            }
+            ListStart::Page(p) => {
+                // Pages are counted from the first entry, each as full as
+                // it can be, so page n+1 starts where page n ends.
+                let mut from = 0usize;
+                let mut n = 1u64;
+                while n < p && from < len {
+                    from += fill(from).0.len();
+                    n += 1;
+                }
+                if from >= len {
+                    // `n - 1` pages were filled before the entries ran out.
+                    let pages = n - 1;
+                    return Err(Fail::new(format!(
+                        "Page {} does not exist: {shown} has {} entries, which fill {} page{}.",
+                        thousands(p),
+                        thousands(total),
+                        thousands(pages),
+                        if pages == 1 { "" } else { "s" }
+                    )));
+                }
+                (from, Some(p))
+            }
+        };
+        let (lines, cut) = fill(from);
+        let next = from + lines.len();
+        let mut out = list_head(&shown, total, from as u64, lines.len() as u64, page);
+        for l in &lines {
+            out.push_str(l);
             out.push('\n');
         }
-        if page < pages {
-            out.push_str(&format!(
-                "There are more entries: call fs.list with \"page\": {}.",
-                page + 1
-            ));
+        if cut {
+            out.push_str(LIST_CUT_NOTE);
+            out.push('\n');
         }
-        Ok(out.trim_end().to_string())
+        if (next as u64) < total {
+            out.push_str(&list_tail(next as u64, page.map(|p| p + 1)));
+        }
+        let out = out.trim_end().to_string();
+        debug_assert!(chars(&out) <= RESULT_BODY_CHARS);
+        Ok(out)
     }
 
     /// Reads one page of a text file (section 6): at most `max_bytes` bytes
@@ -1144,6 +1285,36 @@ fn op_stat(path: &Path) -> Result<String, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_too_long_for_any_page_is_cut_and_still_fits_with_the_longest_head() {
+        // No real filesystem allows such a name; the cut exists so that a
+        // page always has room for at least one entry.
+        let key = ListKey {
+            name: "\u{202E}".repeat(5_000),
+            path: PathBuf::from("/no/such/place/for/galamay/tests"),
+        };
+        let (line, cut) = list_line(&key);
+        assert!(cut);
+        assert!(line.starts_with("gone\t-\t-\t\\u{202E}"), "{}", &line[..40]);
+        assert!(line.ends_with('…'));
+        assert!(!line.contains('\u{202E}'));
+        let path = "/".to_string() + &"\u{2066}".repeat(5_000);
+        let (shown, _) = escape_within(&path, LIST_PATH_CHARS);
+        let big = u64::MAX - 1;
+        let worst = chars(&list_head(&shown, big, big, big, Some(big)))
+            + chars(&list_tail(big, Some(big)))
+            + chars(LIST_CUT_NOTE)
+            + chars(&line)
+            + 3;
+        assert!(worst <= RESULT_BODY_CHARS, "{worst}");
+        // A name of 255 characters that all need escaping is not cut.
+        let key = ListKey {
+            name: "\u{202E}".repeat(255),
+            path: key.path,
+        };
+        assert!(!list_line(&key).1);
+    }
 
     #[test]
     fn read_page_never_splits_a_character_at_the_end() {

@@ -825,7 +825,7 @@ fn attack_wrong_types_for_every_argument_are_blocked() {
         "overwrite": false, "from": e.p("a.txt"), "to": e.p("b.txt"),
     });
     let tools: [(&str, &[&str]); 8] = [
-        ("fs.list", &["path", "page"]),
+        ("fs.list", &["path", "page", "offset"]),
         ("fs.stat", &["path"]),
         ("fs.read", &["path", "offset", "max_bytes"]),
         ("fs.mkdir", &["path"]),

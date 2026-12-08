@@ -101,6 +101,9 @@ pub(crate) struct Preview {
     pub planned: Planned,
     pub request_hash: String,
     pub stamps: Vec<(PathBuf, policy::Stamp)>,
+    /// The real paths behind the effects shown (`policy::effect_paths`);
+    /// the shown ones may be shortened.
+    pub paths: Vec<PathBuf>,
 }
 
 /// SHA-256 of a request's tool and arguments, with the argument names sorted
@@ -390,17 +393,29 @@ impl Node {
                 out.push(blocked_plan(r, duplicate_reason(&r.id)));
                 continue;
             }
-            let PlanResult { planned: p, action } = inner.plan_one(r, &state, tainted);
+            let PlanResult {
+                planned: mut p,
+                action,
+            } = inner.plan_one(r, &state, tainted);
             if r.tool == "fs.read" && p.verdict == Verdict::Allowed {
                 tainted = true;
             }
             if let (Some(action), true) = (action, p.verdict != Verdict::Blocked) {
+                // One walk gives the stamp of a folder and what the approval
+                // shows of it.
+                let (stamps, contents) = policy::stamps_and_contents(&action);
+                if let Some(c) = &contents {
+                    p.summary = format!("{}. {}", p.summary, policy::contents_sentence(c));
+                    policy::bound_text(&mut p);
+                }
+                p.contents = contents;
                 previews.insert(
                     r.id.clone(),
                     Preview {
                         planned: p.clone(),
                         request_hash: request_hash(r),
-                        stamps: policy::stamps(&action),
+                        stamps,
+                        paths: policy::effect_paths(&action),
                     },
                 );
             }
@@ -523,7 +538,7 @@ fn batch_problem(task: &str, requests: &[Request]) -> Option<String> {
 }
 
 fn blocked_plan(r: &Request, reason: String) -> Planned {
-    Planned {
+    let mut p = Planned {
         call_id: r.id.clone(),
         tool: r.tool.clone(),
         verdict: Verdict::Blocked,
@@ -532,7 +547,10 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         reversible: false,
         summary: crate::text::quote(&r.tool, 32),
         effects: Vec::new(),
-    }
+        contents: None,
+    };
+    policy::bound_text(&mut p);
+    p
 }
 
 pub(crate) fn outcome(r: &Request, status: Status, body: String, step: Option<u32>) -> Outcome {
@@ -915,8 +933,15 @@ impl Inner {
                         None,
                     );
                 }
+                let fresh_paths = policy::effect_paths(&action);
                 match previewed {
-                    Some(p) if policy::matches_preview(&p.planned, &planned) => {}
+                    Some(p)
+                        if policy::matches_preview(
+                            &p.planned,
+                            &p.paths,
+                            &planned,
+                            &fresh_paths,
+                        ) => {}
                     Some(_) => {
                         return outcome(
                             r,
