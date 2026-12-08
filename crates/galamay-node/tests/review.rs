@@ -281,3 +281,183 @@ fn review_cross_volume_delete_with_file_in_use_cannot_be_undone() {
         e.sp("proj/a.txt").exists()
     );
 }
+
+// ===========================================================================
+// Second round: checks of the fixes.
+// ===========================================================================
+
+/// Sets an attribute on a folder with the system's `attrib` tool.
+fn attrib(p: &Path, flag: &str) {
+    let out = Command::new("attrib")
+        .arg(flag)
+        .arg(p.to_string_lossy().replace('/', "\\"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "attrib failed");
+}
+
+// ---------------------------------------------------------------------------
+// Finding 6: the cross-volume copy keeps streams and attributes of files
+// only. Folders are recreated with `fs::create_dir`, so a hidden or system
+// folder (`.git` is hidden, a folder with a custom icon is read-only/system)
+// and the named streams of a folder come back from the trash plain.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "review finding 6: cross-volume delete and undo drop folder attributes and folder streams"]
+fn review_cross_volume_delete_drops_folder_attributes_and_streams() {
+    let e = Env::with(NodeOptions {
+        force_copy_moves: true,
+        ..NodeOptions::default()
+    });
+    fs::create_dir_all(e.sp("proj/.git")).unwrap();
+    fs::write(e.sp("proj/.git/HEAD"), "ref: refs/heads/main").unwrap();
+    attrib(&e.sp("proj/.git"), "+h");
+    let stream = PathBuf::from(format!("{}:tags", e.sp("proj").display()));
+    fs::write(&stream, "folder metadata").unwrap();
+    const HIDDEN: u32 = 0x2;
+    let hidden = |p: &Path| fs::metadata(p).unwrap().file_attributes() & HIDDEN != 0;
+    assert!(hidden(&e.sp("proj/.git")));
+    assert_eq!(fs::read_to_string(&stream).unwrap(), "folder metadata");
+
+    e.ok1("t", "fs.delete", json!({"path": e.p("proj")}));
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+
+    let still_hidden = hidden(&e.sp("proj/.git"));
+    let stream_back = fs::read_to_string(&stream).unwrap_or_default();
+    assert!(
+        still_hidden && stream_back == "folder metadata",
+        "after delete and undo the .git folder is {} and the folder's stream is {}",
+        if still_hidden { "hidden" } else { "no longer hidden" },
+        if stream_back.is_empty() { "gone" } else { "kept" }
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Finding 7: the preview stamp records only "a folder" for a folder. An
+// approved delete of an empty folder runs on a different, full folder that
+// earlier (remembered) calls of the same batch moved into its place.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "review finding 7: preview stamp of a folder does not notice a different folder swapped in"]
+fn review_folder_swapped_in_after_preview_is_deleted_under_the_old_approval() {
+    use galamay_node::Approval;
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    fs::create_dir(e.sp("junk")).unwrap();
+    fs::create_dir(e.sp("Important")).unwrap();
+    for i in 0..3 {
+        fs::write(e.sp(&format!("Important/doc{i}.txt")), "user work").unwrap();
+    }
+    // Earlier in the task the user allowed fs.move for the task.
+    let first = [req(
+        "c1",
+        "fs.move",
+        json!({"from": e.p("a.txt"), "to": e.p("b.txt")}),
+    )];
+    e.plan("t", &first);
+    let o = e
+        .node
+        .execute("t", &first, &[Approval::allow_for_task("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Ok, "{}", o[0].body);
+
+    let batch = [
+        req(
+            "c1",
+            "fs.move",
+            json!({"from": e.p("junk"), "to": e.p("junk-old")}),
+        ),
+        req(
+            "c2",
+            "fs.move",
+            json!({"from": e.p("Important"), "to": e.p("junk")}),
+        ),
+        req("c3", "fs.delete", json!({"path": e.p("junk")})),
+    ];
+    let plans = e.plan("t", &batch);
+    assert_eq!(plans[0].verdict, Verdict::Allowed);
+    assert_eq!(plans[1].verdict, Verdict::Allowed);
+    assert_eq!(plans[2].verdict, Verdict::NeedsApproval);
+    // The user approves deleting the (empty) folder `junk` they were shown.
+    let outs = e
+        .node
+        .execute("t", &batch, &[Approval::allow_once("c3")])
+        .unwrap();
+    assert!(
+        outs[2].status != Status::Ok,
+        "the approved delete of an empty folder removed the user's Important folder: {:?}",
+        outs.iter()
+            .map(|o| (o.status, o.body.clone()))
+            .collect::<Vec<_>>()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Finding 8 (regression from exact comparison): a nested read-only scope
+// stops counting once its folder's name changes case on disk (the user, a
+// sync tool or git can do that). The outer read-write scope then governs it,
+// so writes, overwrites and deletes into the folder granted read-only are
+// allowed. Before the change, case folding kept the read-only scope in force.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "review finding 8: a read-only scope whose folder changed case becomes writable through the outer scope"]
+fn review_read_only_scope_renamed_in_case_becomes_writable() {
+    let e = Env::new();
+    fs::create_dir(e.sp("Secrets")).unwrap();
+    fs::write(e.sp("Secrets/keep.txt"), "read only please").unwrap();
+    e.node
+        .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
+        .unwrap();
+    let before = e.run1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("Secrets/new.txt"), "content": "x"}),
+    );
+    assert_eq!(before.status, Status::Blocked, "{}", before.body);
+
+    // The folder's name changes case on disk.
+    fs::rename(e.sp("Secrets"), e.sp("secrets")).unwrap();
+
+    let after = e.run1(
+        "t2",
+        "fs.write",
+        json!({"path": e.p("secrets/keep.txt"), "content": "replaced", "overwrite": true}),
+    );
+    let now = fs::read_to_string(e.sp("secrets/keep.txt")).unwrap();
+    assert!(
+        after.status != Status::Ok && now == "read only please",
+        "a file in the folder granted read-only was replaced: {:?} {}",
+        after.status,
+        after.body
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Finding 9 (regression from exact comparison): undo checks that the folder
+// holding an entry is still spelled exactly as it was. After the user changes
+// only the case of that folder's name, undo refuses every step inside it,
+// claiming a folder "was replaced by a link".
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "review finding 9: undo refuses after a parent folder's name changed only in case"]
+fn review_undo_refused_after_parent_folder_case_change() {
+    let e = Env::new();
+    fs::create_dir(e.sp("Proj")).unwrap();
+    e.ok1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("Proj/a.txt"), "content": "made by galamay"}),
+    );
+    fs::rename(e.sp("Proj"), e.sp("proj")).unwrap();
+    let r = e.node.undo("t", None).unwrap();
+    assert!(
+        r.restored == 1 && !e.sp("proj/a.txt").exists(),
+        "undo of a file Galamay created was refused: {:?}",
+        r.failed
+    );
+}
