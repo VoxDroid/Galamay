@@ -17,6 +17,14 @@
  * The page is hostile. The adapter never reads or writes `window` properties
  * of the page, never listens to `postMessage`, and only reacts to user input
  * events whose `isTrusted` flag is set by the browser.
+ *
+ * Which message is which is decided by element, never by position: a page
+ * may load older messages above, draw the whole list again, or keep only
+ * part of it. A user message is new only when it appears below the last one
+ * already seen (by element, or by the provider's message id where the spec
+ * names one). A reply is the first assistant message after the message that
+ * asked for it, and once found it is followed as that element (or that id).
+ * Its turn number is fixed when it is asked for and never counted again.
  */
 import type { AdapterState } from '../shared/protocol.ts';
 import type { ProviderSpec } from '../providers/spec.ts';
@@ -28,12 +36,20 @@ import {
   stripInstructions,
   type DeliveryRecord,
 } from './instructions.ts';
-import { chatKey, newSession, type Conv } from '../shared/internal.ts';
+import { INSTRUCTIONS_START, chatKey, newSession, type Conv } from '../shared/internal.ts';
 
 export interface Reply {
   turn: number;
   text: string;
   complete: boolean;
+  /**
+   * The reply replaces one already reported for this turn: the page wrote a
+   * new reply without a new message (the user regenerated it, edited the
+   * message that asked, or continued a cut-off reply). It is reported with
+   * the turn it replaces, never a new one, so the engine knows the turn and
+   * does not run its calls again.
+   */
+  again?: boolean;
 }
 
 export interface AdapterHooks {
@@ -48,13 +64,59 @@ export interface AdapterHooks {
   onInstructionsDelivered?(record: DeliveryRecord): void;
 }
 
+export interface AdapterOptions {
+  /** Tests only: jsdom cannot make trusted events. The content script never passes it. */
+  isTrusted?: (e: Event) => boolean;
+}
+
 export type SendResult = { ok: true } | { ok: false; error: string };
 
 /** How long a trusted send action (Enter or a click on send) counts as the reason for a new user message. */
 const USER_INTENT_MS = 15_000;
+/** How long text Galamay typed but could not see sent is still recognised as its own when it goes out later. */
+const OWN_KEEP_MS = 30 * 60_000;
+/** Message ids remembered as seen, per page. */
+const SEEN_IDS_MAX = 5000;
 
 function normalize(s: string): string {
   return s.replace(/\r\n/g, '\n').trim();
+}
+
+/** Text without any white space: what is compared when a page draws a sent message its own way. */
+function compact(s: string): string {
+  return s.replace(/\s+/g, '');
+}
+
+/**
+ * Text Galamay typed for one send. It stays recognisable as Galamay's own
+ * from the moment it is typed until it is seen sent, by whatever route
+ * (the send button, the user's Enter, a later send by the user after
+ * `not_sent`), so it is never taken for a message of the user.
+ */
+interface OwnText {
+  key: string | null;
+  text: string;
+  sent: boolean;
+  until: number;
+}
+
+/**
+ * A trusted send action of the user and what it sends: `text` is what the
+ * user typed, `sent` what went to the page (with the instruction block in
+ * front when `block` is set). Matched to the message that appears for it.
+ */
+interface Intent {
+  at: number;
+  chatId: string | null;
+  text: string;
+  sent: string;
+  block: string | null;
+}
+
+/** A message element, and the provider's id for it when the spec names one. */
+interface MsgRef {
+  el: Element;
+  id: string | null;
 }
 
 export class ChatAdapter {
@@ -64,29 +126,43 @@ export class ChatAdapter {
   private readonly doc: Document;
   private readonly hooks: AdapterHooks;
   private readonly chatRe: RegExp | null;
+  private readonly trusted: (e: Event) => boolean;
 
   private observer: MutationObserver | null = null;
   private started = false;
   private lastState: AdapterState | null = null;
   private lastChatId: string | null = null;
+  /** User messages already seen: never new again, wherever the page puts them. */
+  private readonly seenUsers = new WeakSet<Element>();
+  private readonly seenIds = new Set<string>();
+  /** How many user messages the last scan found (only used when no seen message is left on the page). */
   private lastUserCount = 0;
-  private userIntentAt = -Infinity;
-  private pendingOwnSend: string | null = null;
+  private intents: Intent[] = [];
+  private readonly ownTexts: OwnText[] = [];
   /**
    * The reply awaited. `live` is true when this page saw the message that
    * asked for it; false when it was restored after a reload, in which case
-   * only a reply seen in progress counts (see `current.watched`).
+   * only a reply seen in progress counts (see `current.watched`). `ask` is
+   * that message, when this page saw it.
    */
-  private expect: { turn: number; live: boolean } | null = null;
+  private expect: { turn: number; live: boolean; ask: MsgRef | null; again: boolean } | null = null;
+  /** Conversation key -> the last reply reported in it: a reply written again with the same text is not news. */
+  private readonly lastReply = new Map<string, { turn: number; text: string }>();
+  /** Messages this page saw ask for a reply, with their turns (newest last, bounded). */
+  private asks: Array<{ key: string; turn: number; ask: MsgRef; compact: string }> = [];
   private readonly reported = new Map<string, number>();
+  /** Conversation key -> highest turn used in it: a new turn is always above it. */
+  private readonly floors = new Map<string, number>();
+  /** The message that carried the instruction block in a chat without an id yet. */
+  private newChatMsg: (MsgRef & { compact: string }) | null = null;
   /**
    * The reply being followed. `watched` starts true for a live expectation
    * and turns true once the reply is seen in progress (the stop button, or
    * the reply without its finished marker). A reply for a restored
    * expectation that is first seen already finished was on the page before
-   * this page load, and is not reported.
+   * this page load, and is not reported. `reply` is the element followed.
    */
-  private current: { turn: number; text: string; sawGenerating: boolean; watched: boolean } | null = null;
+  private current: { turn: number; text: string; sawGenerating: boolean; watched: boolean; reply: MsgRef | null } | null = null;
   /** Random token for this page load and conversation; renewed when a new chat starts. */
   private sessionToken = newSession();
   private stoppedByUs = false;
@@ -94,11 +170,11 @@ export class ChatAdapter {
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private settleDue = false;
-  private lastInsertedBlock: string | null = null;
   private sendChain: Promise<unknown> = Promise.resolve();
   private readonly waiters = new Set<{ check: () => void; cancel: () => void }>();
 
-  constructor(spec: ProviderSpec, win: Window & typeof globalThis, hooks: AdapterHooks = {}) {
+  constructor(spec: ProviderSpec, win: Window & typeof globalThis, hooks: AdapterHooks = {}, opts: AdapterOptions = {}) {
+    this.trusted = opts.isTrusted ?? ((e) => e.isTrusted);
     this.spec = spec;
     this.win = win;
     this.doc = win.document;
@@ -112,7 +188,7 @@ export class ChatAdapter {
     if (this.started) return;
     this.started = true;
     this.lastChatId = this.chatId();
-    this.lastUserCount = this.all(this.spec.userMessage).length;
+    this.markAllSeen();
     // Capture phase on the window: runs before the page's own handlers on
     // the composer and the send button.
     this.win.addEventListener('keydown', this.onKeyDown, true);
@@ -149,20 +225,34 @@ export class ChatAdapter {
     delivered: Record<string, string>;
     expect: { key: string; turn: number } | null;
     reported: Record<string, number>;
+    turns?: Record<string, number>;
   }): void {
     this.gate.restore(init.delivered);
     if (init.instructions !== null && this.gate.heldText === null) this.gate.hold(init.instructions);
     for (const [chat, turn] of Object.entries(init.reported)) {
       if ((this.reported.get(chat) ?? 0) < turn) this.reported.set(chat, turn);
     }
+    this.turnsUsed(init.turns ?? {});
     const key = chatKey(this.conv());
+    // A reply the page was writing when this page loaded is the one the background still waits for.
+    if (this.expect?.again === true && init.expect !== null && init.expect.key === key) {
+      this.expect = null;
+      this.current = null;
+    }
     if (this.expect === null && init.expect !== null && init.expect.key === key) {
       if ((this.reported.get(key) ?? 0) < init.expect.turn) {
-        this.expect = { turn: init.expect.turn, live: false };
+        this.expect = { turn: init.expect.turn, live: false, ask: null, again: false };
         this.armStall();
       }
     }
     this.evaluate();
+  }
+
+  /** The highest turns already used in conversations (kept by the background across reloads and restarts). */
+  turnsUsed(turns: Record<string, number>): void {
+    for (const [chat, turn] of Object.entries(turns)) {
+      if (Number.isSafeInteger(turn) && turn > (this.floors.get(chat) ?? 0)) this.floors.set(chat, turn);
+    }
   }
 
   holdInstructions(text: string): boolean {
@@ -199,9 +289,12 @@ export class ChatAdapter {
 
   // ---- actions -------------------------------------------------------------
 
-  /** Types `text` into the composer and sends it. Calls run one after another. */
-  send(text: string): Promise<SendResult> {
-    const run = this.sendChain.then(() => this.sendNow(text));
+  /**
+   * Types `text` into the composer and sends it. Calls run one after another.
+   * `key` names the send (task and seq) the text belongs to.
+   */
+  send(text: string, key: string | null = null): Promise<SendResult> {
+    const run = this.sendChain.then(() => this.sendNow(text, key));
     this.sendChain = run.catch(() => undefined);
     return run;
   }
@@ -367,7 +460,7 @@ export class ChatAdapter {
       this.waiters.add(waiter);
     });
   }
-  private async sendNow(text: string): Promise<SendResult> {
+  private async sendNow(text: string, key: string | null): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     const state = this.state();
     if (state !== 'ready') return { ok: false, error: `provider_${state}` };
@@ -375,39 +468,73 @@ export class ChatAdapter {
     if (!composer) return { ok: false, error: 'composer_not_found' };
     if (this.readComposer(composer).trim() !== '') return { ok: false, error: 'composer_not_empty' };
 
+    // From here on the text is Galamay's own, whichever way it goes out.
+    const own: OwnText = { key, text, sent: false, until: Number.POSITIVE_INFINITY };
+    this.keepOwn(own);
+    const forget = (): void => {
+      const i = this.ownTexts.indexOf(own);
+      if (i >= 0) this.ownTexts.splice(i, 1);
+    };
+    /** Typed, but not seen sent: final, never typed again; still recognised if it goes out later. */
+    const notSent = (): SendResult => {
+      own.until = Date.now() + OWN_KEEP_MS;
+      return { ok: false, error: 'not_sent' };
+    };
+
     await this.writeComposer(composer, text);
-    const canSend = await this.waitFor(() => this.enabled(this.one(this.spec.sendButton)), 3000);
+    const canSend = await this.waitFor(() => own.sent || this.enabled(this.one(this.spec.sendButton)), 3000);
+    // Sent meanwhile (the user pressed Enter on it): that is this send, and it went out once.
+    if (own.sent) return { ok: true };
     const now = this.one(this.spec.composer.selector);
-    if (!now || normalize(this.readComposer(now)) !== normalize(text)) {
-      // Someone (the user) changed the composer meanwhile: leave their text alone.
-      return { ok: false, error: 'composer_changed' };
+    const holds = now !== null && normalize(this.readComposer(now)) === normalize(text);
+    if (!holds) {
+      if (now !== null && this.readComposer(now).trim() !== '') {
+        // The user changed the composer meanwhile: leave their text alone. Nothing of ours goes out as it was typed.
+        forget();
+        return { ok: false, error: 'composer_changed' };
+      }
+      // The composer emptied: the page may be sending it. Only seeing it sent counts.
+      return (await this.waitFor(() => own.sent, 10_000)) ? { ok: true } : notSent();
     }
     const btn = this.one(this.spec.sendButton);
     if (!canSend || !this.enabled(btn)) {
       await this.writeComposer(now, '');
+      forget();
       return { ok: false, error: 'send_button_unavailable' };
     }
-    this.pendingOwnSend = text;
     btn.click();
-    const sent = await this.waitFor(() => this.pendingOwnSend !== text, 10_000);
-    if (!sent) {
-      this.pendingOwnSend = null;
-      return { ok: false, error: 'not_sent' };
+    return (await this.waitFor(() => own.sent, 10_000)) ? { ok: true } : notSent();
+  }
+
+  /** Remembers text Galamay typed; old entries that were never seen sent are let go. */
+  private keepOwn(own: OwnText): void {
+    const now = Date.now();
+    for (let i = this.ownTexts.length - 1; i >= 0; i--) {
+      if ((this.ownTexts[i]?.until ?? 0) < now) this.ownTexts.splice(i, 1);
     }
-    return { ok: true };
+    this.ownTexts.push(own);
+    if (this.ownTexts.length > 20) this.ownTexts.shift();
+  }
+
+  /** Galamay's own text that has not been seen sent yet and reads exactly as `text`. */
+  private ownText(text: string): OwnText | null {
+    const n = normalize(text);
+    const c = compact(text);
+    const now = Date.now();
+    return this.ownTexts.find((o) => !o.sent && o.until >= now && (normalize(o.text) === n || compact(o.text) === c)) ?? null;
   }
 
   private readonly onNavigate = (): void => this.evaluate();
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (!e.isTrusted || e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing) return;
+    if (!this.trusted(e) || e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing) return;
     const composer = this.one(this.spec.composer.selector);
     if (!composer || !(e.target instanceof this.win.Node) || !composer.contains(e.target)) return;
     this.userSendIntent(e, composer);
   };
 
   private readonly onClick = (e: MouseEvent): void => {
-    if (!e.isTrusted || !(e.target instanceof this.win.Node)) return;
+    if (!this.trusted(e) || !(e.target instanceof this.win.Node)) return;
     const stop = this.one(this.spec.stopButton);
     if (stop?.contains(e.target)) {
       this.stoppedByUs = true; // the user stopped the reply; it is not complete
@@ -424,41 +551,62 @@ export class ChatAdapter {
     if (composer) this.userSendIntent(e, composer);
   };
 
+  private pruneIntents(now: number): void {
+    this.intents = this.intents.filter((i) => now - i.at <= USER_INTENT_MS).slice(-20);
+  }
+
   /** A trusted send action by the user. Puts the held instruction block in front if needed. */
   private userSendIntent(e: Event, composer: Element): void {
     const userText = this.readComposer(composer);
     if (userText.trim() === '') return;
-    this.userIntentAt = Date.now();
-    const block = this.gate.pending(this.chatId());
-    if (block === null) return;
+    // Galamay's own text waiting in the composer: the page sends it as it is, and it is that send.
+    if (this.ownText(userText) !== null) return;
+    const now = Date.now();
+    this.pruneIntents(now);
+    const chat = this.chatId();
+    const block = this.gate.pending(chat);
+    // A message with the block is on its way in this chat: one copy is enough.
+    const blockOnItsWay = this.intents.some((i) => i.block !== null && i.chatId === chat);
+    if (block === null || blockOnItsWay) {
+      this.intents.push({ at: now, chatId: chat, text: userText, sent: userText, block: null });
+      return;
+    }
     // The exact block is already at the start (the user sends again what Galamay put in): it goes
-    // out with this message, so it counts as delivered and no second copy is put in. Text that only
-    // looks like a block does not count, so the real block still goes in front of it.
+    // out with this message, so no second copy is put in. Text that only looks like a block does
+    // not count, so the real block still goes in front of it.
     if (startsWithBlock(userText, block)) {
-      this.delivered(block);
+      this.intents.push({ at: now, chatId: chat, text: stripInstructions(userText, block), sent: userText, block });
       return;
     }
     e.preventDefault();
     e.stopImmediatePropagation();
     const composed = composeWithInstructions(block, userText);
-    this.lastInsertedBlock = block;
+    const intent: Intent = { at: now, chatId: chat, text: userText, sent: composed, block };
+    this.intents.push(intent);
+    const drop = (): void => {
+      this.intents = this.intents.filter((i) => i !== intent);
+    };
     void this.writeComposer(composer, composed)
       .then(() => this.waitFor(() => this.enabled(this.one(this.spec.sendButton)), 3000))
       .then((ok) => {
-        const now = this.one(this.spec.composer.selector);
+        const now2 = this.one(this.spec.composer.selector);
         const btn = this.one(this.spec.sendButton);
-        if (!ok || !now || normalize(this.readComposer(now)) !== normalize(composed) || !this.enabled(btn)) return;
-        // Counted only now, as it is sent: a page that does not take the text or never enables
-        // its send button cannot make the block count as delivered without it being sent.
-        this.delivered(block);
-        this.userIntentAt = Date.now();
+        if (!ok || !now2 || normalize(this.readComposer(now2)) !== normalize(composed) || !this.enabled(btn)) {
+          drop();
+          return;
+        }
+        // The block counts as delivered only when the message with it is seen sent (see `userMessage`).
+        intent.at = Date.now();
         btn.click();
       });
   }
 
-  /** Records that this block goes into the chat shown now. */
-  private delivered(block: string): void {
-    const record = this.gate.markDelivered(this.chatId(), block);
+  /** Records that this block went into the chat shown now, with message `msg`. */
+  private delivered(block: string, msg: MsgRef, text: string): void {
+    const chat = this.chatId();
+    const record = this.gate.markDelivered(chat, block);
+    // A chat without an id yet: the record moves to its id only while this message is still on the page.
+    if (chat === null) this.newChatMsg = { ...msg, compact: compact(text) };
     if (record) this.hooks.onInstructionsDelivered?.(record);
   }
 
@@ -479,16 +627,60 @@ export class ChatAdapter {
 
   private chatSwitched(previous: string | null, next: string | null): void {
     this.lastChatId = next;
-    const record = this.gate.chatChanged(previous, next);
+    // A chat without an id that gets one is the same conversation, unless what was sent in it
+    // is gone from the page (the user opened another chat before the id came).
+    const same = previous === null && next !== null && this.stillShown();
+    const record = this.gate.chatChanged(previous, next, same && this.newChatMsg !== null);
+    this.newChatMsg = null;
     if (record) this.hooks.onInstructionsDelivered?.(record);
-    if (previous !== null) {
+    if (!same) {
       // A different conversation: whatever we were waiting for belongs to the old one.
       this.resetConversation();
-    } else if (next !== null && this.expect !== null) {
+    } else if (this.expect !== null) {
       // A new chat just got its id: same conversation, persist the expectation under the id.
+      const key = chatKey({ chatId: previous, session: this.sessionToken });
+      const floor = this.floors.get(key);
+      if (floor !== undefined) this.floors.set(chatKey(this.conv()), Math.max(floor, this.floors.get(chatKey(this.conv())) ?? 0));
       this.hooks.onExpect?.(this.expect.turn);
     }
     this.hooks.onChatChanged?.(previous, next);
+  }
+
+  /** Whether the messages this page followed in the conversation without an id are still shown. */
+  private stillShown(): boolean {
+    const tracked: Array<MsgRef & { compact?: string }> = [];
+    if (this.newChatMsg) tracked.push(this.newChatMsg);
+    if (this.expect?.ask) tracked.push(this.expect.ask);
+    if (tracked.length === 0) return true; // nothing was sent: nothing to carry over or to lose
+    return tracked.some((m) => this.findAgain(m, this.spec.userMessage, m.compact) !== null);
+  }
+
+  /** The element of `m` on the page now: itself, its id, or (without ids) a message with the same text. */
+  private findAgain(m: MsgRef, sel: string, text?: string): Element | null {
+    if (m.el.isConnected && this.matches(m.el, sel)) return m.el;
+    const all = this.all(sel);
+    if (m.id !== null) return all.find((e) => this.msgId(e) === m.id) ?? null;
+    if (text !== undefined && text !== '') return all.find((e) => compact(toPlainText(e)) === text) ?? null;
+    return null;
+  }
+
+  private matches(el: Element, sel: string): boolean {
+    try {
+      return el.matches(sel);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The provider's id of a message, when the spec names the attribute that holds it. */
+  private msgId(el: Element): string | null {
+    if (!this.spec.messageId) return null;
+    const v = el.getAttribute(this.spec.messageId);
+    return v !== null && v !== '' && v.length <= 256 ? v : null;
+  }
+
+  private ref(el: Element): MsgRef {
+    return { el, id: this.msgId(el) };
   }
 
   /** Forgets the reply being followed: it belongs to a conversation the page no longer shows. */
@@ -497,9 +689,11 @@ export class ChatAdapter {
     this.expect = null;
     this.current = null;
     this.stalled = false;
+    this.newChatMsg = null;
+    this.intents = [];
     this.clearStall();
     this.clearSettle();
-    this.lastUserCount = this.all(this.spec.userMessage).length;
+    this.markAllSeen();
   }
 
   /** The user (or `newChat`) started a new chat. Without a chat id in the address, only this tells conversations apart. */
@@ -517,33 +711,103 @@ export class ChatAdapter {
     return n;
   }
 
+  private isSeen(el: Element): boolean {
+    if (this.seenUsers.has(el)) return true;
+    const id = this.msgId(el);
+    return id !== null && this.seenIds.has(id);
+  }
+
+  private markSeen(el: Element): void {
+    this.seenUsers.add(el);
+    const id = this.msgId(el);
+    if (id === null || this.seenIds.has(id)) return;
+    this.seenIds.add(id);
+    if (this.seenIds.size > SEEN_IDS_MAX) {
+      const oldest = this.seenIds.values().next();
+      if (!oldest.done) this.seenIds.delete(oldest.value);
+    }
+  }
+
+  /** Everything shown now is history. */
+  private markAllSeen(): void {
+    const users = this.all(this.spec.userMessage);
+    for (const u of users) this.markSeen(u);
+    this.lastUserCount = users.length;
+  }
+
+  /**
+   * User messages that are new: below the last message already seen.
+   * History the page loads above, or draws again, is never new. Only when no
+   * seen message is left on the page (the page drew the whole list again and
+   * the spec names no message id) are the ones past the earlier count new.
+   */
   private scanUserMessages(): void {
     const users = this.all(this.spec.userMessage);
-    const count = users.length;
-    if (count <= this.lastUserCount) {
-      this.lastUserCount = count;
-      return;
+    let anchor = -1;
+    for (let i = users.length - 1; i >= 0; i--) {
+      const u = users[i];
+      if (u && this.isSeen(u)) {
+        anchor = i;
+        break;
+      }
     }
-    this.lastUserCount = count;
-    const last = users[count - 1];
-    if (!last) return;
-    const text = toPlainText(last);
-    const turn = this.assistantsBefore(last) + 1;
-    if (this.pendingOwnSend !== null && normalize(text) === normalize(this.pendingOwnSend)) {
-      this.pendingOwnSend = null;
-      this.startExpecting(turn);
+    const from = anchor >= 0 ? anchor + 1 : Math.min(this.lastUserCount, users.length);
+    const fresh = users.slice(from).filter((u) => !this.isSeen(u));
+    for (const u of users) this.markSeen(u);
+    this.lastUserCount = users.length;
+    for (const u of fresh) this.userMessage(u);
+  }
+
+  /** A message that is new on the page: Galamay's own text, the user's, or neither (history). */
+  private userMessage(el: Element): void {
+    const text = toPlainText(el);
+    const own = this.ownText(text);
+    if (own !== null) {
+      // Galamay's own text went out (by the send button, the user's Enter, or later by hand):
+      // that send, never a user message.
+      own.sent = true;
+      this.ownTexts.splice(this.ownTexts.indexOf(own), 1);
+      const turn = this.nextTurn(el);
+      this.startExpecting(turn, el);
       this.hooks.onExpect?.(turn);
       return;
     }
-    if (Date.now() - this.userIntentAt > USER_INTENT_MS) return; // history rendered by the page, not a new message
-    this.userIntentAt = -Infinity;
-    const block = this.lastInsertedBlock ?? this.gate.heldText;
-    this.startExpecting(turn);
-    this.hooks.onUserMessage?.(stripInstructions(text, block), turn);
+    this.pruneIntents(Date.now());
+    const intent = this.intents.find((i) => this.sentBy(i, text));
+    if (intent === undefined) return; // history rendered by the page, not a message the user sent
+    this.intents = this.intents.filter((i) => i !== intent);
+    if (intent.block !== null) this.delivered(intent.block, this.ref(el), text);
+    const turn = this.nextTurn(el);
+    this.startExpecting(turn, el);
+    // What the user typed, as typed: the page may draw it otherwise (and the block with it).
+    this.hooks.onUserMessage?.(intent.text, turn);
   }
 
-  private startExpecting(turn: number): void {
-    this.expect = { turn, live: true };
+  /** Whether a message on the page is the one `intent` sent. White space may differ; nothing else may. */
+  private sentBy(intent: Intent, shown: string): boolean {
+    const c = compact(shown);
+    if (c === compact(intent.sent)) return true;
+    // The block in front, drawn by the page its own way: the start marker, and what the user typed at the end.
+    return intent.block !== null && c.startsWith(compact(INSTRUCTIONS_START)) && c.endsWith(compact(intent.text));
+  }
+
+  /**
+   * The turn of the reply to message `el`: above every turn used in this
+   * conversation and above the replies shown before it. Fixed now; history
+   * loaded later changes nothing.
+   */
+  private nextTurn(el: Element): number {
+    const key = chatKey(this.conv());
+    const floor = Math.max(this.floors.get(key) ?? 0, this.reported.get(key) ?? 0, this.expect?.turn ?? 0);
+    const turn = Math.max(floor, this.assistantsBefore(el)) + 1;
+    this.floors.set(key, turn);
+    return turn;
+  }
+
+  private startExpecting(turn: number, ask: Element): void {
+    this.expect = { turn, live: true, ask: this.ref(ask), again: false };
+    this.asks.push({ key: chatKey(this.conv()), turn, ask: this.ref(ask), compact: compact(toPlainText(ask)) });
+    if (this.asks.length > 200) this.asks.shift();
     this.current = null;
     this.stoppedByUs = false;
     this.stalled = false;
@@ -558,22 +822,55 @@ export class ChatAdapter {
       : toPlainText(content, this.spec.replyIgnore);
   }
 
+  /**
+   * The page writes a reply nobody asked for here: no message of Galamay or
+   * of the user went out for it. The user regenerated a reply, edited a
+   * message (the page drops the messages after it and answers the edit), or
+   * continued a cut-off reply. It replaces the reply of an earlier turn: the
+   * turn of the first message seen asking that is no longer on the page (an
+   * edit), else the last turn reported in this conversation (a regenerated
+   * or continued reply). It never gets a new turn.
+   */
+  private replyAgain(): void {
+    if (!this.generating()) return;
+    const now = Date.now();
+    // A message of Galamay or of the user is on its way: the reply is for it.
+    if (this.ownTexts.some((o) => !o.sent && o.until === Number.POSITIVE_INFINITY)) return;
+    this.pruneIntents(now);
+    if (this.intents.length > 0) return;
+    const key = chatKey(this.conv());
+    const users = this.all(this.spec.userMessage);
+    const gone = this.asks.filter((a) => a.key === key && this.findAgain(a.ask, this.spec.userMessage, a.compact) === null);
+    const turn = gone.length > 0 ? Math.min(...gone.map((a) => a.turn)) : this.reported.get(key);
+    const last = users.at(-1);
+    if (turn === undefined || last === undefined) return; // no reply of this conversation went to Galamay
+    this.expect = { turn, live: true, ask: this.ref(last), again: true };
+    this.current = null;
+    this.stoppedByUs = false;
+    this.stalled = false;
+    this.clearSettle();
+    this.armStall();
+  }
+
   private trackReply(): void {
+    if (this.expect === null) this.replyAgain();
     if (this.expect === null) return;
     const turn = this.expect.turn;
     const key = chatKey(this.conv());
-    if ((this.reported.get(key) ?? 0) >= turn) {
+    if (!this.expect.again && (this.reported.get(key) ?? 0) >= turn) {
       this.expect = null;
       this.current = null;
       this.clearStall();
       return;
     }
     const generating = this.generating();
-    const el = this.all(this.spec.assistantMessage)[turn - 1];
-    if (!this.current) this.current = { turn, text: '', sawGenerating: false, watched: this.expect.live };
+    // A reply written again counts only once it is seen in progress (without its finished
+    // marker): a page that only shows its stop button for a moment writes nothing new.
+    if (!this.current) this.current = { turn, text: '', sawGenerating: false, watched: this.expect.live && !this.expect.again, reply: null };
+    const el = this.replyElement(this.current);
     if (generating) {
       this.current.sawGenerating = true;
-      this.current.watched = true;
+      if (!this.expect.again) this.current.watched = true;
     }
     if (!el) return; // the reply has not started yet
     const text = this.readReply(el);
@@ -587,7 +884,7 @@ export class ChatAdapter {
     if (!generating && !this.current.watched && (marker || (!this.spec.replyDone && text.length > 0))) {
       // First seen already finished: it was on the page before (for example
       // rendered again after a reload), not a reply we watched arrive.
-      this.reported.set(key, turn);
+      if ((this.reported.get(key) ?? 0) < turn) this.reported.set(key, turn);
       this.expect = null;
       this.current = null;
       this.stalled = false;
@@ -617,6 +914,42 @@ export class ChatAdapter {
     }
   }
 
+  /**
+   * The element of the reply awaited: the one already followed (found again
+   * by its id when the page drew it anew), else the first assistant message
+   * after the message that asked for it and before the next user message.
+   */
+  private replyElement(cur: NonNullable<ChatAdapter['current']>): Element | null {
+    if (cur.reply !== null) {
+      const again = this.findAgain(cur.reply, this.spec.assistantMessage);
+      if (again !== null) {
+        cur.reply.el = again;
+        return again;
+      }
+    }
+    const ask = this.askElement();
+    if (ask === null) return null;
+    const follows = (a: Element, b: Element): boolean => (a.compareDocumentPosition(b) & 4) !== 0;
+    const next = this.all(this.spec.userMessage).find((u) => follows(ask, u));
+    const el = this.all(this.spec.assistantMessage).find((a) => follows(ask, a) && (next === undefined || follows(a, next))) ?? null;
+    if (el !== null) cur.reply = this.ref(el);
+    return el;
+  }
+
+  /** The message that asked for the reply awaited; after a reload (not seen asked), the newest user message. */
+  private askElement(): Element | null {
+    const e = this.expect;
+    if (e === null) return null;
+    if (e.ask !== null) {
+      const again = this.findAgain(e.ask, this.spec.userMessage, compact(toPlainText(e.ask.el)));
+      if (again !== null) {
+        e.ask.el = again;
+        return again;
+      }
+    }
+    return this.all(this.spec.userMessage).at(-1) ?? null;
+  }
+
   private finish(el: Element, turn: number, text: string): void {
     const sel = this.spec.replyCutOff;
     let cut = false;
@@ -628,14 +961,20 @@ export class ChatAdapter {
       }
     }
     const complete = !cut && !this.stoppedByUs;
-    this.reported.set(chatKey(this.conv()), turn);
+    const key = chatKey(this.conv());
+    const again = this.expect?.again === true;
+    if ((this.reported.get(key) ?? 0) < turn) this.reported.set(key, turn);
+    if ((this.floors.get(key) ?? 0) < turn) this.floors.set(key, turn);
     this.expect = null;
     this.current = null;
     this.stoppedByUs = false;
     this.stalled = false;
     this.clearStall();
     this.clearSettle();
-    this.hooks.onDone?.({ turn, text, complete });
+    const before = this.lastReply.get(key);
+    this.lastReply.set(key, { turn, text });
+    if (again && before?.turn === turn && before.text === text) return;
+    this.hooks.onDone?.(again ? { turn, text, complete, again } : { turn, text, complete });
   }
 
   private unstall(): void {

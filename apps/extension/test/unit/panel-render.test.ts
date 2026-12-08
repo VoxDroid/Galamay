@@ -19,6 +19,7 @@ import { GLYPHS } from '../../src/generated/glyphs.ts';
 import FolderContents from '../../src/ui/components/FolderContents.svelte';
 import { PATH_SHOWN_WHOLE, setPathStyle } from '../../src/ui/lib/visible.ts';
 import type { CallPreview } from '../../src/shared/protocol.ts';
+import { decisionParts } from '../../src/background/state.ts';
 
 const EVIL = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
 
@@ -221,6 +222,62 @@ describe('approval buttons', () => {
       expect(b).toMatch(/data-testid="allow-all" data-hold="true"/);
       expect(b).toContain(risk === 'delete' ? 'Hold to delete' : 'Hold to replace file');
     }
+  });
+
+  it('offers "for the rest of this task" only while a change that creates something is open, and says what it covers', () => {
+    const withWrite = html('delete'); // a delete and a write
+    expect(withWrite).toContain('data-testid="remember-task"');
+    expect(withWrite).toContain('for changes that create a file or folder');
+    const only = (risk: 'overwrite' | 'delete'): string =>
+      render(TaskPanel, {
+        props: {
+          task: {
+            task: 't',
+            tab: 1,
+            state: 'waiting_approval',
+            reason: null,
+            cards: [],
+            approval: { calls: [{ ...call, risk }], sent: {} },
+            undo: null,
+            error: null,
+            updatedAt: 0,
+          },
+          connected: true,
+          decide: noop,
+          stop: noop,
+          undo: noop,
+        },
+      }).body;
+    for (const risk of ['overwrite', 'delete'] as const) expect(only(risk)).not.toContain('remember-task');
+  });
+});
+
+describe('answers sent for a request', () => {
+  const preview = (id: string, risk: 'write' | 'overwrite' | 'delete'): CallPreview => ({
+    call_id: id,
+    tool: 'fs.write',
+    summary: 's',
+    risk,
+    reversible: true,
+    reason: 'r',
+    effects: [{ op: 'write', path: 'C:/a.txt' }],
+    preview: id.padEnd(43, 'P'),
+  });
+  const shown = [preview('w1', 'write'), preview('o1', 'overwrite'), preview('d1', 'delete'), preview('w2', 'write')];
+  const calls = shown.map((c) => ({ call_id: c.call_id, preview: c.preview }));
+
+  it('remembers for the task only the calls that create something; the others go once, in a second message', () => {
+    expect(decisionParts(calls, shown, true, 'task')).toEqual([
+      { calls: [calls[0], calls[3]], remember: 'task' },
+      { calls: [calls[1], calls[2]], remember: 'once' },
+    ]);
+    expect(decisionParts(calls.slice(1, 3), shown, true, 'task')).toEqual([{ calls: calls.slice(1, 3), remember: 'once' }]);
+    expect(decisionParts(calls.slice(0, 1), shown, true, 'task')).toEqual([{ calls: [calls[0]], remember: 'task' }]);
+  });
+
+  it('a deny or an answer for this time only is one message, remembering nothing', () => {
+    expect(decisionParts(calls, shown, false, 'task')).toEqual([{ calls, remember: 'once' }]);
+    expect(decisionParts(calls, shown, true, 'once')).toEqual([{ calls, remember: 'once' }]);
   });
 });
 

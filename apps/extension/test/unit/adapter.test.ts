@@ -22,13 +22,72 @@ function buildPage(): void {
   const newChat = document.createElement('button');
   newChat.id = 'new-chat';
   document.body.append(newChat, banners, list, composer, send, stop);
-  // The "provider": sends what is in the composer when send is clicked.
-  send.addEventListener('click', () => {
-    if (composer.value.trim() === '') return;
-    addUser(composer.value);
-    composer.value = '';
+  // The "provider": sends what is in the composer when send is clicked, or on Enter in the composer.
+  send.addEventListener('click', pageSend);
+  composer.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || !page.enterSends) return;
+    e.preventDefault();
+    pageSend();
   });
+  page.enterSends = true;
+  page.render = (t) => t;
   history.replaceState(null, '', '/c/chat1');
+}
+
+/** How the test page behaves: whether Enter sends, and how it draws a sent message. */
+const page: { enterSends: boolean; render: (text: string) => string } = { enterSends: true, render: (t) => t };
+
+function pageSend(): void {
+  const composer = composerEl();
+  if (composer.value.trim() === '') return;
+  addUser(page.render(composer.value));
+  composer.value = '';
+}
+
+/** The send button stops working (the page does not take clicks); Enter still works. */
+function killSend(): void {
+  const send = $('#send');
+  send.replaceWith(send.cloneNode(true));
+}
+
+/** The user types into the composer and presses Enter. */
+function userEnter(text?: string): KeyboardEvent {
+  if (text !== undefined) composerEl().value = text;
+  const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  composerEl().dispatchEvent(e);
+  return e;
+}
+
+let nextMsg = 1;
+
+function msgEl(role: 'user' | 'assistant', text: string, id?: string, finished = true): HTMLElement {
+  const m = document.createElement('div');
+  m.dataset['role'] = role;
+  m.dataset['messageId'] = id ?? `h${nextMsg++}`;
+  if (role === 'user') {
+    m.textContent = text;
+    return m;
+  }
+  const c = document.createElement('div');
+  c.className = 'msg-content';
+  c.textContent = text;
+  m.append(c);
+  if (finished) {
+    const a = document.createElement('div');
+    a.className = 'msg-actions';
+    m.append(a);
+  }
+  return m;
+}
+
+/** The page loads `pairs` older question and answer pairs above what it shows. */
+function prependHistory(pairs: number, label = 'old'): void {
+  const list = $('#messages');
+  const els: HTMLElement[] = [];
+  for (let i = 0; i < pairs; i++) {
+    els.push(msgEl('user', `${label} question ${i}`), msgEl('assistant', `${label} answer ${i}`));
+  }
+  list.prepend(...els);
 }
 
 function $(sel: string): HTMLElement {
@@ -43,6 +102,7 @@ const sendEl = (): HTMLButtonElement => $('#send') as HTMLButtonElement;
 function addUser(text: string): void {
   const m = document.createElement('div');
   m.dataset['role'] = 'user';
+  m.dataset['messageId'] = `u${nextMsg++}`;
   m.textContent = text;
   $('#messages').append(m);
 }
@@ -51,6 +111,7 @@ function startReply(): HTMLElement {
   $('#stop').hidden = false;
   const m = document.createElement('div');
   m.dataset['role'] = 'assistant';
+  m.dataset['messageId'] = `a${nextMsg++}`;
   const c = document.createElement('div');
   c.className = 'msg-content';
   m.append(c);
@@ -99,20 +160,37 @@ interface Recorder {
   users: Array<[string, number]>;
   expects: number[];
   streams: string[];
+  delivered: string[];
 }
 
-function makeAdapter(spec: ProviderSpec = mockProvider): { a: ChatAdapter; r: Recorder } {
-  const r: Recorder = { states: [], done: [], users: [], expects: [], streams: [] };
-  const a = new ChatAdapter(spec, window, {
-    onState: (s) => r.states.push(s),
-    onDone: (d) => r.done.push(d),
-    onUserMessage: (t, turn) => r.users.push([t, turn]),
-    onExpect: (t) => r.expects.push(t),
-    onStream: (_t, text) => r.streams.push(text),
-  });
+/**
+ * `trusted`: user input in these tests counts as the user's own. jsdom cannot
+ * make trusted events; the browser sets `isTrusted` on real ones.
+ */
+function makeAdapter(spec: ProviderSpec = mockProvider, opts: { trusted?: boolean } = {}): { a: ChatAdapter; r: Recorder } {
+  return makeAdapterFor(spec, opts);
+}
+
+function makeAdapterFor(spec: ProviderSpec, opts: { trusted?: boolean } = {}): { a: ChatAdapter; r: Recorder } {
+  const r: Recorder = { states: [], done: [], users: [], expects: [], streams: [], delivered: [] };
+  const a = new ChatAdapter(
+    spec,
+    window,
+    {
+      onState: (s) => r.states.push(s),
+      onDone: (d) => r.done.push(d),
+      onUserMessage: (t, turn) => r.users.push([t, turn]),
+      onExpect: (t) => r.expects.push(t),
+      onStream: (_t, text) => r.streams.push(text),
+      onInstructionsDelivered: (d) => r.delivered.push(d.chatId),
+    },
+    opts.trusted ? { isTrusted: () => true } : {},
+  );
   a.start();
   return { a, r };
 }
+
+const BLOCK = '[galamay instructions]\nUse tools.\n[/galamay instructions]';
 
 let adapter: ChatAdapter | null = null;
 
@@ -498,6 +576,7 @@ describe('hostile page', () => {
   it('ignores synthetic (untrusted) Enter and clicks: no instruction block, no send intent', async () => {
     const { a, r } = makeAdapter();
     adapter = a;
+    page.enterSends = false;
     a.holdInstructions('[galamay instructions]\nx\n[/galamay instructions]');
     const composer = composerEl();
     composer.value = 'page script text';
@@ -585,5 +664,373 @@ describe('composer kinds', () => {
     await flush();
     await expect(res).resolves.toEqual({ ok: true });
     expect(sentModels).toEqual([text]);
+  });
+});
+
+/** Sends `text` as Galamay and waits for the result. */
+async function own(a: ChatAdapter, text: string): Promise<unknown> {
+  const res = a.send(text);
+  await flush();
+  return res;
+}
+
+const noIdSpec: ProviderSpec = { ...mockProvider };
+delete noIdSpec.messageId;
+
+describe.each([
+  ['with message ids', mockProvider],
+  ['without message ids', noIdSpec],
+] as const)('turn identity (%s)', (_name, spec) => {
+  const idSpec = spec;
+  const makeAdapter = (s: ProviderSpec = spec, o: { trusted?: boolean } = {}): ReturnType<typeof makeAdapterFor> => makeAdapterFor(s === mockProvider ? spec : s, o);
+
+  it('older history loaded above while a reply streams is not reported as the new turn', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    await expect(own(a, '[galamay results] go')).resolves.toEqual({ ok: true });
+    const m = startReply();
+    stream(m, 'the new reply');
+    await flush();
+    prependHistory(2);
+    await flush();
+    expect(r.done).toEqual([]);
+    stream(m, 'the new reply, finished');
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([{ turn: 1, text: 'the new reply, finished', complete: true }]);
+    expect(r.users).toEqual([]);
+  });
+
+  it('history loaded above before the reply starts: the reply is the one after the message that asked', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    await own(a, '[galamay results] go');
+    prependHistory(3);
+    await flush();
+    expect(r.done).toEqual([]);
+    const m = startReply();
+    stream(m, 'answer');
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([{ turn: 1, text: 'answer', complete: true }]);
+  });
+
+  it('history loaded above is never new and never takes the turn of a later reply', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    await own(a, '[galamay results] one');
+    const m1 = startReply();
+    stream(m1, 'first');
+    finish(m1);
+    await flush();
+    prependHistory(3);
+    await flush();
+    expect(r.users).toEqual([]);
+    await own(a, '[galamay results] two');
+    const m2 = startReply();
+    stream(m2, 'second');
+    finish(m2);
+    await flush();
+    expect(r.users).toEqual([]);
+    expect(r.done.map((d) => d.text)).toEqual(['first', 'second']);
+    const [t1, t2] = r.done.map((d) => d.turn);
+    expect(t1).toBe(1);
+    expect(t2).toBeGreaterThan(1);
+    expect(r.expects).toEqual([t1, t2]);
+  });
+
+  it('follows the reply by its message id when the page draws the whole list again with history above', async () => {
+    const { a, r } = makeAdapter(idSpec);
+    adapter = a;
+    await own(a, '[galamay results] go');
+    const m = startReply();
+    stream(m, 'half');
+    await flush();
+    // The page rebuilds every message element and loads older ones above.
+    const list = $('#messages');
+    const rebuilt = Array.from(list.children).map((c) => c.cloneNode(true) as HTMLElement);
+    list.replaceChildren(msgEl('user', 'old q'), msgEl('assistant', 'old a'), ...rebuilt);
+    await flush();
+    const again = rebuilt.at(-1);
+    if (!again) throw new Error('no reply');
+    stream(again, 'half and the rest');
+    finish(again);
+    await flush();
+    expect(r.done).toEqual([{ turn: 1, text: 'half and the rest', complete: true }]);
+    expect(r.users).toEqual([]);
+  });
+
+  it('the turn of a reply never comes from a position counted later', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    await own(a, '[galamay results] go');
+    expect(r.expects).toEqual([1]);
+    prependHistory(5);
+    await flush();
+    const m = startReply();
+    stream(m, 'x');
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([{ turn: 1, text: 'x', complete: true }]);
+  });
+});
+
+describe.each([
+  ['with message ids', mockProvider],
+  ['without message ids', noIdSpec],
+] as const)('text Galamay typed (%s)', (_name, spec) => {
+  const makeAdapter = (s: ProviderSpec = spec, o: { trusted?: boolean } = {}): ReturnType<typeof makeAdapterFor> => makeAdapterFor(s === mockProvider ? spec : s, o);
+  it('the user presses Enter while it waits in the composer: counted as that send, typed once, no user message', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    sendEl().disabled = true; // the page enables its button a moment later
+    const res = a.send('[galamay results]\nr1');
+    await flush();
+    expect(composerEl().value).toBe('[galamay results]\nr1');
+    const key = userEnter();
+    await flush();
+    await vi.advanceTimersByTimeAsync(3000);
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(key.defaultPrevented).toBe(true); // the page's own Enter
+    const sent = Array.from(document.querySelectorAll('[data-role="user"]')).map((e) => e.textContent);
+    expect(sent).toEqual(['[galamay results]\nr1']); // no block in front, not typed twice
+    expect(r.users).toEqual([]);
+    expect(r.expects).toEqual([1]);
+    expect(r.delivered).toEqual([]);
+    const m = startReply();
+    stream(m, 'reply');
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([{ turn: 1, text: 'reply', complete: true }]);
+  });
+
+  it('results left after not_sent and sent later by the user are not a user message, and the reply is followed', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    killSend();
+    const res = a.send('[galamay results]\nr2');
+    await flush();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(res).resolves.toEqual({ ok: false, error: 'not_sent' });
+    expect(composerEl().value).toBe('[galamay results]\nr2');
+    userEnter();
+    await flush();
+    expect(r.users).toEqual([]);
+    expect(r.expects).toEqual([1]);
+    const m = startReply();
+    stream(m, 'late reply');
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([{ turn: 1, text: 'late reply', complete: true }]);
+  });
+
+  it('the page sends it a moment after the composer empties: still that send, not not_sent or composer_changed', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    // A page that clears its composer at once and shows the message later.
+    const send = $('#send');
+    const slow = send.cloneNode(true);
+    send.replaceWith(slow);
+    slow.addEventListener('click', () => {
+      const text = composerEl().value;
+      composerEl().value = '';
+      setTimeout(() => addUser(text), 2000);
+    });
+    const res = a.send('[galamay results] slow');
+    await flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(r.expects).toEqual([1]);
+    expect(r.users).toEqual([]);
+  });
+
+  it('Galamay text the user changed before sending is the user message', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    killSend();
+    const res = a.send('[galamay results] r3');
+    await flush();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await res;
+    userEnter('[galamay results] r3 and my own words');
+    await flush();
+    expect(r.users).toEqual([['[galamay results] r3 and my own words', 1]]);
+  });
+});
+
+describe.each([
+  ['with message ids', mockProvider],
+  ['without message ids', noIdSpec],
+] as const)('instruction block delivery (%s)', (_name, spec) => {
+  const makeAdapter = (s: ProviderSpec = spec, o: { trusted?: boolean } = {}): ReturnType<typeof makeAdapterFor> => makeAdapterFor(s === mockProvider ? spec : s, o);
+  it('counts the block only once the message is seen sent, not on the key press', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    killSend();
+    page.enterSends = false;
+    userEnter('hello');
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    // The page never sent it: the block still goes in front of the next message.
+    expect(document.querySelectorAll('[data-role="user"]')).toHaveLength(0);
+    expect(r.delivered).toEqual([]);
+    expect(a.gate.pending('chat1')).toBe(BLOCK);
+  });
+
+  it('counts the block when the message with it appears', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    page.enterSends = false;
+    userEnter('hello');
+    await flush();
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(document.querySelector('[data-role="user"]')?.textContent).toBe(`${BLOCK}\n\nhello`);
+    expect(r.delivered).toEqual(['chat1']);
+    expect(r.users).toEqual([['hello', 1]]);
+    expect(a.gate.pending('chat1')).toBeNull();
+  });
+
+  it('a block typed in a new chat that never went out does not count for the chat opened next', async () => {
+    history.replaceState(null, '', '/');
+    const { a } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    killSend();
+    page.enterSends = false;
+    userEnter('hello');
+    await flush();
+    await vi.advanceTimersByTimeAsync(3000);
+    // The user opens an existing chat instead.
+    history.pushState(null, '', '/c/other');
+    $('#messages').replaceChildren(msgEl('user', 'earlier'), msgEl('assistant', 'earlier answer'));
+    await flush();
+    expect(a.gate.pending('other')).toBe(BLOCK);
+  });
+
+  it('a block sent in a new chat counts for that chat once it gets its id, even after the page draws it again', async () => {
+    history.replaceState(null, '', '/');
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    userEnter('hello');
+    await flush();
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(document.querySelectorAll('[data-role="user"]')).toHaveLength(1);
+    const list = $('#messages');
+    list.replaceChildren(...Array.from(list.children).map((c) => c.cloneNode(true)));
+    history.replaceState(null, '', '/c/fresh');
+    startReply();
+    await flush();
+    expect(a.gate.pending('fresh')).toBeNull();
+    expect(r.delivered).toEqual(['fresh']);
+  });
+
+  it('reports a second quick send as well', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    userEnter('one');
+    userEnter('two');
+    await flush();
+    expect(r.users.map(([t]) => t)).toEqual(['one', 'two']);
+    const [t1, t2] = r.users.map(([, t]) => t);
+    expect(t2).not.toBe(t1);
+  });
+
+  it('history loaded within the intent window is not a user message', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    page.enterSends = false;
+    killSend();
+    userEnter('typed but not sent');
+    await flush();
+    prependHistory(2);
+    await flush();
+    expect(r.users).toEqual([]);
+  });
+
+  it('a message the page draws differently from what was typed: only the user text is reported', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    page.enterSends = false;
+    page.render = (t) => t.replace(/\n+/g, ' '); // the page joins lines
+    userEnter('Sort my downloads\nplease');
+    await flush();
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(r.users).toEqual([['Sort my downloads\nplease', 1]]);
+    expect(r.delivered).toEqual(['chat1']);
+  });
+});
+
+describe('turns kept across page loads, and replies written again', () => {
+  it('a new turn is above every turn the background says was used, even when the page shows fewer replies', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    a.restore({ instructions: null, delivered: {}, expect: null, reported: {}, turns: { chat1: 7 } });
+    await own(a, '[galamay results] go');
+    expect(r.expects).toEqual([8]);
+  });
+
+  it('a regenerated reply is reported again with the turn it replaces, never a new one', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    await own(a, '[galamay results] go');
+    const m = startReply();
+    stream(m, 'first version');
+    finish(m);
+    await flush();
+    // The user presses the page's own regenerate button: the reply is written anew, no new message.
+    m.remove();
+    const again = startReply();
+    await flush();
+    stream(again, 'second version');
+    finish(again);
+    await flush();
+    expect(r.done).toEqual([
+      { turn: 1, text: 'first version', complete: true },
+      { turn: 1, text: 'second version', complete: true, again: true },
+    ]);
+    expect(r.users).toEqual([]);
+  });
+
+  it('an edited message: the new reply gets the turn of the message it replaced', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    for (const t of ['one', 'two']) {
+      await own(a, `[galamay results] ${t}`);
+      const m = startReply();
+      stream(m, `reply ${t}`);
+      finish(m);
+      await flush();
+    }
+    expect(r.done.map((d) => d.turn)).toEqual([1, 2]);
+    // The user edits the first message: the page drops it and everything after, and answers the edit.
+    $('#messages').replaceChildren(msgEl('user', 'edited first message'));
+    const m = startReply();
+    await flush();
+    stream(m, 'reply to the edit');
+    finish(m);
+    await flush();
+    expect(r.done.at(-1)).toEqual({ turn: 1, text: 'reply to the edit', complete: true, again: true });
+    expect(r.users).toEqual([]);
+  });
+
+  it('a reply the page writes in a conversation that never went to Galamay is not reported', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    addUser('typed before Galamay was here');
+    await flush();
+    const m = startReply();
+    stream(m, 'x');
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([]);
   });
 });

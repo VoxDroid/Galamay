@@ -81,6 +81,7 @@ export const ERROR_CODES = [
   'not_waiting',
   'busy',
   'internal',
+  'turn_used',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

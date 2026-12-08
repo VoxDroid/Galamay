@@ -94,15 +94,16 @@ test.describe('the full loop', () => {
     await expect(del).toHaveAttribute('data-op', 'delete');
     await expect(del.getByTestId('effect-path')).toHaveText('C:/Users/me/Downloads/b.tmp');
 
-    // Allow the move once, deny the delete for this task.
+    // Allow the move once, then deny the delete.
     await box.locator('[data-call-id="c1"]').getByTestId('allow-call').click();
     const d1 = await engine.waitFor('decision');
     expect(d1).toMatchObject({ task: 't1', allow: true, remember: 'once' });
     expect(d1.calls.map((c) => c.call_id)).toEqual(['c1']);
-    await box.getByTestId('remember-task').check();
+    // Only the delete is open: nothing of it can be remembered for the task, so the choice is not offered.
+    await expect(box.getByTestId('remember-task')).toHaveCount(0);
     await box.locator('[data-call-id="c2"]').getByTestId('deny-call').click();
     const d2 = await engine.waitFor('decision', (m) => m.calls[0]?.call_id === 'c2');
-    expect(d2).toMatchObject({ allow: false, remember: 'task' });
+    expect(d2).toMatchObject({ allow: false, remember: 'once' });
     await expect(panel.getByTestId('approval')).toHaveCount(0);
 
     engine.send({ type: 'task_state', tab, task: 't1', state: 'running' });

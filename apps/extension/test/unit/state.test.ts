@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decisionParts,
+  durablePart,
+  noteTurn,
+  reviveDurable,
+  sessionPart,
+  settleAfterRestart,
   LIMITS,
   addNotice,
   applyApproval,
@@ -314,10 +320,16 @@ describe('persistence', () => {
 });
 
 describe('send log', () => {
-  it('keys a send by task and seq, never by text', () => {
-    expect(sendKey('t1', 1)).toBe('1:t1');
+  it('keys a send by task and seq, never by text, as a hash that holds no task id', () => {
+    expect(sendKey('t1', 1)).toBe(sendKey('t1', 1));
+    expect(sendKey('t1', 1)).toMatch(/^s[0-9a-z-]+_[0-9a-z-]+$/);
+    expect(sendKey('t1', 1)).not.toContain('t1');
     expect(sendKey('t1', 2)).not.toBe(sendKey('t1', 1));
     expect(sendKey('a:1', 2)).not.toBe(sendKey('1', 2));
+  });
+
+  it('counts a record that could not be stored as not typed', () => {
+    expect(notTyped('not_recorded')).toBe(true);
   });
 
   it('treats only failures that certainly typed nothing as retryable', () => {
@@ -625,5 +637,79 @@ describe('cutting a user message at the limit', () => {
     expect(cut).toHaveLength(MAX - 1);
     // Still valid text: no lone surrogate at the end.
     expect(/[\uD800-\uDBFF]$/.test(cut)).toBe(false);
+  });
+});
+describe('records that outlive a browser restart', () => {
+  it('keeps send records, chat aliases and turns apart from the session state, with no texts or addresses', () => {
+    const s = emptyState();
+    s.sendLog[sendKey('task-1', 3)] = { tab: 4, status: 'done', ok: true, at: 1 };
+    const t = { tab: 4, provider: 'mock', state: 'ready' as const, chatId: null, session: 'S'.repeat(22), chat: 'S'.repeat(22), live: true, instructions: null, delivered: {}, expect: null, reported: {} };
+    expect(wireChat(s, t, 'mock', { chatId: 'secret-chat-address', session: 'S'.repeat(22) })).toBe('S'.repeat(22));
+    noteTurn(s, 'S'.repeat(22), 5);
+    const d = JSON.stringify(durablePart(s));
+    expect(d).not.toContain('secret-chat-address');
+    expect(d).not.toContain('task-1');
+    expect(Object.keys(sessionPart(s))).not.toContain('sendLog');
+    expect(Object.keys(sessionPart(s))).not.toContain('chatAliases');
+    expect(Object.keys(sessionPart(s))).not.toContain('turns');
+    // A browser restart: the session state is gone, the durable part is read back.
+    const back = emptyState();
+    expect(reviveDurable(back, JSON.parse(d))).toBe(true);
+    expect(back.sendLog[sendKey('task-1', 3)]).toMatchObject({ status: 'done', ok: true });
+    expect(back.turns['S'.repeat(22)]).toBe(5);
+    // The same conversation keeps its name: no second chat value.
+    expect(wireChat(back, undefined, 'mock', { chatId: 'secret-chat-address', session: 'T'.repeat(22) })).toBe('S'.repeat(22));
+    expect(reviveDurable(emptyState(), undefined)).toBe(false);
+    expect(reviveDurable(emptyState(), { v: 2 })).toBe(false);
+  });
+
+  it('after a restart, a send left pending is final: possibly sent, never typed again', () => {
+    const s = emptyState();
+    s.sendLog['a'] = { tab: 1, status: 'pending', ok: false, at: 0 };
+    s.sendLog['b'] = { tab: 1, status: 'done', ok: true, at: 0 };
+    expect(settleAfterRestart(s, 9)).toBe(true);
+    expect(s.sendLog['a']).toEqual({ tab: 1, status: 'done', ok: false, error: 'page_left_during_send', at: 9 });
+    expect(notTyped(s.sendLog['a'].error)).toBe(false);
+    expect(s.sendLog['b']).toMatchObject({ ok: true });
+    expect(settleAfterRestart(s, 10)).toBe(false);
+  });
+
+  it('keeps the highest turn per chat, bounded, the chats used longest ago dropped first', () => {
+    const s = emptyState();
+    expect(noteTurn(s, 'c1', 3)).toBe(true);
+    expect(noteTurn(s, 'c1', 2)).toBe(false);
+    expect(s.turns['c1']).toBe(3);
+    for (let i = 0; i < LIMITS.turns + 5; i++) noteTurn(s, `x${i}`, 1);
+    noteTurn(s, 'c1', 4);
+    expect(Object.keys(s.turns)).toHaveLength(LIMITS.turns);
+    expect(s.turns['c1']).toBe(4);
+    expect(s.turns['x0']).toBeUndefined();
+  });
+
+  it('stays small: 500 send records, 500 aliases and 500 turns are far under the local storage quota', () => {
+    const s = emptyState();
+    for (let i = 0; i < LIMITS.sendLog; i++) s.sendLog[sendKey(`task-${i}`, i)] = { tab: 1, status: 'done', ok: false, error: 'page_left_during_send', at: Date.now() };
+    for (let i = 0; i < LIMITS.chatAliases; i++) s.chatAliases[`c${'x'.repeat(20)}${i}`] = 'S'.repeat(22);
+    for (let i = 0; i < LIMITS.turns; i++) noteTurn(s, `c${'y'.repeat(20)}${i}`, 100_000);
+    expect(JSON.stringify(durablePart(s)).length).toBeLessThan(200_000);
+  });
+});
+
+describe('decisions with a remembered answer', () => {
+  it('never sends remember "task" for a call that is not a write', () => {
+    const shown = (['write', 'overwrite', 'delete'] as const).map((risk, i) => ({
+      call_id: `c${i}`,
+      tool: 'fs.write',
+      summary: 's',
+      risk,
+      reversible: true,
+      reason: '',
+      effects: [],
+      preview: `p${i}`,
+    }));
+    const calls = shown.map((c) => ({ call_id: c.call_id, preview: c.preview }));
+    for (const part of decisionParts(calls, shown, true, 'task')) {
+      if (part.remember === 'task') expect(part.calls.every((c) => shown.find((x) => x.call_id === c.call_id)?.risk === 'write')).toBe(true);
+    }
   });
 });

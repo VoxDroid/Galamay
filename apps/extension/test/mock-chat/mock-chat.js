@@ -238,10 +238,17 @@
     if (code) flushCode(); // unclosed fence while streaming
   }
 
+  /** A stable id for a new message, like the ids real chat pages put on their messages. */
+  function newMessageId() {
+    db.nextMsg = (db.nextMsg || 1) + 1;
+    return `msg-${db.nextMsg}`;
+  }
+
   function buildMessage(m) {
     const el = document.createElement('div');
     el.className = 'msg';
     el.dataset.role = m.role;
+    if (m.id) el.dataset.messageId = m.id;
     if (m.role === 'user') {
       const t = document.createElement('div');
       t.className = 'msg-text';
@@ -341,6 +348,7 @@
     const parts = splitChunks(script.text, script.chunks);
     const m = {
       role: 'assistant',
+      id: newMessageId(),
       text: parts.join(''),
       shown: 0,
       bounds: parts.reduce((acc, p) => (acc.push((acc[acc.length - 1] || 0) + p.length), acc), []),
@@ -391,7 +399,7 @@
       db.chats[id] = [];
       history.replaceState(null, '', `/c/${id}`);
     }
-    messages().push({ role: 'user', text });
+    messages().push({ role: 'user', id: newMessageId(), text });
     db.sent.push(text);
     clearComposer();
     save();
@@ -452,6 +460,35 @@
     },
     rerender() {
       renderAll();
+    },
+    /**
+     * Loads `pairs` older question and answer pairs above the conversation,
+     * as a page does when the user scrolls up, also while a reply streams.
+     * `redraw: true` draws the whole list anew (new elements, same ids);
+     * otherwise the older messages are put in above the ones shown.
+     */
+    prependHistory(pairs, opts) {
+      const older = [];
+      for (let i = 0; i < pairs; i++) {
+        older.push({ role: 'user', id: newMessageId(), text: `Older question ${i + 1}` });
+        const answer = `Older answer ${i + 1}`;
+        older.push({ role: 'assistant', id: newMessageId(), text: answer, shown: answer.length, status: 'done' });
+      }
+      messages().unshift(...older);
+      save();
+      if (opts && opts.redraw) renderAll();
+      else list.prepend(...older.map(buildMessage));
+    },
+    /** The page's own "regenerate": the last reply is written anew from the next scripted reply, with no new message. */
+    regenerate() {
+      const msgs = messages();
+      const last = msgs[msgs.length - 1];
+      if (!last || last.role !== 'assistant' || last.status === 'streaming') return false;
+      msgs.pop();
+      save();
+      renderAll();
+      startReply();
+      return true;
     },
     sent() {
       return db.sent.slice();

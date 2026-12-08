@@ -29,7 +29,15 @@ import {
 } from '../shared/internal.ts';
 import { REPLY_MAX_CHARS, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
-import { NOT_WAITING_WORDS, PREVIEW_CHANGED_WORDS, appErrorWords, taskErrorWords, type TaskRequest } from '../shared/app-error-words.ts';
+import {
+  NOT_WAITING_WORDS,
+  PART_REFUSED_WORDS,
+  PREVIEW_CHANGED_WORDS,
+  TURN_USED_WORDS,
+  appErrorWords,
+  taskErrorWords,
+  type TaskRequest,
+} from '../shared/app-error-words.ts';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { PATHS } from '../manifest.ts';
 import {
@@ -41,13 +49,19 @@ import {
   canDecide,
   chipWord,
   clearTaskError,
+  decisionParts,
+  durablePart,
   emptyState,
   markSent,
   notTyped,
+  noteTurn,
   pruneSendLog,
   recordDelivered,
+  reviveDurable,
   reviveState,
   sendKey,
+  sessionPart,
+  settleAfterRestart,
   settleUnconfirmed,
   takeBackSent,
   wireChat,
@@ -56,6 +70,14 @@ import {
 } from './state.ts';
 
 const STATE_KEY = 'galamay.state';
+/** In `chrome.storage.local`: what must outlive a browser restart (see `durablePart`). */
+const DURABLE_KEY = 'galamay.durable';
+/**
+ * In `chrome.storage.session`: set once this browser session has settled the
+ * sends left from before. Missing after a browser restart and after the
+ * extension was reloaded or updated: no page from before types anything then.
+ */
+const BOOT_KEY = 'galamay.boot';
 /** Task states in which a task goes on. */
 const OPEN_STATES: readonly string[] = ['running', 'waiting_approval', 'paused'];
 const WAKE_ALARM = 'galamay.wake';
@@ -113,9 +135,12 @@ const chips = new Map<number, ChipWord>();
 interface Request {
   task: string;
   what: TaskRequest;
-  decision?: { calls: DecidedCall[]; approval: ApprovalView };
+  /** `part`: the answer went as two messages (see `decisionParts`) and this is one of them. */
+  decision?: { calls: DecidedCall[]; approval: ApprovalView; part?: boolean };
 }
 const requests = new Map<string, Request>();
+/** Id of an `assistant_done` sent -> its tab, so a `turn_used` answer is shown in that tab's panel. */
+const replies = new Map<string, number>();
 function track(id: string, r: Request): void {
   requests.set(id, r);
   if (requests.size > 500) {
@@ -148,17 +173,59 @@ function messageWords(type: string): string {
   }
 }
 
+/** The last write of the durable part; writes finish in the order they were made. */
+let lastDurable: Promise<boolean> = Promise.resolve(true);
+/** The durable part changed since it was last written. */
+let durableDirty = false;
+
+/**
+ * Writes the durable part (send records, chat aliases, turns) to
+ * `chrome.storage.local` now. Resolves false when the write failed: a send
+ * whose record could not be stored is not typed.
+ */
+function storeDurable(): Promise<boolean> {
+  durableDirty = false;
+  const data = durablePart(state);
+  lastDurable = lastDurable.then(() =>
+    chrome.storage.local.set({ [DURABLE_KEY]: data }).then(
+      () => true,
+      (e: unknown) => {
+        durableDirty = true;
+        log(`could not store the send records: ${String(e)}`);
+        return false;
+      },
+    ),
+  );
+  return lastDurable;
+}
+
 const ready: Promise<void> = (async () => {
   try {
     await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   } catch {
     // older browsers: session storage is trusted-only by default anyway
   }
+  let boot = true;
   try {
-    const got = await chrome.storage.session.get(STATE_KEY);
+    const got = await chrome.storage.session.get([STATE_KEY, BOOT_KEY]);
     state = reviveState(got[STATE_KEY]);
+    boot = got[BOOT_KEY] === undefined;
   } catch (e) {
     log(`could not restore state: ${String(e)}`);
+  }
+  try {
+    const got = await chrome.storage.local.get(DURABLE_KEY);
+    reviveDurable(state, got[DURABLE_KEY]);
+  } catch (e) {
+    log(`could not read the send records: ${String(e)}`);
+  }
+  if (boot) {
+    // A new browser session, or the extension was reloaded: the pages that typed are gone.
+    if (settleAfterRestart(state, Date.now())) log('sends left pending before the restart are settled as possibly sent');
+    durableDirty = true;
+    if (await storeDurable()) {
+      await chrome.storage.session.set({ [BOOT_KEY]: Date.now() }).catch((e: unknown) => log(`could not mark the start: ${String(e)}`));
+    }
   }
   // Tabs closed while the worker was not running.
   for (const key of Object.keys(state.tabs)) {
@@ -196,20 +263,11 @@ function coalesced(gapMs: number, fn: () => void): () => void {
 
 /**
  * The state is written at most every quarter second. What must not be lost
- * to a worker restart is written at once with `storeNow`: a send record
- * before typing starts, and its result before the app is told it. For the
- * rest the app tells everything again after the next `welcome`.
+ * to a worker or browser restart is written at once with `storeDurable`: a
+ * send record before typing starts, and its result before the app is told
+ * it. For the rest the app tells everything again after the next `welcome`.
  */
 const SAVE_GAP_MS = 250;
-
-/** The last write by `storeNow`; writes finish in the order they were made. */
-let lastStore: Promise<void> = Promise.resolve();
-
-/** Writes the whole state now, outside the quarter-second rhythm. */
-function storeNow(): Promise<void> {
-  lastStore = chrome.storage.session.set({ [STATE_KEY]: state }).catch((e: unknown) => log(`save failed: ${String(e)}`));
-  return lastStore;
-}
 
 /** The panels are told at most ten times a second. */
 const BROADCAST_GAP_MS = 100;
@@ -224,8 +282,9 @@ const save = coalesced(SAVE_GAP_MS, () => {
     }
     trace.saves++;
   }
+  if (durableDirty) void storeDurable();
   chrome.storage.session
-    .set({ [STATE_KEY]: state })
+    .set({ [STATE_KEY]: sessionPart(state) })
     .then(() => {
       if (trace?.on) trace.lastSaveAt = Date.now();
     })
@@ -495,6 +554,13 @@ function onEngine(m: EngineMessage): void {
       if (m.re !== undefined) requests.delete(m.re);
       // The code and the app's message go to the log; the user gets plain words.
       log(`app error ${m.code}: ${m.message}`);
+      if (m.code === 'turn_used') {
+        // A reply written again for a turn already handled: nothing of it ran. Not a failure.
+        const tab = m.re !== undefined ? (replies.get(m.re) ?? null) : null;
+        if (m.re !== undefined) replies.delete(m.re);
+        addNotice(state, tab, 'replaced', TURN_USED_WORDS, Date.now());
+        break;
+      }
       const t = req ? state.tasks[req.task] : undefined;
       if (!t || !req) {
         lastError = appErrorWords(m.code, m.message);
@@ -509,6 +575,8 @@ function onEngine(m: EngineMessage): void {
         t.error = taskErrorWords(req.what, m.code);
         t.errorCode = m.code;
       }
+      // Only this part of a two-part answer was refused: say so, so nobody takes the other part for refused too.
+      if (req.decision?.part === true && t.error !== null) t.error = `${t.error} ${PART_REFUSED_WORDS}`;
       if (req.what === 'undo' && t.undo?.pending) t.undo = null;
       break;
     }
@@ -561,8 +629,10 @@ function settleSend(key: string, ok: boolean, error?: string): void {
   waiting.delete(key);
   // The result is stored before the app hears it. A worker that stops after answering
   // would otherwise find the send still pending, take it for one the page lost, and
-  // answer a repeat with a failure for a text that was typed.
-  void storeNow().then(() => {
+  // answer a repeat with a failure for a text that was typed. If the write fails, the
+  // record kept in memory still answers repeats; after a restart a pending record is
+  // settled as possibly sent, never typed again.
+  void storeDurable().then(() => {
     // A new session meanwhile: the app asks again, and the stored result answers it.
     if (link.sessionGeneration !== gen) return;
     for (const w of waiters) reply(w.engineId, ok, error);
@@ -581,7 +651,7 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
     // Typed before: answer with the earlier result, type nothing. A result settled a
     // moment ago may still be on its way to storage; the answer waits for it, as the first did.
     const { ok, error } = known;
-    void lastStore.then(() => {
+    void lastDurable.then(() => {
       if (link.sessionGeneration === gen) reply(engineId, ok, error);
     });
     return;
@@ -597,11 +667,30 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   }
   state.sendLog[key] = { tab, status: 'pending', ok: false, at: Date.now() };
   pruneSendLog(state);
-  // The record must be stored before typing starts, so a worker restart cannot lose it.
-  void storeNow().then(() => {
+  // The record must be stored before typing starts, so neither a worker restart nor a
+  // browser restart can lose it. If it cannot be stored, nothing is typed.
+  void storeDurable().then((stored) => {
     if (state.sendLog[key]?.status !== 'pending') return; // settled meanwhile (the page left)
+    if (!stored) {
+      notRecorded(key, tab);
+      return;
+    }
     if (!toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text })) settleSend(key, false, 'tab_not_available');
   });
+}
+
+/** The send record could not be stored: nothing was typed, and the app is told so. */
+function notRecorded(key: string, tab: number): void {
+  delete state.sendLog[key];
+  const gen = link.sessionGeneration;
+  const waiters = (waiting.get(key) ?? []).filter((w) => w.gen === gen);
+  waiting.delete(key);
+  for (const w of waiters) reply(w.engineId, false, 'not_recorded');
+  notify(
+    tab,
+    'lost',
+    'Galamay could not save its record of a message for the AI, so it did not type it. The app was told. If this keeps happening, restart the browser.',
+  );
 }
 
 /** Sends of a tab still marked pending: the page that was typing them is gone. */
@@ -676,14 +765,26 @@ function chatClosed(tab: number): void {
  * the next `chat_ready`.
  */
 function follow(t: TabRecord, c: Conv): string {
+  const aliases = Object.keys(state.chatAliases).length;
   const chat = wireChat(state, t, t.provider, c);
+  if (Object.keys(state.chatAliases).length !== aliases) durableDirty = true;
   const changedChat = chat !== t.chat;
   t.chatId = c.chatId;
   t.session = c.session;
   t.chat = chat;
+  if (changedChat) {
+    // The page opened another conversation: it learns the turns already used there.
+    const used = state.turns[chat];
+    if (used !== undefined) toTab(t.tab, { k: 'turns', turns: { [chatKey(c)]: used } });
+  }
   // The engine learns of a new conversation before anything that belongs to it.
   if (changedChat && t.live) announce(t);
   return chat;
+}
+
+/** A turn was used in `chat`: kept, so a later page (even after a browser restart) never uses it again. */
+function useTurn(chat: string, turn: number): void {
+  if (noteTurn(state, chat, turn)) durableDirty = true;
 }
 
 function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Port, m: ContentToBg): void {
@@ -720,12 +821,14 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
         Date.now(),
       );
     }
+    const used = state.turns[t.chat];
     safePost(port, {
       k: 'init',
       instructions: t.instructions,
       delivered: t.delivered,
       expect: t.expect,
       reported: t.reported,
+      turns: used === undefined ? {} : { [chatKey(m)]: used },
     });
     chrome.sidePanel
       .setOptions({ tabId: tab, path: `${PATHS.sidePanel}?tab=${tab}`, enabled: true })
@@ -746,7 +849,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       announce(t);
       break;
     case 'user_message':
-      follow(t, m);
+      useTurn(follow(t, m), m.turn);
       t.expect = { key: chatKey(m), turn: m.turn };
       // The user's own message in the chat closes every request waiting in that tab, all parts (section 3).
       for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
@@ -763,17 +866,20 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       } else link.send({ type: 'user_message', tab, text: m.text }, true);
       break;
     case 'expect':
-      follow(t, m);
+      useTurn(follow(t, m), m.turn);
       t.expect = { key: chatKey(m), turn: m.turn };
       break;
     case 'assistant_done': {
       const k = chatKey(m);
       const chat = follow(t, m);
-      if ((t.reported[k] ?? 0) >= m.turn) {
+      // A reply written again (regenerated, or its message edited) keeps the turn it replaces;
+      // the app decides what to do with it. Anything else is reported once per turn.
+      if (m.again !== true && (t.reported[k] ?? 0) >= m.turn) {
         log(`turn ${m.turn} in tab ${tab} was already reported`);
         return;
       }
-      t.reported[k] = m.turn;
+      if ((t.reported[k] ?? 0) < m.turn) t.reported[k] = m.turn;
+      useTurn(chat, m.turn);
       if (t.expect && t.expect.turn <= m.turn) t.expect = null;
       if (m.text === null || m.text.length > REPLY_MAX_CHARS) {
         // Protocol section 3, "Reply size": sent without its text, never cut.
@@ -786,7 +892,16 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
           `The AI's reply was too large for Galamay: it has ${count(chars)} characters and the limit is ${count(REPLY_MAX_CHARS)}. Galamay did not read it, so nothing in it was run. The app asks the AI for a shorter reply.`,
           Date.now(),
         );
-      } else link.send({ type: 'assistant_done', tab, chat, turn: m.turn, text: m.text, complete: m.complete }, true);
+      } else {
+        const id = link.send({ type: 'assistant_done', tab, chat, turn: m.turn, text: m.text, complete: m.complete }, true);
+        if (id !== null) {
+          replies.set(id, tab);
+          if (replies.size > 200) {
+            const oldest = replies.keys().next();
+            if (!oldest.done) replies.delete(oldest.value);
+          }
+        }
+      }
       break;
     }
     case 'delivery':
@@ -837,13 +952,23 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
         if (shown.preview !== c.preview) return refuse('decision', PREVIEW_CHANGED_WORDS);
       }
       const before = structuredClone(a);
-      const id = link.send({ type: 'decision', task: m.task, calls: m.calls, allow: m.allow, remember: m.remember });
-      if (id === null) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
-      track(id, { task: m.task, what: 'decision', decision: { calls: m.calls, approval: before } });
-      // Shown as sent, never as decided: the app's cards and its next request or state say what happened.
-      // The request stays until the app closes it, even when every call has an answer on its way.
-      markSent(state, m.task, m.calls.map((c) => c.call_id), m.allow, confirmed());
+      // Only calls that create something are remembered for the task; the others are allowed once.
+      const parts = decisionParts(m.calls, a.calls, m.allow, m.remember);
+      let sent = 0;
+      for (const part of parts) {
+        const id = link.send({ type: 'decision', task: m.task, calls: part.calls, allow: m.allow, remember: part.remember });
+        if (id === null) break;
+        track(id, { task: m.task, what: 'decision', decision: { calls: part.calls, approval: before, ...(parts.length > 1 ? { part: true } : {}) } });
+        // Shown as sent, never as decided: the app's cards and its next request or state say what happened.
+        // The request stays until the app closes it, even when every call has an answer on its way.
+        markSent(state, m.task, part.calls.map((c) => c.call_id), m.allow, confirmed());
+        sent++;
+      }
+      if (sent === 0) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
       clearTaskError(t);
+      if (sent < parts.length) {
+        t.error = 'Only part of your answer was sent: the Galamay app disconnected. The changes that still show their buttons were not answered.';
+      }
       changed();
       return;
     }

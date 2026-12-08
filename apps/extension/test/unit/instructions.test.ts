@@ -100,8 +100,17 @@ describe('InstructionGate', () => {
     g.hold(BLOCK);
     expect(g.markDelivered(null)).toBeNull(); // nothing to persist without an id
     expect(g.pending(null)).toBeNull();
-    expect(g.chatChanged(null, 'fresh')).toMatchObject({ chatId: 'fresh' });
+    expect(g.chatChanged(null, 'fresh', true)).toMatchObject({ chatId: 'fresh' });
     expect(g.pending('fresh')).toBeNull();
+  });
+
+  it('a new-chat delivery is not carried to the id unless the caller saw the same conversation', () => {
+    const g = new InstructionGate();
+    g.hold(BLOCK);
+    g.markDelivered(null);
+    // The user opened an existing chat before the new one got its id.
+    expect(g.chatChanged(null, 'existing')).toBeNull();
+    expect(g.pending('existing')).toBe(BLOCK);
   });
 
   it('a new chat needs the block again', () => {

@@ -145,6 +145,13 @@ export interface LinkOptions {
   backoffBaseMs?: number;
   backoffCapMs?: number;
   outboxMax?: number;
+  /**
+   * Most bytes (UTF-8 of their JSON) the outbox holds. It is stored with the
+   * rest of the state in `chrome.storage.session` (10 MB in all): 200
+   * replies of 170,000 characters would be some 34 MB, and a write over the
+   * quota stores nothing at all. The oldest messages go first.
+   */
+  outboxMaxBytes?: number;
   log?: (msg: string) => void;
 }
 
@@ -201,6 +208,13 @@ export interface LinkEvents {
 }
 
 const OPEN = 1;
+
+/**
+ * Bytes the outbox may hold. With the steps of all tasks (at most 1,500,000
+ * characters, up to 4.5 MB as UTF-8) and the rest of the state, this keeps a
+ * write of the state under the 10 MB of `chrome.storage.session`.
+ */
+export const OUTBOX_MAX_BYTES = 3_000_000;
 
 /**
  * Section 3, "After welcome": until `synced` arrives the extension sends no
@@ -410,6 +424,7 @@ export class LinkClient {
       backoffBaseMs: 500,
       backoffCapMs: 30_000,
       outboxMax: 200,
+      outboxMaxBytes: OUTBOX_MAX_BYTES,
       log: () => {},
       ...options,
     };
@@ -449,7 +464,7 @@ export class LinkClient {
   restoreOutbox(items: readonly Outgoing[]): void {
     if (items.length === 0) return;
     this.outbox = [...items, ...this.outbox];
-    while (this.outbox.length > this.o.outboxMax) this.dropOldest();
+    this.trimOutbox();
     this.outboxChanged();
     if (this.isReady) this.flush();
   }
@@ -528,8 +543,8 @@ export class LinkClient {
     const held = HELD_UNTIL_SYNCED.includes(msg.type) && !this.synced;
     if (this.isReady && this.socket && !held) return this.write(this.socket, msg);
     if (queue) {
-      if (this.outbox.length >= this.o.outboxMax) this.dropOldest();
       this.outbox.push(msg);
+      this.trimOutbox();
       this.outboxChanged();
       void this.ensureConnected();
     }
@@ -575,6 +590,28 @@ export class LinkClient {
 
   private outboxChanged(): void {
     this.events.outbox?.(this.outbox.slice());
+  }
+
+  /** Keeps the outbox within its count and its bytes, dropping the oldest messages. */
+  private trimOutbox(): void {
+    let bytes = 0;
+    for (const m of this.outbox) bytes += this.sizeOf(m);
+    while (this.outbox.length > 0 && (this.outbox.length > this.o.outboxMax || bytes > this.o.outboxMaxBytes)) {
+      const old = this.outbox[0];
+      if (old !== undefined) bytes -= this.sizeOf(old);
+      this.dropOldest();
+    }
+  }
+
+  private readonly sizes = new WeakMap<Outgoing, number>();
+
+  private sizeOf(m: Outgoing): number {
+    let n = this.sizes.get(m);
+    if (n === undefined) {
+      n = utf8Length(JSON.stringify(m));
+      this.sizes.set(m, n);
+    }
+    return n;
   }
 
   private dropOldest(): void {

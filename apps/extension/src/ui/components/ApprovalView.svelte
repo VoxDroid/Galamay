@@ -33,6 +33,17 @@
   } = $props();
 
   let remember = $state<Remember>('once');
+  const TASK_REMEMBER_WORDS = 'For the rest of this task, for changes that create a file or folder. Deleting and replacing files still ask each time.';
+
+  /**
+   * Only a change that creates something (risk `write`) can be allowed for
+   * the rest of the task; deleting and replacing ask every time (protocol
+   * section 7 item 7). The choice is offered only while such a change is
+   * open, and never sent for any other.
+   */
+  const rememberable = $derived(approval.calls.some((c) => approval.sent[c.call_id] === undefined && c.risk === 'write'));
+  const chosen = $derived<Remember>(rememberable ? remember : 'once');
+  const rememberFor = (call: CallPreview): Remember => (call.risk === 'write' ? chosen : 'once');
 
   // Only a request the app sent in this session can be answered (see TaskView.session).
   const canAnswer = $derived(connected && !checking);
@@ -77,16 +88,18 @@
     </div>
   {/if}
 
-  <fieldset class="remember">
-    <legend class="sm strong">Remember my answer</legend>
-    <label class="sm"
-      ><input type="radio" name="remember" value="once" bind:group={remember} data-testid="remember-once" /> Only this time</label
-    >
-    <label class="sm"
-      ><input type="radio" name="remember" value="task" bind:group={remember} data-testid="remember-task" /> For the rest of this task.
-      Deleting and replacing files still ask each time.</label
-    >
-  </fieldset>
+  {#if rememberable}
+    <fieldset class="remember">
+      <legend class="sm strong">Remember my answer</legend>
+      <label class="sm"
+        ><input type="radio" name="remember" value="once" bind:group={remember} data-testid="remember-once" /> Only this time</label
+      >
+      <label class="sm"
+        ><input type="radio" name="remember" value="task" bind:group={remember} data-testid="remember-task" />
+        {TASK_REMEMBER_WORDS}</label
+      >
+    </fieldset>
+  {/if}
 
   <ol class="plain calls">
     {#each approval.calls as call (call.call_id)}
@@ -158,7 +171,7 @@
                   glyph={call.risk === 'delete' ? 'delete' : 'write'}
                   disabled={!canAnswer}
                   testid="allow-call"
-                  onconfirm={() => decide([call], true, remember)}
+                  onconfirm={() => decide([call], true, rememberFor(call))}
                 />
               {:else}
                 <button
@@ -166,7 +179,7 @@
                   class="btn btn-accent"
                   disabled={!canAnswer}
                   data-testid="allow-call"
-                  onclick={() => decide([call], true, remember)}><Glyph name="approve" size={16} /> {allowLabel(call)}</button
+                  onclick={() => decide([call], true, rememberFor(call))}><Glyph name="approve" size={16} /> {allowLabel(call)}</button
                 >
               {/if}
               <button
@@ -174,9 +187,12 @@
                 class="btn btn-outline"
                 disabled={!canAnswer}
                 data-testid="deny-call"
-                onclick={() => decide([call], false, remember)}><Glyph name="deny" size={16} /> Deny</button
+                onclick={() => decide([call], false, 'once')}><Glyph name="deny" size={16} /> Deny</button
               >
             </div>
+            {#if chosen === 'task' && call.risk !== 'write'}
+              <p class="sm muted" data-testid="once-only">Allowing this counts for this time only.</p>
+            {/if}
           {/if}
         </div>
       </li>
@@ -186,15 +202,20 @@
   {#if openCalls.length > 1}
     <div class="batch">
       {#if holdAll}
-        <HoldButton label={allLabel} glyph="approve" disabled={!canAnswer} testid="allow-all" onconfirm={() => decide(openCalls, true, remember)} />
+        <HoldButton label={allLabel} glyph="approve" disabled={!canAnswer} testid="allow-all" onconfirm={() => decide(openCalls, true, chosen)} />
       {:else}
-        <button type="button" class="btn btn-accent" disabled={!canAnswer} data-testid="allow-all" onclick={() => decide(openCalls, true, remember)}
+        <button type="button" class="btn btn-accent" disabled={!canAnswer} data-testid="allow-all" onclick={() => decide(openCalls, true, chosen)}
           ><Glyph name="approve" size={16} /> {allLabel}</button
         >
       {/if}
-      <button type="button" class="btn btn-outline" disabled={!canAnswer} data-testid="deny-all" onclick={() => decide(openCalls, false, remember)}
+      <button type="button" class="btn btn-outline" disabled={!canAnswer} data-testid="deny-all" onclick={() => decide(openCalls, false, 'once')}
         ><Glyph name="deny" size={16} /> {denyLabel}</button
       >
+      {#if chosen === 'task' && openCalls.some((c) => c.risk !== 'write')}
+        <p class="sm muted split" data-testid="remember-split">
+          Allowing all remembers only the changes that create a file or folder. Deleting and replacing are allowed this time only.
+        </p>
+      {/if}
     </div>
   {/if}
 </section>
@@ -338,6 +359,10 @@
   .buttons {
     padding-top: var(--gm-space-3);
     border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .split {
+    flex-basis: 100%;
   }
 
   .sent {

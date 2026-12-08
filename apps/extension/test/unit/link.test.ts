@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LinkClient,
+  OUTBOX_MAX_BYTES,
   SYNC_TIMEOUT_MS,
   backoffDelay,
   type LinkStatus,
@@ -17,7 +18,8 @@ import {
 import { LABELS, decodeB64, encodeB64, proof, randomNonce, toHex, verifyProof, type Bytes } from '../../src/shared/auth.ts';
 import { CPaceParty, type PairingKeys } from '../../src/shared/cpace.ts';
 import type { EngineMessage, ExtensionMessage, Outgoing } from '../../src/shared/protocol.ts';
-import { validateExtensionMessage } from '../../src/shared/validate.ts';
+import { utf8Length, validateExtensionMessage } from '../../src/shared/validate.ts';
+import { REPLY_MAX_CHARS } from '../../src/shared/protocol.ts';
 import { pairFailureWords } from '../../src/shared/pairing-words.ts';
 
 // Captured before timers are faked: WebCrypto answers on real event loop turns.
@@ -830,6 +832,23 @@ describe('reconnect and no duplicate sends', () => {
     const sent = t.net.current()?.sent.filter((m) => m.type === 'user_message') ?? [];
     expect(sent).toHaveLength(200);
     expect(sent[0]?.type === 'user_message' && sent[0].text).toBe('50');
+    t.link.dispose();
+  });
+
+  it('bounds the outbox by size, so the stored state stays within the session storage quota', () => {
+    // 200 replies of 170,000 characters are some 34 MB; the session storage holds 10 MB in all.
+    const t = setup({ paired: false });
+    const text = 'x'.repeat(REPLY_MAX_CHARS);
+    for (let i = 0; i < 200; i++) t.link.send({ type: 'assistant_done', tab: 1, chat: 'c1', turn: i + 1, text, complete: true }, true);
+    const kept = t.link.pending;
+    const bytes = kept.reduce((n, m) => n + utf8Length(JSON.stringify(m)), 0);
+    expect(bytes).toBeLessThanOrEqual(OUTBOX_MAX_BYTES);
+    expect(kept.length).toBe(Math.floor(OUTBOX_MAX_BYTES / utf8Length(JSON.stringify(kept[0]))));
+    expect(t.lost).toHaveLength(200 - kept.length);
+    expect(t.lost.every((l) => l === 'assistant_done:outbox_full')).toBe(true);
+    // The newest are kept.
+    const newest = kept.at(-1);
+    expect(newest?.type === 'assistant_done' ? newest.turn : null).toBe(200);
     t.link.dispose();
   });
 

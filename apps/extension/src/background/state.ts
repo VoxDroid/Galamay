@@ -1,7 +1,14 @@
 /**
- * What the background worker remembers. Kept in `chrome.storage.session`
- * (memory only, cleared when the browser closes, not readable by content
- * scripts) so that a service worker restart mid-task loses nothing.
+ * What the background worker remembers. Most of it is kept in
+ * `chrome.storage.session` (memory only, cleared when the browser closes or
+ * the extension is reloaded or updated, not readable by content scripts) so
+ * that a service worker restart mid-task loses nothing.
+ *
+ * What keeps a text from being typed twice and a conversation from changing
+ * its name must outlive all of that: the send records, the chat aliases and
+ * the turns used per chat are kept in `chrome.storage.local` as well (see
+ * `durablePart`). They hold hashes and numbers, never the texts typed or the
+ * chat addresses.
  */
 import type {
   AdapterState,
@@ -11,6 +18,7 @@ import type {
   DecidedCall,
   Outgoing,
   PathStyle,
+  Remember,
   CardsMsg,
   TaskStateMsg,
   UndoReportMsg,
@@ -63,8 +71,10 @@ export interface PersistedState {
   tabs: Record<string, TabRecord>;
   tasks: Record<string, TaskView>;
   sendLog: Record<string, SendRecord>;
-  /** provider + chat id -> wire `chat` kept for a conversation that started without an id. */
+  /** `chatFromId(provider, chat id)` -> wire `chat` kept for a conversation that started without an id. */
   chatAliases: Record<string, string>;
+  /** Wire `chat` -> highest turn used in it. */
+  turns: Record<string, number>;
   /** From the engine's last `welcome`; for display only. */
   pathStyle: PathStyle;
   /** Messages for the engine kept until the next session, so a worker restart does not lose them. */
@@ -88,18 +98,106 @@ export const LIMITS = Object.freeze({
   cardChars: 1_500_000,
   sendLog: 500,
   chatAliases: 500,
+  turns: 500,
   deliveredPerTab: 200,
   notices: 20,
   pathsPerTask: 200,
 });
 
 export function emptyState(): PersistedState {
-  return { tabs: {}, tasks: {}, sendLog: {}, chatAliases: {}, pathStyle: 'posix', outbox: [], notices: [], nextNotice: 1 };
+  return { tabs: {}, tasks: {}, sendLog: {}, chatAliases: {}, turns: {}, pathStyle: 'posix', outbox: [], notices: [], nextNotice: 1 };
 }
 
-/** Key of one send in the log. `seq` is digits, so the first colon ends it. */
+/**
+ * Key of one send in the log: a hash of `(task, seq)` (106 bits), so the
+ * stored log holds no task ids. `seq` is digits, so the first colon ends it.
+ */
 export function sendKey(task: string, seq: number): string {
-  return `${seq}:${task}`;
+  const raw = `${seq}:${task}`;
+  return `s${hashText(raw, 1)}_${hashText(raw, 2)}`;
+}
+
+/** What is kept in `chrome.storage.local`: bounded, hashes and numbers only. */
+export interface DurableState {
+  v: 1;
+  sendLog: Record<string, SendRecord>;
+  chatAliases: Record<string, string>;
+  turns: Record<string, number>;
+}
+
+export function durablePart(s: PersistedState): DurableState {
+  return { v: 1, sendLog: s.sendLog, chatAliases: s.chatAliases, turns: s.turns };
+}
+
+/** Everything else, for `chrome.storage.session`. */
+export function sessionPart(s: PersistedState): Omit<PersistedState, 'sendLog' | 'chatAliases' | 'turns'> {
+  const rest: Partial<PersistedState> = { ...s };
+  delete rest.sendLog;
+  delete rest.chatAliases;
+  delete rest.turns;
+  return rest as Omit<PersistedState, 'sendLog' | 'chatAliases' | 'turns'>;
+}
+
+/** Puts what `chrome.storage.local` returned into `s`, keeping only well-formed parts. Returns false when there was none. */
+export function reviveDurable(s: PersistedState, raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null || (raw as { v?: unknown }).v !== 1) return false;
+  const d = reviveState(raw);
+  s.sendLog = d.sendLog;
+  s.chatAliases = d.chatAliases;
+  s.turns = d.turns;
+  pruneSendLog(s);
+  return true;
+}
+
+/**
+ * The browser (or the extension) started again: no page from before is
+ * typing anything. A send still pending may or may not have gone out; it is
+ * settled as such, final, and never typed again. Returns whether any was.
+ */
+export function settleAfterRestart(s: PersistedState, now: number): boolean {
+  let any = false;
+  for (const r of Object.values(s.sendLog)) {
+    if (r.status !== 'pending') continue;
+    r.status = 'done';
+    r.ok = false;
+    r.error = 'page_left_during_send';
+    r.at = now;
+    any = true;
+  }
+  return any;
+}
+
+/**
+ * The `decision` messages one answer of the user goes out as. Only a call
+ * of risk `write` can be allowed for the rest of the task (docs/protocol.md
+ * section 7 item 7): an allow with remember "task" over calls of other risks
+ * goes as two messages, the `write` calls with "task" and the others with
+ * "once". A deny remembers nothing and goes as "once".
+ */
+export function decisionParts(
+  calls: readonly DecidedCall[],
+  shown: readonly CallPreview[],
+  allow: boolean,
+  remember: Remember,
+): Array<{ calls: DecidedCall[]; remember: Remember }> {
+  if (!allow || remember === 'once') return [{ calls: calls.slice(), remember: 'once' }];
+  const writes = (c: DecidedCall): boolean => shown.find((s) => s.call_id === c.call_id)?.risk === 'write';
+  const task = calls.filter(writes);
+  const once = calls.filter((c) => !writes(c));
+  const parts: Array<{ calls: DecidedCall[]; remember: Remember }> = [];
+  if (task.length > 0) parts.push({ calls: task, remember: 'task' });
+  if (once.length > 0) parts.push({ calls: once, remember: 'once' });
+  return parts;
+}
+
+/** Records that `turn` was used in `chat`. Returns whether that is news. */
+export function noteTurn(s: PersistedState, chat: string, turn: number): boolean {
+  if ((s.turns[chat] ?? 0) >= turn) return false;
+  delete s.turns[chat]; // the newest go last; the oldest are dropped first
+  s.turns[chat] = turn;
+  const keys = Object.keys(s.turns);
+  for (const old of keys.slice(0, Math.max(0, keys.length - LIMITS.turns))) delete s.turns[old];
+  return true;
 }
 
 export { notTyped };
@@ -117,7 +215,7 @@ export function reviveState(raw: unknown): PersistedState {
   const s = emptyState();
   const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null;
   if (!isObj(raw)) return s;
-  const { tabs, tasks, sendLog, chatAliases, pathStyle, outbox, notices, nextNotice } = raw;
+  const { tabs, tasks, sendLog, chatAliases, turns, pathStyle, outbox, notices, nextNotice } = raw;
   if (isObj(tabs)) {
     for (const [k, t] of Object.entries(tabs)) {
       if (isObj(t) && typeof t['tab'] === 'number' && typeof t['provider'] === 'string' && typeof t['chat'] === 'string' && typeof t['session'] === 'string') {
@@ -151,6 +249,9 @@ export function reviveState(raw: unknown): PersistedState {
   }
   if (isObj(chatAliases)) {
     for (const [k, v] of Object.entries(chatAliases)) if (typeof v === 'string' && CHAT_ID_PATTERN.test(v)) s.chatAliases[k] = v;
+  }
+  if (isObj(turns)) {
+    for (const [k, v] of Object.entries(turns)) if (CHAT_ID_PATTERN.test(k) && typeof v === 'number' && Number.isSafeInteger(v) && v >= 1) s.turns[k] = v;
   }
   if (typeof pathStyle === 'string' && (PATH_STYLES as readonly string[]).includes(pathStyle)) s.pathStyle = pathStyle as PathStyle;
   if (Array.isArray(outbox)) {
@@ -458,7 +559,8 @@ export function chatFromId(provider: string, chatId: string): string {
  */
 export function wireChat(s: PersistedState, t: TabRecord | undefined, provider: string, c: Conv): string {
   if (c.chatId === null) return c.session;
-  const k = `${provider}\u0000${c.chatId}`;
+  // Keyed by the hash: the stored aliases hold no chat address.
+  const k = chatFromId(provider, c.chatId);
   const alias = s.chatAliases[k];
   if (alias !== undefined) return alias;
   if (t && t.provider === provider && t.chatId === null && t.session === c.session && t.chat === c.session) {

@@ -85,9 +85,67 @@ call can be decided in either (`docs/protocol.md` section 9, "Approval").
   next request or task state for it, the user's next answer, stop or undo
   for it, or a new connection to the app takes it away. A refusal from the
   panel itself goes once the task's state or its open calls change.
+- Only a change that creates something (risk `write`) can be allowed "For
+  the rest of this task" (`docs/protocol.md` section 7 item 7). The choice
+  is offered only while such a change is open, and says so. Allowing a
+  delete or a replacement always goes with "once", and its card says the
+  allow counts for this time only. "Allow all" over a mix with "For the
+  rest of this task" goes to the app as two answers, the creating changes
+  with "task" and the others with "once", and the sheet says which is
+  remembered. If the app refuses one of the two, the refused changes get
+  their buttons back and the note says the other answer was sent. A deny
+  is always sent with "once".
+
+## Turns and Galamay's own text
+
+Which message is which is decided by element, never by position in the
+page (`src/content/adapter.ts`). Provider adapters are written against
+this; see `ProviderSpec` in `src/providers/spec.ts`.
+
+- A user message is new only when it appears below the last message already
+  seen. Older history a page loads above, or a list it draws again, is never
+  new. With `ProviderSpec.messageId` (the attribute that holds the page's
+  own id for a message) a message drawn anew is recognised by its id;
+  without it, by element, and only when no seen message is left on the page
+  by the count of messages.
+- The reply to a message is the first assistant message after it, and once
+  found it is followed as that element (or that id) until it is finished.
+  Its turn is fixed when it is asked for, above every turn used in the
+  conversation: the background keeps the highest turn per chat across
+  browser restarts and gives it to the page. History loaded later never
+  changes a turn.
+- Text Galamay typed is its own from the moment it is typed until it is seen
+  sent, however it goes out: the send button, the user pressing Enter on it,
+  or the user sending it later after `not_sent`. It counts as that send and
+  is never reported as a user message. If the composer empties without the
+  text being seen sent within 10 seconds, the send is `not_sent` (final).
+- A message the user sends counts when it is seen on the page and matches
+  what was sent (white space aside); every quick send is reported. The
+  instruction block counts as delivered only when the message with it is
+  seen, and the user's own text is reported as typed, even when the page
+  draws the block otherwise. A block that went into a chat without an id
+  carries over to the id only while that message is still on the page.
+- A reply the page writes again without a new message (regenerated, the
+  message that asked was edited, a cut-off reply continued) is reported
+  again with the turn it replaces, never a new one, once it is seen in
+  progress. When the app has already acted on that turn it answers
+  `turn_used`, and the side panel says the new answer was not used and
+  nothing ran.
 
 ## What is stored
 
+- **`chrome.storage.local`, key `galamay.durable`**: what must outlive a
+  browser restart and an extension reload or update. It holds no text that
+  was typed and no chat address, only hashes and numbers:
+  - the record of each text the app had typed, keyed by a hash of its task
+    and seq (at most 500). A send whose record cannot be written is not
+    typed; the app is answered `not_recorded`. After a browser restart or an
+    extension reload, a send still pending is settled as possibly sent
+    (`page_left_during_send`) and never typed again;
+  - for a conversation that started without a chat id, the hash of its id
+    and the name it was first given (at most 500), so a reload or restart
+    never gives it a second name;
+  - the highest turn used in each chat (at most 500).
 - **`chrome.storage.local`, key `galamay.pairing`**: the pairing key
   (`{ version: 3, link_key }`), plus up to 4 unconfirmed keys while a pairing
   whose last step was cut off is being checked (`docs/protocol.md`
@@ -103,15 +161,17 @@ call can be decided in either (`docs/protocol.md` section 9, "Approval").
   - per chat tab: its provider, chat id and state, the instruction block,
     the hashes of the blocks already put into each chat (up to 200), and
     which reply turns were already reported;
+  - whether this browser session has settled the sends left from before
+    (key `galamay.boot`);
   - the tasks (at most 50): state, steps (the newest 200 per task, and
     1,500,000 characters of steps across all tasks), the approval request
     and the answers sent from the panel that the app has not settled yet,
     the undo report, the app's last answer about the task and the paths
     they name;
-  - the record of each text the app had typed (at most 500; the text itself
-    is not kept);
-  - messages waiting for the app while it is away (at most 200), which can
-    hold the user's messages and the AI's replies;
+  - messages waiting for the app while it is away (at most 200, and at most
+    3,000,000 bytes, the oldest dropped first with a notice: 200 replies of
+    170,000 characters would be some 34 MB, past the 10 MB this storage
+    holds), which can hold the user's messages and the AI's replies;
   - notices for the side panel (at most 20).
 
 ## Tests

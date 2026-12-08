@@ -21,6 +21,7 @@ export const mockProvider: ProviderSpec = {
   messageList: '#messages',
   userMessage: '#messages [data-role="user"]',
   assistantMessage: '#messages [data-role="assistant"]',
+  messageId: 'data-message-id',
   assistantContent: '.msg-content',
   replyDone: '.msg-actions',
   replyCutOff: '.continue, [data-stopped]',
@@ -40,19 +41,21 @@ export const mockProvider: ProviderSpec = {
 
 /**
  * The same mock chat on a second port, as a provider whose data object has no
- * chat id pattern: the adapter must tell conversations apart without one.
+ * chat id pattern and no message id: the adapter must tell conversations and
+ * messages apart without either.
  */
 export const MOCK_CHAT_NOID_PORT = 47691;
 export const MOCK_CHAT_NOID_ORIGIN = `http://127.0.0.1:${MOCK_CHAT_NOID_PORT}`;
 
-function withoutChatId(p: ProviderSpec): ProviderSpec {
+function withoutIds(p: ProviderSpec): ProviderSpec {
   const copy = { ...p };
   delete copy.chatIdPattern;
+  delete copy.messageId;
   return copy;
 }
 
 export const mockNoIdProvider: ProviderSpec = {
-  ...withoutChatId(mockProvider),
+  ...withoutIds(mockProvider),
   id: 'mock-noid',
   name: 'Mock chat without chat ids (test build only)',
   matches: [`${MOCK_CHAT_NOID_ORIGIN}/*`],

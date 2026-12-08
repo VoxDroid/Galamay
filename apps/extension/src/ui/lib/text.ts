@@ -59,6 +59,8 @@ export function noticeAlertKind(kind: NoticeKind): AlertKind {
       return 'not_passed';
     case 'cut':
       return 'shortened';
+    case 'replaced':
+      return 'note';
   }
 }
 

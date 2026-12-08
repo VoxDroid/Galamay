@@ -30,6 +30,14 @@ export interface ProviderSpec {
   messageList: string;
   userMessage: string;
   assistantMessage: string;
+  /**
+   * Attribute on a user or assistant message element that holds the
+   * provider's own stable id for that message, when the page has one (for
+   * example `data-message-id`). With it, a message is recognised again when
+   * the page draws it anew. Without it, messages are told apart by element
+   * and position relative to the messages already seen.
+   */
+  messageId?: string;
   /** Inside an assistant message: the element that holds the reply text. Defaults to the message. */
   assistantContent?: string;
   /** Inside an assistant message: appears once the reply is finished (for example the copy button). */

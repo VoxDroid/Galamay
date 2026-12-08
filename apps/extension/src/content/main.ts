@@ -52,6 +52,7 @@ function run(spec: ProviderSpec): void {
         text: reply.text.length > REPLY_MAX_CHARS ? null : reply.text,
         chars: reply.text.length,
         complete: reply.complete,
+        ...(reply.again === true ? { again: true } : {}),
       }),
     onInstructionsDelivered: (record) => post({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
   });
@@ -85,6 +86,9 @@ function run(spec: ProviderSpec): void {
       case 'instructions':
         adapter.holdInstructions(m.text);
         break;
+      case 'turns':
+        adapter.turnsUsed(m.turns);
+        break;
       case 'send_text': {
         const { rid, key } = m;
         // The background never sends a key twice; this page refuses to type one twice anyway.
@@ -95,7 +99,7 @@ function run(spec: ProviderSpec): void {
           return;
         }
         typing.add(key);
-        void adapter.send(m.text).then((r) => {
+        void adapter.send(m.text, key).then((r) => {
           typing.delete(key);
           const result: SendOutcome = r.ok ? { ok: true } : { ok: false, error: r.error };
           // Only results that may have typed are final; the others may be retried.

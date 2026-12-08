@@ -817,6 +817,11 @@ export class FakeEngine {
           for (const c of m.calls) {
             if (open.get(c.call_id) !== c.preview) return error(m.id, 'preview_mismatch', `The approval for ${c.call_id} changed after it was shown. Nothing was decided.`);
           }
+          // Section 7 item 7: only a call of risk `write` can be allowed for the rest of the task.
+          if (m.allow && m.remember === 'task') {
+            const risky = m.calls.find((c) => (t.approval ?? []).find((x) => x.call_id === c.call_id)?.['risk'] !== 'write');
+            if (risky) return error(m.id, 'bad_message', `Call \`${risky.call_id}\` cannot be allowed for the rest of the task.`);
+          }
           this.decided.push({ task: m.task, calls: m.calls.map((c) => c.call_id), allow: m.allow, by: 'extension' });
           this.settle(m.task, m.calls.map((c) => c.call_id), m.allow, false);
           return;

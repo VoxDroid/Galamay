@@ -16,6 +16,16 @@ export const PREVIEW_CHANGED_WORDS = 'The request changed after you saw it, so n
 
 const NOTHING_DECIDED = 'Nothing was approved or denied.';
 
+/**
+ * `turn_used`: a reply written again for a turn whose calls Galamay already
+ * handled (regenerated, or its message edited). Not a failure.
+ */
+export const TURN_USED_WORDS =
+  "The AI's new answer for this turn was not used, because Galamay already acted on the earlier one. Nothing ran. To go on, send a new message in the chat.";
+
+/** Added when an answer went to the app in two parts and the app refused only this part. */
+export const PART_REFUSED_WORDS = 'This is about the changes that ask again. Your answer to the others was sent.';
+
 /** The words for an error that answers `what` of a task. */
 export function taskErrorWords(what: TaskRequest, code: string): string {
   if (what === 'decision') {

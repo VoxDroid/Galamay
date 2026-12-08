@@ -98,13 +98,15 @@ export class InstructionGate {
 
   /**
    * Called when the page's chat id changes. A new chat that got the block and
-   * then received its id keeps the block; any other change starts clean.
+   * then received its id keeps the block, but only when the caller saw that
+   * it is the same conversation (`same`: the message that carried the block is
+   * still on the page); any other change starts clean.
    */
-  chatChanged(previous: string | null, next: string | null): DeliveryRecord | null {
+  chatChanged(previous: string | null, next: string | null, same = false): DeliveryRecord | null {
     if (previous === next) return null;
     const fresh = this.delivered.get(NEW_CHAT);
     this.delivered.delete(NEW_CHAT);
-    if (previous === null && next !== null && fresh !== undefined && !this.delivered.has(next)) {
+    if (same && previous === null && next !== null && fresh !== undefined && !this.delivered.has(next)) {
       this.delivered.set(next, fresh);
       return { chatId: next, hash: fresh };
     }

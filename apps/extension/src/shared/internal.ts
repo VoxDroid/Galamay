@@ -33,7 +33,9 @@ export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused'] as con
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
 /**
- * Send failures where the text was certainly not sent. The engine's single
+ * Send failures where the text was certainly not sent. `not_recorded`: the
+ * record that keeps a send from being typed twice could not be stored, so
+ * nothing was typed. The engine's single
  * retry of the same `(task, seq)` may type these. Every other result
  * (success, `not_sent`, `page_left_during_send` and anything unknown) is
  * final: a repeat gets the same answer and nothing is typed.
@@ -47,7 +49,8 @@ export function notTyped(error: string | undefined): boolean {
     error === 'composer_not_empty' ||
     error === 'composer_changed' ||
     error === 'send_button_unavailable' ||
-    error === 'tab_not_available'
+    error === 'tab_not_available' ||
+    error === 'not_recorded'
   );
 }
 
@@ -79,6 +82,8 @@ export interface ReplyReport {
   text: string | null;
   chars: number;
   complete: boolean;
+  /** The reply replaces one already reported for this turn (regenerated, or the message that asked was edited). */
+  again?: boolean;
 }
 
 export type ContentToBg =
@@ -102,11 +107,15 @@ export interface ContentInit {
   expect: { key: string; turn: number } | null;
   /** Conversation key -> last assistant turn reported to the engine. */
   reported: Record<string, number>;
+  /** Conversation key -> highest turn used in it, kept across browser restarts: a new turn is always above it. */
+  turns: Record<string, number>;
 }
 
 export type BgToContent =
   | ContentInit
   | { k: 'instructions'; text: string }
+  /** Highest turns used in conversations, for one the page just opened. */
+  | { k: 'turns'; turns: Record<string, number> }
   | { k: 'send_text'; rid: string; key: string; text: string }
   | { k: 'stop_reply' }
   | { k: 'chip'; word: ChipWord };
@@ -235,7 +244,7 @@ export function unconfirmed(t: TaskView, session: string | null): boolean {
  * was too large, a message that could not be passed on. Shown in the panel
  * of its tab (or every panel when `tab` is null) until dismissed.
  */
-export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut';
+export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced';
 export interface Notice {
   id: number;
   at: number;
@@ -328,9 +337,11 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       const text = x['text'];
       const chars = x['chars'];
       if (!c || !isTurn(x['turn']) || typeof x['complete'] !== 'boolean' || !isCount(chars)) return null;
+      if (x['again'] !== undefined && x['again'] !== true) return null;
+      const again = x['again'] === true ? { again: true } : {};
       // Text over the limit is never carried; only its length is.
-      if (text === null) return chars > REPLY_MAX_CHARS ? { k: 'assistant_done', ...c, turn: x['turn'], text: null, chars, complete: x['complete'] } : null;
-      return isStr(text) ? { k: 'assistant_done', ...c, turn: x['turn'], text, chars: text.length, complete: x['complete'] } : null;
+      if (text === null) return chars > REPLY_MAX_CHARS ? { k: 'assistant_done', ...c, turn: x['turn'], text: null, chars, complete: x['complete'], ...again } : null;
+      return isStr(text) ? { k: 'assistant_done', ...c, turn: x['turn'], text, chars: text.length, complete: x['complete'], ...again } : null;
     }
     case 'delivery': {
       if (!isStr(x['rid'], 128) || !isStr(x['key'], MAX_KEY) || typeof x['ok'] !== 'boolean') return null;
@@ -390,6 +401,14 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
   }
 }
 
+/** A map of conversation key -> turn; anything else in it is left out. */
+function turnMap(x: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!isObj(x)) return out;
+  for (const [key, v] of Object.entries(x)) if (key.length <= 300 && isTurn(v)) out[key] = v;
+  return out;
+}
+
 /** Validates a message from the background worker, as seen by a content script. */
 export function parseBgToContent(x: unknown): BgToContent | null {
   if (!isObj(x)) return null;
@@ -406,8 +425,10 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       for (const [key, v] of Object.entries(reported)) if (isTurn(v)) r[key] = v;
       const e = x['expect'];
       const expect = isObj(e) && isStr(e['key'], 300) && isTurn(e['turn']) ? { key: e['key'], turn: e['turn'] } : null;
-      return { k: 'init', instructions, delivered: d, expect, reported: r };
+      return { k: 'init', instructions, delivered: d, expect, reported: r, turns: turnMap(x['turns']) };
     }
+    case 'turns':
+      return { k: 'turns', turns: turnMap(x['turns']) };
     case 'instructions':
       return isStr(x['text']) ? { k: 'instructions', text: x['text'] } : null;
     case 'send_text':
