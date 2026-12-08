@@ -101,7 +101,8 @@ skipped.
   malformed calls twice then pause; paging `fs.read` through a 40 KB
   multi-byte file; two chat tabs at once; an AI that follows the `offset`
   each `fs.list` page names through a folder of 450 files and sees every
-  entry once, and a `page` argument refused with a pointer to `offset`.
+  entry once, and a `page` argument refused as `blocked` with a pointer to
+  `offset`.
 - `03-crash`: `galamayd` hard-killed at six points of a 50-move batch and in
   the middle of a 300 MB copy, restarted on the same data folder, checked for
   consistency, undone, compared byte for byte; the browser closed and killed

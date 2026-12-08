@@ -408,9 +408,8 @@ test('fs.list lets the AI see every entry of a folder of 450 files, page by page
   await mock.enqueue(other.page, reply([{ id: 'pg', tool: 'fs.list', args: { path: d, page: 2 } }], 'The second page, please.'), 'I will use the offset.');
   await userSends(other.page, 'And the second page?');
   const refused = parseResults(await mock.waitResults(other.page, 1)).get('pg')!;
-  // Refused before it runs (`blocked`) or when it runs (`error`); either way not listed.
-  expect(['blocked', 'error']).toContain(refused.status);
+  // A bad argument is refused when the call is planned, so it never runs and nothing is listed.
+  expect(refused.status).toBe('blocked');
   expect(refused.body).toMatch(/offset/);
-  test.info().annotations.push({ type: 'page refused', description: `${refused.status}: ${refused.body.slice(0, 300)}` });
   expect(refused.body).not.toContain('photo_from_the_summer_holiday_');
 });
