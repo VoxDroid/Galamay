@@ -27,10 +27,10 @@ its own and needs no install. Run `pnpm install` once at the repository root
 if `apps/extension/node_modules` is missing, and `npx playwright install
 chromium` there if Chromium is.
 
-A full run takes about 13 to 15 minutes on a desktop. Much of it is spent
+A full run takes about 12 to 13 minutes on a desktop. Much of it is spent
 waiting out real time limits: the two minutes a pairing code lives, the
-engine's 30 second delivery wait, and the retries of the pairing capture test
-below.
+engine's 30 second delivery wait, and the 10 seconds a pairing exchange may
+run.
 
 `GALAMAY_E2E_KEEP_LOGS=1` writes each test's `galamayd` output to
 `.out/test-results/<test>/galamayd.log` even when it passes (failures always
