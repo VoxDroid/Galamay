@@ -51,6 +51,23 @@ second delivery wait, and the 10 seconds a pairing exchange may run.
 `.out/test-results/<test>/galamayd.log` even when it passes (failures always
 get one).
 
+`scripts/hands-on.ts` is not a test. It is for checking by hand what no
+suite covers: the real desktop app paired with the real extension. Run it
+with `node tests/e2e/scripts/hands-on.ts` from the repository root (build
+the extension first with `pnpm build:dev` in `apps/extension`). It starts the
+mock chat on 47690 and a visible Chromium with
+`apps/extension/dist/development`, opens the mock chat and its side panel in
+two windows, makes `%PUBLIC%\galamay-hands-on\Downloads` with about 30 small
+files, and prints `READY`. It starts no engine and never uses 47615 to
+47624; start the desktop app yourself with
+`--data-dir=%PUBLIC%\galamay-hands-on\data`. Commands go one JSON object per
+line into `%PUBLIC%\galamay-hands-on\cmd.jsonl`, one result per line comes
+back in `out.jsonl` beside it: `pair` (with `code`), `say` (`text`),
+`reply` (`calls`, `prose`), `reply_text` (`text`), `panel`, `chat`, `click`
+(`target`: `allow`, `deny`, `undo` or `stop`; `hold`: true), `shot`
+(`name`, saved in `shots`) and `quit`. The file header of the script lists
+them with examples.
+
 ## How a test runs
 
 Every test folder is made under one root, `%PUBLIC%\galamay-e2e-suite`
