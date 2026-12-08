@@ -507,4 +507,48 @@ describe('composer kinds', () => {
     await expect(res).resolves.toEqual({ ok: true });
     expect(r.expects).toEqual([1]);
   });
+
+  it('writes through input events into an editor that keeps its own model', async () => {
+    // Like ProseMirror or Lexical: takes edits from beforeinput only, ignores direct DOM writes.
+    let model = '';
+    const editor = document.createElement('div');
+    editor.id = 'editor';
+    editor.setAttribute('contenteditable', 'true');
+    const render = (): void => {
+      editor.replaceChildren(
+        ...model.split('\n').map((line) => {
+          const p = document.createElement('p');
+          p.append(line === '' ? document.createElement('br') : document.createTextNode(line));
+          return p;
+        }),
+      );
+    };
+    editor.addEventListener('beforeinput', (e) => {
+      e.preventDefault();
+      model = e.inputType.startsWith('delete') ? '' : (e.data ?? '');
+      render();
+    });
+    editor.addEventListener('input', render);
+    render();
+    document.body.append(editor);
+    const send = $('#send');
+    const fresh = send.cloneNode(true);
+    send.replaceWith(fresh);
+    const sentModels: string[] = [];
+    fresh.addEventListener('click', () => {
+      if (model.trim() === '') return;
+      sentModels.push(model);
+      addUser(model);
+      model = '';
+      render();
+    });
+    const spec: ProviderSpec = { ...mockProvider, composer: { selector: '#editor', kind: 'contenteditable' } };
+    const { a } = makeAdapter(spec);
+    adapter = a;
+    const text = '[galamay results]\n\n\n  indented line\n\u{1D11E} \u{20BB7}\n\n';
+    const res = a.send(text);
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(sentModels).toEqual([text]);
+  });
 });

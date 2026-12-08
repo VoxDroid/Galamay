@@ -20,7 +20,7 @@
  */
 import type { AdapterState } from '../shared/protocol.ts';
 import type { ProviderSpec } from '../providers/spec.ts';
-import { toMarkdown, toPlainText } from './extract.ts';
+import { readEditable, toMarkdown, toPlainText } from './extract.ts';
 import {
   InstructionGate,
   composeWithInstructions,
@@ -244,10 +244,35 @@ export class ChatAdapter {
 
   private readComposer(el: Element): string {
     if (el instanceof this.win.HTMLTextAreaElement || el instanceof this.win.HTMLInputElement) return el.value;
-    return toPlainText(el);
+    return readEditable(el);
   }
 
-  private writeComposer(el: Element, text: string): void {
+  /** A rich editor (contenteditable). Checked by attribute as well, for engines without isContentEditable. */
+  private editable(el: Element): el is HTMLElement {
+    return (
+      el instanceof this.win.HTMLElement &&
+      (el.isContentEditable || el.closest('[contenteditable]:not([contenteditable="false"])') !== null)
+    );
+  }
+
+  /** The composer now holds exactly `text` (up to surrounding whitespace). */
+  private composerHolds(text: string): boolean {
+    const el = this.one(this.spec.composer.selector);
+    return el !== null && normalize(this.readComposer(el)) === normalize(text);
+  }
+
+  /**
+   * Replaces everything in the composer with `text` (empty text clears it).
+   *
+   * Rich editors (ProseMirror, Lexical and the like) keep their own model and
+   * ignore DOM changes they did not make, so the text goes in through input
+   * events they listen to, in this order, stopping at the first one the page
+   * takes: a paste with the text as `text/plain`, then a `beforeinput`, then
+   * `execCommand`, and only as a last resort a direct DOM write. When the
+   * page takes an event, its editor may apply the change a moment later, so
+   * this waits for it instead of trying the next way (that could type twice).
+   */
+  private async writeComposer(el: Element, text: string): Promise<void> {
     if (el instanceof this.win.HTMLTextAreaElement || el instanceof this.win.HTMLInputElement) {
       el.focus();
       el.value = text;
@@ -255,30 +280,51 @@ export class ChatAdapter {
       el.dispatchEvent(new this.win.Event('change', { bubbles: true }));
       return;
     }
-    // A rich editor (contenteditable). Checked by attribute as well, for engines without isContentEditable.
-    const editable = el instanceof this.win.HTMLElement && (el.isContentEditable || el.closest('[contenteditable]:not([contenteditable="false"])') !== null);
-    if (editable) {
-      el.focus();
+    if (!this.editable(el)) return;
+    el.focus();
+    const selectAll = (): void => {
       const sel = this.win.getSelection();
-      if (sel) {
-        const range = this.doc.createRange();
-        range.selectNodeContents(el);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      // execCommand keeps rich editors (ProseMirror, Lexical) in sync with the DOM.
-      const exec: unknown = Reflect.get(this.doc, 'execCommand');
-      let done: unknown = false;
-      try {
-        if (typeof exec === 'function') done = Reflect.apply(exec, this.doc, ['insertText', false, text]);
-      } catch {
-        // fall back below
-      }
-      if (!done || normalize(this.readComposer(el)) !== normalize(text)) {
-        el.textContent = text;
-        el.dispatchEvent(new this.win.InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-      }
+      if (!sel) return;
+      const range = this.doc.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    const taken = async (ev: Event): Promise<boolean> => {
+      selectAll();
+      el.dispatchEvent(ev);
+      if (!ev.defaultPrevented) return false;
+      await this.waitFor(() => this.composerHolds(text), 1000);
+      return true;
+    };
+
+    // Some engines (and jsdom) have neither.
+    if (text !== '' && 'DataTransfer' in this.win && 'ClipboardEvent' in this.win) {
+      const data = new this.win.DataTransfer();
+      data.setData('text/plain', text);
+      if (await taken(new this.win.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))) return;
     }
+    const inputType = text === '' ? 'deleteContentBackward' : 'insertText';
+    const before = new this.win.InputEvent('beforeinput', {
+      inputType,
+      data: text === '' ? null : text,
+      bubbles: true,
+      cancelable: true,
+    });
+    if (await taken(before)) return;
+
+    selectAll();
+    const exec: unknown = Reflect.get(this.doc, 'execCommand');
+    try {
+      if (typeof exec === 'function') {
+        Reflect.apply(exec, this.doc, text === '' ? ['delete', false] : ['insertText', false, text]);
+      }
+    } catch {
+      // fall back below
+    }
+    if (this.composerHolds(text)) return;
+    el.textContent = text;
+    el.dispatchEvent(new this.win.InputEvent('input', { bubbles: true, inputType, data: text }));
   }
 
   /**
@@ -309,7 +355,7 @@ export class ChatAdapter {
     if (!composer) return { ok: false, error: 'composer_not_found' };
     if (this.readComposer(composer).trim() !== '') return { ok: false, error: 'composer_not_empty' };
 
-    this.writeComposer(composer, text);
+    await this.writeComposer(composer, text);
     const canSend = await this.waitFor(() => this.enabled(this.one(this.spec.sendButton)), 3000);
     const now = this.one(this.spec.composer.selector);
     if (!now || normalize(this.readComposer(now)) !== normalize(text)) {
@@ -318,7 +364,7 @@ export class ChatAdapter {
     }
     const btn = this.one(this.spec.sendButton);
     if (!canSend || !this.enabled(btn)) {
-      this.writeComposer(now, '');
+      await this.writeComposer(now, '');
       return { ok: false, error: 'send_button_unavailable' };
     }
     this.pendingOwnSend = text;
@@ -367,17 +413,18 @@ export class ChatAdapter {
     e.preventDefault();
     e.stopImmediatePropagation();
     const composed = composeWithInstructions(block, userText);
-    this.writeComposer(composer, composed);
     const record = this.gate.markDelivered(this.chatId());
     if (record) this.hooks.onInstructionsDelivered?.(record);
     this.lastInsertedBlock = block;
-    void this.waitFor(() => this.enabled(this.one(this.spec.sendButton)), 3000).then((ok) => {
-      const now = this.one(this.spec.composer.selector);
-      const btn = this.one(this.spec.sendButton);
-      if (!ok || !now || normalize(this.readComposer(now)) !== normalize(composed) || !this.enabled(btn)) return;
-      this.userIntentAt = Date.now();
-      btn.click();
-    });
+    void this.writeComposer(composer, composed)
+      .then(() => this.waitFor(() => this.enabled(this.one(this.spec.sendButton)), 3000))
+      .then((ok) => {
+        const now = this.one(this.spec.composer.selector);
+        const btn = this.one(this.spec.sendButton);
+        if (!ok || !now || normalize(this.readComposer(now)) !== normalize(composed) || !this.enabled(btn)) return;
+        this.userIntentAt = Date.now();
+        btn.click();
+      });
   }
 
   /** Runs after every DOM change: chat switches, new user messages, reply progress, state. */

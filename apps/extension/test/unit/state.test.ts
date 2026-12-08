@@ -6,13 +6,17 @@ import {
   applyDecision,
   applyTaskState,
   applyUndoReport,
-  dropExpiredUnreported,
+  chipWord,
   emptyState,
+  notTyped,
+  pruneSendLog,
   recordDelivered,
   reviveState,
+  sendKey,
   type TabRecord,
 } from '../../src/background/state.ts';
-import type { Card, CallPreview } from '../../src/shared/protocol.ts';
+import type { Card, CallPreview, TaskState } from '../../src/shared/protocol.ts';
+import { CHIP_WORDS } from '../../src/shared/internal.ts';
 
 const card = (id: string, status: Card['status'] = 'running'): Card => ({
   id,
@@ -95,21 +99,74 @@ describe('persistence', () => {
     const s = reviveState({
       tabs: { '5': { tab: 5, provider: 'mock', live: true, state: 'ready' }, bad: { tab: 'x' }, n: null },
       tasks: { t: { task: 't', cards: [] }, junk: { cards: 'no' } },
-      unreported: { k: { ok: true, at: 1 }, j: { ok: 'yes' } },
+      sendLog: {
+        '1:t': { tab: 5, status: 'done', ok: true, at: 1 },
+        '2:t': { tab: 5, status: 'pending', ok: false, at: 2 },
+        '3:t': { tab: 5, status: 'sent', ok: true, at: 3 },
+        '4:t': { tab: 5, status: 'done', ok: 'yes', at: 4 },
+        '5:t': { tab: 5, status: 'done', ok: false, error: 7, at: 5 },
+      },
     });
     expect(s.tabs['5']?.live).toBe(false);
     expect(Object.keys(s.tabs)).toEqual(['5']);
     expect(Object.keys(s.tasks)).toEqual(['t']);
-    expect(Object.keys(s.unreported)).toEqual(['k']);
+    expect(Object.keys(s.sendLog)).toEqual(['1:t', '2:t']);
     for (const raw of [undefined, null, 42, 'x', []]) expect(reviveState(raw)).toEqual(emptyState());
   });
+});
 
-  it('expires unreported deliveries', () => {
+describe('send log', () => {
+  it('keys a send by task and seq, never by text', () => {
+    expect(sendKey('t1', 1)).toBe('1:t1');
+    expect(sendKey('t1', 2)).not.toBe(sendKey('t1', 1));
+    expect(sendKey('a:1', 2)).not.toBe(sendKey('1', 2));
+  });
+
+  it('treats only failures that certainly typed nothing as retryable', () => {
+    for (const e of ['provider_busy', 'provider_captcha', 'composer_not_empty', 'composer_changed', 'send_button_unavailable', 'tab_not_available', 'composer_not_found']) {
+      expect(notTyped(e)).toBe(true);
+    }
+    for (const e of [undefined, 'page_left_during_send', 'not_sent', 'something_new']) expect(notTyped(e)).toBe(false);
+  });
+
+  it('stays bounded by dropping the oldest finished sends, never a pending one', () => {
     const s = emptyState();
-    s.unreported['old'] = { ok: true, at: 0 };
-    s.unreported['new'] = { ok: true, at: LIMITS.unreportedMs };
-    dropExpiredUnreported(s, LIMITS.unreportedMs + 1);
-    expect(Object.keys(s.unreported)).toEqual(['new']);
+    s.sendLog['0:old'] = { tab: 1, status: 'pending', ok: false, at: 0 };
+    for (let i = 1; i <= LIMITS.sendLog + 10; i++) s.sendLog[sendKey('t', i)] = { tab: 1, status: 'done', ok: true, at: i };
+    pruneSendLog(s);
+    expect(Object.keys(s.sendLog)).toHaveLength(LIMITS.sendLog);
+    expect(s.sendLog['0:old']).toMatchObject({ status: 'pending' });
+    expect(s.sendLog[sendKey('t', 1)]).toBeUndefined();
+    expect(s.sendLog[sendKey('t', LIMITS.sendLog + 10)]).toBeDefined();
+  });
+});
+
+describe('status chip word', () => {
+  const at = (s: ReturnType<typeof emptyState>, task: string, tab: number, state: TaskState, now: number): void =>
+    applyTaskState(s, { v: 1, id: 'x', type: 'task_state', tab, task, state }, now);
+
+  it('follows the latest task of the tab', () => {
+    const s = emptyState();
+    expect(chipWord(s, 1)).toBe('idle');
+    at(s, 'a', 1, 'running', 1);
+    expect(chipWord(s, 1)).toBe('working');
+    at(s, 'a', 1, 'waiting_approval', 2);
+    expect(chipWord(s, 1)).toBe('needs approval');
+    at(s, 'a', 1, 'paused', 3);
+    expect(chipWord(s, 1)).toBe('paused');
+    at(s, 'b', 2, 'running', 4);
+    expect(chipWord(s, 1)).toBe('paused');
+    for (const end of ['done', 'stopped', 'failed'] as const) {
+      at(s, 'a', 1, end, 5);
+      expect(chipWord(s, 1)).toBe('idle');
+    }
+  });
+
+  it('only ever yields one of the four words', () => {
+    const s = emptyState();
+    applyCards(s, { v: 1, id: '1', type: 'cards', tab: 1, task: 'secret-task', cards: [card('a')] }, 1);
+    const words = new Set<string>(CHIP_WORDS);
+    expect(words.has(chipWord(s, 1))).toBe(true);
   });
 
   it('bounds remembered instruction deliveries per tab', () => {

@@ -192,6 +192,8 @@ export interface InstructionsMsg extends Base<'instructions'> {
 export interface SendTextMsg extends Base<'send_text'> {
   tab: number;
   task: string;
+  /** From 1, one up per new text in a task; a repeat of the same text keeps its seq. */
+  seq: number;
   text: string;
 }
 export interface CardsMsg extends Base<'cards'> {

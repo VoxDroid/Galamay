@@ -24,12 +24,38 @@ export const PANEL_PORT = 'galamay-panel';
 export const GALAMAY_MARKER = '[galamay';
 export const INSTRUCTIONS_START = '[galamay instructions]';
 
+/** The only words the in-page status chip can show. Nothing else ever reaches the page. */
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused'] as const;
+export type ChipWord = (typeof CHIP_WORDS)[number];
+
+/**
+ * Send failures where the text was certainly not sent. The engine's single
+ * retry of the same `(task, seq)` may type these. Every other result
+ * (success, `not_sent`, `page_left_during_send` and anything unknown) is
+ * final: a repeat gets the same answer and nothing is typed.
+ */
+export function notTyped(error: string | undefined): boolean {
+  if (error === undefined) return false;
+  return (
+    error.startsWith('provider_') ||
+    error === 'adapter_stopped' ||
+    error === 'composer_not_found' ||
+    error === 'composer_not_empty' ||
+    error === 'composer_changed' ||
+    error === 'send_button_unavailable' ||
+    error === 'tab_not_available'
+  );
+}
+
+/** Longest key for one `(task, seq)` send. */
+const MAX_KEY = 600;
+
 const MAX_TEXT = 1024 * 1024;
 
 // ---- content script -> background ------------------------------------------
 
 export type ContentToBg =
-  | { k: 'hello'; chatId: string | null; state: AdapterState }
+  | { k: 'hello'; chatId: string | null; state: AdapterState; inflight: string[] }
   | { k: 'state'; chatId: string | null; state: AdapterState }
   | { k: 'user_message'; chatId: string | null; text: string; turn: number }
   | { k: 'expect'; chatId: string | null; turn: number }
@@ -53,7 +79,8 @@ export type BgToContent =
   | ContentInit
   | { k: 'instructions'; text: string }
   | { k: 'send_text'; rid: string; key: string; text: string }
-  | { k: 'stop_reply' };
+  | { k: 'stop_reply' }
+  | { k: 'chip'; word: ChipWord };
 
 // ---- side panel and pairing page -> background ------------------------------
 
@@ -125,9 +152,14 @@ const isTask = (x: unknown): x is string => typeof x === 'string' && x.length > 
 export function parseContentMessage(x: unknown): ContentToBg | null {
   if (!isObj(x)) return null;
   switch (x['k']) {
-    case 'hello':
+    case 'hello': {
+      const inflight = x['inflight'];
+      if (!isChatId(x['chatId']) || !isState(x['state']) || !Array.isArray(inflight) || inflight.length > 1000) return null;
+      if (!inflight.every((key) => isStr(key, MAX_KEY))) return null;
+      return { k: 'hello', chatId: x['chatId'], state: x['state'], inflight: inflight.slice() };
+    }
     case 'state':
-      return isChatId(x['chatId']) && isState(x['state']) ? { k: x['k'], chatId: x['chatId'], state: x['state'] } : null;
+      return isChatId(x['chatId']) && isState(x['state']) ? { k: 'state', chatId: x['chatId'], state: x['state'] } : null;
     case 'user_message':
       return isChatId(x['chatId']) && isStr(x['text']) && isTurn(x['turn'])
         ? { k: 'user_message', chatId: x['chatId'], text: x['text'], turn: x['turn'] }
@@ -139,7 +171,7 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
         ? { k: 'assistant_done', chatId: x['chatId'], turn: x['turn'], text: x['text'], complete: x['complete'] }
         : null;
     case 'delivery': {
-      if (!isStr(x['rid'], 128) || !isStr(x['key'], 128) || typeof x['ok'] !== 'boolean') return null;
+      if (!isStr(x['rid'], 128) || !isStr(x['key'], MAX_KEY) || typeof x['ok'] !== 'boolean') return null;
       const m: ContentToBg = { k: 'delivery', rid: x['rid'], key: x['key'], ok: x['ok'] };
       if (x['error'] !== undefined) {
         if (!isStr(x['error'], 512)) return null;
@@ -206,11 +238,15 @@ export function parseBgToContent(x: unknown): BgToContent | null {
     case 'instructions':
       return isStr(x['text']) ? { k: 'instructions', text: x['text'] } : null;
     case 'send_text':
-      return isStr(x['rid'], 128) && isStr(x['key'], 128) && isStr(x['text'])
+      return isStr(x['rid'], 128) && isStr(x['key'], MAX_KEY) && isStr(x['text'])
         ? { k: 'send_text', rid: x['rid'], key: x['key'], text: x['text'] }
         : null;
     case 'stop_reply':
       return { k: 'stop_reply' };
+    case 'chip': {
+      const word = x['word'];
+      return typeof word === 'string' && (CHIP_WORDS as readonly string[]).includes(word) ? { k: 'chip', word: word as ChipWord } : null;
+    }
     default:
       return null;
   }

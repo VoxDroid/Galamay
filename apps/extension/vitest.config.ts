@@ -13,6 +13,8 @@ export default defineConfig({
   test: {
     include: ['test/unit/**/*.test.ts', 'test/build/**/*.test.ts'],
     environment: 'node',
+    // The status chip imports its styles as strings (?inline); the tests check them.
+    css: true,
     testTimeout: 60_000,
   },
 });

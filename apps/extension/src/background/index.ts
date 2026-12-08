@@ -17,12 +17,12 @@ import {
   parsePanelMessage,
   type BgToContent,
   type BgToPanel,
+  type ChipWord,
   type ContentToBg,
   type PanelToBg,
   type Snapshot,
 } from '../shared/internal.ts';
 import type { EngineMessage } from '../shared/protocol.ts';
-import { hashText } from '../shared/hash.ts';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { PATHS } from '../manifest.ts';
 import {
@@ -31,10 +31,13 @@ import {
   applyDecision,
   applyTaskState,
   applyUndoReport,
-  dropExpiredUnreported,
+  chipWord,
   emptyState,
+  notTyped,
+  pruneSendLog,
   recordDelivered,
   reviveState,
+  sendKey,
   type PersistedState,
   type TabRecord,
 } from './state.ts';
@@ -58,8 +61,10 @@ const panelPorts = new Set<chrome.runtime.Port>();
 const closeTimers = new Map<number, ReturnType<typeof setTimeout>>();
 /** tab -> [session generation, state] last announced to the engine. */
 const announced = new Map<number, [number, string]>();
-/** Our request id for a `send_text` -> where the answer goes. */
-const sends = new Map<string, { engineId: string; gen: number; key: string; tab: number }>();
+/** Send key -> engine requests waiting for its `delivery` (with the link session they came on). */
+const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
+/** tab -> chip word last sent to it. */
+const chips = new Map<number, ChipWord>();
 /** Ids of messages we sent that may get an `error` or a report back -> task. */
 const requests = new Map<string, string>();
 
@@ -92,7 +97,6 @@ function save(): void {
   saveQueued = true;
   queueMicrotask(() => {
     saveQueued = false;
-    dropExpiredUnreported(state, Date.now());
     chrome.storage.session.set({ [STATE_KEY]: state }).catch((e: unknown) => log(`save failed: ${String(e)}`));
   });
 }
@@ -106,7 +110,17 @@ function changed(): void {
     broadcastQueued = false;
     const msg: BgToPanel = { k: 'snapshot', snapshot: snapshot() };
     for (const p of panelPorts) safePost(p, msg);
+    updateChips();
   });
+}
+
+/** Tells each chat tab the one word its status chip shows, when it changes. */
+function updateChips(): void {
+  for (const tab of contentPorts.keys()) {
+    const word = chipWord(state, tab);
+    if (chips.get(tab) === word) continue;
+    if (toTab(tab, { k: 'chip', word })) chips.set(tab, word);
+  }
 }
 
 function snapshot(): Snapshot {
@@ -227,7 +241,7 @@ function onEngine(m: EngineMessage): void {
       return;
     }
     case 'send_text':
-      onSendText(m.id, m.tab, m.task, m.text);
+      onSendText(m.id, m.tab, m.task, m.seq, m.text);
       return;
     case 'cards':
       applyCards(state, m, now);
@@ -265,35 +279,67 @@ function reply(engineId: string, ok: boolean, error?: string): void {
   link.send(error === undefined ? { type: 'delivery', re: engineId, ok } : { type: 'delivery', re: engineId, ok, error });
 }
 
-function onSendText(engineId: string, tab: number, task: string, text: string): void {
+/**
+ * The result of one `(task, seq)` is known. Answers every engine request
+ * waiting for it on the current connection, and keeps the result for
+ * repeats unless the text was certainly not sent.
+ */
+function settleSend(key: string, ok: boolean, error?: string): void {
+  const r = state.sendLog[key];
+  if (r?.status !== 'pending') return; // the first result stands
+  if (!ok && notTyped(error)) delete state.sendLog[key];
+  else {
+    r.status = 'done';
+    r.ok = ok;
+    if (error !== undefined) r.error = error;
+    r.at = Date.now();
+    pruneSendLog(state);
+  }
+  const gen = link.sessionGeneration;
+  for (const w of waiting.get(key) ?? []) if (w.gen === gen) reply(w.engineId, ok, error);
+  waiting.delete(key);
+  save();
+}
+
+function onSendText(engineId: string, tab: number, task: string, seq: number, text: string): void {
   const gen = link.sessionGeneration;
   if (!text.startsWith(GALAMAY_MARKER)) {
     reply(engineId, false, 'missing_marker');
     return;
   }
-  const key = hashText(`${tab}\u0000${task}\u0000${text}`);
-  // Same text still being typed from before a reconnect: answer this request when it finishes.
-  for (const s of sends.values()) {
-    if (s.key === key && s.gen !== gen) {
-      s.engineId = engineId;
-      s.gen = gen;
-      return;
-    }
-  }
-  // Already typed, but the answer was lost with the old connection: do not type it twice.
-  const old = state.unreported[key];
-  if (old && Date.now() - old.at <= 120_000) {
-    delete state.unreported[key];
-    save();
-    reply(engineId, old.ok, old.error);
+  const key = sendKey(task, seq);
+  const known = state.sendLog[key];
+  if (known?.status === 'done') {
+    // Typed before: answer with the earlier result, type nothing.
+    reply(engineId, known.ok, known.error);
     return;
   }
-  const rid = crypto.randomUUID();
-  if (!toTab(tab, { k: 'send_text', rid, key, text })) {
+  const list = waiting.get(key) ?? [];
+  list.push({ engineId, gen });
+  waiting.set(key, list);
+  if (known) return; // being typed now: this request gets the same answer
+  if (!contentPorts.has(tab)) {
+    waiting.delete(key);
     reply(engineId, false, 'tab_not_available');
     return;
   }
-  sends.set(rid, { engineId, gen, key, tab });
+  state.sendLog[key] = { tab, status: 'pending', ok: false, at: Date.now() };
+  pruneSendLog(state);
+  // The record must be stored before typing starts, so a worker restart cannot lose it.
+  void chrome.storage.session
+    .set({ [STATE_KEY]: state })
+    .catch((e: unknown) => log(`save failed: ${String(e)}`))
+    .then(() => {
+      if (state.sendLog[key]?.status !== 'pending') return; // settled meanwhile (the page left)
+      if (!toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text })) settleSend(key, false, 'tab_not_available');
+    });
+}
+
+/** Sends of a tab still marked pending: the page that was typing them is gone. */
+function pageLeft(tab: number, except: ReadonlySet<string> = new Set()): void {
+  for (const [key, r] of Object.entries(state.sendLog)) {
+    if (r.tab === tab && r.status === 'pending' && !except.has(key)) settleSend(key, false, 'page_left_during_send');
+  }
 }
 
 // ---- content scripts ---------------------------------------------------------
@@ -332,12 +378,9 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
   port.onDisconnect.addListener(() => {
     if (contentPorts.get(tab) !== port) return;
     contentPorts.delete(tab);
+    chips.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
-    for (const [rid, s] of sends) {
-      if (s.tab !== tab) continue;
-      sends.delete(rid);
-      if (s.gen === link.sessionGeneration) reply(s.engineId, false, 'page_left_during_send');
-    }
+    pageLeft(tab);
     // A reload reconnects within moments; only a tab that stays away is closed.
     closeTimers.set(
       tab,
@@ -379,6 +422,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     t.live = true;
     t.state = m.state;
     t.chatId = m.chatId;
+    // After a worker restart: sends this page is neither typing nor reporting were lost with an earlier page.
+    pageLeft(tab, new Set(m.inflight));
     safePost(port, {
       k: 'init',
       instructions: t.instructions,
@@ -418,23 +463,13 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       link.send({ type: 'assistant_done', tab, turn: m.turn, text: m.text, complete: m.complete }, true);
       break;
     }
-    case 'delivery': {
-      const s = sends.get(m.rid);
-      sends.delete(m.rid);
-      const current = s !== undefined && s.gen === link.sessionGeneration && link.isReady;
-      const sent =
-        current &&
-        link.send(
-          m.error === undefined
-            ? { type: 'delivery', re: s.engineId, ok: m.ok }
-            : { type: 'delivery', re: s.engineId, ok: m.ok, error: m.error },
-        ) !== null;
-      if (!sent) {
-        const u = m.error === undefined ? { ok: m.ok, at: Date.now() } : { ok: m.ok, error: m.error, at: Date.now() };
-        state.unreported[m.key] = u;
+    case 'delivery':
+      if (state.sendLog[m.key]?.tab !== tab) {
+        log(`delivery from tab ${tab} for a send it was not given`);
+        return;
       }
+      settleSend(m.key, m.ok, m.error);
       break;
-    }
     case 'instructions_delivered':
       recordDelivered(t, m.chatId, m.hash);
       break;

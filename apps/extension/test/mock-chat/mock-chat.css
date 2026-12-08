@@ -8,3 +8,5 @@ footer { border-top: 1px solid #ccc; border-bottom: none; }
 .msg pre { background: #222; color: #eee; padding: 6px; white-space: pre-wrap; }
 .banner { padding: 8px; background: #fee; }
 #composer { flex: 1; }
+#composer[data-editor="rich"] { min-height: 3em; max-height: 12em; overflow: auto; border: 1px solid #999; padding: 4px; white-space: pre-wrap; }
+#composer[data-editor="rich"] p { margin: 0; }

@@ -13,16 +13,147 @@
   const KEY = 'mockchat.v1';
   const $ = (sel) => document.querySelector(sel);
   const list = $('#messages');
-  const composer = $('#composer');
+  let composer = $('#composer');
   const sendBtn = $('#send');
   const stopBtn = $('#stop');
   const banners = $('#banners');
 
-  /** @type {{chats: Record<string, any[]>, queue: any[], banner: string|null, sent: string[], nextId: number, defaultDelay: number}} */
+  /** @type {{chats: Record<string, any[]>, queue: any[], banner: string|null, sent: string[], nextId: number, defaultDelay: number, editor?: string}} */
   let db = load();
   let timer = null;
   let stalled = false;
   let holdUntil = 0;
+
+  // ?editor=rich switches the composer to a rich editor for the rest of the tab's life.
+  const wanted = new URLSearchParams(location.search).get('editor');
+  if (wanted) {
+    db.editor = wanted === 'rich' ? 'rich' : 'textarea';
+    save();
+  }
+  const rich = db.editor === 'rich';
+
+  // ---- rich editor ------------------------------------------------------------
+  //
+  // Behaves like ProseMirror or Lexical: the text lives in `model`, the DOM is
+  // only a rendering of it. Edits arrive as `beforeinput` and `paste` events,
+  // which are cancelled and applied to the model. A DOM change that did not
+  // come through those events (a script setting textContent, execCommand,
+  // which fires no beforeinput) is not taken: the next render puts the model
+  // back. The send button looks at the model, not the DOM.
+  let model = '';
+
+  function lineStarts() {
+    const lines = model.split('\n');
+    const starts = [];
+    let at = 0;
+    for (const l of lines) {
+      starts.push(at);
+      at += l.length + 1;
+    }
+    return { lines, starts };
+  }
+
+  function renderEditor(caret) {
+    const { lines } = lineStarts();
+    composer.replaceChildren(
+      ...lines.map((line) => {
+        const p = document.createElement('p');
+        p.appendChild(line === '' ? document.createElement('br') : document.createTextNode(line));
+        return p;
+      }),
+    );
+    if (caret !== undefined && document.activeElement === composer) placeCaret(caret);
+    renderControls();
+  }
+
+  function placeCaret(offset) {
+    const { lines, starts } = lineStarts();
+    let i = lines.length - 1;
+    while (i > 0 && starts[i] > offset) i--;
+    const p = composer.childNodes[i];
+    const sel = getSelection();
+    if (!p || !sel) return;
+    const range = document.createRange();
+    const node = p.firstChild;
+    if (node && node.nodeType === 3) range.setStart(node, Math.min(offset - starts[i], node.length));
+    else range.setStart(p, 0);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function offsetOf(node, off) {
+    const { lines, starts } = lineStarts();
+    if (node === composer) return off >= lines.length ? model.length : starts[off];
+    let p = node;
+    while (p && p.parentNode !== composer) p = p.parentNode;
+    const i = p ? Array.prototype.indexOf.call(composer.childNodes, p) : -1;
+    if (i < 0 || i >= lines.length) return model.length;
+    if (node.nodeType === 3) return starts[i] + Math.min(off, lines[i].length);
+    if (node === p) return off === 0 ? starts[i] : starts[i] + lines[i].length;
+    return starts[i];
+  }
+
+  function selection() {
+    const sel = getSelection();
+    if (!sel || sel.rangeCount === 0) return [model.length, model.length];
+    const r = sel.getRangeAt(0);
+    if (!composer.contains(r.startContainer) || !composer.contains(r.endContainer)) return [model.length, model.length];
+    const a = offsetOf(r.startContainer, r.startOffset);
+    const b = offsetOf(r.endContainer, r.endOffset);
+    return [Math.min(a, b), Math.max(a, b)];
+  }
+
+  /** Replaces the selection with `insert`; with nothing selected, `dir` deletes one character back (-1) or forward (1). */
+  function edit(insert, dir = 0) {
+    let [s, e] = selection();
+    if (s === e && insert === '') {
+      if (dir < 0 && s > 0) s -= /[\uDC00-\uDFFF]/.test(model[s - 1] ?? '') && s > 1 ? 2 : 1;
+      if (dir > 0 && e < model.length) e += /[\uD800-\uDBFF]/.test(model[e] ?? '') ? 2 : 1;
+    }
+    model = model.slice(0, s) + insert + model.slice(e);
+    renderEditor(s + insert.length);
+  }
+
+  function composerText() {
+    return rich ? model : composer.value;
+  }
+
+  function clearComposer() {
+    if (rich) {
+      model = '';
+      renderEditor(0);
+    } else composer.value = '';
+  }
+
+  if (rich) {
+    const ed = document.createElement('div');
+    ed.id = 'composer';
+    ed.contentEditable = 'true';
+    ed.dataset.editor = 'rich';
+    ed.setAttribute('role', 'textbox');
+    ed.setAttribute('aria-multiline', 'true');
+    composer.replaceWith(ed);
+    composer = ed;
+    composer.addEventListener('beforeinput', (e) => {
+      e.preventDefault();
+      const t = e.inputType;
+      if (t === 'insertLineBreak' || t === 'insertParagraph') edit('\n');
+      else if (t.startsWith('insert')) {
+        const text = e.data ?? (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
+        edit(text.replace(/\r\n?/g, '\n'));
+      } else if (t === 'deleteContentBackward' || t === 'deleteWordBackward' || t === 'deleteSoftLineBackward') edit('', -1);
+      else if (t.startsWith('delete')) edit('', 1);
+    });
+    composer.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+      edit(text.replace(/\r\n?/g, '\n'));
+    });
+    // Every edit this editor takes is cancelled in beforeinput, so an input event means someone else changed the DOM.
+    composer.addEventListener('input', () => renderEditor());
+    renderEditor();
+  }
 
   function load() {
     try {
@@ -169,7 +300,7 @@
 
   function renderControls() {
     stopBtn.hidden = !generating();
-    sendBtn.disabled = composer.value.trim() === '' || generating() || Date.now() < holdUntil;
+    sendBtn.disabled = composerText().trim() === '' || generating() || Date.now() < holdUntil;
   }
 
   function renderBanner() {
@@ -248,7 +379,7 @@
   }
 
   function send() {
-    const text = composer.value;
+    const text = composerText();
     if (text.trim() === '' || generating()) return;
     let id = chatId();
     if (!id) {
@@ -258,7 +389,7 @@
     }
     messages().push({ role: 'user', text });
     db.sent.push(text);
-    composer.value = '';
+    clearComposer();
     save();
     renderAll();
     startReply();
@@ -273,9 +404,9 @@
     save();
     renderLast();
   });
-  composer.addEventListener('input', renderControls);
+  if (!rich) composer.addEventListener('input', renderControls);
   composer.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
     }
@@ -321,13 +452,23 @@
     sent() {
       return db.sent.slice();
     },
+    /** What the composer holds: the rich editor's model, or the textarea's value. */
+    composerModel() {
+      return composerText();
+    },
+    editor() {
+      return rich ? 'rich' : 'textarea';
+    },
     messages() {
       return messages().map((m) => ({ role: m.role, text: m.text, status: m.status }));
     },
     reset() {
       clearTimeout(timer);
       sessionStorage.removeItem(KEY);
+      const editor = db.editor;
       db = load();
+      if (editor) db.editor = editor;
+      save();
       history.replaceState(null, '', '/');
       renderAll();
       renderBanner();

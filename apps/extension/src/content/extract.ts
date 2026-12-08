@@ -130,6 +130,57 @@ export function toMarkdown(root: Element, ignore?: string): string {
     .replace(/\uE000(\d+)\uE000/g, (_m, i: string) => blocks[Number(i)] ?? '');
 }
 
+const EDITOR_BLOCKS = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE', 'UL', 'OL']);
+
+/**
+ * Reads a rich-text composer (contenteditable) as the plain text it holds:
+ * each block is a line, a <br> inside a block is a line break, and a <br>
+ * that ends a block only keeps an empty line open (editors put one in empty
+ * paragraphs). Nothing is trimmed: blank lines and spaces are part of the text.
+ */
+export function readEditable(root: Element): string {
+  const lines: string[] = [];
+  let cur: string | null = null;
+  // Read through a function: `walk` changes `cur`, which narrowing does not see.
+  const current = (): string | null => cur;
+  const isBlock = (n: Node): boolean => n.nodeType === 1 && EDITOR_BLOCKS.has((n as Element).tagName.toUpperCase());
+  const walk = (node: Node): void => {
+    if (node.nodeType === 3) {
+      cur = (cur ?? '') + (node.nodeValue ?? '');
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = (node as Element).tagName.toUpperCase();
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEMPLATE') return;
+    if (tag === 'BR') {
+      const parent = node.parentNode;
+      const endsBlock = node.nextSibling === null && parent !== null && parent !== root && isBlock(parent);
+      if (endsBlock) cur ??= '';
+      else {
+        lines.push(cur ?? '');
+        cur = '';
+      }
+      return;
+    }
+    if (isBlock(node)) {
+      if (cur !== null) lines.push(cur);
+      cur = null;
+      const before = lines.length;
+      node.childNodes.forEach(walk);
+      // An empty block is an empty line; a block made only of inner blocks adds none of its own.
+      const open = current();
+      if (open !== null || lines.length === before) lines.push(open ?? '');
+      cur = null;
+      return;
+    }
+    node.childNodes.forEach(walk);
+  };
+  root.childNodes.forEach(walk);
+  const last = current();
+  if (last !== null) lines.push(last);
+  return lines.join('\n');
+}
+
 export function toPlainText(root: Element, ignore?: string): string {
   if (!ignore) return root.textContent.trim();
   const out: string[] = [];

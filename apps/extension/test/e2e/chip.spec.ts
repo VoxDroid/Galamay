@@ -1,0 +1,183 @@
+/**
+ * The in-page status chip: one word, in a closed shadow root that page
+ * scripts cannot open and page styles cannot reach. Read here through the
+ * DevTools protocol, which sees closed shadow roots.
+ */
+import type { CDPSession, Page } from '@playwright/test';
+import { test, expect, pair, openChat } from './fixtures.ts';
+
+interface CdpNode {
+  nodeId: number;
+  nodeType: number;
+  nodeName: string;
+  nodeValue?: string;
+  attributes?: string[];
+  children?: CdpNode[];
+  shadowRoots?: CdpNode[];
+  shadowRootType?: string;
+}
+
+interface Chip {
+  /** Every piece of text inside the closed shadow root. */
+  text: string;
+  hostId: number;
+  labelId: number;
+}
+
+function findChip(node: CdpNode): Chip | null {
+  for (const root of node.shadowRoots ?? []) {
+    if (root.shadowRootType !== 'closed') continue;
+    let label: CdpNode | null = null;
+    const texts: string[] = [];
+    const walk = (n: CdpNode): void => {
+      if (n.nodeType === 3) texts.push(n.nodeValue ?? '');
+      const attrs = n.attributes ?? [];
+      const cls = attrs.indexOf('class');
+      if (cls >= 0 && attrs[cls + 1] === 'chip') label = n;
+      for (const c of n.children ?? []) walk(c);
+    };
+    walk(root);
+    const found = label as CdpNode | null;
+    if (found) return { text: texts.join(''), hostId: node.nodeId, labelId: found.nodeId };
+  }
+  for (const c of node.children ?? []) {
+    const r = findChip(c);
+    if (r) return r;
+  }
+  return null;
+}
+
+async function withCdp<T>(page: Page, fn: (cdp: CDPSession) => Promise<T>): Promise<T> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    return await fn(cdp);
+  } finally {
+    await cdp.detach();
+  }
+}
+
+async function readChip(page: Page): Promise<Chip | null> {
+  return withCdp(page, async (cdp) => {
+    const { root } = (await cdp.send('DOM.getDocument', { depth: -1, pierce: true })) as { root: CdpNode };
+    return findChip(root);
+  });
+}
+
+const chipText = async (page: Page): Promise<string | null> => (await readChip(page))?.text ?? null;
+
+test.describe('status chip', () => {
+  test('shows one word that follows the task state', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page, tab } = await openChat(context, engine);
+    await expect.poll(() => chipText(page)).toBe('idle');
+    const steps: Array<[string, string]> = [
+      ['running', 'working'],
+      ['waiting_approval', 'needs approval'],
+      ['paused', 'paused'],
+      ['running', 'working'],
+      ['done', 'idle'],
+    ];
+    for (const [state, word] of steps) {
+      engine.send({ type: 'task_state', tab, task: 'k1', state });
+      await expect.poll(() => chipText(page)).toBe(word);
+    }
+    // After a reload the chip comes back with the current word.
+    engine.send({ type: 'task_state', tab, task: 'k1', state: 'paused' });
+    await expect.poll(() => chipText(page)).toBe('paused');
+    await page.reload();
+    await expect.poll(() => chipText(page)).toBe('paused');
+  });
+
+  test('page scripts cannot open it and no local content reaches the page', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page, tab } = await openChat(context, engine);
+    const SECRET = 'SECRET-7Q4 C:/Users/me/Documents/taxes-2026.pdf';
+    engine.send({ type: 'task_state', tab, task: 'k2', state: 'waiting_approval' });
+    engine.send({ type: 'cards', tab, task: 'k2', cards: [{ id: 'k2:c1', call_id: 'c1', tool: 'fs.read', summary: SECRET, status: 'needs_approval', reversible: false, raw: SECRET }] });
+    engine.send({
+      type: 'approval',
+      tab,
+      task: 'k2',
+      calls: [{ call_id: 'c1', tool: 'fs.read', summary: SECRET, risk: 'write', reversible: false, reason: SECRET, effects: [{ op: 'read', path: SECRET }] }],
+    });
+    await expect.poll(() => chipText(page)).toBe('needs approval');
+
+    const probe = await page.evaluate(() => {
+      const els = Array.from(document.querySelectorAll('*'));
+      return {
+        openRoots: els.filter((e) => e.shadowRoot !== null).length,
+        hostAttrs: Array.from(document.documentElement.children)
+          .filter((e) => e.tagName === 'DIV')
+          .map((e) => e.attributes.length),
+        hostLight: Array.from(document.documentElement.children)
+          .filter((e) => e.tagName === 'DIV')
+          .map((e) => e.textContent),
+        markup: new XMLSerializer().serializeToString(document),
+        text: document.documentElement.innerText,
+      };
+    });
+    expect(probe.openRoots).toBe(0);
+    expect(probe.hostAttrs).toEqual([0]);
+    expect(probe.hostLight).toEqual(['']);
+    expect(probe.markup).not.toContain('SECRET');
+    expect(probe.markup).not.toContain('taxes');
+    expect(probe.text).not.toContain('SECRET');
+    // Inside the closed root there is the word and nothing else.
+    expect(await chipText(page)).toBe('needs approval');
+  });
+
+  test('hostile page styles cannot hide or restyle it', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page } = await openChat(context, engine);
+    await expect.poll(() => chipText(page)).toBe('idle');
+    const styleOf = (page: Page): Promise<{ host: Record<string, string>; label: Record<string, string>; width: number; height: number }> =>
+      withCdp(page, async (cdp) => {
+        const { root } = (await cdp.send('DOM.getDocument', { depth: -1, pierce: true })) as { root: CdpNode };
+        const chip = findChip(root);
+        if (!chip) throw new Error('no chip');
+        await cdp.send('CSS.enable');
+        const read = async (nodeId: number): Promise<Record<string, string>> => {
+          const { computedStyle } = (await cdp.send('CSS.getComputedStyleForNode', { nodeId })) as {
+            computedStyle: Array<{ name: string; value: string }>;
+          };
+          return Object.fromEntries(computedStyle.map((p) => [p.name, p.value]));
+        };
+        const { model } = (await cdp.send('DOM.getBoxModel', { nodeId: chip.labelId })) as { model: { width: number; height: number } };
+        return { host: await read(chip.hostId), label: await read(chip.labelId), width: model.width, height: model.height };
+      });
+    const clean = await styleOf(page);
+
+    await page.evaluate(() => {
+      const s = document.createElement('style');
+      s.textContent = [
+        'div, html > div, html > *:last-child { display: none !important; visibility: hidden !important; opacity: 0 !important;',
+        '  transform: scale(0) !important; color: rgb(255, 0, 0) !important; font-size: 40px !important;',
+        '  --color-text: rgb(255, 0, 0) !important; --space-4: 2000px !important; --font-size-small: 40px !important; }',
+        'html { color: rgb(255, 0, 0) !important; font-size: 40px !important; --color-text: rgb(255, 0, 0) !important; }',
+        '* { font-family: serif !important; }',
+      ].join('\n');
+      document.head.append(s);
+    });
+    const hostile = await styleOf(page);
+    expect(hostile.host['display']).toBe('block');
+    expect(hostile.host['visibility']).toBe('visible');
+    expect(hostile.host['opacity']).toBe('1');
+    expect(hostile.host['transform']).toBe('none');
+    for (const prop of ['color', 'font-size', 'font-family', 'right', 'bottom', 'background-color', 'display']) {
+      expect(hostile.label[prop], prop).toBe(clean.label[prop]);
+    }
+    expect(hostile.width).toBeGreaterThan(0);
+    expect(hostile.height).toBeGreaterThan(0);
+    expect(hostile.label['color']).not.toBe('rgb(255, 0, 0)');
+  });
+
+  test('a page that removes the chip gets it back', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page } = await openChat(context, engine);
+    await expect.poll(() => chipText(page)).toBe('idle');
+    await page.evaluate(() => {
+      for (const e of Array.from(document.documentElement.children)) if (e.tagName === 'DIV') e.remove();
+    });
+    await expect.poll(() => chipText(page)).toBe('idle');
+  });
+});

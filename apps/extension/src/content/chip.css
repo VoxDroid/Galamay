@@ -1,0 +1,45 @@
+/*
+ * The in-page status chip. Lives in a closed shadow root; the tokens from
+ * tokens.css are scoped to `.chip` so page styles cannot change them.
+ *
+ * Declarations on :host are !important: for important rules the shadow
+ * tree's own styles win over the page's, even over a page's !important.
+ */
+:host {
+  all: initial !important;
+  display: block !important;
+  position: fixed !important;
+  inset: 0 auto auto 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  overflow: visible !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  transform: none !important;
+  filter: none !important;
+  clip-path: none !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important;
+}
+
+.chip {
+  all: initial;
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  display: inline-block;
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-medium);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-body);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height);
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}

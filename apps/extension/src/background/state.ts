@@ -10,7 +10,7 @@ import type {
   TaskStateMsg,
   UndoReportMsg,
 } from '../shared/protocol.ts';
-import type { TaskView } from '../shared/internal.ts';
+import { notTyped, type ChipWord, type TaskView } from '../shared/internal.ts';
 
 export interface TabRecord {
   tab: number;
@@ -24,7 +24,14 @@ export interface TabRecord {
   reported: Record<string, number>;
 }
 
-export interface Unreported {
+/**
+ * One `send_text`, by `(task, seq)`. `pending` while the tab is typing it;
+ * `done` once the result is known. A done record answers every repeat of the
+ * same `(task, seq)`, so nothing is typed twice.
+ */
+export interface SendRecord {
+  tab: number;
+  status: 'pending' | 'done';
   ok: boolean;
   error?: string;
   at: number;
@@ -33,18 +40,33 @@ export interface Unreported {
 export interface PersistedState {
   tabs: Record<string, TabRecord>;
   tasks: Record<string, TaskView>;
-  unreported: Record<string, Unreported>;
+  sendLog: Record<string, SendRecord>;
 }
 
 export const LIMITS = Object.freeze({
   tasks: 50,
   cardsPerTask: 2000,
-  unreportedMs: 2 * 60_000,
+  sendLog: 500,
   deliveredPerTab: 200,
 });
 
 export function emptyState(): PersistedState {
-  return { tabs: {}, tasks: {}, unreported: {} };
+  return { tabs: {}, tasks: {}, sendLog: {} };
+}
+
+/** Key of one send in the log. `seq` is digits, so the first colon ends it. */
+export function sendKey(task: string, seq: number): string {
+  return `${seq}:${task}`;
+}
+
+export { notTyped };
+
+/** Keeps the log bounded: drops the oldest done records. Pending records stay. */
+export function pruneSendLog(s: PersistedState): void {
+  const entries = Object.entries(s.sendLog);
+  if (entries.length <= LIMITS.sendLog) return;
+  const done = entries.filter(([, r]) => r.status === 'done').sort((a, b) => a[1].at - b[1].at);
+  for (const [k] of done.slice(0, entries.length - LIMITS.sendLog)) delete s.sendLog[k];
 }
 
 /** Accepts whatever storage returned and keeps only well-formed parts. */
@@ -52,7 +74,7 @@ export function reviveState(raw: unknown): PersistedState {
   const s = emptyState();
   const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null;
   if (!isObj(raw)) return s;
-  const { tabs, tasks, unreported } = raw;
+  const { tabs, tasks, sendLog } = raw;
   if (isObj(tabs)) {
     for (const [k, t] of Object.entries(tabs)) {
       if (isObj(t) && typeof t['tab'] === 'number' && typeof t['provider'] === 'string') {
@@ -65,9 +87,18 @@ export function reviveState(raw: unknown): PersistedState {
       if (isObj(t) && typeof t['task'] === 'string' && Array.isArray(t['cards'])) s.tasks[k] = t as unknown as TaskView;
     }
   }
-  if (isObj(unreported)) {
-    for (const [k, u] of Object.entries(unreported)) {
-      if (isObj(u) && typeof u['ok'] === 'boolean' && typeof u['at'] === 'number') s.unreported[k] = u as unknown as Unreported;
+  if (isObj(sendLog)) {
+    for (const [k, r] of Object.entries(sendLog)) {
+      if (
+        isObj(r) &&
+        typeof r['tab'] === 'number' &&
+        (r['status'] === 'pending' || r['status'] === 'done') &&
+        typeof r['ok'] === 'boolean' &&
+        typeof r['at'] === 'number' &&
+        (r['error'] === undefined || typeof r['error'] === 'string')
+      ) {
+        s.sendLog[k] = r as unknown as SendRecord;
+      }
     }
   }
   return s;
@@ -137,9 +168,21 @@ export function applyDecision(s: PersistedState, task: string, callIds: string[]
   return true;
 }
 
-export function dropExpiredUnreported(s: PersistedState, now: number): void {
-  for (const [k, u] of Object.entries(s.unreported)) {
-    if (now - u.at > LIMITS.unreportedMs) delete s.unreported[k];
+/** The one word the in-page chip shows for a tab: from the tab's most recent task. */
+export function chipWord(s: PersistedState, tab: number): ChipWord {
+  let latest: TaskView | null = null;
+  for (const t of Object.values(s.tasks)) {
+    if (t.tab === tab && (latest === null || t.updatedAt >= latest.updatedAt)) latest = t;
+  }
+  switch (latest?.state) {
+    case 'running':
+      return 'working';
+    case 'waiting_approval':
+      return 'needs approval';
+    case 'paused':
+      return 'paused';
+    default:
+      return 'idle';
   }
 }
 

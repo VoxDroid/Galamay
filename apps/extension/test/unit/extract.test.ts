@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { toMarkdown, toPlainText } from '../../src/content/extract.ts';
+import { readEditable, toMarkdown, toPlainText } from '../../src/content/extract.ts';
 
 function el(build: (d: Document) => Node[]): HTMLElement {
   const root = document.createElement('div');
@@ -68,5 +68,40 @@ describe('toPlainText', () => {
     const root = el((d) => [tag(d, 'span', ['hello ']), tag(d, 'span', ['x'], 'skip'), tag(d, 'span', ['world'])]);
     expect(toPlainText(root)).toBe('hello xworld');
     expect(toPlainText(root, '.skip')).toBe('hello world');
+  });
+});
+
+describe('readEditable', () => {
+  const p = (d: Document, ...kids: Array<Node | string>): HTMLElement => tag(d, 'p', kids);
+  const br = (d: Document): HTMLElement => d.createElement('br');
+
+  it('reads one paragraph per line, empty paragraphs as blank lines', () => {
+    const root = el((d) => [p(d, '[galamay results]'), p(d, br(d)), p(d, br(d)), p(d, '  indented'), p(d, br(d))]);
+    expect(readEditable(root)).toBe('[galamay results]\n\n\n  indented\n');
+  });
+
+  it('keeps leading and trailing blank lines and spaces', () => {
+    const root = el((d) => [p(d, br(d)), p(d, ' a '), p(d, br(d)), p(d, br(d))]);
+    expect(readEditable(root)).toBe('\n a \n\n');
+  });
+
+  it('reads <br> inside a paragraph as a line break', () => {
+    const root = el((d) => [p(d, 'one', br(d), 'two'), p(d, 'three')]);
+    expect(readEditable(root)).toBe('one\ntwo\nthree');
+  });
+
+  it('reads plain text without blocks as is', () => {
+    const root = el((d) => [d.createTextNode('a'), br(d), d.createTextNode('b')]);
+    expect(readEditable(root)).toBe('a\nb');
+  });
+
+  it('does not add lines for wrapper blocks', () => {
+    const root = el((d) => [tag(d, 'ul', [tag(d, 'li', ['x']), tag(d, 'li', ['y'])])]);
+    expect(readEditable(root)).toBe('x\ny');
+  });
+
+  it('keeps characters outside the basic plane', () => {
+    const root = el((d) => [p(d, '\u{1D11E}\u{20BB7}')]);
+    expect(readEditable(root)).toBe('\u{1D11E}\u{20BB7}');
   });
 });

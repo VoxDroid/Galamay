@@ -10,7 +10,10 @@
 import { PROVIDERS } from '#providers';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { ChatAdapter } from './adapter.ts';
-import { CONTENT_PORT, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
+import { CONTENT_PORT, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
+import { StatusChip } from './chip.ts';
+
+type SendOutcome = { ok: true } | { ok: false; error: string };
 
 function extensionAlive(): boolean {
   try {
@@ -25,6 +28,11 @@ function run(spec: ProviderSpec): void {
   let retryMs = 100;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   const outbox: ContentToBg[] = [];
+  /** Send keys being typed now. */
+  const typing = new Set<string>();
+  /** Send key -> result, for this page's lifetime. */
+  const results = new Map<string, SendOutcome>();
+  const chip = new StatusChip(window);
 
   const adapter = new ChatAdapter(spec, window, {
     onState: (state) => post({ k: 'state', chatId: adapter.chatId(), state }),
@@ -64,15 +72,43 @@ function run(spec: ProviderSpec): void {
         break;
       case 'send_text': {
         const { rid, key } = m;
-        void adapter.send(m.text).then((r) =>
-          post(r.ok ? { k: 'delivery', rid, key, ok: true } : { k: 'delivery', rid, key, ok: false, error: r.error }),
-        );
+        // The background never sends a key twice; this page refuses to type one twice anyway.
+        if (typing.has(key)) return;
+        const earlier = results.get(key);
+        if (earlier) {
+          post({ k: 'delivery', rid, key, ...earlier });
+          return;
+        }
+        typing.add(key);
+        void adapter.send(m.text).then((r) => {
+          typing.delete(key);
+          const result: SendOutcome = r.ok ? { ok: true } : { ok: false, error: r.error };
+          // Only results that may have typed are final; the others may be retried.
+          if (r.ok || !notTyped(r.error)) {
+            results.set(key, result);
+            if (results.size > 200) {
+              const oldest = results.keys().next();
+              if (!oldest.done) results.delete(oldest.value);
+            }
+          }
+          post({ k: 'delivery', rid, key, ...result });
+        });
         break;
       }
       case 'stop_reply':
         adapter.stop();
         break;
+      case 'chip':
+        chip.show(m.word);
+        break;
     }
+  }
+
+  /** Sends this page is typing, or has finished but not yet reported. */
+  function inflight(): string[] {
+    const keys = new Set(typing);
+    for (const m of outbox) if (m.k === 'delivery') keys.add(m.key);
+    return [...keys].slice(0, 1000);
   }
 
   function scheduleConnect(): void {
@@ -89,6 +125,7 @@ function run(spec: ProviderSpec): void {
     if (!extensionAlive()) {
       // The extension was reloaded or removed: this copy of the script is orphaned.
       adapter.dispose();
+      chip.dispose();
       return;
     }
     let p: chrome.runtime.Port;
@@ -108,7 +145,7 @@ function run(spec: ProviderSpec): void {
       scheduleConnect();
     });
     try {
-      p.postMessage({ k: 'hello', chatId: adapter.chatId(), state: adapter.state() } satisfies ContentToBg);
+      p.postMessage({ k: 'hello', chatId: adapter.chatId(), state: adapter.state(), inflight: inflight() } satisfies ContentToBg);
       while (outbox.length > 0 && port === p) {
         const m = outbox.shift();
         if (m) p.postMessage(m);

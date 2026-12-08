@@ -207,7 +207,14 @@ function buildEngine(o: Obj): EngineMessage {
     case 'instructions':
       return { ...base, type, tab: tab(o, p), text: str(o, 'text', p, 1, LIMITS.longTextMax) };
     case 'send_text':
-      return { ...base, type, tab: tab(o, p), task: task(o, p), text: str(o, 'text', p, 1, LIMITS.longTextMax) };
+      return {
+        ...base,
+        type,
+        tab: tab(o, p),
+        task: task(o, p),
+        seq: int(o, 'seq', p, 1),
+        text: str(o, 'text', p, 1, LIMITS.longTextMax),
+      };
     case 'cards':
       return {
         ...base,

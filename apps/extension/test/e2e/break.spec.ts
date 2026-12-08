@@ -89,7 +89,7 @@ test.describe('break it', () => {
     engine.sendRaw(JSON.stringify({ v: 1, id: 'w4', type: 'self_destruct', tab }));
     engine.sendRaw(JSON.stringify({ v: 1, id: 'w5', type: 'task_state', tab, task: 'g', state: 'exploded' }));
     engine.sendRaw(JSON.stringify([1, 2, 3]));
-    engine.sendRaw(JSON.stringify({ v: 1, id: 'w6', type: 'send_text', tab, task: 'g', text: 42 }));
+    engine.sendRaw(JSON.stringify({ v: 1, id: 'w6', type: 'send_text', tab, task: 'g', seq: 1, text: 42 }));
     await expect(panel.getByTestId('dropped')).toHaveText('Ignored 11 invalid messages from the app.');
     await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
     expect(engine.all('delivery')).toHaveLength(0);
@@ -98,10 +98,10 @@ test.describe('break it', () => {
     engine.send({ type: 'cards', tab, task: 'g', cards: [{ id: 'ok', call_id: 'c', tool: 'fs.list', summary: 'fine', status: 'done', reversible: false }] });
     await expect(panel.getByTestId('card')).toHaveCount(1);
     // A send_text for a tab with no chat is answered, not typed anywhere.
-    const id = engine.send({ type: 'send_text', tab: 999999, task: 'g', text: '[galamay results]\nx' });
+    const id = engine.send({ type: 'send_text', tab: 999999, task: 'g', seq: 1, text: '[galamay results]\nx' });
     expect((await engine.waitFor('delivery', (m) => m.re === id)).error).toBe('tab_not_available');
     // Text without the Galamay marker is refused.
-    const id2 = engine.send({ type: 'send_text', tab, task: 'g', text: 'plain text pretending to be the user' });
+    const id2 = engine.send({ type: 'send_text', tab, task: 'g', seq: 2, text: 'plain text pretending to be the user' });
     expect((await engine.waitFor('delivery', (m) => m.re === id2)).error).toBe('missing_marker');
   });
 
@@ -154,7 +154,7 @@ test.describe('break it', () => {
     await expect(panelA.getByTestId('card-summary')).toHaveText(['card for A']);
     await expect(panelB.getByTestId('card-summary')).toHaveText(['card for B']);
 
-    const id = engine.send({ type: 'send_text', tab: b.tab, task: 'tb', text: '[galamay results]\nonly for B' });
+    const id = engine.send({ type: 'send_text', tab: b.tab, task: 'tb', seq: 1, text: '[galamay results]\nonly for B' });
     expect((await engine.waitFor('delivery', (m) => m.re === id)).ok).toBe(true);
     expect(await sent(b.page)).toContain('[galamay results]\nonly for B');
     expect(await sent(a.page)).not.toContain('[galamay results]\nonly for B');
@@ -199,7 +199,7 @@ test.describe('break it', () => {
     expect((await engine.waitFor('decision', () => true, 10_000, before)).call_ids).toEqual(['c1']);
 
     // The chat tab still works end to end, and the instruction block is not repeated.
-    const id = engine.send({ type: 'send_text', tab, task: 's1', text: '[galamay results]\nafter restart' });
+    const id = engine.send({ type: 'send_text', tab, task: 's1', seq: 1, text: '[galamay results]\nafter restart' });
     expect((await engine.waitFor('delivery', (m) => m.re === id)).ok).toBe(true);
     await engine.waitFor('assistant_done', (m) => m.turn === 2);
     await userSends(page, 'and again');
@@ -272,7 +272,7 @@ test.describe('break it', () => {
     const { page, tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
     const evil = '[galamay results]\n<script>window.__pwned = 1</script><img src=x onerror="window.__pwned = 2"><b>bold?</b> & &amp; "quotes"';
-    const id = engine.send({ type: 'send_text', tab, task: 'x1', text: evil });
+    const id = engine.send({ type: 'send_text', tab, task: 'x1', seq: 1, text: evil });
     expect((await engine.waitFor('delivery', (m) => m.re === id)).ok).toBe(true);
     expect((await sent(page)).at(-1)).toBe(evil);
     await expect(page.locator('[data-role="user"]').last()).toHaveText(evil);
@@ -280,7 +280,7 @@ test.describe('break it', () => {
     await engine.waitFor('assistant_done', (m) => m.turn === 1);
 
     const huge = `[galamay results]\n${'0123456789'.repeat(60_000)}`;
-    const id2 = engine.send({ type: 'send_text', tab, task: 'x1', text: huge });
+    const id2 = engine.send({ type: 'send_text', tab, task: 'x1', seq: 2, text: huge });
     expect((await engine.waitFor('delivery', (m) => m.re === id2, 30_000)).ok).toBe(true);
     expect((await sent(page)).at(-1)?.length).toBe(huge.length);
 
@@ -320,7 +320,7 @@ test.describe('break it', () => {
     const { page, tab } = await openChat(context, engine);
     await page.locator('#composer').click();
     await page.keyboard.insertText('my unfinished draft');
-    const id = engine.send({ type: 'send_text', tab, task: 'y1', text: '[galamay results]\nresults' });
+    const id = engine.send({ type: 'send_text', tab, task: 'y1', seq: 1, text: '[galamay results]\nresults' });
     const d = await engine.waitFor('delivery', (m) => m.re === id);
     expect(d).toMatchObject({ ok: false, error: 'composer_not_empty' });
     await expect(page.locator('#composer')).toHaveValue('my unfinished draft');
@@ -332,7 +332,7 @@ test.describe('break it', () => {
     await enqueue(page, { text: 'slow reply '.repeat(20), chunks: 20, delayMs: 100 });
     await userSends(page, 'another');
     await expect(page.locator('#stop')).toBeVisible();
-    const id2 = engine.send({ type: 'send_text', tab, task: 'y1', text: '[galamay results]\nlate' });
+    const id2 = engine.send({ type: 'send_text', tab, task: 'y1', seq: 2, text: '[galamay results]\nlate' });
     expect((await engine.waitFor('delivery', (m) => m.re === id2)).error).toBe('provider_busy');
   });
 
@@ -341,7 +341,7 @@ test.describe('break it', () => {
     const { page, tab } = await openChat(context, engine);
     const text = '[galamay results]\nresult that must be typed once';
     await page.evaluate(() => (window as unknown as { mockChat: { holdSendButton(ms: number): void } }).mockChat.holdSendButton(800));
-    engine.send({ type: 'send_text', tab, task: 'r1', text });
+    engine.send({ type: 'send_text', tab, task: 'r1', seq: 1, text });
     await page.waitForTimeout(150);
     await engine.stop(); // the answer to this send_text is lost with the connection
     await expect.poll(() => sent(page)).toContain(text);
@@ -350,7 +350,7 @@ test.describe('break it', () => {
     await engine.start();
     await engine.waitFor('hello', () => true, 30_000, before);
     // The engine does not know whether it went out, so it asks again.
-    const again = engine.send({ type: 'send_text', tab, task: 'r1', text });
+    const again = engine.send({ type: 'send_text', tab, task: 'r1', seq: 1, text });
     expect(await engine.waitFor('delivery', (m) => m.re === again)).toMatchObject({ ok: true });
     await page.waitForTimeout(500);
     expect((await sent(page)).filter((t) => t === text)).toHaveLength(1);
@@ -361,14 +361,14 @@ test.describe('break it', () => {
     const { page, tab } = await openChat(context, engine);
     const text = '[galamay results]\nslow page result';
     await page.evaluate(() => (window as unknown as { mockChat: { holdSendButton(ms: number): void } }).mockChat.holdSendButton(2500));
-    engine.send({ type: 'send_text', tab, task: 'r2', text });
+    engine.send({ type: 'send_text', tab, task: 'r2', seq: 1, text });
     await page.waitForTimeout(150);
     await engine.stop();
     const before = engine.mark();
     await engine.start();
     await engine.waitFor('hello', () => true, 30_000, before);
     expect(await sent(page)).not.toContain(text); // still waiting for the send button
-    const again = engine.send({ type: 'send_text', tab, task: 'r2', text });
+    const again = engine.send({ type: 'send_text', tab, task: 'r2', seq: 1, text });
     expect(await engine.waitFor('delivery', (m) => m.re === again)).toMatchObject({ ok: true });
     await page.waitForTimeout(500);
     expect((await sent(page)).filter((t) => t === text)).toHaveLength(1);

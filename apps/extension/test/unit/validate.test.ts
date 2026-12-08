@@ -37,7 +37,7 @@ const GOOD_ENGINE: Record<string, Record<string, unknown>> = {
   paired: env('paired', { re: 'x1', token: 'tok_abc' }),
   welcome: env('welcome', { re: 'x2', app_version: '1.2.3' }),
   instructions: env('instructions', { tab: 12, text: '[galamay instructions]\n…\n[/galamay instructions]' }),
-  send_text: env('send_text', { tab: 12, task: 't1', text: '[galamay results]\n…' }),
+  send_text: env('send_text', { tab: 12, task: 't1', seq: 1, text: '[galamay results]\n…' }),
   cards: env('cards', { tab: 12, task: 't1', cards: [card] }),
   approval: env('approval', { tab: 12, task: 't1', calls: [call] }),
   task_state: env('task_state', { tab: 12, task: 't1', state: 'paused', reason: 'Captcha' }),
@@ -68,6 +68,10 @@ const BAD_ENGINE: Record<string, Array<[string, Record<string, unknown>]>> = {
     ['no task', { task: undefined }],
     ['task wrong type', { task: 7 }],
     ['text wrong type', { text: ['a'] }],
+    ['no seq', { seq: undefined }],
+    ['seq zero', { seq: 0 }],
+    ['seq fractional', { seq: 1.5 }],
+    ['seq as string', { seq: '1' }],
   ],
   cards: [
     ['cards not array', { cards: {} }],
@@ -161,11 +165,11 @@ describe('parseEngineMessage', () => {
 
   it('ignores unknown extra fields and copies only known ones', () => {
     const r = parseEngineMessage(
-      '{"v":1,"type":"send_text","id":"a","tab":1,"task":"t","text":"[galamay] hi","extra":{"x":1},"__proto__":{"polluted":true}}',
+      '{"v":1,"type":"send_text","id":"a","tab":1,"task":"t","seq":3,"text":"[galamay] hi","extra":{"x":1},"__proto__":{"polluted":true}}',
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(Object.keys(r.value).sort()).toEqual(['id', 'tab', 'task', 'text', 'type', 'v']);
+    expect(Object.keys(r.value).sort()).toEqual(['id', 'seq', 'tab', 'task', 'text', 'type', 'v']);
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
     expect(Object.getPrototypeOf(r.value)).toBe(Object.prototype);
   });

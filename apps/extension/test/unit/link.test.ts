@@ -397,7 +397,7 @@ describe('LinkClient: incoming messages', () => {
     s.deliver({ v: 1, type: 'cards', id: 'a', tab: '1', task: 't', cards: [] });
     s.deliver({ v: 1, type: 'bogus', id: 'a' });
     s.onmessage?.({ data: new ArrayBuffer(8) });
-    s.deliver(JSON.stringify({ v: 1, type: 'send_text', id: 'z', tab: 1, task: 't', text: 'x'.repeat(1024 * 1024) }));
+    s.deliver(JSON.stringify({ v: 1, type: 'send_text', id: 'z', tab: 1, task: 't', seq: 1, text: 'x'.repeat(1024 * 1024) }));
     s.deliver({ v: 1, type: 'task_state', id: 'b', tab: 1, task: 't', state: 'running' });
     expect(t.invalid).toHaveLength(6);
     expect(t.messages.map((m) => m.type)).toEqual(['task_state']);
