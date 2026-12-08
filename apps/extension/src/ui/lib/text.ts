@@ -2,6 +2,7 @@
 import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
+import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
 import { oneLine } from './visible.ts';
 
 const retry = (ms: number): string => `Trying again in ${Math.ceil(ms / 1000)} s.`;
@@ -35,29 +36,18 @@ export function linkStatusText(s: LinkStatus): string {
     case 'disconnected':
       return `Lost the connection to the Galamay app.${foundText(s.found)} ${retry(s.retryInMs)}`;
     case 'pairing_failed':
-      return `Pairing failed: ${pairFailureText(s.reason, s.message)}`;
+      return `Pairing failed: ${pairFailureText(s.reason, s.message, s.cause)}`;
   }
 }
 
-export function pairFailureText(reason: string, message: string): string {
-  switch (reason) {
-    case 'bad_code':
-      return 'the code was not accepted. Check the code in the Galamay app and try again. After five wrong tries, or two minutes, start pairing again in the app.';
-    case 'incomplete':
-      return 'pairing did not complete, and that code may no longer work. Start a new code in the Galamay app, then type it here.';
-    case 'busy':
-      return 'the Galamay app is busy and could not take the code just now. Wait a few seconds and try the same code again.';
-    case 'pairing_closed':
-      return 'no Galamay app is waiting for a code. Start pairing again in the app, then type the new code.';
-    case 'app_not_running':
-      return 'no Galamay app answered. Start the app and try again.';
-    case 'needs_update':
-      return 'Galamay needs an update: an app of another version answered. Update the app and the extension so they match.';
-    case 'interrupted':
-      return 'Galamay was restarting and the pairing did not finish. Start pairing again in the app.';
-    default:
-      return message || 'unknown error.';
-  }
+/**
+ * The words of section 2 for a pairing that did not pair, to follow
+ * "Pairing failed:". `cause` is the engine's, for `pairing_closed`.
+ */
+export function pairFailureText(reason: PairFailure, message: string, cause?: string): string {
+  const words = pairFailureWords(reason, cause, message);
+  // After the colon the sentence goes on in lower case, except for the name.
+  return words.startsWith('Galamay') ? words : words.charAt(0).toLowerCase() + words.slice(1);
 }
 
 export function adapterStateText(s: AdapterState): string {

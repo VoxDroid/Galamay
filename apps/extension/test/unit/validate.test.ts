@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  LIMITS,
   parseEngineMessage,
   parseExtensionMessage,
   isBadVersionAnswer,
@@ -123,7 +122,6 @@ const BAD_ENGINE: Record<string, Array<[string, Record<string, unknown>]>> = {
     ['card reversible as string', { cards: [{ ...card, reversible: 'yes' }] }],
     ['detail kind unknown', { cards: [{ ...card, detail: { kind: 'html', text: '<b>' } }] }],
     ['detail items not strings', { cards: [{ ...card, detail: { kind: 'list', items: [1, 2] } }] }],
-    ['too many cards', { cards: Array.from({ length: LIMITS.cardsMax + 1 }, (_, i) => ({ ...card, id: `c${i}` })) }],
   ],
   approval: [
     ['no calls', { calls: [] }],
@@ -239,9 +237,13 @@ describe('parseEngineMessage', () => {
       { op: 'copy', from: 'C:/a', to: 'C:/b' },
       { op: 'move', from: 'C:/c', to: 'C:/d' },
     ];
-    const r = parseEngineMessage(withEffects(effects));
-    expect(r.ok, r.ok ? '' : r.error).toBe(true);
-    if (r.ok && r.value.type === 'approval') expect(r.value.calls[0]?.effects).toEqual(effects);
+    // A preview has at most 4 effects: the ops go in groups.
+    for (let i = 0; i < effects.length; i += 4) {
+      const group = effects.slice(i, i + 4);
+      const r = parseEngineMessage(withEffects(group));
+      expect(r.ok, r.ok ? '' : r.error).toBe(true);
+      if (r.ok && r.value.type === 'approval') expect(r.value.calls[0]?.effects).toEqual(group);
+    }
   });
 
   it.each([
@@ -474,5 +476,75 @@ describe('frame-size bounds (section 3)', () => {
     expect(parseEngineMessage(approval({ summary: 's'.repeat(2048), reason: 'r'.repeat(2048) })).ok).toBe(true);
     expect(parseEngineMessage(approval({ summary: 's'.repeat(2049) })).ok).toBe(false);
     expect(parseEngineMessage(approval({ reason: 'r'.repeat(2049) })).ok).toBe(false);
+  });
+
+  /** Accepts at the bound (in plain and in 4-byte characters) and refuses one character over it. */
+  function bound(name: string, make: (s: string) => unknown, max: number, min = 0): void {
+    for (const ch of ['a', '\u{1F600}']) {
+      const r = parseEngineMessage(frame(make(ch.repeat(max))));
+      expect(r.ok, `${name} at ${max} ${ch.length > 1 ? 'astral ' : ''}characters: ${r.ok ? '' : r.error}`).toBe(true);
+    }
+    expect(parseEngineMessage(frame(make('a'.repeat(max + 1)))).ok, `${name} at ${max + 1}`).toBe(false);
+    if (min > 0) expect(parseEngineMessage(frame(make(''))).ok, `${name} empty`).toBe(false);
+  }
+
+  it('holds every other text bound of the section, counted in characters', () => {
+    const cards = (c: Record<string, unknown>): Record<string, unknown> => env('cards', { tab: 1, task: 't', cards: [{ ...card, ...c }] });
+    const approval = (c: Record<string, unknown>): Record<string, unknown> => env('approval', { tab: 1, task: 't', calls: [{ ...call, ...c }] });
+    bound('id', (s) => ({ ...env('pong', { re: 'x' }), id: s }), 64, 1);
+    bound('re', (s) => env('pong', { re: s }), 64, 1);
+    bound('card id', (s) => cards({ id: s }), 108, 1);
+    bound('card call_id', (s) => cards({ call_id: s }), 32, 1);
+    bound('preview call_id', (s) => approval({ call_id: s }), 32, 1);
+    bound('detail.text', (s) => cards({ detail: { kind: 'text', text: s } }), 4000);
+    bound('raw', (s) => cards({ raw: s }), 4000);
+    bound('send_text text', (s) => env('send_text', { tab: 1, task: 't', seq: 1, text: s }), 24_000, 1);
+    bound('instructions text', (s) => env('instructions', { tab: 1, text: s }), 100_000, 1);
+    const failure = (f: Record<string, unknown>): Record<string, unknown> =>
+      env('undo_report', { re: 'x', task: 't', restored: 0, failed: [{ step: 1, path: 'C:/x', reason: 'r', ...f }] });
+    bound('undo path', (s) => failure({ path: s }), 512);
+    bound('undo reason', (s) => failure({ reason: s }), 500);
+  });
+
+  it('holds a preview to 4 effects and 15,376 characters of text together', () => {
+    const approval = (c: Record<string, unknown>): string => frame(env('approval', { tab: 1, task: 't', calls: [{ ...call, ...c }] }));
+    const move = (n: number): Record<string, string> => ({ op: 'move', from: `C:/${'f'.repeat(n)}`, to: 'C:/t' });
+    expect(parseEngineMessage(approval({ effects: [move(1), move(2), move(3), move(4)] })).ok).toBe(true);
+    expect(parseEngineMessage(approval({ effects: [move(1), move(2), move(3), move(4), move(5)] })).ok).toBe(false);
+    // summary 2,048 + reason 2,048 + 20 sample entries of 512, and one effect that fills the rest exactly.
+    const sample = Array.from({ length: 20 }, (_, i) => `${String(i).padStart(2, '0')}${'s'.repeat(510)}`);
+    const base = { summary: 's'.repeat(2048), reason: 'r'.repeat(2048), contents: { ...CONTENTS, sample } };
+    const rest = 15_376 - 2048 - 2048 - 20 * 512 - 'move'.length;
+    const effect = (from: number): Record<string, string> => ({ op: 'move', from: 'f'.repeat(from), to: 't'.repeat(rest - from) });
+    const fits = parseEngineMessage(approval({ ...base, effects: [effect(512)] }));
+    expect(fits.ok, fits.ok ? '' : fits.error).toBe(true);
+    const over = { op: 'move', from: 'f'.repeat(512), to: 't'.repeat(rest - 512 + 1) };
+    expect(parseEngineMessage(approval({ ...base, effects: [over] })).ok).toBe(false);
+  });
+
+  it('refuses a message that breaks one bound as a whole, and cuts nothing', () => {
+    // One card over its bound among good ones: the whole message is refused, not the one card.
+    const r = parseEngineMessage(frame(env('cards', { tab: 1, task: 't', cards: [card, { ...card, id: 'c2', summary: 's'.repeat(2049) }, { ...card, id: 'c3' }] })));
+    expect(r.ok).toBe(false);
+    // At the bound, nothing is shortened.
+    const long = 'x'.repeat(4000);
+    const ok = parseEngineMessage(frame(env('cards', { tab: 1, task: 't', cards: [{ ...card, raw: long }] })));
+    expect(ok.ok && ok.value.type === 'cards' && ok.value.cards[0]?.raw).toBe(long);
+  });
+
+  it('keeps the cause of pairing_closed, a cause it does not know included, and nothing else carries one', () => {
+    const err = (extra: Record<string, unknown>): ReturnType<typeof parseEngineMessage> =>
+      parseEngineMessage(frame(env('error', { re: 'x3', code: 'pairing_closed', message: 'closed', ...extra })));
+    for (const cause of ['none_open', 'expired', 'replaced', 'cancelled', 'used', 'attempts', 'all_started', 'finishing', 'unfinished', 'not_yet_invented']) {
+      const r = err({ cause });
+      expect(r.ok && r.value.type === 'error' && r.value.cause, cause).toBe(cause);
+    }
+    const none = err({});
+    expect(none.ok && none.value.type === 'error' && 'cause' in none.value).toBe(false);
+    expect(err({ cause: 7 }).ok).toBe(false);
+    expect(err({ cause: '' }).ok).toBe(false);
+    expect(err({ cause: 'c'.repeat(65) }).ok).toBe(false);
+    const other = parseEngineMessage(frame(env('error', { re: 'x', code: 'bad_code', message: 'm', cause: 'expired' })));
+    expect(other.ok && other.value.type === 'error' && 'cause' in other.value).toBe(false);
   });
 });

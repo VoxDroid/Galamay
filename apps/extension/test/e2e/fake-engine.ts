@@ -116,6 +116,21 @@ export function previewOf(task: string, call: Record<string, unknown>): string {
   return createHash('sha256').update(`galamay preview v2\0${task}\0${JSON.stringify(fields)}`).digest('base64url');
 }
 
+/** The `cause` of an `error` `pairing_closed` (section 2, "Why pairing is closed"). */
+export type ClosedCause =
+  | 'none_open'
+  | 'expired'
+  | 'replaced'
+  | 'cancelled'
+  | 'used'
+  | 'attempts'
+  | 'all_started'
+  | 'finishing'
+  | 'unfinished';
+
+/** How a code ended, as the app is told (section 2, "What the desktop app is told"). */
+export type CodeEnd = 'paired' | 'unfinished' | 'attempts' | 'expired' | 'replaced' | 'cancelled';
+
 export class FakeEngine {
   readonly port: number;
   appVersion = '0.0.0-fake';
@@ -135,8 +150,19 @@ export class FakeEngine {
   dropOnShare = false;
   /** Attempts started against the open code: counted when `pair_share` is read. */
   codeAttempts = 0;
+  /** Started attempts that failed: refused share, wrong `Ta`, or connection ended before a right `Ta`. */
+  codeFailed = 0;
+  /**
+   * What a right `prove` that confirms a pending pairing does: answer
+   * `welcome` (`normal`); cut the connection before storing the key
+   * (`cut_before`) or store it and then cut (`cut_after`); give no answer
+   * without storing (`hold_before`) or after storing (`hold_after`).
+   */
+  pendingProve: 'normal' | 'cut_before' | 'cut_after' | 'hold_before' | 'hold_after' = 'normal';
   /** What the engine did with each `pair_share` and `pair_confirm`, in order, for assertions. */
   readonly pairLog: string[] = [];
+  /** How each code ended, in order: the `cause` of the app's `pairing_closed` event. */
+  readonly codeEnds: Array<CodeEnd> = [];
 
   private http: Server | null = null;
   private wss: WebSocketServer | null = null;
@@ -144,6 +170,12 @@ export class FakeEngine {
   private code: string | null = null;
   /** Increases with each new code, so an exchange can tell that its code was replaced. */
   private codeGeneration = 0;
+  /** How each code that ended did so, by generation. */
+  private readonly endedBy = new Map<number, ClosedCause>();
+  /** Section 2, "Pending pairing": the key of a right `Ta`, held for its connection only until a right `prove`. */
+  private pending: { ws: WebSocket; key: Buffer; origin: string; generation: number; timer: NodeJS.Timeout } | null = null;
+  /** Connections whose pending pairing was dropped, with how the code ended. */
+  private readonly droppedOn = new WeakMap<WebSocket, ClosedCause>();
   /** Section 2: `pair` at most 10 per second after a burst of 20. */
   private pairTokens = 20;
   private pairRefilled = Date.now();
@@ -172,6 +204,8 @@ export class FakeEngine {
 
   /** Simulates the engine dying: drops every connection and stops listening. */
   async stop(): Promise<void> {
+    // Nothing of a pending pairing survives the engine stopping.
+    this.dropPending('unfinished');
     if (this.wss) for (const c of this.wss.clients) c.terminate();
     this.client = null;
     this.wss?.close();
@@ -202,12 +236,63 @@ export class FakeEngine {
     return this.code !== null;
   }
 
-  /** Starts pairing as the desktop app would: a code valid for one use. */
+  /** Whether a pairing is pending: a right `Ta` arrived and its `prove` has not. */
+  get pairingPending(): boolean {
+    return this.pending !== null;
+  }
+
+  /** Starts pairing as the desktop app would: a code valid for one use. Voids an earlier code (`replaced`). */
   openPairing(code = String(100000 + Math.floor(Math.random() * 900000))): string {
+    if (this.pending) this.dropPending('replaced');
+    else this.endCode('replaced');
     this.code = code;
     this.codeGeneration++;
     this.codeAttempts = 0;
+    this.codeFailed = 0;
     return code;
+  }
+
+  /**
+   * Ends the open code as the app would: `cancelled` drops a pending pairing
+   * too; `expired` does not cut a pending pairing short (section 2).
+   */
+  endPairing(cause: 'expired' | 'cancelled'): void {
+    if (this.pending) {
+      if (cause === 'cancelled') this.dropPending('cancelled');
+      return;
+    }
+    this.endCode(cause);
+  }
+
+  private endCode(cause: CodeEnd): void {
+    if (this.code === null) return;
+    this.endedBy.set(this.codeGeneration, cause === 'paired' ? 'used' : cause);
+    this.codeEnds.push(cause);
+    this.code = null;
+  }
+
+  /** Drops the pending pairing: nothing is stored, and the code ends as `cause`. */
+  private dropPending(cause: 'unfinished' | 'replaced' | 'cancelled'): void {
+    const p = this.pending;
+    if (!p) return;
+    this.pending = null;
+    clearTimeout(p.timer);
+    this.droppedOn.set(p.ws, cause);
+    this.endCode(cause);
+  }
+
+  /** Why a `pair_share` or `pair_confirm` of this exchange finds its code closed, or null when it is open. */
+  private closedFor(generation: number): ClosedCause | null {
+    if (generation !== this.codeGeneration) return this.endedBy.get(generation) ?? 'replaced';
+    if (this.code === null) return this.endedBy.get(generation) ?? 'none_open';
+    return null;
+  }
+
+  /** A started attempt failed; the fifth failure voids the code. */
+  private failAttempt(generation: number): void {
+    if (generation !== this.codeGeneration || this.code === null) return;
+    this.codeFailed++;
+    if (this.codeFailed >= 5) this.endCode('attempts');
   }
 
   /** Takes one `pair` from the rate limit; false when the engine is over it. */
@@ -318,7 +403,9 @@ export class FakeEngine {
     let exchange: (EngineExchange & { generation: number }) | null = null;
     let keys: { ta: Buffer; tb: Buffer; linkKey: Buffer; generation: number } | null = null;
     let pairedOnce = false;
-    let hello: { ne: Buffer; ng: Buffer } | null = null;
+    // The attempt this connection started against a code, until it failed or got a right `Ta`.
+    let attempt: { generation: number } | null = null;
+    let hello: { ne: Buffer; ng: Buffer; key: Buffer } | null = null;
     const raw = (m: Record<string, unknown>): void => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ v: 3, id: `e${this.nextId++}`, ...m }));
     };
@@ -330,6 +417,13 @@ export class FakeEngine {
       const body: Record<string, unknown> = { type: 'error', code, message };
       if (re !== undefined) body['re'] = re;
       raw(body);
+    };
+    const closed = (re: string, cause: ClosedCause): void => {
+      raw({ type: 'error', re, code: 'pairing_closed', message: `Pairing is closed (${cause}).`, cause });
+    };
+    const failAttempt = (): void => {
+      if (attempt) this.failAttempt(attempt.generation);
+      attempt = null;
     };
     ws.on('message', (data: RawData, isBinary: boolean) => {
       if (isBinary) return close(1008);
@@ -392,7 +486,9 @@ export class FakeEngine {
             close(1013);
             return;
           }
-          if (this.code === null) return error(m.id, 'pairing_closed', 'No pairing is open.');
+          if (this.code === null) return closed(m.id, 'none_open');
+          if (this.pending) return closed(m.id, 'finishing');
+          if (this.codeAttempts >= 5) return closed(m.id, 'all_started');
           const ne = fromB64(m.nonce);
           if (!ne) return error(m.id, 'bad_message', 'nonce');
           pairing = { ne, ng: randomBytes(32), generation: this.codeGeneration };
@@ -405,13 +501,16 @@ export class FakeEngine {
           if (!p) return close(1008);
           pairedOnce = true;
           // The attempt counts as soon as the share is read, before anything is computed.
-          if (this.code === null || p.generation !== this.codeGeneration || this.codeAttempts >= 5) {
-            this.pairLog.push('share: closed');
-            error(m.id, 'pairing_closed', 'No pairing is open.');
+          const shut: ClosedCause | null =
+            this.closedFor(p.generation) ?? (this.pending ? 'finishing' : this.codeAttempts >= 5 ? 'all_started' : null);
+          if (shut !== null || this.code === null) {
+            this.pairLog.push(`share: closed ${shut ?? 'none_open'}`);
+            closed(m.id, shut ?? 'none_open');
             close(1008);
             return;
           }
           this.codeAttempts++;
+          attempt = { generation: p.generation };
           if (this.dropOnShare) {
             this.pairLog.push('share: dropped');
             ws.terminate();
@@ -421,6 +520,7 @@ export class FakeEngine {
           const k = finishExchange(x, m.share);
           if (!k) {
             this.pairLog.push('share: refused');
+            failAttempt();
             error(m.id, 'bad_message', 'The share was refused.');
             close(1008);
             return;
@@ -436,9 +536,12 @@ export class FakeEngine {
           keys = null;
           exchange = null;
           if (!k) return close(1008);
-          if (this.code === null || k.generation !== this.codeGeneration) {
-            this.pairLog.push('confirm: closed');
-            error(m.id, 'pairing_closed', 'No pairing is open.');
+          const shut = this.closedFor(k.generation);
+          if (shut !== null) {
+            // Expired, replaced, cancelled or used while this exchange ran: whatever `Ta` is.
+            this.pairLog.push(`confirm: closed ${shut}`);
+            attempt = null;
+            closed(m.id, shut);
             close(1008);
             return;
           }
@@ -446,47 +549,98 @@ export class FakeEngine {
           const right = timingSafeEqual(got, k.ta) && fromB64(m.confirm, 64) !== null;
           if (!right) {
             this.pairLog.push('confirm: wrong');
-            if (this.codeAttempts >= 5) {
-              this.code = null;
-              error(m.id, 'pairing_closed', 'Too many wrong codes.');
-            } else error(m.id, 'bad_code', 'Wrong code.');
+            failAttempt();
+            if (this.code === null) closed(m.id, 'attempts');
+            else error(m.id, 'bad_code', 'Wrong code.');
             close(1008);
             return;
           }
+          // A right `Ta`: the attempt does not fail; the pairing is pending until a right `prove`.
           this.pairLog.push('confirm: right');
-          this.code = null;
-          this.linkKey = Buffer.from(k.linkKey);
-          this.pairedOrigin = origin;
+          attempt = null;
+          this.pending = {
+            ws,
+            key: Buffer.from(k.linkKey),
+            origin,
+            generation: k.generation,
+            timer: setTimeout(() => {
+              if (this.pending?.ws === ws) this.dropPending('unfinished');
+            }, 10_000),
+          };
           raw({ type: 'paired', re: m.id, confirm: k.tb.toString('base64url') });
           return;
-        }        case 'hello': {
+        }
+        case 'hello': {
           hello = null;
-          if (this.linkKey === null) {
+          const dropped = this.droppedOn.get(ws);
+          if (dropped !== undefined) {
+            closed(m.id, dropped);
+            close(1008);
+            return;
+          }
+          // On the connection of a pending pairing, the proof is under the pending key.
+          const key = this.pending?.ws === ws ? this.pending.key : this.linkKey;
+          if (key === null) {
             error(m.id, 'not_paired', 'This app is not paired.');
             close(1008);
             return;
           }
           const ne = fromB64(m.nonce);
           if (!ne) return close(1008);
-          hello = { ne, ng: randomBytes(32) };
+          hello = { ne, ng: randomBytes(32), key };
           raw({
             type: 'challenge',
             re: m.id,
             nonce: hello.ng.toString('base64url'),
-            proof: makeProof(this.linkKey, 'galamay link engine v2', this.port, hello.ne, hello.ng).toString('base64url'),
+            proof: makeProof(key, 'galamay link engine v2', this.port, hello.ne, hello.ng).toString('base64url'),
           });
           return;
         }
         case 'prove': {
           const h = hello;
           hello = null;
-          if (!h || !this.linkKey) return close(1008);
+          const dropped = this.droppedOn.get(ws);
+          if (dropped !== undefined) {
+            closed(m.id, dropped);
+            close(1008);
+            return;
+          }
+          if (!h) return close(1008);
+          const pending = this.pending?.ws === ws ? this.pending : null;
           const got = fromB64(m.proof);
-          const want = makeProof(this.linkKey, 'galamay link extension v2', this.port, h.ne, h.ng);
+          const want = makeProof(h.key, 'galamay link extension v2', this.port, h.ne, h.ng);
           if (!got || !timingSafeEqual(got, want)) {
+            if (pending) this.dropPending('unfinished');
             error(m.id, 'unauthorized', 'Wrong proof.');
             close(1008);
             return;
+          }
+          if (pending) {
+            if (this.pendingProve === 'cut_before') {
+              this.pairLog.push('prove: cut before storing');
+              ws.terminate();
+              return;
+            }
+            if (this.pendingProve === 'hold_before') {
+              // No answer; the pending pairing is dropped when the connection ends or its 10 seconds pass.
+              this.pairLog.push('prove: held before storing');
+              return;
+            }
+            // Stores the key and the origin, replacing any earlier pairing; the code ends as used.
+            clearTimeout(pending.timer);
+            this.pending = null;
+            this.linkKey = pending.key;
+            this.pairedOrigin = pending.origin;
+            this.endCode('paired');
+            if (this.pendingProve === 'cut_after') {
+              this.pairLog.push('prove: stored, cut before welcome');
+              ws.terminate();
+              return;
+            }
+            if (this.pendingProve === 'hold_after') {
+              this.pairLog.push('prove: stored, welcome held');
+              return;
+            }
           }
           if (this.holdWelcome) return;
           // One session at a time: a newer one replaces the older.
@@ -519,6 +673,9 @@ export class FakeEngine {
     });
     ws.on('close', () => {
       if (this.client === ws) this.client = null;
+      // A started attempt without a right `Ta` fails; a pending pairing is dropped.
+      failAttempt();
+      if (this.pending?.ws === ws) this.dropPending('unfinished');
     });
   }
 

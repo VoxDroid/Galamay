@@ -100,9 +100,9 @@
           <Glyph name="done" size={16} /><span>Paired. Galamay is connected to the app.</span>
         </p>
       {:else}
-        <p class="result failed" role="alert" data-testid="pair-result" data-ok="false" data-reason={result.reason}>
+        <p class="result failed" role="alert" data-testid="pair-result" data-ok="false" data-reason={result.reason} data-cause={result.cause}>
           <Glyph name="failed" size={16} /><span class="untrusted"
-            ><span class="strong">Pairing failed:</span> <Pieces pieces={proseParts(pairFailureText(result.reason, result.message))} /></span
+            ><span class="strong">Pairing failed:</span> <Pieces pieces={proseParts(pairFailureText(result.reason, result.message, result.cause))} /></span
           >
         </p>
       {/if}

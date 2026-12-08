@@ -14,10 +14,18 @@
  *   user typed, with its own nonce and scalar, and never a second try: a
  *   program posing as the engine gets one online guess at the code and
  *   nothing it could test offline. A share the extension must refuse ends
- *   the exchange before its tag is sent.
- * - Keeps only the link key `K` (never the code). The stored pairing changes
- *   only when pairing succeeds or the user unpairs: nothing a peer says or
- *   fails to say removes it.
+ *   the exchange before its tag is sent. A port where an exchange was cut
+ *   off after the share never gets that code again.
+ * - A right tag from the engine makes the new key pending, not kept: the
+ *   session exchange runs with it at once on the same connection, and only
+ *   its `welcome` makes it the pairing. Until then an earlier pairing stays
+ *   in force. When the connection ends after `prove` and before `welcome`,
+ *   the new key is kept beside the earlier one, unconfirmed, and the next
+ *   session exchange keeps whichever key the engine's own proof shows.
+ * - Keeps only link keys (never the code). The stored pairing changes only
+ *   when a pairing ends with `welcome`, when the engine's proof settles an
+ *   unconfirmed key, or when the user unpairs: nothing a peer says or fails
+ *   to say removes it.
  * - Sends `ping` every 20 seconds once the session is open and treats a
  *   silent engine as gone. Reconnects with exponential backoff and jitter.
  * - Sends nothing about tabs, chats or tasks before `welcome`. Every outgoing
@@ -54,6 +62,7 @@ import {
   type Bytes,
 } from '../shared/auth.ts';
 import { CPaceParty } from '../shared/cpace.ts';
+import { pairFailureWords, type PairFailure } from '../shared/pairing-words.ts';
 
 /** The subset of the browser WebSocket the client uses. */
 export interface SocketLike {
@@ -69,16 +78,41 @@ export interface SocketLike {
 export type SocketFactory = (url: string) => SocketLike;
 
 /**
- * What is stored about the pairing: the link key, an old pairing from link
- * version 1 or 2 (which no engine accepts any more), or nothing.
+ * What is stored about the pairing: the link key, possibly with newer keys
+ * not yet confirmed (section 2, "Pending pairing"); only unconfirmed keys,
+ * when the pairing they came from was the first; an old pairing from link
+ * version 1 or 2 (which no engine accepts any more); or nothing.
  */
-export type StoredPairing = { kind: 'none' } | { kind: 'old' } | { kind: 'key'; key: Bytes };
+export type StoredPairing =
+  | { kind: 'none' }
+  | { kind: 'old' }
+  | { kind: 'key'; key: Bytes; unconfirmed?: readonly Bytes[] }
+  | { kind: 'unconfirmed'; unconfirmed: readonly Bytes[] };
 
 export interface PairingStore {
   load(): Promise<StoredPairing>;
-  /** Replaces whatever was stored, an old pairing included. */
+  /** Makes `key` the pairing, replacing whatever was stored: unconfirmed keys and an old pairing included. */
   save(key: Bytes): Promise<void>;
+  /**
+   * Keeps `key` beside the stored pairing, which stays in force, until a
+   * session exchange shows which of them the engine holds.
+   */
+  addUnconfirmed(key: Bytes): Promise<void>;
+  /** Forgets an unconfirmed key that the engine certainly did not keep. */
+  dropUnconfirmed(key: Bytes): Promise<void>;
   clear(): Promise<void>;
+}
+
+/** The keys a session exchange may meet: the stored one, then unconfirmed ones. */
+interface SessionKeys {
+  key: Bytes | null;
+  unconfirmed: readonly Bytes[];
+}
+
+function sessionKeys(s: StoredPairing): SessionKeys | null {
+  if (s.kind === 'key') return { key: s.key, unconfirmed: s.unconfirmed ?? [] };
+  if (s.kind === 'unconfirmed' && s.unconfirmed.length > 0) return { key: null, unconfirmed: s.unconfirmed };
+  return null;
 }
 
 export interface LinkOptions {
@@ -108,12 +142,7 @@ export interface LinkOptions {
   log?: (msg: string) => void;
 }
 
-/**
- * Why pairing failed. `incomplete`: an exchange started (a share was sent)
- * but did not end with a right tag, so the code may be used up; `busy`: an
- * engine turned the request away because it was flooded.
- */
-export type PairFailure = 'bad_code' | 'incomplete' | 'busy' | 'pairing_closed' | 'app_not_running' | 'needs_update' | 'interrupted' | 'error';
+export type { PairFailure } from '../shared/pairing-words.ts';
 
 /**
  * What the last scan found besides the paired engine: nothing at all, an
@@ -130,9 +159,19 @@ export type LinkStatus =
   | { kind: 'connected'; port: number; appVersion: string; pathStyle: PathStyle }
   | { kind: 'app_not_found'; retryInMs: number; found: Found }
   | { kind: 'disconnected'; retryInMs: number; found: Found }
-  | { kind: 'pairing_failed'; reason: PairFailure; message: string };
+  | ({ kind: 'pairing_failed' } & Failure);
 
-export type PairResult = { ok: true } | { ok: false; reason: PairFailure; message: string };
+/**
+ * Why pairing did not pair: the reason, the user's words for it (section 2),
+ * and for `pairing_closed` the engine's cause when it gave one.
+ */
+export interface Failure {
+  reason: PairFailure;
+  message: string;
+  cause?: string;
+}
+
+export type PairResult = { ok: true } | ({ ok: false } & Failure);
 
 export interface LinkEvents {
   status?: (s: LinkStatus) => void;
@@ -157,13 +196,28 @@ export function backoffDelay(attempt: number, baseMs: number, capMs: number, ran
   return Math.round(half + random() * half);
 }
 
+/** What a peer did that made a session scan move on, as far as the user should know. */
+type Saw = 'old_version' | 'stranger' | 'closed';
+
 /**
- * What a peer did that made the scan move on, as far as the user should
- * know. `incomplete`: a pairing exchange that got as far as the share and
- * then failed; `refused`: an engine refused the tag (`bad_code`, or
- * `pairing_closed` after `pair_confirm`).
+ * What one port's pairing exchange left for the user (section 2, "If no
+ * port pairs"). `incomplete`: the exchange ended after the share without an
+ * answer, or after a right `paired` without `welcome`; `closed`: the engine
+ * answered `pairing_closed`, to `pair` or to an attempt, with its cause.
  */
-type Saw = 'old_version' | 'stranger' | 'closed' | 'refused' | 'busy' | 'incomplete';
+type PairNote =
+  | { kind: 'incomplete' }
+  | { kind: 'bad_code' }
+  | { kind: 'closed'; at: 'pair' | 'attempt'; cause: string | undefined }
+  | { kind: 'busy' }
+  | { kind: 'old_version' }
+  | { kind: 'nothing' };
+
+const INCOMPLETE: PairNote = { kind: 'incomplete' };
+const NOTHING: PairNote = { kind: 'nothing' };
+
+/** How long the ports a code was spent on are remembered: longer than any code lives (120 seconds). */
+const SPENT_KEEP_MS = 5 * 60_000;
 
 type Item =
   | { kind: 'message'; m: EngineMessage }
@@ -232,10 +286,31 @@ type SessionOutcome =
   | { kind: 'next'; why: string; saw?: Saw }
   | { kind: 'superseded' };
 
-type PairOutcome = { kind: 'paired'; key: Bytes } | { kind: 'next'; why: string; saw?: Saw } | { kind: 'superseded' };
+/**
+ * One port's pairing exchange. `spent`: the exchange went far enough that
+ * this code is never sent to this port again (section 2, the answer table).
+ */
+type PairOutcome =
+  | { kind: 'paired'; key: Bytes }
+  | { kind: 'next'; why: string; note: PairNote; spent: boolean }
+  | { kind: 'superseded' };
+
+/** The session exchange with a new key right after `paired` (section 2, pairing steps 8 and 9). */
+type ConfirmOutcome =
+  | { kind: 'welcome'; appVersion: string; pathStyle: PathStyle }
+  | { kind: 'failed'; why: string; error?: string }
+  | { kind: 'superseded' };
 
 const next = (why: string, saw?: Saw): { kind: 'next'; why: string; saw?: Saw } =>
   saw === undefined ? { kind: 'next', why } : { kind: 'next', why, saw };
+
+const passOn = (why: string, note: PairNote, spent = false): PairOutcome => ({ kind: 'next', why, note, spent });
+const failed = (why: string): ConfirmOutcome => ({ kind: 'failed', why });
+
+function failure(reason: PairFailure, cause?: string): Failure {
+  const message = pairFailureWords(reason, cause);
+  return cause === undefined ? { reason, message } : { reason, message, cause };
+}
 
 function foundFrom(seen: ReadonlySet<Saw>): Found {
   if (seen.has('old_version')) return 'needs_update';
@@ -261,6 +336,12 @@ export class LinkClient {
   private stopped = false;
   private currentStatus: LinkStatus = { kind: 'not_paired' };
   private everConnected = false;
+  /**
+   * For each code the user typed lately, the ports it must never be sent to
+   * again and what their exchange left for the user. Kept in memory only:
+   * no code is ever stored.
+   */
+  private readonly spentCodes = new Map<string, { until: number; ports: Map<number, PairNote> }>();
 
   constructor(options: LinkOptions, events: LinkEvents = {}) {
     this.o = {
@@ -322,7 +403,8 @@ export class LinkClient {
     if (this.isReady) return;
     if (this.retryTimer !== null) return; // a retry is already scheduled
     const stored = await this.o.pairing.load();
-    if (stored.kind !== 'key') {
+    const keys = sessionKeys(stored);
+    if (keys === null) {
       if (this.currentStatus.kind !== 'pairing_failed') {
         this.setStatus(stored.kind === 'old' ? { kind: 'old_pairing' } : { kind: 'not_paired' });
       }
@@ -330,7 +412,7 @@ export class LinkClient {
     }
     // Read again: the load above gave other calls a turn.
     if (this.busy()) return;
-    this.running = this.scan({ kind: 'session', key: stored.key }).finally(() => {
+    this.running = this.scan({ kind: 'session', keys }).finally(() => {
       this.running = null;
     });
     return this.running;
@@ -527,8 +609,14 @@ export class LinkClient {
   /**
    * The session exchange (section 2, "Session"). The engine's proof is
    * checked before anything else is sent; a wrong one ends it at once.
+   *
+   * With unconfirmed keys (section 2, "Pending pairing") the engine's proof
+   * is checked against each key: the one it is right under is the key the
+   * engine holds. That key becomes the pairing and the others are dropped,
+   * before anything is sent. A proof that is right under no key settles
+   * nothing.
    */
-  private async session(socket: SocketLike, reader: Reader, port: number, key: Bytes): Promise<SessionOutcome> {
+  private async session(socket: SocketLike, reader: Reader, port: number, keys: SessionKeys): Promise<SessionOutcome> {
     const ne = this.o.nonce();
     const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
     if (helloId === null) return next('could not send');
@@ -540,9 +628,22 @@ export class LinkClient {
     const ng = decodeB64(challenge.nonce);
     // A nonce sent back as the engine's own is a reflection, never an engine.
     if (ng === null || sameBytes(ng, ne)) return next('reflected nonce', 'stranger');
-    const right = await verifyProof(key, LABELS.linkEngine, port, ne, ng, challenge.proof);
+    let key: Bytes | null = null;
+    // Every key is checked, whichever is right.
+    for (const k of keys.key ? [keys.key, ...keys.unconfirmed] : keys.unconfirmed) {
+      if ((await verifyProof(k, LABELS.linkEngine, port, ne, ng, challenge.proof)) && key === null) key = k;
+    }
     if (this.socket !== socket) return { kind: 'superseded' };
-    if (!right) return next('wrong engine proof', 'stranger');
+    if (key === null) return next('wrong engine proof', 'stranger');
+    if (keys.unconfirmed.length > 0) {
+      try {
+        await this.o.pairing.save(key);
+        this.o.log(key === keys.key ? 'the engine holds the earlier key: unconfirmed keys dropped' : 'the engine holds the newer key: it is now the pairing');
+      } catch (e) {
+        this.o.log(`could not settle the unconfirmed keys: ${String(e)}`);
+      }
+      if (this.socket !== socket) return { kind: 'superseded' };
+    }
     const mine = await proof(key, LABELS.linkExtension, port, ne, ng);
     if (this.socket !== socket) return { kind: 'superseded' };
     const proveId = this.write(socket, { type: 'prove', proof: encodeB64(mine) });
@@ -566,50 +667,162 @@ export class LinkClient {
   private async pairOn(socket: SocketLike, reader: Reader, port: number, code: string): Promise<PairOutcome> {
     const ne = this.o.nonce();
     const pairId = this.write(socket, { type: 'pair', nonce: encodeB64(ne) });
-    if (pairId === null) return next('could not send');
+    if (pairId === null) return passOn('could not send', NOTHING);
     const challenge = await this.answer(reader, pairId);
     if (this.socket !== socket) return { kind: 'superseded' };
-    if (!('type' in challenge)) return next(challenge.why, challenge.saw);
+    if (!('type' in challenge)) return passOn(challenge.why, challenge.saw === 'old_version' ? { kind: 'old_version' } : NOTHING);
     if (challenge.type === 'error') {
-      const saw = challenge.code === 'pairing_closed' ? 'closed' : challenge.code === 'busy' ? 'busy' : 'stranger';
-      return next(`error ${challenge.code}`, saw);
+      const note: PairNote =
+        challenge.code === 'pairing_closed'
+          ? { kind: 'closed', at: 'pair', cause: challenge.cause }
+          : challenge.code === 'busy'
+            ? { kind: 'busy' }
+            : NOTHING;
+      return passOn(`error ${challenge.code}`, note);
     }
-    if (challenge.type !== 'pair_challenge') return next(`unexpected ${challenge.type}`, 'stranger');
+    if (challenge.type !== 'pair_challenge') return passOn(`unexpected ${challenge.type}`, NOTHING);
     const ng = decodeB64(challenge.nonce);
     // A nonce sent back as the engine's own is a reflection, never an engine.
-    if (ng === null || sameBytes(ng, ne)) return next('reflected nonce', 'stranger');
+    if (ng === null || sameBytes(ng, ne)) return passOn('reflected nonce', NOTHING);
     // A fresh scalar for this port and these nonces: nothing from another port's exchange is reused.
     const party = CPaceParty.start('extension', { code, origin: this.o.origin, port, ne, ng });
+    // From here on the engine counts an attempt: anything but a clear answer spends this code on this port.
     const shareId = this.write(socket, { type: 'pair_share', share: party.share });
-    if (shareId === null) return next('could not send', 'incomplete');
+    if (shareId === null) return passOn('could not send', INCOMPLETE, true);
     const reply = await this.answer(reader, shareId);
     if (this.socket !== socket) return { kind: 'superseded' };
-    if (!('type' in reply)) return next(`after pair_share: ${reply.why}`, 'incomplete');
-    if (reply.type === 'error') return next(`error ${reply.code} after pair_share`, 'incomplete');
-    if (reply.type !== 'pair_reply') return next(`unexpected ${reply.type}`, 'incomplete');
+    if (!('type' in reply)) return passOn(`after pair_share: ${reply.why}`, INCOMPLETE, true);
+    if (reply.type === 'error') {
+      if (reply.code === 'pairing_closed') return passOn('pairing_closed after pair_share', { kind: 'closed', at: 'attempt', cause: reply.cause });
+      return passOn(`error ${reply.code} after pair_share`, INCOMPLETE, true);
+    }
+    if (reply.type !== 'pair_reply') return passOn(`unexpected ${reply.type}`, INCOMPLETE, true);
     // Invalid, non-canonical, the identity or our own share: refused before any tag is sent.
     const keys = party.finish(reply.share);
-    if (keys === null) return next('refused share', 'incomplete');
+    if (keys === null) return passOn('refused share', INCOMPLETE, true);
     const confirmId = this.write(socket, { type: 'pair_confirm', confirm: keys.ownTag });
-    if (confirmId === null) return next('could not send', 'incomplete');
+    if (confirmId === null) return passOn('could not send', INCOMPLETE, true);
     const paired = await this.answer(reader, confirmId);
     if (this.socket !== socket) return { kind: 'superseded' };
-    if (!('type' in paired)) return next(`after pair_confirm: ${paired.why}`, 'incomplete');
+    if (!('type' in paired)) return passOn(`after pair_confirm: ${paired.why}`, INCOMPLETE, true);
     if (paired.type === 'error') {
-      const refused = paired.code === 'bad_code' || paired.code === 'pairing_closed';
-      return next(`error ${paired.code} after pair_confirm`, refused ? 'refused' : 'incomplete');
+      if (paired.code === 'bad_code') return passOn('bad_code', { kind: 'bad_code' });
+      if (paired.code === 'pairing_closed') return passOn('pairing_closed after pair_confirm', { kind: 'closed', at: 'attempt', cause: paired.cause });
+      return passOn(`error ${paired.code} after pair_confirm`, INCOMPLETE, true);
     }
-    if (paired.type !== 'paired') return next(`unexpected ${paired.type}`, 'incomplete');
-    // The engine's tag is checked in full before anything is kept; a wrong one discards the exchange.
-    if (!keys.checkPeerTag(paired.confirm)) return next('wrong engine tag in paired', 'incomplete');
+    if (paired.type !== 'paired') return passOn(`unexpected ${paired.type}`, INCOMPLETE, true);
+    // The engine's tag is checked in full before anything is used; a wrong one discards the exchange.
+    if (!keys.checkPeerTag(paired.confirm)) return passOn('wrong engine tag in paired', INCOMPLETE, true);
     return { kind: 'paired', key: keys.linkKey };
   }
-  private async scan(mode: { kind: 'session'; key: Bytes } | { kind: 'pair'; code: string }, onPair?: (r: PairResult) => void): Promise<void> {
+
+  /**
+   * Section 2, pairing steps 8 and 9: the session exchange with the new key,
+   * on the connection whose `paired` was right. The engine holds the key as
+   * pending and keeps it on a right `prove`; the extension keeps it on
+   * `welcome`. The new key is written as unconfirmed right before `prove`,
+   * so that if the connection ends between the two, the next session
+   * exchange can tell which key the engine kept; it is dropped again when
+   * the engine's answer shows it did not keep it.
+   */
+  private async confirmPairing(socket: SocketLike, reader: Reader, port: number, key: Bytes): Promise<ConfirmOutcome> {
+    const ne = this.o.nonce();
+    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
+    if (helloId === null) return failed('could not send hello');
+    const challenge = await this.answer(reader, helloId);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    if (!('type' in challenge)) return failed(`after paired: ${challenge.why}`);
+    if (challenge.type === 'error') return failed(`error ${challenge.code} after paired`);
+    if (challenge.type !== 'challenge') return failed(`unexpected ${challenge.type} after paired`);
+    const ng = decodeB64(challenge.nonce);
+    if (ng === null || sameBytes(ng, ne)) return failed('reflected nonce');
+    const right = await verifyProof(key, LABELS.linkEngine, port, ne, ng, challenge.proof);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    if (!right) return failed('challenge proof wrong under the new key');
+    const mine = await proof(key, LABELS.linkExtension, port, ne, ng);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    try {
+      await this.o.pairing.addUnconfirmed(key);
+    } catch (e) {
+      return { kind: 'failed', why: 'could not store the new key', error: `The pairing could not be stored: ${String(e)}` };
+    }
+    if (this.socket !== socket) return { kind: 'superseded' };
+    const proveId = this.write(socket, { type: 'prove', proof: encodeB64(mine) });
+    if (proveId === null) {
+      // Nothing was sent, so the engine cannot have kept the key.
+      await this.forget(key);
+      return failed('could not send prove');
+    }
+    const welcome = await this.answer(reader, proveId);
+    if (this.socket !== socket) return { kind: 'superseded' };
+    if ('type' in welcome && welcome.type === 'welcome') {
+      try {
+        await this.o.pairing.save(key);
+      } catch (e) {
+        // The key stays unconfirmed beside the earlier one; the next session exchange settles it.
+        this.o.log(`could not store the new pairing: ${String(e)}`);
+      }
+      if (this.socket !== socket) return { kind: 'superseded' };
+      return { kind: 'welcome', appVersion: welcome.app_version, pathStyle: welcome.path_style };
+    }
+    if ('type' in welcome && welcome.type === 'error' && (welcome.code === 'unauthorized' || welcome.code === 'pairing_closed')) {
+      // The engine dropped its pending pairing: it did not keep the new key.
+      await this.forget(key);
+      return failed(`error ${welcome.code} after prove`);
+    }
+    // Closed, no answer or anything else: the engine may have kept either key.
+    const why = 'type' in welcome ? `unexpected ${welcome.type === 'error' ? `error ${welcome.code}` : welcome.type}` : welcome.why;
+    return failed(`after prove: ${why}; both keys kept until the engine shows which it holds`);
+  }
+
+  private async forget(key: Bytes): Promise<void> {
+    try {
+      await this.o.pairing.dropUnconfirmed(key);
+    } catch (e) {
+      this.o.log(`could not drop an unconfirmed key: ${String(e)}`);
+    }
+  }
+
+  /** The ports `code` must not be sent to again, with what their exchange left for the user. */
+  private spentPorts(code: string): Map<number, PairNote> {
+    const now = this.o.now();
+    for (const [c, e] of this.spentCodes) if (e.until <= now) this.spentCodes.delete(c);
+    let entry = this.spentCodes.get(code);
+    if (!entry) {
+      entry = { until: now + SPENT_KEEP_MS, ports: new Map() };
+      this.spentCodes.set(code, entry);
+    }
+    return entry.ports;
+  }
+
+  /** Reports a pairing that did not pair; an earlier pairing, if any, stays in force and is looked for again. */
+  private async pairingFailed(f: Failure, onPair?: (r: PairResult) => void): Promise<void> {
+    this.setStatus({ kind: 'pairing_failed', ...f });
+    onPair?.({ ok: false, ...f });
+    const stored = await this.o.pairing.load();
+    if (sessionKeys(stored) !== null && !this.busyElsewhere()) this.scheduleRetry(foundFrom(new Set()));
+  }
+
+  /** Whether a session is open or the client was stopped; read fresh after an await. */
+  private busyElsewhere(): boolean {
+    return this.isReady || this.stopped;
+  }
+
+  private async scan(mode: { kind: 'session'; keys: SessionKeys } | { kind: 'pair'; code: string }, onPair?: (r: PairResult) => void): Promise<void> {
     if (this.stopped) return;
     if (mode.kind === 'session') this.setStatus({ kind: 'connecting' });
     const seen = new Set<Saw>();
+    const notes: PairNote[] = [];
+    const spent = mode.kind === 'pair' ? this.spentPorts(mode.code) : new Map<number, PairNote>();
     for (const port of this.o.ports) {
       if (this.halted()) return;
+      const before = spent.get(port);
+      if (before) {
+        // This code was already spent on this port: it never goes there again.
+        this.o.log(`port ${port}: this code was spent here already`);
+        notes.push(before);
+        continue;
+      }
       const socket = await this.open(port);
       if (!socket) continue;
       if (this.halted()) {
@@ -621,31 +834,33 @@ export class LinkClient {
       this.nextId = 1;
       this.lastInbound = this.o.now();
       const reader = new Reader(socket, (why) => this.events.invalid?.(why));
-      let key: Bytes;
       if (mode.kind === 'pair') {
         const out = await this.pairOn(socket, reader, port, mode.code);
         if (out.kind === 'superseded' || this.socket !== socket) return superseded(socket);
         if (out.kind === 'next') {
           this.o.log(`port ${port}: ${out.why}`);
-          if (out.saw) seen.add(out.saw);
+          notes.push(out.note);
+          if (out.spent) spent.set(port, out.note);
           this.dropSocket(1000, 'not paired here');
           continue;
         }
-        try {
-          await this.o.pairing.save(out.key);
-        } catch (e) {
-          this.dropSocket(1000, 'could not store');
-          const failure = { reason: 'error' as const, message: `The pairing could not be stored: ${String(e)}` };
-          this.setStatus({ kind: 'pairing_failed', ...failure });
-          onPair?.({ ok: false, ...failure });
+        // A right tag: the code is used up on this engine whatever happens next.
+        spent.set(port, INCOMPLETE);
+        const conf = await this.confirmPairing(socket, reader, port, out.key);
+        if (conf.kind === 'superseded' || this.socket !== socket) return superseded(socket);
+        if (conf.kind === 'welcome') {
+          this.opened(socket, reader, port, conf.appVersion, conf.pathStyle);
+          onPair?.({ ok: true });
           return;
         }
-        if (this.socket !== socket) return superseded(socket);
-        onPair?.({ ok: true });
-        key = out.key;
-      } else key = mode.key;
-      // The session exchange; after pairing it runs on the same connection.
-      const out = await this.session(socket, reader, port, key);
+        // Pairing did not complete. Stop: no other port gets this code.
+        this.o.log(`port ${port}: ${conf.why}`);
+        this.dropSocket(1000, 'pairing did not complete');
+        const f: Failure = conf.error === undefined ? failure('incomplete') : { reason: 'error', message: conf.error };
+        await this.pairingFailed(f, onPair);
+        return;
+      }
+      const out = await this.session(socket, reader, port, mode.keys);
       if (out.kind === 'superseded' || this.socket !== socket) return superseded(socket);
       if (out.kind === 'welcome') {
         this.opened(socket, reader, port, out.appVersion, out.pathStyle);
@@ -654,19 +869,9 @@ export class LinkClient {
       this.o.log(`port ${port}: ${out.why}`);
       if (out.saw) seen.add(out.saw);
       this.dropSocket(1000, 'not the paired engine');
-      if (mode.kind === 'pair') {
-        // Paired, but no session yet: look for the engine as usual.
-        this.scheduleRetry(foundFrom(seen));
-        return;
-      }
     }
     if (mode.kind === 'pair') {
-      const failure = pairFailure(seen);
-      this.setStatus({ kind: 'pairing_failed', ...failure });
-      onPair?.({ ok: false, ...failure });
-      // An earlier pairing, if any, is still good: keep looking for its engine.
-      const stored = await this.o.pairing.load();
-      if (stored.kind === 'key') this.scheduleRetry(foundFrom(new Set()));
+      await this.pairingFailed(pairFailure(notes), onPair);
       return;
     }
     this.scheduleRetry(foundFrom(seen));
@@ -774,14 +979,18 @@ function superseded(socket: SocketLike): void {
   closeQuietly(socket, 1000, 'superseded');
 }
 
-/** Section 2: what to tell the user when no port paired. */
-function pairFailure(seen: ReadonlySet<Saw>): { reason: PairFailure; message: string } {
-  if (seen.has('refused')) return { reason: 'bad_code', message: 'The code was not accepted.' };
-  if (seen.has('incomplete')) {
-    return { reason: 'incomplete', message: 'Pairing did not complete. Start a new code in the Galamay app.' };
-  }
-  if (seen.has('old_version')) return { reason: 'needs_update', message: 'Galamay needs an update.' };
-  if (seen.has('busy')) return { reason: 'busy', message: 'The Galamay app is busy.' };
-  if (seen.has('closed') || seen.has('stranger')) return { reason: 'pairing_closed', message: 'No Galamay app is waiting for a code.' };
-  return { reason: 'app_not_running', message: 'No Galamay app answered.' };
+/** Section 2, "If no port pairs": the first of these that applies. */
+function pairFailure(notes: readonly PairNote[]): Failure {
+  const has = (kind: PairNote['kind']): boolean => notes.some((n) => n.kind === kind);
+  if (has('incomplete')) return failure('incomplete');
+  if (has('bad_code')) return failure('bad_code');
+  const closed = notes.filter((n): n is Extract<PairNote, { kind: 'closed' }> => n.kind === 'closed');
+  const onAttempt = closed.find((n) => n.at === 'attempt');
+  if (onAttempt) return failure('pairing_closed', onAttempt.cause);
+  if (has('busy')) return failure('busy');
+  if (has('old_version')) return failure('needs_update');
+  // Every engine answered `pairing_closed` to `pair`, or nothing answered: an engine
+  // that gave a reason other than "no code open" says the most about the user's code.
+  const told = closed.find((n) => n.cause !== 'none_open');
+  return failure('pairing_closed', told ? told.cause : 'none_open');
 }

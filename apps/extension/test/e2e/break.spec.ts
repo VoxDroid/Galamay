@@ -16,6 +16,7 @@ import {
   pageUrl,
   INSTRUCTIONS,
 } from './fixtures.ts';
+import { SEND_TEXT_CHARS } from '../../src/shared/protocol.ts';
 
 type Mock = {
   mockChat: {
@@ -300,10 +301,21 @@ test.describe('break it', () => {
     expect(await page.evaluate(() => (window as unknown as Mock).__pwned)).toBeUndefined();
     await engine.waitFor('assistant_done', (m) => m.turn === 1);
 
-    const huge = `[galamay results]\n${'0123456789'.repeat(60_000)}`;
+    // The longest text the link allows is typed whole; one character more breaks the bound
+    // (section 3, "Limits are strict on receipt"): the message is refused as a whole, nothing
+    // is typed or cut, no delivery is sent, and the panel says a message was ignored.
+    const head = '[galamay results]\n';
+    const huge = `${head}${'0123456789'.repeat(SEND_TEXT_CHARS)}`.slice(0, SEND_TEXT_CHARS);
     const id2 = engine.send({ type: 'send_text', tab, task: 'x1', seq: 2, text: huge });
     expect((await engine.waitFor('delivery', (m) => m.re === id2, 30_000)).ok).toBe(true);
-    expect((await sent(page)).at(-1)?.length).toBe(huge.length);
+    expect((await sent(page)).at(-1)?.length).toBe(SEND_TEXT_CHARS);
+    await engine.waitFor('assistant_done', (m) => m.turn === 2);
+    const typed = (await sent(page)).length;
+    const id3 = engine.send({ type: 'send_text', tab, task: 'x1', seq: 3, text: `${huge}0` });
+    await expect(panel.getByTestId('dropped')).toHaveText('Ignored 1 invalid message from the app.');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(engine.all('delivery').some((m) => m.re === id3)).toBe(false);
+    expect(await sent(page)).toHaveLength(typed);
 
     engine.send({ type: 'cards', tab, task: 'x1', cards: [{ id: 'e', call_id: 'c1', tool: '<b>tool</b>', summary: evil, status: 'failed', reversible: false, detail: { kind: 'error', text: evil }, raw: evil }] });
     await expect(panel.getByTestId('card-summary')).toHaveText(evil);

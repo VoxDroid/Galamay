@@ -28,7 +28,7 @@ import {
   type TaskView,
 } from '../shared/internal.ts';
 import { REPLY_MAX_CHARS, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
-import { fromHex, toHex } from '../shared/auth.ts';
+import { storagePairing } from './pairing-store.ts';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { PATHS } from '../manifest.ts';
 import {
@@ -51,10 +51,6 @@ import {
 } from './state.ts';
 
 const STATE_KEY = 'galamay.state';
-/** The pairing: `{ version: 3, link_key: <64 hex digits> }`. Neither the code nor anything else from the exchange is stored. */
-const PAIRING_KEY = 'galamay.pairing';
-/** Where link version 1 kept its token. Read once, to tell the user to pair again. */
-const OLD_TOKEN_KEY = 'galamay.token';
 const WAKE_ALARM = 'galamay.wake';
 const CLOSE_GRACE_MS = 4000;
 
@@ -228,37 +224,12 @@ function createSocket(url: string): SocketLike {
 }
 
 /**
- * The stored pairing is the link key `K` alone: it is all the session
- * exchange needs. Only a successful pairing and the user's own unpair change
- * it.
+ * The stored pairing is the link key `K` (and, for a moment after a pairing
+ * whose last step was cut off, a newer key waiting to be checked): it is all
+ * the session exchange needs. Only a pairing that ends with `welcome`, the
+ * engine's own proof and the user's own unpair change it.
  */
-const pairingStore: PairingStore = {
-  load: async () => {
-    const got = await chrome.storage.local.get([PAIRING_KEY, OLD_TOKEN_KEY]);
-    const p: unknown = got[PAIRING_KEY];
-    const rec = typeof p === 'object' && p !== null ? (p as Record<string, unknown>) : null;
-    if (rec?.['version'] === 3 && typeof rec['link_key'] === 'string') {
-      const key = fromHex(rec['link_key']);
-      if (key) return { kind: 'key', key };
-    }
-    if (typeof got[OLD_TOKEN_KEY] === 'string' || (rec?.['version'] === 2 && 'link_key' in rec)) {
-      // A pairing from link version 1 (a token) or 2 (a key made from a
-      // token). No engine of version 3 accepts either, so the secret is of no
-      // use: it is removed, a marker is kept, and the user is asked to pair
-      // again.
-      await chrome.storage.local.set({ [PAIRING_KEY]: { version: rec?.['version'] === 2 ? 2 : 1 } });
-      await chrome.storage.local.remove(OLD_TOKEN_KEY);
-      return { kind: 'old' };
-    }
-    if (rec?.['version'] === 1 || rec?.['version'] === 2) return { kind: 'old' };
-    return { kind: 'none' };
-  },
-  save: async (key) => {
-    await chrome.storage.local.set({ [PAIRING_KEY]: { version: 3, link_key: toHex(key) } });
-    await chrome.storage.local.remove(OLD_TOKEN_KEY);
-  },
-  clear: () => chrome.storage.local.remove([PAIRING_KEY, OLD_TOKEN_KEY]),
-};
+const pairingStore: PairingStore = storagePairing(chrome.storage.local);
 
 const link = new LinkClient(
   {

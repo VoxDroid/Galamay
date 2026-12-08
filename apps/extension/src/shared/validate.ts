@@ -8,12 +8,22 @@
  */
 import {
   ADAPTER_STATES,
+  CALL_ID_CHARS,
+  CARD_ID_CHARS,
   CARD_PATH_CHARS,
   CARD_PATHS_MAX,
   CARD_STATUSES,
   CHAT_ID_PATTERN,
+  DETAIL_CHARS,
   DETAIL_KINDS,
   EFFECT_OPS,
+  ID_CHARS,
+  INSTRUCTIONS_CHARS,
+  NOTE_CHARS,
+  PREVIEW_EFFECTS_MAX,
+  PREVIEW_TEXT_CHARS,
+  SEND_TEXT_CHARS,
+  TOOL_CHARS,
   TWO_PATH_OPS,
   MAX_FRAME_BYTES,
   PATH_STYLES,
@@ -23,6 +33,9 @@ import {
   SAMPLE_MAX,
   SUMMARY_CHARS,
   TASK_STATES,
+  UNDO_FAILURES_MAX,
+  UNDO_PATH_CHARS,
+  UNDO_REASON_CHARS,
   type Card,
   type CardDetail,
   type CallPreview,
@@ -38,30 +51,48 @@ import { isB64Value, isTagValue } from './auth.ts';
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
-/** Limits beyond the spec that keep a hostile engine from exhausting memory. */
+/**
+ * Bounds of fields the spec does not bound itself, set so that no message
+ * within the 1 MiB frame breaks them: they keep a hostile engine from
+ * exhausting memory and never refuse a message the engine may send. The
+ * bounds the spec gives (section 3, "Frame size") are in ./protocol.ts and
+ * strict: a message that breaks any of them is refused as a whole, and
+ * nothing in it is cut to fit.
+ */
 export const LIMITS = Object.freeze({
-  idMax: 64,
   taskMax: 256,
   shortTextMax: 4096,
   longTextMax: MAX_FRAME_BYTES,
-  cardsMax: 1000,
+  /** One card takes more than 64 bytes of JSON, so a frame holds fewer. */
+  cardsMax: MAX_FRAME_BYTES / 64,
+  /** Section 4: a reply holds at most 50 calls. */
   callsMax: 50,
-  effectsMax: 10_000,
   itemsMax: 10_000,
   pathMax: 32_768,
-  undoFailuresMax: 100,
   codeMax: 64,
-  /** Section 3, "Frame size", counted in characters: a tool name, a task_state reason, an error message. */
-  toolChars: 64,
-  noteChars: 2000,
 });
 
 /** Characters as section 3 counts them (Unicode scalar values), not UTF-16 units. */
 function chars(o: Obj, key: string, path: string, min: number, max: number): string {
   // A string within `max` UTF-16 units is within `max` characters; only longer ones need counting.
-  const v = str(o, key, path, min, max * 2);
-  if (v.length > max && Array.from(v).length > max) fail(`${path}.${key}`, `must have at most ${max} characters`);
+  const v = str(o, key, path, 0, max * 2);
+  if (v.length > max && charCount(v) > max) fail(`${path}.${key}`, `must have at most ${max} characters`);
+  if (min > 0 && charCount(v) < min) fail(`${path}.${key}`, `must have at least ${min} characters`);
   return v;
+}
+
+/** The number of characters (code points) of `s`. */
+function charCount(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) i++;
+    }
+    n++;
+  }
+  return n;
 }
 
 class Invalid extends Error {}
@@ -156,8 +187,7 @@ function chat(o: Obj, p: string): string {
 function detail(v: unknown, path: string): CardDetail {
   const o = obj(v, path);
   const d: CardDetail = { kind: oneOf(o, 'kind', path, DETAIL_KINDS) };
-  const text = optStr(o, 'text', path, LIMITS.longTextMax);
-  if (text !== undefined) d.text = text;
+  if (has(o, 'text')) d.text = chars(o, 'text', path, 0, DETAIL_CHARS);
   if (has(o, 'items')) {
     d.items = arr(o, 'items', path, 0, LIMITS.itemsMax).map((item, i) => {
       if (typeof item !== 'string') fail(`${path}.items[${i}]`, 'must be a string');
@@ -170,21 +200,20 @@ function detail(v: unknown, path: string): CardDetail {
 function card(v: unknown, path: string): Card {
   const o = obj(v, path);
   const c: Card = {
-    id: str(o, 'id', path, 1, LIMITS.shortTextMax),
-    call_id: str(o, 'call_id', path, 1, LIMITS.shortTextMax),
-    tool: chars(o, 'tool', path, 1, LIMITS.toolChars),
+    id: chars(o, 'id', path, 1, CARD_ID_CHARS),
+    call_id: chars(o, 'call_id', path, 1, CALL_ID_CHARS),
+    tool: chars(o, 'tool', path, 1, TOOL_CHARS),
     summary: chars(o, 'summary', path, 0, SUMMARY_CHARS),
     status: oneOf(o, 'status', path, CARD_STATUSES),
     reversible: bool(o, 'reversible', path),
   };
   if (has(o, 'detail')) c.detail = detail(o['detail'], `${path}.detail`);
-  const raw = optStr(o, 'raw', path, LIMITS.longTextMax);
-  if (raw !== undefined) c.raw = raw;
+  if (has(o, 'raw')) c.raw = chars(o, 'raw', path, 0, DETAIL_CHARS);
   if (has(o, 'paths')) {
     const at = `${path}.paths`;
     c.paths = arr(o, 'paths', path, 0, CARD_PATHS_MAX).map((s, i) => {
       if (typeof s !== 'string' || s.length === 0) fail(`${at}[${i}]`, 'must be a path');
-      if (s.length > CARD_PATH_CHARS && Array.from(s).length > CARD_PATH_CHARS) fail(`${at}[${i}]`, `must have at most ${CARD_PATH_CHARS} characters`);
+      if (s.length > CARD_PATH_CHARS && charCount(s) > CARD_PATH_CHARS) fail(`${at}[${i}]`, `must have at most ${CARD_PATH_CHARS} characters`);
       return s;
     });
   }
@@ -227,16 +256,23 @@ function contents(v: unknown, path: string): FolderContents {
 function callPreview(v: unknown, path: string): CallPreview {
   const o = obj(v, path);
   const c: CallPreview = {
-    call_id: str(o, 'call_id', path, 1, LIMITS.shortTextMax),
-    tool: chars(o, 'tool', path, 1, LIMITS.toolChars),
+    call_id: chars(o, 'call_id', path, 1, CALL_ID_CHARS),
+    tool: chars(o, 'tool', path, 1, TOOL_CHARS),
     summary: chars(o, 'summary', path, 0, SUMMARY_CHARS),
     risk: oneOf(o, 'risk', path, RISKS),
     reversible: bool(o, 'reversible', path),
     reason: chars(o, 'reason', path, 0, SUMMARY_CHARS),
-    effects: arr(o, 'effects', path, 0, LIMITS.effectsMax).map((e, i) => effect(e, `${path}.effects[${i}]`)),
+    effects: arr(o, 'effects', path, 0, PREVIEW_EFFECTS_MAX).map((e, i) => effect(e, `${path}.effects[${i}]`)),
     preview: b64(o, 'preview', path),
   };
   if (has(o, 'contents')) c.contents = contents(o['contents'], `${path}.contents`);
+  // Section 3 and section 7 item 14: the texts of one preview together.
+  let text = charCount(c.summary) + charCount(c.reason);
+  for (const e of c.effects) {
+    text += e.op.length + ('path' in e ? charCount(e.path) : charCount(e.from) + charCount(e.to));
+  }
+  for (const s of c.contents?.sample ?? []) text += charCount(s);
+  if (text > PREVIEW_TEXT_CHARS) fail(path, `texts must have at most ${PREVIEW_TEXT_CHARS} characters together`);
   return c;
 }
 
@@ -244,8 +280,8 @@ function undoFailure(v: unknown, path: string): UndoFailure {
   const o = obj(v, path);
   return {
     step: int(o, 'step', path, 0),
-    path: str(o, 'path', path, 0, LIMITS.shortTextMax * 8),
-    reason: str(o, 'reason', path, 0, LIMITS.longTextMax),
+    path: chars(o, 'path', path, 0, UNDO_PATH_CHARS),
+    reason: chars(o, 'reason', path, 0, UNDO_REASON_CHARS),
   };
 }
 
@@ -254,8 +290,8 @@ function envelope(o: Obj): { type: string; id: string; re?: string } {
   const v = own(o, 'v');
   if (v !== PROTOCOL_VERSION) fail('$.v', `must be ${PROTOCOL_VERSION}`);
   const type = str(o, 'type', '$', 1, 64);
-  const id = str(o, 'id', '$', 1, LIMITS.idMax);
-  const re = has(o, 're') ? str(o, 're', '$', 1, LIMITS.idMax) : undefined;
+  const id = chars(o, 'id', '$', 1, ID_CHARS);
+  const re = has(o, 're') ? chars(o, 're', '$', 1, ID_CHARS) : undefined;
   return re === undefined ? { type, id } : { type, id, re };
 }
 
@@ -286,7 +322,7 @@ function buildEngine(o: Obj): EngineMessage {
         path_style: oneOf(o, 'path_style', p, PATH_STYLES),
       };
     case 'instructions':
-      return { ...base, type, tab: tab(o, p), text: str(o, 'text', p, 1, LIMITS.longTextMax) };
+      return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, INSTRUCTIONS_CHARS) };
     case 'send_text':
       return {
         ...base,
@@ -294,7 +330,7 @@ function buildEngine(o: Obj): EngineMessage {
         tab: tab(o, p),
         task: task(o, p),
         seq: int(o, 'seq', p, 1),
-        text: str(o, 'text', p, 1, LIMITS.longTextMax),
+        text: chars(o, 'text', p, 1, SEND_TEXT_CHARS),
       };
     case 'cards':
       return {
@@ -321,7 +357,7 @@ function buildEngine(o: Obj): EngineMessage {
       return { ...m, part, parts };
     }
     case 'task_state': {
-      const reason = has(o, 'reason') ? chars(o, 'reason', p, 0, LIMITS.noteChars) : undefined;
+      const reason = has(o, 'reason') ? chars(o, 'reason', p, 0, NOTE_CHARS) : undefined;
       const m = { ...base, type, tab: tab(o, p), task: task(o, p), state: oneOf(o, 'state', p, TASK_STATES) };
       return reason === undefined ? m : { ...m, reason };
     }
@@ -332,20 +368,19 @@ function buildEngine(o: Obj): EngineMessage {
         re: requireRe(re),
         task: task(o, p),
         restored: int(o, 'restored', p, 0),
-        failed: arr(o, 'failed', p, 0, LIMITS.undoFailuresMax).map((f, i) => undoFailure(f, `$.failed[${i}]`)),
+        failed: arr(o, 'failed', p, 0, UNDO_FAILURES_MAX).map((f, i) => undoFailure(f, `$.failed[${i}]`)),
       };
       // `more_failed` is absent when every failed step is listed, so it is never 0.
       return has(o, 'more_failed') ? { ...m, more_failed: int(o, 'more_failed', p, 1) } : m;
     }
     case 'pong':
       return { ...base, type, re: requireRe(re) };
-    case 'error':
-      return {
-        ...base,
-        type,
-        code: str(o, 'code', p, 1, LIMITS.codeMax),
-        message: chars(o, 'message', p, 0, LIMITS.noteChars),
-      };
+    case 'error': {
+      const m = { ...base, type, code: str(o, 'code', p, 1, LIMITS.codeMax), message: chars(o, 'message', p, 0, NOTE_CHARS) };
+      // `cause` belongs to `pairing_closed`; a value this version does not know is kept and worded as unknown.
+      const cause = has(o, 'cause') ? chars(o, 'cause', p, 1, LIMITS.codeMax) : undefined;
+      return cause === undefined || m.code !== 'pairing_closed' ? m : { ...m, cause };
+    }
     default:
       fail('$.type', `unknown engine message type ${JSON.stringify(type.slice(0, 64))}`);
   }

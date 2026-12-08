@@ -1,3 +1,4 @@
+import type { BrowserContext, Page } from '@playwright/test';
 import { FakeEngine } from './fake-engine.ts';
 import { test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, userSends, MOCK_URL } from './fixtures.ts';
 
@@ -27,6 +28,10 @@ test.describe('pairing', () => {
     expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
     expect(hello.ext_version).toBe('0.1.0');
     await engine.waitSession();
+    // The session exchange on the same connection confirmed the pending key: the code ended as paired.
+    expect(engine.codeEnds).toEqual(['paired']);
+    expect(engine.pairingPending).toBe(false);
+    expect(engine.upgrades.filter((u) => u.accepted)).toHaveLength(1);
 
     // Both sides computed the same K; the extension keeps only K, and nothing secret went over the link.
     const key = engine.linkKeyHex;
@@ -54,22 +59,32 @@ test.describe('pairing', () => {
     engine.openPairing('111111');
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'pair'));
+    const result = page.getByTestId('pair-result');
     for (let i = 1; i <= 5; i++) {
       await page.getByTestId('pair-code').fill('222222');
       await page.getByTestId('pair-submit').click();
-      // The fifth answer is `pairing_closed` after a tag: still a refused code (section 2).
-      await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'bad_code');
+      if (i < 5) {
+        await expect(result).toHaveAttribute('data-reason', 'bad_code');
+        await expect(result).toContainText('Check the code the Galamay app shows.');
+      } else {
+        // The fifth failed attempt voids the code: `pairing_closed` with cause `attempts`, worded for it.
+        await expect(result).toHaveAttribute('data-reason', 'pairing_closed');
+        await expect(result).toHaveAttribute('data-cause', 'attempts');
+        await expect(result).toContainText('too many tries with this code failed, so it no longer works.');
+      }
       // One exchange per try: one share, one tag, never a second one of the same code.
       expect(engine.all('pair_share')).toHaveLength(i);
       expect(engine.all('pair_confirm')).toHaveLength(i);
     }
     expect(engine.codeAttempts).toBe(5);
+    expect(engine.codeFailed).toBe(5);
+    expect(engine.codeEnds).toEqual(['attempts']);
     expect(engine.pairingOpen).toBe(false);
-    // The right code no longer works: the code is void, and no share is sent for it.
+    // The right code no longer works: no code is open, and no share is sent for it.
     await page.getByTestId('pair-code').fill('111111');
     await page.getByTestId('pair-submit').click();
-    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'pairing_closed');
-    await expect(page.getByTestId('pair-result')).toContainText('Start pairing again in the app');
+    await expect(result).toHaveAttribute('data-cause', 'none_open');
+    await expect(result).toContainText('no Galamay app is waiting for a code. Start pairing in the Galamay app.');
     expect(engine.all('pair_share')).toHaveLength(5);
     expect(engine.all('hello')).toHaveLength(0);
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
@@ -83,7 +98,9 @@ test.describe('pairing', () => {
     await page.getByTestId('pair-code').fill(code);
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'busy');
-    await expect(page.getByTestId('pair-result')).toContainText('the Galamay app is busy');
+    await expect(page.getByTestId('pair-result')).toContainText(
+      'the Galamay app is handling other pairing attempts. Wait a few seconds and try again.',
+    );
     expect(engine.all('pair_share')).toHaveLength(0);
     expect(engine.closes).toContain(1013);
     engine.forceBusy = false;
@@ -99,22 +116,47 @@ test.describe('pairing', () => {
     await page.getByTestId('pair-code').fill(code);
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
-    await expect(page.getByTestId('pair-result')).toContainText('Start a new code in the Galamay app');
+    await expect(page.getByTestId('pair-result')).toContainText(
+      'pairing did not complete. Start pairing in the Galamay app again and type the new code.',
+    );
     expect(engine.all('pair_share')).toHaveLength(1);
     expect(engine.all('pair_confirm')).toHaveLength(0);
     expect(engine.codeAttempts).toBe(1);
+    expect(engine.codeFailed).toBe(1);
     expect(engine.paired).toBe(false);
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
+    // Typing the same code again: that port is not asked again, so the attempt is not spent twice.
+    engine.dropOnShare = false;
+    const asked = engine.all('pair').length;
+    await page.getByTestId('pair-submit').click();
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
+    expect(engine.all('pair')).toHaveLength(asked);
+    expect(engine.all('pair_share')).toHaveLength(1);
+    expect(engine.codeAttempts).toBe(1);
   });
 
-  test('app not running: says so', async ({ context, extensionId, engine }) => {
+  test('app not running: no app is waiting for a code', async ({ context, extensionId, engine }) => {
     await engine.stop();
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'pair'));
     await page.getByTestId('pair-code').fill('123456');
     await page.getByTestId('pair-submit').click();
-    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'app_not_running');
-    await expect(page.getByTestId('pair-result')).toContainText('no Galamay app answered');
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'pairing_closed');
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-cause', 'none_open');
+    await expect(page.getByTestId('pair-result')).toContainText('no Galamay app is waiting for a code.');
+  });
+
+  test('no code open on the app: the cause it gives is worded, and no share is sent', async ({ context, extensionId, engine }) => {
+    engine.openPairing('333333');
+    engine.endPairing('cancelled');
+    const page = await context.newPage();
+    await page.goto(pageUrl(extensionId, 'pair'));
+    await page.getByTestId('pair-code').fill('333333');
+    await page.getByTestId('pair-submit').click();
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-cause', 'none_open');
+    expect(engine.all('pair')).toHaveLength(1);
+    expect(engine.all('pair_share')).toHaveLength(0);
+    expect(engine.codeEnds).toEqual(['cancelled']);
   });
 
   test('the code field only takes six digits', async ({ context, extensionId }) => {
@@ -267,4 +309,123 @@ test.describe('pairing', () => {
     expect(outcome).toBe('refused');
     expect(engine.upgrades.some((u) => u.origin === 'http://127.0.0.1:47690' && !u.accepted)).toBe(true);
   });
+});
+
+/** The pairing record, read through whichever service worker is running now. */
+async function storedPairing(context: BrowserContext): Promise<unknown> {
+  try {
+    let [sw] = context.serviceWorkers();
+    sw ??= await context.waitForEvent('serviceworker', { timeout: 5_000 });
+    return await sw.evaluate(async () => (await chrome.storage.local.get('galamay.pairing'))['galamay.pairing'] ?? null);
+  } catch {
+    return 'no worker';
+  }
+}
+
+/** Starts a second pairing over an earlier one and waits until its `prove` reached the engine. */
+async function pairAgainUntilProve(context: BrowserContext, extensionId: string, engine: FakeEngine): Promise<Page> {
+  const code = engine.openPairing();
+  const before = engine.mark();
+  const page = await context.newPage();
+  await page.goto(pageUrl(extensionId, 'pair'));
+  await page.getByTestId('pair-code').fill(code);
+  await page.getByTestId('pair-submit').click();
+  await engine.waitFor('prove', () => true, 10_000, before);
+  return page;
+}
+
+test.describe('pending pairing (section 2)', () => {
+  test('the new key waits beside the earlier one until welcome; no answer: the engine kept the earlier key, and so does the extension', async ({
+    context,
+    extensionId,
+    engine,
+  }) => {
+    await pair(context, extensionId, engine);
+    const earlier = engine.linkKeyHex;
+    engine.pendingProve = 'hold_before';
+    const page = await pairAgainUntilProve(context, extensionId, engine);
+    // Written before `prove`, beside the stored key, which is still the one in force on both sides.
+    const during = (await storedPairing(context)) as { version: number; link_key: string; unconfirmed: string[] };
+    expect(during.version).toBe(3);
+    expect(during.link_key).toBe(earlier);
+    expect(during.unconfirmed).toHaveLength(1);
+    expect(during.unconfirmed[0]).not.toBe(earlier);
+    expect(engine.linkKeyHex).toBe(earlier);
+    // No `welcome` within 10 seconds: pairing did not complete.
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete', { timeout: 20_000 });
+    engine.pendingProve = 'normal';
+    // The engine dropped the pending key; on the next session exchange its proof settles it.
+    await expect.poll(() => storedPairing(context), { timeout: 30_000 }).toEqual({ version: 3, link_key: earlier });
+    expect(engine.codeEnds).toEqual(['paired', 'unfinished']);
+    expect(engine.linkKeyHex).toBe(earlier);
+  });
+
+  test('cut after the engine stored the new key: the next session exchange shows it, and the extension keeps it', async ({
+    context,
+    extensionId,
+    engine,
+  }) => {
+    await pair(context, extensionId, engine);
+    const earlier = engine.linkKeyHex;
+    engine.pendingProve = 'cut_after';
+    const before = engine.mark();
+    const page = await pairAgainUntilProve(context, extensionId, engine);
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
+    engine.pendingProve = 'normal';
+    const now = engine.linkKeyHex;
+    expect(now).not.toBe(earlier);
+    await engine.waitSession(before);
+    await expect.poll(() => storedPairing(context), { timeout: 30_000 }).toEqual({ version: 3, link_key: now });
+    expect(engine.codeEnds).toEqual(['paired', 'paired']);
+    const panel = await context.newPage();
+    await panel.goto(pageUrl(extensionId, 'sidepanel'));
+    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+  });
+
+  test('cut before the engine stored the new key: the earlier key stays in force on both sides', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const earlier = engine.linkKeyHex;
+    engine.pendingProve = 'cut_before';
+    const before = engine.mark();
+    const page = await pairAgainUntilProve(context, extensionId, engine);
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
+    await expect(page.getByTestId('pair-result')).toContainText('type the new code');
+    engine.pendingProve = 'normal';
+    await engine.waitSession(before);
+    await expect.poll(() => storedPairing(context), { timeout: 30_000 }).toEqual({ version: 3, link_key: earlier });
+    expect(engine.linkKeyHex).toBe(earlier);
+    expect(engine.codeEnds).toEqual(['paired', 'unfinished']);
+  });
+
+  for (const kept of ['new', 'earlier'] as const) {
+    test(`the service worker restarts between paired and welcome: the stored candidate is settled, the engine kept the ${kept} key`, async ({
+      context,
+      extensionId,
+      engine,
+    }) => {
+      await pair(context, extensionId, engine);
+      const earlier = engine.linkKeyHex;
+      engine.pendingProve = kept === 'new' ? 'hold_after' : 'hold_before';
+      const page = await pairAgainUntilProve(context, extensionId, engine);
+      const during = (await storedPairing(context)) as { link_key: string; unconfirmed: string[] };
+      expect(during.link_key).toBe(earlier);
+      const candidate = during.unconfirmed[0];
+      expect(candidate).toMatch(/^[0-9a-f]{64}$/);
+      expect(engine.linkKeyHex).toBe(kept === 'new' ? candidate : earlier);
+
+      const before = engine.mark();
+      await stopServiceWorker(context, extensionId);
+      await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'interrupted');
+      engine.pendingProve = 'normal';
+      // A new worker starts with the panel and reads both keys from storage.
+      const panel = await context.newPage();
+      await panel.goto(pageUrl(extensionId, 'sidepanel'));
+      await engine.waitSession(before);
+      await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+      const settled = kept === 'new' ? candidate : earlier;
+      await expect.poll(() => storedPairing(context), { timeout: 30_000 }).toEqual({ version: 3, link_key: settled });
+      expect(engine.linkKeyHex).toBe(settled);
+      expect(engine.codeEnds).toEqual(['paired', kept === 'new' ? 'paired' : 'unfinished']);
+    });
+  }
 });

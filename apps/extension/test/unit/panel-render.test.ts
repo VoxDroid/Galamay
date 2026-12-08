@@ -235,14 +235,24 @@ describe('panel text helpers', () => {
     expect(linkStatusText({ kind: 'disconnected', retryInMs: 500, found: 'needs_update' })).toContain('needs an update');
     expect(linkStatusText({ kind: 'old_pairing' })).toContain('Pair this browser with the app again');
     expect(linkStatusText({ kind: 'pairing_failed', reason: 'bad_code', message: '' })).toContain('code was not accepted');
-    for (const r of ['bad_code', 'incomplete', 'busy', 'pairing_closed', 'app_not_running', 'needs_update', 'interrupted']) {
+    for (const r of ['bad_code', 'incomplete', 'busy', 'pairing_closed', 'needs_update', 'interrupted'] as const) {
       expect(pairFailureText(r, 'not this')).not.toBe('not this');
     }
-    expect(pairFailureText('pairing_closed', '')).toContain('Start pairing again');
-    // A pairing that did not complete may have used up the code: a new one is needed.
-    expect(pairFailureText('incomplete', '')).toContain('Start a new code in the Galamay app');
-    expect(pairFailureText('busy', '')).toContain('the Galamay app is busy');
+    // Section 2's words, going on in lower case after "Pairing failed:".
+    expect(pairFailureText('bad_code', '')).toBe('the code was not accepted. Check the code the Galamay app shows.');
+    expect(pairFailureText('incomplete', '')).toBe('pairing did not complete. Start pairing in the Galamay app again and type the new code.');
+    expect(pairFailureText('busy', '')).toBe('the Galamay app is handling other pairing attempts. Wait a few seconds and try again.');
+    expect(pairFailureText('pairing_closed', '', 'none_open')).toBe('no Galamay app is waiting for a code. Start pairing in the Galamay app.');
+    expect(pairFailureText('pairing_closed', '', 'expired')).toBe('the code expired. Start pairing in the Galamay app again for a new code.');
+    expect(pairFailureText('pairing_closed', '', 'unfinished')).toBe(pairFailureText('incomplete', ''));
+    // A cause this version does not know, or none: the general sentence, never the engine's own text.
+    expect(pairFailureText('pairing_closed', 'engine text', 'melted')).toBe('pairing is not open for this code. Start pairing in the Galamay app again for a new code.');
+    expect(pairFailureText('pairing_closed', 'engine text')).toBe(pairFailureText('pairing_closed', '', 'melted'));
+    expect(pairFailureText('needs_update', '')).toMatch(/^Galamay needs an update/);
     expect(pairFailureText('error', 'engine says no')).toBe('engine says no');
+    expect(linkStatusText({ kind: 'pairing_failed', reason: 'pairing_closed', message: '', cause: 'replaced' })).toBe(
+      'Pairing failed: this code was replaced by a newer one. Type the code the Galamay app shows now.',
+    );
   });
 });
 

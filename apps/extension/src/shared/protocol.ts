@@ -106,11 +106,40 @@ export interface Card {
   paths?: string[];
 }
 
-/** Section 3, "Frame size": at most this many `Card.paths` entries, each at most `CARD_PATH_CHARS` characters. */
+/**
+ * Section 3, "Frame size": the limits of what the engine sends, in
+ * characters (Unicode scalar values). They are strict on receipt: a message
+ * that breaks one is invalid as a whole.
+ */
+/** At most this many `Card.paths` entries, each at most `CARD_PATH_CHARS` characters. */
 export const CARD_PATHS_MAX = 8;
 export const CARD_PATH_CHARS = 512;
-/** Section 3: a card's or a preview's `summary`, and a preview's `reason`, are at most this many characters. */
+/** A card's or a preview's `summary`, and a preview's `reason`. */
 export const SUMMARY_CHARS = 2048;
+/** A message's `id` and `re`. */
+export const ID_CHARS = 64;
+/** A call id (section 4). */
+export const CALL_ID_CHARS = 32;
+/** A tool name (section 4). */
+export const TOOL_CHARS = 64;
+/** A card id: `<task>:<step>:<call id>`. */
+export const CARD_ID_CHARS = 108;
+/** A card's `detail.text` and `raw`. */
+export const DETAIL_CHARS = 4000;
+/** A preview's effects. */
+export const PREVIEW_EFFECTS_MAX = 4;
+/** A preview's texts together: `summary`, `reason`, each effect's `op` and paths, every `contents.sample` entry. */
+export const PREVIEW_TEXT_CHARS = 15_376;
+/** `send_text` `text` (section 5). */
+export const SEND_TEXT_CHARS = 24_000;
+/** `instructions` `text`. */
+export const INSTRUCTIONS_CHARS = 100_000;
+/** `task_state` `reason` and `error` `message`. */
+export const NOTE_CHARS = 2000;
+/** `undo_report`: listed failures, and each one's `path` and `reason`. */
+export const UNDO_FAILURES_MAX = 100;
+export const UNDO_PATH_CHARS = 512;
+export const UNDO_REASON_CHARS = 500;
 
 export const EFFECT_OPS = ['list', 'stat', 'read', 'mkdir', 'write', 'overwrite', 'copy', 'move', 'delete'] as const;
 export type EffectOp = (typeof EFFECT_OPS)[number];
@@ -335,6 +364,8 @@ export interface PongMsg extends Base<'pong'> {
 export interface ErrorMsg extends Base<'error'> {
   code: string;
   message: string;
+  /** With code `pairing_closed` only: why (section 2, "Why pairing is closed"). May be a value this version does not know. */
+  cause?: string;
 }
 
 export type EngineMessage =

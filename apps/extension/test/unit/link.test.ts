@@ -60,9 +60,19 @@ interface Engine {
   /** The `v` it speaks. */
   version: number;
   /** Changes what it would answer, for misbehaving engines. Return null to say nothing. */
-  tamper?: (answer: Record<string, unknown>, to: ExtensionMessage, s: FakeSocket) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
+  tamper?: ((answer: Record<string, unknown>, to: ExtensionMessage, s: FakeSocket) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>) | undefined;
   /** Every `challenge` it sent. */
   challenges: Array<Record<string, unknown>>;
+  /** How the last code ended, given as the cause of `pairing_closed` while no code is open. */
+  ended: string;
+  /** The connection whose pairing is pending (section 2, "Pending pairing"), or null. */
+  pendingOn: FakeSocket | null;
+  /**
+   * What happens to the `prove` that would confirm a pending pairing:
+   * answered as usual, refused, or the connection cut or left silent
+   * before or after the engine stored the new key.
+   */
+  prove: 'normal' | 'unauthorized' | 'pairing_closed' | 'cut_before' | 'cut_after' | 'hang_before' | 'hang_after';
 }
 
 class FakeSocket implements SocketLike {
@@ -81,6 +91,10 @@ class FakeSocket implements SocketLike {
   pairNg: Bytes | null = null;
   /** The engine's keys once it accepted the extension's share. */
   pairKeys: PairingKeys | null = null;
+  /** The key of this connection's pending pairing, held until a right `prove`. */
+  pendingKey: Bytes | null = null;
+  /** How this connection's pending pairing ended without being confirmed. */
+  pendingGone: string | null = null;
   chain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -105,6 +119,7 @@ class FakeSocket implements SocketLike {
     if (this.closed) return;
     this.closed = true;
     this.readyState = 3;
+    this.net.ended(this);
     queueMicrotask(() => this.onclose?.({ code: 1000, reason: '' }));
   }
 
@@ -126,6 +141,7 @@ class FakeSocket implements SocketLike {
     if (this.closed) return;
     this.readyState = 3;
     this.closed = true;
+    this.net.ended(this);
     this.onclose?.({ code: 1006, reason: '' });
   }
 }
@@ -136,9 +152,46 @@ class FakeNet {
   private n = 1;
 
   engine(port: number, e: Partial<Engine> & { kind?: Kind } = {}): Engine {
-    const full: Engine = { kind: 'engine', key: null, code: null, attempts: 0, busy: false, origin: ORIGIN, version: 3, challenges: [], ...e };
+    const full: Engine = {
+      kind: 'engine',
+      key: null,
+      code: null,
+      attempts: 0,
+      busy: false,
+      origin: ORIGIN,
+      version: 3,
+      challenges: [],
+      ended: 'none_open',
+      pendingOn: null,
+      prove: 'normal',
+      ...e,
+    };
     this.engines.set(port, full);
     return full;
+  }
+
+  /** Ends the code of `e` with `cause`, as the engine does once. */
+  private endCode(e: Engine, cause: string): void {
+    e.code = null;
+    e.ended = cause;
+  }
+
+  /** A connection ended: a pairing pending on it is dropped and its code ends as `unfinished`. */
+  ended(s: FakeSocket): void {
+    const e = this.engines.get(s.port);
+    if (!e || e.pendingOn !== s) return;
+    e.pendingOn = null;
+    s.pendingKey = null;
+    s.pendingGone = 'unfinished';
+    this.endCode(e, 'unfinished');
+  }
+
+  /** Why `pair` or `pair_share` gets `pairing_closed` now, or null when the code takes it. */
+  private closedNow(e: Engine): string | null {
+    if (e.code === null) return e.ended;
+    if (e.pendingOn !== null) return 'finishing';
+    if (e.attempts >= 5) return 'all_started';
+    return null;
   }
 
   create = (url: string): SocketLike => {
@@ -173,34 +226,63 @@ class FakeNet {
 
   private async answer(e: Engine, s: FakeSocket, m: ExtensionMessage): Promise<Record<string, unknown> | null> {
     if (e.version !== 3) return { type: 'error', re: m.id, code: 'bad_version', message: `v must be ${e.version}` };
+    const closed = (re: string, cause: string): Record<string, unknown> => ({ type: 'error', re, code: 'pairing_closed', message: `closed: ${cause}`, cause });
     switch (m.type) {
       case 'hello': {
-        if (e.key === null) return { type: 'error', re: m.id, code: 'not_paired', message: 'not paired' };
+        if (s.pendingGone !== null) return closed(m.id, s.pendingGone);
+        // The connection holding a pending pairing proves under the new key.
+        const key = s.pendingKey ?? e.key;
+        if (key === null) return { type: 'error', re: m.id, code: 'not_paired', message: 'not paired' };
         s.ne = decodeB64(m.nonce);
         s.ng = randomNonce();
         if (!s.ne) return null;
-        const c = { type: 'challenge', re: m.id, nonce: encodeB64(s.ng), proof: encodeB64(await proof(e.key, LABELS.linkEngine, s.port, s.ne, s.ng)) };
+        const c = { type: 'challenge', re: m.id, nonce: encodeB64(s.ng), proof: encodeB64(await proof(key, LABELS.linkEngine, s.port, s.ne, s.ng)) };
         e.challenges.push(c);
         return c;
       }
       case 'prove': {
-        if (!e.key || !s.ne || !s.ng) return { type: 'error', re: m.id, code: 'bad_message', message: 'prove without challenge' };
-        const ok = await verifyProof(e.key, LABELS.linkExtension, s.port, s.ne, s.ng, m.proof);
-        if (!ok) return { type: 'error', re: m.id, code: 'unauthorized', message: 'wrong proof' };
+        if (s.pendingGone !== null) return closed(m.id, s.pendingGone);
+        const pending = s.pendingKey;
+        const key = pending ?? e.key;
+        if (!key || !s.ne || !s.ng) return { type: 'error', re: m.id, code: 'bad_message', message: 'prove without challenge' };
+        const ok = await verifyProof(key, LABELS.linkExtension, s.port, s.ne, s.ng, m.proof);
+        if (pending) {
+          const how = e.prove;
+          if (how === 'cut_before' || how === 'hang_before') {
+            if (how === 'cut_before') s.drop();
+            return null;
+          }
+          if (how === 'unauthorized' || how === 'pairing_closed' || !ok) {
+            // Dropped: nothing is stored, the code ends as unfinished.
+            e.pendingOn = null;
+            s.pendingKey = null;
+            this.endCode(e, 'unfinished');
+            return how === 'pairing_closed' ? closed(m.id, 'unfinished') : { type: 'error', re: m.id, code: 'unauthorized', message: 'wrong proof' };
+          }
+          // Confirmed: the new key replaces the stored one, the code ends as used.
+          e.key = pending;
+          e.pendingOn = null;
+          s.pendingKey = null;
+          this.endCode(e, 'used');
+          if (how === 'cut_after' || how === 'hang_after') {
+            if (how === 'cut_after') s.drop();
+            return null;
+          }
+        } else if (!ok) return { type: 'error', re: m.id, code: 'unauthorized', message: 'wrong proof' };
         return { type: 'welcome', re: m.id, app_version: '9.9', path_style: 'windows' };
       }
       case 'pair': {
         if (e.busy) return { type: 'error', re: m.id, code: 'busy', message: 'too many pairing requests' };
-        if (e.code === null) return { type: 'error', re: m.id, code: 'pairing_closed', message: 'no code open' };
+        const why = this.closedNow(e);
+        if (why !== null) return closed(m.id, why);
         s.pairNe = decodeB64(m.nonce);
         s.pairNg = randomNonce();
         return { type: 'pair_challenge', re: m.id, nonce: encodeB64(s.pairNg) };
       }
       case 'pair_share': {
         // The attempt counts as soon as the share is read, before anything is computed.
-        if (e.code === null || e.attempts >= 5 || !s.pairNe || !s.pairNg) {
-          return { type: 'error', re: m.id, code: 'pairing_closed', message: 'no code open' };
-        }
+        const why = this.closedNow(e);
+        if (why !== null || e.code === null || !s.pairNe || !s.pairNg) return closed(m.id, why ?? 'none_open');
         e.attempts++;
         const party = CPaceParty.start('engine', { code: e.code, origin: e.origin, port: s.port, ne: s.pairNe, ng: s.pairNg });
         const keys = party.finish(m.share);
@@ -211,18 +293,20 @@ class FakeNet {
       case 'pair_confirm': {
         const keys = s.pairKeys;
         if (!keys) return { type: 'error', re: m.id, code: 'bad_message', message: 'pair_confirm out of turn' };
-        if (e.code === null) return { type: 'error', re: m.id, code: 'pairing_closed', message: 'no code open' };
+        if (e.code === null) return closed(m.id, e.ended);
         if (!keys.checkPeerTag(m.confirm)) {
           if (e.attempts >= 5) {
-            e.code = null;
-            return { type: 'error', re: m.id, code: 'pairing_closed', message: 'too many tries' };
+            this.endCode(e, 'attempts');
+            return closed(m.id, 'attempts');
           }
           return { type: 'error', re: m.id, code: 'bad_code', message: 'wrong code' };
         }
-        e.code = null;
-        e.key = keys.linkKey;
+        // A right tag: the key is pending on this connection; nothing is stored yet.
+        s.pendingKey = keys.linkKey;
+        e.pendingOn = s;
         return { type: 'paired', re: m.id, confirm: keys.ownTag };
-      }      case 'ping':
+      }
+      case 'ping':
         return { type: 'pong', re: m.id };
       default:
         return null;
@@ -245,11 +329,35 @@ class FakeNet {
 class MemoryPairing implements PairingStore {
   saves = 0;
   clears = 0;
+  adds = 0;
+  drops = 0;
   constructor(public stored: StoredPairing = { kind: 'none' }) {}
   load = (): Promise<StoredPairing> => Promise.resolve(this.stored);
   save = (key: Bytes): Promise<void> => {
     this.saves++;
     this.stored = { kind: 'key', key };
+    return Promise.resolve();
+  };
+  private put(key: Bytes | null, unconfirmed: Bytes[]): void {
+    if (key) this.stored = unconfirmed.length > 0 ? { kind: 'key', key, unconfirmed } : { kind: 'key', key };
+    else this.stored = unconfirmed.length > 0 ? { kind: 'unconfirmed', unconfirmed } : { kind: 'none' };
+  }
+  private parts(): [Bytes | null, Bytes[]] {
+    const s = this.stored;
+    if (s.kind === 'key') return [s.key, [...(s.unconfirmed ?? [])]];
+    if (s.kind === 'unconfirmed') return [null, [...s.unconfirmed]];
+    return [null, []];
+  }
+  addUnconfirmed = (key: Bytes): Promise<void> => {
+    this.adds++;
+    const [k, u] = this.parts();
+    this.put(k, [...u.filter((x) => toHex(x) !== toHex(key)), key]);
+    return Promise.resolve();
+  };
+  dropUnconfirmed = (key: Bytes): Promise<void> => {
+    this.drops++;
+    const [k, u] = this.parts();
+    this.put(k, u.filter((x) => toHex(x) !== toHex(key)));
     return Promise.resolve();
   };
   clear = (): Promise<void> => {
@@ -259,6 +367,10 @@ class MemoryPairing implements PairingStore {
   };
   hex(): string | null {
     return this.stored.kind === 'key' ? toHex(this.stored.key) : null;
+  }
+  /** The unconfirmed keys, in hex. */
+  unconfirmedHex(): string[] {
+    return this.parts()[1].map(toHex);
   }
 }
 
@@ -801,6 +913,9 @@ describe('pairing', () => {
     expect(t.pairing.hex()).toBe(toHex(target.key ?? new Uint8Array()));
     expect(t.link.connectedPort).toBe(47616);
     expect(target.attempts).toBe(1);
+    // The key was unconfirmed for the moment between prove and welcome, then the pairing.
+    expect(t.pairing.adds).toBe(1);
+    expect(t.pairing.stored).toEqual({ kind: 'key', key: target.key });
     expect(JSON.stringify(t.net.sockets.flatMap((s) => s.raw))).not.toContain('123456');
     t.link.dispose();
   });
@@ -810,7 +925,7 @@ describe('pairing', () => {
     const e = t.net.engine(47615, { code: '111111' });
     const r = t.link.pair('222222');
     await settle();
-    await expect(r).resolves.toMatchObject({ ok: false, reason: 'bad_code', message: 'The code was not accepted.' });
+    await expect(r).resolves.toEqual({ ok: false, reason: 'bad_code', message: 'The code was not accepted. Check the code the Galamay app shows.' });
     expect(t.net.on(47615)).toHaveLength(1);
     expect(sentTo(t, 47615, 'pair_share')).toHaveLength(1);
     expect(sentTo(t, 47615, 'pair_confirm')).toHaveLength(1);
@@ -860,7 +975,7 @@ describe('pairing', () => {
     await expect(r).resolves.toMatchObject({
       ok: false,
       reason: 'incomplete',
-      message: 'Pairing did not complete. Start a new code in the Galamay app.',
+      message: 'Pairing did not complete. Start pairing in the Galamay app again and type the new code.',
     });
     expect(t.pairing.saves).toBe(0);
     expect(t.pairing.stored).toEqual({ kind: 'none' });
@@ -984,7 +1099,11 @@ describe('pairing', () => {
     const flooded = u.net.engine(47615, { busy: true, code: '123456' });
     const r = u.link.pair('123456');
     await settle();
-    await expect(r).resolves.toMatchObject({ ok: false, reason: 'busy', message: 'The Galamay app is busy.' });
+    await expect(r).resolves.toEqual({
+      ok: false,
+      reason: 'busy',
+      message: 'The Galamay app is handling other pairing attempts. Wait a few seconds and try again.',
+    });
     expect(flooded.attempts).toBe(0);
   });
 
@@ -1021,21 +1140,30 @@ describe('pairing', () => {
     expect(t.pairing.saves).toBe(0);
   });
 
-  it('reports a code that was not accepted, then that no app is waiting', async () => {
+  it('reports a code that was not accepted, then why the code no longer works', async () => {
     const t = setup({ paired: false });
     const e = t.net.engine(47615, { code: '111111' });
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       const r = t.link.pair('222222');
       await settle();
-      // The fifth answer is `pairing_closed` after a tag: still a refused code (section 2).
       await expect(r).resolves.toMatchObject({ ok: false, reason: 'bad_code' });
     }
+    // The fifth wrong tag voids the code: `pairing_closed` with its cause, worded for that cause.
+    const fifth = t.link.pair('222222');
+    await settle();
+    await expect(fifth).resolves.toEqual({
+      ok: false,
+      reason: 'pairing_closed',
+      cause: 'attempts',
+      message: 'Too many tries with this code failed, so it no longer works. Start pairing in the Galamay app again for a new code.',
+    });
     expect(e.attempts).toBe(5);
     expect(e.code).toBeNull();
     const last = t.link.pair('111111');
     await settle();
-    await expect(last).resolves.toMatchObject({ ok: false, reason: 'pairing_closed' });
-    expect(t.statuses.at(-1)).toMatchObject({ kind: 'pairing_failed', reason: 'pairing_closed' });
+    // Now `pair` itself is answered `pairing_closed`, with how the code ended.
+    await expect(last).resolves.toMatchObject({ ok: false, reason: 'pairing_closed', cause: 'attempts' });
+    expect(t.statuses.at(-1)).toMatchObject({ kind: 'pairing_failed', reason: 'pairing_closed', cause: 'attempts' });
     expect(t.pairing.stored).toEqual({ kind: 'none' });
     expect(t.link.isReady).toBe(false);
   });
@@ -1049,11 +1177,16 @@ describe('pairing', () => {
     expect(sentTo(t, 47615, 'pair_share')).toHaveLength(0);
   });
 
-  it('reports that no app answered', async () => {
+  it('says no app is waiting when nothing answered', async () => {
     const t = setup({ paired: false });
     const r = t.link.pair('123456');
     await settle();
-    await expect(r).resolves.toMatchObject({ ok: false, reason: 'app_not_running' });
+    await expect(r).resolves.toEqual({
+      ok: false,
+      reason: 'pairing_closed',
+      cause: 'none_open',
+      message: 'No Galamay app is waiting for a code. Start pairing in the Galamay app.',
+    });
   });
 
   it('keeps an earlier pairing when a new one fails, and goes back to its engine', async () => {
@@ -1061,7 +1194,7 @@ describe('pairing', () => {
     t.net.engine(47616, { key: t.key });
     const r = t.link.pair('123456');
     await settle();
-    await expect(r).resolves.toMatchObject({ ok: false, reason: 'pairing_closed' });
+    await expect(r).resolves.toMatchObject({ ok: false, reason: 'pairing_closed', cause: 'none_open' });
     expect(t.pairing.hex()).toBe(toHex(t.key));
     await vi.advanceTimersByTimeAsync(250);
     await settle();
@@ -1114,5 +1247,319 @@ describe('pairing', () => {
     expect(t.statuses.at(-1)).toEqual({ kind: 'not_paired' });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(t.net.sockets).toHaveLength(1);
+  });
+});
+
+describe('pending pairing and the two-key check (section 2)', () => {
+  const CODE = '123456';
+  const INCOMPLETE = 'Pairing did not complete. Start pairing in the Galamay app again and type the new code.';
+  const sentTo = (t: ReturnType<typeof setup>, port: number, type: string): ExtensionMessage[] =>
+    t.net.on(port).flatMap((s) => s.sent.filter((m) => m.type === type));
+  const restart = (t: ReturnType<typeof setup>): LinkClient =>
+    new LinkClient({ createSocket: t.net.create, pairing: t.pairing, extVersion: '0.1.0', origin: ORIGIN, random: () => 0 });
+
+  /** An engine paired with the earlier key `t.key`, with a code open. */
+  const pairedEngine = (t: ReturnType<typeof setup>, over: Partial<Engine> = {}): Engine => t.net.engine(47615, { key: t.key, code: CODE, ...over });
+
+  it('keeps the new key only on welcome; until then the earlier pairing is the one stored', async () => {
+    const t = setup();
+    const e = pairedEngine(t);
+    const seen: Record<string, StoredPairing> = {};
+    e.tamper = (a, to) => {
+      seen[to.type] = t.pairing.stored;
+      return a;
+    };
+    const r = t.link.pair(CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: true });
+    const newKey = e.key ?? new Uint8Array();
+    expect(toHex(newKey)).not.toBe(toHex(t.key));
+    // `paired` changed nothing; right before `prove` the new key was written beside the earlier one, unconfirmed.
+    expect(seen['hello']).toEqual({ kind: 'key', key: t.key });
+    expect(seen['prove']).toEqual({ kind: 'key', key: t.key, unconfirmed: [newKey] });
+    // `welcome`: the new key alone.
+    expect(t.pairing.stored).toEqual({ kind: 'key', key: newKey });
+    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello', 'prove']);
+    expect(e.ended).toBe('used');
+    expect(t.link.connectedPort).toBe(47615);
+    t.link.dispose();
+  });
+
+  it('after a right paired, anything but welcome before prove: pairing did not complete, the earlier pairing stays, no other port is tried', async () => {
+    const cases: Array<[string, (e: Engine) => void]> = [
+      [
+        'closed before the challenge',
+        (e) => {
+          e.tamper = (a, to, s) => {
+            if (to.type !== 'hello') return a;
+            s.drop();
+            return null;
+          };
+        },
+      ],
+      ['no answer to hello', (e) => (e.tamper = (a, to) => (to.type === 'hello' ? null : a))],
+      ['a challenge wrong under the new key', (e) => (e.tamper = (a) => (a['type'] === 'challenge' ? { ...a, proof: encodeB64(new Uint8Array(32).fill(7)) } : a))],
+      [
+        'pairing_closed to hello',
+        (e) => (e.tamper = (a, to) => (to.type === 'hello' ? { type: 'error', re: to.id, code: 'pairing_closed', message: 'gone', cause: 'unfinished' } : a)),
+      ],
+      ['not_paired to hello', (e) => (e.tamper = (a, to) => (to.type === 'hello' ? { type: 'error', re: to.id, code: 'not_paired', message: 'no' } : a))],
+    ];
+    for (const [name, arrange] of cases) {
+      const t = setup({ random: () => 0 });
+      const e = pairedEngine(t);
+      const other = t.net.engine(47616, { code: CODE });
+      arrange(e);
+      const r = t.link.pair(CODE);
+      await settle();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+      await expect(r, name).resolves.toEqual({ ok: false, reason: 'incomplete', message: INCOMPLETE });
+      expect(sentTo(t, 47615, 'prove'), name).toHaveLength(0);
+      // Nothing new was ever written: the earlier key is the pairing on both sides.
+      expect(t.pairing.adds, name).toBe(0);
+      expect(t.pairing.stored, name).toEqual({ kind: 'key', key: t.key });
+      expect(e.key, name).toEqual(t.key);
+      expect(e.ended, name).toBe('unfinished');
+      // Stop: the code goes to no other port.
+      expect(other.attempts, name).toBe(0);
+      expect(t.net.on(47616).flatMap((s) => s.sent).filter((m) => m.type !== 'hello' && m.type !== 'prove'), name).toEqual([]);
+      // And the earlier pairing is looked for again, as before.
+      e.tamper = undefined;
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+      expect(t.link.connectedPort, name).toBe(47615);
+      t.link.dispose();
+    }
+  });
+
+  it('unauthorized or pairing_closed after prove: the engine kept nothing, so the new key is dropped again', async () => {
+    for (const how of ['unauthorized', 'pairing_closed'] as const) {
+      const t = setup();
+      const e = pairedEngine(t, { prove: how });
+      const r = t.link.pair(CODE);
+      await settle();
+      await expect(r, how).resolves.toEqual({ ok: false, reason: 'incomplete', message: INCOMPLETE });
+      expect(t.pairing.adds, how).toBe(1);
+      expect(t.pairing.drops, how).toBe(1);
+      expect(t.pairing.stored, how).toEqual({ kind: 'key', key: t.key });
+      expect(e.key, how).toEqual(t.key);
+      t.link.dispose();
+    }
+  });
+
+  it('the connection ends after prove: both keys are kept, and the engine proof on the next exchange settles which stays', async () => {
+    for (const [how, kept] of [
+      ['cut_after', 'new'],
+      ['cut_before', 'old'],
+      ['hang_after', 'new'],
+      ['hang_before', 'old'],
+    ] as const) {
+      const t = setup({ random: () => 0 });
+      const e = pairedEngine(t, { prove: how });
+      const r = t.link.pair(CODE);
+      await settle();
+      // A silent engine: the answer to prove times out after 10 seconds (the next try comes later).
+      if (how.startsWith('hang')) await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+      await expect(r, how).resolves.toEqual({ ok: false, reason: 'incomplete', message: INCOMPLETE });
+      const [newHex] = t.pairing.unconfirmedHex();
+      expect(newHex, how).toBeDefined();
+      expect(t.pairing.hex(), how).toBe(toHex(t.key));
+      expect(toHex(e.key ?? new Uint8Array()), how).toBe(kept === 'new' ? newHex : toHex(t.key));
+      // The next session exchange: the engine proves under the key it holds, and only that key is kept.
+      e.prove = 'normal';
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+      expect(t.link.connectedPort, how).toBe(47615);
+      expect(t.pairing.stored, how).toEqual({ kind: 'key', key: e.key });
+      // The settling took no extra message: one hello and one prove on that connection.
+      expect(types(t.net.sockets.at(-1)), how).toEqual(['hello', 'prove']);
+      t.link.dispose();
+    }
+  });
+
+  it('a first pairing cut off after prove: the unconfirmed key is used once the engine proves it, and only then', async () => {
+    for (const how of ['cut_after', 'cut_before'] as const) {
+      const t = setup({ paired: false, random: () => 0 });
+      const e = t.net.engine(47615, { code: CODE, prove: how });
+      const r = t.link.pair(CODE);
+      await settle();
+      await expect(r, how).resolves.toMatchObject({ ok: false, reason: 'incomplete' });
+      expect(t.pairing.stored.kind, how).toBe('unconfirmed');
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+      if (how === 'cut_after') {
+        expect(t.link.connectedPort, how).toBe(47615);
+        expect(t.pairing.stored, how).toEqual({ kind: 'key', key: e.key });
+      } else {
+        // The engine kept nothing: it answers not_paired, which settles nothing; the key waits, unused.
+        expect(e.key, how).toBeNull();
+        expect(t.link.isReady, how).toBe(false);
+        expect(t.pairing.stored.kind, how).toBe('unconfirmed');
+        expect(t.link.status.kind, how).toBe('app_not_found');
+      }
+      t.link.dispose();
+    }
+  });
+
+  it('only a right proof settles the keys: a peer that knows neither changes nothing', async () => {
+    const t = setup({ random: () => 0 });
+    const newKey = new Uint8Array(32).map((_, i) => 0x10 + i);
+    t.pairing.stored = { kind: 'key', key: t.key, unconfirmed: [newKey] };
+    t.net.engine(47615, { key: crypto.getRandomValues(new Uint8Array(32)) }); // a program with a key of its own
+    t.net.engine(47616, { key: null }); // an engine that is not paired
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.link.isReady).toBe(false);
+    expect(t.pairing.saves).toBe(0);
+    expect(t.pairing.stored).toEqual({ kind: 'key', key: t.key, unconfirmed: [newKey] });
+    // The real engine shows up holding the newer key.
+    t.net.engine(47617, { key: newKey });
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(t.link.connectedPort).toBe(47617);
+    expect(t.pairing.stored).toEqual({ kind: 'key', key: newKey });
+    t.link.dispose();
+  });
+
+  it('a worker restart between paired and welcome: the next worker keeps the key the engine holds', async () => {
+    const cases: Array<[string, (e: Engine) => void, 'old' | 'new']> = [
+      ['stopped before the challenge came', (e) => (e.tamper = (a) => (a['type'] === 'challenge' ? null : a)), 'old'],
+      ['stopped after prove, before the engine stored', (e) => (e.prove = 'hang_before'), 'old'],
+      ['stopped after prove, after the engine stored', (e) => (e.prove = 'hang_after'), 'new'],
+    ];
+    for (const [name, arrange, kept] of cases) {
+      const t = setup();
+      const e = pairedEngine(t);
+      arrange(e);
+      void t.link.pair(CODE);
+      await settle();
+      // The browser stops the worker: the client and its socket are gone.
+      t.link.dispose();
+      const unconfirmed = t.pairing.unconfirmedHex();
+      expect(unconfirmed, name).toHaveLength(name.includes('after prove') ? 1 : 0);
+      expect(t.pairing.hex(), name).toBe(toHex(t.key));
+      e.tamper = undefined;
+      e.prove = 'normal';
+      const again = restart(t);
+      void again.ensureConnected();
+      await settle();
+      expect(again.connectedPort, name).toBe(47615);
+      expect(toHex(e.key ?? new Uint8Array()), name).toBe(kept === 'new' ? unconfirmed[0] : toHex(t.key));
+      expect(t.pairing.stored, name).toEqual({ kind: 'key', key: e.key });
+      // The new worker knows no code: no second share.
+      expect(sentTo(t, 47615, 'pair_share'), name).toHaveLength(1);
+      again.dispose();
+    }
+  });
+
+  it('never sends a code again to a port where its exchange was cut off, while another code may go there', async () => {
+    const t = setup({ paired: false });
+    const e = t.net.engine(47615, { code: CODE });
+    e.tamper = (a, to, s) => {
+      if (to.type !== 'pair_share') return a;
+      s.drop();
+      return null;
+    };
+    const first = t.link.pair(CODE);
+    await settle();
+    await expect(first).resolves.toEqual({ ok: false, reason: 'incomplete', message: INCOMPLETE });
+    expect(e.attempts).toBe(1);
+    e.tamper = undefined;
+    // The user types the same code again: that port is not even opened for it.
+    const again = t.link.pair(CODE);
+    await settle();
+    await expect(again).resolves.toEqual({ ok: false, reason: 'incomplete', message: INCOMPLETE });
+    expect(t.net.on(47615)).toHaveLength(1);
+    expect(e.attempts).toBe(1);
+    // A different code is a new try there.
+    const other = t.link.pair('654321');
+    await settle();
+    await expect(other).resolves.toMatchObject({ ok: false, reason: 'bad_code' });
+    expect(t.net.on(47615)).toHaveLength(2);
+    expect(e.attempts).toBe(2);
+  });
+
+  it('words each cause of pairing_closed as section 2 says, and an unknown or missing cause with the general sentence', async () => {
+    const words: Record<string, string> = {
+      none_open: 'No Galamay app is waiting for a code. Start pairing in the Galamay app.',
+      expired: 'The code expired. Start pairing in the Galamay app again for a new code.',
+      replaced: 'This code was replaced by a newer one. Type the code the Galamay app shows now.',
+      cancelled: 'Pairing was cancelled in the Galamay app.',
+      used: 'This code has been used already. Start pairing in the Galamay app again for a new code.',
+      attempts: 'Too many tries with this code failed, so it no longer works. Start pairing in the Galamay app again for a new code.',
+      all_started: 'This code is being tried elsewhere and takes no more tries. Start pairing in the Galamay app again for a new code.',
+      finishing: 'Another pairing with this code is finishing. If this extension is not paired within a few seconds, start pairing in the Galamay app again.',
+      unfinished: INCOMPLETE,
+      melted: 'Pairing is not open for this code. Start pairing in the Galamay app again for a new code.',
+    };
+    for (const [cause, message] of Object.entries(words)) {
+      // Answered to `pair`, and to an attempt (after `pair_share` and after `pair_confirm`).
+      for (const at of ['pair', 'pair_share', 'pair_confirm'] as const) {
+        const t = setup({ paired: false });
+        const e = t.net.engine(47615, at === 'pair' ? { code: null, ended: cause } : { code: CODE });
+        if (at !== 'pair') e.tamper = (a, to) => (to.type === at ? { type: 'error', re: to.id, code: 'pairing_closed', message: 'closed', cause } : a);
+        const r = t.link.pair(CODE);
+        await settle();
+        await expect(r, `${cause} at ${at}`).resolves.toEqual({ ok: false, reason: 'pairing_closed', cause, message });
+      }
+    }
+    const t = setup({ paired: false });
+    const e = t.net.engine(47615, { code: null });
+    e.tamper = (a) => (a['type'] === 'error' ? { type: 'error', re: a['re'], code: 'pairing_closed', message: 'closed' } : a);
+    const r = t.link.pair(CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: false, reason: 'pairing_closed', message: words['melted'] });
+    // "The code was not accepted" is only for a wrong code.
+    expect(Object.values(words).some((w) => w.includes('not accepted'))).toBe(false);
+  });
+
+  it('tells the first that applies: did not complete, a wrong code, a cause after an attempt, busy, another version, a cause given to pair', async () => {
+    type Arrange = (t: ReturnType<typeof setup>) => void;
+    const closedAfterShare: Arrange = (t) => {
+      const e = t.net.engine(47618, { code: CODE });
+      e.tamper = (a, to) => (to.type === 'pair_share' ? { type: 'error', re: to.id, code: 'pairing_closed', message: 'x', cause: 'replaced' } : a);
+    };
+    const engines: Array<[string, Arrange]> = [
+      ['pairing_closed to pair', (t) => void t.net.engine(47615, { code: null, ended: 'expired' })],
+      ['another version', (t) => void t.net.engine(47616, { code: CODE, version: 2 })],
+      ['busy', (t) => void t.net.engine(47617, { code: CODE, busy: true })],
+      ['pairing_closed after an attempt', closedAfterShare],
+      ['a wrong code', (t) => void t.net.engine(47619, { code: '999999' })],
+      [
+        'cut off after the share',
+        (t) => {
+          const e = t.net.engine(47620, { code: CODE });
+          e.tamper = (a, to, s) => {
+            if (to.type !== 'pair_share') return a;
+            s.drop();
+            return null;
+          };
+        },
+      ],
+    ];
+    const expected = [
+      { reason: 'incomplete' },
+      { reason: 'bad_code' },
+      { reason: 'pairing_closed', cause: 'replaced' },
+      { reason: 'busy' },
+      { reason: 'needs_update' },
+      { reason: 'pairing_closed', cause: 'expired' },
+    ];
+    for (let n = engines.length; n >= 1; n--) {
+      const t = setup({ paired: false });
+      for (const [, arrange] of engines.slice(0, n)) arrange(t);
+      const r = t.link.pair(CODE);
+      await settle();
+      await expect(r, engines[n - 1]?.[0]).resolves.toMatchObject({ ok: false, ...expected[engines.length - n] });
+    }
+    // Among engines that answered `pair` with pairing_closed, a cause other than none_open is told.
+    const t = setup({ paired: false });
+    t.net.engine(47615, { code: null });
+    t.net.engine(47616, { code: null, ended: 'cancelled' });
+    const r = t.link.pair(CODE);
+    await settle();
+    await expect(r).resolves.toMatchObject({ ok: false, reason: 'pairing_closed', cause: 'cancelled' });
   });
 });

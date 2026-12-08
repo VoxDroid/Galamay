@@ -87,7 +87,8 @@ test.describe('screenshots', () => {
     await shoot(page, '27-pairing-did-not-complete');
     engine.dropOnShare = false;
 
-    await page.getByTestId('pair-code').fill(code);
+    // The user starts pairing again in the app, as the page asked, and types the new code.
+    await page.getByTestId('pair-code').fill(engine.openPairing());
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
