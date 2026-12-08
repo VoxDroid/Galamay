@@ -4,7 +4,7 @@
   // characters are shown as marked escapes, long words wrap, and very long
   // text is cut with "Show all" (the rest stays in the document, out of view).
   import Pieces from './Pieces.svelte';
-  import { charCount, cutEnd, oneLine as flatten, proseParts } from '../lib/visible.ts';
+  import { charCount, cutEnd, proseParts } from '../lib/visible.ts';
   import { plural } from '../lib/text.ts';
 
   let {
@@ -16,7 +16,7 @@
   }: { value: string; max?: number; oneLine?: boolean; testid?: string | undefined; class?: string } = $props();
 
   let whole = $state(false);
-  const parts = $derived(proseParts(oneLine ? flatten(value) : value));
+  const parts = $derived(proseParts(value, oneLine));
   const cut = $derived(cutEnd(parts, max));
 </script>
 

@@ -4,7 +4,7 @@ import type { AdapterState, CallPreview, CardStatus, EffectOp, Risk, TaskState }
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
 import type { Withdrawn } from '../../shared/internal.ts';
-import { oneLine } from './visible.ts';
+import { proseParts } from './visible.ts';
 
 const retry = (ms: number): string => `Trying again in ${Math.ceil(ms / 1000)} s.`;
 
@@ -201,7 +201,8 @@ export function withdrawnText(why: Withdrawn): string {
 export function toolInfo(tool: string): { words: string; glyph: GlyphName; known: boolean } {
   const known = TOOLS[tool];
   if (known) return { ...known, known: true };
-  return { words: oneLine(tool) || 'Unknown tool', glyph: 'file', known: false };
+  // Shown with proseParts(words, true): on one line, hidden characters escaped before white space is flattened.
+  return { words: proseParts(tool, true).length > 0 ? tool : 'Unknown tool', glyph: 'file', known: false };
 }
 
 const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {
