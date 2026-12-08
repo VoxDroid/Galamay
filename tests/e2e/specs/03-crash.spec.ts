@@ -2,16 +2,19 @@
  * Break it by killing things: galamayd hard-killed mid-batch and restarted on
  * the same data folder, the browser closed mid-approval and mid-typing, the
  * chat page reloaded at bad moments, the extension's service worker stopped
- * mid-task. Nothing may run twice, nothing may run unapproved, no byte may be
- * lost, and undo must still put everything back.
+ * mid-task, and replies reported again to a restarted galamayd. Nothing may
+ * run twice, nothing may run unapproved, no byte may be lost, and undo must
+ * still put everything back.
  */
 import path from 'node:path';
 import { existsSync } from 'node:fs';
-import { readdir, writeFile, mkdir } from 'node:fs/promises';
+import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { test, expect, mock, userSends, reply, parseResults, type Harness } from '../lib/harness.ts';
 import { snapshot, diff, fwd, noise, type Snapshot } from '../lib/files.ts';
-import { allowAll, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
+import { allowAll, press, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
+import { pairAs, wsOpen, openSession, type Ws } from '../lib/link.ts';
+import type { Json } from '../lib/galamayd.ts';
 
 async function makeFiles(dir: string, n: number): Promise<string[]> {
   const names: string[] = [];
@@ -23,13 +26,21 @@ async function makeFiles(dir: string, n: number): Promise<string[]> {
   return names;
 }
 
-/** Every original file is in exactly one place, with its original bytes. */
-function consistent(before: Snapshot, after: Snapshot, moved: (rel: string) => string): string[] {
+/**
+ * Every original file is in exactly one place, with its original bytes.
+ * Right after a crash (`reservation` true) the one move that was under way
+ * may have left the empty file that reserves its target name next to the
+ * intact original (crates/galamay-node, durable.rs, `place_file_no_clobber`);
+ * recovery must remove it.
+ */
+function consistent(before: Snapshot, after: Snapshot, moved: (rel: string) => string, reservation = false): string[] {
   const problems: string[] = [];
+  let reserved = 0;
   for (const [rel, e] of before) {
     if (e.type !== 'file') continue;
     const a = after.get(rel);
-    const b = after.get(moved(rel));
+    let b = after.get(moved(rel));
+    if (reservation && a && b && b.type === 'file' && b.size === 0 && a.sha === e.sha && reserved++ === 0) b = undefined;
     if (a && b) problems.push(`both copies exist: ${rel}`);
     const found = a ?? b;
     if (!found) problems.push(`lost: ${rel}`);
@@ -40,6 +51,7 @@ function consistent(before: Snapshot, after: Snapshot, moved: (rel: string) => s
     const orig = k.startsWith('Dest/') ? k.slice(5) : null;
     if (!orig || !before.has(orig)) problems.push(`unexpected entry: ${k}`);
   }
+  if (reserved > 0) test.info().annotations.push({ type: 'crash point', description: 'killed between reserving a target name and the move itself' });
   return problems;
 }
 
@@ -61,7 +73,7 @@ for (const point of [0, 1, 17, 34, 49, 'results'] as const) {
     await expect(panel.getByTestId('approval')).toBeVisible();
     if (point === 'results') await mock.holdSend(page, 60_000);
     const since = g.engine.mark();
-    await panel.getByTestId('allow-all').click();
+    await press(panel.getByTestId('allow-all'));
     if (point === 'results') {
       await g.engine.waitEvent((e) => e.event === 'cards' && e.cards.some((c: { id: string; status: string }) => c.id === `${task}:1:m49` && c.status === 'done'), { since });
       await expect.poll(() => mock.composer(page)).toContain('[galamay results]');
@@ -79,7 +91,7 @@ for (const point of [0, 1, 17, 34, 49, 'results'] as const) {
 
     // The disk right after the crash: nothing lost, nothing doubled.
     const crashed = await snapshot(dir);
-    expect(consistent(before, crashed, (r) => `Dest/${r}`)).toEqual([]);
+    expect(consistent(before, crashed, (r) => `Dest/${r}`, true)).toEqual([]);
 
     // Restart on the same data folder: recovery runs, the extension comes back.
     await g.restartEngine();
@@ -87,6 +99,8 @@ for (const point of [0, 1, 17, 34, 49, 'results'] as const) {
     for (const r of recovered) for (const s of r.report.steps) expect(['done', 'failed', 'undone']).toContain(s.status);
     await g.waitConnected();
     expect(await g.engine.cmd('live_tasks')).toEqual([]);
+    // After recovery: nothing doubled, and no reservation left behind.
+    expect(consistent(before, await snapshot(dir), (r) => `Dest/${r}`)).toEqual([]);
     const entries = await journal(g, task);
     const doneMoves = entries.filter((e) => e.status === 'done').length;
     const movedOnDisk = (await readdir(path.join(dir, 'Dest'))).length;
@@ -140,7 +154,7 @@ test('galamayd is hard-killed in the middle of copying a large file; restart lea
   const task = await taskOf(g, tab);
   await expect(panel.getByTestId('approval')).toBeVisible();
   const since = g.engine.mark();
-  await panel.getByTestId('allow-all').click();
+  await press(panel.getByTestId('allow-all'));
   await g.engine.waitEvent((e) => e.event === 'cards' && e.cards.some((c: { id: string; status: string }) => c.id === `${task}:1:c1` && c.status === 'running'), { since });
   await sleep(60);
   await g.engine.kill();
@@ -195,7 +209,10 @@ test('the browser closes while an approval waits: the tab closing withdraws it; 
   const stopped = await waitState(g, task, 'stopped');
   expect(stopped.reason).toMatch(/closed/);
   expect(await g.engine.cmd('approvals')).toEqual([]);
-  await expect(g.engine.cmd('decide', { task, call_ids: ['c1'], allow: true })).rejects.toThrow();
+  // The preview it was offered with no longer opens anything.
+  const offered = g.engine.events((e) => e.event === 'approval_pending' && e.task === task)[0].calls[0];
+  const late = await g.engine.request('decide', { task, calls: [{ call_id: 'c1', preview: offered.preview }], allow: true });
+  expect(late.ok).toBe(false);
   await g.launchBrowser();
   await g.waitConnected();
   const again = await g.openChat();
@@ -235,11 +252,19 @@ test('the browser crashes while an approval waits: nothing runs; after reopening
   await expect(panel2.getByTestId('approval')).toHaveCount(0);
   expect(await g.engine.cmd('approvals')).toHaveLength(1);
   // The user approves in the desktop app: it runs once.
-  await g.engine.cmd('decide', { task, call_ids: ['c1'], allow: true });
+  const [waiting] = await g.engine.waiting(task);
+  // The old form without the preview is refused and decides nothing.
+  const old = await g.engine.request('decide', { task, call_ids: ['c1'], allow: true });
+  expect(old.ok).toBe(false);
+  expect(old.error).toMatch(/call_ids/);
+  expect(await g.engine.cmd('approvals')).toHaveLength(1);
+  expect((await g.engine.decide(task, ['c1'], true)).ok).toBe(true);
   await expect.poll(async () => (await journal(g, task)).filter((e) => e.status === 'done').length).toBe(1);
   expect(existsSync(path.join(dir, 'b.txt'))).toBe(true);
   expect(existsSync(path.join(dir, 'a.txt'))).toBe(false);
-  await expect(g.engine.cmd('decide', { task, call_ids: ['c1'], allow: true })).rejects.toThrow();
+  // The same decision again, with the same preview, decides nothing more.
+  const again2 = await g.engine.request('decide', { task, calls: [{ call_id: 'c1', preview: waiting.preview }], allow: true });
+  expect(again2.ok).toBe(false);
   await sleep(1000);
   expect((await journal(g, task)).length).toBe(1);
   expect(await mock.sent(again.page)).toEqual([]);
@@ -355,7 +380,7 @@ test('the service worker is stopped while an approval waits and again mid-batch:
   await g.waitConnected();
   await expect(panel.getByTestId('approval')).toBeVisible();
   await expect(panel.getByTestId('allow-all')).toBeEnabled({ timeout: 30_000 });
-  await panel.getByTestId('allow-all').click();
+  await press(panel.getByTestId('allow-all'));
   await stopServiceWorker(g);
   await waitState(g, task, 'done', 60_000);
   expect((await readdir(path.join(dir, 'Dest'))).length).toBe(40);
@@ -364,4 +389,94 @@ test('the service worker is stopped while an approval waits and again mid-batch:
   expect(results).toHaveLength(2);
   expect(Object.values(statuses(parseResults(results[0]!))).every((s) => s === 'ok')).toBe(true);
   expect((await mock.sent(page)).filter((t) => t.includes('[galamay instructions]'))).toHaveLength(1);
+});
+
+/** Reads messages until one matches; fails on a close, an end or a timeout. */
+async function until(ws: Ws, what: string, pred: (m: Json) => boolean, timeoutMs = 20_000): Promise<Json> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const m = await ws.next(Math.max(1, deadline - Date.now()));
+    if (m.__) throw new Error(`waiting for ${what}: ${JSON.stringify(m)}; received ${JSON.stringify(ws.received.map((x) => x.type))}`);
+    if (pred(m)) return m;
+  }
+}
+
+test('a reply reported again after galamayd is killed and restarted is not acted on, with calls or malformed; a new reply is', async ({ h }) => {
+  // The test is the extension here: only a session of its own can report
+  // the same reply to a restarted engine on purpose.
+  await h.startEngine();
+  const origin = `chrome-extension://${'e'.repeat(32)}`;
+  const code = await h.engine.pairingCode();
+  const paired = await pairAs(await wsOpen(h.engine.port, { origin }), { port: h.engine.port, origin, code }, 'session');
+  expect(paired.last.type).toBe('welcome');
+  paired.ws.destroy();
+  const key = paired.keys!.linkKey;
+  const session = async (): Promise<Ws> => {
+    await expect.poll(async () => (await h.engine.cmd('status')).connected, { timeout: 10_000 }).toBe(false);
+    const ws = await openSession(h.engine.port, origin, key);
+    await until(ws, 'synced', (m) => m.type === 'synced');
+    ws.send({ type: 'chat_ready', tab: 1, provider: 'mock', chat: 'c1', state: 'ready' });
+    await until(ws, 'instructions', (m) => m.type === 'instructions');
+    return ws;
+  };
+  const dir = await h.folder('replayed');
+  await writeFile(path.join(dir, 'a.txt'), 'the first file');
+  await h.grant(dir);
+  const d = fwd(dir);
+  const withCalls = reply([
+    { id: 'l1', tool: 'fs.list', args: { path: d } },
+    { id: 'r1', tool: 'fs.read', args: { path: `${d}/a.txt` } },
+  ]);
+  const malformed = ['Reading it.', '', '```galamay', '{"calls": [{"id": "r2", "tool": "fs.read", "args": {"path": ', '```'].join('\n');
+  const done = (turn: number, text: string): Json => ({ type: 'assistant_done', tab: 1, chat: 'c1', turn, complete: true, text });
+
+  // Before the kill: a reply with calls runs them, a malformed one is answered with a note.
+  let ws = await session();
+  ws.send({ type: 'user_message', tab: 1, text: 'What is in there?' });
+  ws.send(done(1, withCalls));
+  const results = await until(ws, 'results', (m) => m.type === 'send_text');
+  expect(results.text).toMatch(/^\[galamay results\]/);
+  expect(statuses(parseResults(results.text as string))).toEqual({ l1: 'ok', r1: 'ok' });
+  ws.send({ type: 'delivery', re: results.id, ok: true });
+  ws.send(done(2, malformed));
+  const note = await until(ws, 'format note', (m) => m.type === 'send_text');
+  // The format error goes back as a result of no call, and nothing ran.
+  const unread = parseResults(note.text as string);
+  expect(statuses(unread)).toEqual({ '-': 'error' });
+  expect(unread.get('-')!.body).toMatch(/^Nothing was run\. Your tool call could not be read/);
+  ws.send({ type: 'delivery', re: note.id, ok: true });
+  const tasksBefore = h.engine.events((e) => e.event === 'task').length;
+  expect(tasksBefore).toBeGreaterThan(0);
+  const record = await readFile(path.join(h.dataDir, 'engine-calls.jsonl'), 'utf8');
+  // Keys of both replies and of both calls were written before the engine acted.
+  expect(record.trim().split('\n').length).toBeGreaterThanOrEqual(4);
+
+  // Killed and started again on the same data folder.
+  await h.engine.kill();
+  ws.destroy();
+  await h.restartEngine();
+  ws = await session();
+  const since = h.engine.mark();
+  const seen = ws.received.length;
+  // The same two replies, and the first reply's turn again with other text
+  // but the same call ids.
+  ws.send(done(1, withCalls));
+  ws.send(done(2, malformed));
+  ws.send(done(1, reply([{ id: 'l1', tool: 'fs.list', args: { path: `${d}/` } }], 'Once more.')));
+  await expect.poll(() => h.engine.events((e) => e.event === 'reply_ignored', since).length, { timeout: 10_000 }).toBe(3);
+  expect(await ws.next(3_000)).toEqual({ __: 'timeout' });
+  expect(ws.received.slice(seen)).toEqual([]);
+  expect(h.engine.events((e) => e.event === 'reply_ignored', since).map((e) => `${e.turn}: ${e.reason}`)).toEqual([
+    '1: The same reply was reported again.',
+    '2: The same reply was reported again.',
+    '1: Calls of this turn were already accepted; each call runs at most once.',
+  ]);
+  expect(h.engine.events((e) => e.event === 'task', since)).toEqual([]);
+
+  // A new reply in the same chat is acted on: nothing else was in the way.
+  ws.send(done(3, reply([{ id: 'l3', tool: 'fs.list', args: { path: d } }])));
+  const fresh = await until(ws, 'results of the new reply', (m) => m.type === 'send_text');
+  expect(statuses(parseResults(fresh.text as string))).toEqual({ l3: 'ok' });
+  expect(h.engine.events((e) => e.event === 'task', since).length).toBeGreaterThan(0);
+  ws.destroy();
 });

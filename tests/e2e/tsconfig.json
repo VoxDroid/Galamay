@@ -12,7 +12,8 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
-      "@playwright/test": ["../../apps/extension/node_modules/@playwright/test/index.mjs"]
+      "@playwright/test": ["../../apps/extension/node_modules/@playwright/test/index.mjs"],
+      "@noble/curves/*": ["../../apps/extension/node_modules/@noble/curves/*"]
     }
   },
   "include": ["**/*.ts"]

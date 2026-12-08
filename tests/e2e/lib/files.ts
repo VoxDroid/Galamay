@@ -5,10 +5,9 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readdir, readFile, writeFile, lstat, rm, chmod, mkdtemp } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { TEMP_PREFIX } from './paths.ts';
+import { SUITE_ROOT } from './paths.ts';
 
 export const sha256 = (b: Buffer | string): string => createHash('sha256').update(b).digest('hex');
 
@@ -16,7 +15,8 @@ export const sha256 = (b: Buffer | string): string => createHash('sha256').updat
 export const fwd = (p: string): string => p.replace(/\\/g, '/');
 
 export async function tempDir(label: string): Promise<string> {
-  return mkdtemp(path.join(os.tmpdir(), `${TEMP_PREFIX}${label}-`));
+  await mkdir(SUITE_ROOT, { recursive: true });
+  return mkdtemp(path.join(SUITE_ROOT, `${label}-`));
 }
 
 /** Removes a folder even when tests left read-only files in it. */

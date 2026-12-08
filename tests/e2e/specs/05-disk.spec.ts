@@ -56,8 +56,9 @@ test('the user edits files by hand between the change and undo: undo keeps the e
   // The untouched change was undone.
   expect(after.has('keep copy.txt')).toBe(false);
   expect(await readFile(path.join(dir, 'keep.txt'), 'utf8')).toBe('untouched\n');
-  await expect(panel.getByTestId('undo-failed')).toContainText(`${d}/new.txt`);
-  await expect(panel.getByTestId('undo-failed')).toContainText(`${d}/notes.txt`);
+  // Shown with this system's separators (backslashes on Windows).
+  await expect(panel.getByTestId('undo-failed')).toContainText(path.join(dir, 'new.txt'));
+  await expect(panel.getByTestId('undo-failed')).toContainText(path.join(dir, 'notes.txt'));
   // The old notes are still in the blob store, so nothing was lost.
   const blobs = await snapshot(path.join(g.dataDir, 'blobs'));
   const { createHash } = await import('node:crypto');
