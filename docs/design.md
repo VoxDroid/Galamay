@@ -4,7 +4,7 @@ For the engineers building the desktop app and the extension side panel (Svelte 
 
 ## The idea
 
-An octopus keeps most of its neurons in its arms. Each arm feels, grips and lets go on its own while one mind decides. Galamay is that arm for a chat: it does the handling and the chat does the thinking. The icon is one arm, hand-modelled in Blender and drawn like a block print. It loops a full turn and curls its tip back in: the undo gesture, and a loop you can always come back round. Its root dissolves into halftone dots, so you never see where the arm was cut.
+An octopus keeps most of its neurons in its arms. Each arm feels, grips and lets go on its own while one mind decides. Galamay is that arm for a chat: it does the handling and the chat does the thinking. The icon is one arm, hand-modelled in Blender and drawn like a block print. It loops a full turn and curls its tip back in: the undo gesture, and a loop you can always come back round. Its root swells in from a hairline point, like the first touch of a brush, so the arm has no cut end.
 
 Four rules come out of that picture, and everything below follows from them:
 
@@ -17,7 +17,7 @@ Four rules come out of that picture, and everything below follows from them:
 
 - Source: `design/icon/galamay-icon.blend`. The geometry is rebuilt by the text blocks `gm_arm_lib` (arm, suckers, taper) and `gm_build_icon` (the parameters of both variants) inside the file.
 - Re-render: `blender -b design/icon/galamay-icon.blend --python design/icon/render_icon.py`. It writes `design/icon/out/galamay-{1024,512,256,128,64,48,32,16}.png` and `galamay.ico`.
-- Two variants. **Main** (two rows of suckers, halftone root) is used at 64 px and up. **Small** is used at 48, 32 and 16 px: a heavier arm, one sparse row of suckers and a thicker keyline. It is drawn separately, not scaled down, because the main mark turns into a pale ring below 48 px.
+- Two variants. **Main** (two rows of suckers, brush-point root) is used at 64 px and up. **Small** is used at 48, 32 and 16 px: a heavier arm, one sparse row of suckers and a thicker keyline. It is drawn separately, not scaled down, because the main mark turns into a pale ring below 48 px.
 - Both have a transparent background and are checked on cream, white, grey, near-black and black (`design/icon/preview-grounds.png`). On dark grounds the ink keyline drops out and the madder arm carries the silhouette.
 - Don't put the mark on a plate or tile, recolour it, add a gradient or shadow, or set it next to the word "AI". To show it on madder, use the cream suckers only.
 
@@ -180,10 +180,13 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 .card { position: relative; border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md); }
 .card::before {
   content: ""; position: absolute; inset: 0 auto 0 0; width: var(--gm-spine-width);
-  background: var(--spine, var(--gm-status-waiting-mark));
+  background: var(--gm-spine-color);
   clip-path: polygon(0 0, 100% 0, var(--gm-spine-tip) 100%, 0 100%);
 }
+.card[data-status="running"] { --gm-spine-color: var(--gm-status-running-mark); }
 ```
+
+`--gm-spine-color` defaults to `var(--gm-status-waiting-mark)` in `tokens.css`. A card sets it to the `-mark` token of its current status, as in the last line.
 
 **Elevation.** Prints don't float, so nothing has a blurred shadow. There are two levels. **Flat** (the default): separate things by surface tone (`--gm-bg`, `--gm-surface`, `--gm-sunk`) and hairlines. **Raised** is only for the approval prompt, menus and toasts: `box-shadow: var(--gm-elev-raised)`, a hard plate offset 3 px down, like a second print pass. Its value is `0 3px 0 0 rgba(28, 18, 20, 0.18)` in light and `0 3px 0 0 rgba(0, 0, 0, 0.55)` in dark.
 
@@ -204,7 +207,7 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 - **Running** is a wave, not a spinner: a band of `--gm-status-running-bg` travels down the spine from root to tip every `--gm-dur-wave`, like a contraction moving along an arm. It is the only looping animation in the product.
 - **Undo** reverses whatever happened. A moved row slides back to where it came from, a deleted row reappears from where it left, and the card's spine retracts and re-extends in the `done` colour.
 - **Hold to approve deletes.** For deletes and overwrites the approve button fills its own spine from left to right over `--gm-dur-hold` while it is held, and releasing early cancels. Keyboard: hold Enter for the same time. It stands for the grip of the suckers: a delete needs a deliberate hold, not a twitch.
-- **Reduced motion.** `tokens.css` sets every animation duration to 0. `--gm-dur-hold` stays, because it is a safety delay, not an animation. The running wave becomes a static halftone spine (dots, like the icon's root), and the word "running" stays.
+- **Reduced motion.** `tokens.css` sets every animation duration to 0. `--gm-dur-hold` stays, because it is a safety delay, not an animation. The running wave becomes a static spine in `--gm-status-running-mark`, and the word "running" stays.
 
 ## Components
 
@@ -247,19 +250,59 @@ A card for a move that needs approval, from top to bottom (the spine runs down t
 
 ### Status chips
 
-Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-space-3) 0 var(--gm-space-2)`, `--gm-size-xs` Text 600, `-fg` on `-bg`. The glyph (12px) comes first, then the word. The glyphs are sucker forms, drawn in the same tapered-stroke style as the UI icon set.
+Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-space-3) 0 var(--gm-space-2)`, `--gm-size-xs` Text 600, `-fg` on `-bg`. The glyph (`--gm-icon-sm`, the 16 px drawing) comes first, then the word. The glyphs are sucker forms from the UI icon set (see Icons below).
 
-| Status | Glyph | Word |
-| --- | --- | --- |
-| waiting | open ring | waiting |
-| approval | ring with a dot in its mouth | needs approval |
-| running | ring with one thickened arc | running |
-| done | filled disc | done |
-| failed | ink blot: a filled disc with one notch | failed |
-| blocked | double ring (the blue ring) | blocked |
-| paused | ring with two short bars | paused |
+| Status | Glyph file | Glyph | Word |
+| --- | --- | --- | --- |
+| waiting | `waiting` | ring with three small dots | waiting |
+| approval | `needs-approval` | ring with a full dot in its mouth | needs approval |
+| running | `running` | thin ring with one heavy, tapering arc | running |
+| done | `done` | filled disc with the check cut out | done |
+| failed | `failed` | filled disc with an X cut out | failed |
+| blocked | `blocked` | ring with a bar across (in blue) | blocked |
+| paused | `paused` | ring with two short bars | paused |
 
 The chip the extension puts in the provider's page shows the glyph and one word (idle, working, needs approval, paused) and nothing else. It never shows local file names or content.
+
+### Icons
+
+The UI glyphs live in `design/icons/out/`, one SVG per glyph, each a single filled path on a 24-unit grid. They are drawn in Blender (`design/icons/galamay-icons.blend`, authored by `design/icons/author_icons.py`) in the app icon's hand: strokes that start heavy at the root and thin toward the tip, a tight root corner on boxes, sucker dots, and a curl only where something turns back (undo, undone, the corner of a file). `design/icons/contact-sheet.png` shows every glyph at 16, 20 and 24 px on both grounds.
+
+| Group | Glyphs |
+| --- | --- |
+| Tools | folder, file, read, list, write, copy, move, delete, mkdir |
+| Actions | approve, deny, undo, stop, view-raw, pair, settings, history, scope, close, expand |
+| Status | waiting, needs-approval, running, done, failed, blocked, denied, undone, paused, tainted, connected, disconnected |
+
+Sizes. Use only `--gm-icon-sm` (16px), `--gm-icon-md` (20px) and `--gm-icon-lg` (24px). Never scale a glyph to another size, and never below 16px.
+
+The 16 px drawing. Every glyph has a second drawing, `<name>-16.svg`, snapped to whole pixels at 16 px with 2 px lines and fewer details. Use it at `--gm-icon-sm`, which includes every status chip. Use `<name>.svg` at 20 and 24 px.
+
+Colour. Inline the SVG (or use it as a CSS mask) so `fill="currentColor"` follows the CSS `color`. Set `color` from role tokens only, never a hex value and never a colour inside the SVG:
+
+| Glyph | Colour |
+| --- | --- |
+| Tool glyphs in lists, cards and the batch sheet | `--gm-text-muted`, or `--gm-text` when the row is selected |
+| Action glyphs in buttons | the button's own text colour |
+| delete, deny | the colour of the button they sit in; madder (`--gm-accent`) only on the confirm button of a delete |
+| Status glyphs in chips | the chip's `--gm-status-*-fg` |
+| Status glyphs outside chips | `--gm-status-*-mark`, or `--gm-text-muted` |
+| denied, undone | `--gm-text-muted` |
+| tainted | `--gm-status-approval-fg` |
+| connected, disconnected | `--gm-status-done-fg`, `--gm-text-muted` |
+
+Status is never a glyph alone. Every status glyph sits next to its word (the Word column under Status chips, or "denied", "undone", "tainted", "connected", "not connected"). Action glyphs that stand alone in an icon button carry an `aria-label` and a tooltip with the same word; delete and deny always show their word.
+
+delete moves files to the recoverable trash, so its glyph is a bin with the lid lifted, not a cross. deny is a ring with a slash, so it never looks like close (a plain X).
+
+To change a glyph, edit `design/icons/author_icons.py`, then run:
+
+```
+blender -b --factory-startup --python design/icons/author_icons.py -- design/icons/galamay-icons.blend
+blender -b design/icons/galamay-icons.blend --python design/icons/export_icons.py
+```
+
+Look at the result at 16, 20 and 24 px on both grounds before using it. Do not hand-edit the SVGs.
 
 ## Never do
 
@@ -272,7 +315,7 @@ The chip the extension puts in the provider's page shows the glyph and one word 
 - Madder on anything that doesn't change files, and blue on anything that isn't a block.
 - Fraunces under 20 px or inside dense UI. Default system fonts on grey.
 - Approve buttons that say "OK", "Yes" or "Approve", approvals pre-selected, or single-key approval of deletes.
-- Icons from a stock pack. UI glyphs are drawn in Blender in the icon's tapered stroke (see `design/explorations/ui-glyph-pipeline-test.png` for the pipeline).
+- Icons from a stock pack. UI glyphs come only from `design/icons/out/`, drawn in Blender in the icon's tapered stroke. A glyph that is missing gets drawn there, in the same hand.
 - Local file names or content anywhere inside the provider's page.
 - Emoji, anywhere: in UI text, labels, empty states, notifications, release notes, code comments or docs. Use a word or one of our own glyphs instead.
 - Anything that makes the product look AI-made: sparkle or star glyphs, "magic" wording, gradient text, glowing borders, decorative symbols used as bullets or headings, and template layouts such as a centred hero with three feature cards. Write plain prose and plain tables.

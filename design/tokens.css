@@ -57,6 +57,7 @@
   --gm-border-key: 1.5px;
   --gm-spine-width: 4px;
   --gm-spine-tip: 1px;
+  --gm-spine-color: var(--gm-status-waiting-mark);
   --gm-focus-offset: 2px;
 
   /* Sizes */

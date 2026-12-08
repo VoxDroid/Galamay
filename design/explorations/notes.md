@@ -7,4 +7,4 @@ Rough Blender models, rendered from the camera before the final direction was ch
 - `c-grip-stone.png`: an arm coiled around a dark stone it is guarding. Lost because the suckers face the stone and vanish, so it reads as a snake on an egg.
 - `d-pair-do-undo.png`: two arms, one reaching and one curling back (do and undo). Lost because the pair reads as a check mark or horns, and it is too wide for a square icon.
 
-Chosen: a single arm that loops round into a full turn and curls its tip inward (undo, and a closed loop you can always come back around). It is drawn as a two-colour block print: flat madder, cream suckers, an ink keyline, and a halftone where the arm's root comes in, so no cut end shows.
+Chosen: a single arm that loops round into a full turn and curls its tip inward (undo, and a closed loop you can always come back around). It is drawn as a two-colour block print: flat madder, cream suckers, an ink keyline, and a root that swells in from a hairline point like a brush stroke, so no cut end shows. (A first version faded the root out in halftone dots; it looked grainy at 128 px and ended abruptly, so it was replaced.)

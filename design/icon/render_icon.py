@@ -6,7 +6,7 @@ Writes design/icon/out/galamay-<size>.png for 1024, 512, 256, 128, 64, 48, 32
 and 16 px, plus galamay.ico (PNG-compressed entries, 256 down to 16).
 
 Two hand-built variants live in the file:
-  Icon_Main  + Cam_Main   the full arm (two sucker rows, halftone base), 64 px and up
+  Icon_Main  + Cam_Main   the full arm (two sucker rows, brush-point root), 64 px and up
   Icon_Small + Cam_Small  a heavier arm with one sparse sucker row, 48 px and down
 The geometry itself is rebuilt by the text blocks gm_arm_lib and gm_build_icon
 inside the .blend; this script only renders.
