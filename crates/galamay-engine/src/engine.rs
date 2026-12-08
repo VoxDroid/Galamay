@@ -225,9 +225,12 @@ impl Engine {
     }
 
     /// Starts pairing (section 2): a new six-digit code valid for 120
-    /// seconds and one use. Any earlier code is void.
+    /// seconds and one use. Any earlier code is void: its `pairing_closed`
+    /// event (cause `replaced`) comes before this code's `pairing_opened`.
     pub fn start_pairing(&self) -> Result<PairingCode, EngineError> {
-        let code = self.shared.pairing().start(self.shared.now())?;
+        let code = self.shared.pairing().start(self.shared.now());
+        self.shared.report_pairing_ends();
+        let code = code?;
         self.shared.emit(EngineEvent::PairingOpened {
             expires_in_secs: PAIRING_CODE_TTL.as_secs(),
         });
@@ -239,12 +242,8 @@ impl Engine {
 
     /// Voids the active pairing code. Returns whether one was active.
     pub fn cancel_pairing(&self) -> bool {
-        let was = self.shared.pairing().cancel();
-        if was {
-            self.shared.emit(EngineEvent::PairingClosed {
-                reason: "Pairing was cancelled.".into(),
-            });
-        }
+        let was = self.shared.pairing().cancel(self.shared.now());
+        self.shared.report_pairing_ends();
         was
     }
 

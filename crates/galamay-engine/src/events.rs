@@ -39,10 +39,13 @@ pub enum EngineEvent {
         /// Seconds the code stays valid.
         expires_in_secs: u64,
     },
-    /// The pairing code is no longer usable.
+    /// The pairing code is no longer usable. Sent once per code, at the
+    /// moment it ends; from then on `pairing_open` in the status is false.
     PairingClosed {
         /// Why, in plain language.
         reason: String,
+        /// Why, for the app to word itself.
+        cause: PairingClosedCause,
     },
     /// An extension paired.
     Paired {
@@ -126,4 +129,24 @@ pub enum EngineEvent {
         /// Plain-language text.
         message: String,
     },
+}
+
+/// Why a pairing code ended (`cause` of [`EngineEvent::PairingClosed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PairingClosedCause {
+    /// An extension paired with it.
+    Paired,
+    /// All five of its attempts failed: wrong tags, refused shares, or
+    /// exchanges that ended before a right tag.
+    Attempts,
+    /// Its 120 seconds ran out.
+    Expired,
+    /// Pairing was started again, which made a new code.
+    Replaced,
+    /// The user cancelled pairing.
+    Cancelled,
+    /// The right tag arrived, but the pairing record could not be written.
+    Error,
 }

@@ -108,7 +108,7 @@ Then the engine's events, as they happen:
 | --- | --- |
 | `connection` | `connected`, `ext_version` (when connected) |
 | `pairing_opened` | `expires_in_secs` |
-| `pairing_closed` | `reason` |
+| `pairing_closed` | `reason`, `cause`: `paired`, `attempts`, `expired`, `replaced`, `cancelled` or `error`; once per code, when it ends (`docs/protocol.md` section 2, "Attempts") |
 | `paired` | `origin` |
 | `unpaired` | |
 | `task` | `task`, `tab`, `state`, `reason` (when there is one), `goal` |
@@ -130,7 +130,7 @@ are refused.
 | --- | --- | --- |
 | `status` | | `{port, connected, ext_version?, paired_origin?, pairing_open, open_tasks, path_style}`; `path_style` is `"windows"` or `"posix"`, the value sent in `welcome` |
 | `pair` | | answered with `{"event":"pairing_code","code":"123456","expires_in_secs":120}` instead of a reply |
-| `cancel_pairing` | | `true` if a code was active |
+| `cancel_pairing` | | `true` if a code was open (an expired one ends as `expired`) |
 | `unpair` | | `true` if an extension was paired |
 | `scopes` | | `[{path, access, added_at}]` |
 | `add_scope` | `path`, `access`: `"read"` or `"read_write"` | the new scope |
@@ -190,7 +190,9 @@ details are noted.
   each connection may run one pairing and one session exchange; anything
   else gets `bad_message` and code 1008. Pairing is CPace over ristretto255
   (`galamay_protocol::auth`); an attempt is counted when `pair_share` arrives,
-  five per code. `pair` is limited to 10 per second (burst 20) for the whole
+  five per code, and fails at a wrong tag, a refused share, or when its
+  connection ends first; the fifth failure voids the code at once. `pair` is
+  limited to 10 per second (burst 20) for the whole
   engine; beyond that it gets `busy` and code 1013.
 - **Rate.** A connection may send 400 messages in a burst and 200 per second
   on average; beyond that it is closed with code 1008.

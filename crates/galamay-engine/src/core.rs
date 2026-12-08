@@ -1980,11 +1980,8 @@ impl Core {
     fn housekeeping(&mut self) {
         let now = self.now();
         while self.jobs.try_join_next().is_some() {}
-        if self.shared.pairing().expire(now) {
-            self.shared.emit(EngineEvent::PairingClosed {
-                reason: "The pairing code expired.".into(),
-            });
-        }
+        self.shared.pairing().expire(now);
+        self.shared.report_pairing_ends();
         let mut lost = Vec::new();
         let mut late = Vec::new();
         for task in self.tasks.values().filter(|t| !t.ended()) {

@@ -44,8 +44,10 @@ pub use config::{
 pub use core::{EngineStatus, LiveTask, PAGE_LEFT_DURING_SEND, PendingApproval};
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
-pub use events::EngineEvent;
-pub use pairing::{PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_WRONG};
+pub use events::{EngineEvent, PairingClosedCause};
+#[allow(deprecated)]
+pub use pairing::PAIRING_MAX_WRONG;
+pub use pairing::{PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS};
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s

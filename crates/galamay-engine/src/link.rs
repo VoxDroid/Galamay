@@ -381,6 +381,35 @@ struct Conn {
     pair_used: bool,
     /// This connection has begun its one session exchange.
     hello_used: bool,
+    /// The attempt its pairing exchange counted, while it is running.
+    attempt: OpenAttempt,
+}
+
+/// The attempt a connection's pairing exchange counted at `pair_share`,
+/// until the exchange ends with a right or wrong tag. If the connection ends
+/// first (closed by either side, by the 10-second exchange deadline, or by
+/// the engine stopping), the attempt fails then: an unfinished exchange is
+/// a failed attempt (section 2).
+struct OpenAttempt {
+    shared: Arc<Shared>,
+    serial: Option<u64>,
+}
+
+impl OpenAttempt {
+    /// The exchange ended without a right tag: the attempt fails now.
+    fn fail(&mut self) -> Option<Failed> {
+        let serial = self.serial.take()?;
+        let now = self.shared.now();
+        let failed = self.shared.pairing().fail_attempt(serial, now);
+        self.shared.report_pairing_ends();
+        Some(failed)
+    }
+}
+
+impl Drop for OpenAttempt {
+    fn drop(&mut self) {
+        let _ = self.fail();
+    }
 }
 
 impl Conn {
@@ -533,14 +562,6 @@ impl Conn {
         self.shared.conns().set_phase(self.id, phase);
     }
 
-    fn closed_event(&self, why: ClosedWhy) {
-        if why != ClosedWhy::NoneActive {
-            self.shared.emit(EngineEvent::PairingClosed {
-                reason: why.message().into(),
-            });
-        }
-    }
-
     /// `pair`: is pairing open here? Nothing about the code is involved, so
     /// this never counts as an attempt. Rate-limited for the whole engine.
     fn on_pair(&mut self, id: MessageId, ne: [u8; 32]) -> Flow {
@@ -555,8 +576,8 @@ impl Conn {
         }
         let now = self.shared.now();
         let query = self.shared.pairing().query(now);
+        self.shared.report_pairing_ends();
         if let Err(why) = query {
-            self.closed_event(why);
             return Self::keep(self.error(Some(id), ErrorCode::PairingClosed, why.message()));
         }
         let ng = match new_nonce() {
@@ -588,23 +609,23 @@ impl Conn {
     fn on_pair_share(&mut self, id: MessageId, ex: &Exchange, share: &[u8; 32]) -> Flow {
         let now = self.shared.now();
         let begun = self.shared.pairing().begin_attempt(now);
+        self.shared.report_pairing_ends();
         let attempt = match begun {
             Ok(a) => a,
             Err(why) => {
-                self.closed_event(why);
                 let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
                 return Flow::Close(PAIRING_FAILED);
             }
         };
+        // From here the attempt ends exactly once: failed below, by the tag,
+        // or when the connection ends.
+        self.attempt.serial = Some(attempt.serial);
         let mut party = None;
         for _ in 0..SCALAR_DRAWS {
             let seed = match new_scalar_seed() {
                 Ok(s) => s,
                 Err(e) => {
-                    let failed = self.shared.pairing().fail_attempt(attempt.serial, now);
-                    if let Failed::Closed(why) = failed {
-                        self.closed_event(why);
-                    }
+                    let _ = self.attempt.fail();
                     let _ = self.error(
                         Some(id),
                         ErrorCode::Internal,
@@ -630,10 +651,7 @@ impl Conn {
         let (Some(party), Some(keys)) = (party, keys) else {
             // A share that must be refused: the attempt stays counted and
             // failed.
-            let failed = self.shared.pairing().fail_attempt(attempt.serial, now);
-            if let Failed::Closed(why) = failed {
-                self.closed_event(why);
-            }
+            let _ = self.attempt.fail();
             let _ = self.error(
                 Some(id),
                 ErrorCode::BadMessage,
@@ -662,34 +680,41 @@ impl Conn {
     ) -> Flow {
         let now = self.shared.now();
         if !keys.check_peer_tag(confirm) {
-            let failed = self.shared.pairing().fail_attempt(serial, now);
-            match failed {
-                Failed::BadCode => {
+            match self.attempt.fail() {
+                Some(Failed::BadCode) => {
                     let _ = self.error(
                         Some(id),
                         ErrorCode::BadCode,
                         "The code is not right. Check the code in the Galamay app and try again.",
                     );
                 }
-                Failed::Closed(why) => {
-                    self.closed_event(why);
+                Some(Failed::Closed(why)) => {
                     let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
+                }
+                None => {
+                    let _ = self.error(
+                        Some(id),
+                        ErrorCode::PairingClosed,
+                        ClosedWhy::NoneActive.message(),
+                    );
                 }
             }
             return Flow::Close(PAIRING_FAILED);
         }
+        // The attempt ends here, paired or not.
+        self.attempt.serial = None;
         let done = self
             .shared
             .pairing()
             .complete(serial, &self.origin, keys.link_key, now);
+        if matches!(done, Ok(Ok(()))) {
+            self.shared.emit(EngineEvent::Paired {
+                origin: self.origin.clone(),
+            });
+        }
+        self.shared.report_pairing_ends();
         match done {
             Ok(Ok(())) => {
-                self.shared.emit(EngineEvent::Paired {
-                    origin: self.origin.clone(),
-                });
-                self.shared.emit(EngineEvent::PairingClosed {
-                    reason: "An extension paired.".into(),
-                });
                 self.set_phase(Phase::Idle);
                 Self::keep(self.send(EngineMessage::Paired {
                     re: id,
@@ -697,7 +722,6 @@ impl Conn {
                 }))
             }
             Ok(Err(why)) => {
-                self.closed_event(why);
                 let _ = self.error(Some(id), ErrorCode::PairingClosed, why.message());
                 Flow::Close(PAIRING_FAILED)
             }
@@ -872,6 +896,10 @@ async fn serve(
         stage: Stage::Fresh,
         pair_used: false,
         hello_used: false,
+        attempt: OpenAttempt {
+            shared: shared.clone(),
+            serial: None,
+        },
     };
     let mut bucket = Bucket::new(shared.limits.rate_burst, shared.limits.rate_per_sec);
 
@@ -927,6 +955,9 @@ async fn serve(
         }
     };
 
+    // A pairing exchange that counted an attempt and did not finish fails
+    // it now, so the code is void at once if that was its fifth failure.
+    let _ = conn.attempt.fail();
     if let Some(k) = close {
         // The close frame goes after everything already queued (for example
         // the `error` that explains it). A full queue means the peer does

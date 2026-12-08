@@ -321,6 +321,19 @@ impl Shared {
         lock(&self.pairing)
     }
 
+    /// Reports every pairing code that ended since the last call as a
+    /// `pairing_closed` event. Called right after each pairing operation, so
+    /// the event follows the end of a code at once, and once.
+    pub(crate) fn report_pairing_ends(&self) {
+        let ended = self.pairing().take_ended();
+        for e in ended {
+            self.emit(EngineEvent::PairingClosed {
+                reason: e.reason,
+                cause: e.cause,
+            });
+        }
+    }
+
     pub(crate) fn conns(&self) -> MutexGuard<'_, ConnTable> {
         lock(&self.conns)
     }
