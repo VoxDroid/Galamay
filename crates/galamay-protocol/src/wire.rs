@@ -981,7 +981,12 @@ pub enum ExtensionMessage {
         /// Why not. `page_left_during_send` means the page reloaded or closed
         /// while the text was being typed, so it may or may not have been
         /// sent; `missing_marker` means the text did not start with a
-        /// `[galamay` marker and was refused.
+        /// `[galamay` marker and was refused; `not_recorded` (the send record
+        /// could not be written) and `not_inserted` (the text could not be
+        /// put into the composer as text) mean nothing was typed;
+        /// `pasted_as_attachment` means the site turned the text into an
+        /// attachment, which was removed, and nothing was sent (section 9,
+        /// "Delivery").
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },

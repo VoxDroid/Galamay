@@ -44,7 +44,10 @@ pub use config::{
     DELIVERY_TIMEOUT, EngineConfig, FIRST_PORT, IDLE_TIMEOUT, LAST_PORT, Limits, MAX_FORMAT_ERRORS,
     MAX_GOAL_CHARS, MAX_STEPS, TAB_RETURN_TIMEOUT,
 };
-pub use core::{EngineStatus, LiveTask, PAGE_LEFT_DURING_SEND, PendingApproval};
+pub use core::{
+    EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
+    PASTED_AS_ATTACHMENT, PendingApproval,
+};
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
 pub use events::{EngineEvent, PairingClosedCause};

@@ -261,7 +261,19 @@ details are noted.
   (the `undo_report` event on stdout and `Engine::undo` keep the full list).
   A call whose preview is beyond the limits is blocked, not offered. A frame
   over 1 MiB, which the limits rule out, is not sent and shows as a
-  `warning` event.
+  `warning` event. Text for the chat (`send_text`, a results message or a
+  note) is at most 24,000 characters (section 5); the instruction block is
+  at most 100,000, and a grant that would make it longer is refused.
+- **Delivery.** A `send_text` that fails (`delivery` `ok: false`, or no
+  answer in 30 seconds) is sent once more with the same `seq`; a second
+  failure pauses the task. `page_left_during_send` and
+  `pasted_as_attachment` are final: nothing is sent again and the task
+  pauses at once. `not_recorded` and `not_inserted` (nothing was typed) are
+  retried once like any other error. The pause reason is plain words for
+  these four and quotes any other error as the extension wrote it; the
+  user's next message in the chat lets the task go on. The strings are
+  exported as `PAGE_LEFT_DURING_SEND`, `PASTED_AS_ATTACHMENT`,
+  `NOT_RECORDED` and `NOT_INSERTED`.
 - **Card statuses.** A call not run because an earlier call failed is
   `skipped`. A call not run because its task ended is `failed` with an
   explanation.

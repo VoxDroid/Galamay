@@ -1496,6 +1496,85 @@ async fn a_missing_delivery_answer_counts_as_a_failure_after_thirty_seconds() {
     env.stop().await;
 }
 
+/// The site turned the text into an attachment, which the extension
+/// removed: nothing was sent, and sending it again would do the same. The
+/// task pauses at once, in plain words, and the text is not sent again.
+#[tokio::test]
+async fn pasted_as_attachment_is_final_and_pauses_in_plain_words() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let first = c.send_text(1).await;
+    c.fail_delivery(&first, "pasted_as_attachment").await;
+    let paused = c.task_state("paused").await;
+    let reason = paused["reason"].as_str().unwrap();
+    assert!(reason.contains("attached file"), "{reason}");
+    assert!(!reason.contains("pasted_as_attachment"), "{reason}");
+    let ev = env
+        .event(|e| {
+            matches!(
+                e,
+                EngineEvent::Task {
+                    state: TaskState::Paused,
+                    ..
+                }
+            )
+        })
+        .await;
+    let EngineEvent::Task { reason: shown, .. } = ev else {
+        unreachable!()
+    };
+    assert_eq!(shown.as_deref(), Some(reason));
+    c.none_of("send_text").await;
+    // Not after a reconnect either.
+    c.close().await;
+    let mut c = env.ready(1).await;
+    c.none_of("send_text").await;
+    // The user's message lets the task go on.
+    c.user(1, "Go on.").await;
+    c.task_state("running").await;
+    env.stop().await;
+}
+
+/// Nothing was typed: the same text is sent once more, with the same seq;
+/// if that fails too, the task pauses in plain words.
+#[tokio::test]
+async fn not_inserted_and_not_recorded_are_sent_once_more_then_pause_in_plain_words() {
+    for (error, words) in [
+        ("not_inserted", "message box"),
+        ("not_recorded", "could not record"),
+    ] {
+        let mut env = Env::new().await;
+        env.grant(Access::Read).await;
+        let mut c = env.ready(1).await;
+        c.calls(
+            1,
+            1,
+            json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+        )
+        .await;
+        let first = c.send_text(1).await;
+        c.fail_delivery(&first, error).await;
+        let second = c.send_text(1).await;
+        assert_eq!(second["seq"], first["seq"], "{error}");
+        assert_eq!(second["text"], first["text"], "{error}");
+        c.fail_delivery(&second, error).await;
+        let paused = c.task_state("paused").await;
+        let reason = paused["reason"].as_str().unwrap();
+        assert!(reason.contains(words), "{error}: {reason}");
+        assert!(reason.contains("nothing was"), "{error}: {reason}");
+        assert!(!reason.contains(error), "{error}: {reason}");
+        c.none_of("send_text").await;
+        env.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn no_resend_after_page_left_during_send() {
     let mut env = Env::new().await;

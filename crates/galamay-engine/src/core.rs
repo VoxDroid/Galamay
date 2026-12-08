@@ -45,6 +45,15 @@ use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
 
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
+/// Delivery error: the site turned the text into an attachment, which the
+/// extension removed; nothing was sent. Final: never sent again (section 9).
+pub const PASTED_AS_ATTACHMENT: &str = "pasted_as_attachment";
+/// Delivery error: the extension could not write its send record, so it
+/// typed nothing. Sent once more (section 9).
+pub const NOT_RECORDED: &str = "not_recorded";
+/// Delivery error: no way of inserting put the text into the composer as
+/// text; nothing was sent. Sent once more (section 9).
+pub const NOT_INSERTED: &str = "not_inserted";
 
 /// Most tabs remembered; closed tabs without a task are forgotten first.
 const MAX_TABS: usize = 256;
@@ -321,6 +330,9 @@ struct Session {
 const STEP_LIMIT_REASON: &str = "The task reached 40 steps. Send a message in the chat to let it go on; the count starts again.";
 const FORMAT_LIMIT_REASON: &str = "The AI sent two replies in a row that Galamay could not read (malformed tool calls, or replies too large). Send a message in the chat to let it go on.";
 const PAGE_LEFT_REASON: &str = "The page reloaded or closed while Galamay was typing, so its message may or may not be in the chat. Check the chat, then send a message to let the task go on.";
+const ATTACHMENT_REASON: &str = "The chat site turned Galamay's message into an attached file instead of text, so Galamay removed it and nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.";
+const NOT_RECORDED_REASON: &str = "The Galamay extension could not record its message before typing it, so nothing was typed into the chat; the AI has not seen it. Send a message in the chat to let the task go on.";
+const NOT_INSERTED_REASON: &str = "Galamay could not put its message into the chat's message box as text, so nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.";
 const NEW_CHAT_REASON: &str = "A new conversation started in this chat tab.";
 const TAB_LOST_REASON: &str = "The chat tab did not come back within 10 minutes after the connection to the extension was lost.";
 
@@ -655,22 +667,31 @@ impl Core {
         let Some(send) = task.send.as_mut() else {
             return;
         };
-        if error == PAGE_LEFT_DURING_SEND {
+        // Final errors: sending the same text again would not help (section
+        // 9, "Delivery").
+        let final_reason = match error {
+            PAGE_LEFT_DURING_SEND => Some(PAGE_LEFT_REASON),
+            PASTED_AS_ATTACHMENT => Some(ATTACHMENT_REASON),
+            _ => None,
+        };
+        if let Some(reason) = final_reason {
             self.drop_send(task_id);
-            self.pause(task_id, PAGE_LEFT_REASON.to_owned());
+            self.pause(task_id, reason.to_owned());
             return;
         }
         send.failures += 1;
         if send.failures >= 2 {
             self.drop_send(task_id);
-            // The extension's words, shown as section 7 item 11 says.
-            let shown = quoted(error, 200);
-            self.pause(
-                task_id,
-                format!(
-                    "Galamay could not type its message into the chat ({shown}). Check the chat, then send a message to let the task go on."
+            let reason = match error {
+                NOT_RECORDED => NOT_RECORDED_REASON.to_owned(),
+                NOT_INSERTED => NOT_INSERTED_REASON.to_owned(),
+                // The extension's words, shown as section 7 item 11 says.
+                other => format!(
+                    "Galamay could not type its message into the chat ({}). Check the chat, then send a message to let the task go on.",
+                    quoted(other, 200)
                 ),
-            );
+            };
+            self.pause(task_id, reason);
             return;
         }
         // Send the same text once more, with the same seq.
