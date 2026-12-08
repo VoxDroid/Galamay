@@ -626,7 +626,7 @@ test('a path of thousands of characters is shown shortened to 512 in every refus
     const long = c.id === 'missing' ? missing : outside;
     const note = `(shortened: ${long.length.toLocaleString('en-US')} characters in full)`;
     // The path is in the message, shortened: its start, an ellipsis, its end and the note.
-    const shown = new RegExp(`(\\S*…\\S*) ${note.replace(/[()]/g, '\\$&')}`).exec(r.body);
+    const shown = new RegExp(`(\\S*\u2026\\S*) ${note.replace(/[()]/g, '\\$&')}`).exec(r.body);
     expect(shown, `${c.id}: ${r.body.slice(0, 600)}`).not.toBeNull();
     const shownPath = shown![1]!.replace(/^["'`]/, '');
     expect(`${shownPath} ${note}`.length, c.id).toBeLessThanOrEqual(512);
