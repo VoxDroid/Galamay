@@ -3,22 +3,13 @@
 import type { CallPreview } from './types.ts';
 
 /**
- * A key for a call as it was shown: every field, in a fixed order. Two
- * previews with the same key are the same request; a call that comes back
- * with the same id but anything else changed gets a new key, so its card
+ * A key for a call as it was shown. The engine gives every preview a token
+ * that changes whenever anything in it changes, so a call that comes back
+ * with the same id but anything else different gets a new key, and its card
  * starts again from "not read yet".
  */
 export function fingerprint(task: string, p: CallPreview): string {
-  return JSON.stringify([
-    task,
-    p.call_id,
-    p.tool,
-    p.summary,
-    p.risk,
-    p.reversible,
-    p.reason,
-    p.effects.map((e) => [e.op, e.path ?? null, e.from ?? null, e.to ?? null]),
-  ]);
+  return JSON.stringify([task, p.call_id, p.preview]);
 }
 
 /** Deletes and overwrites need a deliberate press and hold. */

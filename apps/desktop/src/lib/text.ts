@@ -69,31 +69,39 @@ function pieces(units: PathPiece[]): PathPiece[] {
 
 /**
  * The engine writes paths with control and direction-changing characters
- * already replaced by escapes such as `\u{202E}` (protocol section 7 item
- * 11). Such an escape is read back as the character it stands for, so it is
- * marked like any other and never mistaken for a backslash and a folder.
+ * already replaced by escapes such as `\u{202E}`, and a backslash that stands
+ * right before `u{` as `\u{5C}` (protocol section 7 item 11). Such an escape
+ * is read back as the character it stands for, so it is marked like any
+ * other and never mistaken for a backslash and a folder.
  */
 const ENGINE_ESCAPE = /(\\u\{[0-9A-Fa-f]{1,6}\})/;
+const BACKSLASH = 0x5c;
 
 function engineEscaped(token: string): string | null {
   const cp = Number.parseInt(token.slice(3, -1), 16);
   if (!Number.isInteger(cp) || cp > 0x10ffff) return null;
   const c = String.fromCodePoint(cp);
-  return new RegExp(ENGINE_HIDDEN.source, 'u').test(c) ? c : null;
+  return cp === BACKSLASH || new RegExp(ENGINE_HIDDEN.source, 'u').test(c) ? c : null;
 }
 
 /** Each character of a path as shown: graphemes, and escapes kept whole. */
 function pathUnits(p: string): PathPiece[] {
-  const chars: string[] = [];
+  // A character, or an escaped backslash, which stays an escape: shown as
+  // itself it would read as the start of one.
+  const chars: (string | PathPiece)[] = [];
   p.split(ENGINE_ESCAPE).forEach((part, i) => {
     const c = i % 2 === 1 ? engineEscaped(part) : null;
-    if (c !== null) chars.push(c);
+    if (c !== null && c.codePointAt(0) === BACKSLASH) chars.push({ text: hex(c), escape: true });
+    else if (c !== null) chars.push(c);
     else chars.push(...Array.from(i % 2 === 1 ? part : nativePath(part)));
   });
   const raw: PathPiece[] = [];
   let marks = 0;
   for (const c of chars) {
-    if (ONE_HIDDEN.test(c)) {
+    if (typeof c !== 'string') {
+      marks = 0;
+      raw.push(c);
+    } else if (ONE_HIDDEN.test(c)) {
       marks = 0;
       raw.push({ text: hex(c), escape: true });
     } else if (MARK.test(c)) {
@@ -125,6 +133,19 @@ export function displayPath(p: string, max = Number.POSITIVE_INFINITY): { pieces
   };
 }
 
+/**
+ * The engine shows a path longer than it allows with its middle cut and a
+ * note at the end giving the full length (protocol section 7 item 14). The
+ * note is read apart from the path, so it is never cut or taken for part of
+ * a name. The path itself cannot be expanded again.
+ */
+const SHORTENED = / \(shortened: ([\d,]+) characters in full\)$/;
+
+export function splitShortened(p: string): { path: string; fullLength: string | null } {
+  const m = SHORTENED.exec(p);
+  return m ? { path: p.slice(0, m.index), fullLength: m[1] ?? null } : { path: p, fullLength: null };
+}
+
 /** A displayed path as plain text. */
 export function displayPathText(p: string, max?: number): string {
   return displayPath(p, max)
@@ -146,8 +167,10 @@ export function nativePathsIn(text: string, paths: readonly (string | null | und
   const forms = new Set<string>();
   for (const p of paths) {
     if (!p?.includes('/')) continue;
-    forms.add(p);
-    forms.add(p.replace(ENGINE_HIDDEN, hex));
+    for (const form of new Set([p, splitShortened(p).path])) {
+      forms.add(form);
+      forms.add(form.replace(ENGINE_HIDDEN, hex));
+    }
   }
   let out = text;
   for (const f of [...forms].sort((a, b) => b.length - a.length)) {
@@ -213,6 +236,32 @@ export function endTruncate(s: string, max: number): { text: string; cut: boolea
 
 export function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
+}
+
+/** A size in bytes, in the largest unit that keeps it at 1 or more. */
+export function size(bytes: number): string {
+  if (bytes < 1024) return plural(bytes, 'byte', 'bytes');
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = bytes / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u += 1;
+  }
+  const shown = v < 10 ? v.toLocaleString('en', { maximumFractionDigits: 1 }) : Math.round(v).toLocaleString('en');
+  return `${shown} ${units[u] ?? 'TB'}`;
+}
+
+/** What a folder holds, in one sentence. */
+export function folderContentsLine(c: { files: number; folders: number; bytes: number; complete: boolean }): string {
+  if (c.files === 0 && c.folders === 0) return c.complete ? 'The folder is empty.' : 'No files were counted before Galamay stopped counting.';
+  const parts = `${plural(c.files, 'file', 'files')} and ${plural(c.folders, 'folder', 'folders')}`;
+  return c.complete ? `${parts}, ${size(c.bytes)} in total.` : `At least ${parts}, at least ${size(c.bytes)}.`;
+}
+
+/** The notice for a chat reply too long to read. */
+export function replyTooLargeText(chars: number, limit: number): string {
+  return `A reply in a chat was too long for Galamay to read: it has ${chars.toLocaleString('en')} characters and the limit is ${limit.toLocaleString('en')}. Nothing in it was run, and Galamay told the AI in that chat.`;
 }
 
 /** "1:47" for a number of milliseconds left. */
@@ -332,7 +381,6 @@ export const TASK_LOOK: Record<HistoryState, StatusLook> = {
   done: { palette: 'done', glyph: 'done', word: 'done' },
   stopped: { palette: 'paused', glyph: 'stop', word: 'stopped' },
   failed: { palette: 'failed', glyph: 'failed', word: 'failed' },
-  interrupted: { palette: 'paused', glyph: 'paused', word: 'interrupted' },
   unknown: { palette: 'waiting', glyph: 'waiting', word: 'ended' },
 };
 
@@ -352,6 +400,5 @@ export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {
   done: 'This task finished.',
   stopped: 'This task was stopped.',
   failed: 'This task failed.',
-  interrupted: 'This task was still open when Galamay was closed. Tasks do not carry on after a restart, but their changes can still be undone.',
   unknown: 'This task ended before Galamay could record how.',
 };

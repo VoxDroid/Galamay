@@ -3,6 +3,7 @@
 // client, as the engine's own tests do.
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -217,6 +218,21 @@ export async function shot(browser: Browser, name: string): Promise<void> {
  * Closes the app's window the way the title bar's close button does: the
  * window gets WM_CLOSE. Finds the app by its data folder.
  */
+/** Whether a copy of the app with this data folder is still running. */
+export function appRunning(dataDir: string): boolean {
+  const out = execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "@(Get-CimInstance Win32_Process -Filter \"Name='galamay.exe'\" | Where-Object { $_.CommandLine -like ('*' + $env:GM_DIR + '*') }).Count",
+    ],
+    { env: { ...process.env, GM_DIR: dataDir }, encoding: 'utf8' },
+  );
+  return Number(out.trim()) > 0;
+}
+
 export function closeWindowLikeUser(dataDir: string): void {
   execFileSync(
     'powershell.exe',
@@ -315,15 +331,113 @@ export async function enginePort(browser: Browser): Promise<number> {
 type Json = Record<string, unknown>;
 
 /** The browser extension's side of the link. */
+/** SHA-256 of a label, a zero byte and a secret (protocol section 2). */
+function keyOf(label: string, secret: string): Buffer {
+  return createHash('sha256')
+    .update(Buffer.concat([Buffer.from(label, 'ascii'), Buffer.from([0]), Buffer.from(secret, 'ascii')]))
+    .digest();
+}
+
+/** A proof: HMAC-SHA-256 over the label, a zero byte, the port and both nonces. */
+function proofOf(key: Buffer, label: string, port: number, ne: Buffer, ng: Buffer): Buffer {
+  const p = Buffer.alloc(2);
+  p.writeUInt16BE(port);
+  return createHmac('sha256', key)
+    .update(Buffer.concat([Buffer.from(label, 'ascii'), Buffer.from([0]), p, ne, ng]))
+    .digest();
+}
+
+function raw32(v: unknown): Buffer {
+  const b = Buffer.from(String(v), 'base64url');
+  if (b.length !== 32) throw new Error('not 32 bytes');
+  return b;
+}
+
+/**
+ * Holds back the window's reloads of the approval list, as a slow or busy
+ * window would, so the request on screen can fall behind the one waiting in
+ * the engine. Everything else, the user's answer included, goes through.
+ * The window's calls to the app travel as requests to the IPC host, so the
+ * page's fetch is wrapped; the app itself is not changed.
+ */
+export async function holdApprovalRefresh(browser: Browser): Promise<void> {
+  await browser.execute(() => {
+    const w = window as unknown as {
+      __gmHold?: { orig: typeof fetch; held: (() => void)[]; decided: number };
+    };
+    const orig = window.fetch.bind(window);
+    const hold = { orig, held: [] as (() => void)[], decided: 0 };
+    w.__gmHold = hold;
+    const command = (input: RequestInfo | URL): string => {
+      try {
+        const u = new URL(input instanceof Request ? input.url : String(input));
+        return u.hostname.startsWith('ipc.') || u.protocol === 'ipc:' ? u.pathname.replace(/^\//, '') : '';
+      } catch {
+        return '';
+      }
+    };
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const cmd = command(input);
+      const probe = new Headers(init?.headers).has('X-Galamay-Test-Probe');
+      if (cmd === 'decide') {
+        const p = orig(input, init);
+        const done = (): void => {
+          hold.decided += 1;
+        };
+        p.then(done, done);
+        return p;
+      }
+      if ((cmd === 'approvals' || cmd === 'snapshot') && !probe) {
+        return new Promise((resolve, reject) => {
+          hold.held.push(() => {
+            orig(input, init).then(resolve, reject);
+          });
+        });
+      }
+      return orig(input, init);
+    };
+  });
+}
+
+/** The approvals waiting in the engine now, read past the hold as JSON. */
+export async function engineApprovals(browser: Browser): Promise<string> {
+  return browser.execute(async () => {
+    type Invoke = (cmd: string, args?: unknown, opts?: unknown) => Promise<unknown>;
+    const w = window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } };
+    const list = await w.__TAURI_INTERNALS__.invoke('approvals', {}, { headers: { 'X-Galamay-Test-Probe': '1' } });
+    return JSON.stringify(list);
+  });
+}
+
+/** How many answers the window sent while the refresh was held. */
+export async function heldDecisions(browser: Browser): Promise<number> {
+  return browser.execute(() => (window as unknown as { __gmHold?: { decided: number } }).__gmHold?.decided ?? 0);
+}
+
+/** Lets the held reloads run, against the engine as it is now. */
+export async function releaseApprovalRefresh(browser: Browser): Promise<void> {
+  await browser.execute(() => {
+    const w = window as unknown as { __gmHold?: { orig: typeof fetch; held: (() => void)[] } };
+    const hold = w.__gmHold;
+    if (!hold) return;
+    window.fetch = hold.orig;
+    delete w.__gmHold;
+    for (const run of hold.held.splice(0)) run();
+  });
+}
+
+/** The browser extension's side of the link, protocol version 2. */
 export class Extension {
   private ws: WebSocket;
+  private readonly port: number;
   private n = 0;
   private inbox: Json[] = [];
   private waiters: { pred: (m: Json) => boolean; resolve: (m: Json) => void }[] = [];
   closed = false;
 
-  private constructor(ws: WebSocket) {
+  private constructor(ws: WebSocket, port: number) {
     this.ws = ws;
+    this.port = port;
     ws.on('message', (data: WebSocket.RawData) => {
       const text = Array.isArray(data)
         ? Buffer.concat(data).toString('utf8')
@@ -350,13 +464,13 @@ export class Extension {
       ws.once('open', () => resolve());
       ws.once('error', reject);
     });
-    return new Extension(ws);
+    return new Extension(ws, port);
   }
 
   send(m: Json): string {
     this.n += 1;
     const id = typeof m['id'] === 'string' ? m['id'] : `e${String(this.n)}`;
-    this.ws.send(JSON.stringify({ v: 1, id, ...m }));
+    this.ws.send(JSON.stringify({ v: 2, id, ...m }));
     return id;
   }
 
@@ -380,15 +494,45 @@ export class Extension {
     });
   }
 
+  private answerTo(id: string): Promise<Json> {
+    return this.expect(`answer to ${id}`, (x) => x['re'] === id);
+  }
+
+  /** Pairs with a code; the token is taken only if the engine proves the code too. */
   async pair(code: string): Promise<string> {
-    this.send({ type: 'pair', code });
-    const m = await this.expect('paired', (x) => x['type'] === 'paired');
+    const ne = randomBytes(32);
+    const ch = await this.answerTo(this.send({ type: 'pair', nonce: ne.toString('base64url') }));
+    if (ch['type'] !== 'pair_challenge') throw new Error(`pairing refused: ${JSON.stringify(ch)}`);
+    const ng = raw32(ch['nonce']);
+    const key = keyOf('galamay pairing code v2', code);
+    const proof = proofOf(key, 'galamay pair extension v2', this.port, ne, ng);
+    const m = await this.answerTo(this.send({ type: 'pair_proof', proof: proof.toString('base64url') }));
+    if (m['type'] !== 'paired') throw new Error(`pairing refused: ${JSON.stringify(m)}`);
+    if (!timingSafeEqual(raw32(m['proof']), proofOf(key, 'galamay pair engine v2', this.port, ne, ng))) {
+      throw new Error('the engine did not prove the code');
+    }
     return String(m['token']);
   }
 
+  /** Opens a session with the token from pairing. */
   async hello(token: string): Promise<void> {
-    this.send({ type: 'hello', token, ext_version: '0.1.0-test' });
-    await this.expect('welcome', (x) => x['type'] === 'welcome');
+    const ne = randomBytes(32);
+    const ch = await this.answerTo(this.send({ type: 'hello', nonce: ne.toString('base64url'), ext_version: '0.1.0-test' }));
+    if (ch['type'] !== 'challenge') throw new Error(`session refused: ${JSON.stringify(ch)}`);
+    const ng = raw32(ch['nonce']);
+    const key = keyOf('galamay link key v2', token);
+    if (!timingSafeEqual(raw32(ch['proof']), proofOf(key, 'galamay link engine v2', this.port, ne, ng))) {
+      throw new Error('the engine did not prove the token');
+    }
+    const w = await this.answerTo(
+      this.send({ type: 'prove', proof: proofOf(key, 'galamay link extension v2', this.port, ne, ng).toString('base64url') }),
+    );
+    if (w['type'] !== 'welcome') throw new Error(`session refused: ${JSON.stringify(w)}`);
+  }
+
+  /** A reply too large to send: no text, only its length (protocol section 3). */
+  oversize(tab: number, turn: number, chars: number): void {
+    this.send({ type: 'assistant_done', tab, chat: `chat${String(tab)}`, turn, oversize: { chars, limit: 170_000 }, complete: true });
   }
 
   async chatReady(tab: number): Promise<void> {

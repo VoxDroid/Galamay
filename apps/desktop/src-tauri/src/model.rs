@@ -2,9 +2,9 @@
 //! mirrored by `src/lib/types.ts`.
 
 use galamay_engine::{
-    Access, EngineEvent, JournalEntry, PendingApproval, RecoveryReport, UndoReport,
+    Access, EngineEvent, JournalEntry, PathStyle, PendingApproval, RecoveryReport, Remember, Risk,
+    TaskState, UndoReport,
 };
-use galamay_protocol::wire::{CallPreview, Remember, TaskState};
 use serde::{Deserialize, Serialize};
 
 /// Why the engine could not start, sorted so the window can say what to do.
@@ -102,9 +102,8 @@ pub enum HistoryState {
     Stopped,
     /// Failed.
     Failed,
-    /// Was open when Galamay last closed; tasks do not survive a restart.
-    Interrupted,
-    /// The journal has it but the app never saw its state.
+    /// The journal has it but the engine's task record does not (a task
+    /// from before the record began, or one the record no longer keeps).
     Unknown,
 }
 
@@ -171,9 +170,9 @@ pub struct Snapshot {
     pub warnings: Vec<String>,
     /// Whether the close notice was answered.
     pub close_notice_seen: bool,
-    /// How paths are written on this system: `windows` (backslashes) or
-    /// `posix`. Display only; paths sent to the engine are never rewritten.
-    pub path_style: &'static str,
+    /// How the engine's system writes paths, from the engine. Display only;
+    /// paths sent to the engine are never rewritten.
+    pub path_style: PathStyle,
 }
 
 /// A decision the user made on calls they were shown.
@@ -181,13 +180,26 @@ pub struct Snapshot {
 pub struct DecideInput {
     /// The task.
     pub task: String,
-    /// The calls exactly as they were shown. The decision applies only if
-    /// each one is still waiting, unchanged.
-    pub calls: Vec<CallPreview>,
+    /// The calls as they were shown, each with the preview token of the
+    /// approval on screen. The engine decides nothing if any token is not
+    /// the one of the call waiting now.
+    pub calls: Vec<ShownCall>,
     /// Allow or deny.
     pub allow: bool,
     /// For this call only, or for the tool for the rest of the task.
     pub remember: Remember,
+}
+
+/// One call the user answered, as it was on screen. The window sends the
+/// whole preview; only these fields are read.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ShownCall {
+    /// The call id.
+    pub call_id: String,
+    /// The preview token of the approval that was shown.
+    pub preview: String,
+    /// The risk that was shown.
+    pub risk: Risk,
 }
 
 /// The result of an undo, with the task's journal after it.
@@ -217,10 +229,4 @@ pub enum UiEvent {
     },
     /// The user closed the window for the first time; ask what they want.
     CloseRequested,
-}
-
-/// Preview equality used by [`crate::core::AppCore::decide`]: the call as
-/// shown must equal the call waiting, field by field.
-pub fn same_preview(a: &CallPreview, b: &CallPreview) -> bool {
-    a == b
 }

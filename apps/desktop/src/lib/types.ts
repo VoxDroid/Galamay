@@ -7,7 +7,7 @@ export type Access = 'read' | 'read_write';
 export type Remember = 'once' | 'task';
 export type Risk = 'write' | 'delete' | 'overwrite';
 export type TaskState = 'running' | 'waiting_approval' | 'paused' | 'done' | 'stopped' | 'failed';
-export type HistoryState = TaskState | 'interrupted' | 'unknown';
+export type HistoryState = TaskState | 'unknown';
 export type StepStatus = 'pending' | 'done' | 'failed' | 'undoing' | 'undone';
 export type EffectOp =
   | 'list'
@@ -35,6 +35,27 @@ export interface CallPreview {
   reversible: boolean;
   reason: string;
   effects: Effect[];
+  /** The token of this exact preview; a decision names it (section 3). */
+  preview: string;
+  /** What a folder holds, for a call that deletes or moves one. */
+  contents?: FolderContents;
+}
+
+/** What a folder holds, for a call that deletes or moves it. */
+export interface FolderContents {
+  /** Files below the folder, at any depth. */
+  files: number;
+  /** Folders below the folder, not counting the folder. */
+  folders: number;
+  /** Total size of the files, in bytes. */
+  bytes: number;
+  /** Up to 20 paths relative to the folder, `/` between names, folders
+   * ending in `/`, hidden characters already escaped by the engine. */
+  sample: string[];
+  /** Entries counted but not in `sample`. */
+  more: number;
+  /** False when the count stopped early: the numbers are lower bounds. */
+  complete: boolean;
 }
 
 export interface PendingApproval {
@@ -168,6 +189,7 @@ export type EngineEvent =
   | { event: 'approval_closed'; task: string }
   | { event: 'undo_report'; task: string; restored: number; failed: UndoFailure[] }
   | { event: 'reply_ignored'; tab: number; turn: number; reason: string }
+  | { event: 'reply_too_large'; tab: number; turn: number; chars: number; limit: number }
   | { event: 'warning'; message: string };
 
 export type UiEvent =

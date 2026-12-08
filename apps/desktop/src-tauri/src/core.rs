@@ -9,22 +9,21 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use galamay_engine::{
-    Access, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry, NodeOptions,
-    PAIRING_CODE_TTL, PendingApproval, RecoveryReport, Remember,
+    Access, Bytes32, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry,
+    NodeError, NodeOptions, PAIRING_CODE_TTL, PathStyle, PendingApproval, RecoveryReport, Remember,
+    Risk, TaskSummary,
 };
-use galamay_node::NodeError;
-use galamay_protocol::wire::{Risk, TaskState};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
 use crate::error::AppError;
 use crate::model::{
     DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView, ScopeView,
-    Snapshot, StatusView, UiEvent, UndoOutcome, same_preview,
+    Snapshot, StatusView, UiEvent, UndoOutcome,
 };
-use crate::store::{PrefsFile, TaskNotes};
+use crate::store::PrefsFile;
 use crate::validate;
 
 /// How the app starts its engine.
@@ -88,11 +87,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+/// A history row from what the engine lists about a task.
+fn history_row(t: &TaskSummary, recovered: bool) -> HistoryRow {
+    let journal = t.journal.as_ref();
+    HistoryRow {
+        task: t.id.clone(),
+        goal: Some(t.goal.clone()).filter(|g| !g.trim().is_empty()),
+        state: t.state.map_or(HistoryState::Unknown, HistoryState::from),
+        reason: t.reason.clone().filter(|r| !r.trim().is_empty()),
+        // The record counts milliseconds, the window shows seconds.
+        started_at: t.started_at.div_euclid(1000),
+        live: false,
+        steps: journal.map_or(0, |j| j.steps),
+        done: journal.map_or(0, |j| j.done),
+        undone: journal.map_or(0, |j| j.undone),
+        tainted: journal.is_some_and(|j| j.tainted),
+        recovered,
+    }
 }
 
 /// Sorts a start failure and words it for the user.
@@ -139,7 +150,6 @@ pub struct AppCore {
     data_dir: PathBuf,
     opts: CoreOptions,
     slot: RwLock<Slot>,
-    notes: Mutex<TaskNotes>,
     prefs: Mutex<PrefsFile>,
     pairing: Mutex<Option<ActivePairing>>,
     decide_gate: tokio::sync::Mutex<()>,
@@ -163,7 +173,6 @@ impl AppCore {
         let data_dir = data_dir.into();
         let (events, _) = broadcast::channel(1024);
         Arc::new(Self {
-            notes: Mutex::new(TaskNotes::open(&data_dir)),
             prefs: Mutex::new(PrefsFile::open(&data_dir)),
             data_dir,
             opts,
@@ -205,8 +214,7 @@ impl AppCore {
         self.emit(UiEvent::EngineState {
             engine: EngineView::Starting,
         });
-        // The files may have been unreadable before the folder was fixed.
-        *lock(&self.notes) = TaskNotes::open(&self.data_dir);
+        // The file may have been unreadable before the folder was fixed.
         *lock(&self.prefs) = PrefsFile::open(&self.data_dir);
         let mut cfg = EngineConfig::new(&self.data_dir);
         cfg.port = self.opts.port;
@@ -274,22 +282,13 @@ impl AppCore {
         .map_err(|_| AppError::engine_down())
     }
 
-    /// Keeps the app's notes in step with an engine event.
+    /// Keeps the pairing code on screen in step with an engine event.
     fn on_engine_event(&self, ev: &EngineEvent) {
-        match ev {
-            EngineEvent::Task {
-                task,
-                state,
-                reason,
-                goal,
-                ..
-            } => {
-                lock(&self.notes).record(task, goal, *state, reason.as_deref(), now_secs());
-            }
-            EngineEvent::Paired { .. } | EngineEvent::PairingClosed { .. } => {
-                *lock(&self.pairing) = None;
-            }
-            _ => {}
+        if matches!(
+            ev,
+            EngineEvent::Paired { .. } | EngineEvent::PairingClosed { .. }
+        ) {
+            *lock(&self.pairing) = None;
         }
     }
 
@@ -352,85 +351,37 @@ impl AppCore {
         Ok(engine.pending_approvals().await?)
     }
 
-    /// Every task the journal or the app knows, newest first.
+    /// Every task the engine knows, newest first: its goal, state and
+    /// reason from the engine's task record, its steps from the journal.
     pub async fn history(&self) -> Result<Vec<HistoryRow>, AppError> {
         let engine = self.engine().await?;
-        let journal = engine.tasks().await?;
+        let tasks = engine.tasks().await?;
         let live = engine.live_tasks().await?;
         let recovered: HashSet<String> = engine.recovery().tasks().into_iter().collect();
         drop(engine);
-        let mut notes = lock(&self.notes);
-        // Keep the notes current even if an event was missed.
-        for l in &live {
-            let stale = notes
-                .get(&l.task)
-                .is_none_or(|n| n.state != l.state || n.goal != l.goal);
-            if stale {
-                notes.record(&l.task, &l.goal, l.state, l.reason.as_deref(), now_secs());
-            }
-        }
-        let notes = notes;
         let live: HashMap<&str, _> = live.iter().map(|l| (l.task.as_str(), l)).collect();
-        let mut rows: HashMap<String, HistoryRow> = HashMap::new();
-        let row_for = |task: &str, started_at: i64| {
-            let note = notes.get(task);
-            let (state, reason, goal) = if let Some(l) = live.get(task) {
-                (
-                    HistoryState::from(l.state),
-                    l.reason.clone(),
-                    Some(l.goal.clone()),
-                )
-            } else if let Some(n) = note {
-                let state = match n.state {
-                    TaskState::Running | TaskState::WaitingApproval | TaskState::Paused => {
-                        HistoryState::Interrupted
-                    }
-                    s => HistoryState::from(s),
-                };
-                (state, n.reason.clone(), Some(n.goal.clone()))
-            } else {
-                (HistoryState::Unknown, None, None)
-            };
-            HistoryRow {
-                task: task.to_owned(),
-                goal: goal.filter(|g| !g.trim().is_empty()),
-                state,
-                reason,
-                started_at: note.map_or(started_at, |n| n.first_seen.min(started_at)),
-                live: live.contains_key(task),
-                steps: 0,
-                done: 0,
-                undone: 0,
-                tainted: false,
-                recovered: recovered.contains(task),
-            }
-        };
-        for t in &journal {
-            let mut row = row_for(&t.id, t.created_at);
-            row.started_at = t.created_at;
-            row.steps = t.steps;
-            row.done = t.done;
-            row.undone = t.undone;
-            row.tainted = t.tainted;
-            rows.insert(t.id.clone(), row);
-        }
-        for (task, note) in notes.all() {
-            if !rows.contains_key(task) {
-                rows.insert(task.clone(), row_for(task, note.first_seen));
-            }
-        }
-        for task in live.keys() {
-            if !rows.contains_key(*task) {
-                rows.insert((*task).to_owned(), row_for(task, now_secs()));
-            }
-        }
-        let mut out: Vec<HistoryRow> = rows.into_values().collect();
-        out.sort_by(|a, b| {
+        let mut rows: Vec<HistoryRow> = tasks
+            .iter()
+            .map(|t| {
+                let mut row = history_row(t, recovered.contains(&t.id));
+                // An open task's state may have moved on since the list was
+                // read; the live one is newer.
+                if let Some(l) = live.get(t.id.as_str()) {
+                    row.live = true;
+                    row.state = HistoryState::from(l.state);
+                    row.reason = l.reason.clone();
+                }
+                row
+            })
+            .collect();
+        // The engine lists newest first; keep that order, breaking ties by id
+        // so the list does not shuffle between reloads.
+        rows.sort_by(|a, b| {
             b.started_at
                 .cmp(&a.started_at)
                 .then_with(|| a.task.cmp(&b.task))
         });
-        Ok(out)
+        Ok(rows)
     }
 
     /// One task's steps.
@@ -457,9 +408,15 @@ impl AppCore {
     pub async fn snapshot(&self) -> Snapshot {
         let engine = self.engine_view().await;
         let running = engine == EngineView::Running;
-        let (warnings, recovery) = match self.engine().await {
-            Ok(e) => (e.start_warnings().to_vec(), e.recovery().clone()),
-            Err(_) => (Vec::new(), RecoveryReport::default()),
+        let (warnings, recovery, path_style) = match self.engine().await {
+            Ok(e) => (
+                e.start_warnings().to_vec(),
+                e.recovery().clone(),
+                e.path_style(),
+            ),
+            // Before the engine runs nothing shows a path from it; the
+            // engine would report the style of this same system.
+            Err(_) => (Vec::new(), RecoveryReport::default(), PathStyle::native()),
         };
         Snapshot {
             engine,
@@ -488,7 +445,7 @@ impl AppCore {
             recovery,
             warnings,
             close_notice_seen: self.close_notice_seen(),
-            path_style: if cfg!(windows) { "windows" } else { "posix" },
+            path_style,
         }
     }
 
@@ -591,12 +548,24 @@ impl AppCore {
     // ------------------------------------------------------------------
     // Approvals, tasks, undo
 
-    /// Applies the user's decision, but only to calls that are still waiting
-    /// exactly as they were shown. A call that was withdrawn or replaced in
-    /// the meantime, even by one with the same id, is never decided.
+    /// Applies the user's decision to the calls that were on screen. Each
+    /// call carries the preview token of the approval the user saw; if any
+    /// is not the token of the call waiting now (withdrawn, replaced or
+    /// changed in the meantime) the engine decides nothing.
     pub async fn decide(&self, input: DecideInput) -> Result<(), AppError> {
         let task = validate::task_id(&input.task)?.to_owned();
         let ids = validate::call_ids(input.calls.iter().map(|c| c.call_id.as_str()))?;
+        let calls = ids
+            .into_iter()
+            .zip(&input.calls)
+            .map(|(call_id, shown)| {
+                Bytes32::parse(&shown.preview)
+                    .map(|preview| DecidedCall { call_id, preview })
+                    .ok_or_else(|| {
+                        AppError::Invalid("The request on screen is not complete.".into())
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let remember = if input.allow {
             input.remember
         } else {
@@ -613,21 +582,11 @@ impl AppCore {
             ));
         };
         let engine = self.engine().await?;
-        let pending = engine.pending_approvals().await?;
-        let Some(waiting) = pending.iter().find(|p| p.task == task) else {
-            return Err(AppError::approval_changed());
-        };
-        let unchanged = input
-            .calls
-            .iter()
-            .all(|shown| waiting.calls.iter().any(|w| same_preview(shown, w)));
-        if !unchanged {
-            return Err(AppError::approval_changed());
-        }
         engine
-            .decide(&task, ids, input.allow, remember)
+            .decide(&task, calls, input.allow, remember)
             .await
             .map_err(|e| match e {
+                EngineError::PreviewMismatch { .. } => AppError::request_changed(),
                 EngineError::Refused(_) | EngineError::UnknownTask(_) => {
                     AppError::approval_changed()
                 }
@@ -692,7 +651,7 @@ impl AppCore {
     }
 }
 
-/// Forwards engine events to the window, keeping the app's notes in step.
+/// Forwards engine events to the window.
 async fn forward(core: Weak<AppCore>, mut rx: broadcast::Receiver<EngineEvent>) {
     loop {
         match rx.recv().await {

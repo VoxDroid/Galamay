@@ -7,18 +7,35 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Client, Env, core_at, fwd};
+use common::{Client, Env, ORIGIN, core_at, fwd};
 use galamay_desktop::error::AppError;
-use galamay_desktop::model::{DecideInput, EngineView, FailureKind, HistoryState};
-use galamay_desktop::store::{TASKS_FILE, TaskNote};
-use galamay_engine::{Access, EngineEvent, Remember, StepStatus};
-use galamay_protocol::wire::{CallPreview, TaskState};
+use galamay_desktop::model::{
+    DecideInput, EngineView, FailureKind, HistoryState, ShownCall, UiEvent,
+};
+use galamay_desktop::store::OLD_TASKS_FILE;
+use galamay_engine::{
+    Access, CallPreview, EngineEvent, PAIRING_FILE, PathStyle, Remember, Risk, StepStatus,
+    TASKS_FILE, TaskState,
+};
 use serde_json::json;
+
+/// What the window sends for calls it showed: the call id, the preview
+/// token and the risk of each.
+fn shown(calls: &[CallPreview]) -> Vec<ShownCall> {
+    calls
+        .iter()
+        .map(|c| ShownCall {
+            call_id: c.call_id.clone(),
+            preview: c.preview.to_text(),
+            risk: c.risk,
+        })
+        .collect()
+}
 
 fn input(task: &str, calls: Vec<CallPreview>, allow: bool) -> DecideInput {
     DecideInput {
         task: task.to_owned(),
-        calls,
+        calls: shown(&calls),
         allow,
         remember: Remember::Once,
     }
@@ -163,9 +180,9 @@ async fn pairing_shows_the_code_until_the_extension_pairs_then_unpair_forgets_it
     let status = env.core.status().await.unwrap();
     assert_eq!(status.pairing.unwrap().code, view.code);
 
-    let mut c = Client::connect(env.port().await).await;
-    c.send(json!({"type": "pair", "code": view.code})).await;
-    c.expect_type("paired").await;
+    let port = env.port().await;
+    let mut c = Client::connect(port).await;
+    c.pair(port, &view.code).await;
     env.engine_event(|e| matches!(e, EngineEvent::Paired { .. }))
         .await;
     let status = env.core.status().await.unwrap();
@@ -185,9 +202,12 @@ async fn cancel_pairing_voids_the_code() {
     let view = env.core.start_pairing().await.unwrap();
     assert!(env.core.cancel_pairing().await.unwrap());
     assert!(env.core.status().await.unwrap().pairing.is_none());
+    let _ = view;
     let mut c = Client::connect(env.port().await).await;
-    c.send(json!({"type": "pair", "code": view.code})).await;
-    let e = c.expect_type("error").await;
+    let nonce = galamay_protocol::auth::encode_b64(&common::nonce());
+    let id = c.send(json!({"type": "pair", "nonce": nonce})).await;
+    let e = c.answer_to(&id).await;
+    assert_eq!(e["type"], "error");
     assert_eq!(e["code"], "pairing_closed");
     env.engine_event(|e| matches!(e, EngineEvent::PairingClosed { .. }))
         .await;
@@ -484,9 +504,13 @@ async fn a_withdrawn_approval_is_never_applied_to_its_replacement() {
     assert_eq!(now[0].call_id, shown[0].call_id);
     assert_ne!(now[0], shown[0]);
 
-    // Allow, as the user clicked on the old card: refused, nothing decided.
+    assert_ne!(now[0].preview, shown[0].preview);
+
+    // Allow, as the user clicked on the old card: the engine sees the old
+    // preview token, decides nothing, and the user is told the request
+    // changed.
     let r = env.core.decide(input(&task, shown, true)).await;
-    assert!(matches!(r, Err(AppError::Changed(_))), "{r:?}");
+    assert_eq!(r, Err(AppError::request_changed()));
     assert_eq!(pending(&env, &task).await, now, "the new call still waits");
     assert!(!env.path("first.txt").exists());
     assert!(!env.path("second.txt").exists());
@@ -682,26 +706,135 @@ async fn ids_and_steps_are_checked() {
         env.core.decide(input("t1", Vec::new(), true)).await,
         Err(AppError::Invalid(_))
     ));
-    let call: CallPreview = serde_json::from_value(json!({
-        "call_id": "c 1", "tool": "fs.write", "summary": "s", "risk": "write",
-        "reversible": true, "reason": "r", "effects": []
-    }))
-    .unwrap();
+    let token = "A".repeat(43);
+    let decide = |call_id: &str, preview: &str| DecideInput {
+        task: "t1".into(),
+        calls: vec![ShownCall {
+            call_id: call_id.into(),
+            preview: preview.into(),
+            risk: Risk::Write,
+        }],
+        allow: true,
+        remember: Remember::Once,
+    };
     assert!(matches!(
-        env.core.decide(input("t1", vec![call], true)).await,
+        env.core.decide(decide("c 1", &token)).await,
         Err(AppError::Invalid(_))
     ));
+    // A preview token that is not 43 base64url characters is refused before
+    // the engine is asked.
+    for bad in ["", "short", &"A".repeat(44), &"*".repeat(43)] {
+        assert!(matches!(
+            env.core.decide(decide("c1", bad)).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
     // Nothing waits, so a well-formed decision is "changed", not applied.
-    let call: CallPreview = serde_json::from_value(json!({
-        "call_id": "c1", "tool": "fs.write", "summary": "s", "risk": "write",
-        "reversible": true, "reason": "r", "effects": []
-    }))
-    .unwrap();
     assert!(matches!(
-        env.core.decide(input("t1", vec![call], true)).await,
+        env.core.decide(decide("c1", &token)).await,
         Err(AppError::Changed(_))
     ));
     env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_delete_shows_what_the_folder_holds() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    std::fs::create_dir_all(env.path("old/photos/2019")).unwrap();
+    std::fs::write(env.path("old/a.txt"), b"12345").unwrap();
+    std::fs::write(env.path("old/photos/b.jpg"), b"123").unwrap();
+    std::fs::write(env.path("old/photos/2019/c.jpg"), b"12").unwrap();
+    let mut c = chat(&mut env, "Clear out the old folder").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.delete", "args": {"path": env.at("old")}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let calls = pending(&env, &task).await;
+    let contents = calls[0].contents.clone().expect("contents of the folder");
+    assert_eq!(contents.files, 3);
+    assert_eq!(contents.folders, 2);
+    assert_eq!(contents.bytes, 10);
+    assert!(contents.complete);
+    assert_eq!(contents.more, 0);
+    assert!(
+        contents.sample.iter().any(|p| p == "photos/"),
+        "{contents:?}"
+    );
+    assert!(contents.sample.iter().any(|p| p == "a.txt"), "{contents:?}");
+    // The window gets the contents with the approval.
+    let snap = env.core.snapshot().await;
+    let v = serde_json::to_value(&snap.approvals).unwrap();
+    assert_eq!(v[0]["calls"][0]["contents"]["files"], 3);
+    env.core.decide(input(&task, calls, false)).await.unwrap();
+    assert!(env.path("old/a.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_too_large_reaches_the_window() {
+    let mut env = Env::new().await;
+    let mut c = chat(&mut env, "Write a very long answer").await;
+    c.oversize(1, 1, 170_001).await;
+    let ev = env
+        .engine_event(|e| matches!(e, EngineEvent::ReplyTooLarge { .. }))
+        .await;
+    let v = serde_json::to_value(UiEvent::Engine { event: ev }).unwrap();
+    assert_eq!(v["kind"], "engine");
+    assert_eq!(v["event"]["event"], "reply_too_large");
+    assert_eq!(v["event"]["chars"], 170_001);
+    assert_eq!(v["event"]["limit"], 170_000);
+    // Nothing ran; the chat is told.
+    let text = c.deliver_next(1).await;
+    assert!(text.contains("too large"), "{text}");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_path_style_comes_from_the_engine() {
+    let env = Env::new().await;
+    let s = env.core.snapshot().await;
+    assert_eq!(s.path_style, PathStyle::native());
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(v["path_style"], PathStyle::native().as_str());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_from_the_first_link_version_asks_to_pair_again() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join(PAIRING_FILE),
+        serde_json::to_vec(&json!({"version": 1, "origin": ORIGIN, "token_hash": "AAAA"})).unwrap(),
+    )
+    .unwrap();
+    let core = core_at(d.path());
+    core.start().await.unwrap();
+    let s = core.snapshot().await;
+    assert!(s.status.unwrap().paired_origin.is_none(), "not paired");
+    assert!(
+        s.warnings
+            .iter()
+            .any(|w| w.contains("Pair the extension again")),
+        "{:?}",
+        s.warnings
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_task_notes_file_is_left_alone_and_unused() {
+    let d = tempfile::tempdir().unwrap();
+    let old = br#"{"tasks":{"t00000000000000a1":{"goal":"From the old app","state":"done","first_seen":1700000000,"updated":1700000000}}}"#;
+    std::fs::write(d.path().join(OLD_TASKS_FILE), old).unwrap();
+    let core = core_at(d.path());
+    core.start().await.unwrap();
+    assert!(core.history().await.unwrap().is_empty());
+    core.shutdown().await;
+    assert_eq!(std::fs::read(d.path().join(OLD_TASKS_FILE)).unwrap(), old);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -733,7 +866,6 @@ async fn history_keeps_goals_and_states_across_a_restart() {
         )
     })
     .await;
-    // The forwarder records the state before the window hears of it.
     until(async || {
         env.core
             .history()
@@ -762,7 +894,7 @@ async fn history_keeps_goals_and_states_across_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_task_open_at_restart_shows_as_interrupted() {
+async fn a_task_open_when_the_app_closes_shows_as_stopped_with_the_reason() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;
     let mut c = chat(&mut env, "Interrupted").await;
@@ -789,8 +921,13 @@ async fn a_task_open_at_restart_shows_as_interrupted() {
     again.start().await.unwrap();
     let history = again.history().await.unwrap();
     let row = history.iter().find(|h| h.task == task).unwrap();
-    assert_eq!(row.state, HistoryState::Interrupted);
+    assert_eq!(row.state, HistoryState::Stopped);
+    assert!(
+        row.reason.as_deref().is_some_and(|r| r.contains("closed")),
+        "{row:?}"
+    );
     assert_eq!(row.goal.as_deref(), Some("Interrupted"));
+    assert!(!row.live);
     assert!(again.approvals().await.unwrap().is_empty());
     again.shutdown().await;
 }
@@ -798,22 +935,22 @@ async fn a_task_open_at_restart_shows_as_interrupted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn five_hundred_history_entries_come_newest_first() {
     let d = tempfile::tempdir().unwrap();
-    let mut tasks = serde_json::Map::new();
+    // The engine's task record, one line per task, as section 9 keeps it.
+    let mut lines = String::new();
     for i in 0..500_i64 {
-        let note = TaskNote {
-            goal: format!("Goal number {i}"),
-            state: TaskState::Done,
-            reason: None,
-            first_seen: 1_700_000_000 + i * 60,
-            updated: 1_700_000_000 + i * 60,
-        };
-        tasks.insert(format!("t{i:016x}"), serde_json::to_value(note).unwrap());
+        let ms = (1_700_000_000 + i * 60) * 1000;
+        let state = if i % 7 == 0 { "failed" } else { "done" };
+        let mut line = json!({
+            "task": format!("t{i:016x}"), "tab": 1, "goal": format!("Goal number {i}"),
+            "state": state, "started_at": ms, "at": ms + 5000
+        });
+        if state == "failed" {
+            line["reason"] = json!(format!("Reason number {i}"));
+        }
+        lines.push_str(&line.to_string());
+        lines.push('\n');
     }
-    std::fs::write(
-        d.path().join(TASKS_FILE),
-        serde_json::to_vec(&json!({ "tasks": tasks })).unwrap(),
-    )
-    .unwrap();
+    std::fs::write(d.path().join(TASKS_FILE), lines).unwrap();
     let core = core_at(d.path());
     core.start().await.unwrap();
     let started = std::time::Instant::now();
@@ -822,6 +959,10 @@ async fn five_hundred_history_entries_come_newest_first() {
     assert_eq!(history.len(), 500);
     assert_eq!(history[0].goal.as_deref(), Some("Goal number 499"));
     assert_eq!(history[499].goal.as_deref(), Some("Goal number 0"));
+    assert_eq!(history[499].state, HistoryState::Failed);
+    assert_eq!(history[499].reason.as_deref(), Some("Reason number 0"));
+    assert_eq!(history[0].state, HistoryState::Done);
+    assert_eq!(history[499].started_at, 1_700_000_000);
     assert!(
         history
             .windows(2)

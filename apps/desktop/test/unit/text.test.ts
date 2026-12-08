@@ -8,13 +8,17 @@ import {
   displayPath,
   displayPathText,
   endTruncate,
+  folderContentsLine,
   graphemes,
   middleTruncate,
   nativePath,
   nativePathsIn,
   oneLine,
   plural,
+  replyTooLargeText,
   setPathStyle,
+  size,
+  splitShortened,
   toolInfo,
   visiblePath,
   visibleProse,
@@ -277,5 +281,59 @@ describe('escapes the engine already wrote into a path', () => {
     const { pieces, cut } = displayPath(fromEngine, 20);
     expect(cut).toBe(true);
     expect(pieces.filter((p) => p.escape)).toHaveLength(10);
+  });
+
+  it('mark an escaped backslash, so a name that spells an escape is not read as one', () => {
+    setPathStyle('windows');
+    // A file really named `a\u{202E}b`: the engine writes its backslash as `\u{5C}`.
+    const fromEngine = `C:/x/a${esc('5C')}u{202E}b`;
+    expect(displayPath(fromEngine).pieces).toEqual([
+      { text: `C:${BS}x${BS}a`, escape: false },
+      { text: esc('5C'), escape: true },
+      { text: 'u{202E}b', escape: false },
+    ]);
+    // It differs from the escaped character itself.
+    expect(displayPathText(fromEngine)).not.toBe(displayPathText(`C:/x/a${esc('202E')}b`));
+  });
+
+  it('keep the note of a path the engine shortened apart, and never expand it', () => {
+    const shown = `C:/Users/me/${'d/'.repeat(10)}\u{2026}/d/end.txt (shortened: 32,011 characters in full)`;
+    expect(splitShortened(shown)).toEqual({ path: `C:/Users/me/${'d/'.repeat(10)}\u{2026}/d/end.txt`, fullLength: '32,011' });
+    expect(splitShortened('C:/a (shortened: x characters in full)/b.txt')).toEqual({
+      path: 'C:/a (shortened: x characters in full)/b.txt',
+      fullLength: null,
+    });
+    setPathStyle('windows');
+    expect(nativePathsIn(`Delete C:/a/${'x'.repeat(5)}\u{2026}/z.txt`, [`C:/a/${'x'.repeat(5)}\u{2026}/z.txt (shortened: 900 characters in full)`])).toBe(
+      `Delete C:${BS}a${BS}${'x'.repeat(5)}\u{2026}${BS}z.txt`,
+    );
+  });
+});
+
+describe('sizes and folder contents', () => {
+  it('writes sizes in the largest unit that keeps them at 1 or more', () => {
+    expect(size(0)).toBe('0 bytes');
+    expect(size(1)).toBe('1 byte');
+    expect(size(1023)).toBe('1,023 bytes');
+    expect(size(1024)).toBe('1 KB');
+    expect(size(1536)).toBe('1.5 KB');
+    expect(size(15 * 1024 * 1024)).toBe('15 MB');
+    expect(size(3 * 1024 ** 3)).toBe('3 GB');
+    expect(size(2 * 1024 ** 5)).toBe('2,048 TB');
+  });
+
+  it('says what a folder holds, and when the count stopped early', () => {
+    expect(folderContentsLine({ files: 0, folders: 0, bytes: 0, complete: true })).toBe('The folder is empty.');
+    expect(folderContentsLine({ files: 2, folders: 1, bytes: 2048, complete: true })).toBe('2 files and 1 folder, 2 KB in total.');
+    expect(folderContentsLine({ files: 10_000, folders: 20, bytes: 1024 ** 3, complete: false })).toBe(
+      'At least 10,000 files and 20 folders, at least 1 GB.',
+    );
+    expect(folderContentsLine({ files: 0, folders: 0, bytes: 0, complete: false })).toContain('stopped counting');
+  });
+
+  it('words a reply too large to read', () => {
+    expect(replyTooLargeText(250_000, 170_000)).toBe(
+      'A reply in a chat was too long for Galamay to read: it has 250,000 characters and the limit is 170,000. Nothing in it was run, and Galamay told the AI in that chat.',
+    );
   });
 });

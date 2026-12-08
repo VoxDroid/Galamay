@@ -43,6 +43,14 @@ impl AppError {
             "This request is no longer waiting for your answer. It may have been answered in the browser, withdrawn by a new message in the chat, or replaced. Nothing was decided. Look at the requests again.".into(),
         )
     }
+
+    /// The request on screen is not the one waiting now: it changed after
+    /// it was shown.
+    pub fn request_changed() -> Self {
+        AppError::Changed(
+            "This request changed; nothing was decided. The new request is shown now. Read it, then answer again.".into(),
+        )
+    }
 }
 
 impl From<EngineError> for AppError {

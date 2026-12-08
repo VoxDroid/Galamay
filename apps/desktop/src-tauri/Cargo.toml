@@ -23,9 +23,6 @@ tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
 galamay-engine = { path = "../../../crates/galamay-engine" }
-galamay-protocol = { path = "../../../crates/galamay-protocol" }
-# Only for `NodeError`, which the engine returns but does not re-export.
-galamay-node = { path = "../../../crates/galamay-node" }
 tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2.4"
 tauri-plugin-dialog = "2.7"
@@ -35,6 +32,8 @@ serde_json = "1.0.157"
 thiserror = "2.0.21"
 
 [dev-dependencies]
+# Tests only: the link proofs a test extension computes to pair and connect.
+galamay-protocol = { path = "../../../crates/galamay-protocol" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["sync", "time", "rt", "rt-multi-thread", "macros", "net"] }
 tokio-tungstenite = "0.30.0"

@@ -3,7 +3,7 @@
   // stay locked until the end of that list has been on screen and a moment
   // has passed, so an approval that appears under the pointer cannot be
   // clicked through. Nothing is pre-selected. Deletes and replacements need a
-  // press and hold.
+  // press and hold. A folder to delete or move shows what it holds.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { CallPreview } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
@@ -13,7 +13,7 @@
   import HoldButton from '../lib/components/HoldButton.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import { ARM_DELAY_MS, canRememberForTask, needsHold } from '../lib/approval.ts';
-  import { OP_WORDS, RISK_WORDS, allowLabel, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
+  import { OP_WORDS, RISK_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
 
   let {
@@ -28,6 +28,8 @@
   const rememberable = $derived(canRememberForTask([call]));
   const long = $derived(call.effects.length > 8);
   const paths = $derived(call.effects.flatMap((e) => [e.path, e.from, e.to]));
+  const contents = $derived(call.contents);
+  const changedNote = $derived(app.changedNote(task, call.call_id));
 
   let listSeen = $state(false);
   let armed = $state(false);
@@ -53,7 +55,8 @@
     if (r.ok) {
       sent = true;
       error = null;
-    } else if (r.error.code !== 'busy') {
+    } else if (r.error.code !== 'busy' && r.error.code !== 'changed') {
+      // A changed request is reported by the app with the new request.
       error = r.error.message;
     }
   }
@@ -68,6 +71,9 @@
   </header>
 
   <div class="prompt raised">
+    {#if changedNote}
+      <Alert text={changedNote} tone="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
+    {/if}
     <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(call.summary, paths)} max={400} /></p>
 
     <div class="change">
@@ -89,8 +95,27 @@
         {:else}
           <li class="muted sm">The engine did not list the paths for this request.</li>
         {/each}
-        <li class="end" aria-hidden="true" use:seen={markSeen}></li>
       </ul>
+      {#if contents}
+        <p class="strong sm">Inside the folder</p>
+        <p class="sm" data-testid="contents-counts">{folderContentsLine(contents)}</p>
+        {#if !contents.complete}
+          <p class="sm strong" data-testid="contents-incomplete">
+            Galamay stopped counting before the end, so the folder holds more than this.
+          </p>
+        {/if}
+        {#if contents.sample.length > 0}
+          <ul class="effects" class:long={contents.sample.length > 8} data-testid="contents-sample">
+            {#each contents.sample as entry, i (i)}
+              <li><PathText value={entry} max={64} /></li>
+            {/each}
+            {#if contents.more > 0}
+              <li class="muted sm" data-testid="contents-more">and {contents.more.toLocaleString('en')} more</li>
+            {/if}
+          </ul>
+        {/if}
+      {/if}
+      <div class="end" aria-hidden="true" use:seen={markSeen}></div>
     </div>
 
     <dl class="facts sm">

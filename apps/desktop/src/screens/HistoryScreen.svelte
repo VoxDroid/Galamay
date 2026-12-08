@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Tasks, newest first, with their request, state and time. A task opens in
+  // Tasks, newest first, with their request, state, reason and time, as the
+  // engine records them across restarts. A task opens in
   // place to show its steps and undo. Recovery notices after a crash come
   // first.
   import type { AppState } from '../lib/state.svelte.ts';
@@ -88,6 +89,9 @@
                 {#if row.steps === 0}no file changes{:else}{plural(row.steps, 'step', 'steps')}{#if row.undone > 0}, {row.undone} undone{/if}{/if}
                 {#if row.recovered}, interrupted by a crash{/if}
               </span>
+              {#if row.reason && row.state !== 'done'}
+                <span class="reason muted sm" data-testid="history-reason"><SafeText value={row.reason} max={200} oneLine /></span>
+              {/if}
             </span>
             <Chip {look} />
             <span class="chev muted" class:open={open === row.task}><Glyph name="expand" size={16} /></span>
@@ -194,6 +198,10 @@
 
   .counts {
     font-weight: var(--gm-weight-regular);
+  }
+
+  .reason {
+    min-width: 0;
   }
 
   .chev {

@@ -213,6 +213,39 @@ describe('approvals', () => {
     expect(backend.approvals).toHaveBeenCalled();
   });
 
+  it('marks the new version of a changed call, and forgets it when that is answered', async () => {
+    const p = preview();
+    const next = preview({ summary: 'Move report.pdf somewhere else' });
+    const other = preview({ call_id: 'c2' });
+    const { app, backend } = await started(snapshot({ approvals: [approval('t1', [p, other])] }));
+    app.screen = 'approvals';
+    backend.decide.mockRejectedValueOnce({ code: 'changed', message: 'This request changed; nothing was decided.' });
+    backend.approvals.mockResolvedValue([approval('t1', [next, other])]);
+    await app.decide('t1', [p], true, 'once');
+    expect(app.changedNote('t1', 'c1')).toBe('This request changed; nothing was decided.');
+    expect(app.changedNote('t1', 'c2')).toBeNull();
+    expect(app.withdrawn).toBeNull();
+    backend.approvals.mockResolvedValue([approval('t1', [other])]);
+    await app.decide('t1', [next], true, 'once');
+    expect(app.changedNote('t1', 'c1')).toBeNull();
+  });
+
+  it('tells a changed preview from an unchanged one by its token alone', async () => {
+    const p = preview();
+    const { app, backend } = await started(snapshot({ approvals: [approval('t1', [p])] }));
+    app.screen = 'approvals';
+    // Same fields, same token: the same request, nothing said.
+    backend.approvals.mockResolvedValueOnce([approval('t1', [{ ...p }])]);
+    app.invalidate('approvals');
+    await app.flush();
+    expect(app.withdrawn).toBeNull();
+    // Same fields shown, but the engine's token differs: a new request.
+    backend.approvals.mockResolvedValueOnce([approval('t1', [{ ...p, preview: 'B'.repeat(43) }])]);
+    app.invalidate('approvals');
+    await app.flush();
+    expect(app.withdrawn).toMatch(/no longer waiting/);
+  });
+
   it('counts waiting calls across tasks', async () => {
     const { app } = await started(
       snapshot({ approvals: [approval('t1', [preview(), preview({ call_id: 'c2' })]), approval('t2', [preview()])] }),

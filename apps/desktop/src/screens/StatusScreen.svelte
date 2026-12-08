@@ -48,6 +48,17 @@
   <h1 id="status-title" class="display d3" data-testid="status-headline">{headline}</h1>
   <p class="lg lead">{lead}</p>
 
+  {#if app.notices.length > 0}
+    <ul class="notices" data-testid="notices" aria-label="Notices">
+      {#each app.notices as n (n.id)}
+        <li>
+          <p class="sm"><SafeText value={n.text} max={400} /></p>
+          <button type="button" class="text-btn sm" onclick={() => app.dismissNotice(n.id)}>Dismiss</button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
   {#if s && (!paired || !connected || folders === 0)}
     <ol class="steps">
       <li data-done={paired}>
@@ -149,18 +160,6 @@
               }}><Glyph name="stop" size={16} /> Stop this task</button
             >
           </div>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-
-  {#if app.notices.length > 0}
-    <h2 class="display d1 sub">Notices</h2>
-    <ul class="notices">
-      {#each app.notices as n (n.id)}
-        <li>
-          <p class="sm"><SafeText value={n.text} max={400} /></p>
-          <button type="button" class="text-btn sm" onclick={() => app.dismissNotice(n.id)}>Dismiss</button>
         </li>
       {/each}
     </ul>

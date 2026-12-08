@@ -37,16 +37,40 @@ export const status = (over: Partial<StatusView> = {}): StatusView => ({
   ...over,
 });
 
-export const preview = (over: Partial<CallPreview> = {}): CallPreview => ({
-  call_id: 'c1',
-  tool: 'fs.move',
-  summary: 'Move report.pdf to C:/Users/me/Documents/report.pdf',
-  risk: 'write',
-  reversible: true,
-  reason: 'Moving a file changes your folders.',
-  effects: [{ op: 'move', from: 'C:/Users/me/Downloads/report.pdf', to: 'C:/Users/me/Documents/report.pdf' }],
-  ...over,
-});
+const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/**
+ * A stand-in for the engine's preview token: 43 base64url characters that
+ * change whenever anything else in the preview changes, as the real one does.
+ */
+export function token(of: unknown): string {
+  const text = JSON.stringify(of);
+  let h = 0x811c9dc5;
+  let out = '';
+  for (let i = 0; i < 43; i += 1) {
+    for (let j = 0; j < text.length; j += 1) {
+      h ^= text.charCodeAt(j) + i;
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    out += B64URL[h % 64] ?? 'A';
+  }
+  return out;
+}
+
+export const preview = (over: Partial<CallPreview> = {}): CallPreview => {
+  const fields = {
+    call_id: 'c1',
+    tool: 'fs.move',
+    summary: 'Move report.pdf to C:/Users/me/Documents/report.pdf',
+    risk: 'write' as const,
+    reversible: true,
+    reason: 'Moving a file changes your folders.',
+    effects: [{ op: 'move' as const, from: 'C:/Users/me/Downloads/report.pdf', to: 'C:/Users/me/Documents/report.pdf' }],
+    ...over,
+  };
+  const { preview: given, ...rest } = fields;
+  return { ...rest, preview: given ?? token(rest) };
+};
 
 export const approval = (task: string, calls: CallPreview[]): PendingApproval => ({ task, tab: 1, calls });
 

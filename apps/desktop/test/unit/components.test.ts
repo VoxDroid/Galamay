@@ -258,6 +258,23 @@ describe('PathText on Windows', () => {
     expect(byTestId(target, 'path').textContent).toBe(win(HOSTILE.longPath));
   });
 
+  it('says when the engine shortened a path, and keeps the note out of the path', () => {
+    const shown = `C:/Users/me/${'deep/'.repeat(20)}\u{2026}/end.txt (shortened: 32,011 characters in full)`;
+    const { target } = render(PathText, { value: shown, max: 64 });
+    expect(byTestId(target, 'path-shortened').textContent).toBe('Shortened by Galamay; the full path has 32,011 characters.');
+    const p = byTestId(target, 'path');
+    expect(p.textContent).not.toContain('shortened');
+    expect(p.textContent.endsWith(win('/end.txt'))).toBe(true);
+    click(buttonByText(target, 'Show all 121 characters'));
+    expect(byTestId(target, 'path').textContent).toBe(win(`C:/Users/me/${'deep/'.repeat(20)}\u{2026}/end.txt`));
+  });
+
+  it('marks an escaped backslash as an escape', () => {
+    const { target } = render(PathText, { value: `C:/x/a${BS}u{5C}u{202E}b` });
+    const escs = [...byTestId(target, 'path').querySelectorAll('.esc')].map((e) => e.textContent);
+    expect(escs).toEqual([`${BS}u{5C}`]);
+  });
+
   it('renders hostile paths as text only', () => {
     for (const value of Object.values(HOSTILE)) {
       const { target } = render(PathText, { value });

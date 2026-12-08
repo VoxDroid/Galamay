@@ -40,6 +40,7 @@ declare global {
 
 const T1 = 't00000000000000a1';
 const T2 = 't00000000000000b2';
+const CHANGED = 'This request changed; nothing was decided. The new request is shown now. Read it, then answer again.';
 
 function isDisabled(el: Element): boolean {
   return (el as HTMLButtonElement).disabled;
@@ -187,6 +188,103 @@ describe('Approvals', () => {
     await newApprovals(app, backend, []);
     expect(byTestId(target, 'withdrawn').textContent).toContain('Nothing was decided here.');
     expect(byTestId(target, 'no-approvals')).toBeTruthy();
+  });
+
+  it('shows the new request with a message when the one answered had changed', async () => {
+    const first = preview({ effects: [{ op: 'move', from: 'C:/Users/me/a.txt', to: 'C:/Users/me/b.txt' }] });
+    const { app, backend, target } = await setup([approval(T1, [first])]);
+    readAndWait();
+    const replaced = preview({ effects: [{ op: 'move', from: 'C:/Users/me/a.txt', to: 'C:/Windows/b.txt' }] });
+    expect(replaced.preview).not.toBe(first.preview);
+    backend.decide.mockRejectedValueOnce({ code: 'changed', message: CHANGED });
+    backend.approvals.mockResolvedValue([approval(T1, [replaced])]);
+    click(byTestId(target, 'allow'));
+    await settle();
+    flushSync();
+    expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [first], allow: true, remember: 'once' });
+    // The message sits on the new request, which is on screen and locked.
+    expect(byTestId(target, 'request-changed').textContent).toContain('This request changed; nothing was decided.');
+    expect(byTestId(target, 'effects').textContent).toContain('C:/Windows/b.txt');
+    expect(isDisabled(byTestId(target, 'allow'))).toBe(true);
+    expect(target.querySelector('[data-testid="approval-error"]')).toBeNull();
+    expect(target.querySelector('[data-testid="withdrawn"]')).toBeNull();
+    expect(app.approvals[0]?.calls[0]?.preview).toBe(replaced.preview);
+
+    // Read again, answered again: the new token goes out and the message goes.
+    readAndWait();
+    click(byTestId(target, 'allow'));
+    await settle();
+    flushSync();
+    expect(backend.decide).toHaveBeenLastCalledWith({ task: T1, calls: [replaced], allow: true, remember: 'once' });
+    expect(target.querySelector('[data-testid="request-changed"]')).toBeNull();
+  });
+
+  it('says so above the list when the request it answered is gone', async () => {
+    const { backend, target } = await setup([approval(T1, [preview()])]);
+    readAndWait();
+    backend.decide.mockRejectedValueOnce({ code: 'changed', message: CHANGED });
+    backend.approvals.mockResolvedValue([]);
+    click(byTestId(target, 'allow'));
+    await settle();
+    flushSync();
+    expect(byTestId(target, 'withdrawn').textContent).toContain('Nothing was decided.');
+    expect(target.querySelector('[data-testid="request-changed"]')).toBeNull();
+  });
+
+  it('shows what a folder to delete holds before the buttons', async () => {
+    const del = preview({
+      tool: 'fs.delete',
+      risk: 'delete',
+      summary: 'Delete the folder old',
+      effects: [{ op: 'delete', path: 'C:/Users/me/old' }],
+      contents: {
+        files: 1234,
+        folders: 56,
+        bytes: 5 * 1024 * 1024,
+        sample: ['photos/', 'a.txt', 'invoice\\u{202E}fdp.exe', '<img src=x onerror="window.__pwned=1">'],
+        more: 1286,
+        complete: true,
+      },
+    });
+    const { target } = await setup([approval(T1, [del])]);
+    expect(byTestId(target, 'contents-counts').textContent).toBe('1,234 files and 56 folders, 5 MB in total.');
+    expect(target.querySelector('[data-testid="contents-incomplete"]')).toBeNull();
+    const sample = byTestId(target, 'contents-sample');
+    expect(allByTestId(sample, 'path').map((p) => p.textContent)).toEqual([
+      'photos/',
+      'a.txt',
+      'invoice\\u{202E}fdp.exe',
+      '<img src=x onerror="window.__pwned=1">',
+    ]);
+    expect(sample.querySelector('.esc')?.textContent).toBe('\\u{202E}');
+    expect(byTestId(sample, 'contents-more').textContent).toBe('and 1,286 more');
+    expect(injected(target)).toEqual([]);
+    expect(sample.compareDocumentPosition(byTestId(target, 'allow')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('says when the count of a folder stopped early', async () => {
+    const mv = preview({
+      effects: [{ op: 'move', from: 'C:/Users/me/big', to: 'C:/Users/me/archive/big' }],
+      contents: { files: 50000, folders: 900, bytes: 3 * 1024 ** 3, sample: ['a/'], more: 50899, complete: false },
+    });
+    const { target } = await setup([approval(T1, [mv])]);
+    expect(byTestId(target, 'contents-counts').textContent).toBe('At least 50,000 files and 900 folders, at least 3 GB.');
+    expect(byTestId(target, 'contents-incomplete').textContent).toContain('stopped counting before the end');
+  });
+
+  it('shows the sample of a folder with this system\'s separators', async () => {
+    const del = preview({
+      tool: 'fs.delete',
+      risk: 'delete',
+      effects: [{ op: 'delete', path: 'C:/Users/me/old' }],
+      contents: { files: 1, folders: 1, bytes: 0, sample: ['sub/', 'sub/a.txt'], more: 0, complete: true },
+    });
+    const { app } = await started(snapshot({ approvals: [approval(T1, [del])], path_style: 'windows' }));
+    const { target } = render(ApprovalsScreen, { app });
+    const sample = byTestId(target, 'contents-sample');
+    expect(allByTestId(sample, 'path').map((p) => p.textContent)).toEqual(['sub\\', 'sub\\a.txt']);
+    expect(target.querySelector('[data-testid="contents-more"]')).toBeNull();
+    expect(byTestId(target, 'contents-counts').textContent).toBe('1 file and 1 folder, 0 bytes in total.');
   });
 
   it('unlocks the batch buttons only after every card was seen', async () => {
@@ -447,7 +545,7 @@ describe('History', () => {
   it('shows the recovery notice after a crash', async () => {
     const { app } = await started(
       snapshot({
-        history: [row({ task: T1, recovered: true, state: 'interrupted' })],
+        history: [row({ task: T1, recovered: true, state: 'failed', reason: 'Galamay stopped before this task ended.' })],
         recovery: { steps: [{ task: T1, step: 1, tool: 'fs.write', status: 'failed', summary: 'Write a.txt', note: 'It did not finish.' }] },
       }),
     );
@@ -467,6 +565,28 @@ describe('History', () => {
     expect(target.textContent).toContain('\\u{A}');
   });
 
+  it("shows each task's state and the reason for it", async () => {
+    const { app } = await started(
+      snapshot({
+        history: [
+          row({ task: T1, goal: 'Tidy the desk', state: 'stopped', reason: 'Galamay was closed while this task was open.' }),
+          row({ task: T2, goal: 'Sort photos', state: 'done', reason: null }),
+          row({ task: 't00000000000000c3', goal: null, state: 'unknown', reason: null }),
+        ],
+      }),
+    );
+    const { target } = render(HistoryScreen, { app });
+    const rows = allByTestId(target, 'history-row');
+    expect(rows.map((r) => r.dataset['state'])).toEqual(['stopped', 'done', 'unknown']);
+    expect(byTestId(rows[0] as HTMLElement, 'history-reason').textContent).toBe('Galamay was closed while this task was open.');
+    expect(rows[0]?.textContent).toContain('stopped');
+    expect(rows[1]?.querySelector('[data-testid="history-reason"]')).toBeNull();
+    expect(rows[2]?.textContent).toContain('No request was recorded');
+    click(rows[0]?.querySelector('.row-btn') as HTMLElement);
+    await settle();
+    expect(target.textContent).toContain('This task was stopped.');
+  });
+
   it('says when there is nothing yet', async () => {
     const { app } = await started();
     const { target } = render(HistoryScreen, { app });
@@ -483,6 +603,28 @@ describe('Status, start failure and the window', () => {
     click(buttonByText(target, 'Go to pairing'));
     expect(go).toHaveBeenCalledWith('pairing');
     expect(byTestId(target, 'port').textContent).toBe('47615');
+  });
+
+  it('asks to pair again after a pairing from an earlier version, above the first steps', async () => {
+    const warning =
+      'The extension was paired with an earlier version of Galamay, whose pairing cannot be carried over. Pair the extension again: start pairing in the Galamay app and type the code into the extension.';
+    const { app } = await started(snapshot({ warnings: [warning], status: status({ paired_origin: null, connected: false }) }));
+    const { target } = render(StatusScreen, { app, go: vi.fn() });
+    const notices = byTestId(target, 'notices');
+    expect(notices.textContent).toContain('Pair the extension again');
+    expect(byTestId(target, 'status-headline').textContent).toBe('Pair your browser to begin.');
+    const steps = target.querySelector('.steps') as HTMLElement;
+    expect(notices.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('tells the user when a chat reply was too long to read', async () => {
+    const { app } = await started(snapshot({ scopes: [scope()] }));
+    const { target } = render(StatusScreen, { app, go: vi.fn() });
+    app.onEvent({ kind: 'engine', event: { event: 'reply_too_large', tab: 1, turn: 3, chars: 170_001, limit: 170_000 } });
+    flushSync();
+    expect(byTestId(target, 'notices').textContent).toContain(
+      'A reply in a chat was too long for Galamay to read: it has 170,001 characters and the limit is 170,000. Nothing in it was run',
+    );
   });
 
   it('says when all is set up', async () => {

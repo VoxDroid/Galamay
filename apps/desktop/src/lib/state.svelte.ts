@@ -7,7 +7,7 @@
 import { SvelteSet } from 'svelte/reactivity';
 import { AppFailure, type Backend } from './backend.ts';
 import { fingerprint } from './approval.ts';
-import { setPathStyle } from './text.ts';
+import { replyTooLargeText, setPathStyle } from './text.ts';
 import type {
   Access,
   CallPreview,
@@ -72,6 +72,11 @@ export class AppState {
   undoReports = $state<Record<string, UndoReport>>({});
   /** A request the user was looking at stopped waiting without an answer from here. */
   withdrawn = $state<string | null>(null);
+  /**
+   * Calls the user answered while the request on screen was out of date:
+   * by task and call id, the message to show on the new request.
+   */
+  changed = $state<Record<string, string>>({});
   screen = $state<Screen>('status');
   /** Actions in flight, such as `unpair` or `undo:<task>`. */
   readonly busy = new SvelteSet<string>();
@@ -167,7 +172,45 @@ export class AppState {
           : `${String(gone.length)} requests you had not answered here are no longer waiting. They were answered in the browser, or withdrawn because the chat moved on. Nothing was decided here.`;
     }
     for (const k of this.decidedHere) if (!now.has(k)) this.decidedHere.delete(k);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity
+    const waiting = new Set(next.flatMap((p) => p.calls.map((c) => callKey(p.task, c.call_id))));
+    if (Object.keys(this.changed).some((k) => !waiting.has(k))) {
+      this.changed = Object.fromEntries(Object.entries(this.changed).filter(([k]) => waiting.has(k)));
+    }
     this.approvals = next;
+  }
+
+  /** The "this request changed" message for a call on screen, if any. */
+  changedNote(task: string, callId: string): string | null {
+    return this.changed[callKey(task, callId)] ?? null;
+  }
+
+  dismissChanged(task: string, callId: string): void {
+    const k = callKey(task, callId);
+    if (k in this.changed) this.changed = Object.fromEntries(Object.entries(this.changed).filter(([x]) => x !== k));
+  }
+
+  /**
+   * After an answer was refused because the request on screen was out of
+   * date: the new version of each call, if one waits, carries the message;
+   * if none does, the message shows above the list.
+   */
+  private markChanged(task: string, calls: CallPreview[], message: string): void {
+    const group = this.approvals.find((p) => p.task === task);
+    const replaced = calls.filter((c) =>
+      group?.calls.some((w) => w.call_id === c.call_id && fingerprint(task, w) !== fingerprint(task, c)),
+    );
+    if (replaced.length > 0) {
+      const next = { ...this.changed };
+      for (const c of replaced) next[callKey(task, c.call_id)] = message;
+      this.changed = next;
+    }
+    if (replaced.length < calls.length) {
+      this.withdrawn =
+        replaced.length > 0
+          ? message
+          : 'This request is no longer waiting for your answer. It was answered in the browser, or withdrawn because the chat moved on. Nothing was decided.';
+    }
   }
 
   notice(text: string): void {
@@ -242,6 +285,9 @@ export class AppState {
         return;
       case 'reply_ignored':
         this.notice(`A reply in a chat was not acted on: ${e.reason}`);
+        return;
+      case 'reply_too_large':
+        this.notice(replyTooLargeText(e.chars, e.limit));
         return;
       case 'warning':
         this.notice(e.message);
@@ -430,19 +476,33 @@ export class AppState {
     });
   }
 
-  /** Answers calls exactly as they were shown. */
+  /**
+   * Answers calls exactly as they were shown: each carries the preview token
+   * of the approval on screen, and the engine decides nothing if any of them
+   * is out of date. Then the new request is shown with a message.
+   */
   decide(task: string, calls: CallPreview[], allow: boolean, remember: Remember): Promise<Result> {
     return this.guarded(`decide:${task}`, async () => {
       const keys = calls.map((c) => fingerprint(task, c));
       for (const k of keys) this.decidedHere.add(k);
+      let failure: AppFailure | null = null;
       try {
         await this.backend.decide({ task, calls, allow, remember });
+        for (const c of calls) this.dismissChanged(task, c.call_id);
       } catch (e) {
-        for (const k of keys) this.decidedHere.delete(k);
-        throw e;
-      } finally {
+        failure = AppFailure.from(e);
+      }
+      try {
         this.invalidate('approvals', 'history');
         await this.flush();
+      } finally {
+        // Kept until the list is fresh, so a refused answer is not also
+        // reported as "no longer waiting".
+        if (failure) for (const k of keys) this.decidedHere.delete(k);
+      }
+      if (failure) {
+        if (failure.code === 'changed') this.markChanged(task, calls, failure.message);
+        throw failure;
       }
     });
   }
@@ -497,4 +557,9 @@ export class AppState {
   task(task: string): HistoryRow | undefined {
     return this.history.find((h) => h.task === task);
   }
+}
+
+/** A call's key that stays the same when its preview changes. */
+function callKey(task: string, callId: string): string {
+  return JSON.stringify([task, callId]);
 }

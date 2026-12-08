@@ -10,14 +10,19 @@ import {
   Extension,
   WAIT,
   answer,
+  appRunning,
   armed,
   byTestId,
   clickTestId,
   closeWindowLikeUser,
   listening,
   enginePort,
+  engineApprovals,
   fwd,
   groupFor,
+  heldDecisions,
+  holdApprovalRefresh,
+  releaseApprovalRefresh,
   rowFor,
   launch,
   shots,
@@ -201,6 +206,35 @@ describe('Galamay, from first start to undo', () => {
     expect(readFileSync(path.join(dirs.root, 'report.pdf'), 'utf8')).toBe('pdf');
   });
 
+  it('shows what a folder to delete holds before it can be allowed', async () => {
+    const old = path.join(dirs.root, 'old-photos');
+    mkdirSync(path.join(old, '2019', 'summer'), { recursive: true });
+    writeFileSync(path.join(old, 'list.txt'), 'abcde');
+    writeFileSync(path.join(old, '2019', 'beach.jpg'), Buffer.alloc(2048));
+    writeFileSync(path.join(old, '2019', 'summer', 'boat.jpg'), Buffer.alloc(1024));
+    // A name that tries to pass for another one.
+    writeFileSync(path.join(old, 'holiday\u{202E}gpj.exe'), 'x');
+    await chat(10, 'Clear out the old photos folder');
+    ext.calls(10, 1, [{ id: 'c1', tool: 'fs.delete', args: { path: at('old-photos') } }]);
+    await tab(b, 'approvals');
+    const g = await groupFor(b, 'Clear out the old photos');
+    const card = g.$('[data-call="c1"]');
+    await card.$('[data-testid="contents-counts"]').waitForExist({ timeout: WAIT });
+    expect(await card.$('[data-testid="contents-counts"]').getText()).toBe('4 files and 2 folders, 3 KB in total.');
+    expect(await card.$('[data-testid="contents-incomplete"]').isExisting()).toBe(false);
+    const sample = await card.$('[data-testid="contents-sample"]').getText();
+    for (const name of ['2019\\', 'list.txt', '2019\\summer\\boat.jpg']) expect(sample).toContain(name);
+    expect(sample).toContain('holiday\\u{202E}gpj.exe');
+    expect(sample).not.toContain('\u{202E}');
+    expect(await card.$('[data-testid="contents-sample"] .esc').getText()).toBe('\\u{202E}');
+    expect(await (await armed(g, 'c1', 'allow')).getText()).toBe('Hold to delete');
+    await card.$('[data-testid="contents-sample"]').scrollIntoView({ block: 'center' });
+    await shots(b, '17b-approvals-folder-contents');
+    await answer(b, g, 'c1', 'deny');
+    expect(await ext.deliverNext(10)).toContain('status=denied');
+    expect(existsSync(path.join(old, '2019', 'summer', 'boat.jpg'))).toBe(true);
+  });
+
   it('shows hostile names, long paths and markup as plain text', async () => {
     const folders = 'a-long-folder-name-for-testing/'.repeat(6);
     mkdirSync(path.join(dirs.root, folders), { recursive: true });
@@ -306,6 +340,52 @@ describe('Galamay, from first start to undo', () => {
     await ext.deliverNext(6);
   });
 
+  it('decides nothing when the request on screen changed, and shows the new one', async () => {
+    await chat(11, 'Save the summary');
+    ext.calls(11, 1, [{ id: 'c1', tool: 'fs.write', args: { path: at('summary-old.txt'), content: '1' } }]);
+    await tab(b, 'approvals');
+    let g = await groupFor(b, 'Save the summary');
+    const oldAllow = await armed(g, 'c1', 'allow');
+
+    // The window falls behind: the request is withdrawn and asked again with
+    // the same call id while the old one is still on screen.
+    await holdApprovalRefresh(b);
+    ext.user(11, 'Call it something else');
+    ext.calls(11, 2, [{ id: 'c1', tool: 'fs.write', args: { path: at('summary-new.txt'), content: '2' } }]);
+    await until('the engine to hold the new request', async () => (await engineApprovals(b)).includes('summary-new.txt'));
+    expect(await g.$('[data-call="c1"]').getText()).toContain('summary-old.txt');
+
+    // The user allows what is on screen: the engine sees the old preview
+    // token and decides nothing.
+    expect(await oldAllow.isEnabled()).toBe(true);
+    await oldAllow.click();
+    await until('the answer to come back', async () => (await heldDecisions(b)) === 1);
+    await releaseApprovalRefresh(b);
+    await until('the new request with its message', async () => {
+      for (const c of await b.$$('[data-testid="request-changed"]')) if ((await c.getText()).length > 0) return true;
+      return false;
+    });
+    g = await groupFor(b, 'Save the summary');
+    const changed = g.$('[data-call="c1"] [data-testid="request-changed"]');
+    expect(await changed.getText()).toContain('This request changed; nothing was decided.');
+    const card = g.$('[data-call="c1"]');
+    expect(await card.getText()).toContain('summary-new.txt');
+    expect(await card.$('[data-testid="allow"]').isEnabled()).toBe(false);
+    expect(await b.$('[data-testid="approval-error"]').isExisting()).toBe(false);
+    await card.scrollIntoView({ block: 'start' });
+    await shots(b, '20b-approvals-request-changed');
+    await sleep(500);
+    expect(existsSync(path.join(dirs.root, 'summary-old.txt'))).toBe(false);
+    expect(existsSync(path.join(dirs.root, 'summary-new.txt'))).toBe(false);
+
+    // Read again and answered again, the new request is applied.
+    await answer(b, g, 'c1', 'allow');
+    await until('summary-new.txt', () => existsSync(path.join(dirs.root, 'summary-new.txt')));
+    expect(existsSync(path.join(dirs.root, 'summary-old.txt'))).toBe(false);
+    expect(await b.$$('[data-testid="request-changed"]').length).toBe(0);
+    await ext.deliverNext(11);
+  });
+
   it('keeps an approval answerable when the extension disconnects', async () => {
     await chat(7, 'Write while I am away');
     ext.calls(7, 1, [{ id: 'c1', tool: 'fs.write', args: { path: at('away.txt'), content: 'x' } }]);
@@ -321,6 +401,16 @@ describe('Galamay, from first start to undo', () => {
     await ext.chatReady(7);
     expect(await ext.deliverNext(7)).toContain('status=ok');
     await until('connected again', async () => (await textOf(b, 'connection')).includes('Connected'));
+  });
+
+  it('tells the user when a chat reply was too long to read', async () => {
+    await chat(12, 'Write me a very long story');
+    ext.oversize(12, 1, 250_000);
+    expect(await ext.deliverNext(12)).toContain('too large');
+    await tab(b, 'status');
+    await until('the notice', async () => (await textOf(b, 'notices').catch(() => '')).includes('it has 250,000 characters and the limit is 170,000'));
+    expect(await textOf(b, 'notices')).toContain('A reply in a chat was too long for Galamay to read');
+    await shots(b, '21b-status-reply-too-large');
   });
 
   it('decides once however fast allow is clicked', async () => {
@@ -398,18 +488,25 @@ describe('A long history', () => {
 
   beforeAll(async () => {
     mkdirSync(dirs.data, { recursive: true });
-    const tasks: Record<string, unknown> = {};
-    const now = Math.floor(Date.now() / 1000);
+    // The engine's task record (protocol section 9): one line per task.
+    const now = Date.now();
+    const lines: string[] = [];
     for (let i = 0; i < 500; i++) {
-      tasks[`t${i.toString(16).padStart(16, '0')}`] = {
-        goal: `Goal number ${String(i)}: sort the files in folder ${String(i)}`,
-        state: i % 7 === 0 ? 'failed' : 'done',
-        reason: i % 7 === 0 ? 'The folder was not granted.' : null,
-        first_seen: now - (500 - i) * 3600,
-        updated: now - (500 - i) * 3600,
-      };
+      const started = now - (500 - i) * 3_600_000;
+      const failed = i % 7 === 0;
+      lines.push(
+        JSON.stringify({
+          task: `t${i.toString(16).padStart(16, '0')}`,
+          tab: 1,
+          goal: `Goal number ${String(i)}: sort the files in folder ${String(i)}`,
+          state: failed ? 'failed' : 'done',
+          ...(failed ? { reason: 'The folder was not granted.' } : {}),
+          started_at: started,
+          at: started + 60_000,
+        }),
+      );
     }
-    writeFileSync(path.join(dirs.data, 'desktop-tasks.json'), JSON.stringify({ tasks }));
+    writeFileSync(path.join(dirs.data, 'engine-tasks.jsonl'), `${lines.join('\n')}\n`);
     app = await launch(dirs.data);
   });
 
@@ -433,6 +530,118 @@ describe('A long history', () => {
     expect(await b.$('[data-testid="show-more"]').isExisting()).toBe(false);
     const rows = await b.$$('[data-testid="history-row"]');
     expect(await rows[499]?.getText()).toContain('Goal number 0');
+    expect(await rows[499]?.getAttribute('data-state')).toBe('failed');
+    expect(await rows[499]?.getText()).toContain('The folder was not granted.');
+  });
+});
+
+describe('History after the app restarts', () => {
+  const dirs = tempDirs();
+  let app: App;
+  // What an earlier version of the app kept; it is left alone and not read.
+  const oldNotes = JSON.stringify({
+    tasks: { t0000000000000old: { goal: 'From the old app', state: 'done', first_seen: 1_700_000_000, updated: 1_700_000_000 } },
+  });
+
+  beforeAll(async () => {
+    mkdirSync(dirs.data, { recursive: true });
+    writeFileSync(path.join(dirs.data, 'desktop-tasks.json'), oldNotes);
+    app = await launch(dirs.data);
+  });
+
+  afterAll(async () => {
+    await app.close();
+    dirs.cleanup();
+  });
+
+  it('keeps each task with its state and reason', async () => {
+    let b = app.browser;
+    const at = (rel: string): string => `${fwd(dirs.root)}/${rel}`;
+    const port = await enginePort(b);
+    await tab(b, 'pairing');
+    await clickTestId(b, 'start-pairing');
+    const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
+    const pairing = await Extension.connect(port);
+    const token = await pairing.pair(code);
+    await pairing.close();
+    const ext = await Extension.connect(port);
+    await ext.hello(token);
+    await tab(b, 'folders');
+    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
+    await clickTestId(b, 'typed-next');
+    await b.$('input[value="read_write"]').click();
+    await clickTestId(b, 'grant');
+    await byTestId(b, 'folder-row');
+
+    // One task that finishes, one left waiting for an answer.
+    await ext.chatReady(1);
+    ext.user(1, 'Write the shopping list');
+    ext.calls(1, 1, [{ id: 'c1', tool: 'fs.write', args: { path: at('list.txt'), content: 'milk' } }]);
+    await tab(b, 'approvals');
+    const g = await groupFor(b, 'Write the shopping list');
+    await answer(b, g, 'c1', 'allow');
+    await ext.deliverNext(1);
+    ext.send({ type: 'assistant_done', tab: 1, chat: 'chat1', turn: 2, text: 'Done.', complete: true });
+    await ext.chatReady(2);
+    ext.user(2, 'Write the packing list');
+    ext.calls(2, 1, [{ id: 'c1', tool: 'fs.write', args: { path: at('packing.txt'), content: 'socks' } }]);
+    await groupFor(b, 'Write the packing list');
+    await tab(b, 'history');
+    const done = await rowFor(b, 'Write the shopping list');
+    await until('the first task to finish', async () => (await done.getAttribute('data-state')) === 'done');
+
+    // The app goes away with the second task open, and starts again.
+    await ext.close();
+    await app.close();
+    await until('the app to be gone', () => !appRunning(dirs.data));
+    app = await launch(dirs.data);
+    b = app.browser;
+    await untilText(b, 'status-headline', 'Paired, but your browser is not connected.');
+    await tab(b, 'history');
+    await until('two rows', async () => (await b.$$('[data-testid="history-row"]')).length === 2);
+    const rows = await b.$$('[data-testid="history-row"]');
+    expect(await rows[0]?.getText()).toContain('Write the packing list');
+    const open = await rows[0]?.getAttribute('data-state');
+    // Closed by the driver: an orderly stop records "stopped", a hard one "failed".
+    expect(['stopped', 'failed']).toContain(open);
+    expect(await rows[0]?.$('[data-testid="history-reason"]').getText()).toMatch(
+      /^(Galamay stopped before this task ended\.|Galamay was closed while this task was open\.)$/,
+    );
+    expect(await rows[1]?.getText()).toContain('Write the shopping list');
+    expect(await rows[1]?.getAttribute('data-state')).toBe('done');
+    expect(await b.$('main').getText()).not.toContain('From the old app');
+    await shots(b, '28-history-after-restart');
+    // Its change can still be undone.
+    await rows[1]?.$('.row-btn').click();
+    await clickTestId(b, 'undo-task');
+    await clickTestId(b, 'undo-task-confirm-yes');
+    await byTestId(b, 'undo-report');
+    expect(existsSync(path.join(dirs.root, 'list.txt'))).toBe(false);
+    expect(readFileSync(path.join(dirs.data, 'desktop-tasks.json'), 'utf8')).toBe(oldNotes);
+  });
+});
+
+describe('Data from an earlier version', () => {
+  const dirs = tempDirs();
+  let app: App;
+
+  beforeAll(async () => {
+    mkdirSync(dirs.data, { recursive: true });
+    // A pairing record of the first link version.
+    writeFileSync(path.join(dirs.data, 'pairing.json'), JSON.stringify({ version: 1, origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', token_hash: 'AAAA' }));
+    app = await launch(dirs.data);
+  });
+
+  afterAll(async () => {
+    await app.close();
+    dirs.cleanup();
+  });
+
+  it('asks to pair again', async () => {
+    const b = app.browser;
+    await untilText(b, 'status-headline', 'Pair your browser to begin.');
+    expect(await textOf(b, 'notices')).toContain('Pair the extension again');
+    await shots(b, '29-status-pair-again');
   });
 });
 

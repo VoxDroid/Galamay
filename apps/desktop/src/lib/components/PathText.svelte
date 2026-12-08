@@ -3,14 +3,16 @@
   // in Mono, with this system's separators, hidden and direction-changing
   // characters as marked escapes, and cut in the middle when long so both
   // the start and the file name stay in view. Nothing is hidden for good:
-  // "Show all" reveals the whole path, wrapped.
-  import { charCount, displayPath, plural } from '../text.ts';
+  // "Show all" reveals the whole path, wrapped. A path the engine already
+  // shortened says so, with its full length.
+  import { charCount, displayPath, plural, splitShortened } from '../text.ts';
 
   let { value, max = 64 }: { value: string; max?: number } = $props();
 
   let whole = $state(false);
-  const full = $derived(displayPath(value));
-  const cut = $derived(displayPath(value, max));
+  const split = $derived(splitShortened(value));
+  const full = $derived(displayPath(split.path));
+  const cut = $derived(displayPath(split.path, max));
   const shown = $derived(whole || !cut.cut ? full.pieces : cut.pieces);
 </script>
 
@@ -22,9 +24,12 @@
     data-cut={cut.cut && !whole ? 'true' : undefined}
     >{#each shown as p, i (i)}{#if p.escape}<span class="esc" title="A hidden character, shown as its code">{p.text}</span>{:else}{p.text}{/if}{/each}</span
   >
+  {#if split.fullLength !== null}
+    <span class="muted sm" data-testid="path-shortened">Shortened by Galamay; the full path has {split.fullLength} characters.</span>
+  {/if}
   {#if cut.cut}
     <button type="button" class="text-btn sm toggle" onclick={() => (whole = !whole)}>
-      {whole ? 'Show less' : `Show all ${plural(charCount(value), 'character', 'characters')}`}
+      {whole ? 'Show less' : `Show all ${plural(charCount(split.path), 'character', 'characters')}`}
     </button>
   {/if}
 </span>

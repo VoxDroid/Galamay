@@ -1,7 +1,8 @@
 <script lang="ts">
   // Every call waiting for approval, grouped by task, newest request last.
-  // Each card is keyed by everything it shows, so a call that is withdrawn and
-  // replaced, even under the same id, gets a new card that starts locked.
+  // Each card is keyed by its preview token, which changes with anything it
+  // shows, so a call that is withdrawn and replaced, even under the same id,
+  // gets a new card that starts locked.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { PendingApproval } from '../lib/types.ts';
   import ApprovalCall from './ApprovalCall.svelte';
@@ -52,7 +53,8 @@
     if (!armedBatches.has(batchKey(p))) return;
     const remember = allow && batchRemember[p.task] === true && canRememberForTask(p.calls) ? 'task' : 'once';
     const r = await app.decide(p.task, p.calls, allow, remember);
-    batchErrors[p.task] = r.ok || r.error.code === 'busy' ? undefined : r.error.message;
+    // A changed request is reported by the app with the new request.
+    batchErrors[p.task] = r.ok || r.error.code === 'busy' || r.error.code === 'changed' ? undefined : r.error.message;
   }
 
   function goalOf(task: string): string | null {
