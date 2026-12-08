@@ -721,6 +721,14 @@ impl Client {
             .await;
     }
 
+    /// What the engine sent right after `welcome`, in order, up to `synced`
+    /// (section 3, "After welcome"); and the `synced` message. Call right
+    /// after [`Client::hello`].
+    pub async fn after_welcome(&mut self) -> (Vec<Value>, Value) {
+        let synced = self.expect_type("synced").await;
+        (self.inbox.drain(..).collect(), synced)
+    }
+
     pub async fn close(mut self) {
         let _ = self.ws.close(None).await;
         // Let the engine see it.
