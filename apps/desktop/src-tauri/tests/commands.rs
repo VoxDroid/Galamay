@@ -18,6 +18,7 @@ use galamay_engine::{
     StepStatus, TASKS_FILE, TaskState,
 };
 use serde_json::json;
+use tokio::sync::broadcast;
 
 /// What the window sends for calls it showed: the call id, the preview
 /// token and the risk of each.
@@ -193,6 +194,107 @@ async fn pairing_shows_the_code_until_the_extension_pairs_then_unpair_forgets_it
     let status = env.core.status().await.unwrap();
     assert!(status.paired_origin.is_none());
     assert!(!env.core.unpair().await.unwrap(), "nothing left to unpair");
+    env.stop().await;
+}
+
+/// The pairing events the window has been sent so far, in order.
+fn pairing_events(env: &mut Env) -> Vec<String> {
+    let mut seen = Vec::new();
+    loop {
+        match env.events.try_recv() {
+            Ok(UiEvent::Engine {
+                event: EngineEvent::Paired { origin },
+            }) => seen.push(format!("paired {origin}")),
+            Ok(UiEvent::Engine {
+                event: EngineEvent::PairingClosed { cause, .. },
+            }) => seen.push(format!("closed {cause:?}")),
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return seen,
+        }
+    }
+}
+
+/// A right tag only makes the pairing pending: the window keeps showing the
+/// code and no pairing until the first session confirms the key, and then
+/// hears `paired` right before the code ends as `paired`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_pairing_is_shown_only_once_its_first_session_confirms_it() {
+    let mut env = Env::new().await;
+    let view = env.core.start_pairing().await.unwrap();
+    let port = env.port().await;
+    let _ = pairing_events(&mut env);
+    let mut c = Client::connect(port).await;
+    let key = c.pair_exchange(port, &view.code).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(pairing_events(&mut env), Vec::<String>::new());
+    let status = env.core.status().await.unwrap();
+    assert!(
+        status.paired_origin.is_none(),
+        "not paired before the session"
+    );
+    assert_eq!(status.pairing.map(|p| p.code), Some(view.code.clone()));
+
+    c.hello(port, &key).await;
+    until(async || env.core.status().await.unwrap().pairing.is_none()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        pairing_events(&mut env),
+        [format!("paired {ORIGIN}"), "closed Paired".to_owned()]
+    );
+    let status = env.core.status().await.unwrap();
+    assert_eq!(status.paired_origin.as_deref(), Some(ORIGIN));
+    env.stop().await;
+}
+
+/// A pairing dropped before its first session ends the code as
+/// `unfinished`; the earlier pairing stays shown and keeps working.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_dropped_before_its_first_session_keeps_the_earlier_one() {
+    let mut env = Env::new().await;
+    let old = env.pair().await;
+    let view = env.core.start_pairing().await.unwrap();
+    let port = env.port().await;
+    let _ = pairing_events(&mut env);
+    let mut c = Client::connect(port).await;
+    let new = c.pair_exchange(port, &view.code).await;
+    assert_ne!(new, old);
+    drop(c);
+    let EngineEvent::PairingClosed { cause, reason } = env
+        .engine_event(|e| matches!(e, EngineEvent::PairingClosed { .. }))
+        .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(cause, PairingClosedCause::Unfinished);
+    assert!(!reason.is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        pairing_events(&mut env),
+        Vec::<String>::new(),
+        "no paired event"
+    );
+    let status = env.core.status().await.unwrap();
+    assert_eq!(status.paired_origin.as_deref(), Some(ORIGIN));
+    assert!(status.pairing.is_none(), "the code is gone");
+
+    // The earlier key still opens a session; the dropped one does not.
+    let mut c = Client::connect(port).await;
+    c.hello(port, &old).await;
+    let mut c = Client::connect(port).await;
+    let ne = common::nonce();
+    let id = c
+        .send(json!({"type": "hello", "nonce": common::b64(&ne), "ext_version": "1.2.3"}))
+        .await;
+    let ch = c.answer_to(&id).await;
+    assert_eq!(ch["type"], "challenge", "{ch}");
+    assert!(!galamay_protocol::auth::verify(
+        &new,
+        galamay_protocol::auth::Label::LinkEngine,
+        port,
+        &ne,
+        &galamay_protocol::auth::decode_b64(ch["nonce"].as_str().unwrap()).unwrap(),
+        &galamay_protocol::auth::decode_b64(ch["proof"].as_str().unwrap()).unwrap(),
+    ));
     env.stop().await;
 }
 

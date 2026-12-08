@@ -519,11 +519,23 @@ export class Extension {
   }
 
   /**
-   * The pairing exchange with a code (protocol section 2): `pair`, the
-   * extension's CPace share after the `pair_challenge`, its tag after the
-   * engine's share, and the link key kept only if the engine's tag is right.
+   * Pairing as the extension runs it (protocol section 2): the exchange,
+   * then the session exchange with the new key on the same connection,
+   * which is what makes the engine store the pairing.
    */
   async pair(code: string): Promise<Uint8Array> {
+    const key = await this.pairExchange(code);
+    await this.hello(key);
+    return key;
+  }
+
+  /**
+   * The pairing exchange alone: `pair`, the extension's CPace share after
+   * the `pair_challenge`, its tag after the engine's share, and the link key
+   * kept only if the engine's tag is right. Until a session exchange on this
+   * connection confirms it, the engine holds the key as pending.
+   */
+  async pairExchange(code: string): Promise<Uint8Array> {
     const ne = new Uint8Array(randomBytes(32));
     const ch = await this.answerTo(this.send({ type: 'pair', nonce: b64(ne) }));
     if (ch['type'] !== 'pair_challenge') throw new Error(`pairing refused: ${JSON.stringify(ch)}`);

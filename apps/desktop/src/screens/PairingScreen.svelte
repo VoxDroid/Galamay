@@ -85,6 +85,12 @@
       </div>
     </div>
   {:else if paired}
+    {#if app.pairingClosed}
+      <!-- A pairing that did not finish leaves the one in force as it was. -->
+      <p class="strong" data-testid="pairing-closed" data-cause={app.pairingClosed.cause}>
+        <SafeText value={pairingClosedText(app.pairingClosed)} max={300} oneLine />
+      </p>
+    {/if}
     <div class="state" data-testid="paired">
       <p class="lg strong paired"><Glyph name="connected" size={20} /> Paired</p>
       <p>

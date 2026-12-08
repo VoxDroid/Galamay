@@ -260,10 +260,20 @@ impl Client {
         (party, reply)
     }
 
-    /// The pairing exchange as the extension runs it (section 2): the tag
-    /// `Ta` after checking the engine's share, and the link key kept only if
-    /// the engine's tag `Tb` is right.
+    /// Pairing as the extension runs it (section 2): the exchange, then the
+    /// session exchange with the new key on the same connection, which is
+    /// what makes the engine store the pairing.
     pub async fn pair(&mut self, port: u16, code: &str) -> [u8; 32] {
+        let key = self.pair_exchange(port, code).await;
+        self.hello(port, &key).await;
+        key
+    }
+
+    /// The pairing exchange alone (section 2): the tag `Ta` after checking
+    /// the engine's share, and the link key kept only if the engine's tag
+    /// `Tb` is right. The engine holds the key as pending until a session
+    /// exchange on this connection confirms it.
+    pub async fn pair_exchange(&mut self, port: u16, code: &str) -> [u8; 32] {
         let (party, reply) = self.pair_to_reply(port, code).await;
         let keys = party
             .finish(&raw32(&reply["share"]))

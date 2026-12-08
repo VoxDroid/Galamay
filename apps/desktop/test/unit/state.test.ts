@@ -131,6 +131,10 @@ describe('events keep the state current', () => {
     expect(app.pairingClosed).toBeNull();
     closed('paired', 'An extension paired.');
     expect(app.pairingClosed).toBeNull();
+    // A pairing that did not finish: the earlier pairing, if any, stays.
+    closed('unfinished', 'The pairing did not finish.');
+    expect(app.pairingClosed).toEqual({ cause: 'unfinished', reason: 'The pairing did not finish.' });
+    expect(app.justPaired).toBeNull();
     closed('something_new', 'Ended for a new reason.');
     expect(app.pairingClosed).toEqual({ cause: 'something_new', reason: 'Ended for a new reason.' });
   });

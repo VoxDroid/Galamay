@@ -460,14 +460,19 @@ export class AppState {
     });
   }
 
-  /** The code on screen ran out: drop it and ask the app. */
+  /**
+   * The code on screen ran out: drop it. The engine says itself how the code
+   * ended; it is not asked again here, because a pairing that is being
+   * finished keeps its code listed for up to 10 seconds past its time
+   * (protocol section 2, "Pending pairing"), and asking would bring the
+   * code back only to drop it again.
+   */
   pairingExpired(): void {
     if (this.status?.pairing) {
       this.gen.status += 1;
       this.status = { ...this.status, pairing: null };
       this.pairingClosed ??= { cause: 'expired', reason: 'The pairing code expired.' };
     }
-    this.invalidate('status');
   }
 
   unpair(): Promise<Result> {

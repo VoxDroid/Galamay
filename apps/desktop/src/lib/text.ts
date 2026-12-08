@@ -275,6 +275,8 @@ export function replyTooLargeText(chars: number, limit: number): string {
 /** Why a pairing code stopped working, in the app's words. */
 export function pairingClosedText(closed: { cause: string; reason: string }): string {
   switch (closed.cause) {
+    case 'unfinished':
+      return 'The browser started pairing with this code but did not finish, so the code is used up. Any earlier pairing still works.';
     case 'attempts':
       return 'All five tries with this code failed or did not finish, so the code no longer works.';
     case 'expired':

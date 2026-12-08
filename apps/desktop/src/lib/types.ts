@@ -194,7 +194,7 @@ export interface DecideInput {
  * Why a pairing code ended. The engine may add causes later; one the app
  * does not know is shown with the engine's own reason.
  */
-export type PairingClosedCause = 'paired' | 'attempts' | 'expired' | 'replaced' | 'cancelled' | 'error' | (string & {});
+export type PairingClosedCause = 'paired' | 'unfinished' | 'attempts' | 'expired' | 'replaced' | 'cancelled' | 'error' | (string & {});
 
 /** How a pairing code ended, as the engine reported it. */
 export interface PairingClosed {

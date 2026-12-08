@@ -481,6 +481,14 @@ describe('Pairing', () => {
     expect(backend.unpair).toHaveBeenCalledTimes(1);
   });
 
+  it('says a pairing did not finish without touching the pairing in force', async () => {
+    const { app } = await started(snapshot({ status: status({ paired_origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop' }) }));
+    app.pairingClosed = { cause: 'unfinished', reason: 'The pairing did not finish.' };
+    const { target } = render(PairingScreen, { app });
+    expect(byTestId(target, 'pairing-closed').textContent).toContain('Any earlier pairing still works.');
+    expect(byTestId(target, 'paired').textContent).toContain('This app is paired with the Galamay extension');
+  });
+
   it('shows why a pairing ended, as text', async () => {
     const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
     app.pairingClosed = { cause: 'error', reason: HOSTILE.script };
@@ -492,6 +500,7 @@ describe('Pairing', () => {
   it('says in its own words why a code stopped working, and the engine\'s for a cause it does not know', async () => {
     const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
     const words: [string, string][] = [
+      ['unfinished', 'The browser started pairing with this code but did not finish, so the code is used up. Any earlier pairing still works.'],
       ['attempts', 'All five tries with this code failed or did not finish, so the code no longer works.'],
       ['expired', 'The code ran out of time.'],
       ['replaced', 'A newer code replaced this one.'],

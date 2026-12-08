@@ -106,7 +106,12 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '06-pairing-code');
 
     const pairing = await Extension.connect(port);
-    linkKey = await pairing.pair(code);
+    linkKey = await pairing.pairExchange(code);
+    // Pending until its first session: the code stays and nothing shows as paired.
+    await sleep(300);
+    expect(await b.$('[data-testid="paired"]').isExisting()).toBe(false);
+    expect(await b.$('[data-testid="pairing-code"]').isExisting()).toBe(true);
+    await pairing.hello(linkKey);
     await pairing.close();
     await reconnect();
 
@@ -710,6 +715,29 @@ describe('Data from an earlier version', () => {
     expect(await b.$('[data-testid="pairing-code"]').isExisting()).toBe(false);
     expect(await b.$('main').getText()).toContain('Start pairing again to get a new code.');
     await shots(b, '29c-pairing-code-used-up');
+  });
+
+  it('says so when a browser started pairing but did not finish, and shows no pairing', async () => {
+    const b = app.browser;
+    const port = await enginePort(b);
+    await tab(b, 'pairing');
+    await clickTestId(b, 'start-pairing');
+    const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
+    // The code was right, but the browser leaves before its first session.
+    const ext = await Extension.connect(port);
+    await ext.pairExchange(code);
+    expect(await b.$('[data-testid="paired"]').isExisting()).toBe(false);
+    await ext.close();
+    await untilText(
+      b,
+      'pairing-closed',
+      'The browser started pairing with this code but did not finish, so the code is used up. Any earlier pairing still works.',
+      15_000,
+    );
+    expect(await b.$('[data-testid="pairing-code"]').isExisting()).toBe(false);
+    expect(await b.$('[data-testid="paired"]').isExisting()).toBe(false);
+    expect(await textOf(b, 'connection')).toContain('Not connected');
+    await shots(b, '29d-pairing-unfinished');
   });
 });
 
