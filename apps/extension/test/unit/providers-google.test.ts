@@ -122,6 +122,29 @@ describe('Google AI Studio', () => {
     expect(replies(spec)).toEqual([`\`\`\`json\n${ESCAPES}\n\`\`\``, NUMBERS, '```\nalpha\n[galamay results]\nomega\n```']);
   });
 
+  it('lists get the markers the page draws only by CSS; inline code spans get backticks; icon words are left out', () => {
+    load('aistudio', 'finished-lists', '/prompts/new_chat');
+    const [text] = replies(spec);
+    expect(text).toBe(
+      [
+        '- Apple\n- Banana\n- Cherry',
+        '1. Red\n2. Blue\n3. Green',
+        'You can call `fs.list` to retrieve the contents of the `C:/Users/me` directory.',
+      ].join('\n\n'),
+    );
+    expect(text).not.toMatch(/more_vert|thumb_up|thumb_down|\bedit\b/);
+    // Without the spec's rules the page's own text would carry them.
+    expect(document.querySelector(spec.assistantMessage)?.textContent).toMatch(/more_vert/);
+  });
+
+  it('a new chat has no message list until the first send, and that is not a problem', () => {
+    load('aistudio', 'idle', '/prompts/new_chat');
+    const { a } = start(spec);
+    expect(document.querySelector(spec.messageList)).toBeNull();
+    expect(a.problems()).toEqual([]);
+    expect(a.state()).toBe('ready');
+  });
+
   it('a reply ends only after Run is back, the feedback marker is there, and the text was quiet for 3 s', async () => {
     load('aistudio', 'streaming', '/u/1/prompts/new_chat');
     const { a, done } = start(spec);
@@ -218,6 +241,8 @@ describe('Gemini', () => {
     const idle = start(spec).a;
     expect(idle.state()).toBe('ready');
     expect(idle.problems()).toEqual([]);
+    // The history container is there before the first message (round 3).
+    expect(document.querySelector(spec.messageList)).not.toBeNull();
     current?.dispose();
     load('gemini', 'streaming', `/u/2/app/${ID}`);
     expect(start(spec).a.state()).toBe('busy');
@@ -232,6 +257,17 @@ describe('Gemini', () => {
     const { a } = start(spec);
     expect(a.state()).toBe('error');
     expect(a.problems()).toEqual(['composer']);
+  });
+
+  it('the reported second design, with a Lexical editor, is named as not supported (selector unconfirmed)', () => {
+    load('gemini', 'idle', `/app/${ID}`);
+    $('rich-textarea').remove();
+    const lexical = document.createElement('div');
+    lexical.setAttribute('data-lexical-editor', 'true');
+    lexical.setAttribute('contenteditable', 'true');
+    $('input-container').append(lexical);
+    const { a } = start(spec);
+    expect(a.problems()).toEqual(['design']);
   });
 
   it('reads the galamay block exactly; its tag is lost by the site, so the fence is untagged', () => {
@@ -262,13 +298,13 @@ describe('Gemini', () => {
     expect(done).toEqual([{ turn: 1, text: 'Here is the whole answer.', complete: true }]);
   });
 
-  it('a user message is recognised by its visible lines, not by the hidden label in front of it', async () => {
+  it('inserts by the browser text insertion in one call, as recorded, and recognises the message by its visible lines', async () => {
     load('gemini', 'idle', `/app/${ID}`);
-    const history = document.createElement('infinite-scroller');
-    history.className = 'chat-history';
-    document.body.prepend(history);
+    const history = $('infinite-scroller.chat-history');
     const editor = $('rich-textarea .ql-editor');
-    // Quill: the browser's insertion with a new paragraph per line; the send control appears with text.
+    const seen: string[] = [];
+    // Quill as recorded: the browser's insertion keeps line breaks as paragraphs; an input event inserts nothing.
+    editor.addEventListener('beforeinput', () => seen.push('beforeinput'));
     const lines: string[] = [''];
     const render = (): void => {
       editor.replaceChildren(
@@ -294,8 +330,11 @@ describe('Gemini', () => {
     const exec = (cmd: string, _ui?: boolean, value?: string): boolean => {
       if (cmd === 'delete') lines.splice(0, lines.length, '');
       else if (cmd === 'insertParagraph') lines.push('');
-      else if (cmd === 'insertText') lines.push(`${lines.pop() ?? ''}${(value ?? '').replace(/\n/g, '')}`);
-      else return false;
+      else if (cmd === 'insertText') {
+        seen.push('insertText');
+        const [first = '', ...rest] = (value ?? '').split('\n');
+        lines.push(`${lines.pop() ?? ''}${first}`, ...rest);
+      } else return false;
       render();
       return true;
     };
@@ -325,5 +364,8 @@ describe('Gemini', () => {
     await flush();
     await expect(res).resolves.toEqual({ ok: true });
     expect(expects).toEqual([1]);
+    // One call of the browser's insertion: the first way listed, and it was exact.
+    expect(seen).toEqual(['insertText']);
+    expect(spec.composer.insert?.map((w) => w.via)).toEqual(['execCommand', 'lines', 'paste']);
   });
 });

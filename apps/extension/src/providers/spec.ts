@@ -119,6 +119,8 @@ export interface ProviderSpec {
   replyIgnore?: string;
   /** How fenced code blocks are drawn on this site, so they are read back exactly. */
   codeBlock?: CodeBlockRule;
+  /** Elements the site draws inline code with when it does not use `code` (for example `span.inline-code`). */
+  inlineCode?: string;
   newChatButton?: string;
   /**
    * Attributes whose changes the adapter watches, on top of its own list

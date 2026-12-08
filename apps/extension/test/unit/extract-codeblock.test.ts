@@ -152,3 +152,35 @@ describe('toMarkdown with a code block rule', () => {
     expect(toMarkdown(root, undefined, { block: '.card' })).toBe(`\`\`\`\`\n${code}\n\`\`\`\``);
   });
 });
+
+describe('lists and inline code as sites draw them', () => {
+  const item = (text: string): HTMLElement => h('x-node', {}, [h('li', {}, [h('x-node', {}, [h('p', {}, [h('span', {}, [text])])])])]);
+
+  it('list items wrapped in an element of their own, with a paragraph inside, get one marker each and no blank line', () => {
+    const root = h('div', {}, [
+      h('ul', {}, [item('Apple'), item('Banana')]),
+      h('ol', { start: '3' }, [item('Red'), item('Blue')]),
+    ]);
+    expect(toMarkdown(root)).toBe('- Apple\n- Banana\n\n3. Red\n4. Blue');
+  });
+
+  it('a nested list stays under its item, and an ignored wrapper hides its items', () => {
+    const nested = h('li', {}, ['outer', h('ul', {}, [h('li', {}, ['inner'])])]);
+    expect(toMarkdown(h('div', {}, [h('ul', {}, [nested])]))).toBe('- outer\n\n  - inner');
+    const hidden = h('ul', {}, [h('li', {}, ['shown']), h('div', { class: 'menu' }, [h('li', {}, ['hidden'])])]);
+    expect(toMarkdown(h('div', {}, [hidden]), '.menu')).toBe('- shown');
+  });
+
+  it('a code block inside a list item is kept exactly', () => {
+    const block = h('pre', {}, [h('code', { class: 'language-galamay' }, [CALL])]);
+    expect(toMarkdown(h('div', {}, [h('ul', {}, [h('li', {}, [h('p', {}, ['Run this:']), block])])]))).toBe(
+      `- Run this:\n\n\`\`\`galamay\n${CALL}\n\`\`\``,
+    );
+  });
+
+  it('inline code drawn as a span the spec names is read in backticks', () => {
+    const p = h('p', {}, [h('span', {}, ['call ']), h('span', { class: 'inline-code' }, ['fs.list']), h('span', {}, [' now'])]);
+    expect(toMarkdown(h('div', {}, [p]), undefined, undefined, 'span.inline-code')).toBe('call `fs.list` now');
+    expect(toMarkdown(h('div', {}, [p]))).toBe('call fs.list now');
+  });
+});

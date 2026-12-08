@@ -1,5 +1,5 @@
 /**
- * Google AI Studio and Gemini in the browser, with the development build.
+ * The chat sites in the browser, with the development build.
  * The fixture pages (test/fixtures/providers/) are served at each site's
  * real address by request routing, so the manifest's match patterns, the
  * origin checks and the content script run as on the site. Nothing reaches
@@ -172,11 +172,9 @@ test.describe('Gemini', () => {
     // The site: Enter sends the lines of the editor as a user query, then the chat gets its id.
     await page.evaluate((id) => {
       const editor = document.querySelector<HTMLElement>('rich-textarea .ql-editor');
-      const content = document.querySelector('chat-window-content');
-      if (!editor || !content) throw new Error('fixture without editor');
-      const list = document.createElement('infinite-scroller');
-      list.className = 'chat-history';
-      content.append(list);
+      // The history container is on the page before the first message (round 3).
+      const list = document.querySelector('infinite-scroller.chat-history');
+      if (!editor || !list) throw new Error('fixture without editor or history');
       editor.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' || e.shiftKey) return;
         e.preventDefault();
@@ -243,5 +241,281 @@ test.describe('Gemini', () => {
     // The site keeps no tag for an unknown language: the fence is untagged, the code exact.
     expect(done.text).toBe(`\`\`\`\n${CALL}\n\`\`\``);
     expect(page.url()).toBe(`${ORIGIN}/u/5/app/${ID}`);
+  });
+});
+
+const UUID = '11111111-2222-4333-8444-555555555555';
+
+test.describe('ChatGPT', () => {
+  const ORIGIN = 'https://chatgpt.com';
+
+  test('runs on the real origin: ready on the new-chat page, named off the chat pages', async ({ context, extensionId, engine }) => {
+    await serve(context, ORIGIN, { '/': fixture('chatgpt', 'idle'), '/library': fixture('chatgpt', 'idle') });
+    await pair(context, extensionId, engine);
+    const { page, tab } = await open(context, engine, `${ORIGIN}/`);
+    const panel = await openPanel(context, extensionId, tab);
+    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('chat-state')).toContainText('ChatGPT');
+    await expect(panel.getByTestId('page-problem')).toHaveCount(0);
+    await page.goto(`${ORIGIN}/library`);
+    await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
+  });
+
+  test('a user message with Enter, the temporary id then the real one, and a reply that ends with its body', async ({ context, extensionId, engine }) => {
+    await serve(context, ORIGIN, { '/': fixture('chatgpt', 'idle') });
+    await pair(context, extensionId, engine);
+    const { page, tab } = await open(context, engine, `${ORIGIN}/`);
+    // The site: Enter adds the turn; the address shows a temporary id, then the real one.
+    await page.evaluate((id) => {
+      const editor = document.querySelector<HTMLElement>('form[data-chatgpt-composer] .ProseMirror');
+      const main = document.querySelector('main');
+      if (!editor || !main) throw new Error('fixture without editor');
+      editor.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey) return;
+        e.preventDefault();
+        const text = editor.innerText.trim();
+        if (text === '') return;
+        const turn = document.createElement('div');
+        turn.setAttribute('data-virtualized-turn', '');
+        const bubble = document.createElement('div');
+        bubble.setAttribute('data-user-message-bubble', 'true');
+        const body = document.createElement('div');
+        body.dir = 'auto';
+        body.textContent = text;
+        bubble.append(body);
+        turn.append(bubble);
+        main.prepend(turn);
+        editor.replaceChildren(document.createElement('p'));
+        setTimeout(() => window.history.pushState(null, '', `/c/local-chatgpt%3A${id}`), 200);
+        setTimeout(() => window.history.pushState(null, '', `/c/${id}`), 700);
+      });
+    }, UUID);
+    const panel = await openPanel(context, extensionId, tab);
+    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+
+    await page.locator('form[data-chatgpt-composer] .ProseMirror').click();
+    await page.keyboard.insertText('List my downloads');
+    await page.keyboard.press('Enter');
+    const um = await engine.waitFor('user_message');
+    expect(um).toMatchObject({ tab, text: 'List my downloads' });
+
+    // The reply's text is there before the end; the body wrapper comes with Stop going.
+    await page.evaluate((html) => {
+      const turn = document.querySelector('[data-virtualized-turn]');
+      const form = document.querySelector('form[data-chatgpt-composer]');
+      if (!turn || !form) throw new Error('page not ready');
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.setAttribute('aria-label', 'Stop');
+      form.append(stop);
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const response = doc.querySelector('[data-chatgpt-assistant-response]');
+      if (!response) throw new Error('fixture without response');
+      const reply = document.importNode(response, true);
+      const body = reply.querySelector('[data-response-body]');
+      const id = body?.getAttribute('data-response-body') ?? '';
+      body?.removeAttribute('data-response-body');
+      reply.removeAttribute('data-final-response');
+      turn.append(reply);
+      setTimeout(() => {
+        body?.setAttribute('data-response-body', id);
+        reply.setAttribute('data-final-response', '');
+        stop.remove();
+      }, 1200);
+    }, fixture('chatgpt', 'finished-galamay'));
+    const done = await engine.waitFor('assistant_done');
+    expect(done).toMatchObject({ tab, turn: 1, complete: true });
+    expect(done.text).toBe(`\`\`\`galamay\n${CALL}\n\`\`\``);
+    expect(page.url()).toBe(`${ORIGIN}/c/${UUID}`);
+    // One conversation: neither the temporary id nor the real one started a second one.
+    expect(new Set(engine.all('chat_ready').filter((m) => m.tab === tab).map((m) => m.chat)).size).toBe(1);
+  });
+});
+
+test.describe('Grok', () => {
+  const ORIGIN = 'https://grok.com';
+
+  test('runs on the real origin: ready on the new-chat page, the limit notice shown as the limit', async ({ context, extensionId, engine }) => {
+    await serve(context, ORIGIN, {
+      '/': fixture('grok', 'idle'),
+      [`/c/${UUID}`]: fixture('grok', 'limit'),
+      '/imagine': fixture('grok', 'idle'),
+    });
+    await pair(context, extensionId, engine);
+    const { page, tab } = await open(context, engine, `${ORIGIN}/`);
+    const panel = await openPanel(context, extensionId, tab);
+    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('chat-state')).toContainText('Grok');
+    await page.goto(`${ORIGIN}/c/${UUID}`);
+    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'message_cap');
+    await page.goto(`${ORIGIN}/imagine`);
+    await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
+  });
+
+  test('a user message with Enter and a reply that ends after the footer and a quiet second', async ({ context, extensionId, engine }) => {
+    await serve(context, ORIGIN, { '/': fixture('grok', 'idle') });
+    await pair(context, extensionId, engine);
+    const { page, tab } = await open(context, engine, `${ORIGIN}/`);
+    await page.evaluate((id) => {
+      const editor = document.querySelector<HTMLElement>('form[data-composer] [data-query-bar-editor]');
+      if (!editor) throw new Error('fixture without editor');
+      editor.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey) return;
+        e.preventDefault();
+        const text = editor.innerText.trim();
+        if (text === '') return;
+        // The transcript and main appear with the first message.
+        const main = document.createElement('main');
+        const log = document.createElement('div');
+        log.setAttribute('data-testid', 'chat-transcript-scroller');
+        log.setAttribute('role', 'log');
+        const row = document.createElement('div');
+        row.id = 'response-00000000-0000-4000-8000-000000000001';
+        row.setAttribute('data-user-message-row', '');
+        const bubble = document.createElement('span');
+        bubble.setAttribute('data-bubble-text', '');
+        bubble.textContent = text;
+        row.append(bubble);
+        log.append(row);
+        main.append(log);
+        document.body.prepend(main);
+        editor.replaceChildren(document.createElement('p'));
+        setTimeout(() => window.history.pushState(null, '', `/c/${id}`), 400);
+      });
+    }, UUID);
+    const panel = await openPanel(context, extensionId, tab);
+    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+
+    await page.locator('form[data-composer] [data-query-bar-editor]').click();
+    await page.keyboard.insertText('List my downloads');
+    await page.keyboard.press('Enter');
+    const um = await engine.waitFor('user_message');
+    expect(um).toMatchObject({ tab, text: 'List my downloads' });
+
+    await page.evaluate(
+      ({ html, id }) => {
+        const log = document.querySelector('[data-testid="chat-transcript-scroller"]');
+        const form = document.querySelector('form[data-composer]');
+        if (!log || !form) throw new Error('page not ready');
+        const stop = document.createElement('button');
+        stop.type = 'button';
+        stop.setAttribute('data-testid', 'composer-stop');
+        form.append(stop);
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const rows = doc.querySelectorAll('div[id^="response-"]:not([data-user-message-row])');
+        const source = rows[0];
+        if (!source) throw new Error('fixture without reply row');
+        const row = document.importNode(source, true);
+        const footer = row.querySelector('[data-testid="response-footer-actions"]');
+        footer?.remove();
+        const code = row.querySelector('pre > code');
+        const full = code?.textContent ?? '';
+        if (code) code.textContent = full.slice(0, 30);
+        log.append(row);
+        window.history.replaceState(null, '', `/c/${id}?rid=00000000-0000-4000-8000-000000000002`);
+        // Stop goes and the footer comes while the text is still revealed for a moment.
+        setTimeout(() => {
+          stop.remove();
+          if (footer) row.append(footer);
+        }, 500);
+        setTimeout(() => {
+          if (code) code.textContent = full;
+        }, 800);
+      },
+      { html: fixture('grok', 'finished-galamay'), id: UUID },
+    );
+    const done = await engine.waitFor('assistant_done');
+    expect(done).toMatchObject({ tab, turn: 1, complete: true });
+    expect(done.text).toBe(`\`\`\`galamay\n${CALL}\n\`\`\``);
+  });
+});
+
+test.describe('claude.ai', () => {
+  const ORIGIN = 'https://claude.ai';
+
+  test('runs on the real origin: ready on a new chat with the usage banner, named off the chat pages', async ({ context, extensionId, engine }) => {
+    await serve(context, ORIGIN, { '/new': fixture('claudeai', 'idle'), '/recents': fixture('claudeai', 'idle') });
+    await pair(context, extensionId, engine);
+    const { page, tab } = await open(context, engine, `${ORIGIN}/new`);
+    const panel = await openPanel(context, extensionId, tab);
+    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('chat-state')).toContainText('claude.ai');
+    await page.goto(`${ORIGIN}/recents`);
+    await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
+  });
+
+  test('a user message with Enter and a reply that ends with data-is-streaming false', async ({ context, extensionId, engine }) => {
+    await serve(context, ORIGIN, { '/new': fixture('claudeai', 'idle') });
+    await pair(context, extensionId, engine);
+    const { page, tab } = await open(context, engine, `${ORIGIN}/new`);
+    await page.evaluate((id) => {
+      const editor = document.querySelector<HTMLElement>('[data-testid="chat-input"]');
+      if (!editor) throw new Error('fixture without editor');
+      editor.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey) return;
+        e.preventDefault();
+        const text = editor.innerText.trim();
+        if (text === '') return;
+        // The id is in the address at once; the turns come right after.
+        window.history.pushState(null, '', `/chat/${id}`);
+        const main = document.createElement('main');
+        main.setAttribute('data-testid', 'chat-column');
+        const list = document.createElement('div');
+        list.setAttribute('data-testid', 'transcript-list');
+        const article = document.createElement('article');
+        article.setAttribute('data-transcript-row', 'true');
+        const user = document.createElement('div');
+        user.setAttribute('data-cds', 'UserMessage');
+        user.setAttribute('data-turn-key', '00000000-0000-4000-8000-000000000001');
+        const msg = document.createElement('div');
+        msg.setAttribute('data-testid', 'user-message');
+        const para = document.createElement('p');
+        para.textContent = text;
+        msg.append(para);
+        user.append(msg);
+        article.append(user);
+        list.append(article);
+        main.append(list);
+        document.body.prepend(main);
+        editor.replaceChildren(document.createElement('p'));
+      });
+    }, UUID);
+    const panel = await openPanel(context, extensionId, tab);
+    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+
+    await page.locator('[data-testid="chat-input"]').click();
+    await page.keyboard.insertText('List my downloads');
+    await page.keyboard.press('Enter');
+    const um = await engine.waitFor('user_message');
+    expect(um).toMatchObject({ tab, text: 'List my downloads' });
+
+    await page.evaluate((html) => {
+      const list = document.querySelector('[data-testid="transcript-list"]');
+      const send = document.querySelector('button[data-testid="chat-input-send"]');
+      if (!list || !send) throw new Error('page not ready');
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.setAttribute('data-testid', 'chat-input-stop');
+      send.replaceWith(stop);
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const source = doc.querySelectorAll('article[data-transcript-row]')[1];
+      if (!source) throw new Error('fixture without reply');
+      const article = document.importNode(source, true);
+      const node = article.querySelector('[data-testid="assistant-message"]');
+      const code = article.querySelector('pre > code');
+      const full = code?.textContent ?? '';
+      if (code) code.textContent = full.slice(0, 30);
+      node?.setAttribute('data-is-streaming', 'true');
+      list.append(article);
+      // The final text and the attribute in one change; Stop goes a few milliseconds later.
+      setTimeout(() => {
+        if (code) code.textContent = full;
+        node?.setAttribute('data-is-streaming', 'false');
+        setTimeout(() => stop.replaceWith(send), 6);
+      }, 500);
+    }, fixture('claudeai', 'finished-galamay'));
+    const done = await engine.waitFor('assistant_done');
+    expect(done).toMatchObject({ tab, turn: 1, complete: true });
+    expect(done.text).toBe(`\`\`\`galamay\n${CALL}\n\`\`\``);
   });
 });

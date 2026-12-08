@@ -1,0 +1,68 @@
+/**
+ * claude.ai (https://claude.ai), a chat site, from the page as recorded on
+ * 2026-12-09 (three rounds; the third wins where they differ). What no
+ * recording showed is marked "unconfirmed" here and in docs/providers.md.
+ *
+ * - Chat pages are `/new` and `/chat/<uuid>`. The id is in the address
+ *   about 20 ms after the send, before the reply starts. Project pages and
+ *   the rest of the site are left alone.
+ * - A new chat has no turn container until the first message, only the
+ *   pane scroller.
+ * - The composer is a Tiptap editor (`[data-testid="chat-input"]`). The
+ *   browser's text insertion and an `insertText` input event take 12,000
+ *   characters as text. A paste stays text up to 4,095 characters and
+ *   becomes an attachment from 4,096, so a paste is used only up to 4,000.
+ *   Enter sends. Text left in the composer survives a reload.
+ * - Each message is an `article[data-transcript-row]`. The reply's text is
+ *   `[data-reply-words]`; a hidden heading and a status row in the same node
+ *   are not part of it.
+ * - The final text arrives in the same change that sets
+ *   `data-is-streaming="false"`, so that attribute ends the reply.
+ * - Code blocks keep their language in a `language-` class; an untagged
+ *   block has none. Single line breaks in paragraphs are `<br>`.
+ * - The weekly-usage banner above the composer does not block it and is not
+ *   treated as a limit; what the page shows at 100% is unconfirmed.
+ * - Signed-out and bot-check pages were not recorded (unconfirmed).
+ */
+import type { ProviderSpec } from './spec.ts';
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+export const claudeAiProvider: ProviderSpec = {
+  id: 'claudeai',
+  name: 'claude.ai',
+  matches: ['https://claude.ai/*'],
+  origins: ['https://claude.ai'],
+  paths: '^/(?:new|chat/[^/]+)/?$',
+  chatIdPattern: `^/chat/(${UUID})(?:[/?#]|$)`,
+  composer: {
+    selector: 'div[data-testid="chat-input"][contenteditable="true"]',
+    kind: 'contenteditable',
+    insert: [{ via: 'execCommand' }, { via: 'beforeinput' }, { via: 'paste', maxChars: 4000 }],
+    attachment: '[data-testid="file-thumbnail"]',
+    // Unconfirmed: where the remove control sits relative to the thumbnail.
+    attachmentRemove: '[data-testid="file-thumbnail"] button[aria-label^="Remove"]',
+  },
+  sendButton: 'button[data-testid="chat-input-send"]',
+  stopButton: 'button[data-testid="chat-input-stop"]',
+  messageList: '[data-testid="transcript-list"], article[data-transcript-row]',
+  userMessage: '[data-cds="UserMessage"]',
+  userText: { selector: '[data-testid="user-message"]' },
+  assistantMessage: '[data-testid="assistant-message"]',
+  messageId: 'data-turn-key',
+  assistantContent: '[data-reply-words="true"]',
+  replyDone: '[data-is-streaming="false"]',
+  observe: ['data-is-streaming'],
+  replyIgnore:
+    'h3.sr-only, [data-testid="TurnStatus"], [data-testid="message-actions"], [data-chrome], [data-find-omitted], button',
+  codeBlock: {
+    block: 'div[role="group"]:has(pre)',
+    code: 'pre > code',
+    language: [{ classPrefix: 'language-', selector: 'pre > code' }],
+  },
+  newChatButton: 'a[href="/new"]',
+  states: {},
+  extract: 'markdown',
+  settleMs: 500,
+  stallMs: 90_000,
+};

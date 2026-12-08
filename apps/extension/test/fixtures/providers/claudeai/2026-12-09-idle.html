@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- Galamay test fixture: claude.ai, the new-chat page, nothing sent yet, with the usage banner (round 3).
+     Built 2026-12-09 from the page structure recorded on that day in the owner's signed-in browser.
+     Only the elements Galamay reads keep the recorded names and attributes; the outer layout is
+     reduced, and class names the site generates are left out. Sanitized: no account name, address,
+     avatar, account index or conversation id. Every id is made up. Icon paths are left out.
+     Recorded: before the first message there is no turn container, only [data-testid=pane-scroller]; the send
+     button is disabled while the editor is empty. The weekly-usage banner above the composer (its percentage
+     made up) does not block the composer and is not a message limit.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Chat</title></head><body>
+<nav><a href="/new" aria-label="New chat">New chat</a></nav>
+<div data-testid="pane-scroller"><div class="new-chat-greeting"></div></div>
+<div data-testid="hub-composer-notices"><div data-testid="notice-region-slot-shift"><div data-cds="Banner" data-banner-variant="neutral"><div><div><div><span><span aria-atomic="true">You've used 40% of your weekly limit</span></span></div></div></div><button>Get more usage</button><button aria-label="Dismiss"></button></div></div></div>
+<div data-cds-part="composer-card" role="presentation"><div data-body="true"><div data-field="true"><div><div data-cds="ChatComposerEditor" role="presentation"><div data-text-editor-root=""><div translate="no" role="textbox" aria-multiline="true" tabindex="0" data-cds="Editor" enterkeyhint="enter" id="box" aria-label="Write your prompt" data-testid="chat-input" data-text-editor="contenteditable" class="tiptap ProseMirror" contenteditable="true" data-doc-empty="true"><p data-line="1"><br></p></div></div></div></div></div></div><button type="submit" data-cds="Button" aria-label="Send message" disabled="" data-testid="chat-input-send"></button></div>
+</body></html>

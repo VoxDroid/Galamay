@@ -45,7 +45,13 @@ async function allText(dir: string): Promise<Map<string, string>> {
 }
 
 /** The match patterns of the supported chat sites, exactly (docs/providers.md). */
-const SITE_MATCHES = ['https://aistudio.google.com/*', 'https://gemini.google.com/*'];
+const SITE_MATCHES = [
+  'https://aistudio.google.com/*',
+  'https://gemini.google.com/*',
+  'https://chatgpt.com/*',
+  'https://grok.com/*',
+  'https://claude.ai/*',
+];
 const MOCK_MATCHES = [`http://127.0.0.1:${MOCK_CHAT_PORT}/*`, `http://127.0.0.1:${MOCK_CHAT_NOID_PORT}/*`];
 
 const MOCK_TRACES = [String(MOCK_CHAT_PORT), String(MOCK_CHAT_NOID_PORT), 'mock-noid', 'Mock chat', 'mock-chat', 'msg-actions', 'signin-required', 'captcha-challenge', 'mockProvider'];
@@ -174,7 +180,6 @@ describe('production build', () => {
   it('names the supported chat sites to the user', async () => {
     const text = await allText(prodDir);
     const js = [...text.entries()].filter(([f]) => f.endsWith('.js')).map(([, b]) => b).join('\n');
-    expect(js).toContain('Google AI Studio');
-    expect(js).toContain('Gemini');
+    for (const name of ['Google AI Studio', 'Gemini', 'ChatGPT', 'Grok', 'claude.ai']) expect(js).toContain(name);
   });
 });

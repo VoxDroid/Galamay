@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- Galamay test fixture: Grok, the new-chat page, nothing sent yet (round 3).
+     Built 2026-12-09 from the page structure recorded on that day in the owner's signed-in browser.
+     Only the elements Galamay reads keep the recorded names and attributes; the outer layout is
+     reduced, and class names the site generates are left out. Sanitized: no account name, address,
+     avatar, account index or conversation id. Every id is made up. Icon paths are left out.
+     Recorded: no transcript container and no main element before the first message; the composer is the
+     Tiptap editor in form[data-composer]. With an empty composer the trailing button is Voice mode.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Grok</title></head><body>
+<a href="#main">Skip to main content</a>
+<nav><button type="button" aria-label="New chat"></button></nav>
+<form data-composer="" data-composer-surface="true" data-composer-layout="stacked"><button type="button" aria-label="Add files, skills, and connectors" data-testid="attach-button" aria-haspopup="menu"></button><div contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message Grok" data-query-bar-editor="" translate="no" class="tiptap ProseMirror" tabindex="0"><p><br class="ProseMirror-trailingBreak"></p></div><button type="button" aria-haspopup="menu" id="model-select-trigger" aria-label="Model selection"></button><button type="button" aria-label="Dictate"></button><button type="button" aria-label="Voice mode" data-composer-action="voice"></button></form>
+</body></html>

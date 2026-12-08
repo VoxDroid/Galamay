@@ -4,12 +4,15 @@
      Only the elements Galamay reads keep the recorded names, classes and attributes; the outer layout
      is reduced. Sanitized: no account name, address, avatar, account index or conversation id.
      Every id is made up. Framework attributes, tracking attributes and icon paths are left out.
-     Recorded: the send control exists only while the composer holds text, so there is none here. Not
-     recorded: whether the chat history container exists before the first message; it is left out here
-     (re-recording asked for).
+     Recorded: the send control exists only while the composer holds text, so there is none here. The
+     chat history container exists before the first message, holding the zero-state elements (round 3;
+     their content is left out).
 -->
 <html lang="en"><head><meta charset="utf-8"><title>Gemini</title></head><body>
 <side-navigation><a aria-label="New chat" href="/app">New chat</a></side-navigation>
 <chat-window><chat-window-content>
+<div id="chat-history" class="chat-history-scroll-container"><infinite-scroller class="chat-history" data-test-id="chat-history-container">
+<zero-state-banners></zero-state-banners><div class="zero-state-container"></div><zero-state-disclaimers></zero-state-disclaimers>
+</infinite-scroller></div>
 </chat-window-content><input-container><rich-textarea class="text-input-field_textarea ql-container ql-bubble simplified-input" enterkeyhint="send" dir="ltr"><div class="ql-editor textarea new-input-ui ql-blank" contenteditable="true" dir="ltr" role="textbox" aria-multiline="true" aria-label="Enter a prompt for Gemini" data-placeholder="Ask Gemini"><p><br></p></div><div class="ql-clipboard" contenteditable="true" tabindex="-1"></div></rich-textarea></input-container></chat-window>
 </body></html>

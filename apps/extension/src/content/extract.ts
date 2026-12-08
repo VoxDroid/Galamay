@@ -141,9 +141,48 @@ function matchesSafe(el: Element, sel: string | undefined): boolean {
   }
 }
 
-export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockRule): string {
-  const out: string[] = [];
+/**
+ * The list items of `list`: its `li` children, also where the site wraps
+ * each item in an element of its own (AI Studio draws `ul > ms-cmark-node >
+ * li`). Items of nested lists are not included.
+ */
+function listItems(list: Element, ignore: string | undefined): Element[] {
+  const items: Element[] = [];
+  const visit = (el: Element): void => {
+    for (const child of Array.from(el.children)) {
+      const tag = child.tagName.toUpperCase();
+      if (tag === 'LI') items.push(child);
+      else if (tag !== 'UL' && tag !== 'OL' && !matchesSafe(child, ignore)) visit(child);
+    }
+  };
+  visit(list);
+  return items;
+}
+
+function inlineCodeText(t: string): string {
+  const f = t.includes('`') ? '``' : '`';
+  return `${f}${t}${f}`;
+}
+
+/**
+ * `inlineCode`: elements the site draws inline code with when it does not
+ * use `code` (AI Studio: `span.inline-code`); read as text in backticks.
+ */
+export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockRule, inlineCode?: string): string {
+  let out: string[] = [];
   const blocks: string[] = [];
+
+  /** The markdown of `el`'s children on their own, sharing the code block placeholders. */
+  const inner = (el: Element, listDepth: number): string => {
+    const saved = out;
+    out = [];
+    el.childNodes.forEach((c) => {
+      walk(c, listDepth);
+    });
+    const text = out.join('');
+    out = saved;
+    return text;
+  };
 
   const pushBlock = (code: string, language: string): void => {
     const body = code.endsWith('\n') ? code : `${code}\n`;
@@ -161,6 +200,10 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
     if (node.nodeType !== 1) return;
     const el = node as Element;
     if (matchesSafe(el, ignore)) return;
+    if (inlineCode && matchesSafe(el, inlineCode)) {
+      out.push(inlineCodeText(el.textContent));
+      return;
+    }
     if (codeRule && matchesSafe(el, codeRule.block)) {
       const read = readCodeBlock(el, codeRule);
       if (read !== null) {
@@ -182,12 +225,9 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
       case 'PRE':
         pushBlock((el.querySelector('code') ?? el).textContent, codeLanguage(el));
         return;
-      case 'CODE': {
-        const t = el.textContent;
-        const f = t.includes('`') ? '``' : '`';
-        out.push(`${f}${t}${f}`);
+      case 'CODE':
+        out.push(inlineCodeText(el.textContent));
         return;
-      }
       case 'H1':
       case 'H2':
       case 'H3':
@@ -203,17 +243,20 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
         out.push('\n');
         let n = Number(el.getAttribute('start') ?? '1');
         if (!Number.isFinite(n)) n = 1;
-        for (const child of Array.from(el.children)) {
-          if (child.tagName.toUpperCase() !== 'LI') continue;
-          out.push(`\n${'  '.repeat(listDepth)}${tag === 'OL' ? `${n++}.` : '-'} `);
-          child.childNodes.forEach((c) => walk(c, listDepth + 1));
+        for (const item of listItems(el, ignore)) {
+          // The paragraphs of an item (`li > p`) do not open a blank line after its marker.
+          const text = inner(item, listDepth + 1)
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+          out.push(`\n${'  '.repeat(listDepth)}${tag === 'OL' ? `${n++}.` : '-'} ${text}`);
         }
         out.push('\n\n');
         return;
       }
       case 'BLOCKQUOTE': {
-        const inner = toMarkdown(el, ignore, codeRule);
-        out.push(`\n\n${inner.split('\n').map((l) => `> ${l}`).join('\n')}\n\n`);
+        const quoted = toMarkdown(el, ignore, codeRule, inlineCode);
+        out.push(`\n\n${quoted.split('\n').map((l) => `> ${l}`).join('\n')}\n\n`);
         return;
       }
       case 'HR':
@@ -308,7 +351,7 @@ export function readEditable(root: Element): string {
  */
 export function readReply(
   el: Element,
-  spec: Pick<ProviderSpec, 'assistantContent' | 'streamingContent' | 'extract' | 'replyIgnore' | 'codeBlock'>,
+  spec: Pick<ProviderSpec, 'assistantContent' | 'streamingContent' | 'extract' | 'replyIgnore' | 'codeBlock' | 'inlineCode'>,
 ): string {
   const find = (sel: string | undefined): Element | null => {
     if (sel === undefined || sel === '') return null;
@@ -321,7 +364,9 @@ export function readReply(
   let content: Element | null = el;
   if (spec.assistantContent || spec.streamingContent) content = find(spec.assistantContent) ?? find(spec.streamingContent);
   if (content === null) return '';
-  return spec.extract === 'markdown' ? toMarkdown(content, spec.replyIgnore, spec.codeBlock) : toPlainText(content, spec.replyIgnore);
+  return spec.extract === 'markdown'
+    ? toMarkdown(content, spec.replyIgnore, spec.codeBlock, spec.inlineCode)
+    : toPlainText(content, spec.replyIgnore);
 }
 
 export function toPlainText(root: Element, ignore?: string): string {

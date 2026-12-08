@@ -9,19 +9,21 @@ panel, where the user allows, denies, stops or undoes them. The pairing
 page (the extension's options page) pairs it with the app using the
 six-digit code the app shows.
 
-Supported chat sites: **Google AI Studio** (`aistudio.google.com`) and
-**Gemini** (`gemini.google.com`). Both were recorded by hand in a signed-in
-browser on 2026-12-09, and each is tested against sanitized copies of those
-pages (`test/fixtures/providers/`): unit tests in jsdom, and browser tests
-that serve the copies at the site's real address. Neither has been tried
-live with Galamay; how they behaved live was checked by hand on the
-recording date only, and the sites can change at any time. What each site
-does, what is not confirmed yet, the sites' terms and a checklist for trying
-them by hand are in `docs/providers.md`.
+Supported chat sites: **Google AI Studio** (`aistudio.google.com`),
+**Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Grok**
+(`grok.com`) and **claude.ai** (`claude.ai`). Each was recorded by hand in a
+signed-in browser on 2026-12-09, and each is tested against sanitized
+copies of those pages (`test/fixtures/providers/`): unit tests in jsdom, and
+browser tests that serve the copies at the site's real address. None has
+been tried live with Galamay; how they behaved live was checked by hand on
+the recording date only, and the sites can change at any time. What each
+site does, what is not confirmed yet, the sites' terms and a checklist for
+trying them by hand are in `docs/providers.md`.
 
 Gemini has a second page design that was not recorded and is not supported.
 On it Galamay finds no message box and the side panel says so; it reads and
-types nothing there.
+types nothing there. Project chats on Grok and GPT or project chats on
+ChatGPT are left off, as their addresses were not recorded.
 
 The development build also has the mock chat the tests use.
 
@@ -46,13 +48,14 @@ no host access. The extension pages may connect only to
 `ws://127.0.0.1:47615` to `47624`.
 
 - **Production** (`dist/production`): the providers of the supported chat
-  sites, the content script for exactly `https://aistudio.google.com/*` and
-  `https://gemini.google.com/*` (a build test checks the list), minified, no
-  source maps.
+  sites, the content script for exactly `https://aistudio.google.com/*`,
+  `https://gemini.google.com/*`, `https://chatgpt.com/*`,
+  `https://grok.com/*` and `https://claude.ai/*` (a build test checks the
+  list), minified, no source maps.
 - **Development** (`dist/development`): the same providers, plus the mock
   chat on `http://127.0.0.1:47690` and `http://127.0.0.1:47691` (the second
-  one without chat ids in its addresses), the content script for those four
-  origins, source maps, and counters the browser tests read to measure how
+  one without chat ids in its addresses), the content script for those
+  seven origins, source maps, and counters the browser tests read to measure how
   the panel keeps up with a long task.
 
 ## What web pages can reach
@@ -176,7 +179,10 @@ selectors, a spec can say:
   (`replyIgnore`); and the site's code blocks (`codeBlock`): where the exact
   code is (an element, an attribute, or editor lines in order), where the
   language tag is, and a trailing line break the site always adds. A lost
-  language tag is acceptable; a lost byte of code is not.
+  language tag is acceptable; a lost byte of code is not. Inline code drawn
+  without a `code` element is named by `inlineCode`. List items are found
+  also where the site wraps each in an element of its own, and their
+  markers are written by Galamay, as some sites draw them only by CSS.
 - **Identity**: the chat id from the address (a temporary id must not
   match), a message id read from inside the message (`messageIdFrom`) and ids
   that are only temporary (`messageIdTemporary`), the exact text of a user
