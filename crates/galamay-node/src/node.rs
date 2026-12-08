@@ -13,7 +13,7 @@ use crate::paths::{self, display, display_full, is_within};
 use crate::policy::{self, PlanResult};
 use crate::tools;
 use crate::types::{
-    Access, Approval, Checkpoint, JournalEntry, Outcome, Planned, RecoveryReport, Remember,
+    Access, Approval, Checkpoint, JournalEntry, Kind, Outcome, Planned, RecoveryReport, Remember,
     Request, Scope, Status, TaskInfo, UndoReport, Verdict,
 };
 
@@ -432,7 +432,11 @@ impl Node {
     /// Runs a batch in order. Each call is planned again right before it
     /// runs; a call that now needs approval and has none is `denied`, and an
     /// approved call whose paths or risk changed since the preview is
-    /// `blocked`. After a call that does not succeed, the rest are `skipped`.
+    /// `blocked`. A call the user denied is `denied` whatever its verdict
+    /// now, and a call that was offered for approval runs only with its own
+    /// allow (section 7 item 12). `remember: task` is kept only for a call
+    /// that creates something (section 7 item 7). After a call that does not
+    /// succeed, the rest are `skipped`.
     pub fn execute(
         &self,
         task: &str,
@@ -900,6 +904,19 @@ impl Inner {
         preview: Option<&Preview>,
         written: &mut HashSet<PathBuf>,
     ) -> Outcome {
+        // Section 7 item 12: the user's answer for a call decides it. A deny
+        // is final, whatever the call's verdict is now (a grant stored by an
+        // earlier call of the batch may have made it allowed).
+        let answer = approvals.iter().find(|a| a.call_id == r.id);
+        if answer.is_some_and(|a| !a.allow) {
+            return outcome(
+                r,
+                Status::Denied,
+                "The user did not approve this call. Nothing was changed.".into(),
+                None,
+            );
+        }
+        let allowed = answer.filter(|a| a.allow);
         let state: TaskState = match self.db.task_state(task) {
             Ok(s) => s,
             Err(e) => {
@@ -921,13 +938,26 @@ impl Inner {
                 }
             }
         }
+        // A call that was offered for approval runs only if that same call
+        // was allowed: it needs its own answer even when it would now be
+        // allowed without one.
+        let offered = preview.is_some_and(|p| p.planned.verdict == Verdict::NeedsApproval);
+        if offered && allowed.is_none() && planned.verdict != Verdict::Blocked {
+            return outcome(
+                r,
+                Status::Denied,
+                "This call was offered for the user's approval and was not approved. Nothing was changed."
+                    .into(),
+                None,
+            );
+        }
         let mut changes = policy::changed_entries(&action);
         changes.extend(policy::made_entries(&action));
         let o = match planned.verdict {
             Verdict::Blocked => outcome(r, Status::Blocked, planned.reason, None),
             Verdict::Allowed => self.run(task, r, &planned, action),
             Verdict::NeedsApproval => {
-                let Some(a) = approvals.iter().find(|a| a.call_id == r.id) else {
+                let Some(a) = allowed else {
                     return outcome(
                         r,
                         Status::Denied,
@@ -938,14 +968,6 @@ impl Inner {
                         None,
                     );
                 };
-                if !a.allow {
-                    return outcome(
-                        r,
-                        Status::Denied,
-                        "The user did not approve this call. Nothing was changed.".into(),
-                        None,
-                    );
-                }
                 let fresh_paths = policy::effect_paths(&action);
                 match previewed {
                     Some(p)
@@ -976,7 +998,10 @@ impl Inner {
                         );
                     }
                 }
-                if a.remember == Remember::Task {
+                // Only a call that creates something is remembered for the
+                // task (section 7 item 7): deletes and overwrites ask every
+                // time, and their tool must not stand for new-file writes.
+                if a.remember == Remember::Task && planned.kind == Some(Kind::Write) {
                     if let Err(e) = self.db.remember(task, &r.tool) {
                         return outcome(r, Status::Error, format!("Nothing was run: {e}"), None);
                     }

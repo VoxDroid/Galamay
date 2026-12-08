@@ -1000,6 +1000,18 @@ async fn serve(
                         break;
                     }
                 }
+                Outbound::Batch(frames) => {
+                    let mut ok = true;
+                    for t in frames {
+                        if sink.send(Message::text(t)).await.is_err() {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
                 Outbound::Close(k) => {
                     let frame = CloseFrame {
                         code: k.code.into(),

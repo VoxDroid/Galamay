@@ -73,6 +73,10 @@ pub(crate) const KILL_SLOW: Kill = Kill {
 pub(crate) enum Outbound {
     /// One JSON frame.
     Text(String),
+    /// JSON frames written one right after another, taking one place in the
+    /// queue: the messages after `welcome` (section 3, "After welcome"),
+    /// which may be more than the queue holds.
+    Batch(Vec<String>),
     /// A close frame; the writer stops after it.
     Close(Kill),
 }

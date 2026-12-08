@@ -25,8 +25,8 @@ use galamay_protocol::parse::{Call, ParseOutcome, parse_reply};
 use galamay_protocol::text::{format_error_message, reply_too_large_message};
 use galamay_protocol::wire::{
     AdapterState, CallPreview, Card, CardStatus, DecidedCall, DetailKind, EngineMessage, Envelope,
-    ErrorCode, ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, TabId,
-    TaskState, WireMessage as _, utf16_len,
+    ErrorCode, ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk,
+    TabId, TaskState, WireMessage as _, utf16_len,
 };
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -413,27 +413,40 @@ impl Core {
     /// Sends a message to the open session. Returns its id, or `None` when
     /// no session is open or the message could not be queued.
     fn send(&mut self, message: EngineMessage) -> Option<String> {
-        let session = self.session.as_ref()?;
+        self.session.as_ref()?;
+        let (id, text) = self.encode(message)?;
+        self.push(Outbound::Text(text)).then_some(id)
+    }
+
+    /// Gives a message its id and encodes it. `None` for a frame over the
+    /// limit, which section 3, "Frame size", rules out.
+    fn encode(&self, message: EngineMessage) -> Option<(String, String)> {
         let id = self.shared.msg_id()?;
         let kind = message.type_name();
-        let text = match frames::encode_checked(Envelope::new(id.clone(), message)) {
-            Ok(text) => text,
+        match frames::encode_checked(Envelope::new(id.clone(), message)) {
+            Ok(text) => Some((id.as_str().to_owned(), text)),
             Err(len) => {
-                // Ruled out by the limits of section 3, "Frame size".
                 self.shared.emit(EngineEvent::Warning {
                     message: frames::too_large_warning(kind, len),
                 });
-                return None;
+                None
             }
+        }
+    }
+
+    /// Queues frames for the open session. A session whose queue is full
+    /// does not read: it is dropped, and the extension reconnects.
+    fn push(&mut self, out: Outbound) -> bool {
+        let Some(session) = self.session.as_ref() else {
+            return false;
         };
-        if session.tx.try_send(Outbound::Text(text)).is_err() {
-            // The extension does not read: drop the session; it reconnects.
+        if session.tx.try_send(out).is_err() {
             let conn = session.conn;
             self.shared.conns().kill(conn, KILL_SLOW);
             self.on_session_lost();
-            return None;
+            return false;
         }
-        Some(id.as_str().to_owned())
+        true
     }
 
     fn reply_error(&mut self, re: &MessageId, code: ErrorCode, message: impl Into<String>) {
@@ -1163,7 +1176,13 @@ impl Core {
                 }
             } else {
                 match p.verdict {
-                    Verdict::Blocked => blocked_before = true,
+                    // What was blocked when the batch was planned stays not
+                    // run (section 9), even if it would be allowed by the
+                    // time the batch runs; the calls after it are skipped.
+                    Verdict::Blocked => {
+                        c.refused = Some(p.reason.clone());
+                        blocked_before = true;
+                    }
                     Verdict::NeedsApproval => match mapping::preview(&p, &c.card_id) {
                         Some(pv) => {
                             c.preview = Some(pv);
@@ -1305,6 +1324,7 @@ impl Core {
             ));
         };
         let mut mismatch = None;
+        let mut not_creating = None;
         for d in calls {
             let open = batch
                 .calls
@@ -1316,9 +1336,12 @@ impl Core {
                     quoted(&d.call_id, 40)
                 )));
             };
-            let offered = open.preview.as_ref().map(|p| p.preview);
-            if offered != Some(d.preview) && mismatch.is_none() {
+            let offered = open.preview.as_ref();
+            if offered.map(|p| p.preview) != Some(d.preview) && mismatch.is_none() {
                 mismatch = Some(d.call_id.clone());
+            }
+            if offered.is_some_and(|p| p.risk != Risk::Write) && not_creating.is_none() {
+                not_creating = Some(d.call_id.clone());
             }
         }
         if let Some(call_id) = mismatch {
@@ -1328,6 +1351,15 @@ impl Core {
                     call_id: quoted(&call_id, 40),
                 },
             });
+        }
+        // Section 7 item 7: only calls that create something can be allowed
+        // for the rest of the task. A denial remembers nothing.
+        let remember = if allow { remember } else { Remember::Once };
+        if let (Remember::Task, Some(call_id)) = (remember, not_creating) {
+            return Err(Undecided::bad(format!(
+                "Call `{}` deletes or replaces something, which needs an answer every time, so it cannot be allowed for the rest of the task; nothing was decided.",
+                quoted(&call_id, 40)
+            )));
         }
         let mut ids = Vec::new();
         for c in batch.calls.iter_mut() {
@@ -1619,8 +1651,9 @@ impl Core {
             listed.push((id, tab, state, reason));
         }
         let count = listed.len() as u64;
+        let mut out = Vec::new();
         for (id, tab, state, reason) in listed {
-            let _ = self.send(EngineMessage::TaskState {
+            out.push(EngineMessage::TaskState {
                 tab,
                 task: id.clone(),
                 state,
@@ -1629,18 +1662,23 @@ impl Core {
             let Some(task) = self.tasks.get(&id) else {
                 continue;
             };
-            let mut out = frames::card_messages(tab, &id, &task.cards);
+            out.extend(frames::card_messages(tab, &id, &task.cards));
             if task.phase == Phase::Approving {
                 let calls = Self::undecided_previews(task);
                 if !calls.is_empty() {
                     out.extend(frames::approval_messages(tab, &id, &calls));
                 }
             }
-            for m in out {
-                let _ = self.send(m);
-            }
         }
-        let _ = self.send(EngineMessage::Synced { tasks: count });
+        out.push(EngineMessage::Synced { tasks: count });
+        // All of it takes one place in the send queue, however many frames
+        // it is: the history may be far larger than the queue, and a
+        // session must not be dropped as slow before it could read it.
+        let frames: Vec<String> = out
+            .into_iter()
+            .filter_map(|m| self.encode(m).map(|(_, text)| text))
+            .collect();
+        let _ = self.push(Outbound::Batch(frames));
     }
 
     fn evict_tabs(&mut self) {

@@ -16,7 +16,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -78,12 +78,19 @@ impl Key {
 #[derive(Debug)]
 pub(crate) struct CallStore {
     path: PathBuf,
-    /// Open for appending; `None` when the file could not be opened.
+    /// Open for writing at `len`; `None` when the file could not be opened,
+    /// or could not be put back after a failed write.
     file: Option<File>,
+    /// Length of the file's whole lines: where the next lines go.
+    len: u64,
     keys: HashSet<Key>,
     order: VecDeque<Key>,
     /// Lines appended since the file was last compacted.
     appended: usize,
+    /// Test hook: the next write stops after this many bytes and fails, as
+    /// on a full disk.
+    #[cfg(test)]
+    tear_after: Option<usize>,
 }
 
 impl CallStore {
@@ -94,9 +101,12 @@ impl CallStore {
         let mut store = Self {
             path,
             file: None,
+            len: 0,
             keys: HashSet::new(),
             order: VecDeque::new(),
             appended: 0,
+            #[cfg(test)]
+            tear_after: None,
         };
         // Rewriting a record that could not be read would lose its keys.
         let mut readable = true;
@@ -163,9 +173,49 @@ impl CallStore {
             f.sync_all()?;
         }
         fs::rename(&tmp, &self.path)?;
-        self.file = Some(OpenOptions::new().append(true).open(&self.path)?);
+        // Opened for writing, not appending, so that a torn write can be cut
+        // off again (see `append`).
+        self.file = Some(OpenOptions::new().write(true).open(&self.path)?);
+        self.len = body.len() as u64;
         self.appended = 0;
         Ok(())
+    }
+
+    /// Writes `body` after the last whole line and syncs it. When that
+    /// fails part way (a full disk, say), the file is cut back to its
+    /// length before, so the next line never runs into a torn one; when
+    /// even that fails, the file is closed and nothing more is written.
+    fn append(&mut self, body: &[u8]) -> std::io::Result<()> {
+        let Some(file) = self.file.as_mut() else {
+            return Err(std::io::Error::other("the file is not open"));
+        };
+        #[cfg(test)]
+        let tear = self.tear_after.take();
+        let written = (|| {
+            file.seek(SeekFrom::Start(self.len))?;
+            #[cfg(test)]
+            if let Some(n) = tear {
+                file.write_all(&body[..n.min(body.len())])?;
+                file.flush()?;
+                return Err(std::io::Error::other("no space left (test)"));
+            }
+            file.write_all(body)?;
+            file.flush()?;
+            file.sync_data()
+        })();
+        match written {
+            Ok(()) => {
+                self.len += body.len() as u64;
+                Ok(())
+            }
+            Err(e) => {
+                let restored = file.set_len(self.len).and_then(|()| file.sync_data());
+                if restored.is_err() {
+                    self.file = None;
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Whether any of `keys` was recorded already, in this run or an
@@ -187,21 +237,18 @@ impl CallStore {
         for k in keys {
             self.remember(k.clone());
         }
-        let file = self.file.as_mut().ok_or_else(|| {
-            format!(
+        if self.file.is_none() {
+            return Err(format!(
                 "the record of handled replies {} is not open",
+                self.path.display()
+            ));
+        }
+        self.append(&body).map_err(|e| {
+            format!(
+                "the record of handled replies {} could not be written: {e}",
                 self.path.display()
             )
         })?;
-        file.write_all(&body)
-            .and_then(|()| file.flush())
-            .and_then(|()| file.sync_data())
-            .map_err(|e| {
-                format!(
-                    "the record of handled replies {} could not be written: {e}",
-                    self.path.display()
-                )
-            })?;
         self.appended += keys.len();
         if self.appended > MAX_KEPT_CALLS {
             // Keep the file from growing without end during a long run. The
@@ -291,6 +338,28 @@ mod tests {
         assert!(!s.any_seen(&[key("a", 4, "c1")]));
         assert!(s.any_seen(&[key("a", 5, "c1")]));
         assert!(s.any_seen(&[key("a", MAX_KEPT_CALLS as u64 + 4, "c1")]));
+    }
+
+    #[test]
+    fn a_write_that_fails_part_way_leaves_the_file_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _) = CallStore::open(d.path());
+        s.record(&[key("a", 1, "c1")]).unwrap();
+        let before = fs::read(d.path().join(CALLS_FILE)).unwrap();
+        // The disk fills up part way through the next reply's keys.
+        s.tear_after = Some(12);
+        let torn = [key("a", 2, "c1"), key("a", 2, "c2")];
+        assert!(s.record(&torn).is_err());
+        assert!(s.any_seen(&torn), "remembered in memory all the same");
+        assert_eq!(fs::read(d.path().join(CALLS_FILE)).unwrap(), before);
+        // The next reply's keys are written whole and read back.
+        s.record(&[key("a", 3, "c1")]).unwrap();
+        drop(s);
+        let (s, w) = CallStore::open(d.path());
+        assert!(w.is_empty(), "{w:?}");
+        assert!(s.any_seen(&[key("a", 1, "c1")]));
+        assert!(s.any_seen(&[key("a", 3, "c1")]));
+        assert!(!s.any_seen(&torn[..1]) && !s.any_seen(&torn[1..]));
     }
 
     #[test]

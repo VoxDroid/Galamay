@@ -433,6 +433,264 @@ async fn calls_decided_in_the_extension_are_withdrawn_from_the_app() {
     env.stop().await;
 }
 
+/// Decides `ids` of `task` in the desktop app, with the previews it shows.
+async fn app_decide(env: &Env, task: &str, ids: &[&str], allow: bool, remember: Remember) {
+    let calls: Vec<DecidedCall> = app_previews(env, task)
+        .await
+        .into_iter()
+        .filter(|(id, _)| ids.contains(&id.as_str()))
+        .map(|(call_id, preview)| DecidedCall { call_id, preview })
+        .collect();
+    assert_eq!(calls.len(), ids.len());
+    env.engine()
+        .decide(task, calls, allow, remember)
+        .await
+        .unwrap();
+}
+
+/// Three folder makes offered together, then answered in two decisions on
+/// one surface, in the order given. Returns the results text.
+async fn answer_in_two(
+    extension: bool,
+    first: (&[&str], bool, &str),
+    second: (&[&str], bool, &str),
+) -> (Env, String, String) {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
+            {"id": "c2", "tool": "fs.mkdir", "args": {"path": env.at("B")}},
+            {"id": "c3", "tool": "fs.mkdir", "args": {"path": env.at("C")}}
+        ]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+    for (ids, allow, remember) in [first, second] {
+        if extension {
+            c.decide(&task, ids, allow, remember).await;
+        } else {
+            let remember = if remember == "task" {
+                Remember::Task
+            } else {
+                Remember::Once
+            };
+            app_decide(&env, &task, ids, allow, remember).await;
+        }
+    }
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    (env, task, text_of(&st))
+}
+
+#[tokio::test]
+async fn a_denied_call_never_runs_whatever_another_call_of_the_batch_remembered() {
+    for extension in [true, false] {
+        let on = if extension { "extension" } else { "app" };
+        // Allow c1 and c3 for the task, then deny c2.
+        let (env, _, text) = answer_in_two(
+            extension,
+            (&["c1", "c3"], true, "task"),
+            (&["c2"], false, "once"),
+        )
+        .await;
+        assert_eq!(status_of(&text, "c1"), "ok", "{on}: {text}");
+        assert_eq!(status_of(&text, "c2"), "denied", "{on}: {text}");
+        assert_eq!(status_of(&text, "c3"), "skipped", "{on}: {text}");
+        assert!(env.path("A").is_dir(), "{on}");
+        assert!(!env.path("B").exists() && !env.path("C").exists(), "{on}");
+        env.stop().await;
+
+        // Deny c1 first, then allow the others for the task: nothing runs
+        // and nothing is remembered.
+        let (env, task, text) = answer_in_two(
+            extension,
+            (&["c1"], false, "once"),
+            (&["c2", "c3"], true, "task"),
+        )
+        .await;
+        assert_eq!(status_of(&text, "c1"), "denied", "{on}: {text}");
+        assert_eq!(status_of(&text, "c2"), "skipped", "{on}: {text}");
+        assert_eq!(status_of(&text, "c3"), "skipped", "{on}: {text}");
+        assert!(!env.path("A").exists() && !env.path("B").exists(), "{on}");
+        let tasks = env.engine().tasks().await.unwrap();
+        let t = tasks.iter().find(|t| t.id == task).unwrap();
+        let remembered = t.journal.as_ref().map(|j| j.remembered.clone());
+        assert!(
+            remembered.as_ref().is_none_or(Vec::is_empty),
+            "{on}: {remembered:?}"
+        );
+        env.stop().await;
+
+        // Allow all for the task in one decision, deny none: all run.
+        let (env, _, text) = answer_in_two(
+            extension,
+            (&["c1", "c2"], true, "task"),
+            (&["c3"], true, "once"),
+        )
+        .await;
+        for id in ["c1", "c2", "c3"] {
+            assert_eq!(status_of(&text, id), "ok", "{on}: {text}");
+        }
+        env.stop().await;
+
+        // Deny all.
+        let (env, _, text) = answer_in_two(
+            extension,
+            (&["c2", "c3"], false, "once"),
+            (&["c1"], false, "once"),
+        )
+        .await;
+        assert_eq!(status_of(&text, "c1"), "denied", "{on}: {text}");
+        assert!(!env.path("A").exists() && !env.path("B").exists() && !env.path("C").exists());
+        env.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_delete_or_an_overwrite_cannot_be_allowed_for_the_rest_of_the_task() {
+    let mut env = Env::new().await;
+    env.put("a.txt", "a");
+    env.put("b.txt", "b");
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "w1", "tool": "fs.write", "args": {"path": env.at("b.txt"), "content": "B", "overwrite": true}},
+            {"id": "d1", "tool": "fs.delete", "args": {"path": env.at("a.txt")}},
+            {"id": "m1", "tool": "fs.mkdir", "args": {"path": env.at("M")}}
+        ]),
+    )
+    .await;
+    let task = task_of(&c.approval(1).await);
+
+    // Over the link: refused as a whole, nothing decided.
+    for ids in [&["w1"][..], &["d1"], &["m1", "w1"]] {
+        let id = c.decide(&task, ids, true, "task").await;
+        let e = c.error("bad_message").await;
+        assert_eq!(e["re"], id.as_str());
+        assert!(e["message"].as_str().unwrap().contains("every time"), "{e}");
+    }
+    assert_eq!(app_previews(&env, &task).await.len(), 3);
+    // In the app: the same.
+    let shown = app_previews(&env, &task).await;
+    let e = env
+        .engine()
+        .decide(
+            &task,
+            vec![DecidedCall {
+                call_id: "w1".into(),
+                preview: shown[0].1,
+            }],
+            true,
+            Remember::Task,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(e, EngineError::Refused(_)), "{e}");
+    assert_eq!(app_previews(&env, &task).await.len(), 3);
+
+    // A creating call may be allowed for the task; a denial with `task`
+    // is taken as a denial and remembers nothing.
+    c.decide(&task, &["m1"], true, "task").await;
+    c.card("m1", "waiting").await;
+    c.decide(&task, &["w1", "d1"], false, "task").await;
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "w1"), "denied", "{text}");
+    c.deliver(&st).await;
+    assert_eq!(std::fs::read_to_string(env.path("b.txt")).unwrap(), "b");
+    let tasks = env.engine().tasks().await.unwrap();
+    let t = tasks.iter().find(|t| t.id == task).unwrap();
+    let remembered = t.journal.as_ref().map(|j| j.remembered.clone());
+    assert!(
+        remembered.as_ref().is_none_or(Vec::is_empty),
+        "{remembered:?}"
+    );
+    env.stop().await;
+}
+
+/// A call blocked when the batch was planned stays not run, and the calls
+/// after it are skipped, even if it would be allowed by the time the batch
+/// runs (here: its folder was granted while the approval waited).
+#[tokio::test]
+async fn a_call_blocked_at_planning_stays_blocked_when_the_batch_runs() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("secret.txt"), "s").unwrap();
+    let other_dir = fwd(other.path());
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
+            {"id": "c2", "tool": "fs.list", "args": {"path": other_dir}},
+            {"id": "c3", "tool": "fs.mkdir", "args": {"path": env.at("B")}}
+        ]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let task = task_of(&ap);
+    assert_eq!(ap["calls"].as_array().unwrap().len(), 1, "{ap}");
+    c.card("c2", "blocked").await;
+    env.engine()
+        .add_scope(&other_dir, Access::Read)
+        .await
+        .unwrap();
+    c.decide(&task, &["c1"], true, "once").await;
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "c1"), "ok", "{text}");
+    assert_eq!(status_of(&text, "c2"), "blocked", "{text}");
+    assert!(!result_of(&text, "c2").contains("secret.txt"), "{text}");
+    assert_eq!(status_of(&text, "c3"), "skipped", "{text}");
+    assert!(!env.path("B").exists());
+    env.stop().await;
+}
+
+/// A different reply under a turn whose call ids were already accepted (a
+/// regenerated or edited reply, or the same conversation in a second tab)
+/// runs nothing. Today only the desktop app hears of it; the extension gets
+/// no answer.
+#[tokio::test]
+async fn a_new_reply_reusing_an_accepted_turn_runs_nothing_and_only_the_app_is_told() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.step(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.sync().await;
+    let _ = c.quiet(QUIET).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
+    )
+    .await;
+    let ev = env
+        .event(|e| matches!(e, EngineEvent::ReplyIgnored { turn: 1, .. }))
+        .await;
+    let EngineEvent::ReplyIgnored { reason, .. } = ev else {
+        unreachable!()
+    };
+    assert!(reason.contains("already accepted"), "{reason}");
+    let got = c.quiet(QUIET).await;
+    assert!(got.is_empty(), "the extension is told nothing: {got:#?}");
+    assert!(!env.path("A").exists());
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn a_decision_after_the_approval_closed_is_not_waiting() {
     let mut env = Env::new().await;

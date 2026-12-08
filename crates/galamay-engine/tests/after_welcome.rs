@@ -32,6 +32,41 @@ fn two_folders(env: &Env) -> Value {
     ])
 }
 
+/// The messages after `welcome` can far outnumber the frames a connection
+/// may have waiting (with the default 1,024: 100 ended tasks of 2,000 cards
+/// of several kilobytes each already need more). They must all arrive, and
+/// `synced` after them; here with a queue of 16 and 30 open tasks, which
+/// need 61 frames.
+#[tokio::test]
+async fn a_history_larger_than_the_send_queue_still_reaches_synced() {
+    let limits = galamay_engine::Limits {
+        outbound_queue: 16,
+        ..galamay_engine::Limits::default()
+    };
+    let mut env = Env::with(galamay_engine::NodeOptions::default(), limits).await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.session().await;
+    let tabs: Vec<i64> = (1..=30).collect();
+    for &tab in &tabs {
+        c.chat_ready(tab).await;
+        c.step(
+            tab,
+            1,
+            json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+        )
+        .await;
+    }
+    c.sync().await;
+    c.close().await;
+
+    let (_c, before, synced) = reconnect(&mut env).await;
+    assert_eq!(synced["tasks"], 30);
+    let t = types(&before);
+    assert_eq!(t.iter().filter(|x| *x == "task_state").count(), 30, "{t:?}");
+    assert_eq!(t.iter().filter(|x| *x == "cards").count(), 30, "{t:?}");
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn a_fresh_data_folder_sends_only_synced() {
     let mut env = Env::new().await;

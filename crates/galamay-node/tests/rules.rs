@@ -390,6 +390,152 @@ fn execute_denies_when_the_user_says_no() {
     assert!(o[0].body.contains("did not approve"));
 }
 
+/// Two calls of one tool, both offered for approval: the first allowed for
+/// the rest of the task, the second denied. The grant stored when the first
+/// runs must not let the second run.
+#[test]
+fn a_denied_call_stays_denied_when_a_grant_made_earlier_in_the_batch_would_allow_it() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    fs::write(e.sp("b.txt"), "b").unwrap();
+    for (tool, calls) in [
+        (
+            "fs.mkdir",
+            vec![
+                req("c1", "fs.mkdir", json!({"path": e.p("m1")})),
+                req("c2", "fs.mkdir", json!({"path": e.p("m2")})),
+            ],
+        ),
+        (
+            "fs.move",
+            vec![
+                req(
+                    "c1",
+                    "fs.move",
+                    json!({"from": e.p("a.txt"), "to": e.p("a2.txt")}),
+                ),
+                req(
+                    "c2",
+                    "fs.move",
+                    json!({"from": e.p("b.txt"), "to": e.p("b2.txt")}),
+                ),
+            ],
+        ),
+    ] {
+        let task = format!("t-{tool}");
+        let p = e.plan(&task, &calls);
+        assert!(p.iter().all(|x| x.verdict == Verdict::NeedsApproval));
+        let approvals = [Approval::allow_for_task("c1"), Approval::deny("c2")];
+        let o = e.node.execute(&task, &calls, &approvals).unwrap();
+        assert_eq!(o[0].status, Status::Ok, "{tool}: {}", o[0].body);
+        assert_eq!(o[1].status, Status::Denied, "{tool}: {}", o[1].body);
+        assert!(o[1].body.contains("did not approve"), "{}", o[1].body);
+    }
+    assert!(e.sp("m1").is_dir() && !e.sp("m2").exists());
+    assert!(e.sp("a2.txt").exists() && e.sp("b.txt").exists() && !e.sp("b2.txt").exists());
+
+    // The same when the calls run one `execute` at a time, as the engine
+    // runs them.
+    let calls = [
+        req("c1", "fs.mkdir", json!({"path": e.p("n1")})),
+        req("c2", "fs.mkdir", json!({"path": e.p("n2")})),
+    ];
+    e.plan("t-one", &calls);
+    let approvals = [Approval::allow_for_task("c1"), Approval::deny("c2")];
+    let o1 = e.node.execute("t-one", &calls[..1], &approvals).unwrap();
+    let o2 = e.node.execute("t-one", &calls[1..], &approvals).unwrap();
+    assert_eq!(o1[0].status, Status::Ok);
+    assert_eq!(o2[0].status, Status::Denied, "{}", o2[0].body);
+    assert!(!e.sp("n2").exists());
+}
+
+/// A call the user was asked about runs only if that same call was allowed:
+/// a grant for another call does not stand in for its answer.
+#[test]
+fn a_call_offered_for_approval_runs_only_with_its_own_allow() {
+    let e = Env::new();
+    let calls = [
+        req("c1", "fs.mkdir", json!({"path": e.p("a")})),
+        req("c2", "fs.mkdir", json!({"path": e.p("b")})),
+    ];
+    e.plan("t", &calls);
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::allow_for_task("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Ok);
+    assert_eq!(o[1].status, Status::Denied, "{}", o[1].body);
+    assert!(!e.sp("b").exists());
+
+    // Deny first, then allow for the task: the deny stops the batch and
+    // nothing is remembered.
+    let calls = [
+        req("c1", "fs.mkdir", json!({"path": e.p("c")})),
+        req("c2", "fs.mkdir", json!({"path": e.p("d")})),
+    ];
+    e.plan("u", &calls);
+    let o = e
+        .node
+        .execute(
+            "u",
+            &calls,
+            &[Approval::deny("c1"), Approval::allow_for_task("c2")],
+        )
+        .unwrap();
+    assert_eq!(o[0].status, Status::Denied);
+    assert_eq!(o[1].status, Status::Skipped);
+    assert!(!e.sp("c").exists() && !e.sp("d").exists());
+    let info = e.node.tasks().unwrap();
+    assert!(
+        info.iter()
+            .filter(|t| t.id == "u")
+            .all(|t| t.remembered.is_empty())
+    );
+}
+
+/// "For the rest of this task" is remembered only from a call that creates
+/// something: allowing a delete or an overwrite that way remembers nothing,
+/// so a later new-file write still asks.
+#[test]
+fn remember_for_the_task_is_not_taken_from_a_delete_or_an_overwrite() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    fs::write(e.sp("b.txt"), "b").unwrap();
+    let calls = [
+        req(
+            "c1",
+            "fs.write",
+            json!({"path": e.p("b.txt"), "content": "B", "overwrite": true}),
+        ),
+        req("c2", "fs.delete", json!({"path": e.p("a.txt")})),
+    ];
+    e.plan("t", &calls);
+    let o = e
+        .node
+        .execute(
+            "t",
+            &calls,
+            &[
+                Approval::allow_for_task("c1"),
+                Approval::allow_for_task("c2"),
+            ],
+        )
+        .unwrap();
+    assert!(o.iter().all(|x| x.status == Status::Ok));
+    let p = e.plan(
+        "t",
+        &[req(
+            "c1",
+            "fs.write",
+            json!({"path": e.p("new.txt"), "content": "n"}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval, "{}", p[0].reason);
+    let info = e.node.tasks().unwrap();
+    let t = info.iter().find(|t| t.id == "t").unwrap();
+    assert!(t.remembered.is_empty(), "{:?}", t.remembered);
+}
+
 #[test]
 fn execute_skips_the_rest_after_a_failure() {
     let e = Env::new();
