@@ -49,11 +49,12 @@ async function newPanel(context: Parameters<typeof openPanel>[0], extensionId: s
 
 const DIFF = ['@@ -1,3 +1,3 @@', ' # Notes', '-Call the bank on Monday', '+Call the bank on Tuesday', ' Buy stamps'].join('\n');
 
+/** Cards as the engine sends them once the node has planned each call: with the paths of its effects. */
 function runningCards(task: string): Record<string, unknown>[] {
   return [
-    { id: `${task}:1:c1`, call_id: 'c1', tool: 'fs.list', summary: `List ${R}/Downloads`, status: 'done', reversible: false, detail: { kind: 'list', text: '4 files', items: [`${R}/Downloads/report.pdf`, `${R}/Downloads/photo.jpg`, `${R}/Downloads/notes.txt`, `${R}/Downloads/setup.exe`] } },
-    { id: `${task}:1:c2`, call_id: 'c2', tool: 'fs.write', summary: `Replace the content of ${R}/Documents/notes.txt (62 bytes)`, status: 'running', reversible: true, detail: { kind: 'diff', text: DIFF } },
-    { id: `${task}:1:c3`, call_id: 'c3', tool: 'fs.move', summary: `Move ${R}/Downloads/photo.jpg to ${R}/Pictures/photo.jpg`, status: 'waiting', reversible: true },
+    { id: `${task}:1:c1`, call_id: 'c1', tool: 'fs.list', summary: `List ${R}/Downloads`, status: 'done', reversible: false, paths: [`${R}/Downloads`], detail: { kind: 'list', text: '4 files', items: [`${R}/Downloads/report.pdf`, `${R}/Downloads/photo.jpg`, `${R}/Downloads/notes.txt`, `${R}/Downloads/setup.exe`] } },
+    { id: `${task}:1:c2`, call_id: 'c2', tool: 'fs.write', summary: `Replace the content of ${R}/Documents/notes.txt (62 bytes)`, status: 'running', reversible: true, paths: [`${R}/Documents/notes.txt`], detail: { kind: 'diff', text: DIFF } },
+    { id: `${task}:1:c3`, call_id: 'c3', tool: 'fs.move', summary: `Move ${R}/Downloads/photo.jpg to ${R}/Pictures/photo.jpg`, status: 'waiting', reversible: true, paths: [`${R}/Downloads/photo.jpg`, `${R}/Pictures/photo.jpg`] },
   ];
 }
 
@@ -77,6 +78,14 @@ test.describe('screenshots', () => {
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'false');
     await shoot(page, '03-pairing-wrong-code');
+
+    // An exchange cut after the share: the page asks for a new code.
+    engine.dropOnShare = true;
+    await page.getByTestId('pair-code').fill(code);
+    await page.getByTestId('pair-submit').click();
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
+    await shoot(page, '27-pairing-did-not-complete');
+    engine.dropOnShare = false;
 
     await page.getByTestId('pair-code').fill(code);
     await page.getByTestId('pair-submit').click();

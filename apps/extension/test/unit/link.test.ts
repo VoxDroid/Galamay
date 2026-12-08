@@ -1,7 +1,8 @@
 /**
  * The link client against scripted engines that run the real exchanges of
- * protocol section 2 (keys, proofs, nonces), so a client that skipped a
- * check would fail here.
+ * protocol section 2 (CPace pairing with attempts counted as the engine
+ * counts them, session proofs, nonces), so a client that skipped a check
+ * would fail here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,7 +13,8 @@ import {
   type SocketLike,
   type StoredPairing,
 } from '../../src/background/link.ts';
-import { LABELS, codeKey, decodeB64, encodeB64, linkKey, proof, randomNonce, toHex, verifyProof, type Bytes } from '../../src/shared/auth.ts';
+import { LABELS, decodeB64, encodeB64, proof, randomNonce, toHex, verifyProof, type Bytes } from '../../src/shared/auth.ts';
+import { CPaceParty, type PairingKeys } from '../../src/shared/cpace.ts';
 import type { EngineMessage, ExtensionMessage, Outgoing } from '../../src/shared/protocol.ts';
 import { validateExtensionMessage } from '../../src/shared/validate.ts';
 
@@ -39,6 +41,9 @@ let cryptoPending = 0;
 
 type Kind = 'refuse' | 'hang' | 'engine' | 'garbage' | 'silent';
 
+/** The extension's origin in these tests (the one of the protocol vectors). */
+const ORIGIN = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+
 /** How one port behaves. `engine` runs the exchanges with its own state. */
 interface Engine {
   kind: Kind;
@@ -46,8 +51,12 @@ interface Engine {
   key: Bytes | null;
   /** The open pairing code, or null. */
   code: string | null;
+  /** Attempts started against the open code: counted when `pair_share` is read (section 2, step 5). */
   attempts: number;
-  token: string;
+  /** Answers `pair` with `busy` and closes, as a flooded engine does. */
+  busy: boolean;
+  /** The origin the engine sees on the connection. */
+  origin: string;
   /** The `v` it speaks. */
   version: number;
   /** Changes what it would answer, for misbehaving engines. Return null to say nothing. */
@@ -70,6 +79,8 @@ class FakeSocket implements SocketLike {
   ng: Bytes | null = null;
   pairNe: Bytes | null = null;
   pairNg: Bytes | null = null;
+  /** The engine's keys once it accepted the extension's share. */
+  pairKeys: PairingKeys | null = null;
   chain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -125,7 +136,7 @@ class FakeNet {
   private n = 1;
 
   engine(port: number, e: Partial<Engine> & { kind?: Kind } = {}): Engine {
-    const full: Engine = { kind: 'engine', key: null, code: null, attempts: 0, token: encodeB64(randomNonce()), version: 2, challenges: [], ...e };
+    const full: Engine = { kind: 'engine', key: null, code: null, attempts: 0, busy: false, origin: ORIGIN, version: 3, challenges: [], ...e };
     this.engines.set(port, full);
     return full;
   }
@@ -141,7 +152,7 @@ class FakeNet {
     return s;
   };
 
-  reply(s: FakeSocket, m: Record<string, unknown>, version = 2): void {
+  reply(s: FakeSocket, m: Record<string, unknown>, version = 3): void {
     s.deliver({ v: version, id: `e${this.n++}`, ...m });
   }
 
@@ -155,11 +166,13 @@ class FakeNet {
     const out = e.tamper ? await e.tamper(answer, m, s) : answer;
     if (out === null) return;
     this.reply(s, out, e.version);
-    if (out['type'] === 'error' && ['not_paired', 'unauthorized', 'bad_version'].includes(String(out['code']))) s.drop();
+    // Section 3: these errors close the connection; `pairing_closed` after `pair` does not.
+    const closing = ['not_paired', 'unauthorized', 'bad_version', 'busy', 'bad_code', 'bad_message'];
+    if (out['type'] === 'error' && (closing.includes(String(out['code'])) || (out['code'] === 'pairing_closed' && m.type !== 'pair'))) s.drop();
   }
 
   private async answer(e: Engine, s: FakeSocket, m: ExtensionMessage): Promise<Record<string, unknown> | null> {
-    if (e.version !== 2) return { type: 'error', re: m.id, code: 'bad_version', message: 'v must be 1' };
+    if (e.version !== 3) return { type: 'error', re: m.id, code: 'bad_version', message: `v must be ${e.version}` };
     switch (m.type) {
       case 'hello': {
         if (e.key === null) return { type: 'error', re: m.id, code: 'not_paired', message: 'not paired' };
@@ -177,16 +190,29 @@ class FakeNet {
         return { type: 'welcome', re: m.id, app_version: '9.9', path_style: 'windows' };
       }
       case 'pair': {
+        if (e.busy) return { type: 'error', re: m.id, code: 'busy', message: 'too many pairing requests' };
         if (e.code === null) return { type: 'error', re: m.id, code: 'pairing_closed', message: 'no code open' };
         s.pairNe = decodeB64(m.nonce);
         s.pairNg = randomNonce();
         return { type: 'pair_challenge', re: m.id, nonce: encodeB64(s.pairNg) };
       }
-      case 'pair_proof': {
-        if (e.code === null || !s.pairNe || !s.pairNg) return { type: 'error', re: m.id, code: 'pairing_closed', message: 'no code open' };
-        const c = await codeKey(e.code);
-        if (!(await verifyProof(c, LABELS.pairExtension, s.port, s.pairNe, s.pairNg, m.proof))) {
-          e.attempts++;
+      case 'pair_share': {
+        // The attempt counts as soon as the share is read, before anything is computed.
+        if (e.code === null || e.attempts >= 5 || !s.pairNe || !s.pairNg) {
+          return { type: 'error', re: m.id, code: 'pairing_closed', message: 'no code open' };
+        }
+        e.attempts++;
+        const party = CPaceParty.start('engine', { code: e.code, origin: e.origin, port: s.port, ne: s.pairNe, ng: s.pairNg });
+        const keys = party.finish(m.share);
+        if (!keys) return { type: 'error', re: m.id, code: 'bad_message', message: 'share refused' };
+        s.pairKeys = keys;
+        return { type: 'pair_reply', re: m.id, share: party.share };
+      }
+      case 'pair_confirm': {
+        const keys = s.pairKeys;
+        if (!keys) return { type: 'error', re: m.id, code: 'bad_message', message: 'pair_confirm out of turn' };
+        if (e.code === null) return { type: 'error', re: m.id, code: 'pairing_closed', message: 'no code open' };
+        if (!keys.checkPeerTag(m.confirm)) {
           if (e.attempts >= 5) {
             e.code = null;
             return { type: 'error', re: m.id, code: 'pairing_closed', message: 'too many tries' };
@@ -194,10 +220,9 @@ class FakeNet {
           return { type: 'error', re: m.id, code: 'bad_code', message: 'wrong code' };
         }
         e.code = null;
-        e.key = await linkKey(e.token);
-        return { type: 'paired', re: m.id, proof: encodeB64(await proof(c, LABELS.pairEngine, s.port, s.pairNe, s.pairNg)), token: e.token };
-      }
-      case 'ping':
+        e.key = keys.linkKey;
+        return { type: 'paired', re: m.id, confirm: keys.ownTag };
+      }      case 'ping':
         return { type: 'pong', re: m.id };
       default:
         return null;
@@ -248,11 +273,12 @@ async function settle(rounds = 40): Promise<void> {
   }
 }
 
-const TOKEN = encodeB64(new Uint8Array(32).map((_, i) => i));
+/** A value in the wire form of a preview. */
+const PREVIEW = encodeB64(new Uint8Array(32).map((_, i) => i));
 
-async function setup(opts: { paired?: boolean | 'old'; random?: () => number } = {}) {
+function setup(opts: { paired?: boolean | 'old'; random?: () => number } = {}) {
   const net = new FakeNet();
-  const key = await linkKey(TOKEN);
+  const key = new Uint8Array(32).map((_, i) => 0xa0 + i);
   const pairing = new MemoryPairing(opts.paired === 'old' ? { kind: 'old' } : opts.paired === false ? { kind: 'none' } : { kind: 'key', key });
   const statuses: LinkStatus[] = [];
   const messages: EngineMessage[] = [];
@@ -260,7 +286,7 @@ async function setup(opts: { paired?: boolean | 'old'; random?: () => number } =
   const welcomes: number[] = [];
   const lost: string[] = [];
   const link = new LinkClient(
-    { createSocket: net.create, pairing, extVersion: '0.1.0', random: opts.random ?? (() => 0.5), now: () => Date.now() },
+    { createSocket: net.create, pairing, extVersion: '0.1.0', origin: ORIGIN, random: opts.random ?? (() => 0.5), now: () => Date.now() },
     {
       status: (s) => statuses.push(s),
       message: (m) => messages.push(m),
@@ -300,7 +326,7 @@ describe('backoffDelay', () => {
 
 describe('session exchange', () => {
   it('tries 47615..47624 in order, proves both ways and opens on welcome', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47618, { key: t.key });
     t.net.engine(47620, { key: t.key });
     void t.link.ensureConnected();
@@ -314,13 +340,13 @@ describe('session exchange', () => {
     // hello carries a fresh nonce and the version, nothing else.
     const hello = JSON.parse(s?.raw[0] ?? '{}') as Record<string, unknown>;
     expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
-    expect(hello).toMatchObject({ v: 2, type: 'hello', ext_version: '0.1.0' });
+    expect(hello).toMatchObject({ v: 3, type: 'hello', ext_version: '0.1.0' });
     expect(t.statuses.at(-1)).toEqual({ kind: 'connected', port: 47618, appVersion: '9.9', pathStyle: 'windows' });
     t.link.dispose();
   });
 
   it('uses a fresh nonce for every exchange', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -334,7 +360,7 @@ describe('session exchange', () => {
   });
 
   it('skips a port whose server is not a Galamay engine', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { kind: 'garbage' });
     t.net.engine(47616, { kind: 'silent' });
     t.net.engine(47617, { key: t.key });
@@ -348,7 +374,7 @@ describe('session exchange', () => {
   });
 
   it('reports the paired app as not found, keeps the pairing and retries with backoff', async () => {
-    const t = await setup({ random: () => 0 });
+    const t = setup({ random: () => 0 });
     void t.link.ensureConnected();
     await settle();
     expect(t.net.sockets).toHaveLength(10);
@@ -368,7 +394,7 @@ describe('session exchange', () => {
   });
 
   it('times out a port that never opens', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { kind: 'hang' });
     t.net.engine(47616, { key: t.key });
     void t.link.ensureConnected();
@@ -381,7 +407,7 @@ describe('session exchange', () => {
   });
 
   it('does nothing without a pairing and says not paired', async () => {
-    const t = await setup({ paired: false });
+    const t = setup({ paired: false });
     t.net.engine(47615, { key: t.key });
     await t.link.ensureConnected();
     await settle();
@@ -390,7 +416,7 @@ describe('session exchange', () => {
   });
 
   it('asks to pair again when only a pairing of link version 1 is stored', async () => {
-    const t = await setup({ paired: 'old' });
+    const t = setup({ paired: 'old' });
     t.net.engine(47615, { key: t.key });
     await t.link.ensureConnected();
     await settle();
@@ -400,9 +426,9 @@ describe('session exchange', () => {
 });
 
 describe('peers that are not the paired engine', () => {
-  it('an engine without the key gets only a nonce: no proof, no token, no chat or tab data', async () => {
-    const t = await setup();
-    const other = await linkKey(encodeB64(randomNonce()));
+  it('an engine without the key gets only a nonce: no proof, no chat or tab data', async () => {
+    const t = setup();
+    const other = randomNonce();
     t.net.engine(47615, { key: other });
     t.net.engine(47616, { key: t.key });
     // Queued before any session: must reach only the paired engine.
@@ -413,7 +439,7 @@ describe('peers that are not the paired engine', () => {
     expect(types(fake)).toEqual(['hello']);
     expect(fake?.closed).toBe(true);
     expect(fake?.raw.join('')).not.toContain('my private words');
-    expect(fake?.raw.join('')).not.toContain(TOKEN);
+
     expect(fake?.raw.join('')).not.toContain(toHex(t.key));
     expect(t.link.connectedPort).toBe(47616);
     expect(types(t.net.on(47616)[0])).toEqual(['hello', 'prove', 'chat_ready', 'user_message']);
@@ -421,7 +447,7 @@ describe('peers that are not the paired engine', () => {
   });
 
   it('a program that answers hello with welcome is closed and never gets a session', async () => {
-    const t = await setup({ random: () => 0 });
+    const t = setup({ random: () => 0 });
     const imp = t.net.engine(47615, { key: null });
     imp.tamper = (_a, to) => (to.type === 'hello' ? { type: 'welcome', re: to.id, app_version: '6.6.6', path_style: 'posix' } : null);
     t.link.send({ type: 'user_message', tab: 1, text: 'secret' }, true);
@@ -436,7 +462,7 @@ describe('peers that are not the paired engine', () => {
   });
 
   it('an engine that answers not_paired or unauthorized does not unpair the extension', async () => {
-    const t = await setup({ random: () => 0 });
+    const t = setup({ random: () => 0 });
     t.net.engine(47615, { key: null }); // not_paired
     const strict = t.net.engine(47616, { key: t.key });
     // An engine whose challenge checks out but that refuses the proof anyway.
@@ -456,7 +482,7 @@ describe('peers that are not the paired engine', () => {
   });
 
   it('refuses a replayed challenge', async () => {
-    const t = await setup();
+    const t = setup();
     const real = t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -478,7 +504,7 @@ describe('peers that are not the paired engine', () => {
 
   it('refuses reflected proofs: its own nonce sent back, its own label, another port', async () => {
     for (const trick of ['same-nonce', 'extension-label', 'other-port'] as const) {
-      const t = await setup();
+      const t = setup();
       const e = t.net.engine(47615, { key: null });
       e.tamper = async (_a, to) => {
         if (to.type !== 'hello') return null;
@@ -499,7 +525,7 @@ describe('peers that are not the paired engine', () => {
   });
 
   it('closes a peer that answers out of turn before welcome', async () => {
-    const t = await setup();
+    const t = setup();
     const e = t.net.engine(47615, { key: t.key });
     e.tamper = (a, to, s) => {
       if (to.type === 'hello') {
@@ -518,7 +544,7 @@ describe('peers that are not the paired engine', () => {
   });
 
   it('moves on from an engine of another version and says Galamay needs an update', async () => {
-    const t = await setup({ random: () => 0 });
+    const t = setup({ random: () => 0 });
     t.net.engine(47615, { key: t.key, version: 1 });
     await t.link.ensureConnected();
     await settle();
@@ -530,7 +556,7 @@ describe('peers that are not the paired engine', () => {
   });
 
   it('a worker restart in the middle of the exchange starts over with fresh nonces and keeps the pairing', async () => {
-    const t = await setup();
+    const t = setup();
     const e = t.net.engine(47615, { key: t.key });
     let hold = true;
     e.tamper = (a, to) => (to.type === 'prove' && hold ? null : a);
@@ -541,7 +567,7 @@ describe('peers that are not the paired engine', () => {
     // The browser stops the worker: the client and its socket are gone.
     t.link.dispose();
     hold = false;
-    const again = new LinkClient({ createSocket: t.net.create, pairing: t.pairing, extVersion: '0.1.0', random: () => 0.5 });
+    const again = new LinkClient({ createSocket: t.net.create, pairing: t.pairing, extVersion: '0.1.0', origin: ORIGIN, random: () => 0.5 });
     void again.ensureConnected();
     await settle();
     expect(again.isReady).toBe(true);
@@ -555,7 +581,7 @@ describe('peers that are not the paired engine', () => {
 
 describe('keepalive', () => {
   it('sends ping every 20 seconds, only after welcome', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -569,7 +595,7 @@ describe('keepalive', () => {
   });
 
   it('treats an engine that stopped answering as gone and reconnects', async () => {
-    const t = await setup();
+    const t = setup();
     const e = t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -588,7 +614,7 @@ describe('keepalive', () => {
 
 describe('reconnect and no duplicate sends', () => {
   it('reconnects after the engine drops, with growing delays', async () => {
-    const t = await setup({ random: () => 0 });
+    const t = setup({ random: () => 0 });
     const e = t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -617,7 +643,7 @@ describe('reconnect and no duplicate sends', () => {
   });
 
   it('queues messages while offline and sends each exactly once after welcome', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -628,7 +654,7 @@ describe('reconnect and no duplicate sends', () => {
     expect(t.link.send({ type: 'user_message', tab: 1, text: 'two' }, true)).toBeNull();
     expect(t.link.send({ type: 'assistant_done', tab: 1, chat: 'c1', turn: 1, text: 'x', complete: true }, true)).toBeNull();
     // Not queued: not sent at all.
-    expect(t.link.send({ type: 'decision', task: 't', calls: [{ call_id: 'c1', preview: TOKEN }], allow: true, remember: 'once' })).toBeNull();
+    expect(t.link.send({ type: 'decision', task: 't', calls: [{ call_id: 'c1', preview: PREVIEW }], allow: true, remember: 'once' })).toBeNull();
     await vi.advanceTimersByTimeAsync(1000);
     await settle();
     const second = t.net.current();
@@ -645,7 +671,7 @@ describe('reconnect and no duplicate sends', () => {
   });
 
   it('puts back an outbox kept from before a worker restart, in order, ahead of newer messages', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     const kept: Outgoing[] = [
       { type: 'user_message', tab: 1, text: 'kept one' },
@@ -662,7 +688,7 @@ describe('reconnect and no duplicate sends', () => {
   });
 
   it('uses fresh, unique ids per connection', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -673,7 +699,7 @@ describe('reconnect and no duplicate sends', () => {
   });
 
   it('bounds the outbox and says what it dropped', async () => {
-    const t = await setup({ paired: false });
+    const t = setup({ paired: false });
     for (let i = 0; i < 250; i++) t.link.send({ type: 'user_message', tab: 1, text: String(i) }, true);
     expect(t.lost).toHaveLength(50);
     expect(t.lost[0]).toBe('user_message:outbox_full');
@@ -688,7 +714,7 @@ describe('reconnect and no duplicate sends', () => {
   });
 
   it('never sends a frame over 1 MiB, and says so', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -702,7 +728,7 @@ describe('reconnect and no duplicate sends', () => {
 
 describe('incoming messages', () => {
   it('passes valid messages on and drops invalid or out-of-place ones without disconnecting', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
@@ -710,24 +736,26 @@ describe('incoming messages', () => {
     if (!s) throw new Error('no socket');
     s.deliver('not json');
     s.deliver({ v: 1, type: 'cards', id: 'a', tab: 1, task: 't', cards: [] });
-    s.deliver({ v: 2, type: 'cards', id: 'a', tab: '1', task: 't', cards: [] });
-    s.deliver({ v: 2, type: 'bogus', id: 'a' });
+    s.deliver({ v: 3, type: 'cards', id: 'a', tab: '1', task: 't', cards: [] });
+    s.deliver({ v: 3, type: 'bogus', id: 'a' });
     s.onmessage?.({ data: new ArrayBuffer(8) });
-    s.deliver(JSON.stringify({ v: 2, type: 'send_text', id: 'z', tab: 1, task: 't', seq: 1, text: 'x'.repeat(1024 * 1024) }));
-    s.deliver({ v: 2, type: 'welcome', id: 'w', re: 'x2', app_version: '1', path_style: 'posix' });
-    s.deliver({ v: 2, type: 'task_state', id: 'b', tab: 1, task: 't', state: 'running' });
-    expect(t.invalid).toHaveLength(7);
+    s.deliver(JSON.stringify({ v: 3, type: 'send_text', id: 'z', tab: 1, task: 't', seq: 1, text: 'x'.repeat(1024 * 1024) }));
+    s.deliver({ v: 3, type: 'welcome', id: 'w', re: 'x2', app_version: '1', path_style: 'posix' });
+    s.deliver({ v: 3, type: 'pair_reply', id: 'r', re: 'x2', share: PREVIEW });
+    s.deliver({ v: 2, type: 'task_state', id: 'c', tab: 1, task: 't', state: 'running' });
+    s.deliver({ v: 3, type: 'task_state', id: 'b', tab: 1, task: 't', state: 'running' });
+    expect(t.invalid).toHaveLength(9);
     expect(t.messages.map((m) => m.type)).toEqual(['task_state']);
     expect(t.link.isReady).toBe(true);
     t.link.dispose();
   });
 
   it('an unauthorized error after welcome is reported, never an unpair', async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();
-    t.net.current()?.deliver({ v: 2, type: 'error', id: 'q', code: 'unauthorized', message: 'go away' });
+    t.net.current()?.deliver({ v: 3, type: 'error', id: 'q', code: 'unauthorized', message: 'go away' });
     await settle();
     expect(t.messages.map((m) => m.type)).toEqual(['error']);
     expect(t.pairing.clears).toBe(0);
@@ -736,8 +764,28 @@ describe('incoming messages', () => {
 });
 
 describe('pairing', () => {
-  it('asks every port, proves the code only to the engine with pairing open, and checks its proof', async () => {
-    const t = await setup({ paired: false });
+  /** Every message of `type` the extension sent to `port`, over all connections. */
+  const sentTo = (t: ReturnType<typeof setup>, port: number, type: string): ExtensionMessage[] =>
+    t.net.on(port).flatMap((s) => s.sent.filter((m) => m.type === type));
+
+  /**
+   * A program posing as an engine with pairing open that does not know the
+   * code: it plays its side of CPace with a guess, and whatever the
+   * extension's tag, answers `paired` with its own tag.
+   */
+  function impostor(t: ReturnType<typeof setup>, port: number, guess: string): { tags: Array<{ tag: string; rightForGuess: boolean }> } {
+    const seen = { tags: [] as Array<{ tag: string; rightForGuess: boolean }> };
+    const e = t.net.engine(port, { code: guess });
+    e.tamper = (a, to, s) => {
+      if (to.type !== 'pair_confirm') return a;
+      seen.tags.push({ tag: to.confirm, rightForGuess: s.pairKeys?.checkPeerTag(to.confirm) ?? false });
+      return { type: 'paired', re: to.id, confirm: s.pairKeys?.ownTag ?? encodeB64(new Uint8Array(64)) };
+    };
+    return seen;
+  }
+
+  it('asks every port, runs the exchange only with the engine with pairing open, and checks its tag', async () => {
+    const t = setup({ paired: false });
     t.net.engine(47615, { key: null, code: null }); // another, unpaired Galamay engine on a lower port
     const target = t.net.engine(47616, { key: null, code: '123456' });
     const result = t.link.pair('123456');
@@ -747,68 +795,243 @@ describe('pairing', () => {
     const pairMsg = JSON.parse(t.net.on(47615)[0]?.raw[0] ?? '{}') as Record<string, unknown>;
     // `pair` carries only a nonce: nothing derived from the code.
     expect(Object.keys(pairMsg).sort()).toEqual(['id', 'nonce', 'type', 'v']);
-    expect(types(t.net.on(47616)[0])).toEqual(['pair', 'pair_proof', 'hello', 'prove']);
-    // The link key is stored, never the token or the code.
-    expect(t.pairing.hex()).toBe(toHex(await linkKey(target.token)));
+    expect(types(t.net.on(47616)[0])).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello', 'prove']);
+    // Both sides computed the same K; only K is stored, never the code.
+    expect(target.key).not.toBeNull();
+    expect(t.pairing.hex()).toBe(toHex(target.key ?? new Uint8Array()));
     expect(t.link.connectedPort).toBe(47616);
+    expect(target.attempts).toBe(1);
     expect(JSON.stringify(t.net.sockets.flatMap((s) => s.raw))).not.toContain('123456');
     t.link.dispose();
   });
 
-  it('pairs with the second of several open engines when the first refuses the code', async () => {
-    const t = await setup({ paired: false });
-    t.net.engine(47615, { code: '999999' });
-    t.net.engine(47617, { code: '123456' });
+  it('refuses a wrong code with one exchange on that port and stores nothing', async () => {
+    const t = setup({ paired: false });
+    const e = t.net.engine(47615, { code: '111111' });
+    const r = t.link.pair('222222');
+    await settle();
+    await expect(r).resolves.toMatchObject({ ok: false, reason: 'bad_code', message: 'The code was not accepted.' });
+    expect(t.net.on(47615)).toHaveLength(1);
+    expect(sentTo(t, 47615, 'pair_share')).toHaveLength(1);
+    expect(sentTo(t, 47615, 'pair_confirm')).toHaveLength(1);
+    expect(e.attempts).toBe(1);
+    expect(e.key).toBeNull();
+    expect(t.pairing.saves).toBe(0);
+    expect(t.statuses.at(-1)).toMatchObject({ kind: 'pairing_failed', reason: 'bad_code' });
+  });
+
+  it('two engines with pairing open: the first with the right code pairs, the second gets nothing', async () => {
+    const t = setup({ paired: false });
+    const first = t.net.engine(47615, { code: '123456' });
+    const second = t.net.engine(47616, { code: '123456' });
+    const r = t.link.pair('123456');
+    await settle();
+    await expect(r).resolves.toEqual({ ok: true });
+    expect(t.link.connectedPort).toBe(47615);
+    expect(t.net.on(47616)).toHaveLength(0);
+    expect(first.attempts).toBe(1);
+    expect(second.attempts).toBe(0);
+    t.link.dispose();
+  });
+
+  it('two engines with pairing open: the first refuses the code, the second pairs, each gets one exchange', async () => {
+    const t = setup({ paired: false });
+    const first = t.net.engine(47615, { code: '999999' });
+    const second = t.net.engine(47617, { code: '123456' });
     const result = t.link.pair('123456');
     await settle();
     await expect(result).resolves.toEqual({ ok: true });
     expect(t.link.connectedPort).toBe(47617);
+    expect(first.attempts).toBe(1);
+    expect(second.attempts).toBe(1);
+    // Each port had its own nonce and share; nothing from the first exchange was reused.
+    const [a, b] = [sentTo(t, 47615, 'pair_share')[0], sentTo(t, 47617, 'pair_share')[0]];
+    expect(a?.type === 'pair_share' && b?.type === 'pair_share' && a.share !== b.share).toBe(true);
+    const [na, nb] = [sentTo(t, 47615, 'pair')[0], sentTo(t, 47617, 'pair')[0]];
+    expect(na?.type === 'pair' && nb?.type === 'pair' && na.nonce !== nb.nonce).toBe(true);
     t.link.dispose();
   });
 
-  it('takes no token from a paired message with a wrong proof', async () => {
-    const t = await setup({ paired: false });
-    const e = t.net.engine(47615, { code: '123456' });
-    e.tamper = (a) => (a['type'] === 'paired' ? { ...a, proof: encodeB64(randomNonce()) } : a);
-    const result = t.link.pair('123456');
+  it('a program that answers the challenge and a share but cannot confirm gets one guess and no key', async () => {
+    const t = setup({ paired: false });
+    const seen = impostor(t, 47615, '000000');
+    const r = t.link.pair('123456');
     await settle();
-    await expect(result).resolves.toMatchObject({ ok: false, reason: 'pairing_closed' });
+    await expect(r).resolves.toMatchObject({
+      ok: false,
+      reason: 'incomplete',
+      message: 'Pairing did not complete. Start a new code in the Galamay app.',
+    });
     expect(t.pairing.saves).toBe(0);
     expect(t.pairing.stored).toEqual({ kind: 'none' });
-    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_proof']);
+    // One exchange on that port, no second try with the same code.
+    expect(t.net.on(47615)).toHaveLength(1);
+    expect(sentTo(t, 47615, 'pair_share')).toHaveLength(1);
+    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_share', 'pair_confirm']);
+    expect(t.net.on(47615)[0]?.closed).toBe(true);
+    // The tag it got answers exactly one question: was its guess the code? It was not.
+    expect(seen.tags).toEqual([{ tag: expect.any(String) as string, rightForGuess: false }]);
+    expect(t.statuses.at(-1)).toMatchObject({ kind: 'pairing_failed', reason: 'incomplete' });
   });
 
-  it('a replayed paired message from an earlier pairing is refused', async () => {
-    const t = await setup({ paired: false });
+  it('a program that guessed the code would pass its one check, which is why it gets only one', async () => {
+    const t = setup({ paired: false });
+    const seen = impostor(t, 47615, '123456');
+    const r = t.link.pair('123456');
+    await settle();
+    // The program's tag is right, so the extension pairs with it: the price of a correct guess, 1 in 10^6.
+    await expect(r).resolves.toEqual({ ok: true });
+    expect(seen.tags.map((s) => s.rightForGuess)).toEqual([true]);
+    t.link.dispose();
+  });
+
+  it('refuses its own share sent back, and its own nonce sent back, before sending any tag', async () => {
+    for (const trick of ['share', 'nonce'] as const) {
+      const t = setup({ paired: false });
+      const e = t.net.engine(47615, { code: '123456' });
+      e.tamper = (a, to) => {
+        if (trick === 'share' && to.type === 'pair_share') return { type: 'pair_reply', re: to.id, share: to.share };
+        if (trick === 'nonce' && to.type === 'pair') return { type: 'pair_challenge', re: to.id, nonce: to.nonce };
+        return a;
+      };
+      const r = t.link.pair('123456');
+      await settle();
+      await expect(r, trick).resolves.toMatchObject({ ok: false });
+      expect(sentTo(t, 47615, 'pair_confirm'), trick).toHaveLength(0);
+      expect(t.net.on(47615)[0]?.closed, trick).toBe(true);
+      expect(t.pairing.saves, trick).toBe(0);
+      if (trick === 'nonce') expect(sentTo(t, 47615, 'pair_share')).toHaveLength(0);
+    }
+  });
+
+  it('refuses invalid, non-canonical and identity shares without sending a tag', async () => {
+    const refused = [
+      'A'.repeat(43), // the identity
+      '_________________________________________38', // a field element above p
+      'wL8rG8GQqV9FdJYJt6TUlgWz8zPif4EGou2UOXcVAY4', // the high bit set
+      'KzxrjE84AOeu9oZAJbTteb1ZkRfkJ8Qb1H2T1lS0pRw', // not a valid point
+    ];
+    for (const share of refused) {
+      const t = setup({ paired: false });
+      const e = t.net.engine(47615, { code: '123456' });
+      e.tamper = (a) => (a['type'] === 'pair_reply' ? { ...a, share } : a);
+      const r = t.link.pair('123456');
+      await settle();
+      await expect(r, share).resolves.toMatchObject({ ok: false, reason: 'incomplete' });
+      expect(types(t.net.on(47615)[0]), share).toEqual(['pair', 'pair_share']);
+      expect(t.net.on(47615)[0]?.closed, share).toBe(true);
+      expect(t.pairing.saves, share).toBe(0);
+    }
+  });
+
+  it('keeps nothing from a paired message with a wrong tag', async () => {
+    const t = setup({ paired: false });
+    const e = t.net.engine(47615, { code: '123456' });
+    e.tamper = (a) => (a['type'] === 'paired' ? { ...a, confirm: encodeB64(crypto.getRandomValues(new Uint8Array(64))) } : a);
+    const result = t.link.pair('123456');
+    await settle();
+    await expect(result).resolves.toMatchObject({ ok: false, reason: 'incomplete' });
+    expect(t.pairing.saves).toBe(0);
+    expect(t.pairing.stored).toEqual({ kind: 'none' });
+    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_share', 'pair_confirm']);
+    // No hello: the session never starts on an exchange that did not end with a right tag.
+    expect(sentTo(t, 47615, 'hello')).toHaveLength(0);
+  });
+
+  it('refuses a replay of a recorded exchange', async () => {
+    const t = setup({ paired: false });
     const real = t.net.engine(47615, { code: '123456' });
-    let recorded: Record<string, unknown> | null = null;
+    const recorded: Record<string, Record<string, unknown>> = {};
     real.tamper = (a) => {
-      if (a['type'] === 'paired') recorded = a;
+      recorded[String(a['type'])] = a;
       return a;
     };
-    await settle();
     void t.link.pair('123456');
     await settle();
-    expect(recorded).not.toBeNull();
+    expect(Object.keys(recorded)).toEqual(expect.arrayContaining(['pair_challenge', 'pair_reply', 'paired']));
     const before = t.pairing.hex();
-    // An impostor with a code "open" that answers with the recorded message.
-    const imp = t.net.engine(47615, { code: '123456' });
-    imp.tamper = (a, to) => (a['type'] === 'paired' && recorded ? { ...recorded, re: to.id } : a);
-    const second = t.link.pair('123456');
-    await settle();
-    await expect(second).resolves.toMatchObject({ ok: false });
-    expect(t.pairing.hex()).toBe(before);
     t.link.dispose();
+    // A program on the same port that sends the recorded answers again, in order.
+    const t2 = setup({ paired: false });
+    t2.pairing.stored = t.pairing.stored;
+    const replayer = t2.net.engine(47615, { code: null });
+    replayer.tamper = (_a, to) => {
+      const kind = to.type === 'pair' ? 'pair_challenge' : to.type === 'pair_share' ? 'pair_reply' : to.type === 'pair_confirm' ? 'paired' : '';
+      const r = recorded[kind];
+      return r ? { ...r, re: to.id } : null;
+    };
+    const second = t2.link.pair('123456');
+    await settle();
+    await expect(second).resolves.toMatchObject({ ok: false, reason: 'incomplete' });
+    expect(t2.pairing.hex()).toBe(before);
+    expect(t2.pairing.saves).toBe(0);
+    expect(sentTo(t2, 47615, 'hello')).toHaveLength(0);
+    t2.link.dispose();
+  });
+
+  it('moves past a busy engine, and says the app is busy when no port works', async () => {
+    const t = setup({ paired: false });
+    t.net.engine(47615, { busy: true, code: '123456' });
+    t.net.engine(47616, { code: '123456' });
+    const ok = t.link.pair('123456');
+    await settle();
+    await expect(ok).resolves.toEqual({ ok: true });
+    expect(types(t.net.on(47615)[0])).toEqual(['pair']);
+    expect(t.net.on(47615)[0]?.closed).toBe(true);
+    t.link.dispose();
+
+    const u = setup({ paired: false });
+    const flooded = u.net.engine(47615, { busy: true, code: '123456' });
+    const r = u.link.pair('123456');
+    await settle();
+    await expect(r).resolves.toMatchObject({ ok: false, reason: 'busy', message: 'The Galamay app is busy.' });
+    expect(flooded.attempts).toBe(0);
+  });
+
+  it('a connection closed in the middle of the exchange leaks nothing the next port could use', async () => {
+    const t = setup({ paired: false });
+    // The reviewer's case: the engine's connection is cut right after the share arrives ...
+    const evicted = t.net.engine(47615, { code: '123456' });
+    evicted.tamper = (a, to, s) => {
+      if (to.type === 'pair_share') {
+        s.drop();
+        return null;
+      }
+      return a;
+    };
+    // ... and a program waits on the next port, posing as an engine with pairing open.
+    const seen = impostor(t, 47616, '000000');
+    const r = t.link.pair('123456');
+    await settle();
+    await expect(r).resolves.toMatchObject({ ok: false, reason: 'incomplete' });
+    // The cut exchange: no tag was ever sent on it, and it was not tried again.
+    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_share']);
+    expect(t.net.on(47615)).toHaveLength(1);
+    // The next port got its own nonce and share, nothing of the cut exchange, and a tag only after its own share.
+    const cut = t.net.on(47615)[0]?.raw.join('\n') ?? '';
+    const next = t.net.on(47616)[0];
+    expect(types(next)).toEqual(['pair', 'pair_share', 'pair_confirm']);
+    for (const m of next?.sent ?? []) {
+      for (const value of Object.values(m)) {
+        if (typeof value === 'string' && value.length >= 43) expect(cut).not.toContain(value);
+      }
+    }
+    // What the program learnt answers only whether its own guess was the code.
+    expect(seen.tags.map((s) => s.rightForGuess)).toEqual([false]);
+    expect(t.pairing.saves).toBe(0);
   });
 
   it('reports a code that was not accepted, then that no app is waiting', async () => {
-    const t = await setup({ paired: false });
-    t.net.engine(47615, { code: '111111' });
+    const t = setup({ paired: false });
+    const e = t.net.engine(47615, { code: '111111' });
     for (let i = 0; i < 5; i++) {
       const r = t.link.pair('222222');
       await settle();
+      // The fifth answer is `pairing_closed` after a tag: still a refused code (section 2).
       await expect(r).resolves.toMatchObject({ ok: false, reason: 'bad_code' });
     }
+    expect(e.attempts).toBe(5);
+    expect(e.code).toBeNull();
     const last = t.link.pair('111111');
     await settle();
     await expect(last).resolves.toMatchObject({ ok: false, reason: 'pairing_closed' });
@@ -818,22 +1041,23 @@ describe('pairing', () => {
   });
 
   it('says Galamay needs an update when only an engine of another version answered', async () => {
-    const t = await setup({ paired: false });
-    t.net.engine(47615, { code: '123456', version: 1 });
+    const t = setup({ paired: false });
+    t.net.engine(47615, { code: '123456', version: 2 });
     const r = t.link.pair('123456');
     await settle();
     await expect(r).resolves.toMatchObject({ ok: false, reason: 'needs_update' });
+    expect(sentTo(t, 47615, 'pair_share')).toHaveLength(0);
   });
 
   it('reports that no app answered', async () => {
-    const t = await setup({ paired: false });
+    const t = setup({ paired: false });
     const r = t.link.pair('123456');
     await settle();
     await expect(r).resolves.toMatchObject({ ok: false, reason: 'app_not_running' });
   });
 
   it('keeps an earlier pairing when a new one fails, and goes back to its engine', async () => {
-    const t = await setup({ random: () => 0 });
+    const t = setup({ random: () => 0 });
     t.net.engine(47616, { key: t.key });
     const r = t.link.pair('123456');
     await settle();
@@ -845,27 +1069,41 @@ describe('pairing', () => {
     t.link.dispose();
   });
 
-  it('a worker restart in the middle of pairing leaves the stored pairing as it was', async () => {
-    const t = await setup();
-    const e = t.net.engine(47615, { code: '123456' });
-    e.tamper = (a) => (a['type'] === 'paired' ? null : a);
-    void t.link.pair('123456');
-    await settle();
-    expect(types(t.net.sockets[0])).toEqual(['pair', 'pair_proof']);
-    t.link.dispose();
-    expect(t.pairing.hex()).toBe(toHex(t.key));
-    expect(t.pairing.saves).toBe(0);
+  it('a worker restart in the middle of the exchange stores nothing and does not try the code again', async () => {
+    for (const held of ['pair_reply', 'paired'] as const) {
+      for (const paired of [false, true]) {
+        const t = setup({ paired });
+        const e = t.net.engine(47615, { code: '123456' });
+        e.tamper = (a) => (a['type'] === held ? null : a);
+        void t.link.pair('123456');
+        await settle();
+        const sent = held === 'pair_reply' ? ['pair', 'pair_share'] : ['pair', 'pair_share', 'pair_confirm'];
+        expect(types(t.net.sockets[0])).toEqual(sent);
+        // The browser stops the worker: the client, its socket and the exchange are gone.
+        t.link.dispose();
+        expect(t.pairing.saves).toBe(0);
+        expect(t.pairing.hex()).toBe(paired ? toHex(t.key) : null);
+        // The new worker knows no code: it never sends another share for it.
+        const again = new LinkClient({ createSocket: t.net.create, pairing: t.pairing, extVersion: '0.1.0', origin: ORIGIN, random: () => 0.5 });
+        void again.ensureConnected();
+        await settle();
+        expect(t.net.sockets.flatMap((s) => s.sent).filter((m) => m.type === 'pair_share')).toHaveLength(1);
+        expect(e.attempts).toBe(1);
+        if (!paired) expect(again.status).toEqual({ kind: 'not_paired' });
+        again.dispose();
+      }
+    }
   });
 
   it('rejects a code that is not six digits without connecting', async () => {
-    const t = await setup({ paired: false });
+    const t = setup({ paired: false });
     await expect(t.link.pair('12345')).resolves.toMatchObject({ ok: false, reason: 'bad_code' });
     await expect(t.link.pair('12345a')).resolves.toMatchObject({ ok: false, reason: 'bad_code' });
     expect(t.net.sockets).toHaveLength(0);
   });
 
   it("only the user's unpair forgets the pairing", async () => {
-    const t = await setup();
+    const t = setup();
     t.net.engine(47615, { key: t.key });
     void t.link.ensureConnected();
     await settle();

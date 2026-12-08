@@ -163,4 +163,41 @@ test.describe('link version 2', () => {
     await panel.waitForTimeout(300);
     await expect(panel.getByTestId('task-error')).toHaveCount(0);
   });
+
+  test('a card that lists its paths shows them with backslashes in its summary; the task memory is only a fallback', async ({ context, extensionId, engine }) => {
+    engine.pathStyle = 'windows';
+    await pair(context, extensionId, engine);
+    const { tab } = await openChat(context, engine);
+    const panel = await openPanel(context, extensionId, tab);
+    engine.send({ type: 'task_state', tab, task: 'cp', state: 'running' });
+    // The task memory knows C:/Old/x.txt from an earlier request.
+    engine.send({ type: 'approval', tab, task: 'cp', calls: [write('c0', 'C:/Old/x.txt')] });
+    await expect(panel.getByTestId('approval-call')).toHaveCount(1);
+    const card = (id: string, summary: string, paths?: string[]): Record<string, unknown> => ({
+      id,
+      call_id: id,
+      tool: 'fs.move',
+      summary,
+      status: 'done',
+      reversible: true,
+      ...(paths ? { paths } : {}),
+    });
+    engine.send({
+      type: 'cards',
+      tab,
+      task: 'cp',
+      cards: [
+        card('c1', 'Moved C:/Users/me/a.txt to C:/Users/me/b.txt (read/write), not C:/Old/x.txt', ['C:/Users/me/a.txt', 'C:/Users/me/b.txt']),
+        card('c2', 'Looked at C:/Old/x.txt'),
+      ],
+    });
+    const first = panel.locator('[data-card-id="c1"]');
+    const second = panel.locator('[data-card-id="c2"]');
+    // The card's own paths: exactly those, never a path only the task memory knows.
+    await expect(first.getByTestId('card-summary')).toHaveText('Moved C:\\Users\\me\\a.txt to C:\\Users\\me\\b.txt (read/write), not C:/Old/x.txt');
+    await expect(first).toHaveAttribute('data-paths-from', 'card');
+    // No paths on the card yet: the task memory is used.
+    await expect(second.getByTestId('card-summary')).toHaveText('Looked at C:\\Old\\x.txt');
+    await expect(second).toHaveAttribute('data-paths-from', 'task');
+  });
 });

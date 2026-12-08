@@ -19,18 +19,24 @@ export interface Piece {
 export const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
 /**
- * Never shown as themselves in a path or name: controls (line breaks
- * included), format characters (direction controls, zero-width characters,
- * the byte order mark, soft hyphen, tags), line and paragraph separators, and
- * blank-looking letters.
+ * Never shown as themselves, whatever the text (protocol section 7 item 11,
+ * the same set the node and the engine escape): controls (Cc), format
+ * characters (Cf: direction controls, zero-width space, non-joiner and
+ * joiner, word joiner, the byte order mark, soft hyphen, tags), line and
+ * paragraph separators, the blank-looking letters U+115F, U+1160, U+3164,
+ * U+FFA0 and U+2800, and an unpaired surrogate (Cs), which is no character
+ * at all. In prose, line breaks and tabs are kept for layout and handled
+ * apart.
  */
-const PATH_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
 
-/** Never shown as themselves in prose; line breaks and tabs are handled apart. */
-const PROSE_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}]/u;
-
-/** What the engine writes as an escape in its own text (protocol section 7 item 11). */
-const ENGINE_HIDDEN = /[\p{Cc}\u{202A}-\u{202E}\u{2066}-\u{2069}\u{200E}\u{200F}\u{061C}]/u;
+/**
+ * What the engine and the node write as an escape in their own text
+ * (section 7 item 11): everything in `HIDDEN`, a combining mark (the fourth
+ * or later in a row), and a part of a name that is not valid Unicode, from
+ * `\u{D800}` to `\u{DFFF}`.
+ */
+const ENGINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
 
 /** An escape as the engine writes it. */
 const ENGINE_ESCAPE = /(\\u\{[0-9A-Fa-f]{1,6}\})/;
@@ -49,7 +55,8 @@ const MAX_MARKS = 3;
 function engineEscaped(token: string): string | null {
   const cp = Number.parseInt(token.slice(3, -1), 16);
   if (!Number.isInteger(cp) || cp > 0x10ffff) return null;
-  const c = String.fromCodePoint(cp);
+  // A code from D800 to DFFF is a part of a name that is not valid Unicode; it is kept as that code unit.
+  const c = cp >= 0xd800 && cp <= 0xdfff ? String.fromCharCode(cp) : String.fromCodePoint(cp);
   return c === '\\' || ENGINE_HIDDEN.test(c) ? c : null;
 }
 
@@ -109,7 +116,6 @@ type Mode = 'path' | 'prose' | 'raw';
  * of them) become escape pieces; everything else stays as written.
  */
 function units(s: string, mode: Mode): Piece[] {
-  const hidden = mode === 'path' ? PATH_HIDDEN : PROSE_HIDDEN;
   const out: Piece[] = [];
   let marks = 0;
   const push = (c: string, fromEngine: boolean): void => {
@@ -119,13 +125,7 @@ function units(s: string, mode: Mode): Piece[] {
       return;
     }
     if (mode === 'prose' && c === '\r' && !fromEngine) return;
-    // Ordinary text in several scripts needs the zero-width joiner and
-    // non-joiner; prose keeps them. Paths and the raw view show them.
-    if (mode === 'prose' && (c === '\u{200D}' || c === '\u{200C}') && !fromEngine) {
-      out.push({ text: c, escape: false });
-      return;
-    }
-    if (fromEngine || hidden.test(c)) {
+    if (fromEngine || HIDDEN.test(c)) {
       marks = 0;
       out.push({ text: hex(c), escape: true });
     } else if (MARK.test(c)) {
@@ -146,9 +146,9 @@ function units(s: string, mode: Mode): Piece[] {
 
 /**
  * Prose from the AI, the engine or the user (a summary, a reason, an error).
- * Line breaks and tabs stay, carriage returns go, other controls, direction
- * controls and format characters become escapes, except the zero-width
- * joiner and non-joiner. A run of empty lines becomes one.
+ * Line breaks and tabs stay, carriage returns go, every other hidden
+ * character becomes an escape (the zero-width joiner and non-joiner too, as
+ * the engine writes them). A run of empty lines becomes one.
  */
 export function proseParts(s: string): Piece[] {
   const tidy = s.replace(/\r\n?/g, '\n').replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
@@ -230,8 +230,13 @@ export function displayPath(p: string, max = Number.POSITIVE_INFINITY): ShownPat
 /** The node's note at the end of a shortened path, for example "(shortened: 32,000 characters in full)". */
 const SHORTENED_NOTE = / \(shortened: [0-9][0-9,]* characters in full\)$/;
 
-/** The engine's escapes, for finding a raw path as the engine quotes it. */
-const ENGINE_HIDDEN_ALL = new RegExp(ENGINE_HIDDEN.source, 'gu');
+/**
+ * A raw path as the engine quotes it in its text: every hidden character, a
+ * fourth combining mark in a row and a backslash before `u{` as escapes.
+ */
+function engineQuoted(p: string): string {
+  return piecesText(units(p, 'path'));
+}
 
 /**
  * Text the engine wrote (a summary, a reason, a step note, an error) with
@@ -249,7 +254,7 @@ export function nativePathsIn(text: string, paths: readonly (string | null | und
     const noted = SHORTENED_NOTE.exec(p);
     for (const form of new Set([p, noted ? p.slice(0, noted.index) : p])) {
       forms.add(form);
-      forms.add(form.replace(ENGINE_HIDDEN_ALL, hex));
+      forms.add(engineQuoted(form));
     }
   }
   let out = text;

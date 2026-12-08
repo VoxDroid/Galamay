@@ -74,6 +74,13 @@ importers:
         version: 8.23.1
 
   apps/extension:
+    dependencies:
+      '@noble/curves':
+        specifier: 2.5.0
+        version: 2.5.0
+      '@noble/hashes':
+        specifier: 2.5.0
+        version: 2.5.0
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1

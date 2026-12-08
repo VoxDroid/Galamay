@@ -235,10 +235,13 @@ describe('panel text helpers', () => {
     expect(linkStatusText({ kind: 'disconnected', retryInMs: 500, found: 'needs_update' })).toContain('needs an update');
     expect(linkStatusText({ kind: 'old_pairing' })).toContain('Pair this browser with the app again');
     expect(linkStatusText({ kind: 'pairing_failed', reason: 'bad_code', message: '' })).toContain('code was not accepted');
-    for (const r of ['bad_code', 'pairing_closed', 'app_not_running', 'needs_update', 'interrupted']) {
+    for (const r of ['bad_code', 'incomplete', 'busy', 'pairing_closed', 'app_not_running', 'needs_update', 'interrupted']) {
       expect(pairFailureText(r, 'not this')).not.toBe('not this');
     }
     expect(pairFailureText('pairing_closed', '')).toContain('Start pairing again');
+    // A pairing that did not complete may have used up the code: a new one is needed.
+    expect(pairFailureText('incomplete', '')).toContain('Start a new code in the Galamay app');
+    expect(pairFailureText('busy', '')).toContain('the Galamay app is busy');
     expect(pairFailureText('error', 'engine says no')).toBe('engine says no');
   });
 });

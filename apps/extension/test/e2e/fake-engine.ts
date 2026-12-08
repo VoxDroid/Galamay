@@ -1,15 +1,19 @@
 /**
  * A fake Galamay engine for end-to-end tests: a WebSocket server that follows
- * docs/protocol.md section 2 (path, Host and Origin checks, frame limits, and
- * the pairing and session exchanges with real keys and proofs) and records
- * everything the extension sends. Tests drive the rest of the conversation
- * by hand.
+ * docs/protocol.md section 2 (path, Host and Origin checks, frame limits, the
+ * pairing exchange by CPace with attempts counted and a rate limit, and the
+ * session exchange with real keys and proofs) and records everything the
+ * extension sends. Tests drive the rest of the conversation by hand.
  *
- * The keys and proofs here are computed with node:crypto, apart from the
- * extension's own code, so a mistake on one side does not hide on the other.
+ * The engine's side of CPace is written here from the spec, apart from the
+ * extension's own code (src/shared/cpace.ts): hashes and HMAC come from
+ * node:crypto, and only the group operations from @noble/curves. So a
+ * mistake in the extension's encoding does not hide on this side.
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { ristretto255, ristretto255_hasher } from '@noble/curves/ed25519.js';
+import { bytesToNumberLE } from '@noble/curves/utils.js';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { MAX_FRAME_BYTES } from '../../src/shared/protocol.ts';
@@ -25,8 +29,6 @@ export interface UpgradeAttempt {
 
 type Waiter = { pred: (m: ExtensionMessage) => boolean; resolve: (m: ExtensionMessage) => void };
 
-const labelled = (label: string, value: string): Buffer =>
-  createHash('sha256').update(Buffer.concat([Buffer.from(label, 'ascii'), Buffer.from([0]), Buffer.from(value, 'ascii')])).digest();
 
 /** Section 2: HMAC-SHA-256 over label, zero byte, port (2 bytes), Ne, Ng. */
 function makeProof(key: Buffer, label: string, port: number, ne: Buffer, ng: Buffer): Buffer {
@@ -35,14 +37,78 @@ function makeProof(key: Buffer, label: string, port: number, ne: Buffer, ng: Buf
   return createHmac('sha256', key).update(Buffer.concat([Buffer.from(label, 'ascii'), Buffer.from([0]), p, ne, ng])).digest();
 }
 
-function fromB64(s: string): Buffer | null {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(s)) return null;
+/** Canonical base64url without padding of exactly `n` bytes, or null. */
+function fromB64(s: string, n = 32): Buffer | null {
+  if (!new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((n * 8) / 6)}}$`).test(s)) return null;
   const b = Buffer.from(s, 'base64url');
-  return b.length === 32 && b.toString('base64url') === s ? b : null;
+  return b.length === n && b.toString('base64url') === s ? b : null;
 }
 
-export const linkKeyOf = (token: string): Buffer => labelled('galamay link key v2', token);
-const codeKeyOf = (code: string): Buffer => labelled('galamay pairing code v2', code);
+// ---- CPace, the engine's side (section 2, "Pairing") ------------------------
+
+const ascii = (s: string): Buffer => Buffer.from(s, 'ascii');
+const sha512 = (b: Buffer): Buffer => createHash('sha512').update(b).digest();
+
+/** `lv(x)`: unsigned LEB128 length, then x. */
+function lv(x: Buffer): Buffer {
+  const head: number[] = [];
+  let n = x.length;
+  do {
+    const low = n & 0x7f;
+    n >>>= 7;
+    head.push(n > 0 ? low | 0x80 : low);
+  } while (n > 0);
+  return Buffer.concat([Buffer.from(head), x]);
+}
+const lvCat = (...parts: Buffer[]): Buffer => Buffer.concat(parts.map(lv));
+
+/** One engine side of one pairing exchange. */
+interface EngineExchange {
+  y: bigint;
+  yb: Buffer;
+  sid: Buffer;
+}
+
+function startExchange(code: string, origin: string, port: number, ne: Buffer, ng: Buffer): EngineExchange {
+  const p = Buffer.alloc(2);
+  p.writeUInt16BE(port);
+  const ci = lvCat(ascii('galamay pairing v3'), ascii('extension'), ascii(origin), ascii('engine'), p);
+  const sid = Buffer.concat([ne, ng]);
+  const dsi = ascii('CPaceRistretto255');
+  const prs = ascii(code);
+  // len_zpad = 128 - len(lv(PRS)) - len(lv(DSI)) - 1; both lengths are under 128, so each prefix is one byte.
+  const zpad = Buffer.alloc(Math.max(0, 128 - (1 + prs.length) - (1 + dsi.length) - 1));
+  if (!ristretto255_hasher.deriveToCurve) throw new Error('no element derivation');
+  const g = ristretto255_hasher.deriveToCurve(sha512(lvCat(dsi, prs, zpad, ci, sid)));
+  let y = 0n;
+  while (y === 0n) y = ristretto255.Point.Fn.create(bytesToNumberLE(randomBytes(64)));
+  return { y, yb: Buffer.from(g.multiply(y).toBytes()), sid };
+}
+
+/** Takes the extension's share: null when it must be refused (section 2, step 4). */
+function finishExchange(x: EngineExchange, share: string): { ta: Buffer; tb: Buffer; linkKey: Buffer } | null {
+  const ya = fromB64(share);
+  if (!ya || ya.equals(x.yb)) return null;
+  let point;
+  try {
+    point = ristretto255.Point.fromBytes(ya);
+  } catch {
+    return null;
+  }
+  if (point.is0()) return null;
+  const k = point.multiply(x.y);
+  if (k.is0()) return null;
+  const aIn = lvCat(ya, ascii('extension'));
+  const bIn = lvCat(x.yb, ascii('engine'));
+  const transcript = Buffer.concat([aIn, bIn]);
+  const isk = sha512(Buffer.concat([lvCat(ascii('CPaceRistretto255_ISK'), x.sid, Buffer.from(k.toBytes())), transcript]));
+  const macKey = sha512(Buffer.concat([ascii('CPaceMac'), x.sid, isk]));
+  return {
+    ta: createHmac('sha512', macKey).update(aIn).digest(),
+    tb: createHmac('sha512', macKey).update(bIn).digest(),
+    linkKey: sha512(lvCat(ascii('galamay link key v3'), isk, transcript)).subarray(0, 32),
+  };
+}
 
 /** A stable preview token for a call preview, as the engine makes one from what the user sees. */
 export function previewOf(task: string, call: Record<string, unknown>): string {
@@ -63,14 +129,24 @@ export class FakeEngine {
   autoInstructions: string | null = null;
   /** While true, a right `prove` gets no answer: the session exchange stays open. */
   holdWelcome = false;
-  /** Every token this engine handed out, to check none was sent back. */
-  readonly tokens: string[] = [];
+  /** While true, every `pair` is answered `busy`, as when the engine is flooded. */
+  forceBusy = false;
+  /** While true, the connection is cut right after a `pair_share` is read (and counted). */
+  dropOnShare = false;
+  /** Attempts started against the open code: counted when `pair_share` is read. */
+  codeAttempts = 0;
+  /** What the engine did with each `pair_share` and `pair_confirm`, in order, for assertions. */
+  readonly pairLog: string[] = [];
 
   private http: Server | null = null;
   private wss: WebSocketServer | null = null;
   private client: WebSocket | null = null;
   private code: string | null = null;
-  private codeAttempts = 0;
+  /** Increases with each new code, so an exchange can tell that its code was replaced. */
+  private codeGeneration = 0;
+  /** Section 2: `pair` at most 10 per second after a burst of 20. */
+  private pairTokens = 20;
+  private pairRefilled = Date.now();
   private linkKey: Buffer | null = null;
   private pairedOrigin: string | null = null;
   private nextId = 1;
@@ -116,11 +192,32 @@ export class FakeEngine {
     return this.linkKey !== null;
   }
 
+  /** The link key this engine stored, as hex, or null. */
+  get linkKeyHex(): string | null {
+    return this.linkKey?.toString('hex') ?? null;
+  }
+
+  /** Whether a code is open. */
+  get pairingOpen(): boolean {
+    return this.code !== null;
+  }
+
   /** Starts pairing as the desktop app would: a code valid for one use. */
   openPairing(code = String(100000 + Math.floor(Math.random() * 900000))): string {
     this.code = code;
+    this.codeGeneration++;
     this.codeAttempts = 0;
     return code;
+  }
+
+  /** Takes one `pair` from the rate limit; false when the engine is over it. */
+  private takePair(): boolean {
+    const now = Date.now();
+    this.pairTokens = Math.min(20, this.pairTokens + ((now - this.pairRefilled) / 1000) * 10);
+    this.pairRefilled = now;
+    if (this.forceBusy || this.pairTokens < 1) return false;
+    this.pairTokens -= 1;
+    return true;
   }
 
   /**
@@ -144,7 +241,7 @@ export class FakeEngine {
       this.open.set(task, open);
       body = { ...msg, calls };
     }
-    this.sendRaw(JSON.stringify({ v: 2, id, ...body }));
+    this.sendRaw(JSON.stringify({ v: 3, id, ...body }));
     return id;
   }
 
@@ -216,11 +313,14 @@ export class FakeEngine {
 
   private accept(ws: WebSocket, origin: string): void {
     let session = false;
-    // The exchange this connection is in, and its nonces.
-    let pairing: { ne: Buffer; ng: Buffer } | null = null;
+    // The exchange this connection is in, and its nonces. One pair exchange per connection.
+    let pairing: { ne: Buffer; ng: Buffer; generation: number } | null = null;
+    let exchange: (EngineExchange & { generation: number }) | null = null;
+    let keys: { ta: Buffer; tb: Buffer; linkKey: Buffer; generation: number } | null = null;
+    let pairedOnce = false;
     let hello: { ne: Buffer; ng: Buffer } | null = null;
     const raw = (m: Record<string, unknown>): void => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ v: 2, id: `e${this.nextId++}`, ...m }));
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ v: 3, id: `e${this.nextId++}`, ...m }));
     };
     const close = (code: number): void => {
       this.closes.push(code);
@@ -244,14 +344,29 @@ export class FakeEngine {
       const obj = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
       const id = typeof obj['id'] === 'string' ? obj['id'] : undefined;
       const type = obj['type'];
-      if (obj['v'] !== 2) {
-        error(id, 'bad_version', 'v must be 2');
+      if (obj['v'] !== 3) {
+        error(id, 'bad_version', 'v must be 3');
         if (!session) close(1008);
         return;
       }
       const r = validateExtensionMessage(value);
       if (!r.ok) {
-        const known = ['pair', 'pair_proof', 'hello', 'prove', 'chat_ready', 'chat_closed', 'user_message', 'assistant_done', 'delivery', 'decision', 'stop', 'undo', 'ping'];
+        const known = [
+          'pair',
+          'pair_share',
+          'pair_confirm',
+          'hello',
+          'prove',
+          'chat_ready',
+          'chat_closed',
+          'user_message',
+          'assistant_done',
+          'delivery',
+          'decision',
+          'stop',
+          'undo',
+          'ping',
+        ];
         error(id, typeof type === 'string' && !known.includes(type) ? 'unknown_type' : 'bad_message', r.error);
         if (!session) close(1008);
         return;
@@ -265,45 +380,86 @@ export class FakeEngine {
         }
       }
       // Before welcome only the exchanges and ping, each at its place.
-      if (!session && !['pair', 'pair_proof', 'hello', 'prove', 'ping'].includes(m.type)) return close(1008);
+      if (!session && !['pair', 'pair_share', 'pair_confirm', 'hello', 'prove', 'ping'].includes(m.type)) return close(1008);
       switch (m.type) {
         case 'ping':
           raw({ type: 'pong', re: m.id });
           return;
         case 'pair': {
-          pairing = null;
+          if (pairedOnce || pairing || exchange || keys) return close(1008);
+          if (!this.takePair()) {
+            error(m.id, 'busy', 'Too many pairing requests.');
+            close(1013);
+            return;
+          }
           if (this.code === null) return error(m.id, 'pairing_closed', 'No pairing is open.');
           const ne = fromB64(m.nonce);
           if (!ne) return error(m.id, 'bad_message', 'nonce');
-          pairing = { ne, ng: randomBytes(32) };
+          pairing = { ne, ng: randomBytes(32), generation: this.codeGeneration };
           raw({ type: 'pair_challenge', re: m.id, nonce: pairing.ng.toString('base64url') });
           return;
         }
-        case 'pair_proof': {
+        case 'pair_share': {
           const p = pairing;
           pairing = null;
           if (!p) return close(1008);
-          if (this.code === null) return error(m.id, 'pairing_closed', 'No pairing is open.');
-          const c = codeKeyOf(this.code);
-          const want = makeProof(c, 'galamay pair extension v2', this.port, p.ne, p.ng);
-          const got = fromB64(m.proof);
-          if (!got || !timingSafeEqual(got, want)) {
-            this.codeAttempts++;
-            if (this.codeAttempts >= 5) {
-              this.code = null;
-              return error(m.id, 'pairing_closed', 'Too many wrong codes.');
-            }
-            return error(m.id, 'bad_code', 'Wrong code.');
+          pairedOnce = true;
+          // The attempt counts as soon as the share is read, before anything is computed.
+          if (this.code === null || p.generation !== this.codeGeneration || this.codeAttempts >= 5) {
+            this.pairLog.push('share: closed');
+            error(m.id, 'pairing_closed', 'No pairing is open.');
+            close(1008);
+            return;
           }
-          this.code = null;
-          const token = randomBytes(32).toString('base64url');
-          this.tokens.push(token);
-          this.linkKey = linkKeyOf(token);
-          this.pairedOrigin = origin;
-          raw({ type: 'paired', re: m.id, proof: makeProof(c, 'galamay pair engine v2', this.port, p.ne, p.ng).toString('base64url'), token });
+          this.codeAttempts++;
+          if (this.dropOnShare) {
+            this.pairLog.push('share: dropped');
+            ws.terminate();
+            return;
+          }
+          const x = startExchange(this.code, origin, this.port, p.ne, p.ng);
+          const k = finishExchange(x, m.share);
+          if (!k) {
+            this.pairLog.push('share: refused');
+            error(m.id, 'bad_message', 'The share was refused.');
+            close(1008);
+            return;
+          }
+          this.pairLog.push('share: taken');
+          exchange = { ...x, generation: p.generation };
+          keys = { ...k, generation: p.generation };
+          raw({ type: 'pair_reply', re: m.id, share: x.yb.toString('base64url') });
           return;
         }
-        case 'hello': {
+        case 'pair_confirm': {
+          const k = keys;
+          keys = null;
+          exchange = null;
+          if (!k) return close(1008);
+          if (this.code === null || k.generation !== this.codeGeneration) {
+            this.pairLog.push('confirm: closed');
+            error(m.id, 'pairing_closed', 'No pairing is open.');
+            close(1008);
+            return;
+          }
+          const got = fromB64(m.confirm, 64) ?? Buffer.alloc(64);
+          const right = timingSafeEqual(got, k.ta) && fromB64(m.confirm, 64) !== null;
+          if (!right) {
+            this.pairLog.push('confirm: wrong');
+            if (this.codeAttempts >= 5) {
+              this.code = null;
+              error(m.id, 'pairing_closed', 'Too many wrong codes.');
+            } else error(m.id, 'bad_code', 'Wrong code.');
+            close(1008);
+            return;
+          }
+          this.pairLog.push('confirm: right');
+          this.code = null;
+          this.linkKey = Buffer.from(k.linkKey);
+          this.pairedOrigin = origin;
+          raw({ type: 'paired', re: m.id, confirm: k.tb.toString('base64url') });
+          return;
+        }        case 'hello': {
           hello = null;
           if (this.linkKey === null) {
             error(m.id, 'not_paired', 'This app is not paired.');

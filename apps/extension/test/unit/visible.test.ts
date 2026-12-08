@@ -83,10 +83,49 @@ describe('raw text (View raw)', () => {
 });
 
 describe('prose (summaries, reasons, errors)', () => {
-  it('keeps the joiners ordinary text needs and escapes the rest', () => {
+  it('escapes every hidden character, the joiners included, as the engine does', () => {
     const p = proseParts(`Rename my invoice${RLO}gpj.exe and log\u{200B}s, \u{0928}\u{094D}\u{200D}`);
-    expect(escapes(p)).toEqual(['\\u{202E}', '\\u{200B}']);
-    expect(piecesText(p)).toContain('\u{200D}');
+    expect(escapes(p)).toEqual(['\\u{202E}', '\\u{200B}', '\\u{200D}']);
+    expect(piecesText(p)).not.toContain('\u{200D}');
+  });
+
+  it('is at least as wide as section 7 item 11 in text that did not come escaped', () => {
+    const own = [
+      '\u{0}', '\u{7F}', '\u{85}', '\u{AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{E0001}', '\u{E0041}',
+      '\u{2028}', '\u{2029}', '\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{2800}', '\u{061C}', '\u{2066}',
+    ];
+    for (const c of own) {
+      const want = `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+      expect(escapes(proseParts(`a${c}b`)), want).toEqual([want]);
+      expect(escapes(rawParts(`a${c}b`)), want).toEqual([want]);
+      expect(escapes(displayPath(`C:/a${c}b`).head), want).toEqual([want]);
+    }
+    // An unpaired surrogate is no character: shown as its code unit.
+    for (const [s, want] of [['a\u{D800}b', '\\u{D800}'], ['a\u{DFFF}b', '\\u{DFFF}'], ['\u{DC80}', '\\u{DC80}']] as const) {
+      expect(escapes(proseParts(s))).toEqual([want]);
+      expect(escapes(displayPath(s).head)).toEqual([want]);
+    }
+    // A pair stays one character.
+    expect(escapes(proseParts('a\u{1F600}b'))).toEqual([]);
+    // Three combining marks in a row stay; the fourth and later are escaped.
+    expect(escapes(proseParts(`e${'\u{0301}'.repeat(3)}`))).toEqual([]);
+    expect(escapes(proseParts(`e${'\u{0301}'.repeat(5)}`))).toEqual(['\\u{301}', '\\u{301}']);
+  });
+
+  it('marks every escape the engine writes (section 7 item 11) and no other', () => {
+    const written = [
+      '0', 'A', '7F', '85', 'AD', '200B', '200C', '200D', '200E', '202E', '2060', '2066', 'FEFF', 'E0001', 'E0041',
+      '2028', '2029', '115F', '1160', '3164', 'FFA0', '2800', '301', '20DD', 'D800', 'DBFF', 'DC00', 'DC80', 'DCFF', 'DFFF', '5C',
+    ];
+    for (const code of written) {
+      const p = proseParts(`name\\u{${code}}x`);
+      expect(escapes(p), code).toEqual([`\\u{${code}}`]);
+      expect(piecesText(p), code).toBe(`name\\u{${code}}x`);
+    }
+    // Codes the engine never writes as an escape: the text is not taken for one, its backslash is marked.
+    for (const code of ['41', '20', '1F600', '110000']) {
+      expect(escapes(proseParts(`name\\u{${code}}x`)), code).toEqual(['\\u{5C}']);
+    }
   });
 
   it('drops carriage returns, keeps paragraphs and squeezes runs of empty lines', () => {
@@ -202,6 +241,11 @@ describe('paths named in text the app wrote', () => {
       expect(piecesText(parts)).toBe('Create C:\\odd\\\\u{5C}u{41}.txt');
       // The raw path holds a direction change; the text quotes it as an escape.
       expect(nativePathsIn('Move C:/x/a\\u{202E}b.txt away', [`C:/x/a${RLO}b.txt`])).toBe('Move C:\\x\\a\\u{202E}b.txt away');
+      // The same for the wider set: a blank-looking letter, a fourth combining mark, an unpaired surrogate.
+      const odd = `C:/x/a\u{2800}e${'\u{0301}'.repeat(4)}\u{D800}.txt`;
+      expect(nativePathsIn(`Move C:/x/a\\u{2800}e${'\u{0301}'.repeat(3)}\\u{301}\\u{D800}.txt away`, [odd])).toBe(
+        `Move C:\\x\\a\\u{2800}e${'\u{0301}'.repeat(3)}\\u{301}\\u{D800}.txt away`,
+      );
     } finally {
       setPathStyle('posix');
     }

@@ -12,15 +12,20 @@
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
 
-  /** `paths`: the paths the app named for this task, shown with the system's separators where the card names them. */
+  /**
+   * `paths`: the paths the app named for this task. They are used only when
+   * the card does not list its own (`card.paths`, section 3), to show the
+   * paths its summary and notes name with the system's separators.
+   */
   let { card, paths = [] }: { card: Card; paths?: readonly string[] } = $props();
 
+  const named = $derived(card.paths !== undefined && card.paths.length > 0 ? card.paths : paths);
   const look = $derived(CARD_LOOK[card.status]);
   const tool = $derived(toolInfo(card.tool));
   let showRaw = $state(false);
 </script>
 
-<li class="card reach" data-palette={look.palette} data-testid="card" data-card-id={card.id} data-status={card.status}>
+<li class="card reach" data-palette={look.palette} data-testid="card" data-card-id={card.id} data-status={card.status} data-paths-from={named === paths ? 'task' : 'card'}>
   <header class="head">
     <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
     <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words)} /></span>
@@ -28,17 +33,17 @@
     <Chip {look} testid="card-status" />
   </header>
 
-  <p class="sm summary"><SafeText value={nativePathsIn(card.summary, paths)} max={400} testid="card-summary" /></p>
+  <p class="sm summary"><SafeText value={nativePathsIn(card.summary, named)} max={400} testid="card-summary" /></p>
 
   {#if card.detail}
     {#if card.detail.kind === 'error'}
-      <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(card.detail.text ?? '', paths)} max={800} /></p>
+      <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(card.detail.text ?? '', named)} max={800} /></p>
     {:else if card.detail.kind === 'diff'}
       <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(card.detail.text ?? '') as d, i (i)}<span
             class="diff-{d.kind}"><Pieces pieces={rawParts(d.line)} />
 </span>{/each}</pre>
     {:else if card.detail.kind === 'list'}
-      {#if card.detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(card.detail.text, [...paths, ...(card.detail.items ?? [])])} max={400} /></p>{/if}
+      {#if card.detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(card.detail.text, [...named, ...(card.detail.items ?? [])])} max={400} /></p>{/if}
       <ul class="plain well items" data-testid="card-items">
         {#each card.detail.items ?? [] as item, i (i)}
           <li><PathText value={item} /></li>

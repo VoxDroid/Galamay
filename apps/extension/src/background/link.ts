@@ -1,26 +1,33 @@
 /**
  * Link client: the extension's end of the local WebSocket (docs/protocol.md
- * section 2, link version 2).
+ * section 2, link version 3).
  *
  * - Scans ports 47615..47624 in order. On each port that accepts the socket
  *   it runs the session exchange: `hello` with a fresh nonce, the engine's
  *   `challenge`, a check of the engine's proof, then `prove`. Only `welcome`
  *   opens the session. A peer that fails, times out, speaks another version
  *   or answers anything unexpected is closed and the scan moves on.
- * - Pairs with a code: `pair` on every port (it reveals nothing about the
- *   code), the proof exchange only with an engine that has pairing open, and
- *   the engine's proof in `paired` checked before its token is taken.
- * - Keeps only the link key `K` (never the token, never the code). The stored
- *   pairing changes only when pairing succeeds or the user unpairs: nothing a
- *   peer says or fails to say removes it.
+ * - Pairs with a code by CPace (src/shared/cpace.ts): `pair` on every port
+ *   (it reveals nothing about the code), then one exchange of shares and
+ *   tags with each engine that has pairing open, in port order, until one
+ *   engine's tag is right. Each port gets at most one exchange per code the
+ *   user typed, with its own nonce and scalar, and never a second try: a
+ *   program posing as the engine gets one online guess at the code and
+ *   nothing it could test offline. A share the extension must refuse ends
+ *   the exchange before its tag is sent.
+ * - Keeps only the link key `K` (never the code). The stored pairing changes
+ *   only when pairing succeeds or the user unpairs: nothing a peer says or
+ *   fails to say removes it.
  * - Sends `ping` every 20 seconds once the session is open and treats a
  *   silent engine as gone. Reconnects with exponential backoff and jitter.
  * - Sends nothing about tabs, chats or tasks before `welcome`. Every outgoing
  *   message is written to one open socket or kept in the outbox, never both;
  *   the outbox is flushed once after the next `welcome`.
  *
- * Everything that touches the outside world (sockets, timers, randomness,
- * storage) is injected so the class can be tested with fakes.
+ * Everything that touches the outside world (sockets, timers, nonces,
+ * storage) is injected so the class can be tested with fakes. The pairing
+ * scalar is not: it is always drawn fresh from the system's random
+ * generator, and only the vector tests of src/shared/cpace.ts fix one.
  */
 import {
   ANSWER_TIMEOUT_MS,
@@ -38,16 +45,15 @@ import {
 import { isBadVersionAnswer, parseEngineMessage, utf8Length } from '../shared/validate.ts';
 import {
   LABELS,
-  codeKey,
   decodeB64,
   encodeB64,
-  linkKey,
   proof,
   randomNonce,
   sameBytes,
   verifyProof,
   type Bytes,
 } from '../shared/auth.ts';
+import { CPaceParty } from '../shared/cpace.ts';
 
 /** The subset of the browser WebSocket the client uses. */
 export interface SocketLike {
@@ -64,7 +70,7 @@ export type SocketFactory = (url: string) => SocketLike;
 
 /**
  * What is stored about the pairing: the link key, an old pairing from link
- * version 1 (which no engine accepts any more), or nothing.
+ * version 1 or 2 (which no engine accepts any more), or nothing.
  */
 export type StoredPairing = { kind: 'none' } | { kind: 'old' } | { kind: 'key'; key: Bytes };
 
@@ -79,6 +85,11 @@ export interface LinkOptions {
   createSocket: SocketFactory;
   pairing: PairingStore;
   extVersion: string;
+  /**
+   * The extension's own origin, `chrome-extension://<id>`, bound into every
+   * pairing exchange (section 2, `O`). Never taken from a peer.
+   */
+  origin: string;
   random?: () => number;
   now?: () => number;
   /** A fresh 32-byte nonce for each exchange. */
@@ -97,7 +108,12 @@ export interface LinkOptions {
   log?: (msg: string) => void;
 }
 
-export type PairFailure = 'bad_code' | 'pairing_closed' | 'app_not_running' | 'needs_update' | 'interrupted' | 'error';
+/**
+ * Why pairing failed. `incomplete`: an exchange started (a share was sent)
+ * but did not end with a right tag, so the code may be used up; `busy`: an
+ * engine turned the request away because it was flooded.
+ */
+export type PairFailure = 'bad_code' | 'incomplete' | 'busy' | 'pairing_closed' | 'app_not_running' | 'needs_update' | 'interrupted' | 'error';
 
 /**
  * What the last scan found besides the paired engine: nothing at all, an
@@ -141,8 +157,13 @@ export function backoffDelay(attempt: number, baseMs: number, capMs: number, ran
   return Math.round(half + random() * half);
 }
 
-/** What a peer did that made the scan move on, as far as the user should know. */
-type Saw = 'old_version' | 'stranger' | 'closed' | 'refused';
+/**
+ * What a peer did that made the scan move on, as far as the user should
+ * know. `incomplete`: a pairing exchange that got as far as the share and
+ * then failed; `refused`: an engine refused the tag (`bad_code`, or
+ * `pairing_closed` after `pair_confirm`).
+ */
+type Saw = 'old_version' | 'stranger' | 'closed' | 'refused' | 'busy' | 'incomplete';
 
 type Item =
   | { kind: 'message'; m: EngineMessage }
@@ -218,7 +239,7 @@ const next = (why: string, saw?: Saw): { kind: 'next'; why: string; saw?: Saw } 
 
 function foundFrom(seen: ReadonlySet<Saw>): Found {
   if (seen.has('old_version')) return 'needs_update';
-  if (seen.has('stranger') || seen.has('closed') || seen.has('refused')) return 'other_app';
+  if (seen.size > 0) return 'other_app';
   return 'nothing';
 }
 
@@ -536,9 +557,11 @@ export class LinkClient {
 
   /**
    * The pairing exchange (section 2, "Pairing") on one port. `pair` only asks
-   * whether pairing is open; the proof of the code goes only to an engine
-   * that answered with a challenge, and its token is taken only with a right
-   * proof of its own.
+   * whether pairing is open. The share goes only to an engine that answered
+   * with a challenge, the tag only after that engine's share was accepted,
+   * and the key is taken only with a right tag from the engine. Whatever
+   * happens after the share is sent, this port has had its one exchange for
+   * this code: the scan moves on and never tries it again.
    */
   private async pairOn(socket: SocketLike, reader: Reader, port: number, code: string): Promise<PairOutcome> {
     const ne = this.o.nonce();
@@ -547,30 +570,40 @@ export class LinkClient {
     const challenge = await this.answer(reader, pairId);
     if (this.socket !== socket) return { kind: 'superseded' };
     if (!('type' in challenge)) return next(challenge.why, challenge.saw);
-    if (challenge.type === 'error') return next(`error ${challenge.code}`, challenge.code === 'pairing_closed' ? 'closed' : 'stranger');
+    if (challenge.type === 'error') {
+      const saw = challenge.code === 'pairing_closed' ? 'closed' : challenge.code === 'busy' ? 'busy' : 'stranger';
+      return next(`error ${challenge.code}`, saw);
+    }
     if (challenge.type !== 'pair_challenge') return next(`unexpected ${challenge.type}`, 'stranger');
     const ng = decodeB64(challenge.nonce);
+    // A nonce sent back as the engine's own is a reflection, never an engine.
     if (ng === null || sameBytes(ng, ne)) return next('reflected nonce', 'stranger');
-    const c = await codeKey(code);
-    const mine = await proof(c, LABELS.pairExtension, port, ne, ng);
+    // A fresh scalar for this port and these nonces: nothing from another port's exchange is reused.
+    const party = CPaceParty.start('extension', { code, origin: this.o.origin, port, ne, ng });
+    const shareId = this.write(socket, { type: 'pair_share', share: party.share });
+    if (shareId === null) return next('could not send', 'incomplete');
+    const reply = await this.answer(reader, shareId);
     if (this.socket !== socket) return { kind: 'superseded' };
-    const proofId = this.write(socket, { type: 'pair_proof', proof: encodeB64(mine) });
-    if (proofId === null) return next('could not send');
-    const paired = await this.answer(reader, proofId);
+    if (!('type' in reply)) return next(`after pair_share: ${reply.why}`, 'incomplete');
+    if (reply.type === 'error') return next(`error ${reply.code} after pair_share`, 'incomplete');
+    if (reply.type !== 'pair_reply') return next(`unexpected ${reply.type}`, 'incomplete');
+    // Invalid, non-canonical, the identity or our own share: refused before any tag is sent.
+    const keys = party.finish(reply.share);
+    if (keys === null) return next('refused share', 'incomplete');
+    const confirmId = this.write(socket, { type: 'pair_confirm', confirm: keys.ownTag });
+    if (confirmId === null) return next('could not send', 'incomplete');
+    const paired = await this.answer(reader, confirmId);
     if (this.socket !== socket) return { kind: 'superseded' };
-    if (!('type' in paired)) return next(paired.why, paired.saw);
+    if (!('type' in paired)) return next(`after pair_confirm: ${paired.why}`, 'incomplete');
     if (paired.type === 'error') {
       const refused = paired.code === 'bad_code' || paired.code === 'pairing_closed';
-      return next(`error ${paired.code}`, refused ? 'refused' : 'stranger');
+      return next(`error ${paired.code} after pair_confirm`, refused ? 'refused' : 'incomplete');
     }
-    if (paired.type !== 'paired') return next(`unexpected ${paired.type}`, 'stranger');
-    const right = await verifyProof(c, LABELS.pairEngine, port, ne, ng, paired.proof);
-    if (this.socket !== socket) return { kind: 'superseded' };
-    // A wrong proof: the token is dropped unused.
-    if (!right) return next('wrong engine proof in paired', 'stranger');
-    return { kind: 'paired', key: await linkKey(paired.token) };
+    if (paired.type !== 'paired') return next(`unexpected ${paired.type}`, 'incomplete');
+    // The engine's tag is checked in full before anything is kept; a wrong one discards the exchange.
+    if (!keys.checkPeerTag(paired.confirm)) return next('wrong engine tag in paired', 'incomplete');
+    return { kind: 'paired', key: keys.linkKey };
   }
-
   private async scan(mode: { kind: 'session'; key: Bytes } | { kind: 'pair'; code: string }, onPair?: (r: PairResult) => void): Promise<void> {
     if (this.stopped) return;
     if (mode.kind === 'session') this.setStatus({ kind: 'connecting' });
@@ -744,7 +777,11 @@ function superseded(socket: SocketLike): void {
 /** Section 2: what to tell the user when no port paired. */
 function pairFailure(seen: ReadonlySet<Saw>): { reason: PairFailure; message: string } {
   if (seen.has('refused')) return { reason: 'bad_code', message: 'The code was not accepted.' };
+  if (seen.has('incomplete')) {
+    return { reason: 'incomplete', message: 'Pairing did not complete. Start a new code in the Galamay app.' };
+  }
   if (seen.has('old_version')) return { reason: 'needs_update', message: 'Galamay needs an update.' };
+  if (seen.has('busy')) return { reason: 'busy', message: 'The Galamay app is busy.' };
   if (seen.has('closed') || seen.has('stranger')) return { reason: 'pairing_closed', message: 'No Galamay app is waiting for a code.' };
   return { reason: 'app_not_running', message: 'No Galamay app answered.' };
 }

@@ -1,29 +1,24 @@
 /**
- * Keys and proofs of the local link (docs/protocol.md section 2, "Keys and
- * proofs"), the same values as crates/galamay-protocol/src/auth.rs and
- * crates/galamay-protocol/fixtures/link/vectors.json.
+ * Encodings and session proofs of the local link (docs/protocol.md section 2,
+ * "Encodings" and "Session proofs"), the same values as
+ * crates/galamay-protocol/src/auth.rs and
+ * crates/galamay-protocol/fixtures/link/vectors.json. Pairing itself is in
+ * `./cpace.ts`.
  *
- * Both sides prove that they share a secret before anything else moves. A
- * proof is HMAC-SHA-256 over a label, the port and both nonces, so it is
+ * Both sides prove that they share the link key before anything else moves.
+ * A proof is HMAC-SHA-256 over a label, the port and both nonces, so it is
  * fresh for every exchange, bound to one port and valid in one direction
  * only. Hashing and HMAC come from WebCrypto; random values from
  * `crypto.getRandomValues`.
  */
 
-/** Length of every key, nonce, proof and preview token, in bytes. */
+/** Length of every key, nonce, share, proof and preview token, in bytes. */
 export const RAW_LEN = 32;
 /** The same, written as base64url without padding, in characters. */
 export const B64_LEN = 43;
 
-export const LINK_KEY_LABEL = 'galamay link key v2';
-export const CODE_KEY_LABEL = 'galamay pairing code v2';
-
-/** One label per direction and exchange, so a proof made for one place is never valid in another. */
+/** One label per direction, so a session proof made for one direction is never valid in the other. */
 export const LABELS = Object.freeze({
-  /** The engine's proof of the code, in `paired`. */
-  pairEngine: 'galamay pair engine v2',
-  /** The extension's proof of the code, in `pair_proof`. */
-  pairExtension: 'galamay pair extension v2',
   /** The engine's proof of `K`, in `challenge`. */
   linkEngine: 'galamay link engine v2',
   /** The extension's proof of `K`, in `prove`. */
@@ -58,36 +53,60 @@ export function encodeB64(bytes: Uint8Array): string {
   return out;
 }
 
+/** Length of a pairing tag (`Ta`, `Tb`), in bytes. */
+export const TAG_LEN = 64;
+/** The same, written as base64url without padding, in characters. */
+export const TAG_B64_LEN = 86;
+
 /**
- * Reads exactly 43 base64url characters without padding into 32 bytes.
- * Anything else, including a last character with bits 32 bytes cannot hold,
- * is null, so every value has exactly one spelling.
+ * Reads base64url without padding into exactly `n` bytes. Anything else,
+ * including a last character with bits that `n` bytes cannot hold, is null,
+ * so every value has exactly one spelling.
  */
-export function decodeB64(text: string): Bytes | null {
-  if (text.length !== B64_LEN) return null;
-  const out = new Uint8Array(RAW_LEN);
+export function decodeB64Exact(text: string, n: number): Bytes | null {
+  if (text.length !== Math.ceil((n * 8) / 6)) return null;
+  const out = new Uint8Array(n);
   let at = 0;
-  for (let i = 0; i < B64_LEN; i += 4) {
+  for (let i = 0; i < text.length; i += 4) {
     const chunk = text.slice(i, i + 4);
-    let n = 0;
+    let v = 0;
     for (let k = 0; k < chunk.length; k++) {
-      const v = sextet(chunk.charCodeAt(k));
-      if (v < 0) return null;
-      n = (n << 6) | v;
+      const s = sextet(chunk.charCodeAt(k));
+      if (s < 0) return null;
+      v = (v << 6) | s;
     }
     let bytes = 3;
     if (chunk.length === 3) {
       // The final 3 characters carry 2 bytes and 2 spare bits, which must be zero.
-      if ((n & 3) !== 0) return null;
-      n >>= 2;
+      if ((v & 3) !== 0) return null;
+      v >>= 2;
       bytes = 2;
-    }
-    for (let k = bytes - 1; k >= 0; k--) out[at++] = (n >> (8 * k)) & 0xff;
+    } else if (chunk.length === 2) {
+      // The final 2 characters carry 1 byte and 4 spare bits, which must be zero.
+      if ((v & 15) !== 0) return null;
+      v >>= 4;
+      bytes = 1;
+    } else if (chunk.length === 1) return null;
+    for (let k = bytes - 1; k >= 0; k--) out[at++] = (v >> (8 * k)) & 0xff;
   }
-  return at === RAW_LEN ? out : null;
+  return at === n ? out : null;
 }
 
-/** True for a value in the wire form of a nonce, proof, preview or token. */
+/** Reads exactly 43 base64url characters without padding into 32 bytes, or null. */
+export function decodeB64(text: string): Bytes | null {
+  return decodeB64Exact(text, RAW_LEN);
+}
+
+/** Reads a pairing tag: exactly 86 base64url characters without padding into 64 bytes, or null. */
+export function decodeTag(text: string): Bytes | null {
+  return decodeB64Exact(text, TAG_LEN);
+}
+
+/** True for a pairing tag in its wire form. */
+export function isTagValue(text: string): boolean {
+  return decodeTag(text) !== null;
+}
+/** True for a value in the wire form of a nonce, share, proof or preview. */
 export function isB64Value(text: string): boolean {
   return decodeB64(text) !== null;
 }
@@ -107,9 +126,9 @@ export function fromHex(text: string): Bytes | null {
   return out;
 }
 
-const ascii = (s: string): Bytes => new TextEncoder().encode(s);
+export const ascii = (s: string): Bytes => new TextEncoder().encode(s);
 
-function concat(parts: readonly Uint8Array[]): Bytes {
+export function concat(parts: readonly Uint8Array[]): Bytes {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
   for (const p of parts) {
@@ -118,22 +137,6 @@ function concat(parts: readonly Uint8Array[]): Bytes {
   }
   return out;
 }
-
-async function labelledHash(label: string, value: string): Promise<Bytes> {
-  const digest = await crypto.subtle.digest('SHA-256', concat([ascii(label), new Uint8Array([0]), ascii(value)]));
-  return new Uint8Array(digest);
-}
-
-/** The link key `K`: SHA-256 of `galamay link key v2`, a zero byte and the 43 characters of the token. */
-export function linkKey(token: string): Promise<Bytes> {
-  return labelledHash(LINK_KEY_LABEL, token);
-}
-
-/** The code key `C`: SHA-256 of `galamay pairing code v2`, a zero byte and the 6 digits of the code. */
-export function codeKey(code: string): Promise<Bytes> {
-  return labelledHash(CODE_KEY_LABEL, code);
-}
-
 /**
  * A proof: HMAC-SHA-256 with `key` over the label, a zero byte, the port as
  * 2 bytes big-endian, then the 32 bytes of `Ne` and of `Ng`.

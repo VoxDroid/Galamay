@@ -45,8 +45,8 @@ const call = (id: string): CallPreview => ({
 describe('task state', () => {
   it('creates cards and updates them by id, keeping order', () => {
     const s = emptyState();
-    applyCards(s, { v: 2, id: '1', type: 'cards', tab: 1, task: 't', cards: [card('a'), card('b')] }, 1);
-    applyCards(s, { v: 2, id: '2', type: 'cards', tab: 1, task: 't', cards: [card('a', 'done'), card('c')] }, 2);
+    applyCards(s, { v: 3, id: '1', type: 'cards', tab: 1, task: 't', cards: [card('a'), card('b')] }, 1);
+    applyCards(s, { v: 3, id: '2', type: 'cards', tab: 1, task: 't', cards: [card('a', 'done'), card('c')] }, 2);
     expect(s.tasks['t']?.cards.map((c) => [c.id, c.status])).toEqual([
       ['a', 'done'],
       ['b', 'running'],
@@ -59,11 +59,11 @@ describe('task state', () => {
     const s = emptyState();
     const many = Array.from({ length: 1000 }, (_, i) => card(`x${i}`));
     for (let k = 0; k < 3; k++) {
-      applyCards(s, { v: 2, id: 'm', type: 'cards', tab: 1, task: 't', cards: many.map((c) => ({ ...c, id: `${k}-${c.id}` })) }, k);
+      applyCards(s, { v: 3, id: 'm', type: 'cards', tab: 1, task: 't', cards: many.map((c) => ({ ...c, id: `${k}-${c.id}` })) }, k);
     }
     expect(s.tasks['t']?.cards).toHaveLength(LIMITS.cardsPerTask);
     for (let i = 0; i < LIMITS.tasks + 5; i++) {
-      applyTaskState(s, { v: 2, id: 'x', type: 'task_state', tab: 1, task: `task${i}`, state: 'running' }, 100 + i);
+      applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 1, task: `task${i}`, state: 'running' }, 100 + i);
     }
     expect(Object.keys(s.tasks)).toHaveLength(LIMITS.tasks);
     expect(s.tasks['task0']).toBeUndefined();
@@ -71,7 +71,7 @@ describe('task state', () => {
 
   it('records decisions only for open calls, once', () => {
     const s = emptyState();
-    applyApproval(s, { v: 2, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1'), call('c2')] }, 1);
+    applyApproval(s, { v: 3, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1'), call('c2')] }, 1);
     expect(applyDecision(s, 't', ['c1'], true)).toBe(true);
     expect(applyDecision(s, 't', ['c1'], false)).toBe(false);
     expect(applyDecision(s, 't', ['nope'], true)).toBe(false);
@@ -81,22 +81,22 @@ describe('task state', () => {
 
   it('clears the approval when the task leaves waiting_approval', () => {
     const s = emptyState();
-    applyApproval(s, { v: 2, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1')] }, 1);
-    applyTaskState(s, { v: 2, id: '2', type: 'task_state', tab: 1, task: 't', state: 'waiting_approval' }, 2);
+    applyApproval(s, { v: 3, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1')] }, 1);
+    applyTaskState(s, { v: 3, id: '2', type: 'task_state', tab: 1, task: 't', state: 'waiting_approval' }, 2);
     expect(s.tasks['t']?.approval).not.toBeNull();
-    applyTaskState(s, { v: 2, id: '3', type: 'task_state', tab: 1, task: 't', state: 'stopped', reason: 'user' }, 3);
+    applyTaskState(s, { v: 3, id: '3', type: 'task_state', tab: 1, task: 't', state: 'stopped', reason: 'user' }, 3);
     expect(s.tasks['t']?.approval).toBeNull();
     expect(s.tasks['t']?.reason).toBe('user');
   });
 
   it('stores an undo report for a known task only', () => {
     const s = emptyState();
-    applyUndoReport(s, { v: 2, id: '1', type: 'undo_report', re: 'x', task: 'ghost', restored: 1, failed: [] }, 1);
+    applyUndoReport(s, { v: 3, id: '1', type: 'undo_report', re: 'x', task: 'ghost', restored: 1, failed: [] }, 1);
     expect(s.tasks['ghost']).toBeUndefined();
-    applyTaskState(s, { v: 2, id: '2', type: 'task_state', tab: 1, task: 't', state: 'done' }, 2);
-    applyUndoReport(s, { v: 2, id: '3', type: 'undo_report', re: 'x', task: 't', restored: 2, failed: [{ step: 1, path: 'p', reason: 'r' }] }, 3);
+    applyTaskState(s, { v: 3, id: '2', type: 'task_state', tab: 1, task: 't', state: 'done' }, 2);
+    applyUndoReport(s, { v: 3, id: '3', type: 'undo_report', re: 'x', task: 't', restored: 2, failed: [{ step: 1, path: 'p', reason: 'r' }] }, 3);
     expect(s.tasks['t']?.undo).toEqual({ pending: false, restored: 2, failed: [{ step: 1, path: 'p', reason: 'r' }] });
-    applyUndoReport(s, { v: 2, id: '4', type: 'undo_report', re: 'x', task: 't', restored: 0, failed: [{ step: 1, path: 'p', reason: 'r' }], more_failed: 148 }, 4);
+    applyUndoReport(s, { v: 3, id: '4', type: 'undo_report', re: 'x', task: 't', restored: 0, failed: [{ step: 1, path: 'p', reason: 'r' }], more_failed: 148 }, 4);
     expect(s.tasks['t']?.undo?.moreFailed).toBe(148);
   });
 });
@@ -115,20 +115,20 @@ describe('notices', () => {
 
   it('keeps "the request changed" next to the new approval until it is answered', () => {
     const s = emptyState();
-    applyApproval(s, { v: 2, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1')] }, 1);
+    applyApproval(s, { v: 3, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1')] }, 1);
     const t = s.tasks['t'];
     if (!t) throw new Error('no task');
     t.error = 'The request changed';
     t.errorCode = 'preview_mismatch';
-    applyApproval(s, { v: 2, id: '2', type: 'approval', tab: 1, task: 't', calls: [{ ...call('c1'), preview: 'Q'.repeat(43) }] }, 2);
+    applyApproval(s, { v: 3, id: '2', type: 'approval', tab: 1, task: 't', calls: [{ ...call('c1'), preview: 'Q'.repeat(43) }] }, 2);
     expect(t.errorCode).toBe('preview_mismatch');
     expect(t.approval?.calls[0]?.preview).toBe('Q'.repeat(43));
-    applyTaskState(s, { v: 2, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'running' }, 3);
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'running' }, 3);
     expect(t.errorCode).toBeNull();
     expect(t.error).toBeNull();
     t.error = 'x';
     t.errorCode = 'other';
-    applyApproval(s, { v: 2, id: '3', type: 'approval', tab: 1, task: 't', calls: [call('c1')] }, 3);
+    applyApproval(s, { v: 3, id: '3', type: 'approval', tab: 1, task: 't', calls: [call('c1')] }, 3);
     expect(t.error).toBeNull();
     expect(t.errorCode).toBeNull();
   });
@@ -136,7 +136,7 @@ describe('notices', () => {
 
 describe('approval in parts', () => {
   const part = (task: string, ids: string[], p?: number, of = 2): ApprovalMsg => ({
-    v: 2 as const,
+    v: 3 as const,
     id: `a${p ?? 0}`,
     type: 'approval' as const,
     tab: 1,
@@ -180,10 +180,10 @@ describe('approval in parts', () => {
   it('remembers the paths the requests of a task named, newest first, bounded', () => {
     const s = emptyState();
     const named = (id: string, path: string): CallPreview => ({ ...call(id), effects: [{ op: 'write', path }] });
-    applyApproval(s, { v: 2, id: '1', type: 'approval', tab: 1, task: 't', calls: [named('c1', 'C:/a')] }, 1);
-    applyApproval(s, { v: 2, id: '2', type: 'approval', tab: 1, task: 't', calls: [named('c2', 'C:/b'), { ...call('c3'), effects: [{ op: 'move', from: 'C:/c', to: 'C:/a' }] }] }, 2);
+    applyApproval(s, { v: 3, id: '1', type: 'approval', tab: 1, task: 't', calls: [named('c1', 'C:/a')] }, 1);
+    applyApproval(s, { v: 3, id: '2', type: 'approval', tab: 1, task: 't', calls: [named('c2', 'C:/b'), { ...call('c3'), effects: [{ op: 'move', from: 'C:/c', to: 'C:/a' }] }] }, 2);
     expect(s.tasks['t']?.paths).toEqual(['C:/b', 'C:/c', 'C:/a']);
-    for (let i = 0; i < LIMITS.pathsPerTask + 5; i++) applyApproval(s, { v: 2, id: 'x', type: 'approval', tab: 1, task: 't', calls: [named('c', `C:/p${i}`)] }, 3);
+    for (let i = 0; i < LIMITS.pathsPerTask + 5; i++) applyApproval(s, { v: 3, id: 'x', type: 'approval', tab: 1, task: 't', calls: [named('c', `C:/p${i}`)] }, 3);
     expect(s.tasks['t']?.paths).toHaveLength(LIMITS.pathsPerTask);
   });
 
@@ -213,7 +213,7 @@ describe('approval in parts', () => {
   it('a task state other than waiting_approval closes all parts', () => {
     const s = emptyState();
     applyApproval(s, part('t', ['c1'], 1, 2), 1);
-    applyTaskState(s, { v: 2, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'stopped' }, 2);
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'stopped' }, 2);
     expect(s.tasks['t']?.approval).toBeNull();
   });
 });
@@ -267,7 +267,7 @@ describe('send log', () => {
 
 describe('status chip word', () => {
   const at = (s: ReturnType<typeof emptyState>, task: string, tab: number, state: TaskState, now: number): void =>
-    applyTaskState(s, { v: 2, id: 'x', type: 'task_state', tab, task, state }, now);
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab, task, state }, now);
 
   it('follows the latest task of the tab', () => {
     const s = emptyState();
@@ -288,7 +288,7 @@ describe('status chip word', () => {
 
   it('only ever yields one of the four words', () => {
     const s = emptyState();
-    applyCards(s, { v: 2, id: '1', type: 'cards', tab: 1, task: 'secret-task', cards: [card('a')] }, 1);
+    applyCards(s, { v: 3, id: '1', type: 'cards', tab: 1, task: 'secret-task', cards: [card('a')] }, 1);
     const words = new Set<string>(CHIP_WORDS);
     expect(words.has(chipWord(s, 1))).toBe(true);
   });

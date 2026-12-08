@@ -1,12 +1,12 @@
 /**
- * Wire types for the local link, docs/protocol.md section 3 (protocol version 2).
+ * Wire types for the local link, docs/protocol.md section 3 (protocol version 3).
  *
  * These types describe messages after validation. Nothing that arrives on the
  * socket may be used as one of these types before it has passed through
  * `parseEngineMessage` in `./validate.ts`.
  */
 
-export const PROTOCOL_VERSION = 2 as const;
+export const PROTOCOL_VERSION = 3 as const;
 
 /** Section 2: default port and the nine fallbacks, tried in this order. */
 export const LINK_PORTS: readonly number[] = Object.freeze([
@@ -98,7 +98,19 @@ export interface Card {
   reversible: boolean;
   detail?: CardDetail;
   raw?: string;
+  /**
+   * The paths of the call's effects exactly as its approval preview shows
+   * them, in the order of its effects (`from` before `to`): at most 8 of at
+   * most 512 characters. Absent until the node has planned the call.
+   */
+  paths?: string[];
 }
+
+/** Section 3, "Frame size": at most this many `Card.paths` entries, each at most `CARD_PATH_CHARS` characters. */
+export const CARD_PATHS_MAX = 8;
+export const CARD_PATH_CHARS = 512;
+/** Section 3: a card's or a preview's `summary`, and a preview's `reason`, are at most this many characters. */
+export const SUMMARY_CHARS = 2048;
 
 export const EFFECT_OPS = ['list', 'stat', 'read', 'mkdir', 'write', 'overwrite', 'copy', 'move', 'delete'] as const;
 export type EffectOp = (typeof EFFECT_OPS)[number];
@@ -148,7 +160,7 @@ export interface UndoFailure {
 }
 
 interface Base<T extends string> {
-  v: 2;
+  v: 3;
   type: T;
   id: string;
   re?: string;
@@ -160,9 +172,13 @@ interface Base<T extends string> {
 export interface PairMsg extends Base<'pair'> {
   nonce: string;
 }
-/** The proof of the code under `C`, only right after a `pair_challenge`. */
-export interface PairProofMsg extends Base<'pair_proof'> {
-  proof: string;
+/** The extension's CPace share `Ya`, only right after a `pair_challenge`. */
+export interface PairShareMsg extends Base<'pair_share'> {
+  share: string;
+}
+/** The extension's tag `Ta`, only right after a `pair_reply` whose share it accepted. */
+export interface PairConfirmMsg extends Base<'pair_confirm'> {
+  confirm: string;
 }
 export interface HelloMsg extends Base<'hello'> {
   nonce: string;
@@ -228,7 +244,8 @@ export type PingMsg = Base<'ping'>;
 
 export type ExtensionMessage =
   | PairMsg
-  | PairProofMsg
+  | PairShareMsg
+  | PairConfirmMsg
   | HelloMsg
   | ProveMsg
   | ChatReadyMsg
@@ -248,11 +265,15 @@ export interface PairChallengeMsg extends Base<'pair_challenge'> {
   re: string;
   nonce: string;
 }
-/** Pairing worked. `token` is accepted only if `proof` is right. */
+/** The engine's CPace share `Yb`. */
+export interface PairReplyMsg extends Base<'pair_reply'> {
+  re: string;
+  share: string;
+}
+/** The engine checked `Ta` and stored `K`; pairing is done only if its tag `Tb` is right. */
 export interface PairedMsg extends Base<'paired'> {
   re: string;
-  proof: string;
-  token: string;
+  confirm: string;
 }
 /** The engine's nonce and its proof of `K`. */
 export interface ChallengeMsg extends Base<'challenge'> {
@@ -318,6 +339,7 @@ export interface ErrorMsg extends Base<'error'> {
 
 export type EngineMessage =
   | PairChallengeMsg
+  | PairReplyMsg
   | PairedMsg
   | ChallengeMsg
   | WelcomeMsg
@@ -334,7 +356,18 @@ export type EngineMessageType = EngineMessage['type'];
 export type ExtensionMessageType = ExtensionMessage['type'];
 
 /** The messages of the pairing and session exchanges: never sent or taken after `welcome`. */
-export const EXCHANGE_TYPES: readonly string[] = Object.freeze(['pair', 'pair_proof', 'hello', 'prove', 'pair_challenge', 'paired', 'challenge', 'welcome']);
+export const EXCHANGE_TYPES: readonly string[] = Object.freeze([
+  'pair',
+  'pair_share',
+  'pair_confirm',
+  'hello',
+  'prove',
+  'pair_challenge',
+  'pair_reply',
+  'paired',
+  'challenge',
+  'welcome',
+]);
 
 /** An outgoing message before the link client stamps `v` and `id` on it. */
 export type Outgoing<M extends ExtensionMessage = ExtensionMessage> = M extends ExtensionMessage

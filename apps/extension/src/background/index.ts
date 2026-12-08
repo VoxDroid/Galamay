@@ -51,7 +51,7 @@ import {
 } from './state.ts';
 
 const STATE_KEY = 'galamay.state';
-/** The pairing: `{ version: 2, link_key: <64 hex digits> }`. The token itself is never stored. */
+/** The pairing: `{ version: 3, link_key: <64 hex digits> }`. Neither the code nor anything else from the exchange is stored. */
 const PAIRING_KEY = 'galamay.pairing';
 /** Where link version 1 kept its token. Read once, to tell the user to pair again. */
 const OLD_TOKEN_KEY = 'galamay.token';
@@ -229,32 +229,32 @@ function createSocket(url: string): SocketLike {
 
 /**
  * The stored pairing is the link key `K` alone: it is all the session
- * exchange needs, and the token it was made from is never kept. Only a
- * successful pairing and the user's own unpair change it.
+ * exchange needs. Only a successful pairing and the user's own unpair change
+ * it.
  */
 const pairingStore: PairingStore = {
   load: async () => {
     const got = await chrome.storage.local.get([PAIRING_KEY, OLD_TOKEN_KEY]);
     const p: unknown = got[PAIRING_KEY];
     const rec = typeof p === 'object' && p !== null ? (p as Record<string, unknown>) : null;
-    if (rec?.['version'] === 2 && typeof rec['link_key'] === 'string') {
+    if (rec?.['version'] === 3 && typeof rec['link_key'] === 'string') {
       const key = fromHex(rec['link_key']);
       if (key) return { kind: 'key', key };
     }
-    if (typeof got[OLD_TOKEN_KEY] === 'string') {
-      // A pairing from link version 1. No engine of version 2 accepts it (an
-      // engine keeps only a hash of that token, from which no link key can
-      // be made), so the token is of no use: it is removed and the user is
-      // asked to pair again.
-      await chrome.storage.local.set({ [PAIRING_KEY]: { version: 1 } });
+    if (typeof got[OLD_TOKEN_KEY] === 'string' || (rec?.['version'] === 2 && 'link_key' in rec)) {
+      // A pairing from link version 1 (a token) or 2 (a key made from a
+      // token). No engine of version 3 accepts either, so the secret is of no
+      // use: it is removed, a marker is kept, and the user is asked to pair
+      // again.
+      await chrome.storage.local.set({ [PAIRING_KEY]: { version: rec?.['version'] === 2 ? 2 : 1 } });
       await chrome.storage.local.remove(OLD_TOKEN_KEY);
       return { kind: 'old' };
     }
-    if (rec?.['version'] === 1) return { kind: 'old' };
+    if (rec?.['version'] === 1 || rec?.['version'] === 2) return { kind: 'old' };
     return { kind: 'none' };
   },
   save: async (key) => {
-    await chrome.storage.local.set({ [PAIRING_KEY]: { version: 2, link_key: toHex(key) } });
+    await chrome.storage.local.set({ [PAIRING_KEY]: { version: 3, link_key: toHex(key) } });
     await chrome.storage.local.remove(OLD_TOKEN_KEY);
   },
   clear: () => chrome.storage.local.remove([PAIRING_KEY, OLD_TOKEN_KEY]),
@@ -264,6 +264,7 @@ const link = new LinkClient(
   {
     createSocket,
     extVersion: chrome.runtime.getManifest().version,
+    origin: `chrome-extension://${chrome.runtime.id}`,
     pairing: pairingStore,
     log,
   },

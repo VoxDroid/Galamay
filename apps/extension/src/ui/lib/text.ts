@@ -43,6 +43,10 @@ export function pairFailureText(reason: string, message: string): string {
   switch (reason) {
     case 'bad_code':
       return 'the code was not accepted. Check the code in the Galamay app and try again. After five wrong tries, or two minutes, start pairing again in the app.';
+    case 'incomplete':
+      return 'pairing did not complete, and that code may no longer work. Start a new code in the Galamay app, then type it here.';
+    case 'busy':
+      return 'the Galamay app is busy and could not take the code just now. Wait a few seconds and try the same code again.';
     case 'pairing_closed':
       return 'no Galamay app is waiting for a code. Start pairing again in the app, then type the new code.';
     case 'app_not_running':

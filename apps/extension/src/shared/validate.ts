@@ -8,6 +8,8 @@
  */
 import {
   ADAPTER_STATES,
+  CARD_PATH_CHARS,
+  CARD_PATHS_MAX,
   CARD_STATUSES,
   CHAT_ID_PATTERN,
   DETAIL_KINDS,
@@ -19,6 +21,7 @@ import {
   REMEMBER,
   RISKS,
   SAMPLE_MAX,
+  SUMMARY_CHARS,
   TASK_STATES,
   type Card,
   type CardDetail,
@@ -31,7 +34,7 @@ import {
   type FolderContents,
   type UndoFailure,
 } from './protocol.ts';
-import { isB64Value } from './auth.ts';
+import { isB64Value, isTagValue } from './auth.ts';
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -127,10 +130,17 @@ function obj(v: unknown, path: string): Obj {
   return v;
 }
 
-/** A nonce, proof, preview or token: 43 base64url characters that decode to 32 bytes. */
+/** A nonce, share, proof or preview: 43 base64url characters that decode to 32 bytes. */
 function b64(o: Obj, key: string, path: string): string {
   const v = own(o, key);
   if (typeof v !== 'string' || !isB64Value(v)) fail(`${path}.${key}`, 'must be 43 base64url characters (32 bytes)');
+  return v;
+}
+
+/** A pairing tag: 86 base64url characters that decode to 64 bytes. */
+function tag(o: Obj, key: string, path: string): string {
+  const v = own(o, key);
+  if (typeof v !== 'string' || !isTagValue(v)) fail(`${path}.${key}`, 'must be 86 base64url characters (64 bytes)');
   return v;
 }
 
@@ -163,13 +173,21 @@ function card(v: unknown, path: string): Card {
     id: str(o, 'id', path, 1, LIMITS.shortTextMax),
     call_id: str(o, 'call_id', path, 1, LIMITS.shortTextMax),
     tool: chars(o, 'tool', path, 1, LIMITS.toolChars),
-    summary: str(o, 'summary', path, 0, LIMITS.longTextMax),
+    summary: chars(o, 'summary', path, 0, SUMMARY_CHARS),
     status: oneOf(o, 'status', path, CARD_STATUSES),
     reversible: bool(o, 'reversible', path),
   };
   if (has(o, 'detail')) c.detail = detail(o['detail'], `${path}.detail`);
   const raw = optStr(o, 'raw', path, LIMITS.longTextMax);
   if (raw !== undefined) c.raw = raw;
+  if (has(o, 'paths')) {
+    const at = `${path}.paths`;
+    c.paths = arr(o, 'paths', path, 0, CARD_PATHS_MAX).map((s, i) => {
+      if (typeof s !== 'string' || s.length === 0) fail(`${at}[${i}]`, 'must be a path');
+      if (s.length > CARD_PATH_CHARS && Array.from(s).length > CARD_PATH_CHARS) fail(`${at}[${i}]`, `must have at most ${CARD_PATH_CHARS} characters`);
+      return s;
+    });
+  }
   return c;
 }
 
@@ -211,10 +229,10 @@ function callPreview(v: unknown, path: string): CallPreview {
   const c: CallPreview = {
     call_id: str(o, 'call_id', path, 1, LIMITS.shortTextMax),
     tool: chars(o, 'tool', path, 1, LIMITS.toolChars),
-    summary: str(o, 'summary', path, 0, LIMITS.longTextMax),
+    summary: chars(o, 'summary', path, 0, SUMMARY_CHARS),
     risk: oneOf(o, 'risk', path, RISKS),
     reversible: bool(o, 'reversible', path),
-    reason: str(o, 'reason', path, 0, LIMITS.longTextMax),
+    reason: chars(o, 'reason', path, 0, SUMMARY_CHARS),
     effects: arr(o, 'effects', path, 0, LIMITS.effectsMax).map((e, i) => effect(e, `${path}.effects[${i}]`)),
     preview: b64(o, 'preview', path),
   };
@@ -249,12 +267,14 @@ function requireRe(re: string | undefined): string {
 function buildEngine(o: Obj): EngineMessage {
   const { type, id, re } = envelope(o);
   const p = '$';
-  const base = re === undefined ? { v: 2 as const, id } : { v: 2 as const, id, re };
+  const base = re === undefined ? { v: PROTOCOL_VERSION, id } : { v: PROTOCOL_VERSION, id, re };
   switch (type) {
     case 'pair_challenge':
       return { ...base, type, re: requireRe(re), nonce: b64(o, 'nonce', p) };
+    case 'pair_reply':
+      return { ...base, type, re: requireRe(re), share: b64(o, 'share', p) };
     case 'paired':
-      return { ...base, type, re: requireRe(re), proof: b64(o, 'proof', p), token: b64(o, 'token', p) };
+      return { ...base, type, re: requireRe(re), confirm: tag(o, 'confirm', p) };
     case 'challenge':
       return { ...base, type, re: requireRe(re), nonce: b64(o, 'nonce', p), proof: b64(o, 'proof', p) };
     case 'welcome':
@@ -334,12 +354,14 @@ function buildEngine(o: Obj): EngineMessage {
 function buildExtension(o: Obj): ExtensionMessage {
   const { type, id, re } = envelope(o);
   const p = '$';
-  const base = re === undefined ? { v: 2 as const, id } : { v: 2 as const, id, re };
+  const base = re === undefined ? { v: PROTOCOL_VERSION, id } : { v: PROTOCOL_VERSION, id, re };
   switch (type) {
     case 'pair':
       return { ...base, type, nonce: b64(o, 'nonce', p) };
-    case 'pair_proof':
-      return { ...base, type, proof: b64(o, 'proof', p) };
+    case 'pair_share':
+      return { ...base, type, share: b64(o, 'share', p) };
+    case 'pair_confirm':
+      return { ...base, type, confirm: tag(o, 'confirm', p) };
     case 'hello':
       return { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128) };
     case 'prove':
@@ -472,6 +494,7 @@ export function validateExtensionMessage(value: unknown): Result<ExtensionMessag
 
 const ENGINE_TYPES = new Set([
   'pair_challenge',
+  'pair_reply',
   'paired',
   'challenge',
   'welcome',

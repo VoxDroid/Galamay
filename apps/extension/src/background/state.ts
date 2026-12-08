@@ -177,6 +177,9 @@ export function applyCards(s: PersistedState, m: CardsMsg, now: number): void {
     }
   }
   if (t.cards.length > LIMITS.cardsPerTask) t.cards = t.cards.slice(t.cards.length - LIMITS.cardsPerTask);
+  // The paths the cards name, for the task's own notes (its reason, an error, an undo report).
+  const named = m.cards.flatMap((c) => c.paths ?? []);
+  if (named.length > 0) t.paths = [...new Set([...named, ...(t.paths ?? [])])].slice(0, LIMITS.pathsPerTask);
 }
 
 export function applyApproval(s: PersistedState, m: ApprovalMsg, now: number): void {
