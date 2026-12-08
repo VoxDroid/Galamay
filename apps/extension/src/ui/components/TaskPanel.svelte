@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { CallPreview, Remember } from '../../shared/protocol.ts';
   import { GONE_WORDS, unconfirmed, type TaskView } from '../../shared/internal.ts';
-  import { GONE_LOOK, GONE_TEXT, plural, taskLook, taskStateText, withdrawnText } from '../lib/text.ts';
+  import { GONE_LOOK, GONE_TEXT, plural, taskErrorAlertKind, taskLook, taskStateText, withdrawnText } from '../lib/text.ts';
   import Alert from './Alert.svelte';
   import ApprovalView from './ApprovalView.svelte';
   import CardItem from './CardItem.svelte';
@@ -74,7 +74,7 @@
     </div>
   {/if}
   {#if task.reason}<p class="sm muted"><SafeText value={nativePathsIn(task.reason, paths)} max={400} testid="task-reason" /></p>{/if}
-  {#if task.error}<Alert kind="not_done" text={nativePathsIn(task.error, paths)} testid="task-error" code={task.errorCode ?? undefined} />{/if}
+  {#if task.error}<Alert kind={taskErrorAlertKind(task.errorCode)} text={nativePathsIn(task.error, paths)} testid="task-error" code={task.errorCode ?? undefined} />{/if}
 
   {#if task.undo}
     <div class="undo-report well" data-testid="undo-report" role="status">
@@ -104,7 +104,10 @@
   {/if}
 
   {#if task.approval}
-    <ApprovalView approval={task.approval} {connected} {checking} {decide} />
+    <!-- One per task: the choices made in it (remember my answer) never carry over to another task's request. -->
+    {#key task.task}
+      <ApprovalView approval={task.approval} {connected} {checking} {decide} />
+    {/key}
   {/if}
 
   <div class="steps">

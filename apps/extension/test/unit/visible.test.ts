@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   cutEnd,
+  PATH_SHOWN_WHOLE,
   displayPath,
   displayPathText,
   effectPaths,
@@ -194,7 +195,7 @@ describe('paths', () => {
 
   it('shows a path the engine shortened as it came, its note in view', () => {
     const p = `C:/Users/me/${'deep/'.repeat(50)}…/last/file.txt (shortened: 32,000 characters in full)`;
-    const d = displayPath(p, 80);
+    const d = displayPath(p, PATH_SHOWN_WHOLE);
     expect(d.cut).toBe(true);
     expect(piecesText(d.head).startsWith('C:/Users/me/')).toBe(true);
     expect(piecesText(d.tail).endsWith('file.txt (shortened: 32,000 characters in full)')).toBe(true);

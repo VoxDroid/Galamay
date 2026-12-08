@@ -1,0 +1,75 @@
+/**
+ * What the user is told when the app answers a request with an `error`
+ * (docs/protocol.md section 3, "Errors"). Plain words only: an error code is
+ * for the log, never for the user. The app's own `message` is not shown
+ * either; the words say what was asked and what came of it.
+ */
+
+/** The requests of a task that the app can answer with an error. */
+export type TaskRequest = 'decision' | 'stop' | 'undo';
+
+/** `not_waiting`: the answer came too late, most often because the app decided first. Not a failure. */
+export const NOT_WAITING_WORDS = 'This was already answered, perhaps in the Galamay app. Nothing was changed.';
+
+/** `preview_mismatch`: the request changed after the user saw it. */
+export const PREVIEW_CHANGED_WORDS = 'The request changed after you saw it, so nothing was approved or denied. Read it again and answer.';
+
+const NOTHING_DECIDED = 'Nothing was approved or denied.';
+
+/** The words for an error that answers `what` of a task. */
+export function taskErrorWords(what: TaskRequest, code: string): string {
+  if (what === 'decision') {
+    switch (code) {
+      case 'not_waiting':
+        return NOT_WAITING_WORDS;
+      case 'preview_mismatch':
+        return PREVIEW_CHANGED_WORDS;
+      case 'unknown_task':
+        return `The Galamay app no longer has this task. ${NOTHING_DECIDED}`;
+      case 'busy':
+        return `The Galamay app was busy and did not take your answer. ${NOTHING_DECIDED} Answer again in a moment.`;
+      case 'bad_message':
+        return `The Galamay app could not read your answer. ${NOTHING_DECIDED}`;
+      default:
+        return `The Galamay app could not take your answer. ${NOTHING_DECIDED}`;
+    }
+  }
+  if (what === 'stop') {
+    switch (code) {
+      case 'unknown_task':
+        return 'The Galamay app no longer has this task, so there was nothing to stop.';
+      case 'busy':
+        return 'The Galamay app was busy and did not stop this task. Try again in a moment.';
+      default:
+        return 'The Galamay app could not stop this task.';
+    }
+  }
+  switch (code) {
+    case 'unknown_task':
+      return 'The Galamay app no longer knows this task, so it cannot undo it from here.';
+    case 'busy':
+      return 'The Galamay app was busy and did not undo this task. Try again in a moment.';
+    default:
+      return 'The Galamay app could not undo this task. Its History lists what it changed.';
+  }
+}
+
+/**
+ * The words for an error that belongs to no task, to follow "The app
+ * reported an error:". The app's message follows them only for `internal`,
+ * where it is the one thing that says what went wrong.
+ */
+export function appErrorWords(code: string, message: string): string {
+  switch (code) {
+    case 'busy':
+      return 'it was busy and did not take a message from this browser.';
+    case 'internal':
+      return message.length > 0 ? `it had a problem (${message}).` : 'it had a problem.';
+    case 'bad_version':
+      return 'it speaks another version. Update Galamay.';
+    case 'unknown_tab':
+      return 'it does not know this chat tab. Reload the chat page.';
+    default:
+      return 'it could not take a message from this browser.';
+  }
+}

@@ -29,7 +29,7 @@
 >
   {#if look.glyph}<span class="mark"><Glyph name={look.glyph.name} size={16} /></span>{/if}
   <p class="sm">
-    <span class="strong">{`${look.lead} `}</span><SafeText value={text} max={800} />
+    {#if look.lead}<span class="strong">{`${look.lead} `}</span>{/if}<SafeText value={text} max={800} />
   </p>
 </div>
 

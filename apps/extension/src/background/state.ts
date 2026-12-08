@@ -6,7 +6,9 @@
 import type {
   AdapterState,
   ApprovalMsg,
+  CallPreview,
   Card,
+  DecidedCall,
   Outgoing,
   PathStyle,
   CardsMsg,
@@ -17,7 +19,9 @@ import {
   needsConfirming,
   notTyped,
   unconfirmed,
+  type ApprovalView,
   type ChipWord,
+  type SentAnswer,
   type Conv,
   type Notice,
   type NoticeKind,
@@ -123,7 +127,12 @@ export function reviveState(raw: unknown): PersistedState {
   }
   if (isObj(tasks)) {
     for (const [k, t] of Object.entries(tasks)) {
-      if (isObj(t) && typeof t['task'] === 'string' && Array.isArray(t['cards'])) s.tasks[k] = t as unknown as TaskView;
+      if (isObj(t) && typeof t['task'] === 'string' && Array.isArray(t['cards'])) {
+        const v = t as unknown as TaskView;
+        // A request stored without its sent answers has none.
+        if (isObj(v.approval) && !isObj(v.approval.sent)) v.approval.sent = {};
+        s.tasks[k] = v;
+      }
     }
   }
   if (isObj(sendLog)) {
@@ -303,23 +312,62 @@ export function applyApproval(s: PersistedState, m: ApprovalMsg, now: number, se
   const part = m.part ?? 1;
   const old = t.approval;
   if (part === 1 || !old || old.parts?.of !== m.parts || old.session !== session) {
-    // A whole request, or its first part: it replaces what was shown. A later
-    // part that belongs to nothing shown (its first part was lost) is shown
-    // on its own, and the panel says that parts are missing. A part never
-    // joins a request from an earlier session: the app sends all parts again.
-    t.approval = { calls: m.calls, decided: {}, session };
+    // A whole request, or its first part: it is the whole offer and replaces
+    // what was shown, so a call it leaves out (decided in the app, or by an
+    // answer from here) is no longer offered. A later part that belongs to
+    // nothing shown (its first part was lost) is shown on its own, and the
+    // panel says that parts are missing. A part never joins a request from an
+    // earlier session: the app sends all parts again.
+    t.approval = { calls: m.calls, sent: keptSent(old, m.calls, session), session };
     if (m.parts !== undefined) t.approval.parts = { of: m.parts, got: [part] };
   } else {
     // A later part adds its calls. A call sent again replaces its older copy.
     const ids = new Set(m.calls.map((c) => c.call_id));
+    const sent = keptSent(old, m.calls, session);
     old.calls = [...old.calls.filter((c) => !ids.has(c.call_id)), ...m.calls];
-    for (const id of ids) delete old.decided[id];
+    for (const id of ids) {
+      const s = sent[id];
+      if (s === undefined) delete old.sent[id];
+      else old.sent[id] = s;
+    }
     if (old.parts && !old.parts.got.includes(part)) old.parts.got.push(part);
   }
   // "The request changed" stays next to the new request it explains, until the user answers.
-  if (t.errorCode !== 'preview_mismatch') {
-    t.error = null;
-    t.errorCode = null;
+  if (t.errorCode !== 'preview_mismatch') clearTaskError(t);
+}
+
+/**
+ * The answers sent from this panel that still stand for `calls`: the app has
+ * not settled them yet, so they are not offered again. Only on the same
+ * session, and only for a call offered with the same preview: an answer goes
+ * with the preview the user saw, never with a newer one.
+ */
+function keptSent(old: ApprovalView | null, calls: CallPreview[], session: string | null): Record<string, SentAnswer> {
+  const kept: Record<string, SentAnswer> = {};
+  if (!old || old.session !== session) return kept;
+  for (const c of calls) {
+    const s = old.sent[c.call_id];
+    if (s !== undefined && old.calls.some((x) => x.call_id === c.call_id && x.preview === c.preview)) kept[c.call_id] = s;
+  }
+  return kept;
+}
+
+/** Takes away the app's last answer about the task, which belonged to that moment. */
+export function clearTaskError(t: TaskView): void {
+  t.error = null;
+  t.errorCode = null;
+}
+
+/**
+ * The app refused an answer sent from this panel: it decided nothing of it
+ * (section 3, `decision`). Each of its calls still offered with the preview
+ * that was answered can be answered again.
+ */
+export function takeBackSent(t: TaskView, calls: readonly DecidedCall[]): void {
+  const a = t.approval;
+  if (!a) return;
+  for (const c of calls) {
+    if (a.calls.some((x) => x.call_id === c.call_id && x.preview === c.preview)) delete a.sent[c.call_id];
   }
 }
 
@@ -327,16 +375,14 @@ export function applyTaskState(s: PersistedState, m: TaskStateMsg, now: number, 
   const t = taskRecord(s, m.task, m.tab, now, session);
   t.state = m.state;
   t.reason = m.reason ?? null;
+  // The task moved on (or the app restated it after reconnecting): the app's last answer
+  // about it is over. "The request changed" stays only while its request is still open.
+  if (!(m.state === 'waiting_approval' && t.errorCode === 'preview_mismatch')) clearTaskError(t);
   if (m.state !== 'waiting_approval') {
     // A request from before the app reconnected that the app now reports as
     // not waiting: it is withdrawn, and the panel says so.
     if (t.approval && t.approval.session !== session) t.withdrawn = 'ended';
     t.approval = null;
-    // "The request changed" belongs to the request; with it closed, the note goes too.
-    if (t.errorCode === 'preview_mismatch') {
-      t.error = null;
-      t.errorCode = null;
-    }
   }
 }
 
@@ -349,16 +395,18 @@ export function applyUndoReport(s: PersistedState, m: UndoReportMsg, now: number
 }
 
 /**
- * Records decisions sent for calls. Returns false if any call is not
- * awaiting a decision, or the request is not one of `session`.
+ * Records answers sent for calls, as sent and not yet settled: the panel
+ * never shows a call as decided on its own word. Returns false if any call
+ * is not offered or already has an answer on its way, or the request is not
+ * one of `session`.
  */
-export function applyDecision(s: PersistedState, task: string, callIds: string[], allow: boolean, session: string | null = null): boolean {
+export function markSent(s: PersistedState, task: string, callIds: string[], allow: boolean, session: string | null = null): boolean {
   const t = s.tasks[task];
   const a = t?.approval;
   if (!t || !a || !canDecide(t, session)) return false;
   const known = new Set(a.calls.map((c) => c.call_id));
-  if (!callIds.every((id) => known.has(id) && a.decided[id] === undefined)) return false;
-  for (const id of callIds) a.decided[id] = allow ? 'allowed' : 'denied';
+  if (!callIds.every((id) => known.has(id) && a.sent[id] === undefined)) return false;
+  for (const id of callIds) a.sent[id] = allow ? 'allow' : 'deny';
   return true;
 }
 

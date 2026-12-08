@@ -1,18 +1,19 @@
 <script lang="ts">
   // A path or file name from the engine, shown the one way paths are shown:
   // in Mono, with this system's separators, hidden and direction-changing
-  // characters as marked escapes, and cut in the middle when long so both the
-  // start and the file name stay in view. The whole path stays in the
-  // document; "Show all" puts the middle back on screen, wrapped.
+  // characters as marked escapes, whole and wrapped up to PATH_SHOWN_WHOLE
+  // characters, and only past that cut in the middle so both the start and
+  // the file name stay in view. The whole path stays in the document; "Show
+  // all" puts the middle back on screen, wrapped. One rule for every path,
+  // with no length chosen where it is used.
   import Pieces from './Pieces.svelte';
-  import { charCount, displayPath } from '../lib/visible.ts';
+  import { PATH_SHOWN_WHOLE, charCount, displayPath } from '../lib/visible.ts';
   import { plural } from '../lib/text.ts';
 
-  // About two lines of Mono in a side panel.
-  let { value, max = 80, testid }: { value: string; max?: number; testid?: string | undefined } = $props();
+  let { value, testid }: { value: string; testid?: string | undefined } = $props();
 
   let whole = $state(false);
-  const shown = $derived(displayPath(value, max));
+  const shown = $derived(displayPath(value, PATH_SHOWN_WHOLE));
   const folded = $derived(shown.cut && !whole);
 </script>
 

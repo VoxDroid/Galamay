@@ -78,6 +78,7 @@ export const ERROR_CODES = [
   'unknown_tab',
   'unknown_task',
   'preview_mismatch',
+  'not_waiting',
   'busy',
   'internal',
 ] as const;

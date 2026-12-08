@@ -114,21 +114,28 @@ test.describe('link version 2', () => {
     engine.send({ type: 'approval', tab, task: 'p1', calls: [write('c3', '/home/me/3.txt')], part: 2, parts: 3 });
     await expect(panel.getByTestId('approval-call')).toHaveCount(3);
     await expect(panel.getByTestId('approval-parts')).toContainText('2 of 3 parts');
-    // One call can be answered before the rest arrive.
+    // One call can be answered before the rest arrive. The app sends every part at once, so its
+    // new offer would come after the last part; this test holds it back to see the moment between.
+    engine.followDecisions = false;
     await panel.locator('[data-call-id="c1"]').getByTestId('allow-call').click();
     await engine.waitFor('decision', (m) => m.calls[0]?.call_id === 'c1');
+    // Shown as sent, not as decided, while the app has not said what came of it.
+    await expect(panel.locator('[data-call-id="c1"]').getByTestId('call-sent')).toContainText('You allowed this.');
     engine.send({ type: 'approval', tab, task: 'p1', calls: [write('c4', '/home/me/4.txt')], part: 3, parts: 3 });
     await expect(panel.getByTestId('approval-call')).toHaveCount(4);
     await expect(panel.getByTestId('approval-parts')).toHaveCount(0);
     await expect(panel.getByTestId('allow-all')).toHaveText(/Allow all 3 changes/);
+    // Every part is in: the app answers decisions again as it does.
+    engine.followDecisions = true;
     const before = engine.mark();
     await panel.getByTestId('allow-all').click();
     const d = await engine.waitFor('decision', () => true, 10_000, before);
     expect(d.calls.map((c) => c.call_id)).toEqual(['c2', 'c3', 'c4']);
-    await panel.waitForTimeout(300);
+    // Every call answered, so the app closes the request; the panel never closed it on its own.
+    await expect(panel.getByTestId('approval')).toHaveCount(0);
+    await expect(panel.getByTestId('task')).toHaveAttribute('data-state', 'running');
     // The fake app checked every preview: no error came back.
     await expect(panel.getByTestId('task-error')).toHaveCount(0);
-    await expect(panel.getByTestId('approval')).toHaveCount(0);
   });
 
   test('a new first part replaces an older request in parts; a stop closes all parts', async ({ context, extensionId, engine }) => {

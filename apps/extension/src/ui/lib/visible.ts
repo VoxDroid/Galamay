@@ -213,6 +213,16 @@ function pathUnits(p: string): Piece[] {
 }
 
 /**
+ * Paths up to this many characters are shown whole, wrapped over as many
+ * lines as they need; only a longer one loses its middle, with "Show all"
+ * one click away. The same number as the desktop app's (PATH_SHOWN_WHOLE in
+ * apps/desktop/src/lib/text.ts), so a path looks the same in both. Ordinary
+ * paths are far shorter and are never cut: their middle is the folder chain
+ * the user is deciding on.
+ */
+export const PATH_SHOWN_WHOLE = 160;
+
+/**
  * A path cut for display. All of it stays in the document, so it can be
  * read, searched and copied whole; when `cut` is true only the head and the
  * tail are on screen, with an ellipsis drawn between them, until "Show all".

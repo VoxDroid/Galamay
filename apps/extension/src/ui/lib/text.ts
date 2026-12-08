@@ -3,7 +3,7 @@ import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
-import type { NoticeKind, Withdrawn } from '../../shared/internal.ts';
+import type { NoticeKind, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
 
 /**
@@ -21,8 +21,11 @@ import { proseParts } from './visible.ts';
  *   read it. A rule said no: the `blocked` seal, in blue, and "Not read.".
  * - `shortened`: the user's message was passed on only in part. Not a state
  *   of anything, so no status glyph; the plain edge and "Shortened." mark it.
+ * - `note`: a plain note that nothing went wrong, such as an answer that came
+ *   after the request was answered in the app. No glyph and no opening
+ *   words, as the desktop app's `note`.
  */
-export type AlertKind = 'not_done' | 'app_error' | 'not_passed' | 'not_read' | 'shortened';
+export type AlertKind = 'not_done' | 'app_error' | 'not_passed' | 'not_read' | 'shortened' | 'note';
 
 export interface AlertLook {
   /** The status glyph, drawn in its palette's mark colour; null for none. */
@@ -38,7 +41,13 @@ export const ALERT_LOOK: Readonly<Record<AlertKind, AlertLook>> = {
   not_passed: { glyph: { name: 'failed', palette: 'failed' }, lead: 'Not passed on.', urgent: true },
   not_read: { glyph: { name: 'blocked', palette: 'blocked' }, lead: 'Not read.', urgent: true },
   shortened: { glyph: null, lead: 'Shortened.', urgent: false },
+  note: { glyph: null, lead: '', urgent: false },
 };
+
+/** The kind of alert the app's answer about a task is shown as: a late answer is a note, not a failure. */
+export function taskErrorAlertKind(code: string | null | undefined): AlertKind {
+  return code === 'not_waiting' ? 'note' : 'not_done';
+}
 
 /** The kind of alert a stored notice is shown as. */
 export function noticeAlertKind(kind: NoticeKind): AlertKind {
@@ -305,6 +314,17 @@ export function allowLabel(p: CallPreview): string {
       return 'Allow this change';
   }
 }
+
+/**
+ * A call answered from this panel that the app has not settled yet. The
+ * words say what was sent, never what happened: the app's cards say that.
+ */
+export function sentText(answer: SentAnswer): string {
+  return answer === 'allow' ? 'You allowed this. Waiting for the Galamay app to confirm.' : 'You denied this. Waiting for the Galamay app to confirm.';
+}
+
+/** The chip of a call answered from this panel and not settled yet. */
+export const SENT_LOOK: StatusLook = { palette: 'waiting', glyph: 'waiting', word: 'waiting' };
 
 export function allowAllLabel(n: number): string {
   return `Allow all ${plural(n, 'change', 'changes')}`;

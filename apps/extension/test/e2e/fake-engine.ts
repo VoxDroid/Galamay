@@ -207,6 +207,17 @@ export class FakeEngine {
   private pairedOrigin: string | null = null;
   private nextId = 1;
   private waiters: Waiter[] = [];
+  /**
+   * While true (the engine's behaviour), a decision is followed at once by
+   * the cards of the decided calls and the new offer or `task_state`. False
+   * holds them back for good: a test that needs the moment before the app
+   * answered (its parts still arriving) sends what follows itself.
+   */
+  followDecisions = true;
+  /** Every decision the engine made, in order, and which surface it came from. */
+  readonly decided: Array<{ task: string; calls: string[]; allow: boolean; by: 'app' | 'extension' }> = [];
+  /** What decisions made in the app still have to tell the panel (see `decideInApp`). */
+  private readonly followUps: Array<() => void> = [];
   /** task -> call id -> preview of the open approval. */
   private readonly open = new Map<string, Map<string, string>>();
 
@@ -371,8 +382,11 @@ export class FakeEngine {
         t.state = String(m['state']);
         if (typeof m['reason'] === 'string') t.reason = m['reason'];
         else delete t.reason;
-        // Any state but waiting closes the request, all its parts.
-        if (t.state !== 'waiting_approval') t.approval = null;
+        // Any state but waiting closes the request, all its parts: none of its calls can be decided any more.
+        if (t.state !== 'waiting_approval') {
+          t.approval = null;
+          this.open.delete(task);
+        }
         return;
       case 'cards':
         for (const c of m['cards'] as Array<Record<string, unknown>>) t.cards.set(String(c['id']), c);
@@ -787,17 +801,24 @@ export class FakeEngine {
           }
           return;
         case 'decision': {
-          const open = this.open.get(m.task);
-          if (!open) return error(m.id, 'unknown_task', 'No such task.');
-          for (const c of m.calls) {
-            const p = open.get(c.call_id);
-            if (p === undefined) return error(m.id, 'bad_message', `${c.call_id} is not waiting`);
-            if (p !== c.preview) return error(m.id, 'preview_mismatch', `The approval for ${c.call_id} changed after it was shown. Nothing was decided.`);
-          }
-          for (const c of m.calls) open.delete(c.call_id);
-          // Calls already decided are not offered again after a reconnect.
+          // What the app told meanwhile went out before this answer (section 9, "Approval").
+          this.releaseFollowUps();
+          // Section 3, `decision`: checked in this order, and the first that applies answers.
           const t = this.tasks.get(m.task);
-          if (t?.approval) t.approval = t.approval.filter((c) => !m.calls.some((d) => d.call_id === c.call_id));
+          if (!t) return error(m.id, 'unknown_task', 'No such task.');
+          if (m.calls.length === 0 || new Set(m.calls.map((c) => c.call_id)).size !== m.calls.length) {
+            return error(m.id, 'bad_message', 'The decision names no call, or a call twice.');
+          }
+          const open = this.open.get(m.task);
+          if (!open || open.size === 0) return error(m.id, 'not_waiting', 'No approval is open for this task; nothing was decided.');
+          for (const c of m.calls) {
+            if (!open.has(c.call_id)) return error(m.id, 'not_waiting', `Call \`${c.call_id}\` is no longer waiting for a decision; nothing was decided.`);
+          }
+          for (const c of m.calls) {
+            if (open.get(c.call_id) !== c.preview) return error(m.id, 'preview_mismatch', `The approval for ${c.call_id} changed after it was shown. Nothing was decided.`);
+          }
+          this.decided.push({ task: m.task, calls: m.calls.map((c) => c.call_id), allow: m.allow, by: 'extension' });
+          this.settle(m.task, m.calls.map((c) => c.call_id), m.allow, false);
           return;
         }
         default:
@@ -810,6 +831,62 @@ export class FakeEngine {
       failAttempt();
       if (this.pending?.ws === ws) this.dropPending('unfinished');
     });
+  }
+
+  /**
+   * Decides calls of an open approval, as the engine does whichever surface
+   * decided (section 9, "Approval"): the calls are no longer waiting, their
+   * cards say so (`waiting` with "Approved.", or `denied`), and what is left
+   * is sent again as the whole offer, or `task_state` `running` once nothing
+   * is left. `hold` keeps those messages back, as if they were still on
+   * their way when the panel answered; the next `decision` (or
+   * `releaseFollowUps`) sends them first.
+   */
+  private settle(task: string, ids: string[], allow: boolean, hold: boolean): void {
+    const t = this.tasks.get(task);
+    const open = this.open.get(task);
+    if (!t || !open) return;
+    for (const id of ids) open.delete(id);
+    const left = (t.approval ?? []).filter((c) => !ids.includes(c.call_id));
+    t.approval = left;
+    const cards = [...t.cards.values()]
+      .filter((c) => ids.includes(String(c['call_id'])))
+      .map((c) => ({ ...c, status: allow ? 'waiting' : 'denied', detail: { kind: 'text', text: allow ? 'Approved.' : 'You denied this call.' } }));
+    const tab = t.tab;
+    const tell = (): void => {
+      if (cards.length > 0) this.send({ type: 'cards', tab, task, cards });
+      if (left.length === 0) {
+        this.send({ type: 'task_state', tab, task, state: 'running' });
+        return;
+      }
+      // At most 50 calls in one message; more go in parts, part 1 first.
+      const parts = Math.ceil(left.length / 50);
+      for (let p = 1; p <= parts; p++) {
+        const slice = left.slice((p - 1) * 50, p * 50);
+        this.send(parts === 1 ? { type: 'approval', tab, task, calls: slice } : { type: 'approval', tab, task, calls: slice, part: p, parts });
+      }
+    };
+    if (hold) this.followUps.push(tell);
+    else if (this.followDecisions) tell();
+  }
+
+  /**
+   * The user decides calls in the desktop app. Returns false when one of them
+   * is not waiting there. With `hold`, the panel does not hear of it until
+   * its next `decision` reaches the engine (or `releaseFollowUps`).
+   */
+  decideInApp(task: string, ids: string[], allow: boolean, hold = false): boolean {
+    const open = this.open.get(task);
+    if (!open || ids.length === 0 || !ids.every((id) => open.has(id))) return false;
+    this.decided.push({ task, calls: ids, allow, by: 'app' });
+    this.settle(task, ids, allow, hold);
+    return true;
+  }
+
+  /** Sends what decisions made in the app left to tell the panel, in order. */
+  releaseFollowUps(): void {
+    const all = this.followUps.splice(0);
+    for (const tell of all) tell();
   }
 
   /** Forgets the pairing (as if the user removed it in the app). */

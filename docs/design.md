@@ -165,7 +165,7 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 
 - Fraunces is only for 20 px and up, and never inside cards, chips, buttons, menus or the side panel's card list. Dense UI is Atkinson.
 - Sentence case everywhere. No all-caps labels and no letter-spaced eyebrows.
-- Paths are mono and truncate in the middle (`~/Downloads/.../final_v3 (2).png`) so the file name stays visible. Counts in approvals are exact ("214 files"), never "200+".
+- Paths are mono. In both apps a path of up to 160 characters is shown whole and wraps (`PATH_SHOWN_WHOLE`); only a longer one is cut in the middle to 160 (`~/Downloads/.../final_v3 (2).png`), so the file name stays visible, with "Show all N characters" beside it. Counts in approvals are exact ("214 files"), never "200+".
 
 ## Shape, space, borders, elevation
 
@@ -293,6 +293,9 @@ A notice reports something that did not happen, an error, or a plain note. It si
 | extension | `not_passed` | `failed` | `--gm-status-failed-mark` | "Not passed on." | `--gm-text` |
 | extension | `not_read` | `blocked` | `--gm-status-blocked-mark` | "Not read." | `--gm-text` |
 | extension | `shortened` | none | none | "Shortened." | `--gm-line-strong` |
+| extension | `note` | none | none | none | `--gm-line-strong` |
+
+The extension's `note` is for something that did not go wrong, such as an answer that came after the same request was answered in the desktop app ("This was already answered, perhaps in the Galamay app. Nothing was changed."). A notice about a task goes once the task moves on; it never outlives what it was about.
 
 The desktop table is `NOTICE_LOOK` in `apps/desktop/src/lib/text.ts`; the extension's is `ALERT_LOOK` in `apps/extension/src/ui/lib/text.ts`. A desktop notice can also carry a **Dismiss** text button.
 

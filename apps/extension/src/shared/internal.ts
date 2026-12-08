@@ -127,9 +127,14 @@ export type PanelToBg =
 // ---- background -> side panel ------------------------------------------------
 
 export interface ApprovalView {
+  /** The calls the app offers: the newest `approval` of the task is the whole offer (section 9, "Approval"). */
   calls: CallPreview[];
-  /** call_id -> decision already sent. */
-  decided: Record<string, 'allowed' | 'denied'>;
+  /**
+   * call_id -> the answer this panel sent and the app has not settled yet.
+   * Never what happened: the app's cards and its next `approval` or
+   * `task_state` say that. Taken back when the app refuses the answer.
+   */
+  sent: Record<string, SentAnswer>;
   /** When the request comes in several messages: how many there are, and which have arrived. */
   parts?: { of: number; got: number[] };
   /**
@@ -139,6 +144,8 @@ export interface ApprovalView {
    */
   session?: string | null;
 }
+
+export type SentAnswer = 'allow' | 'deny';
 
 /**
  * The start of `s`, at most `max` UTF-16 code units long, never ending in
@@ -164,6 +171,14 @@ export interface TaskView {
   cards: Card[];
   approval: ApprovalView | null;
   undo: { pending: boolean; restored?: number; failed?: UndoFailure[]; moreFailed?: number } | null;
+  /**
+   * The app's answer to something the user asked of this task (a decision,
+   * stop or undo) when it was not done, in plain words. It belongs to that
+   * moment: the app's next `approval` or `task_state` for the task, the
+   * user's next request for it, and a new session take it away (one
+   * exception: "the request changed" stays next to the new request it
+   * explains until the user answers it or the request closes).
+   */
   error: string | null;
   /**
    * Paths the app named in this task's requests, newest first: the text the
@@ -259,7 +274,8 @@ export interface Snapshot {
 export type BgToPanel =
   | { k: 'snapshot'; snapshot: Snapshot }
   | { k: 'pair_result'; req: number; result: PairResult }
-  | { k: 'refused'; what: string; why: string };
+  /** Something asked of the background was not done; `note` when nothing went wrong (it was answered elsewhere already). */
+  | { k: 'refused'; what: string; why: string; note?: boolean };
 
 // ---- validators --------------------------------------------------------------
 

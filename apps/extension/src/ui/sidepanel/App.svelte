@@ -20,7 +20,12 @@
   // Replaced whole with each message, never changed in place; steps that did not change keep their object.
   let snapshot = $state.raw<Snapshot | null>(null);
   let activeTab = $state<number | null>(fixedTab);
-  let notice = $state<string | null>(null);
+  /**
+   * Why the last thing asked here was not done, with where the task stood
+   * then: it goes once the task moves on (another state, another offer, or
+   * another task), so it never outlives what it was about.
+   */
+  let notice = $state<{ text: string; note: boolean; at: string } | null>(null);
   let bg: BackgroundLink | null = null;
 
   const tabInfo = $derived(snapshot?.tabs.find((t) => t.tab === activeTab) ?? null);
@@ -36,9 +41,17 @@
     return style;
   }
 
+  /** Where the shown task stands: its id, its state and the calls it offers. */
+  function standing(): string {
+    const t = task;
+    return t ? JSON.stringify([t.task, t.state, t.gone === true, (t.approval?.calls ?? []).map((c) => c.call_id)]) : '';
+  }
+
   function onMessage(m: BgToPanel): void {
-    if (m.k === 'snapshot') snapshot = keepUnchanged(snapshot, m.snapshot);
-    else if (m.k === 'refused') notice = m.why;
+    if (m.k === 'snapshot') {
+      snapshot = keepUnchanged(snapshot, m.snapshot);
+      if (notice && notice.at !== standing()) notice = null;
+    } else if (m.k === 'refused') notice = { text: m.why, note: m.note === true, at: standing() };
   }
 
   async function followActiveTab(): Promise<void> {
@@ -98,7 +111,7 @@
     <hr class="hair" />
 
     {#if notice}
-      <Alert kind="not_done" text={notice} testid="notice" />
+      <Alert kind={notice.note ? 'note' : 'not_done'} text={notice.text} testid="notice" />
     {/if}
     {#if snapshot.lastError}
       <Alert kind="app_error" text={snapshot.lastError} testid="last-error" />

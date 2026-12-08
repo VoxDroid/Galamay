@@ -45,7 +45,12 @@ async function forgeDecision(panel: Page, task: string, calls: Array<{ call_id: 
   );
 }
 
-/** Opens a task waiting for a request of three calls sent in two parts, and answers the first call. */
+/**
+ * Opens a task waiting for a request of three calls sent in two parts, and
+ * answers the first call. The app takes the answer and offers the two calls
+ * left (section 9, "Approval"): the first is gone from the request, and its
+ * step says it was approved.
+ */
 async function waitingTask(engine: FakeEngine, panel: Page, tab: number, task: string): Promise<Array<Record<string, unknown>>> {
   const calls = [call('c1', 'a.txt'), call('c2', 'b.txt'), call('c3', 'c.txt')];
   engine.send({ type: 'task_state', tab, task, state: 'waiting_approval' });
@@ -56,7 +61,9 @@ async function waitingTask(engine: FakeEngine, panel: Page, tab: number, task: s
   await panel.getByTestId('allow-call').first().click();
   const d = await engine.waitFor('decision', (m) => m.task === task);
   expect(d.calls).toEqual([{ call_id: 'c1', preview: previewOf(task, calls[0] ?? {}) }]);
-  await expect(panel.getByTestId('call-decided')).toHaveCount(1);
+  await expect(panel.getByTestId('approval-call')).toHaveCount(2);
+  await expect(panel.locator('[data-testid="approval-call"][data-call-id="c1"]')).toHaveCount(0);
+  await expect(panel.locator(`[data-card-id="${task}:1:c1"]`)).toHaveAttribute('data-status', 'waiting');
   return calls;
 }
 
@@ -104,7 +111,7 @@ test.describe('after the app reconnects', () => {
     await expect(panel.getByTestId('task')).toHaveAttribute('data-checking', 'false');
     await expect(panel.getByTestId('task-reason')).toContainText('Galamay stopped before this task ended.');
     const late = await forgeDecision(panel, 'r1', [{ call_id: 'c2', preview: previewOf('r1', calls[1] ?? {}) }]);
-    expect(late).toContain('no longer open');
+    expect(late).toContain('already answered');
 
     await panel.waitForTimeout(500);
     // The one decision is the one made before the restart.
@@ -136,7 +143,7 @@ test.describe('after the app reconnects', () => {
     await expect(panel.getByTestId('approval')).toHaveCount(0);
     await expect(panel.getByTestId('stop')).toHaveCount(0);
     await expect(panel.getByTestId('undo')).toHaveCount(0);
-    expect(await forgeDecision(panel, 'r2', [{ call_id: 'c2', preview: previewOf('r2', calls[1] ?? {}) }])).toContain('no longer open');
+    expect(await forgeDecision(panel, 'r2', [{ call_id: 'c2', preview: previewOf('r2', calls[1] ?? {}) }])).toContain('already answered');
     // Nor a stop: the app no longer has the task.
     const stop = await panel.evaluate(
       (task) =>
@@ -217,7 +224,7 @@ test.describe('after the app reconnects', () => {
     await expect(panel.getByTestId('approval-checking')).toHaveCount(0);
     await expect(panel.getByTestId('approval-withdrawn')).toHaveCount(0);
     await expect(panel.getByTestId('approval-call')).toHaveCount(2);
-    await expect(panel.getByTestId('call-decided')).toHaveCount(0);
+    await expect(panel.getByTestId('call-sent')).toHaveCount(0);
     await expect(panel.getByTestId('allow-all')).toBeEnabled();
     await panel.getByTestId('allow-all').click();
     const d = await engine.waitFor('decision', () => true, 10_000, before);

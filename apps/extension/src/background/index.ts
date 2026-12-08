@@ -17,7 +17,6 @@ import {
   parseContentMessage,
   parsePanelMessage,
   cutUnits,
-  partsMissing,
   type ApprovalView,
   type BgToContent,
   type BgToPanel,
@@ -30,24 +29,27 @@ import {
 } from '../shared/internal.ts';
 import { REPLY_MAX_CHARS, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
+import { NOT_WAITING_WORDS, PREVIEW_CHANGED_WORDS, appErrorWords, taskErrorWords, type TaskRequest } from '../shared/app-error-words.ts';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { PATHS } from '../manifest.ts';
 import {
   addNotice,
   applyApproval,
   applyCards,
-  applyDecision,
   applyTaskState,
   applyUndoReport,
   canDecide,
   chipWord,
+  clearTaskError,
   emptyState,
+  markSent,
   notTyped,
   pruneSendLog,
   recordDelivered,
   reviveState,
   sendKey,
   settleUnconfirmed,
+  takeBackSent,
   wireChat,
   type PersistedState,
   type TabRecord,
@@ -104,12 +106,13 @@ const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
 /** tab -> chip word last sent to it. */
 const chips = new Map<number, ChipWord>();
 /**
- * Ids of messages we sent that may get an `error` or a report back. A
- * decision keeps the approval as it was when it was sent, so a
- * `preview_mismatch` can take the recorded answer back.
+ * Ids of messages we sent that may get an `error` or a report back, with
+ * what they asked. A decision keeps the approval as it was when it was sent,
+ * so a refusal can take the answer back.
  */
 interface Request {
   task: string;
+  what: TaskRequest;
   decision?: { calls: DecidedCall[]; approval: ApprovalView };
 }
 const requests = new Map<string, Request>();
@@ -401,6 +404,9 @@ function confirmed(): string | null {
 function startSession(): void {
   session = crypto.randomUUID();
   synced = false;
+  // The app's answers belong to the session they came in; the app restates what is still so.
+  lastError = null;
+  for (const t of Object.values(state.tasks)) clearTaskError(t);
 }
 
 function endSession(): void {
@@ -487,15 +493,23 @@ function onEngine(m: EngineMessage): void {
     case 'error': {
       const req = m.re !== undefined ? requests.get(m.re) : undefined;
       if (m.re !== undefined) requests.delete(m.re);
-      const text = `${m.code}: ${m.message}`;
+      // The code and the app's message go to the log; the user gets plain words.
+      log(`app error ${m.code}: ${m.message}`);
       const t = req ? state.tasks[req.task] : undefined;
-      if (t && req?.decision && m.code === 'preview_mismatch') previewChanged(t, req.decision);
-      else if (t) {
-        t.error = text;
+      if (!t || !req) {
+        lastError = appErrorWords(m.code, m.message);
+        break;
+      }
+      if (req.decision) {
+        // The app decided nothing of this answer: its calls can be answered again if still offered.
+        if (m.code === 'preview_mismatch') previewChanged(t, req.decision);
+        else takeBackSent(t, req.decision.calls);
+      }
+      if (m.code !== 'preview_mismatch' || !req.decision) {
+        t.error = taskErrorWords(req.what, m.code);
         t.errorCode = m.code;
-        if (t.undo?.pending) t.undo = null;
-      } else lastError = text;
-      log(`app error ${text}`);
+      }
+      if (req.what === 'undo' && t.undo?.pending) t.undo = null;
       break;
     }
     case 'pair_challenge':
@@ -517,12 +531,8 @@ function onEngine(m: EngineMessage): void {
 function previewChanged(t: TaskView, sent: { calls: DecidedCall[]; approval: ApprovalView }): void {
   if (!t.approval && t.state === 'waiting_approval') t.approval = sent.approval;
   const a = t.approval;
-  if (a) {
-    for (const c of sent.calls) {
-      if (a.calls.some((x) => x.call_id === c.call_id && x.preview === c.preview)) delete a.decided[c.call_id];
-    }
-  }
-  t.error = 'The request changed after you saw it, so nothing was approved or denied. Read it again and answer.';
+  if (a) takeBackSent(t, sent.calls);
+  t.error = PREVIEW_CHANGED_WORDS;
   t.errorCode = 'preview_mismatch';
 }
 
@@ -802,7 +812,7 @@ function isOwnPage(port: chrome.runtime.Port): boolean {
 }
 
 function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
-  const refuse = (what: string, why: string): void => void safePost(port, { k: 'refused', what, why });
+  const refuse = (what: string, why: string, note = false): void => void safePost(port, note ? { k: 'refused', what, why, note } : { k: 'refused', what, why });
   switch (m.k) {
     case 'subscribe':
       safePost(port, { k: 'snapshot', snapshot: snapshot() });
@@ -811,7 +821,8 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       if (!link.isReady) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
       const t = state.tasks[m.task];
       const a = t?.approval;
-      if (!t || !a) return refuse('decision', 'That request is no longer open. Nothing was approved or denied.');
+      // Most often answered in the app a moment ago: not a failure.
+      if (!t || !a) return refuse('decision', NOT_WAITING_WORDS, true);
       // Never an answer before the app has named all its tasks, nor to a request from before it
       // reconnected: the app must send it again first.
       if (!canDecide(t, confirmed())) {
@@ -819,25 +830,20 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       }
       for (const c of m.calls) {
         const shown = a.calls.find((x) => x.call_id === c.call_id);
-        if (!shown || a.decided[c.call_id] !== undefined) {
-          return refuse('decision', 'That request is no longer open. Nothing was approved or denied.');
-        }
+        // A call the newest request leaves out is no longer offered.
+        if (!shown) return refuse('decision', NOT_WAITING_WORDS, true);
+        if (a.sent[c.call_id] !== undefined) return refuse('decision', 'Your answer to this was already sent. The Galamay app has not settled it yet.', true);
         // The answer goes with the preview the user saw, never with a newer one.
-        if (shown.preview !== c.preview) {
-          return refuse('decision', 'The request changed after you saw it, so nothing was approved or denied. Read it again and answer.');
-        }
+        if (shown.preview !== c.preview) return refuse('decision', PREVIEW_CHANGED_WORDS);
       }
       const before = structuredClone(a);
       const id = link.send({ type: 'decision', task: m.task, calls: m.calls, allow: m.allow, remember: m.remember });
       if (id === null) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
-      track(id, { task: m.task, decision: { calls: m.calls, approval: before } });
-      applyDecision(state, m.task, m.calls.map((c) => c.call_id), m.allow, confirmed());
-      if (t.errorCode === 'preview_mismatch') {
-        t.error = null;
-        t.errorCode = null;
-      }
-      // Closed once every call is answered and no part of the request is still to come.
-      if (Object.keys(a.decided).length >= a.calls.length && partsMissing(a) === 0) t.approval = null;
+      track(id, { task: m.task, what: 'decision', decision: { calls: m.calls, approval: before } });
+      // Shown as sent, never as decided: the app's cards and its next request or state say what happened.
+      // The request stays until the app closes it, even when every call has an answer on its way.
+      markSent(state, m.task, m.calls.map((c) => c.call_id), m.allow, confirmed());
+      clearTaskError(t);
       changed();
       return;
     }
@@ -847,8 +853,9 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       if (t?.gone === true) return refuse('stop', GONE_WORDS);
       // Kept until the app has named its tasks (section 3, "After welcome"), then sent.
       const id = link.send({ type: 'stop', task: m.task }, true);
-      if (id !== null) track(id, { task: m.task });
+      if (id !== null) track(id, { task: m.task, what: 'stop' });
       if (t) {
+        clearTaskError(t);
         // Stop closes the waiting request, all its parts: nothing of it can be answered any more.
         t.approval = null;
         toTab(t.tab, { k: 'stop_reply' });
@@ -865,9 +872,9 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       if (t.gone === true) return refuse('undo', `${GONE_WORDS} Undo it from the History in the Galamay app.`);
       const id = link.send({ type: 'undo', task: m.task });
       if (id === null) return refuse('undo', 'The Galamay app is not connected.');
-      track(id, { task: m.task });
+      track(id, { task: m.task, what: 'undo' });
       t.undo = { pending: true };
-      t.error = null;
+      clearTaskError(t);
       changed();
       return;
     }

@@ -17,7 +17,7 @@ import { ALERT_LOOK, bytesText, cardStatusText, diffLines, linkStatusText, notic
 import Alert from '../../src/ui/components/Alert.svelte';
 import { GLYPHS } from '../../src/generated/glyphs.ts';
 import FolderContents from '../../src/ui/components/FolderContents.svelte';
-import { setPathStyle } from '../../src/ui/lib/visible.ts';
+import { PATH_SHOWN_WHOLE, setPathStyle } from '../../src/ui/lib/visible.ts';
 import type { CallPreview } from '../../src/shared/protocol.ts';
 
 const EVIL = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
@@ -73,7 +73,7 @@ describe('side panel rendering', () => {
             contents: { files: 1, folders: 0, bytes: 1, sample: [EVIL], more: 0, complete: true },
           },
         ],
-        decided: {},
+        sent: {},
       },
       undo: { pending: false, restored: 0, failed: [{ step: 1, path: EVIL, reason: EVIL }] },
       error: EVIL,
@@ -157,7 +157,7 @@ describe('hidden characters are shown as escapes, set apart', () => {
             contents: { files: 1, folders: 0, bytes: 1, sample: [HOSTILE], more: 0, complete: false },
           },
         ],
-        decided: {},
+        sent: {},
       },
       undo: { pending: false, restored: 0, failed: [{ step: 1, path: HOSTILE, reason: HOSTILE }] },
       error: HOSTILE,
@@ -201,7 +201,7 @@ describe('approval buttons', () => {
           state: 'waiting_approval',
           reason: null,
           cards: [],
-          approval: { calls: [{ ...call, risk }, { ...call, call_id: 'c2' }], decided: {} },
+          approval: { calls: [{ ...call, risk }, { ...call, call_id: 'c2' }], sent: {} },
           undo: null,
           error: null,
           updatedAt: 0,
@@ -329,7 +329,7 @@ describe('folder contents in an approval', () => {
     const noop = (): void => undefined;
     const { body } = render(TaskPanel, {
       props: {
-        task: { task: 't', tab: 1, state: 'waiting_approval', reason: null, cards: [], approval: { calls: [call], decided: {} }, undo: null, error: null, updatedAt: 0 },
+        task: { task: 't', tab: 1, state: 'waiting_approval', reason: null, cards: [], approval: { calls: [call], sent: {} }, undo: null, error: null, updatedAt: 0 },
         connected: true,
         decide: noop,
         stop: noop,
@@ -365,17 +365,50 @@ describe('requests in parts and long undo reports', () => {
 
   it('says when more parts of the request are still coming, and stops saying it when all are in', () => {
     const waiting = render(TaskPanel, {
-      props: { task: { ...base, approval: { calls: [c('c1'), c('c2')], decided: {}, parts: { of: 3, got: [1] } } }, connected: true, decide: noop, stop: noop, undo: noop },
+      props: { task: { ...base, approval: { calls: [c('c1'), c('c2')], sent: {}, parts: { of: 3, got: [1] } } }, connected: true, decide: noop, stop: noop, undo: noop },
     }).body;
     expect(waiting).toContain('data-testid="approval-parts"');
     expect(plain(waiting)).toContain('1 of 3 parts have arrived');
     expect(plain(waiting)).toContain('Allow the 2 changes shown so far');
     expect(plain(waiting)).not.toContain('Allow all');
     const all = render(TaskPanel, {
-      props: { task: { ...base, approval: { calls: [c('c1'), c('c2')], decided: {}, parts: { of: 2, got: [1, 2] } } }, connected: true, decide: noop, stop: noop, undo: noop },
+      props: { task: { ...base, approval: { calls: [c('c1'), c('c2')], sent: {}, parts: { of: 2, got: [1, 2] } } }, connected: true, decide: noop, stop: noop, undo: noop },
     }).body;
     expect(all).not.toContain('approval-parts');
     expect(plain(all)).toContain('Allow all 2 changes');
+  });
+
+  it('a call answered from here shows as sent, never as allowed or denied, and the batch buttons answer only the rest', () => {
+    const body = render(TaskPanel, {
+      props: { task: { ...base, approval: { calls: [c('m1'), c('mv1'), c('d1')], sent: { m1: 'deny' } } }, connected: true, decide: noop, stop: noop, undo: noop },
+    }).body;
+    expect(body).toContain('data-testid="call-sent"');
+    expect(plain(body)).toContain('You denied this. Waiting for the Galamay app to confirm.');
+    expect(plain(body)).not.toMatch(/\b(Allowed|Denied)\b/);
+    expect(plain(body)).toContain('Allow all 2 changes');
+    expect(plain(body)).toContain('Deny all 2');
+    expect(body.match(/data-testid="deny-call"/g)).toHaveLength(2);
+  });
+
+  it('a late answer is a plain note, without "Not done." and without a failure glyph; other refusals stay "Not done."', () => {
+    const late = render(TaskPanel, {
+      props: {
+        task: { ...base, state: 'running', approval: null, error: 'This was already answered, perhaps in the Galamay app. Nothing was changed.', errorCode: 'not_waiting' },
+        connected: true,
+        decide: noop,
+        stop: noop,
+        undo: noop,
+      },
+    }).body;
+    expect(late).toMatch(/data-kind="note"[^>]*data-urgent="false"[^>]*role="status"/);
+    expect(plain(late)).toContain('This was already answered, perhaps in the Galamay app. Nothing was changed.');
+    expect(plain(late)).not.toContain('Not done.');
+    expect(plain(late)).not.toContain('not_waiting');
+    const refused = render(TaskPanel, {
+      props: { task: { ...base, state: 'running', approval: null, error: 'The Galamay app could not take your answer.', errorCode: 'bad_message' }, connected: true, decide: noop, stop: noop, undo: noop },
+    }).body;
+    expect(refused).toContain('data-kind="not_done"');
+    expect(plain(refused)).toContain('Not done.');
   });
 
   it('counts the failed steps the report does not list', () => {
@@ -409,7 +442,7 @@ describe('paths in the app text on Windows', () => {
       const noop = (): void => undefined;
       const { body } = render(TaskPanel, {
         props: {
-          task: { task: 't', tab: 1, state: 'waiting_approval', reason: null, cards: [], approval: { calls: [call], decided: {} }, undo: null, error: null, updatedAt: 0 },
+          task: { task: 't', tab: 1, state: 'waiting_approval', reason: null, cards: [], approval: { calls: [call], sent: {} }, undo: null, error: null, updatedAt: 0 },
           connected: true,
           decide: noop,
           stop: noop,
@@ -447,6 +480,27 @@ describe('paths in the app text on Windows', () => {
   });
 });
 
+describe('paths', () => {
+  const plainText = (html: string): string => html.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '');
+  const of = (n: number): string => `/home/u/${'x'.repeat(n - '/home/u/'.length - 'f.txt'.length)}f.txt`;
+
+  it(`are shown whole up to ${PATH_SHOWN_WHOLE} characters, the same rule as the desktop app`, () => {
+    expect(PATH_SHOWN_WHOLE).toBe(160);
+    const whole = render(PathText, { props: { value: of(PATH_SHOWN_WHOLE) } }).body;
+    expect(of(PATH_SHOWN_WHOLE)).toHaveLength(160);
+    expect(whole).not.toContain('data-cut');
+    expect(plainText(whole)).not.toContain('Show all');
+  });
+
+  it('a longer one loses its middle on screen, keeps it in the document, and offers all of it', () => {
+    const p = of(PATH_SHOWN_WHOLE + 1);
+    const body = render(PathText, { props: { value: p } }).body;
+    expect(body).toContain('data-cut="true"');
+    expect(plainText(body)).toContain('Show all 161 characters');
+    expect(plainText(body).replace(/Show all.*$/s, '').replace(/\s+/g, '')).toBe(p);
+  });
+});
+
 describe('notices', () => {
   it('take their glyph and opening words from the kind alone', () => {
     for (const kind of Object.keys(ALERT_LOOK) as AlertKind[]) {
@@ -469,6 +523,9 @@ describe('notices', () => {
     expect(ALERT_LOOK.not_passed.glyph?.name).toBe('failed');
     expect(ALERT_LOOK.not_read.glyph?.name).toBe('blocked');
     expect(ALERT_LOOK.shortened.glyph).toBeNull();
+    // A plain note, as the desktop app's: no glyph, no opening words, not announced as an alert.
+    expect(ALERT_LOOK.note).toEqual({ glyph: null, lead: '', urgent: false });
+    expect(render(Alert, { props: { kind: 'note', text: 'Something happened.' } }).body).not.toContain('class="strong"');
   });
 
   it('every stored notice has a kind of alert', () => {

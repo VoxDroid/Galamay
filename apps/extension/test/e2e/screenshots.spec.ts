@@ -137,8 +137,9 @@ test.describe('screenshots', () => {
     await expect(panel.getByTestId('approval')).toBeVisible();
     await shoot(panel, '08-panel-approval-move');
 
-    // A delete and a replacement, one of them with a long path holding a hidden direction change.
-    const deep = `${R}/Downloads/${'a-long-folder-name-for-testing/'.repeat(4)}`;
+    // A delete and a replacement, one of them with a path longer than the 160 characters shown
+    // whole, holding a hidden direction change.
+    const deep = `${R}/Downloads/${'a-long-folder-name-for-testing/'.repeat(6)}`;
     engine.send({
       type: 'approval',
       tab,

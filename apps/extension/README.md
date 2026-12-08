@@ -61,6 +61,31 @@ other extension can send the extension messages.
   - One web accessible file, the chip's font, under a URL that changes every
     browser session.
 
+## Approvals
+
+The desktop app and the side panel show the same approval request, and a
+call can be decided in either (`docs/protocol.md` section 9, "Approval").
+
+- The app's newest `approval` for a task is the whole list the panel
+  offers: a call it leaves out, because it was decided in the app, is no
+  longer shown, and "Allow all" and "Deny all" count only the calls still
+  open.
+- An answer given in the panel shows as sent ("You allowed this. Waiting
+  for the Galamay app to confirm.") until the app settles it. The panel
+  never marks a call allowed or denied on its own word; the app's steps and
+  its next request or task state say what happened.
+- An answer that comes too late (`not_waiting`) decides nothing. The panel
+  says "This was already answered, perhaps in the Galamay app. Nothing was
+  changed." as a plain note, and the calls of that answer still open can
+  be answered again.
+- The user never sees an error code. Each error from the app is put in
+  words that say what was asked and what came of it
+  (`src/shared/app-error-words.ts`).
+- The app's answer about a task lasts until the task moves on: the app's
+  next request or task state for it, the user's next answer, stop or undo
+  for it, or a new connection to the app takes it away. A refusal from the
+  panel itself goes once the task's state or its open calls change.
+
 ## What is stored
 
 - **`chrome.storage.local`, key `galamay.pairing`**: the pairing key
@@ -79,8 +104,10 @@ other extension can send the extension messages.
     the hashes of the blocks already put into each chat (up to 200), and
     which reply turns were already reported;
   - the tasks (at most 50): state, steps (the newest 200 per task, and
-    1,500,000 characters of steps across all tasks), the approval request,
-    the undo report, errors and the paths they name;
+    1,500,000 characters of steps across all tasks), the approval request
+    and the answers sent from the panel that the app has not settled yet,
+    the undo report, the app's last answer about the task and the paths
+    they name;
   - the record of each text the app had typed (at most 500; the text itself
     is not kept);
   - messages waiting for the app while it is away (at most 200), which can

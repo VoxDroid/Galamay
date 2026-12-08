@@ -4,7 +4,7 @@ import {
   addNotice,
   applyApproval,
   applyCards,
-  applyDecision,
+  markSent,
   applyTaskState,
   applyUndoReport,
   canDecide,
@@ -16,6 +16,7 @@ import {
   reviveState,
   sendKey,
   settleUnconfirmed,
+  takeBackSent,
   unconfirmed,
   wireChat,
   chatFromId,
@@ -75,14 +76,14 @@ describe('task state', () => {
   it('records decisions only for open calls, once', () => {
     const s = emptyState();
     applyApproval(s, { v: 3, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1'), call('c2')] }, 1, 'S1');
-    expect(applyDecision(s, 't', ['c1'], true, 'S1')).toBe(true);
-    expect(applyDecision(s, 't', ['c1'], false, 'S1')).toBe(false);
-    expect(applyDecision(s, 't', ['nope'], true, 'S1')).toBe(false);
-    expect(applyDecision(s, 'other', ['c2'], true, 'S1')).toBe(false);
+    expect(markSent(s, 't', ['c1'], true, 'S1')).toBe(true);
+    expect(markSent(s, 't', ['c1'], false, 'S1')).toBe(false);
+    expect(markSent(s, 't', ['nope'], true, 'S1')).toBe(false);
+    expect(markSent(s, 'other', ['c2'], true, 'S1')).toBe(false);
     // Never for a request of another session, nor without a session.
-    expect(applyDecision(s, 't', ['c2'], true, 'S2')).toBe(false);
-    expect(applyDecision(s, 't', ['c2'], true, null)).toBe(false);
-    expect(s.tasks['t']?.approval?.decided).toEqual({ c1: 'allowed' });
+    expect(markSent(s, 't', ['c2'], true, 'S2')).toBe(false);
+    expect(markSent(s, 't', ['c2'], true, null)).toBe(false);
+    expect(s.tasks['t']?.approval?.sent).toEqual({ c1: 'allow' });
   });
 
   it('clears the approval when the task leaves waiting_approval', () => {
@@ -154,7 +155,7 @@ describe('approval in parts', () => {
   it('shows the calls of all parts together, in order, and knows when all have arrived', () => {
     const s = emptyState();
     applyApproval(s, part('t', ['c1', 'c2'], 1, 3), 1);
-    expect(partsMissing(s.tasks['t']?.approval ?? { calls: [], decided: {} })).toBe(2);
+    expect(partsMissing(s.tasks['t']?.approval ?? { calls: [], sent: {} })).toBe(2);
     applyApproval(s, part('t', ['c3'], 2, 3), 2);
     applyApproval(s, part('t', ['c4', 'c5'], 3, 3), 3);
     const a = s.tasks['t']?.approval;
@@ -165,22 +166,89 @@ describe('approval in parts', () => {
   it('keeps decisions on earlier parts when a later part arrives', () => {
     const s = emptyState();
     applyApproval(s, part('t', ['c1'], 1, 2), 1, 'S1');
-    expect(applyDecision(s, 't', ['c1'], true, 'S1')).toBe(true);
+    expect(markSent(s, 't', ['c1'], true, 'S1')).toBe(true);
     applyApproval(s, part('t', ['c2'], 2, 2), 2, 'S1');
-    expect(s.tasks['t']?.approval?.decided).toEqual({ c1: 'allowed' });
-    expect(applyDecision(s, 't', ['c2'], false, 'S1')).toBe(true);
+    expect(s.tasks['t']?.approval?.sent).toEqual({ c1: 'allow' });
+    expect(markSent(s, 't', ['c2'], false, 'S1')).toBe(true);
   });
 
   it('a new part 1 or a whole approval replaces an older set', () => {
     const s = emptyState();
     applyApproval(s, part('t', ['c1'], 1, 2), 1);
     applyApproval(s, part('t', ['c2'], 2, 2), 2);
-    applyDecision(s, 't', ['c1'], true);
+    markSent(s, 't', ['c1'], true);
     applyApproval(s, part('t', ['c9'], 1, 2), 3);
     expect(s.tasks['t']?.approval?.calls.map((c) => c.call_id)).toEqual(['c9']);
-    expect(s.tasks['t']?.approval?.decided).toEqual({});
+    expect(s.tasks['t']?.approval?.sent).toEqual({});
     applyApproval(s, part('t', ['c7']), 4);
-    expect(s.tasks['t']?.approval).toEqual({ calls: [call('c7')], decided: {}, session: null });
+    expect(s.tasks['t']?.approval).toEqual({ calls: [call('c7')], sent: {}, session: null });
+  });
+
+  describe('the newest approval is the whole offer (section 9, "Approval")', () => {
+    const whole = (ids: string[], preview: (id: string) => string = () => 'P'.repeat(43)): ApprovalMsg => ({
+      v: 3,
+      id: 'a',
+      type: 'approval',
+      tab: 1,
+      task: 't',
+      calls: ids.map((id) => ({ ...call(id), preview: preview(id) })),
+    });
+
+    it('a call decided in the app is left out of the next approval and is no longer offered', () => {
+      const s = emptyState();
+      applyApproval(s, whole(['m1', 'mv1', 'd1']), 1, 'S1');
+      applyApproval(s, whole(['d1']), 2, 'S1');
+      expect(s.tasks['t']?.approval?.calls.map((c) => c.call_id)).toEqual(['d1']);
+      expect(markSent(s, 't', ['m1'], false, 'S1')).toBe(false);
+      expect(markSent(s, 't', ['d1'], false, 'S1')).toBe(true);
+    });
+
+    it('an answer sent from here stays sent across a replacement while its call is still offered with the same preview', () => {
+      const s = emptyState();
+      applyApproval(s, whole(['m1', 'mv1', 'd1']), 1, 'S1');
+      markSent(s, 't', ['m1', 'd1'], true, 'S1');
+      // The app decided mv1 before it read the answer from here: m1 and d1 are still waiting there.
+      applyApproval(s, whole(['m1', 'd1'], (id) => (id === 'd1' ? 'Q'.repeat(43) : 'P'.repeat(43))), 2, 'S1');
+      // d1 is offered with another preview: the answer sent went with the old one, so d1 is open again.
+      expect(s.tasks['t']?.approval?.sent).toEqual({ m1: 'allow' });
+      // A request of a new session starts with nothing sent.
+      applyApproval(s, whole(['m1', 'd1']), 3, 'S2');
+      expect(s.tasks['t']?.approval?.sent).toEqual({});
+    });
+
+    it('a refused answer is taken back for the calls still offered, and nothing is ever marked decided', () => {
+      const s = emptyState();
+      applyApproval(s, whole(['m1', 'd1']), 1, 'S1');
+      markSent(s, 't', ['m1', 'd1'], false, 'S1');
+      const t = s.tasks['t'];
+      if (!t) throw new Error('no task');
+      takeBackSent(t, [
+        { call_id: 'm1', preview: 'P'.repeat(43) },
+        { call_id: 'd1', preview: 'P'.repeat(43) },
+      ]);
+      expect(t.approval?.sent).toEqual({});
+      expect(t.cards).toEqual([]);
+    });
+
+    it('the app\'s last answer about a task goes when the app next speaks of its state', () => {
+      const s = emptyState();
+      applyApproval(s, whole(['m1']), 1, 'S1');
+      const t = s.tasks['t'];
+      if (!t) throw new Error('no task');
+      t.error = 'This was already answered, perhaps in the Galamay app. Nothing was changed.';
+      t.errorCode = 'not_waiting';
+      applyCards(s, { v: 3, id: 'c', type: 'cards', tab: 1, task: 't', cards: [card('t:1:m1', 'done')] }, 2, 'S1');
+      expect(t.errorCode).toBe('not_waiting');
+      applyTaskState(s, { v: 3, id: 's', type: 'task_state', tab: 1, task: 't', state: 'done' }, 3, 'S1');
+      expect([t.error, t.errorCode]).toEqual([null, null]);
+      // "The request changed" stays next to its request while it waits, and goes when it closes.
+      t.error = 'changed';
+      t.errorCode = 'preview_mismatch';
+      applyTaskState(s, { v: 3, id: 's', type: 'task_state', tab: 1, task: 't', state: 'waiting_approval' }, 4, 'S1');
+      expect(t.errorCode).toBe('preview_mismatch');
+      applyTaskState(s, { v: 3, id: 's', type: 'task_state', tab: 1, task: 't', state: 'running' }, 5, 'S1');
+      expect(t.errorCode).toBeNull();
+    });
   });
 
   it('remembers the paths the requests of a task named, newest first, bounded', () => {
@@ -203,7 +271,7 @@ describe('approval in parts', () => {
     // A part of another split (its own part 1 never came) does not mix with this one.
     applyApproval(s, part('t', ['x2'], 2, 2), 3);
     expect(s.tasks['t']?.approval?.calls.map((c) => c.call_id)).toEqual(['x2']);
-    expect(partsMissing(s.tasks['t']?.approval ?? { calls: [], decided: {} })).toBe(1);
+    expect(partsMissing(s.tasks['t']?.approval ?? { calls: [], sent: {} })).toBe(1);
   });
 
   it('survives a service worker restart between parts', () => {
@@ -285,7 +353,7 @@ describe('a new link session (after every welcome)', () => {
     applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'waiting_approval' }, 1, session);
     applyApproval(s, approval(['c1'], 1), 1, session);
     applyApproval(s, approval(['c2'], 2), 1, session);
-    expect(applyDecision(s, 't', ['c1'], true, session)).toBe(true);
+    expect(markSent(s, 't', ['c1'], true, session)).toBe(true);
   };
 
   it('does not trust a request or an open state from an earlier session, and allows no answer to it', () => {
@@ -299,7 +367,7 @@ describe('a new link session (after every welcome)', () => {
     for (const now of ['S2', null]) {
       expect(unconfirmed(t, now)).toBe(true);
       expect(canDecide(t, now)).toBe(false);
-      expect(applyDecision(s, 't', ['c2'], true, now)).toBe(false);
+      expect(markSent(s, 't', ['c2'], true, now)).toBe(false);
     }
     expect(chipWord(s, 1, 'S2')).toBe('idle');
     // An ended task with nothing open needs no confirming.
@@ -318,10 +386,10 @@ describe('a new link session (after every welcome)', () => {
     const t = s.tasks['t'];
     if (!t) throw new Error('no task');
     expect(t.approval?.calls.map((c) => c.call_id)).toEqual(['c1', 'c2']);
-    expect(t.approval?.decided).toEqual({});
+    expect(t.approval?.sent).toEqual({});
     expect(t.approval?.session).toBe('S2');
     expect(canDecide(t, 'S2')).toBe(true);
-    expect(applyDecision(s, 't', ['c1', 'c2'], true, 'S2')).toBe(true);
+    expect(markSent(s, 't', ['c1', 'c2'], true, 'S2')).toBe(true);
   });
 
   it('the app reports the task ended: the request is withdrawn with that reason', () => {
@@ -383,7 +451,7 @@ describe('a new link session (after every welcome)', () => {
     if (!t) throw new Error('no task');
     expect(unconfirmed(t, null)).toBe(true);
     expect(unconfirmed(t, 'S2')).toBe(true);
-    expect(applyDecision(back, 't', ['c2'], true, 'S2')).toBe(false);
+    expect(markSent(back, 't', ['c2'], true, 'S2')).toBe(false);
   });
 });
 

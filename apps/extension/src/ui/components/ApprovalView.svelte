@@ -2,10 +2,13 @@
   // The calls waiting for the user's answer. What will change comes first,
   // in the engine's own words and paths, shown as text with hidden characters
   // escaped. Deletes and replacements need a press and hold; nothing is
-  // pre-selected except answering only this once.
+  // pre-selected except answering only this once. The app's newest request is
+  // the whole offer: a call it leaves out is gone from here, and a call
+  // answered from here shows as sent until the app settles it, never as
+  // allowed or denied on this panel's own word.
   import type { CallPreview, Remember } from '../../shared/protocol.ts';
   import { partsMissing, type ApprovalView } from '../../shared/internal.ts';
-  import { OP_WORDS, RISK_WORDS, allowAllLabel, allowLabel, needsHold, plural, toolInfo } from '../lib/text.ts';
+  import { OP_WORDS, RISK_WORDS, SENT_LOOK, allowAllLabel, allowLabel, needsHold, plural, sentText, toolInfo } from '../lib/text.ts';
   import { effectPaths, nativePathsIn, proseParts } from '../lib/visible.ts';
   import Chip from './Chip.svelte';
   import FolderContents from './FolderContents.svelte';
@@ -34,7 +37,7 @@
   // Only a request the app sent in this session can be answered (see TaskView.session).
   const canAnswer = $derived(connected && !checking);
 
-  const openCalls = $derived(approval.calls.filter((c) => approval.decided[c.call_id] === undefined));
+  const openCalls = $derived(approval.calls.filter((c) => approval.sent[c.call_id] === undefined));
   const holdAll = $derived(needsHold(openCalls));
   const missing = $derived(partsMissing(approval));
   // While parts are missing, the batch buttons answer only what is shown, and say so.
@@ -87,7 +90,7 @@
 
   <ol class="plain calls">
     {#each approval.calls as call (call.call_id)}
-      {@const decided = approval.decided[call.call_id]}
+      {@const sent = approval.sent[call.call_id]}
       {@const tool = toolInfo(call.tool)}
       {@const hold = needsHold([call])}
       <li class="card call reach" data-palette="approval" data-testid="approval-call" data-call-id={call.call_id}>
@@ -95,7 +98,7 @@
           <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
           <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
           <span class="spacer"></span>
-          <Chip look={{ palette: 'approval', glyph: 'needs-approval', word: 'needs approval' }} />
+          <Chip look={sent ? SENT_LOOK : { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' }} />
         </header>
 
         <div class="prompt raised">
@@ -145,10 +148,8 @@
             {/if}
           </dl>
 
-          {#if decided}
-            <p class="decided sm strong" data-decided={decided} data-testid="call-decided">
-              <Glyph name={decided === 'allowed' ? 'approve' : 'denied'} size={16} />{decided === 'allowed' ? 'Allowed' : 'Denied'}
-            </p>
+          {#if sent}
+            <p class="sent sm" data-sent={sent} data-testid="call-sent" role="status">{sentText(sent)}</p>
           {:else}
             <div class="buttons">
               {#if hold}
@@ -339,15 +340,8 @@
     border-top: var(--gm-border-hair) solid var(--gm-line);
   }
 
-  .decided {
-    display: flex;
-    align-items: center;
-    gap: var(--gm-space-2);
+  .sent {
     padding-top: var(--gm-space-3);
     border-top: var(--gm-border-hair) solid var(--gm-line);
-  }
-
-  .decided[data-decided='allowed'] {
-    color: var(--gm-status-done-fg);
   }
 </style>
