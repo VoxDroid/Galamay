@@ -377,8 +377,8 @@ pub(crate) fn restore_from_copy(src: &Path, copy: &Path, is_dir: bool) -> io::Re
         }
         return remove_file_forced(copy);
     }
-    // Folders recreated here get back what they carried (attributes,
-    // streams) from the copy, once their entries are in place.
+    // Folders recreated here get back their attributes from the copy, once
+    // their entries are in place.
     let mut made: Vec<(PathBuf, PathBuf)> = Vec::new();
     if fs::symlink_metadata(src).is_err() {
         fs::create_dir(src)?;
@@ -406,11 +406,8 @@ pub(crate) fn restore_from_copy(src: &Path, copy: &Path, is_dir: bool) -> io::Re
         }
         sync_dir(&to_dir);
     }
-    if !made.is_empty() {
-        let streams = folder_streams(copy);
-        for (from, to) in made.iter().rev() {
-            copy_folder_meta(from, to, &streams)?;
-        }
+    for (from, to) in made.iter().rev() {
+        copy_folder_meta(from, to)?;
     }
     remove_tree(copy)
 }
@@ -469,9 +466,8 @@ fn copy_tree_inner(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<()
     }
     // What the folders themselves carry, deepest first, once their entries
     // are in place (a read-only folder could refuse new entries elsewhere).
-    let streams = folder_streams(src);
     for (from, to) in dirs.iter().rev() {
-        copy_folder_meta(from, to, &streams)?;
+        copy_folder_meta(from, to)?;
     }
     // A file saved after its own copy was made would otherwise be lost when
     // the original is removed.
@@ -481,107 +477,15 @@ fn copy_tree_inner(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<()
     Ok(())
 }
 
-/// The named data streams of every folder in the tree at `root`, keyed by the
-/// folder's path (as [`folder_key`] spells it). Windows only; empty elsewhere.
-///
-/// No safe system call lists the streams of a folder, so this asks the
-/// system's own `dir /r` listing, run in the folder with Unicode output and
-/// without AutoRun commands, and reads the lines that list streams of the
-/// folder itself (`.:name:$DATA`). Paths too long to be a current folder
-/// (about 250 characters) are not listed; their folder streams are not kept.
-pub(crate) fn folder_streams(root: &Path) -> std::collections::HashMap<String, Vec<String>> {
-    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    #[cfg(windows)]
-    {
-        use std::process::{Command, Stdio};
-        let shown = folder_key(root);
-        if shown.len() >= 248 {
-            return out;
-        }
-        let Ok(o) = Command::new("cmd")
-            .args(["/u", "/d", "/c", "dir", "/r", "/a", "/-c", "/s"])
-            .current_dir(&shown)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            return out;
-        };
-        let units: Vec<u16> = o
-            .stdout
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .collect();
-        let text = String::from_utf16_lossy(&units);
-        let mut current: Option<String> = None;
-        for line in text.lines() {
-            let line = line.trim_end_matches('\r');
-            // A section header names its folder by full path; no entry line
-            // can hold one, since names cannot contain `:` or `\`.
-            if let Some(pos) = line.find(&shown) {
-                current = Some(line[pos..].trim_end().to_string());
-                continue;
-            }
-            let t = line.trim_start();
-            let Some((num, rest)) = t.split_once(' ') else {
-                continue;
-            };
-            if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
-            if let Some(name) = rest
-                .strip_prefix(".:")
-                .and_then(|r| r.strip_suffix(":$DATA"))
-            {
-                if let (false, Some(c)) = (name.is_empty(), &current) {
-                    out.entry(c.clone()).or_default().push(name.to_string());
-                }
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = root;
-    }
-    out
-}
-
-/// How [`folder_streams`] names a folder: its path with `\` and without the
-/// `\\?\` prefix.
-pub(crate) fn folder_key(p: &Path) -> String {
-    crate::paths::display_raw(p).replace('/', "\\")
-}
-
-/// Copies what a folder carries besides its entries: its named streams (see
-/// [`folder_streams`]) and its attributes (hidden, system, read-only) on
-/// Windows, its permission bits elsewhere.
-pub(crate) fn copy_folder_meta(
-    from: &Path,
-    to: &Path,
-    streams: &std::collections::HashMap<String, Vec<String>>,
-) -> io::Result<()> {
-    if let Some(names) = streams.get(&folder_key(from)) {
-        let at = |dir: &Path, name: &str| {
-            let mut s = dir.as_os_str().to_owned();
-            s.push(":");
-            s.push(name);
-            PathBuf::from(s)
-        };
-        for name in names {
-            let mut input = File::open(at(from, name))?;
-            let mut out = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(at(to, name))?;
-            io::copy(&mut input, &mut out)?;
-            out.sync_all()?;
-        }
-    }
+/// Copies what a folder carries besides its entries: its attributes (hidden,
+/// system, read-only) on Windows, its permission bits elsewhere. Named
+/// streams of the folder itself are not copied: no safe system call lists
+/// them (a known limit, section 7).
+pub(crate) fn copy_folder_meta(from: &Path, to: &Path) -> io::Result<()> {
     fs::set_permissions(to, fs::symlink_metadata(from)?.permissions())?;
     sync_dir(to);
     Ok(())
 }
-
 /// Removes an empty folder, clearing its read-only attribute first on
 /// Windows if that is what stops it.
 pub(crate) fn remove_dir_forced(p: &Path) -> io::Result<()> {

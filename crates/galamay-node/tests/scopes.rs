@@ -109,7 +109,15 @@ fn a_granted_folder_deleted_and_recreated_under_the_same_name_is_not_granted() {
     );
     assert!(!gone.join("a.txt").exists());
 
-    // Granting the new folder replaces the old entry; the name is listed once.
+    // Granting the new folder is refused while the old grant is listed under
+    // its name; once the user removes the old grant, it works.
+    let err = e
+        .node
+        .add_scope(&fwd(&gone), Access::ReadWrite)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Remove that grant first"), "{err}");
+    assert!(e.node.remove_scope(&fwd(&gone)).unwrap());
     e.node.add_scope(&fwd(&gone), Access::ReadWrite).unwrap();
     let now = listed(&e);
     assert_eq!(
@@ -345,8 +353,92 @@ fn grants_from_the_older_journal_format_are_carried_over_by_resolving_them_once(
     assert_eq!(read(&node, "t3", &missing.join("b.txt")), Status::Blocked);
     assert_eq!(node.scopes().unwrap().len(), 2);
 
-    // Granting it now replaces the old row.
+    // Granting it now is refused until the old row is removed.
+    assert!(node.add_scope(&fwd(&missing), Access::Read).is_err());
+    assert_eq!(read(&node, "t4", &missing.join("b.txt")), Status::Blocked);
+    assert!(node.remove_scope(&fwd(&missing)).unwrap());
     node.add_scope(&fwd(&missing), Access::Read).unwrap();
     assert_eq!(node.scopes().unwrap().len(), 2);
-    assert_eq!(read(&node, "t4", &missing.join("b.txt")), Status::Ok);
+    assert_eq!(read(&node, "t5", &missing.join("b.txt")), Status::Ok);
+}
+
+#[test]
+fn a_new_grant_under_a_name_an_older_grant_is_listed_under_is_refused_and_changes_nothing() {
+    let e = Env::new();
+    fs::create_dir(e.sp("Secrets")).unwrap();
+    fs::write(e.sp("Secrets/keep.txt"), "read only please").unwrap();
+    e.node
+        .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
+        .unwrap();
+    fs::rename(e.sp("Secrets"), e.sp("Secrets 2025")).unwrap();
+    fs::create_dir(e.sp("Secrets")).unwrap();
+    let err = e
+        .node
+        .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("older grant (read-only)") && err.contains("Remove that grant first"),
+        "{err}"
+    );
+    // The moved folder is still read-only.
+    let o = e.run1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("Secrets 2025/keep.txt"), "content": "replaced", "overwrite": true}),
+    );
+    assert_eq!(o.status, Status::Blocked, "{}", o.body);
+    assert_eq!(
+        fs::read_to_string(e.sp("Secrets 2025/keep.txt")).unwrap(),
+        "read only please"
+    );
+    assert_eq!(listed(&e).len(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_on_a_network_share_is_moved_to_the_trash_quickly_and_keeps_its_attributes() {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    let e = Env::new();
+    let nas = e.base().join("nas");
+    fs::create_dir_all(nas.join("album/.meta")).unwrap();
+    fs::write(nas.join("album/photo.txt"), "photo").unwrap();
+    let out = std::process::Command::new("attrib")
+        .arg("+h")
+        .arg(nas.join("album/.meta"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let s = fwd(&nas);
+    let s = s.trim_start_matches("//?/");
+    let share = format!(
+        "//localhost/{}$/{}",
+        &s[..1],
+        s[2..].trim_start_matches('/')
+    );
+    if let Err(err) = e.node.add_scope(&share, Access::ReadWrite) {
+        skip(&format!(
+            "the local administrative share is not reachable here ({err})"
+        ));
+        return;
+    }
+    let started = std::time::Instant::now();
+    let o = e.run1("t", "fs.delete", json!({"path": format!("{share}/album")}));
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!(r.restored, 1, "{r:?}");
+    let took = started.elapsed();
+    assert!(took.as_secs() < 20, "took {took:?}");
+    assert_eq!(
+        fs::read_to_string(nas.join("album/photo.txt")).unwrap(),
+        "photo"
+    );
+    assert!(
+        fs::metadata(nas.join("album/.meta"))
+            .unwrap()
+            .file_attributes()
+            & HIDDEN
+            != 0
+    );
 }

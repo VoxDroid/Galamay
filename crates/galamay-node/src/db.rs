@@ -264,21 +264,11 @@ impl Db {
     }
 
     /// Grants the folder with this identity. Granting it again (under any
-    /// name) changes its access and refreshes its path. The rows in `replace`
-    /// (other grants last seen under the same path) are removed in the same
-    /// transaction. Returns when the folder was first granted.
-    pub fn grant_scope(
-        &self,
-        ident: &str,
-        path: &str,
-        access: Access,
-        replace: &[i64],
-    ) -> Result<i64, NodeError> {
+    /// name) changes its access and refreshes its path. Never touches another
+    /// grant. Returns when the folder was first granted.
+    pub fn grant_scope(&self, ident: &str, path: &str, access: Access) -> Result<i64, NodeError> {
         let now = now_secs();
         let tx = self.conn.unchecked_transaction()?;
-        for key in replace {
-            tx.execute("DELETE FROM grants WHERE id = ?1", params![key])?;
-        }
         tx.execute(
             "INSERT INTO grants(ident, path, access, added_at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(ident) DO UPDATE SET access = excluded.access, path = excluded.path",
@@ -295,7 +285,8 @@ impl Db {
 
     /// Records the identity of a row carried over from format 1. If another
     /// row already has it (the same folder granted twice under two names),
-    /// this row is dropped.
+    /// the two become one grant with the stricter of their two accesses, so
+    /// no restriction is lost.
     pub fn set_scope_ident(&self, key: i64, ident: &str) -> Result<(), NodeError> {
         let taken: Option<i64> = self
             .conn
@@ -305,9 +296,15 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?;
-        if taken.is_some_and(|k| k != key) {
-            self.conn
-                .execute("DELETE FROM grants WHERE id = ?1", params![key])?;
+        if let Some(other) = taken.filter(|k| *k != key) {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE grants SET access = 'read' WHERE id = ?1
+                 AND (SELECT access FROM grants WHERE id = ?2) = 'read'",
+                params![other, key],
+            )?;
+            tx.execute("DELETE FROM grants WHERE id = ?1", params![key])?;
+            tx.commit()?;
         } else {
             self.conn.execute(
                 "UPDATE grants SET ident = ?1 WHERE id = ?2",

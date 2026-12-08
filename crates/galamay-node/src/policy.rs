@@ -405,14 +405,14 @@ impl Inner {
                 "{shown} is protected: {why}. Galamay never touches it, even inside a granted folder."
             ));
         }
-        if is_within(&res.path, &self.data_dir) || self.inside_data_dir(&res.path) {
+        if is_within(&res.path, &self.data_dir) || self.inside_data_dir(&res.path)? {
             return Err(format!(
                 "{shown} is inside Galamay's own data folder, which Galamay never lets a tool touch."
             ));
         }
         // The innermost granted folder that contains the path governs it,
         // found by identity on disk, never by name.
-        let Some((index, scope_root)) = self.scope_of(&res.path) else {
+        let Some((index, scope_root)) = self.scope_of(&res.path)? else {
             return Err(if self.scopes.is_empty() {
                 format!(
                     "{shown} is outside the folders you granted Galamay (no folders are granted yet)."
@@ -456,20 +456,33 @@ impl Inner {
                 "{shown} contains Galamay's own data folder, so it cannot be moved or deleted."
             ));
         }
-        let Ok(meta) = fs::symlink_metadata(root) else {
-            return Ok(()); // does not exist yet; checked again when it runs
+        let meta = match fs::symlink_metadata(root) {
+            Ok(m) => m,
+            // Does not exist yet; checked again when it runs.
+            Err(e) if paths::is_missing(&e) => return Ok(()),
+            Err(e) => {
+                return Err(format!(
+                    "Galamay could not check {shown} ({}), so it will not move or delete it.",
+                    crate::text::io_text(&e)
+                ));
+            }
         };
         if !meta.is_dir() || meta.file_type().is_symlink() {
             return Ok(());
         }
         // Granted folders and the data folder are recognized by identity on
         // disk (section 7 item 2), so a renamed one is still found and a new
-        // folder that took an old name is not mistaken for one.
+        // folder that took an old name is not mistaken for one. A folder whose
+        // identity cannot be read blocks the call.
         let special = |dir: &Path| -> Result<(), String> {
-            let Ok(id) = paths::identity(dir) else {
-                return Ok(());
-            };
-            if self.data_id.as_deref() == Some(id.as_str()) {
+            let id = paths::identity(dir).map_err(|e| {
+                format!(
+                    "Galamay could not read the identity of {} ({}), so it cannot tell whether it is a granted folder, and will not move or delete {shown}.",
+                    display(dir),
+                    crate::text::io_text(&e)
+                )
+            })?;
+            if self.data_id == id {
                 return Err(format!(
                     "{shown} contains Galamay's own data folder, so it cannot be moved or deleted."
                 ));
@@ -594,14 +607,22 @@ pub(crate) enum Stamp {
     /// such a call always needs a fresh preview.
     FolderUnchecked,
     Other,
+    /// Nothing was there. Something that appears later does not match.
+    Absent,
+    /// Galamay could not look. Never matches.
+    Unreadable,
 }
 
 impl Stamp {
-    /// The entry at `p` now, without following a link; `None` if absent.
-    pub(crate) fn of(p: &Path) -> Option<Stamp> {
-        let m = fs::symlink_metadata(p).ok()?;
+    /// The entry at `p` now, without following a link.
+    pub(crate) fn of(p: &Path) -> Stamp {
+        let m = match fs::symlink_metadata(p) {
+            Ok(m) => m,
+            Err(e) if paths::is_missing(&e) => return Stamp::Absent,
+            Err(_) => return Stamp::Unreadable,
+        };
         let t = m.file_type();
-        Some(if t.is_symlink() {
+        if t.is_symlink() {
             Stamp::Other
         } else if t.is_dir() {
             match crate::hash::dir_manifest_bounded(p, SUBTREE_LIMIT) {
@@ -615,16 +636,22 @@ impl Stamp {
             }
         } else {
             Stamp::Other
-        })
+        }
     }
 
-    fn describe(s: Option<&Stamp>) -> String {
+    /// Whether this stamp can ever count as unchanged.
+    fn checkable(&self) -> bool {
+        !matches!(self, Stamp::FolderUnchecked | Stamp::Unreadable)
+    }
+
+    fn describe(s: &Stamp) -> String {
         match s {
-            None => "gone".into(),
-            Some(Stamp::Folder { .. }) => "a folder with certain contents".into(),
-            Some(Stamp::FolderUnchecked) => "a folder".into(),
-            Some(Stamp::Other) => "neither a file nor a folder".into(),
-            Some(Stamp::File { len, mtime }) => {
+            Stamp::Absent => "not there".into(),
+            Stamp::Unreadable => "something Galamay could not look at".into(),
+            Stamp::Folder { .. } => "a folder with certain contents".into(),
+            Stamp::FolderUnchecked => "a folder".into(),
+            Stamp::Other => "neither a file nor a folder".into(),
+            Stamp::File { len, mtime } => {
                 let when = mtime
                     .and_then(|n| u64::try_from(n).ok())
                     .map(|n| std::time::UNIX_EPOCH + std::time::Duration::from_nanos(n));
@@ -654,47 +681,73 @@ pub(crate) fn changed_entries(a: &Action) -> Vec<PathBuf> {
     }
 }
 
+/// The entries a call brings into being: new files and folders, copy and
+/// move targets.
+pub(crate) fn made_entries(a: &Action) -> Vec<PathBuf> {
+    match a {
+        Action::Write { path, .. } => vec![path.clone()],
+        Action::Mkdir { path, create } => {
+            let mut v = create.clone();
+            v.push(path.clone());
+            v
+        }
+        Action::Copy { to, .. } | Action::Move { to, .. } => vec![to.clone()],
+        _ => Vec::new(),
+    }
+}
+
 /// The stamps a preview records for a call.
 pub(crate) fn stamps(a: &Action) -> Vec<(PathBuf, Stamp)> {
     changed_entries(a)
         .into_iter()
-        .filter_map(|p| Stamp::of(&p).map(|s| (p, s)))
+        .map(|p| {
+            let s = Stamp::of(&p);
+            (p, s)
+        })
         .collect()
 }
 
 /// Section 7 item 12: every entry stamped at preview must still be what it
-/// was. A file that an earlier call of the same batch wrote may have a new
-/// size and time, but it must still be a file. Returns the reason to block.
+/// was, and an entry that was not there must still not be there. A file that
+/// an earlier call of the same batch wrote may have a new size and time, but
+/// it must still be a file; an entry an earlier call of the batch created may
+/// now exist. Returns the reason to block.
 pub(crate) fn check_stamps(
     stamped: &[(PathBuf, Stamp)],
     written_in_batch: &std::collections::HashSet<PathBuf>,
 ) -> Result<(), String> {
     for (p, then) in stamped {
         let now = Stamp::of(p);
-        if now.as_ref() == Some(then) && *then != Stamp::FolderUnchecked {
+        if now == *then && then.checkable() {
             continue;
         }
+        // Earlier calls of the same batch, shown in the same preview, may have
+        // rewritten this file or brought this entry into being.
         if written_in_batch.contains(p)
             && matches!(
-                (then, now.as_ref()),
-                (Stamp::File { .. }, Some(Stamp::File { .. }))
+                (then, &now),
+                (Stamp::File { .. }, Stamp::File { .. })
+                    | (Stamp::Absent, Stamp::File { .. } | Stamp::Folder { .. })
             )
         {
             continue;
         }
         let shown = display(p);
-        return Err(match (then, now.as_ref()) {
-            (Stamp::FolderUnchecked, _) | (_, Some(Stamp::FolderUnchecked)) => format!(
+        return Err(match (then, &now) {
+            (Stamp::Unreadable, _) | (_, Stamp::Unreadable) => format!(
+                "Galamay could not look at {shown} (at the preview or now), so it cannot check that it is still what the preview showed. Nothing was changed. Ask for a fresh preview."
+            ),
+            (Stamp::FolderUnchecked, _) | (_, Stamp::FolderUnchecked) => format!(
                 "{shown} is a folder with more than {} entries, or one Galamay could not read completely, so Galamay cannot check that it is still what the preview showed. Nothing was changed. Ask for a fresh preview, or work on smaller folders.",
                 thousands(SUBTREE_LIMIT as u64)
             ),
-            (Stamp::Folder { .. }, Some(Stamp::Folder { .. })) => format!(
+            (Stamp::Folder { .. }, Stamp::Folder { .. }) => format!(
                 "{shown} is no longer what the preview showed: what is inside the folder changed since then (entries were added, removed, renamed or edited). Nothing was changed; ask again."
             ),
             _ => format!(
                 "{shown} is no longer what the preview showed: it was {}, and now it is {}. Nothing was changed; ask again.",
-                Stamp::describe(Some(then)),
-                Stamp::describe(now.as_ref())
+                Stamp::describe(then),
+                Stamp::describe(&now)
             ),
         });
     }

@@ -82,7 +82,7 @@ pub(crate) struct Inner {
     pub db: Db,
     pub data_dir: PathBuf,
     /// The data folder's identity on disk.
-    pub data_id: Option<String>,
+    pub data_id: String,
     pub trash: PathBuf,
     pub blobs: PathBuf,
     pub scopes: Vec<ScopeEntry>,
@@ -125,6 +125,13 @@ fn request_hash(r: &Request) -> String {
         }
     }
     crate::hash::hash_bytes(text.as_bytes())
+}
+
+fn access_word(a: Access) -> &'static str {
+    match a {
+        Access::Read => "read-only",
+        Access::ReadWrite => "read and write",
+    }
 }
 
 impl Inner {
@@ -186,7 +193,7 @@ impl Node {
             fs::create_dir_all(d).map_err(|e| data_err(d, &e))?;
         }
         let db = Db::open(&data.join("journal.db"), &display(&data))?;
-        let data_id = paths::identity(&data).ok();
+        let data_id = paths::identity(&data).map_err(|e| data_err(dir, &e))?;
         let mut inner = Inner {
             db,
             data_dir: data,
@@ -249,7 +256,9 @@ impl Node {
                 "{shown} cannot be granted: {why}."
             )));
         }
-        if is_within(&res.path, &inner.data_dir) || inner.inside_data_dir(&res.path) {
+        if is_within(&res.path, &inner.data_dir)
+            || inner.inside_data_dir(&res.path).map_err(NodeError::Scope)?
+        {
             return Err(NodeError::Scope(format!(
                 "{shown} is inside Galamay's own data folder and cannot be granted."
             )));
@@ -259,24 +268,20 @@ impl Node {
             .to_str()
             .ok_or_else(|| NodeError::Scope(format!("{shown} is not valid Unicode.")))?
             .to_string();
-        let ident = paths::identity(&res.path).map_err(|e| {
-            NodeError::Scope(format!(
-                "Galamay could not identify the folder {shown} on disk: {}.",
-                crate::text::io_text(&e)
-            ))
-        })?;
-        // Another grant last seen under this name belongs to a folder that is
-        // no longer here (moved away unseen, or deleted). It is replaced, so
-        // the list never shows one name twice; that only takes access away.
-        let replace: Vec<i64> = inner
-            .scopes
-            .iter()
-            .filter(|s| {
-                s.id.as_deref() != Some(ident.as_str()) && paths::same_name(&s.root, &res.path)
-            })
-            .map(|s| s.key)
-            .collect();
-        let added_at = inner.db.grant_scope(&ident, &key, access, &replace)?;
+        let ident = paths::stable_identity(&res.path).map_err(NodeError::Scope)?;
+        // A grant is never replaced or removed automatically (section 7 item
+        // 2). Another grant still listed under this name belongs to a folder
+        // that was moved or renamed away unseen; dropping it could make that
+        // folder writable through an outer grant.
+        if let Some(old) = inner.scopes.iter().find(|s| {
+            s.id.as_deref() != Some(ident.as_str()) && paths::same_name(&s.root, &res.path)
+        }) {
+            return Err(NodeError::Scope(format!(
+                "An older grant ({}) is still listed under {shown}, for a folder that has since been moved, renamed or deleted. Remove that grant first, then grant this folder.",
+                access_word(old.access)
+            )));
+        }
+        let added_at = inner.db.grant_scope(&ident, &key, access)?;
         inner.load_scopes()?;
         Ok(Scope {
             path: shown,
@@ -294,7 +299,6 @@ impl Node {
             .iter()
             .fold(parsed.root.clone(), |acc, c| acc.join(c));
         let resolved = paths::resolve(&parsed).ok();
-        let gone = resolved.as_ref().is_none_or(|r| !r.exists());
         // The folder as the filesystem identifies it, whatever the spelling.
         let ident = resolved
             .as_ref()
@@ -322,25 +326,10 @@ impl Node {
                 .cloned()
                 .collect();
         }
-        if found.is_empty() && gone {
-            // The folder no longer exists, so the filesystem cannot say how it
-            // was spelled. Removing a grant is the safe direction, so any
-            // spelling that differs only in case is accepted here.
-            let folded = |p: &Path| -> Vec<String> {
-                p.components()
-                    .map(|c| paths::fold(&c.as_os_str().to_string_lossy()))
-                    .collect()
-            };
-            let want: Vec<Vec<String>> = std::iter::once(folded(&lexical))
-                .chain(resolved.as_deref().map(folded))
-                .collect();
-            found = inner
-                .scopes
-                .iter()
-                .filter(|s| want.contains(&folded(&s.root)))
-                .cloned()
-                .collect();
-        }
+        // No folding or guessing: removing the wrong grant is not "safe", since
+        // a read-only grant nested in a read-write one would make its folder
+        // writable. A grant whose folder is gone is removed by the exact name
+        // it is listed under.
         for s in &found {
             inner.db.delete_scope(s.key)?;
         }
@@ -580,47 +569,72 @@ impl Inner {
 
     /// Whether `path` or one of its existing parent folders is Galamay's data
     /// folder, by identity on disk.
-    pub(crate) fn inside_data_dir(&self, path: &Path) -> bool {
-        let Some(data) = &self.data_id else {
-            return false;
-        };
-        path.ancestors()
-            .filter(|a| fs::metadata(a).is_ok())
-            .any(|a| paths::identity(a).ok().as_ref() == Some(data))
+    /// Whether `path` or one of its existing parent folders is Galamay's data
+    /// folder, by identity on disk. A parent that cannot be checked is an
+    /// error (the caller blocks), never a "no".
+    pub(crate) fn inside_data_dir(&self, path: &Path) -> Result<bool, String> {
+        let mut inside = false;
+        paths::walk_folders(path, |_, id| {
+            inside = id == self.data_id;
+            inside
+        })
+        .map_err(|e| self.unchecked(path, &e))?;
+        Ok(inside)
+    }
+
+    fn unchecked(&self, path: &Path, e: &std::io::Error) -> String {
+        format!(
+            "Galamay could not read the identity of {} or a folder above it ({}), so it cannot tell which granted folder it is in. Nothing was changed.",
+            display(path),
+            crate::text::io_text(e)
+        )
     }
 
     /// The scope that governs `path` (section 7 item 2): walking up from the
     /// deepest existing folder, the first one whose identity on disk is a
-    /// granted folder reached through the volume it was granted on (see
-    /// [`paths::volume_of`]). Returns its index and where it is now.
-    pub(crate) fn scope_of(&self, path: &Path) -> Option<(usize, PathBuf)> {
+    /// granted folder. Returns its index and where it is now. A folder on the
+    /// way whose identity cannot be read, or a granted folder reached through
+    /// another volume than the one it was granted on (see
+    /// [`paths::volume_of`]), is an error: the walk never goes past it to let
+    /// an outer grant decide.
+    pub(crate) fn scope_of(&self, path: &Path) -> Result<Option<(usize, PathBuf)>, String> {
         if self.scopes.iter().all(|s| s.id.is_none()) {
-            return None;
+            return Ok(None);
         }
         let volume = paths::volume_of(path);
-        for a in path.ancestors() {
-            // A link is judged by where it is, not by what it points to.
-            let Ok(meta) = fs::symlink_metadata(a) else {
-                continue;
+        let mut found: Option<Result<(usize, PathBuf), String>> = None;
+        paths::walk_folders(path, |a, id| {
+            let Some(i) = self
+                .scopes
+                .iter()
+                .position(|s| s.id.as_deref() == Some(id))
+            else {
+                return false;
             };
-            if !meta.is_dir() || meta.file_type().is_symlink() {
-                continue;
-            }
-            let Ok(id) = paths::identity(a) else {
-                continue;
-            };
-            if let Some(i) = self.scopes.iter().position(|s| {
-                s.id.as_deref() == Some(id.as_str()) && paths::volume_of(&s.root) == volume
-            }) {
+            found = Some(if paths::volume_of(&self.scopes[i].root) == volume {
+                Ok((i, a.to_path_buf()))
+            } else {
+                Err(format!(
+                    "{} is a granted folder reached another way than the one it was granted through ({}). Use the path it was granted under.",
+                    display(a),
+                    display(&self.scopes[i].root)
+                ))
+            });
+            true
+        })
+        .map_err(|e| self.unchecked(path, &e))?;
+        match found {
+            None => Ok(None),
+            Some(Err(why)) => Err(why),
+            Some(Ok((i, a))) => {
                 if self.scopes[i].root != a {
                     self.renamed
                         .borrow_mut()
-                        .push((self.scopes[i].key, a.to_path_buf()));
+                        .push((self.scopes[i].key, a.clone()));
                 }
-                return Some((i, a.to_path_buf()));
+                Ok(Some((i, a)))
             }
         }
-        None
     }
 
     /// Stores the new names of granted folders seen while planning.
@@ -668,7 +682,8 @@ impl Inner {
                 }
             }
         }
-        let changes = policy::changed_entries(&action);
+        let mut changes = policy::changed_entries(&action);
+        changes.extend(policy::made_entries(&action));
         let o = match planned.verdict {
             Verdict::Blocked => outcome(r, Status::Blocked, planned.reason, None),
             Verdict::Allowed => self.run(task, r, &planned, action),
@@ -727,5 +742,76 @@ impl Inner {
             written.extend(changes);
         }
         o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Request, Verdict};
+
+    fn write_call(path: &Path) -> Request {
+        Request::new(
+            "c1",
+            "fs.write",
+            serde_json::json!({"path": path.to_string_lossy().replace('\\', "/"), "content": "x"}),
+        )
+    }
+
+    #[test]
+    fn a_parent_whose_identity_cannot_be_read_blocks_the_call_instead_of_letting_an_outer_grant_decide()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let base = PathBuf::from(display_raw_for_test(&base));
+        let outer = base.join("outer");
+        let inner = outer.join("inner");
+        fs::create_dir_all(inner.join("deeper")).unwrap();
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        node.add_scope(&display(&outer), Access::ReadWrite).unwrap();
+        node.add_scope(&display(&inner), Access::Read).unwrap();
+        let target = inner.join("deeper").join("a.txt");
+        let p = node.plan("t", &[write_call(&target)]).unwrap();
+        assert_eq!(p[0].verdict, Verdict::Blocked, "{}", p[0].reason);
+
+        // The read-only folder can no longer be identified: the outer
+        // read-write grant must not decide in its place.
+        paths::test_hook::fail_under(Some(fs::canonicalize(&inner).unwrap()));
+        let p = node.plan("t", &[write_call(&target)]);
+        paths::test_hook::fail_under(None);
+        let p = p.unwrap();
+        assert_eq!(p[0].verdict, Verdict::Blocked, "{}", p[0].reason);
+        assert!(
+            p[0].reason.contains("could not read the identity"),
+            "{}",
+            p[0].reason
+        );
+
+        // The same when only a folder below the grant cannot be identified.
+        paths::test_hook::fail_under(Some(fs::canonicalize(inner.join("deeper")).unwrap()));
+        let p = node.plan("t", &[write_call(&outer.join("b.txt"))]);
+        let q = node.plan("t", &[write_call(&inner.join("deeper").join("c.txt"))]);
+        paths::test_hook::fail_under(None);
+        assert_eq!(p.unwrap()[0].verdict, Verdict::NeedsApproval);
+        assert_eq!(q.unwrap()[0].verdict, Verdict::Blocked);
+
+        // A folder that cannot be identified cannot be deleted or moved as a
+        // whole either (it could be a granted folder).
+        fs::create_dir_all(outer.join("box").join("sub")).unwrap();
+        paths::test_hook::fail_under(Some(
+            fs::canonicalize(outer.join("box").join("sub")).unwrap(),
+        ));
+        let del = Request::new(
+            "c1",
+            "fs.delete",
+            serde_json::json!({"path": display(&outer.join("box"))}),
+        );
+        let p = node.plan("t", &[del]);
+        paths::test_hook::fail_under(None);
+        assert_eq!(p.unwrap()[0].verdict, Verdict::Blocked);
+    }
+
+    fn display_raw_for_test(p: &Path) -> String {
+        paths::display_raw(p)
     }
 }

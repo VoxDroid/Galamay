@@ -287,7 +287,7 @@ pub(crate) fn check_windows_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn is_missing(e: &io::Error) -> bool {
+pub(crate) fn is_missing(e: &io::Error) -> bool {
     if matches!(
         e.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
@@ -388,6 +388,19 @@ pub(crate) fn resolve(p: &Parsed) -> Result<Resolved, String> {
 /// one, because some filesystems hand a freed inode number to the next new
 /// file; NTFS file ids carry a sequence number for the same purpose.
 pub(crate) fn identity(p: &Path) -> io::Result<String> {
+    read_identity(p).map(|(text, _)| text)
+}
+
+/// One reading of an identity: the text, and whether the file id is zero
+/// (which some filesystems report when they have no ids).
+fn read_identity(p: &Path) -> io::Result<(String, bool)> {
+    #[cfg(test)]
+    if test_hook::fails(p) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "identity read refused by a test",
+        ));
+    }
     Ok(match file_id::get_file_id(p)? {
         file_id::FileId::Inode {
             device_id,
@@ -399,17 +412,81 @@ pub(crate) fn identity(p: &Path) -> io::Result<String> {
                 .and_then(crate::text::nanos)
                 .map(|n| n.to_string())
                 .unwrap_or_default();
-            format!("unix:{device_id}:{inode_number}:{born}")
+            (
+                format!("unix:{device_id}:{inode_number}:{born}"),
+                inode_number == 0,
+            )
         }
         file_id::FileId::LowRes {
             volume_serial_number,
             file_index,
-        } => format!("win:{volume_serial_number}:{file_index}"),
+        } => (
+            format!("win:{volume_serial_number}:{file_index}"),
+            file_index == 0,
+        ),
         file_id::FileId::HighRes {
             volume_serial_number,
             file_id,
-        } => format!("winx:{volume_serial_number}:{file_id}"),
+        } => (
+            format!("winx:{volume_serial_number}:{file_id}"),
+            file_id == 0,
+        ),
     })
+}
+
+/// The identity of a folder about to be granted (section 7 item 2): read
+/// twice, and refused unless it is not zero and both readings agree.
+pub(crate) fn stable_identity(p: &Path) -> Result<String, String> {
+    let first = read_identity(p);
+    let second = read_identity(p);
+    judge_identity(first, second).map_err(|why| {
+        format!(
+            "Galamay cannot grant {}: {why}. Galamay recognizes a granted folder by this identity, so it only grants folders on volumes that give one.",
+            display(p)
+        )
+    })
+}
+
+fn judge_identity(
+    first: io::Result<(String, bool)>,
+    second: io::Result<(String, bool)>,
+) -> Result<String, String> {
+    match (first, second) {
+        (Err(e), _) | (_, Err(e)) => Err(format!(
+            "its identity on disk could not be read ({})",
+            io_text(&e)
+        )),
+        (Ok((_, true)), _) | (_, Ok((_, true))) => {
+            Err("the filesystem gives it no identity (its file id is zero)".into())
+        }
+        (Ok((a, false)), Ok((b, false))) if a != b => {
+            Err("the filesystem gives it a different identity each time it is asked".into())
+        }
+        (Ok((a, false)), Ok(_)) => Ok(a),
+    }
+}
+
+/// Lets unit tests make identity reads fail for every path inside a folder.
+#[cfg(test)]
+pub(crate) mod test_hook {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static FAIL_UNDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn fail_under(p: Option<PathBuf>) {
+        FAIL_UNDER.with(|f| *f.borrow_mut() = p);
+    }
+
+    pub(crate) fn fails(p: &Path) -> bool {
+        FAIL_UNDER.with(|f| {
+            f.borrow()
+                .as_deref()
+                .is_some_and(|root| p.starts_with(root))
+        })
+    }
 }
 
 /// A path for people and the AI: forward slashes, no `\\?\` prefix, control
@@ -529,15 +606,45 @@ pub(crate) fn same_entry(a: &Path, b: &Path) -> bool {
 /// Whether `path`, or one of its existing parent folders, is the folder
 /// `dir`, by identity on disk. Catches a second way to the same folder (a
 /// bind mount, a mounted volume folder) that names alone would miss.
-pub(crate) fn inside_by_identity(path: &Path, dir: &Path) -> bool {
-    let Ok(want) = identity(dir) else {
-        return false;
-    };
-    path.ancestors()
-        .filter(|a| {
-            fs::symlink_metadata(a).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-        })
-        .any(|a| identity(a).is_ok_and(|id| id == want))
+/// An error when something cannot be checked: never read as "no".
+pub(crate) fn inside_by_identity(path: &Path, dir: &Path) -> io::Result<bool> {
+    let want = identity(dir)?;
+    let mut found = false;
+    walk_folders(path, |_, id| {
+        found = id == want;
+        found
+    })?;
+    Ok(found)
+}
+
+/// Walks `path` and its parents, deepest first, and calls `visit` with each
+/// one that is an existing real folder and its identity, until `visit`
+/// returns true. Names that do not exist are skipped, and so is a link (it is
+/// judged by where it is, not by where it leads). Anything that cannot be
+/// checked or identified is an error, never skipped: skipping a parent could
+/// let an outer grant decide for a folder whose own grant was not seen.
+pub(crate) fn walk_folders(
+    path: &Path,
+    mut visit: impl FnMut(&Path, &str) -> bool,
+) -> io::Result<()> {
+    for a in path.ancestors() {
+        if a.as_os_str().is_empty() {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(a) {
+            Ok(m) => m,
+            Err(e) if is_missing(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let id = identity(a)?;
+        if visit(a, &id) {
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 /// [`same_path`] with the Windows `\\?\` prefix and separators set aside, for
@@ -937,5 +1044,35 @@ mod tests {
         assert_eq!(display(Path::new(r"\\?\C:\a\b")), "C:/a/b");
         assert_eq!(display(Path::new(r"\\?\C:\")), "C:/");
         assert_eq!(display(Path::new(r"\\?\UNC\srv\share\x")), "//srv/share/x");
+    }
+
+    #[test]
+    fn rule2_identities_that_are_zero_or_unstable_are_refused() {
+        let ok = |s: &str| -> io::Result<(String, bool)> { Ok((s.to_string(), false)) };
+        let zero = || -> io::Result<(String, bool)> { Ok(("win:1:0".to_string(), true)) };
+        assert_eq!(
+            judge_identity(ok("win:1:5"), ok("win:1:5")),
+            Ok("win:1:5".into())
+        );
+        assert!(judge_identity(zero(), zero()).unwrap_err().contains("zero"));
+        assert!(
+            judge_identity(ok("win:1:5"), zero())
+                .unwrap_err()
+                .contains("zero")
+        );
+        assert!(
+            judge_identity(ok("win:1:5"), ok("win:1:6"))
+                .unwrap_err()
+                .contains("different identity")
+        );
+        let failed = || -> io::Result<(String, bool)> { Err(io::Error::other("no")) };
+        assert!(
+            judge_identity(failed(), ok("a"))
+                .unwrap_err()
+                .contains("could not be read")
+        );
+        // A real folder has a stable identity that is not zero.
+        let d = tempfile::tempdir().unwrap();
+        assert!(stable_identity(d.path()).is_ok());
     }
 }

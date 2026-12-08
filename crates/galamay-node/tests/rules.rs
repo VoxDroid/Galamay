@@ -660,15 +660,14 @@ fn rule2_a_scope_granted_with_any_accepted_spelling_is_one_stored_root() {
     // Removing works with any spelling the system accepts...
     assert!(e.node.remove_scope(spellings.last().unwrap()).unwrap());
     assert_eq!(n(&e), 1);
-    // ...and, once the folder is gone, with a spelling that differs in case.
+    // ...but once the folder is gone, only the exact name it is listed under
+    // removes it: Galamay never guesses which grant a name meant.
     e.node.add_scope(&fwd(&work), Access::ReadWrite).unwrap();
     fs::remove_dir(&work).unwrap();
-    let other_case = if cfg!(any(windows, target_os = "macos")) {
-        fwd(&work).replace("Work Folder", "WORK FOLDER")
-    } else {
-        fwd(&work)
-    };
-    assert!(e.node.remove_scope(&other_case).unwrap());
+    let other_case = fwd(&work).replace("Work Folder", "WORK FOLDER");
+    assert!(!e.node.remove_scope(&other_case).unwrap());
+    assert_eq!(n(&e), 2);
+    assert!(e.node.remove_scope(&canonical).unwrap());
     assert_eq!(n(&e), 1);
 }
 
