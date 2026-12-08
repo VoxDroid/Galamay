@@ -230,12 +230,21 @@ export function displayPath(p: string, max = Number.POSITIVE_INFINITY): ShownPat
 /** The node's note at the end of a shortened path, for example "(shortened: 32,000 characters in full)". */
 const SHORTENED_NOTE = / \(shortened: [0-9][0-9,]* characters in full\)$/;
 
+const quotedCache = new Map<string, string>();
+
 /**
  * A raw path as the engine quotes it in its text: every hidden character, a
  * fourth combining mark in a row and a backslash before `u{` as escapes.
  */
 function engineQuoted(p: string): string {
-  return piecesText(units(p, 'path'));
+  let q = quotedCache.get(p);
+  if (q === undefined) {
+    q = piecesText(units(p, 'path'));
+    // Every step's text is checked against the task's paths: each path is quoted once, not once per step.
+    if (quotedCache.size >= 4096) quotedCache.clear();
+    quotedCache.set(p, q);
+  }
+  return q;
 }
 
 /**
@@ -259,7 +268,30 @@ export function nativePathsIn(text: string, paths: readonly (string | null | und
   }
   let out = text;
   for (const f of [...forms].sort((a, b) => b.length - a.length)) {
-    if (f.includes('/')) out = out.split(f).join(f.replace(/\//g, '\\'));
+    if (!f.includes('/') || !out.includes(f)) continue;
+    const parts = out.split(f);
+    out = parts.reduce((acc, part, i) => (i === 0 ? part : acc + windowsSeparators(f, part) + part), '');
+  }
+  return out;
+}
+
+/**
+ * A path as the engine quotes it, with `\` for `/`. A backslash made here
+ * that would stand right before `u{` (in the path, or in `after`, the text
+ * that follows it) is written as the escape `\u{5C}`, as the engine writes
+ * such a backslash, so it can never be read as the start of an escape and
+ * the text stays one-to-one (protocol section 7 item 11).
+ */
+function windowsSeparators(path: string, after: string): string {
+  let out = '';
+  for (let i = 0; i < path.length; i++) {
+    const c = path[i] ?? '';
+    if (c !== '/') {
+      out += c;
+      continue;
+    }
+    const next = (path.slice(i + 1, i + 3) + after.slice(0, 2)).slice(0, 2);
+    out += next === 'u{' ? hex('\\') : '\\';
   }
   return out;
 }

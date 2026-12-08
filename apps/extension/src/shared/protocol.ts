@@ -124,10 +124,17 @@ export const CALL_ID_CHARS = 32;
 export const TOOL_CHARS = 64;
 /** A card id: `<task>:<step>:<call id>`. */
 export const CARD_ID_CHARS = 108;
-/** A card's `detail.text` and `raw`. */
+/** A card's `raw`, and its `detail.text` and `detail.items` together. */
 export const DETAIL_CHARS = 4000;
-/** A preview's effects. */
-export const PREVIEW_EFFECTS_MAX = 4;
+/** A card's `detail.items`, each at most `DETAIL_ITEM_CHARS` characters. */
+export const DETAIL_ITEMS_MAX = 20;
+export const DETAIL_ITEM_CHARS = 512;
+/** A preview's effects: the node plans one effect per call (section 7 item 14). */
+export const PREVIEW_EFFECTS_MAX = 1;
+/** Each path of a preview's effect, and each `contents.sample` entry. */
+export const PREVIEW_PATH_CHARS = 512;
+/** An `error` `cause` (with code `pairing_closed` only). */
+export const CAUSE_CHARS = 32;
 /** A preview's texts together: `summary`, `reason`, each effect's `op` and paths, every `contents.sample` entry. */
 export const PREVIEW_TEXT_CHARS = 15_376;
 /** `send_text` `text` (section 5). */
@@ -349,6 +356,14 @@ export interface TaskStateMsg extends Base<'task_state'> {
   state: TaskState;
   reason?: string;
 }
+/**
+ * Ends what the engine sends right after `welcome` (section 3, "After
+ * welcome"): every task it knows was named before it, so a task the
+ * extension holds that was not named is gone. `tasks` is how many were named.
+ */
+export interface SyncedMsg extends Base<'synced'> {
+  tasks: number;
+}
 export interface UndoReportMsg extends Base<'undo_report'> {
   re: string;
   task: string;
@@ -379,6 +394,7 @@ export type EngineMessage =
   | CardsMsg
   | ApprovalMsg
   | TaskStateMsg
+  | SyncedMsg
   | UndoReportMsg
   | PongMsg
   | ErrorMsg;

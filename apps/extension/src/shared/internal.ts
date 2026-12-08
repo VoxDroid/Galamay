@@ -132,6 +132,12 @@ export interface ApprovalView {
   decided: Record<string, 'allowed' | 'denied'>;
   /** When the request comes in several messages: how many there are, and which have arrived. */
   parts?: { of: number; got: number[] };
+  /**
+   * The link session it came in (see `TaskView.session`). Only a request of
+   * the current session can be answered; one from before the app reconnected
+   * waits until the app sends it again.
+   */
+  session?: string | null;
 }
 
 /**
@@ -167,6 +173,46 @@ export interface TaskView {
   /** The app's error code for `error`, when it came from the app (for example `preview_mismatch`). */
   errorCode?: string | null;
   updatedAt: number;
+  /**
+   * The link session in which the app last told anything about this task. A
+   * session starts with each `welcome`; after a new one, what the panel shows
+   * for an open task (its state, a request) is not trusted until the app
+   * speaks of the task again in that session.
+   */
+  session?: string | null;
+  /**
+   * The app did not confirm this open task after it reconnected: it no
+   * longer knows it (it restarted without it, or it is another app).
+   */
+  gone?: boolean;
+  /**
+   * A request the panel showed was withdrawn after the app reconnected: the
+   * app reports the task no longer waiting (`ended`), named the task but did
+   * not send the request again (`closed`), or no longer has the task (`unknown`).
+   */
+  withdrawn?: Withdrawn | null;
+  /** Steps dropped from the start of the list to keep it bounded; the app's History has them all. */
+  earlier?: number;
+  /** The highest step number among the dropped steps: a late update to one of them is not shown again. */
+  earlierStep?: number;
+}
+
+export type Withdrawn = 'ended' | 'closed' | 'unknown';
+
+/** Section 3, "After welcome": what the user is told of a task the app did not name. */
+export const GONE_WORDS = 'Galamay no longer has this task (it was closed or restarted).';
+
+/** A task the panel shows as going on, or with a request: after a new session it waits for the app to confirm it. */
+export function needsConfirming(t: TaskView): boolean {
+  return t.approval !== null || t.state === null || t.state === 'running' || t.state === 'waiting_approval' || t.state === 'paused';
+}
+
+/**
+ * True while what is shown for an open task must not be trusted: no session
+ * is open, or the app has not spoken of the task in the current one.
+ */
+export function unconfirmed(t: TaskView, session: string | null): boolean {
+  return t.gone !== true && needsConfirming(t) && (session === null || t.session !== session);
 }
 
 /**
@@ -206,6 +252,8 @@ export interface Snapshot {
   /** Messages for the app kept until it is connected. */
   waiting: number;
   notices: Notice[];
+  /** The current link session (see `TaskView.session`), or null when no session is open. */
+  session: string | null;
 }
 
 export type BgToPanel =

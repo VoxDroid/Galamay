@@ -377,6 +377,11 @@ test.describe('pending pairing (section 2)', () => {
     await engine.waitSession(before);
     await expect.poll(() => storedPairing(context), { timeout: 30_000 }).toEqual({ version: 3, link_key: now });
     expect(engine.codeEnds).toEqual(['paired', 'paired']);
+    // The pairing page, which said that pairing did not complete, now says what the check found.
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-kept', 'true');
+    await expect(page.getByTestId('pair-result')).toHaveText(
+      'Paired. The connection was cut just before pairing finished, but the Galamay app kept the new pairing.',
+    );
     const panel = await context.newPage();
     await panel.goto(pageUrl(extensionId, 'sidepanel'));
     await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
@@ -395,6 +400,29 @@ test.describe('pending pairing (section 2)', () => {
     await expect.poll(() => storedPairing(context), { timeout: 30_000 }).toEqual({ version: 3, link_key: earlier });
     expect(engine.linkKeyHex).toBe(earlier);
     expect(engine.codeEnds).toEqual(['paired', 'unfinished']);
+    // The earlier pairing is the one in use: "did not complete" was right, and nothing new is said.
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
+  });
+
+  test('the app could not save the pairing it confirmed: the new key is dropped, the earlier pairing stays, and the user is told', async ({
+    context,
+    extensionId,
+    engine,
+  }) => {
+    await pair(context, extensionId, engine);
+    const earlier = engine.linkKeyHex;
+    engine.pendingProve = 'not_saved';
+    const before = engine.mark();
+    const page = await pairAgainUntilProve(context, extensionId, engine);
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'not_saved');
+    await expect(page.getByTestId('pair-result')).toContainText(
+      'Galamay could not save the pairing. Start pairing in the Galamay app again. The pairing could not be written to the data folder.',
+    );
+    engine.pendingProve = 'normal';
+    await expect.poll(() => storedPairing(context), { timeout: 30_000 }).toEqual({ version: 3, link_key: earlier });
+    await engine.waitSession(before);
+    expect(engine.linkKeyHex).toBe(earlier);
   });
 
   for (const kept of ['new', 'earlier'] as const) {

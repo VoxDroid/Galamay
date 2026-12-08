@@ -6,13 +6,23 @@
 import type {
   AdapterState,
   ApprovalMsg,
+  Card,
   Outgoing,
   PathStyle,
   CardsMsg,
   TaskStateMsg,
   UndoReportMsg,
 } from '../shared/protocol.ts';
-import { notTyped, type ChipWord, type Conv, type Notice, type NoticeKind, type TaskView } from '../shared/internal.ts';
+import {
+  needsConfirming,
+  notTyped,
+  unconfirmed,
+  type ChipWord,
+  type Conv,
+  type Notice,
+  type NoticeKind,
+  type TaskView,
+} from '../shared/internal.ts';
 import { CHAT_ID_PATTERN, EXCHANGE_TYPES, PATH_STYLES } from '../shared/protocol.ts';
 import { hashText } from '../shared/hash.ts';
 
@@ -61,7 +71,17 @@ export interface PersistedState {
 
 export const LIMITS = Object.freeze({
   tasks: 50,
-  cardsPerTask: 2000,
+  /**
+   * Steps kept per task, the newest: what the panel shows and what is
+   * stored. Older ones are dropped with a count; the app's History has them.
+   */
+  cardsPerTask: 200,
+  /**
+   * All tasks' steps together, in characters of their JSON: the stored state
+   * stays far below the 10 MB of `chrome.storage.session` however long the
+   * steps are. The tasks touched longest ago lose steps first.
+   */
+  cardChars: 1_500_000,
   sendLog: 500,
   chatAliases: 500,
   deliveredPerTab: 200,
@@ -146,7 +166,11 @@ export function addNotice(s: PersistedState, tab: number | null, kind: NoticeKin
   return n;
 }
 
-function taskRecord(s: PersistedState, task: string, tab: number, now: number): TaskView {
+/**
+ * The task a message from the app is about, created if new. The app spoke of
+ * it in `session`, so what it says now is confirmed for this session.
+ */
+function taskRecord(s: PersistedState, task: string, tab: number, now: number, session: string | null): TaskView {
   let t = s.tasks[task];
   if (!t) {
     t = { task, tab, state: null, reason: null, cards: [], approval: null, undo: null, error: null, errorCode: null, updatedAt: now };
@@ -155,7 +179,95 @@ function taskRecord(s: PersistedState, task: string, tab: number, now: number): 
   }
   t.tab = tab;
   t.updatedAt = now;
+  t.session = session;
+  t.gone = false;
   return t;
+}
+
+export { needsConfirming, unconfirmed };
+
+/** Only a request the app sent in the current session can be answered. */
+export function canDecide(t: TaskView, session: string | null): boolean {
+  return session !== null && t.approval !== null && t.approval.session === session && t.session === session && !t.gone;
+}
+
+/**
+ * `synced` (section 3, "After welcome"): the app has named every task it
+ * knows in `session`. An open task it did not name is one it no longer has:
+ * its request is withdrawn and the task is shown as ended. A named task whose
+ * request the app did not send again has that request closed. An ended task
+ * that was not named stays as it is: it ended, and the app's History keeps
+ * it. Returns whether anything changed.
+ */
+export function settleUnconfirmed(s: PersistedState, session: string): boolean {
+  let changedAny = false;
+  for (const t of Object.values(s.tasks)) {
+    if (t.gone) continue;
+    if (t.session === session) {
+      if (t.approval && t.approval.session !== session) {
+        t.approval = null;
+        t.withdrawn = 'closed';
+        changedAny = true;
+      }
+      continue;
+    }
+    if (!needsConfirming(t)) continue;
+    t.gone = true;
+    if (t.approval) {
+      t.approval = null;
+      t.withdrawn = 'unknown';
+    }
+    changedAny = true;
+  }
+  return changedAny;
+}
+
+/** The step number in a card id `<task>:<step>:<call id>` (section 3), or null. */
+function stepOf(task: string, id: string): number | null {
+  if (!id.startsWith(`${task}:`)) return null;
+  const m = /^(\d{1,9}):/.exec(id.slice(task.length + 1));
+  return m ? Number(m[1]) : null;
+}
+
+/** Drops the oldest `n` steps of a task, counting them. */
+function dropEarlier(t: TaskView, n: number): void {
+  const gone = t.cards.splice(0, n);
+  t.earlier = (t.earlier ?? 0) + gone.length;
+  for (const c of gone) {
+    const step = stepOf(t.task, c.id);
+    if (step !== null) t.earlierStep = Math.max(t.earlierStep ?? 0, step);
+  }
+}
+
+/** A card of a step already dropped: a late update to it is left to the app's History. */
+function isEarlier(t: TaskView, id: string): boolean {
+  const step = stepOf(t.task, id);
+  return step !== null && t.earlierStep !== undefined && step <= t.earlierStep;
+}
+
+const cardSizes = new WeakMap<Card, number>();
+function cardSize(c: Card): number {
+  let n = cardSizes.get(c);
+  if (n === undefined) {
+    n = JSON.stringify(c).length;
+    cardSizes.set(c, n);
+  }
+  return n;
+}
+
+/** Keeps all tasks' steps within `LIMITS.cardChars`: the tasks touched longest ago lose their oldest steps first. */
+function boundCardChars(s: PersistedState): void {
+  const tasks = Object.values(s.tasks);
+  let total = 0;
+  for (const t of tasks) for (const c of t.cards) total += cardSize(c);
+  if (total <= LIMITS.cardChars) return;
+  tasks.sort((a, b) => a.updatedAt - b.updatedAt);
+  for (const t of tasks) {
+    let n = 0;
+    while (total > LIMITS.cardChars && n < t.cards.length) total -= cardSize(t.cards[n++] as Card);
+    if (n > 0) dropEarlier(t, n);
+    if (total <= LIMITS.cardChars) return;
+  }
 }
 
 function pruneTasks(s: PersistedState): void {
@@ -165,34 +277,37 @@ function pruneTasks(s: PersistedState): void {
   for (const t of all.slice(0, all.length - LIMITS.tasks)) delete s.tasks[t.task];
 }
 
-export function applyCards(s: PersistedState, m: CardsMsg, now: number): void {
-  const t = taskRecord(s, m.task, m.tab, now);
+export function applyCards(s: PersistedState, m: CardsMsg, now: number, session: string | null = null): void {
+  const t = taskRecord(s, m.task, m.tab, now, session);
   const index = new Map(t.cards.map((c, i) => [c.id, i]));
   for (const c of m.cards) {
     const i = index.get(c.id);
     if (i !== undefined) t.cards[i] = c;
-    else {
+    else if (!isEarlier(t, c.id)) {
       index.set(c.id, t.cards.length);
       t.cards.push(c);
     }
   }
-  if (t.cards.length > LIMITS.cardsPerTask) t.cards = t.cards.slice(t.cards.length - LIMITS.cardsPerTask);
+  if (t.cards.length > LIMITS.cardsPerTask) dropEarlier(t, t.cards.length - LIMITS.cardsPerTask);
+  boundCardChars(s);
   // The paths the cards name, for the task's own notes (its reason, an error, an undo report).
   const named = m.cards.flatMap((c) => c.paths ?? []);
   if (named.length > 0) t.paths = [...new Set([...named, ...(t.paths ?? [])])].slice(0, LIMITS.pathsPerTask);
 }
 
-export function applyApproval(s: PersistedState, m: ApprovalMsg, now: number): void {
-  const t = taskRecord(s, m.task, m.tab, now);
+export function applyApproval(s: PersistedState, m: ApprovalMsg, now: number, session: string | null = null): void {
+  const t = taskRecord(s, m.task, m.tab, now, session);
   const named = m.calls.flatMap((c) => c.effects.flatMap((e) => ('from' in e ? [e.from, e.to] : [e.path])));
   t.paths = [...new Set([...named, ...(t.paths ?? [])])].slice(0, LIMITS.pathsPerTask);
+  t.withdrawn = null;
   const part = m.part ?? 1;
   const old = t.approval;
-  if (part === 1 || !old || old.parts?.of !== m.parts) {
+  if (part === 1 || !old || old.parts?.of !== m.parts || old.session !== session) {
     // A whole request, or its first part: it replaces what was shown. A later
     // part that belongs to nothing shown (its first part was lost) is shown
-    // on its own, and the panel says that parts are missing.
-    t.approval = { calls: m.calls, decided: {} };
+    // on its own, and the panel says that parts are missing. A part never
+    // joins a request from an earlier session: the app sends all parts again.
+    t.approval = { calls: m.calls, decided: {}, session };
     if (m.parts !== undefined) t.approval.parts = { of: m.parts, got: [part] };
   } else {
     // A later part adds its calls. A call sent again replaces its older copy.
@@ -208,11 +323,14 @@ export function applyApproval(s: PersistedState, m: ApprovalMsg, now: number): v
   }
 }
 
-export function applyTaskState(s: PersistedState, m: TaskStateMsg, now: number): void {
-  const t = taskRecord(s, m.task, m.tab, now);
+export function applyTaskState(s: PersistedState, m: TaskStateMsg, now: number, session: string | null = null): void {
+  const t = taskRecord(s, m.task, m.tab, now, session);
   t.state = m.state;
   t.reason = m.reason ?? null;
   if (m.state !== 'waiting_approval') {
+    // A request from before the app reconnected that the app now reports as
+    // not waiting: it is withdrawn, and the panel says so.
+    if (t.approval && t.approval.session !== session) t.withdrawn = 'ended';
     t.approval = null;
     // "The request changed" belongs to the request; with it closed, the note goes too.
     if (t.errorCode === 'preview_mismatch') {
@@ -230,24 +348,31 @@ export function applyUndoReport(s: PersistedState, m: UndoReportMsg, now: number
   t.updatedAt = now;
 }
 
-/** Records decisions sent for calls. Returns false if any call is not awaiting a decision. */
-export function applyDecision(s: PersistedState, task: string, callIds: string[], allow: boolean): boolean {
+/**
+ * Records decisions sent for calls. Returns false if any call is not
+ * awaiting a decision, or the request is not one of `session`.
+ */
+export function applyDecision(s: PersistedState, task: string, callIds: string[], allow: boolean, session: string | null = null): boolean {
   const t = s.tasks[task];
   const a = t?.approval;
-  if (!t || !a) return false;
+  if (!t || !a || !canDecide(t, session)) return false;
   const known = new Set(a.calls.map((c) => c.call_id));
   if (!callIds.every((id) => known.has(id) && a.decided[id] === undefined)) return false;
   for (const id of callIds) a.decided[id] = allow ? 'allowed' : 'denied';
   return true;
 }
 
-/** The one word the in-page chip shows for a tab: from the tab's most recent task. */
-export function chipWord(s: PersistedState, tab: number): ChipWord {
+/**
+ * The one word the in-page chip shows for a tab: from the tab's most recent
+ * task, while the app has confirmed it in `session`.
+ */
+export function chipWord(s: PersistedState, tab: number, session: string | null = null): ChipWord {
   let latest: TaskView | null = null;
   for (const t of Object.values(s.tasks)) {
     if (t.tab === tab && (latest === null || t.updatedAt >= latest.updatedAt)) latest = t;
   }
-  switch (latest?.state) {
+  if (!latest || latest.gone || unconfirmed(latest, session)) return 'idle';
+  switch (latest.state) {
     case 'running':
       return 'working';
     case 'waiting_approval':

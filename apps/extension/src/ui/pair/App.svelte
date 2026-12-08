@@ -4,6 +4,7 @@
   import type { BgToPanel, Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
   import { pairFailureText } from '../lib/text.ts';
+  import { KEPT_AFTER_CUT } from '../../shared/pairing-words.ts';
   import { proseParts } from '../lib/visible.ts';
   import Glyph from '../components/Glyph.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
@@ -18,6 +19,7 @@
   let req = 0;
 
   const valid = $derived(/^\d{6}$/.test(code));
+  const keptAfterCut = $derived(!busy && snapshot?.link.kind === 'connected' && snapshot.link.keptAfterCut === true);
 
   onMount(() => {
     bg = connectBackground(
@@ -94,7 +96,12 @@
       <p class="sm muted">The code works once, for two minutes.</p>
     </form>
 
-    {#if result}
+    {#if keptAfterCut}
+      <!-- Section 2, "Pending pairing": the app kept the pairing whose last step was cut off. -->
+      <p class="result ok" role="status" data-testid="pair-result" data-ok="true" data-kept="true">
+        <Glyph name="done" size={16} /><span>{KEPT_AFTER_CUT}</span>
+      </p>
+    {:else if result}
       {#if result.ok}
         <p class="result ok" role="status" data-testid="pair-result" data-ok="true">
           <Glyph name="done" size={16} /><span>Paired. Galamay is connected to the app.</span>

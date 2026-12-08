@@ -11,6 +11,7 @@ import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from 
 import {
   CONTENT_PORT,
   GALAMAY_MARKER,
+  GONE_WORDS,
   PANEL_PORT,
   chatKey,
   parseContentMessage,
@@ -38,6 +39,7 @@ import {
   applyDecision,
   applyTaskState,
   applyUndoReport,
+  canDecide,
   chipWord,
   emptyState,
   notTyped,
@@ -45,16 +47,45 @@ import {
   recordDelivered,
   reviveState,
   sendKey,
+  settleUnconfirmed,
   wireChat,
   type PersistedState,
   type TabRecord,
 } from './state.ts';
 
 const STATE_KEY = 'galamay.state';
+/** Task states in which a task goes on. */
+const OPEN_STATES: readonly string[] = ['running', 'waiting_approval', 'paused'];
 const WAKE_ALARM = 'galamay.wake';
 const CLOSE_GRACE_MS = 4000;
 
 const log = (msg: string): void => console.info(`[galamay] ${msg}`);
+
+/**
+ * Development builds only: counts that tests read to measure how the panel
+ * keeps up with a long task. Off until a test turns `on`, so measuring costs
+ * nothing otherwise. Production builds have none of it.
+ */
+interface Trace {
+  on: boolean;
+  /** task -> its last task state, and when this worker applied it. */
+  states: Record<string, { state: string; at: number }>;
+  engineMessages: number;
+  snapshots: number;
+  snapshotChars: number;
+  maxSnapshotChars: number;
+  snapshotMs: number;
+  saves: number;
+  saveChars: number;
+  maxSaveChars: number;
+  /** When the last write of the state to storage finished. */
+  lastSaveAt: number;
+}
+const trace: Trace | null =
+  BUILD_KIND === 'development'
+    ? { on: false, states: {}, engineMessages: 0, snapshots: 0, snapshotChars: 0, maxSnapshotChars: 0, snapshotMs: 0, saves: 0, saveChars: 0, maxSaveChars: 0, lastSaveAt: 0 }
+    : null;
+if (trace) (globalThis as unknown as { galamayTrace: Trace }).galamayTrace = trace;
 
 // ---- state -------------------------------------------------------------------
 
@@ -137,33 +168,82 @@ const ready: Promise<void> = (async () => {
   }
 })();
 
-let saveQueued = false;
-function save(): void {
-  if (saveQueued) return;
-  saveQueued = true;
-  queueMicrotask(() => {
-    saveQueued = false;
-    chrome.storage.session.set({ [STATE_KEY]: state }).catch((e: unknown) => log(`save failed: ${String(e)}`));
-  });
+/**
+ * Runs `fn` soon after a call: right away when it last ran at least `gapMs`
+ * ago, otherwise once that much time has passed. Calls in between share
+ * that one run, which sees everything they changed. A long task sends many
+ * messages a second; writing the state and drawing the panel for each of
+ * them made both fall far behind.
+ */
+function coalesced(gapMs: number, fn: () => void): () => void {
+  let last = Number.NEGATIVE_INFINITY;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return () => {
+    if (timer !== null) return;
+    timer = setTimeout(
+      () => {
+        timer = null;
+        last = performance.now();
+        fn();
+      },
+      Math.max(0, last + gapMs - performance.now()),
+    );
+  };
 }
 
-let broadcastQueued = false;
+/**
+ * The state is written at most every quarter second. What must not be lost
+ * to a worker restart is written at once on its own (a send record before
+ * typing starts); for the rest the app tells everything again after the
+ * next `welcome`.
+ */
+const SAVE_GAP_MS = 250;
+/** The panels are told at most ten times a second. */
+const BROADCAST_GAP_MS = 100;
+
+const save = coalesced(SAVE_GAP_MS, () => {
+  if (trace?.on) {
+    // Sizes are sampled, so measuring does not slow down what it measures.
+    if (trace.saves % 25 === 0) {
+      const chars = JSON.stringify(state).length;
+      trace.saveChars += chars * 25;
+      trace.maxSaveChars = Math.max(trace.maxSaveChars, chars);
+    }
+    trace.saves++;
+  }
+  chrome.storage.session
+    .set({ [STATE_KEY]: state })
+    .then(() => {
+      if (trace?.on) trace.lastSaveAt = Date.now();
+    })
+    .catch((e: unknown) => log(`save failed: ${String(e)}`));
+});
+
+const broadcast = coalesced(BROADCAST_GAP_MS, () => {
+  const started = trace?.on === true ? performance.now() : 0;
+  const msg: BgToPanel = { k: 'snapshot', snapshot: snapshot() };
+  for (const p of panelPorts) safePost(p, msg);
+  if (trace?.on) {
+    trace.snapshotMs += performance.now() - started;
+    if (trace.snapshots % 25 === 0) {
+      const chars = JSON.stringify(msg).length;
+      trace.snapshotChars += chars * 25 * panelPorts.size;
+      trace.maxSnapshotChars = Math.max(trace.maxSnapshotChars, chars);
+    }
+    trace.snapshots += panelPorts.size;
+  }
+  updateChips();
+});
+
 function changed(): void {
   save();
-  if (broadcastQueued) return;
-  broadcastQueued = true;
-  queueMicrotask(() => {
-    broadcastQueued = false;
-    const msg: BgToPanel = { k: 'snapshot', snapshot: snapshot() };
-    for (const p of panelPorts) safePost(p, msg);
-    updateChips();
-  });
+  broadcast();
 }
 
 /** Tells each chat tab the one word its status chip shows, when it changes. */
 function updateChips(): void {
   for (const tab of contentPorts.keys()) {
-    const word = chipWord(state, tab);
+    const word = chipWord(state, tab, confirmed());
     if (chips.get(tab) === word) continue;
     if (toTab(tab, { k: 'chip', word })) chips.set(tab, word);
   }
@@ -182,13 +262,24 @@ function snapshot(): Snapshot {
       state: t.state,
       live: t.live,
     })),
-    tasks: Object.values(state.tasks),
+    tasks: latestTasks(),
     lastError,
     dropped,
     pathStyle: state.pathStyle,
     waiting: link.pending.length,
     notices: state.notices,
+    session: confirmed(),
   };
+}
+
+/** A panel shows the latest task of a tab and nothing older: only those go to the panels. */
+function latestTasks(): TaskView[] {
+  const byTab = new Map<number, TaskView>();
+  for (const t of Object.values(state.tasks)) {
+    const seen = byTab.get(t.tab);
+    if (!seen || t.updatedAt > seen.updatedAt || (t.updatedAt === seen.updatedAt && t.task > seen.task)) byTab.set(t.tab, t);
+  }
+  return [...byTab.values()];
 }
 
 function safePost(port: chrome.runtime.Port, msg: BgToContent | BgToPanel): boolean {
@@ -242,10 +333,13 @@ const link = new LinkClient(
   {
     status: (s) => {
       linkStatus = s;
+      // Without a session nothing the panel shows for an open task can be acted on.
+      if (s.kind !== 'connected') endSession();
       changed();
     },
     welcome: (w) => {
       state.pathStyle = w.pathStyle;
+      startSession();
       // A new session: the engine knows nothing about our tabs yet.
       announced.clear();
       for (const t of Object.values(state.tabs)) if (t.live) announce(t);
@@ -273,6 +367,51 @@ const link = new LinkClient(
   },
 );
 
+/**
+ * The current link session: a new token for each `welcome`, null while no
+ * session is open (and after a worker restart, until the next `welcome`).
+ * Everything the app says is stamped with it: tasks and requests remember
+ * the session the app last spoke of them in.
+ *
+ * Right after `welcome` the app names every task it knows and ends with
+ * `synced` (docs/protocol.md section 3, "After welcome"). Until then nothing
+ * shown for an open task is trusted, and nothing can be answered: the
+ * confirmed session is null. On `synced` the list is complete, and a task the
+ * app did not name is gone. The link closes a session whose `synced` does not
+ * come within its deadline (SYNC_TIMEOUT_MS) and connects again.
+ */
+let session: string | null = null;
+let synced = false;
+
+/** The session whose task list is complete, or null: what may be answered and trusted. */
+function confirmed(): string | null {
+  return synced ? session : null;
+}
+
+function startSession(): void {
+  session = crypto.randomUUID();
+  synced = false;
+}
+
+function endSession(): void {
+  session = null;
+  synced = false;
+}
+
+/** `synced`: every task the app knows was named. The rest are gone, and held messages for them are dropped. */
+function onSynced(named: number): void {
+  if (session === null) return;
+  synced = true;
+  if (settleUnconfirmed(state, session)) log('tasks the app did not name after it reconnected are shown as gone');
+  log(`the app named ${count(named)} task${named === 1 ? '' : 's'} after it reconnected`);
+  link.releaseHeld((msg) => {
+    if (msg.type !== 'decision' && msg.type !== 'stop' && msg.type !== 'undo') return true;
+    const t = state.tasks[msg.task];
+    // Nothing more goes out for a task the app no longer has; an ended task can still be undone.
+    return t !== undefined && t.gone !== true;
+  });
+}
+
 function announce(t: TabRecord): void {
   const gen = link.sessionGeneration;
   const prev = announced.get(t.tab);
@@ -288,7 +427,13 @@ function toTab(tab: number, msg: BgToContent): boolean {
 }
 
 function onEngine(m: EngineMessage): void {
-  const now = Date.now();
+  if (trace?.on) trace.engineMessages++;
+  // Between `welcome` and `synced` the app restates what it knows. That is no news of a task:
+  // a task keeps its place among its tab's tasks, so an older one restated never hides a newer one.
+  const syncing = session !== null && !synced;
+  const now = syncing && 'task' in m ? (state.tasks[m.task]?.updatedAt ?? Date.now()) : Date.now();
+  // An ended task the extension does not hold is not shown (section 3, "After welcome").
+  if (syncing && m.type === 'task_state' && !state.tasks[m.task] && !OPEN_STATES.includes(m.state)) return;
   switch (m.type) {
     case 'instructions': {
       const t = state.tabs[String(m.tab)];
@@ -313,13 +458,17 @@ function onEngine(m: EngineMessage): void {
       onSendText(m.id, m.tab, m.task, m.seq, m.text);
       return;
     case 'cards':
-      applyCards(state, m, now);
+      applyCards(state, m, now, session);
       break;
     case 'approval':
-      applyApproval(state, m, now);
+      applyApproval(state, m, now, session);
       break;
     case 'task_state':
-      applyTaskState(state, m, now);
+      applyTaskState(state, m, now, session);
+      if (trace?.on) trace.states[m.task] = { state: m.state, at: Date.now() };
+      break;
+    case 'synced':
+      onSynced(m.tasks);
       break;
     case 'undo_report':
       applyUndoReport(state, m, now);
@@ -645,6 +794,11 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       const t = state.tasks[m.task];
       const a = t?.approval;
       if (!t || !a) return refuse('decision', 'That request is no longer open. Nothing was approved or denied.');
+      // Never an answer before the app has named all its tasks, nor to a request from before it
+      // reconnected: the app must send it again first.
+      if (!canDecide(t, confirmed())) {
+        return refuse('decision', 'This request is from before the Galamay app reconnected and is being checked with it. Nothing was approved or denied.');
+      }
       for (const c of m.calls) {
         const shown = a.calls.find((x) => x.call_id === c.call_id);
         if (!shown || a.decided[c.call_id] !== undefined) {
@@ -659,7 +813,7 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       const id = link.send({ type: 'decision', task: m.task, calls: m.calls, allow: m.allow, remember: m.remember });
       if (id === null) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
       track(id, { task: m.task, decision: { calls: m.calls, approval: before } });
-      applyDecision(state, m.task, m.calls.map((c) => c.call_id), m.allow);
+      applyDecision(state, m.task, m.calls.map((c) => c.call_id), m.allow, confirmed());
       if (t.errorCode === 'preview_mismatch') {
         t.error = null;
         t.errorCode = null;
@@ -671,21 +825,26 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
     }
     case 'stop': {
       const t = state.tasks[m.task];
+      // Nothing more goes out for a task the app no longer has.
+      if (t?.gone === true) return refuse('stop', GONE_WORDS);
+      // Kept until the app has named its tasks (section 3, "After welcome"), then sent.
       const id = link.send({ type: 'stop', task: m.task }, true);
       if (id !== null) track(id, { task: m.task });
       if (t) {
         // Stop closes the waiting request, all its parts: nothing of it can be answered any more.
         t.approval = null;
         toTab(t.tab, { k: 'stop_reply' });
-        t.reason = link.isReady ? t.reason : 'Stop will be sent when the app is back.';
+        t.reason = link.isSynced ? t.reason : 'Stop will be sent when the app is back.';
         changed();
       }
       return;
     }
     case 'undo': {
       if (!link.isReady) return refuse('undo', 'The Galamay app is not connected.');
+      if (!link.isSynced) return refuse('undo', 'The Galamay app has just reconnected and is still reporting its tasks. Try again in a moment.');
       const t = state.tasks[m.task];
       if (!t) return refuse('undo', 'Unknown task.');
+      if (t.gone === true) return refuse('undo', `${GONE_WORDS} Undo it from the History in the Galamay app.`);
       const id = link.send({ type: 'undo', task: m.task });
       if (id === null) return refuse('undo', 'The Galamay app is not connected.');
       track(id, { task: m.task });

@@ -131,6 +131,21 @@ export type ClosedCause =
 /** How a code ended, as the app is told (section 2, "What the desktop app is told"). */
 export type CodeEnd = 'paired' | 'unfinished' | 'attempts' | 'expired' | 'replaced' | 'cancelled';
 
+/**
+ * A task as the engine holds it, built from what the test sent: its last
+ * state, every card by id, and the calls of its open request that are still
+ * undecided (each with the preview it was first offered with).
+ */
+export interface KnownTask {
+  tab: number;
+  state: string;
+  reason?: string;
+  cards: Map<string, Record<string, unknown>>;
+  approval: Array<Record<string, unknown> & { call_id: string; preview: string }> | null;
+}
+
+const OPEN_STATES = ['running', 'waiting_approval', 'paused'];
+
 export class FakeEngine {
   readonly port: number;
   appVersion = '0.0.0-fake';
@@ -158,11 +173,20 @@ export class FakeEngine {
    * (`cut_before`) or store it and then cut (`cut_after`); give no answer
    * without storing (`hold_before`) or after storing (`hold_after`).
    */
-  pendingProve: 'normal' | 'cut_before' | 'cut_after' | 'hold_before' | 'hold_after' = 'normal';
+  pendingProve: 'normal' | 'cut_before' | 'cut_after' | 'hold_before' | 'hold_after' | 'not_saved' = 'normal';
   /** What the engine did with each `pair_share` and `pair_confirm`, in order, for assertions. */
   readonly pairLog: string[] = [];
   /** How each code ended, in order: the `cause` of the app's `pairing_closed` event. */
   readonly codeEnds: Array<CodeEnd> = [];
+  /**
+   * Section 3, "After welcome": `auto` names every task this engine holds
+   * right after each `welcome` (its state, its cards, its undecided calls)
+   * and then sends `synced`; `manual` sends nothing, so a test can send that
+   * itself (with `restate()` or by hand) or leave it out.
+   */
+  syncMode: 'auto' | 'manual' = 'auto';
+  /** The tasks this engine holds, in the order it first spoke of them. */
+  readonly tasks = new Map<string, KnownTask>();
 
   private http: Server | null = null;
   private wss: WebSocketServer | null = null;
@@ -327,7 +351,90 @@ export class FakeEngine {
       body = { ...msg, calls };
     }
     this.sendRaw(JSON.stringify({ v: 3, id, ...body }));
+    this.remember(body);
     return id;
+  }
+
+  /** Keeps what a message says about a task, so it can be named again after the next `welcome`. */
+  private remember(m: Record<string, unknown>): void {
+    const task = m['task'];
+    const tab = m['tab'];
+    if (typeof task !== 'string' || typeof tab !== 'number') return;
+    let t = this.tasks.get(task);
+    if (!t) {
+      t = { tab, state: 'running', cards: new Map(), approval: null };
+      this.tasks.set(task, t);
+    }
+    t.tab = tab;
+    switch (m['type']) {
+      case 'task_state':
+        t.state = String(m['state']);
+        if (typeof m['reason'] === 'string') t.reason = m['reason'];
+        else delete t.reason;
+        // Any state but waiting closes the request, all its parts.
+        if (t.state !== 'waiting_approval') t.approval = null;
+        return;
+      case 'cards':
+        for (const c of m['cards'] as Array<Record<string, unknown>>) t.cards.set(String(c['id']), c);
+        return;
+      case 'approval': {
+        const calls = m['calls'] as NonNullable<KnownTask['approval']>;
+        const later = typeof m['part'] === 'number' && m['part'] > 1;
+        const kept = later ? (t.approval ?? []).filter((c) => !calls.some((n) => n.call_id === c.call_id)) : [];
+        t.approval = [...kept, ...calls];
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /**
+   * Section 3, "After welcome": names every task this engine holds, each with
+   * its state, its cards and, when it waits, one approval with every call
+   * still undecided (same previews), then `synced`. Sent by itself after each
+   * `welcome` in `auto` mode.
+   */
+  restate(): void {
+    for (const [task, t] of this.tasks) {
+      this.send(t.reason === undefined ? { type: 'task_state', tab: t.tab, task, state: t.state } : { type: 'task_state', tab: t.tab, task, state: t.state, reason: t.reason });
+      // Every card, in as many messages as it takes.
+      const cards = [...t.cards.values()];
+      for (let i = 0; i < cards.length; i += 100) this.send({ type: 'cards', tab: t.tab, task, cards: cards.slice(i, i + 100) });
+      const calls = t.approval ?? [];
+      if (t.state !== 'waiting_approval' || calls.length === 0) continue;
+      // At most 50 calls in one message (section 3); more go in parts.
+      const parts = Math.ceil(calls.length / 50);
+      for (let p = 1; p <= parts; p++) {
+        const slice = calls.slice((p - 1) * 50, p * 50);
+        this.send(parts === 1 ? { type: 'approval', tab: t.tab, task, calls: slice } : { type: 'approval', tab: t.tab, task, calls: slice, part: p, parts });
+      }
+    }
+    this.send({ type: 'synced', tasks: this.tasks.size });
+  }
+
+  /**
+   * The engine restarted with the same data folder (section 9, "Engine
+   * restart"): every open task is recorded as `failed` (or `stopped` after an
+   * orderly stop) and nothing else of it survives; ended tasks stay as they
+   * ended, without their cards.
+   */
+  restartTasks(how: 'failed' | 'stopped' = 'failed'): void {
+    for (const t of this.tasks.values()) {
+      if (OPEN_STATES.includes(t.state)) {
+        t.state = how;
+        t.reason = how === 'failed' ? 'Galamay stopped before this task ended.' : 'Galamay was closed while this task was open.';
+      }
+      t.cards.clear();
+      t.approval = null;
+    }
+    this.open.clear();
+  }
+
+  /** The engine starts with a fresh data folder: it knows no task. */
+  forgetTasks(): void {
+    this.tasks.clear();
+    this.open.clear();
   }
 
   sendRaw(data: string | Buffer, binary = false): void {
@@ -418,6 +525,11 @@ export class FakeEngine {
       if (re !== undefined) body['re'] = re;
       raw(body);
     };
+    /** An exchange message out of its place, or a session message before `welcome`. */
+    const refuse = (re: string, why: string): void => {
+      error(re, 'bad_message', why);
+      close(1008);
+    };
     const closed = (re: string, cause: ClosedCause): void => {
       raw({ type: 'error', re, code: 'pairing_closed', message: `Pairing is closed (${cause}).`, cause });
     };
@@ -473,14 +585,17 @@ export class FakeEngine {
           w.resolve(m);
         }
       }
-      // Before welcome only the exchanges and ping, each at its place.
-      if (!session && !['pair', 'pair_share', 'pair_confirm', 'hello', 'prove', 'ping'].includes(m.type)) return close(1008);
+      // Before welcome only the exchanges and ping, each at its place: anything else is answered
+      // `bad_message`, naming what was refused, and the connection is closed (section 2).
+      if (!session && !['pair', 'pair_share', 'pair_confirm', 'hello', 'prove', 'ping'].includes(m.type)) {
+        return refuse(m.id, `${m.type} before welcome`);
+      }
       switch (m.type) {
         case 'ping':
           raw({ type: 'pong', re: m.id });
           return;
         case 'pair': {
-          if (pairedOnce || pairing || exchange || keys) return close(1008);
+          if (pairedOnce || pairing || exchange || keys || session) return refuse(m.id, 'pair out of place');
           if (!this.takePair()) {
             error(m.id, 'busy', 'Too many pairing requests.');
             close(1013);
@@ -498,7 +613,7 @@ export class FakeEngine {
         case 'pair_share': {
           const p = pairing;
           pairing = null;
-          if (!p) return close(1008);
+          if (!p) return refuse(m.id, 'pair_share without pair_challenge');
           pairedOnce = true;
           // The attempt counts as soon as the share is read, before anything is computed.
           const shut: ClosedCause | null =
@@ -535,7 +650,7 @@ export class FakeEngine {
           const k = keys;
           keys = null;
           exchange = null;
-          if (!k) return close(1008);
+          if (!k) return refuse(m.id, 'pair_confirm without pair_reply');
           const shut = this.closedFor(k.generation);
           if (shut !== null) {
             // Expired, replaced, cancelled or used while this exchange ran: whatever `Ta` is.
@@ -571,6 +686,7 @@ export class FakeEngine {
           return;
         }
         case 'hello': {
+          if (session) return error(m.id, 'bad_message', 'hello after welcome');
           hello = null;
           const dropped = this.droppedOn.get(ws);
           if (dropped !== undefined) {
@@ -586,7 +702,7 @@ export class FakeEngine {
             return;
           }
           const ne = fromB64(m.nonce);
-          if (!ne) return close(1008);
+          if (!ne) return refuse(m.id, 'nonce');
           hello = { ne, ng: randomBytes(32), key };
           raw({
             type: 'challenge',
@@ -605,7 +721,8 @@ export class FakeEngine {
             close(1008);
             return;
           }
-          if (!h) return close(1008);
+          if (session) return error(m.id, 'bad_message', 'prove after welcome');
+          if (!h) return refuse(m.id, 'prove without challenge');
           const pending = this.pending?.ws === ws ? this.pending : null;
           const got = fromB64(m.proof);
           const want = makeProof(h.key, 'galamay link extension v2', this.port, h.ne, h.ng);
@@ -619,6 +736,17 @@ export class FakeEngine {
             if (this.pendingProve === 'cut_before') {
               this.pairLog.push('prove: cut before storing');
               ws.terminate();
+              return;
+            }
+            if (this.pendingProve === 'not_saved') {
+              // The pairing record could not be written: nothing replaces the earlier one, the code ends with `error`.
+              this.pairLog.push('prove: could not save');
+              clearTimeout(pending.timer);
+              this.pending = null;
+              this.endedBy.set(this.codeGeneration, 'used');
+              this.code = null;
+              error(m.id, 'internal', 'The pairing could not be written to the data folder.');
+              close(1008);
               return;
             }
             if (this.pendingProve === 'hold_before') {
@@ -649,6 +777,8 @@ export class FakeEngine {
           session = true;
           this.welcomedAt.push(this.received.length);
           raw({ type: 'welcome', re: m.id, app_version: this.appVersion, path_style: this.pathStyle });
+          // Section 3, "After welcome": every task it holds, then `synced`, before anything else.
+          if (this.syncMode === 'auto') this.restate();
           return;
         }
         case 'chat_ready':
@@ -665,6 +795,9 @@ export class FakeEngine {
             if (p !== c.preview) return error(m.id, 'preview_mismatch', `The approval for ${c.call_id} changed after it was shown. Nothing was decided.`);
           }
           for (const c of m.calls) open.delete(c.call_id);
+          // Calls already decided are not offered again after a reconnect.
+          const t = this.tasks.get(m.task);
+          if (t?.approval) t.approval = t.approval.filter((c) => !m.calls.some((d) => d.call_id === c.call_id));
           return;
         }
         default:

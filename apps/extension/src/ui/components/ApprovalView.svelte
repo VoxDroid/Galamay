@@ -18,15 +18,21 @@
   let {
     approval,
     connected,
+    checking = false,
     decide,
   }: {
     approval: ApprovalView;
     connected: boolean;
+    /** The request is from before the app reconnected and the app has not sent it again yet. */
+    checking?: boolean;
     /** Answers exactly the call previews shown: each goes back with its own preview. */
     decide: (calls: CallPreview[], allow: boolean, remember: Remember) => void;
   } = $props();
 
   let remember = $state<Remember>('once');
+
+  // Only a request the app sent in this session can be answered (see TaskView.session).
+  const canAnswer = $derived(connected && !checking);
 
   const openCalls = $derived(approval.calls.filter((c) => approval.decided[c.call_id] === undefined));
   const holdAll = $derived(needsHold(openCalls));
@@ -41,7 +47,7 @@
   }
 </script>
 
-<section class="approval" data-testid="approval" aria-label="Waiting for your answer">
+<section class="approval" class:checking data-testid="approval" data-checking={checking} aria-label="Waiting for your answer" aria-busy={checking}>
   <p class="sm muted">
     {plural(approval.calls.length, 'change asks', 'changes ask')} for your answer. Read what each one will change first.
   </p>
@@ -59,7 +65,12 @@
   {#if !connected}
     <div class="offline sm" data-testid="approval-offline">
       <Glyph name="disconnected" size={16} />
-      <span>The Galamay app is not connected. You can answer once it is back.</span>
+      <span>The Galamay app is not connected. You can answer once it is back and has confirmed that this request is still open.</span>
+    </div>
+  {:else if checking}
+    <div class="offline sm" data-testid="approval-checking" role="status">
+      <Glyph name="waiting" size={16} />
+      <span>Checking with the Galamay app whether this request is still open. You can answer once the app confirms it.</span>
     </div>
   {/if}
 
@@ -144,7 +155,7 @@
                 <HoldButton
                   label={allowLabel(call)}
                   glyph={call.risk === 'delete' ? 'delete' : 'write'}
-                  disabled={!connected}
+                  disabled={!canAnswer}
                   testid="allow-call"
                   onconfirm={() => decide([call], true, remember)}
                 />
@@ -152,7 +163,7 @@
                 <button
                   type="button"
                   class="btn btn-accent"
-                  disabled={!connected}
+                  disabled={!canAnswer}
                   data-testid="allow-call"
                   onclick={() => decide([call], true, remember)}><Glyph name="approve" size={16} /> {allowLabel(call)}</button
                 >
@@ -160,7 +171,7 @@
               <button
                 type="button"
                 class="btn btn-outline"
-                disabled={!connected}
+                disabled={!canAnswer}
                 data-testid="deny-call"
                 onclick={() => decide([call], false, remember)}><Glyph name="deny" size={16} /> Deny</button
               >
@@ -174,13 +185,13 @@
   {#if openCalls.length > 1}
     <div class="batch">
       {#if holdAll}
-        <HoldButton label={allLabel} glyph="approve" disabled={!connected} testid="allow-all" onconfirm={() => decide(openCalls, true, remember)} />
+        <HoldButton label={allLabel} glyph="approve" disabled={!canAnswer} testid="allow-all" onconfirm={() => decide(openCalls, true, remember)} />
       {:else}
-        <button type="button" class="btn btn-accent" disabled={!connected} data-testid="allow-all" onclick={() => decide(openCalls, true, remember)}
+        <button type="button" class="btn btn-accent" disabled={!canAnswer} data-testid="allow-all" onclick={() => decide(openCalls, true, remember)}
           ><Glyph name="approve" size={16} /> {allLabel}</button
         >
       {/if}
-      <button type="button" class="btn btn-outline" disabled={!connected} data-testid="deny-all" onclick={() => decide(openCalls, false, remember)}
+      <button type="button" class="btn btn-outline" disabled={!canAnswer} data-testid="deny-all" onclick={() => decide(openCalls, false, remember)}
         ><Glyph name="deny" size={16} /> {denyLabel}</button
       >
     </div>
@@ -192,6 +203,13 @@
     display: grid;
     gap: var(--gm-space-4);
     min-width: 0;
+  }
+
+  /* A request being checked is shown, greyed, and cannot be answered. */
+  .checking .calls,
+  .checking .remember,
+  .checking .batch {
+    opacity: 0.55;
   }
 
   .offline {

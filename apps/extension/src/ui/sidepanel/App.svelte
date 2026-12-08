@@ -5,6 +5,7 @@
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
   import { adapterStateText, plural } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
+  import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
   import Mark from '../components/Mark.svelte';
@@ -16,7 +17,8 @@
     return raw !== null && /^\d{1,10}$/.test(raw) ? Number(raw) : null;
   })();
 
-  let snapshot = $state<Snapshot | null>(null);
+  // Replaced whole with each message, never changed in place; steps that did not change keep their object.
+  let snapshot = $state.raw<Snapshot | null>(null);
   let activeTab = $state<number | null>(fixedTab);
   let notice = $state<string | null>(null);
   let bg: BackgroundLink | null = null;
@@ -35,7 +37,7 @@
   }
 
   function onMessage(m: BgToPanel): void {
-    if (m.k === 'snapshot') snapshot = m.snapshot;
+    if (m.k === 'snapshot') snapshot = keepUnchanged(snapshot, m.snapshot);
     else if (m.k === 'refused') notice = m.why;
   }
 
@@ -133,7 +135,7 @@
       </p>
       {#if task}
         {#key withPathStyle(snapshot.pathStyle)}
-          <TaskPanel {task} {connected} {decide} {stop} {undo} />
+          <TaskPanel {task} {connected} session={snapshot.session} {decide} {stop} {undo} />
         {/key}
       {:else}
         <p class="sm muted" data-testid="no-task">No task in this tab yet. Ask the AI for something that needs your files.</p>

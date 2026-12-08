@@ -3,6 +3,7 @@ import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
+import type { Withdrawn } from '../../shared/internal.ts';
 import { oneLine } from './visible.ts';
 
 const retry = (ms: number): string => `Trying again in ${Math.ceil(ms / 1000)} s.`;
@@ -19,6 +20,12 @@ function foundText(found: Found): string {
   }
 }
 
+/**
+ * Section 2, "Pending pairing": a first pairing cut off before it finished,
+ * until an engine shows whether it kept it. Never "paired" meanwhile.
+ */
+export const NOT_CONFIRMED = 'Pairing not confirmed yet.';
+
 export function linkStatusText(s: LinkStatus): string {
   switch (s.kind) {
     case 'not_paired':
@@ -26,15 +33,17 @@ export function linkStatusText(s: LinkStatus): string {
     case 'old_pairing':
       return 'Galamay was updated, and the old pairing no longer works. Pair this browser with the app again.';
     case 'connecting':
-      return 'Connecting to the Galamay app…';
+      return s.unconfirmed ? `${NOT_CONFIRMED} Connecting to the Galamay app…` : 'Connecting to the Galamay app…';
     case 'pairing':
       return 'Pairing…';
     case 'connected':
       return s.appVersion ? `Connected to the Galamay app (version ${s.appVersion}).` : 'Connected to the Galamay app.';
     case 'app_not_found':
-      return `The paired Galamay app was not found. Is it running?${foundText(s.found)} ${retry(s.retryInMs)}`;
+      return s.unconfirmed
+        ? `${NOT_CONFIRMED} The Galamay app was not found. Is it running?${foundText(s.found)} ${retry(s.retryInMs)}`
+        : `The paired Galamay app was not found. Is it running?${foundText(s.found)} ${retry(s.retryInMs)}`;
     case 'disconnected':
-      return `Lost the connection to the Galamay app.${foundText(s.found)} ${retry(s.retryInMs)}`;
+      return `${s.unconfirmed ? `${NOT_CONFIRMED} ` : ''}Lost the connection to the Galamay app.${foundText(s.found)} ${retry(s.retryInMs)}`;
     case 'pairing_failed':
       return `Pairing failed: ${pairFailureText(s.reason, s.message, s.cause)}`;
   }
@@ -168,6 +177,23 @@ export function taskLook(s: TaskState | null): StatusLook {
       return { palette: 'paused', glyph: 'stop', word: 'stopped' };
     case 'failed':
       return { palette: 'failed', glyph: 'failed', word: 'failed' };
+  }
+}
+
+/** A task the app did not name after it reconnected: it is shown as ended (section 3, "After welcome"). */
+export const GONE_TEXT = 'Ended';
+export const GONE_LOOK: StatusLook = { palette: 'paused', glyph: 'stop', word: 'ended' };
+
+/** Why a request the panel showed was withdrawn. */
+export function withdrawnText(why: Withdrawn): string {
+  switch (why) {
+    case 'ended':
+      return 'The Galamay app reconnected and reports that this task no longer waits for an answer. Nothing was approved or denied.';
+    case 'closed':
+      return 'The Galamay app reconnected and did not send this request again, so it is closed. Nothing was approved or denied.';
+    case 'unknown':
+      // Shown under the task's own GONE_WORDS line.
+      return 'The Galamay app no longer has the task this request belonged to. Nothing was approved or denied.';
   }
 }
 

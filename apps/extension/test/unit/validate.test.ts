@@ -237,12 +237,11 @@ describe('parseEngineMessage', () => {
       { op: 'copy', from: 'C:/a', to: 'C:/b' },
       { op: 'move', from: 'C:/c', to: 'C:/d' },
     ];
-    // A preview has at most 4 effects: the ops go in groups.
-    for (let i = 0; i < effects.length; i += 4) {
-      const group = effects.slice(i, i + 4);
-      const r = parseEngineMessage(withEffects(group));
+    // A preview has at most one effect: one op at a time.
+    for (const e of effects) {
+      const r = parseEngineMessage(withEffects([e]));
       expect(r.ok, r.ok ? '' : r.error).toBe(true);
-      if (r.ok && r.value.type === 'approval') expect(r.value.calls[0]?.effects).toEqual(group);
+      if (r.ok && r.value.type === 'approval') expect(r.value.calls[0]?.effects).toEqual([e]);
     }
   });
 
@@ -413,7 +412,8 @@ describe('frame-size bounds (section 3)', () => {
     const ok = parseEngineMessage(frame({ ...base, part: 2, parts: 3 }));
     expect(ok.ok, ok.ok ? '' : ok.error).toBe(true);
     if (ok.ok && ok.value.type === 'approval') expect([ok.value.part, ok.value.parts]).toEqual([2, 3]);
-    for (const bad of [{ part: 1 }, { parts: 2 }, { part: 1, parts: 1 }, { part: 0, parts: 2 }, { part: 3, parts: 2 }, { part: 1.5, parts: 2 }, { part: '1', parts: 2 }]) {
+    expect(parseEngineMessage(frame({ ...base, part: 50, parts: 50 })).ok).toBe(true);
+    for (const bad of [{ part: 1 }, { parts: 2 }, { part: 1, parts: 1 }, { part: 0, parts: 2 }, { part: 3, parts: 2 }, { part: 1.5, parts: 2 }, { part: '1', parts: 2 }, { part: 1, parts: 51 }]) {
       expect(parseEngineMessage(frame({ ...base, ...bad })).ok, JSON.stringify(bad)).toBe(false);
     }
   });
@@ -506,20 +506,53 @@ describe('frame-size bounds (section 3)', () => {
     bound('undo reason', (s) => failure({ reason: s }), 500);
   });
 
-  it('holds a preview to 4 effects and 15,376 characters of text together', () => {
+  it('holds a preview to one effect, paths and sample entries of 512 characters, and takes the largest one', () => {
     const approval = (c: Record<string, unknown>): string => frame(env('approval', { tab: 1, task: 't', calls: [{ ...call, ...c }] }));
     const move = (n: number): Record<string, string> => ({ op: 'move', from: `C:/${'f'.repeat(n)}`, to: 'C:/t' });
-    expect(parseEngineMessage(approval({ effects: [move(1), move(2), move(3), move(4)] })).ok).toBe(true);
-    expect(parseEngineMessage(approval({ effects: [move(1), move(2), move(3), move(4), move(5)] })).ok).toBe(false);
-    // summary 2,048 + reason 2,048 + 20 sample entries of 512, and one effect that fills the rest exactly.
-    const sample = Array.from({ length: 20 }, (_, i) => `${String(i).padStart(2, '0')}${'s'.repeat(510)}`);
-    const base = { summary: 's'.repeat(2048), reason: 'r'.repeat(2048), contents: { ...CONTENTS, sample } };
-    const rest = 15_376 - 2048 - 2048 - 20 * 512 - 'move'.length;
-    const effect = (from: number): Record<string, string> => ({ op: 'move', from: 'f'.repeat(from), to: 't'.repeat(rest - from) });
-    const fits = parseEngineMessage(approval({ ...base, effects: [effect(512)] }));
-    expect(fits.ok, fits.ok ? '' : fits.error).toBe(true);
-    const over = { op: 'move', from: 'f'.repeat(512), to: 't'.repeat(rest - 512 + 1) };
-    expect(parseEngineMessage(approval({ ...base, effects: [over] })).ok).toBe(false);
+    expect(parseEngineMessage(approval({ effects: [move(1)] })).ok).toBe(true);
+    expect(parseEngineMessage(approval({ effects: [] })).ok).toBe(true);
+    expect(parseEngineMessage(approval({ effects: [move(1), move(2)] })).ok).toBe(false);
+    bound('effect path', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'delete', path: s }] }] }), 512, 1);
+    bound('effect from', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'copy', from: s, to: 'C:/t' }] }] }), 512, 1);
+    bound('effect to', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'copy', from: 'C:/f', to: s }] }] }), 512, 1);
+    bound('sample entry', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, contents: { ...CONTENTS, sample: [s] } }] }), 512, 1);
+    // The largest preview the node makes: summary and reason of 2,048, one move of two 512-character
+    // paths and 20 sample entries of 512, in 4-byte characters too. It stays under 15,376 together.
+    for (const ch of ['a', '\u{1F600}']) {
+      const sample = Array.from({ length: 20 }, (_, i) => `${String(i).padStart(2, '0')}${ch.repeat(510)}`);
+      const largest = {
+        summary: ch.repeat(2048),
+        reason: ch.repeat(2048),
+        effects: [{ op: 'move', from: ch.repeat(512), to: ch.repeat(512) }],
+        contents: { ...CONTENTS, sample },
+      };
+      const r = parseEngineMessage(approval(largest));
+      expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    }
+  });
+
+  it('holds card detail items to 20 of 512 characters, and text and items to 4,000 together', () => {
+    const cards = (d: Record<string, unknown>): string => frame(env('cards', { tab: 1, task: 't', cards: [{ ...card, detail: { kind: 'list', ...d } }] }));
+    expect(parseEngineMessage(cards({ items: Array.from({ length: 20 }, (_, i) => `i${i}`) })).ok).toBe(true);
+    expect(parseEngineMessage(cards({ items: Array.from({ length: 21 }, (_, i) => `i${i}`) })).ok).toBe(false);
+    bound('detail item', (s) => env('cards', { tab: 1, task: 't', cards: [{ ...card, detail: { kind: 'list', items: [s] } }] }), 512);
+    // 7 items of 512 (3,584) and a text of 416 fill 4,000 exactly; one character more is refused.
+    const items = Array.from({ length: 7 }, () => 'i'.repeat(512));
+    const full = parseEngineMessage(cards({ items, text: 't'.repeat(416) }));
+    expect(full.ok, full.ok ? '' : full.error).toBe(true);
+    expect(parseEngineMessage(cards({ items, text: 't'.repeat(417) })).ok).toBe(false);
+    expect(parseEngineMessage(cards({ items: ['\u{1F600}'.repeat(512)], text: '\u{1F600}'.repeat(3488) })).ok).toBe(true);
+  });
+
+  it('takes synced with a count of tasks named, 0 included', () => {
+    const synced = (extra: Record<string, unknown>): ReturnType<typeof parseEngineMessage> => parseEngineMessage(frame(env('synced', extra)));
+    const r = synced({ tasks: 0 });
+    expect(r.ok && r.value.type === 'synced' && r.value.tasks).toBe(0);
+    expect(synced({ tasks: 100 }).ok).toBe(true);
+    expect(synced({ tasks: -1 }).ok).toBe(false);
+    expect(synced({ tasks: 1.5 }).ok).toBe(false);
+    expect(synced({ tasks: '2' }).ok).toBe(false);
+    expect(synced({}).ok).toBe(false);
   });
 
   it('refuses a message that breaks one bound as a whole, and cuts nothing', () => {
@@ -543,8 +576,14 @@ describe('frame-size bounds (section 3)', () => {
     expect(none.ok && none.value.type === 'error' && 'cause' in none.value).toBe(false);
     expect(err({ cause: 7 }).ok).toBe(false);
     expect(err({ cause: '' }).ok).toBe(false);
-    expect(err({ cause: 'c'.repeat(65) }).ok).toBe(false);
-    const other = parseEngineMessage(frame(env('error', { re: 'x', code: 'bad_code', message: 'm', cause: 'expired' })));
-    expect(other.ok && other.value.type === 'error' && 'cause' in other.value).toBe(false);
+    // At most 32 characters.
+    expect(err({ cause: 'c'.repeat(32) }).ok).toBe(true);
+    expect(err({ cause: 'c'.repeat(33) }).ok).toBe(false);
+    // On any other code a cause is ignored, whatever it holds: the message is kept, without it.
+    for (const cause of ['expired', 7, '', 'c'.repeat(5000), { x: 1 }]) {
+      const other = parseEngineMessage(frame(env('error', { re: 'x', code: 'bad_code', message: 'm', cause })));
+      expect(other.ok, JSON.stringify(cause).slice(0, 20)).toBe(true);
+      expect(other.ok && other.value.type === 'error' && 'cause' in other.value).toBe(false);
+    }
   });
 });
