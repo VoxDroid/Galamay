@@ -54,9 +54,14 @@ try {
 } finally {
   if (run.exited === null) {
     spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-    await sleep(1000);
+    // Wait until the app is gone, so its files are no longer open.
+    const running = (): boolean => run.exited === null;
+    for (let i = 0; i < 40 && running(); i++) await sleep(250);
+    await sleep(500);
   }
-  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // A just-closed file can stay locked for a moment (for example while a
+  // virus scanner reads it), so removing it is tried for a while.
+  rmSync(base, { recursive: true, force: true, maxRetries: 50, retryDelay: 200 });
 }
 
 if (!ok) {

@@ -16,6 +16,7 @@ import type {
   HistoryRow,
   Card,
   JournalEntry,
+  PairingClosed,
   PendingApproval,
   RecoveryReport,
   Remember,
@@ -64,8 +65,11 @@ export class AppState {
   closeNoticeSeen = $state(false);
   /** The user closed the window and has not answered the notice yet. */
   closeAsked = $state(false);
-  /** Why the last pairing code stopped working, unless the user cancelled it. */
-  pairingClosedReason = $state<string | null>(null);
+  /**
+   * How the last pairing code stopped working, unless the user ended it
+   * here (cancelled it, or got a new one) or it paired.
+   */
+  pairingClosed = $state<PairingClosed | null>(null);
   /** The origin that paired while this window was open. */
   justPaired = $state<string | null>(null);
   /**
@@ -108,6 +112,7 @@ export class AppState {
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   private decidedHere = new Set<string>();
   private cancelledHere = false;
+  private replacedHere = false;
   private noticeId = 0;
 
   constructor(backend: Backend) {
@@ -282,12 +287,16 @@ export class AppState {
         return;
       case 'paired':
         this.justPaired = e.origin;
-        this.pairingClosedReason = null;
+        this.pairingClosed = null;
         this.invalidate('status');
         return;
       case 'pairing_closed':
-        if (!this.cancelledHere) this.pairingClosedReason = e.reason;
-        this.cancelledHere = false;
+        if (e.cause === 'paired') this.pairingClosed = null;
+        else if (e.cause === 'cancelled' && this.cancelledHere) this.pairingClosed = null;
+        else if (e.cause === 'replaced' && this.replacedHere) this.pairingClosed = null;
+        else this.pairingClosed = { cause: e.cause, reason: e.reason };
+        if (e.cause === 'cancelled') this.cancelledHere = false;
+        if (e.cause === 'replaced') this.replacedHere = false;
         this.invalidate('status');
         return;
       case 'task':
@@ -426,8 +435,10 @@ export class AppState {
 
   startPairing(): Promise<Result> {
     return this.guarded('pairing', async () => {
-      this.pairingClosedReason = null;
+      this.pairingClosed = null;
       this.justPaired = null;
+      // A code on screen is replaced by the new one; the engine says so.
+      this.replacedHere = this.status?.pairing != null;
       const view = await this.backend.startPairing();
       this.gen.status += 1;
       if (this.status) {
@@ -441,7 +452,7 @@ export class AppState {
   cancelPairing(): Promise<Result> {
     return this.guarded('pairing', async () => {
       this.cancelledHere = true;
-      this.pairingClosedReason = null;
+      this.pairingClosed = null;
       await this.backend.cancelPairing();
       this.gen.status += 1;
       if (this.status) this.status = { ...this.status, pairing: null };
@@ -454,7 +465,7 @@ export class AppState {
     if (this.status?.pairing) {
       this.gen.status += 1;
       this.status = { ...this.status, pairing: null };
-      this.pairingClosedReason ??= 'The pairing code expired.';
+      this.pairingClosed ??= { cause: 'expired', reason: 'The pairing code expired.' };
     }
     this.invalidate('status');
   }

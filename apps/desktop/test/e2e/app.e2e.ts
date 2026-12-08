@@ -694,6 +694,23 @@ describe('Data from an earlier version', () => {
     expect(await b.$('main').getText()).toContain('No browser is paired.');
     await shots(b, '29b-pairing-pair-again');
   });
+
+  it('drops a code at once when five tries with it did not finish, and says why', async () => {
+    const b = app.browser;
+    const port = await enginePort(b);
+    await tab(b, 'pairing');
+    await clickTestId(b, 'start-pairing');
+    const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
+    for (let i = 0; i < 5; i++) {
+      const ext = await Extension.connect(port);
+      await ext.pairUnfinished(code);
+    }
+    // No further try is needed: the window learns it from the engine.
+    await untilText(b, 'pairing-closed', 'All five tries with this code failed or did not finish, so the code no longer works.', 15_000);
+    expect(await b.$('[data-testid="pairing-code"]').isExisting()).toBe(false);
+    expect(await b.$('main').getText()).toContain('Start pairing again to get a new code.');
+    await shots(b, '29c-pairing-code-used-up');
+  });
 });
 
 describe('An engine that cannot start', () => {

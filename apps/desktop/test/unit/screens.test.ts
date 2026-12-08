@@ -483,10 +483,28 @@ describe('Pairing', () => {
 
   it('shows why a pairing ended, as text', async () => {
     const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
-    app.pairingClosedReason = HOSTILE.script;
+    app.pairingClosed = { cause: 'error', reason: HOSTILE.script };
     const { target } = render(PairingScreen, { app });
     expect(injected(target)).toEqual([]);
     expect(target.textContent).toContain('<script>');
+  });
+
+  it('says in its own words why a code stopped working, and the engine\'s for a cause it does not know', async () => {
+    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
+    const words: [string, string][] = [
+      ['attempts', 'All five tries with this code failed or did not finish, so the code no longer works.'],
+      ['expired', 'The code ran out of time.'],
+      ['replaced', 'A newer code replaced this one.'],
+      ['cancelled', 'Pairing was cancelled.'],
+      ['error', 'The code was right, but Galamay could not finish pairing. The pairing could not be saved: disk full'],
+      ['later_cause', 'The engine says why.'],
+    ];
+    for (const [cause, text] of words) {
+      app.pairingClosed = { cause, reason: cause === 'error' ? 'The pairing could not be saved: disk full' : 'The engine says why.' };
+      const { target } = render(PairingScreen, { app });
+      expect(byTestId(target, 'pairing-closed').textContent.trim()).toBe(text);
+      expect(target.textContent).toContain('Start pairing again to get a new code.');
+    }
   });
 });
 

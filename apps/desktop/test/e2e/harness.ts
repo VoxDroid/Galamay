@@ -537,6 +537,20 @@ export class Extension {
     return keys.linkKey;
   }
 
+  /**
+   * Starts a pairing exchange with a code and leaves before it ends: the
+   * share is sent, so the attempt counts, but no tag follows.
+   */
+  async pairUnfinished(code: string): Promise<void> {
+    const ne = new Uint8Array(randomBytes(32));
+    const ch = await this.answerTo(this.send({ type: 'pair', nonce: b64(ne) }));
+    if (ch['type'] !== 'pair_challenge') throw new Error(`pairing refused: ${JSON.stringify(ch)}`);
+    const party = new ExtensionParty(code, ORIGIN, this.port, ne, raw(ch['nonce'], 32));
+    const reply = await this.answerTo(this.send({ type: 'pair_share', share: b64(party.share) }));
+    if (reply['type'] !== 'pair_reply') throw new Error(`pairing refused: ${JSON.stringify(reply)}`);
+    await this.close();
+  }
+
   /** Opens a session with the link key from pairing. */
   async hello(key: Uint8Array): Promise<void> {
     const ne = new Uint8Array(randomBytes(32));

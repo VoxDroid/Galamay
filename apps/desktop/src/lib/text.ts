@@ -272,6 +272,26 @@ export function replyTooLargeText(chars: number, limit: number): string {
   return `A reply in a chat was too long for Galamay to read: it has ${chars.toLocaleString('en')} characters and the limit is ${limit.toLocaleString('en')}. Nothing in it was run, and Galamay told the AI in that chat.`;
 }
 
+/** Why a pairing code stopped working, in the app's words. */
+export function pairingClosedText(closed: { cause: string; reason: string }): string {
+  switch (closed.cause) {
+    case 'attempts':
+      return 'All five tries with this code failed or did not finish, so the code no longer works.';
+    case 'expired':
+      return 'The code ran out of time.';
+    case 'replaced':
+      return 'A newer code replaced this one.';
+    case 'cancelled':
+      return 'Pairing was cancelled.';
+    case 'paired':
+      return 'A browser paired with this code.';
+    case 'error':
+      return `The code was right, but Galamay could not finish pairing. ${closed.reason}`;
+    default:
+      return closed.reason;
+  }
+}
+
 /** "1:47" for a number of milliseconds left. */
 export function countdown(ms: number): string {
   const s = Math.max(0, Math.ceil(ms / 1000));

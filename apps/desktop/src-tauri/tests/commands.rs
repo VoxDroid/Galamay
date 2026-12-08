@@ -14,8 +14,8 @@ use galamay_desktop::model::{
 };
 use galamay_desktop::store::OLD_TASKS_FILE;
 use galamay_engine::{
-    Access, CallPreview, EngineEvent, PAIRING_FILE, PathStyle, Remember, Risk, StepStatus,
-    TASKS_FILE, TaskState,
+    Access, CallPreview, EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle, Remember, Risk,
+    StepStatus, TASKS_FILE, TaskState,
 };
 use serde_json::json;
 
@@ -209,39 +209,51 @@ async fn cancel_pairing_voids_the_code() {
     let e = c.answer_to(&id).await;
     assert_eq!(e["type"], "error");
     assert_eq!(e["code"], "pairing_closed");
-    env.engine_event(|e| matches!(e, EngineEvent::PairingClosed { .. }))
-        .await;
-    env.stop().await;
-}
-
-/// Five exchanges that were started and never finished use up the code
-/// (protocol section 2). The engine tells the window when an extension next
-/// tries the code: the code then leaves the window, with the engine's
-/// reason. (Until then the engine's status still lists the code.)
-#[tokio::test(flavor = "multi_thread")]
-async fn five_unfinished_pairings_void_the_code() {
-    let mut env = Env::new().await;
-    let view = env.core.start_pairing().await.unwrap();
-    let port = env.port().await;
-    for _ in 0..5 {
-        let mut c = Client::connect(port).await;
-        let _ = c.pair_to_reply(port, &view.code).await;
-        drop(c);
-    }
-    let mut c = Client::connect(port).await;
-    let nonce = galamay_protocol::auth::encode_b64(&common::nonce());
-    let id = c.send(json!({"type": "pair", "nonce": nonce})).await;
-    let e = c.answer_to(&id).await;
-    assert_eq!(e["type"], "error", "{e}");
-    assert_eq!(e["code"], "pairing_closed", "{e}");
-    let EngineEvent::PairingClosed { reason } = env
+    let EngineEvent::PairingClosed { cause, .. } = env
         .engine_event(|e| matches!(e, EngineEvent::PairingClosed { .. }))
         .await
     else {
         unreachable!()
     };
+    assert_eq!(cause, PairingClosedCause::Cancelled);
+    env.stop().await;
+}
+
+/// Five exchanges that were started and never finished use up the code
+/// (protocol section 2, "Attempts"): the engine reports it as soon as the
+/// last of them ends, with the cause `attempts`, and the code leaves the
+/// window at once, without any further try.
+#[tokio::test(flavor = "multi_thread")]
+async fn five_unfinished_pairings_void_the_code() {
+    let mut env = Env::new().await;
+    let view = env.core.start_pairing().await.unwrap();
+    let port = env.port().await;
+    let begun = std::time::Instant::now();
+    for _ in 0..5 {
+        let mut c = Client::connect(port).await;
+        let _ = c.pair_to_reply(port, &view.code).await;
+        drop(c);
+    }
+    let EngineEvent::PairingClosed { reason, cause, .. } = env
+        .engine_event(|e| matches!(e, EngineEvent::PairingClosed { .. }))
+        .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(cause, PairingClosedCause::Attempts);
     assert!(!reason.is_empty());
-    until(async || env.core.status().await.unwrap().pairing.is_none()).await;
+    assert!(env.core.status().await.unwrap().pairing.is_none());
+    assert!(
+        begun.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        begun.elapsed()
+    );
+    // A later try finds pairing closed.
+    let mut c = Client::connect(port).await;
+    let nonce = galamay_protocol::auth::encode_b64(&common::nonce());
+    let id = c.send(json!({"type": "pair", "nonce": nonce})).await;
+    let e = c.answer_to(&id).await;
+    assert_eq!(e["code"], "pairing_closed", "{e}");
     env.stop().await;
 }
 

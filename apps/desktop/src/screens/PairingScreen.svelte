@@ -6,7 +6,7 @@
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
-  import { codeGroups, countdown } from '../lib/text.ts';
+  import { codeGroups, countdown, pairingClosedText } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -115,8 +115,10 @@
     {/if}
   {:else}
     <div class="state">
-      {#if app.pairingClosedReason}
-        <p class="strong"><SafeText value={app.pairingClosedReason} max={200} oneLine /></p>
+      {#if app.pairingClosed}
+        <p class="strong" data-testid="pairing-closed" data-cause={app.pairingClosed.cause}>
+          <SafeText value={pairingClosedText(app.pairingClosed)} max={300} oneLine />
+        </p>
         <p class="muted">Start pairing again to get a new code.</p>
       {:else}
         <p>No browser is paired.</p>

@@ -111,15 +111,28 @@ describe('events keep the state current', () => {
     expect(app.closeAsked).toBe(false);
   });
 
-  it('keeps the reason a code stopped working, unless the user cancelled it', async () => {
-    const { app, backend } = await started();
-    backend.emit({ kind: 'engine', event: { event: 'pairing_closed', reason: 'The pairing code expired.' } });
-    expect(app.pairingClosedReason).toBe('The pairing code expired.');
+  it('keeps how a code stopped working, unless the user ended it here or it paired', async () => {
+    const { app, backend } = await started(snapshot({ status: status({ paired_origin: null }) }));
+    const closed = (cause: string, reason: string): void => {
+      backend.emit({ kind: 'engine', event: { event: 'pairing_closed', cause, reason } });
+    };
+    closed('expired', 'The pairing code expired.');
+    expect(app.pairingClosed).toEqual({ cause: 'expired', reason: 'The pairing code expired.' });
     await app.startPairing();
-    expect(app.pairingClosedReason).toBeNull();
+    expect(app.pairingClosed).toBeNull();
+    // Getting a new code replaces the one on screen.
+    await app.startPairing();
+    closed('replaced', 'A new code replaced it.');
+    expect(app.pairingClosed).toBeNull();
+    closed('attempts', 'Five attempts failed.');
+    expect(app.pairingClosed).toEqual({ cause: 'attempts', reason: 'Five attempts failed.' });
     await app.cancelPairing();
-    backend.emit({ kind: 'engine', event: { event: 'pairing_closed', reason: 'Pairing was cancelled.' } });
-    expect(app.pairingClosedReason).toBeNull();
+    closed('cancelled', 'Pairing was cancelled.');
+    expect(app.pairingClosed).toBeNull();
+    closed('paired', 'An extension paired.');
+    expect(app.pairingClosed).toBeNull();
+    closed('something_new', 'Ended for a new reason.');
+    expect(app.pairingClosed).toEqual({ cause: 'something_new', reason: 'Ended for a new reason.' });
   });
 
   it('turns warnings and ignored replies into notices, keeping the newest', async () => {
@@ -275,7 +288,7 @@ describe('actions', () => {
     expect(app.status?.pairing?.code).toBe('482913');
     app.pairingExpired();
     expect(app.status?.pairing).toBeNull();
-    expect(app.pairingClosedReason).toBe('The pairing code expired.');
+    expect(app.pairingClosed?.cause).toBe('expired');
     expect(backend.startPairing).toHaveBeenCalledTimes(1);
   });
 

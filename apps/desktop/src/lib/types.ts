@@ -190,13 +190,26 @@ export interface DecideInput {
   remember: Remember;
 }
 
+/**
+ * Why a pairing code ended. The engine may add causes later; one the app
+ * does not know is shown with the engine's own reason.
+ */
+export type PairingClosedCause = 'paired' | 'attempts' | 'expired' | 'replaced' | 'cancelled' | 'error' | (string & {});
+
+/** How a pairing code ended, as the engine reported it. */
+export interface PairingClosed {
+  cause: PairingClosedCause;
+  /** The engine's own words. */
+  reason: string;
+}
+
 /** An engine event, as the engine serializes it (tagged by `event`). */
 export type EngineEvent =
   | { event: 'listening'; port: number }
   | { event: 'recovered'; report: RecoveryReport }
   | { event: 'connection'; connected: boolean; ext_version?: string }
   | { event: 'pairing_opened'; expires_in_secs: number }
-  | { event: 'pairing_closed'; reason: string }
+  | { event: 'pairing_closed'; reason: string; cause: PairingClosedCause }
   | { event: 'paired'; origin: string }
   | { event: 'unpaired' }
   | { event: 'task'; task: string; tab: number; state: TaskState; reason?: string; goal: string }
