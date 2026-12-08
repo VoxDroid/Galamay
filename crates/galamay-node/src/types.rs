@@ -1,0 +1,403 @@
+//! Public data types of the node API.
+
+use serde::{Deserialize, Serialize};
+
+/// One tool call from the AI, as the engine parsed it (protocol section 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    /// The call id, unique within the reply.
+    pub id: String,
+    /// The tool name, such as `fs.move`.
+    pub tool: String,
+    /// The arguments. Missing (`null`) means `{}`.
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+impl Request {
+    /// Convenience constructor.
+    pub fn new(id: impl Into<String>, tool: impl Into<String>, args: serde_json::Value) -> Self {
+        Self {
+            id: id.into(),
+            tool: tool.into(),
+            args,
+        }
+    }
+}
+
+/// The node's decision for one call (section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// May run without asking.
+    Allowed,
+    /// Runs only after the user approves it.
+    NeedsApproval,
+    /// A rule forbids it.
+    Blocked,
+}
+
+/// What a call does to the user's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Only reads.
+    Read,
+    /// Creates or moves things.
+    Write,
+    /// Replaces an existing file's content.
+    Overwrite,
+    /// Moves something into Galamay's trash.
+    Delete,
+}
+
+impl Kind {
+    /// The protocol's name for this kind (also the `risk` of a preview).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Read => "read",
+            Kind::Write => "write",
+            Kind::Overwrite => "overwrite",
+            Kind::Delete => "delete",
+        }
+    }
+
+    /// Higher is riskier. Overwrite and delete rank the same.
+    pub(crate) fn rank(self) -> u8 {
+        match self {
+            Kind::Read => 0,
+            Kind::Write => 1,
+            Kind::Overwrite | Kind::Delete => 2,
+        }
+    }
+}
+
+/// One change a call would make, for the approval preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Effect {
+    /// `list`, `stat`, `read`, `mkdir`, `write`, `overwrite`, `copy`, `move`
+    /// or `delete`.
+    pub op: String,
+    /// The path read, moved or deleted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The path created or written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+/// The plan for one call: what the node decided and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Planned {
+    /// The call id.
+    pub call_id: String,
+    /// The tool name as requested.
+    pub tool: String,
+    /// Allowed, needs approval, or blocked.
+    pub verdict: Verdict,
+    /// Why, in plain language.
+    pub reason: String,
+    /// What the call does, when the tool and arguments were understood.
+    pub kind: Option<Kind>,
+    /// Whether undo can reverse it.
+    pub reversible: bool,
+    /// One line for the card and the approval preview.
+    pub summary: String,
+    /// The exact paths involved, resolved to their real locations.
+    pub effects: Vec<Effect>,
+}
+
+/// Whether an approval is for this call only or for the tool for the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Remember {
+    /// This call only.
+    Once,
+    /// This tool for the rest of the task (writes only; section 7 item 7).
+    Task,
+}
+
+/// The user's decision on one call (the `decision` message, section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    /// The call decided on.
+    pub call_id: String,
+    /// Yes or no.
+    pub allow: bool,
+    /// Once or for the task.
+    pub remember: Remember,
+}
+
+impl Approval {
+    /// Approves one call once.
+    pub fn allow_once(call_id: impl Into<String>) -> Self {
+        Self {
+            call_id: call_id.into(),
+            allow: true,
+            remember: Remember::Once,
+        }
+    }
+
+    /// Approves one call and remembers the tool for the task.
+    pub fn allow_for_task(call_id: impl Into<String>) -> Self {
+        Self {
+            call_id: call_id.into(),
+            allow: true,
+            remember: Remember::Task,
+        }
+    }
+
+    /// Denies one call.
+    pub fn deny(call_id: impl Into<String>) -> Self {
+        Self {
+            call_id: call_id.into(),
+            allow: false,
+            remember: Remember::Once,
+        }
+    }
+}
+
+/// Result status of a call (section 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// It ran and worked.
+    Ok,
+    /// It ran, or tried to, and did not work.
+    Error,
+    /// The user said no, or did not approve a call that needed it.
+    Denied,
+    /// A rule said no.
+    Blocked,
+    /// Not run because an earlier call in the batch did not succeed.
+    Skipped,
+}
+
+impl Status {
+    /// The protocol string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Error => "error",
+            Status::Denied => "denied",
+            Status::Blocked => "blocked",
+            Status::Skipped => "skipped",
+        }
+    }
+}
+
+/// The result of one call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outcome {
+    /// The call id.
+    pub call_id: String,
+    /// The tool name as requested.
+    pub tool: String,
+    /// The status string of section 5.
+    pub status: Status,
+    /// Text for the AI, in plain language.
+    pub body: String,
+    /// The journal step, when the call changed something.
+    pub step: Option<u32>,
+}
+
+/// Access granted to a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Read only.
+    Read,
+    /// Read and write.
+    ReadWrite,
+}
+
+impl Access {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::ReadWrite => "read_write",
+        }
+    }
+
+    pub(crate) fn from_db(s: &str) -> Option<Self> {
+        match s {
+            "read" => Some(Access::Read),
+            "read_write" => Some(Access::ReadWrite),
+            _ => None,
+        }
+    }
+}
+
+/// A folder granted to Galamay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    /// The folder's real location, with `/` separators.
+    pub path: String,
+    /// Read or read-write.
+    pub access: Access,
+    /// When it was granted, in seconds since 1970.
+    pub added_at: i64,
+}
+
+/// One step undo could not reverse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoFailure {
+    /// The journal step.
+    pub step: u32,
+    /// The path concerned.
+    pub path: String,
+    /// Why, in plain language.
+    pub reason: String,
+}
+
+/// Result of undo (the `undo_report` message).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoReport {
+    /// The task.
+    pub task: String,
+    /// How many steps were reversed.
+    pub restored: u32,
+    /// Steps that were not reversed, and why.
+    pub failed: Vec<UndoFailure>,
+}
+
+/// State of a journal row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    /// Written before the change; the change may or may not have happened.
+    Pending,
+    /// The change happened.
+    Done,
+    /// The change did not happen.
+    Failed,
+    /// Being undone right now.
+    Undoing,
+    /// Reversed by undo.
+    Undone,
+}
+
+impl StepStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            StepStatus::Pending => "pending",
+            StepStatus::Done => "done",
+            StepStatus::Failed => "failed",
+            StepStatus::Undoing => "undoing",
+            StepStatus::Undone => "undone",
+        }
+    }
+
+    pub(crate) fn from_db(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => StepStatus::Pending,
+            "done" => StepStatus::Done,
+            "failed" => StepStatus::Failed,
+            "undoing" => StepStatus::Undoing,
+            "undone" => StepStatus::Undone,
+            _ => return None,
+        })
+    }
+}
+
+/// One journal row, for history views.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalEntry {
+    /// Step number within the task, from 1.
+    pub step: u32,
+    /// The call id the AI used.
+    pub call_id: String,
+    /// The tool.
+    pub tool: String,
+    /// Current state.
+    pub status: StepStatus,
+    /// One line describing the change.
+    pub summary: String,
+    /// The paths involved, with `/` separators.
+    pub paths: Vec<String>,
+    /// Why it failed, or a note from recovery or undo.
+    pub note: Option<String>,
+    /// Seconds since 1970.
+    pub created_at: i64,
+    /// Seconds since 1970.
+    pub updated_at: i64,
+}
+
+/// A task as the journal knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskInfo {
+    /// The task id.
+    pub id: String,
+    /// Seconds since 1970.
+    pub created_at: i64,
+    /// Whether file content was returned to the AI in this task.
+    pub tainted: bool,
+    /// Tools the user approved for the whole task.
+    pub remembered: Vec<String>,
+    /// Journal rows in total.
+    pub steps: u32,
+    /// Rows that are done (can be undone).
+    pub done: u32,
+    /// Rows that were undone.
+    pub undone: u32,
+}
+
+/// What recovery found for one interrupted step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveredStep {
+    /// The task.
+    pub task: String,
+    /// The step.
+    pub step: u32,
+    /// The tool.
+    pub tool: String,
+    /// The step's summary.
+    pub summary: String,
+    /// What the step is now: done, failed, or (for an interrupted undo) done
+    /// or undone.
+    pub status: StepStatus,
+    /// What recovery found, in plain language.
+    pub note: String,
+}
+
+/// What [`Node::open`](crate::Node::open) found and repaired.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryReport {
+    /// One entry per interrupted step.
+    pub steps: Vec<RecoveredStep>,
+}
+
+impl RecoveryReport {
+    /// Whether nothing was interrupted.
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// Tasks with interrupted steps, so the user can choose to undo them.
+    pub fn tasks(&self) -> Vec<String> {
+        let mut t: Vec<String> = self.steps.iter().map(|s| s.task.clone()).collect();
+        t.sort();
+        t.dedup();
+        t
+    }
+}
+
+/// Points inside an operation, reported to [`NodeOptions::checkpoint`]
+/// (crate::NodeOptions). Used for tracing and by the crash tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Checkpoint {
+    /// The `pending` row is committed; nothing has changed yet.
+    Pending,
+    /// A chunk of a copy was written.
+    CopyChunk,
+    /// A copy to another volume is complete and recorded; the source is about
+    /// to be removed.
+    Copied,
+    /// The change is made; the row is about to be set to `done`.
+    Applied,
+    /// An undo is recorded as started; nothing has changed yet.
+    UndoPending,
+    /// An undo's change is made; the row is about to be set to `undone`.
+    UndoApplied,
+}

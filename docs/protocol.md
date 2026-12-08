@@ -243,9 +243,9 @@ All paths are absolute. `~` at the start means the user's home folder. Both `/` 
 | --- | --- | --- | --- |
 | `fs.list` | `path`, `page` (optional, from 1) | Lists a folder: name, type, size, modified time. 200 entries per page, sorted by name. Reports the total count and the page count. | read |
 | `fs.stat` | `path` | Type, size, modified time of one entry. | read |
-| `fs.read` | `path`, `offset` (optional, bytes, default 0), `max_bytes` (optional, default 6000, at most 6000) | Reads part of a text file as UTF-8, starting at byte `offset`. Never splits a character: a cut that would fall inside one moves back to the character's start. The result states the file's total size, the byte range returned and, if more remains, the `offset` to ask for next. A file that is not valid UTF-8 returns its metadata and an error instead of content. | read |
+| `fs.read` | `path`, `offset` (optional, bytes, default 0), `max_bytes` (optional, default 6000, at most 6000) | Reads part of a text file as UTF-8, starting at byte `offset`. Never splits a character: a cut that would fall inside one moves back to the character's start, and an `offset` that lands inside a character is an error that names the nearest valid offset. Only the part returned is checked for valid UTF-8. The result states the file's total size, the byte range returned and, if more remains, the `offset` to ask for next. A file that is not valid UTF-8 returns its metadata and an error instead of content. | read |
 | `fs.mkdir` | `path` | Creates a folder, and missing parents inside the scope. | write |
-| `fs.write` | `path`, `content`, `overwrite` (optional, default false) | Writes a text file. Without `overwrite` it fails if the file exists. | write, or overwrite |
+| `fs.write` | `path`, `content`, `overwrite` (optional, default false) | Writes a text file. Without `overwrite` it fails if the file exists. The parent folder must exist; use `fs.mkdir` first. | write, or overwrite |
 | `fs.copy` | `from`, `to` | Copies one file. Fails if `to` exists. | write |
 | `fs.move` | `from`, `to` | Moves or renames a file or folder. Fails if `to` exists. | write |
 | `fs.delete` | `path` | Moves a file or folder into Galamay's trash. | delete |
@@ -263,9 +263,22 @@ The node decides, per call, one of: **allowed**, **needs approval** or **blocked
 5. Windows names that cannot be used are rejected with a plain message: reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension), names ending in a dot or a space, and the characters `< > : " | ? *` in a name.
 6. Kind `read` inside a scope: **allowed**.
 7. Kinds `write`, `overwrite` and `delete` inside a write scope: **needs approval**, unless the user approved that tool for the task (`remember: "task"`). `delete` and `overwrite` need approval every time, whatever was remembered.
-8. Once a task is tainted, every `write`, `overwrite` and `delete` call needs approval, whatever was remembered. A task becomes tainted when `fs.read` returns file content to the AI.
+8. Once a task is tainted, every `write`, `overwrite` and `delete` call needs approval, whatever was remembered. A task becomes tainted when `fs.read` returns at least one byte of file content to the AI. Listing a folder does not taint a task.
+9. Links: a path that passes through a symlink or junction is judged by where it really leads. A call that would write to, move, copy onto or delete an entry that is itself a symlink or junction is **blocked**; version 1 changes real files and folders only. Reading through a link is allowed when the real location is inside a scope.
+10. A scope must be a folder. A whole drive or the filesystem root cannot be a scope.
+11. An approval counts only for the exact call that was previewed. The node keeps a hash of the previewed request (tool and arguments); if the call that arrives for execution differs in any way, it is treated as not approved.
 
 There is no setting that allows everything.
+
+Item 5 is applied on Windows only.
+
+### Known limits of version 1
+
+- File names are shown to the AI by `fs.list` and are not treated as tainting, although a file name can carry text meant to steer the AI. What limits the harm: only calls inside a write scope can run, deletes and overwrites always need approval, and everything can be undone.
+- Hard links are not detected. A hard link inside a scope to a file outside it lets the outside file's content be read. Writes are safe, because Galamay replaces a file by renaming a new one into place and never writes into the old one.
+- Between the last check of a path and the operation on it there is a short gap in which another program could change the path.
+- A folder counts as unchanged for undo when its entries have the same names, sizes and modified times; file contents inside it are not hashed.
+- Replacing a file with `fs.write` does not carry over the old file's attributes or permissions.
 
 ## 8. Journal and undo
 
@@ -283,3 +296,4 @@ There is no setting that allows everything.
 - Undo walks a task's `done` rows from newest to oldest. Before reversing a row it checks that the file is still as Galamay left it (same hash, same existence). If the user changed it since, that row is not reversed and is reported as a failure with the reason; undo continues with the other rows. Undo never overwrites and never deletes something it did not create.
 - Recovery: on start, the node finds `pending` rows. For each, it works out from the disk whether the change happened, then marks the row `done` or `failed`. It reports what it found so the user can choose to undo the task.
 - The trash and the blob store are not emptied in version 1.
+- If the trash is on another volume than the entry being deleted, the node copies the entry into the trash, verifies the copy by hash, and only then removes the original. The steps are journaled so a crash between them is recoverable.

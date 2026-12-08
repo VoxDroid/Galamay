@@ -1,0 +1,827 @@
+//! Path arguments: parsing what the AI wrote, resolving it to the real location
+//! on disk, and the name and sensitivity rules (protocol section 7, items 1, 2,
+//! 4 and 5).
+//!
+//! The node acts on the *resolved* path only, never on the string it was given,
+//! so whatever is checked here is exactly what is touched later.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use crate::text::{io_text, quote};
+
+/// Longest path argument accepted, in bytes. Windows' own limit is 32,767
+/// UTF-16 units; nothing longer can name a real file anywhere.
+pub(crate) const MAX_PATH_BYTES: usize = 32_767;
+
+/// Whether path comparison ignores case (Windows and macOS, section 7 item 2).
+pub(crate) const CASE_INSENSITIVE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// A path argument after the syntax checks, before looking at the disk.
+#[derive(Debug, Clone)]
+pub(crate) struct Parsed {
+    /// The drive, share or `/`.
+    pub root: PathBuf,
+    /// The names below the root. On Windows `.` and `..` are already gone
+    /// (Windows removes them by text, so the node does too); on other systems
+    /// `..` stays and is resolved against the real folder, like the kernel does.
+    pub comps: Vec<String>,
+}
+
+impl Parsed {
+    /// The last name as the user wrote it, if any.
+    pub fn last_name(&self) -> Option<&str> {
+        self.comps.last().map(String::as_str)
+    }
+}
+
+/// A path resolved to its real location.
+#[derive(Debug, Clone)]
+pub(crate) struct Resolved {
+    /// Real location: the deepest existing folder with links followed, plus
+    /// the names below it that do not exist yet.
+    pub path: PathBuf,
+    /// How many trailing names do not exist yet. Zero means the path exists.
+    pub missing: usize,
+}
+
+impl Resolved {
+    pub fn exists(&self) -> bool {
+        self.missing == 0
+    }
+}
+
+/// Short form of an untrusted path for messages.
+pub(crate) fn q(input: &str) -> String {
+    quote(input, 200)
+}
+
+/// Parses a path argument (section 6: absolute, `~` for home, `/` or `\`).
+pub(crate) fn parse(input: &str, home: Option<&Path>) -> Result<Parsed, String> {
+    if input.is_empty() {
+        return Err("The path is empty.".into());
+    }
+    if input.len() > MAX_PATH_BYTES {
+        return Err(format!(
+            "The path is too long ({} bytes; at most {} are accepted).",
+            crate::text::thousands(input.len() as u64),
+            crate::text::thousands(MAX_PATH_BYTES as u64)
+        ));
+    }
+    if input.contains('\0') {
+        return Err("The path contains a NUL character, which no file name can hold.".into());
+    }
+    let expanded = expand_tilde(input, home)?;
+    let s = expanded.replace('\\', "/");
+    platform_parse(&s, input)
+}
+
+fn expand_tilde(input: &str, home: Option<&Path>) -> Result<String, String> {
+    let rest = if input == "~" {
+        ""
+    } else if let Some(r) = input
+        .strip_prefix("~/")
+        .or_else(|| input.strip_prefix("~\\"))
+    {
+        r
+    } else if input.starts_with('~') {
+        return Err(format!(
+            "`{}` is not supported. Use `~/` for your home folder, or a full path.",
+            q(input)
+        ));
+    } else {
+        return Ok(input.to_string());
+    };
+    let home = home.ok_or_else(|| {
+        "Galamay does not know where your home folder is, so `~` cannot be used here. Use a full path."
+            .to_string()
+    })?;
+    let h = home.to_str().ok_or_else(|| {
+        "Your home folder's path is not valid Unicode, so `~` cannot be used. Use a full path."
+            .to_string()
+    })?;
+    Ok(format!("{h}/{rest}"))
+}
+
+#[cfg(windows)]
+fn platform_parse(s: &str, input: &str) -> Result<Parsed, String> {
+    let (root, rest): (PathBuf, &str);
+    if let Some(r) = strip_prefix_ci(s, "//?/") {
+        if let Some(unc) = strip_prefix_ci(r, "UNC/") {
+            (root, rest) = unc_root(unc, input)?;
+        } else if let Some((letter, after)) = drive(r) {
+            if !(after.is_empty() || after.starts_with('/')) {
+                return Err(format!("`{}` is not a valid path.", q(input)));
+            }
+            root = drive_root(letter);
+            rest = after;
+        } else {
+            return Err(format!(
+                "`{}` uses a special Windows form (\\\\?\\…) that Galamay accepts only for drive letters and network shares.",
+                q(input)
+            ));
+        }
+    } else if s.starts_with("//./") || s == "//." || s.starts_with("/??/") || s.starts_with("//??/")
+    {
+        return Err(format!(
+            "`{}` is a Windows device path. Galamay works with files and folders only.",
+            q(input)
+        ));
+    } else if let Some(r) = s.strip_prefix("//") {
+        (root, rest) = unc_root(r, input)?;
+    } else if let Some((letter, after)) = drive(s) {
+        if after.starts_with('/') {
+            root = drive_root(letter);
+            rest = after;
+        } else {
+            return Err(format!(
+                "`{}` is relative to the current folder of drive {letter}:, which Galamay does not use. Write a full path such as {letter}:/folder/file.txt.",
+                q(input)
+            ));
+        }
+    } else if s.starts_with('/') {
+        return Err(format!(
+            "`{}` starts at the top of an unnamed drive. Include the drive letter, such as C:/folder/file.txt.",
+            q(input)
+        ));
+    } else {
+        return Err(format!(
+            "`{}` is not a full path. Write a full path such as C:/Users/you/Documents/file.txt, or start with ~/ for your home folder.",
+            q(input)
+        ));
+    }
+
+    let mut comps: Vec<String> = Vec::new();
+    for c in rest.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                if comps.pop().is_none() {
+                    return Err(format!(
+                        "`{}` goes above the top of the drive with `..`.",
+                        q(input)
+                    ));
+                }
+            }
+            name => comps.push(name.to_string()),
+        }
+    }
+    for c in &comps {
+        check_windows_name(c)?;
+    }
+    Ok(Parsed { root, comps })
+}
+
+#[cfg(windows)]
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn drive(s: &str) -> Option<(char, &str)> {
+    let mut chars = s.chars();
+    let letter = chars.next()?;
+    if letter.is_ascii_alphabetic() && chars.next() == Some(':') {
+        Some((letter.to_ascii_uppercase(), &s[2..]))
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn drive_root(letter: char) -> PathBuf {
+    PathBuf::from(format!(r"\\?\{letter}:\"))
+}
+
+#[cfg(windows)]
+fn unc_root<'a>(r: &'a str, input: &str) -> Result<(PathBuf, &'a str), String> {
+    let mut parts = r.splitn(3, '/');
+    let server = parts.next().unwrap_or("");
+    let share = parts.next().unwrap_or("");
+    let rest = parts.next().unwrap_or("");
+    let bad = |n: &str| n.is_empty() || n == "." || n == ".." || n == "?";
+    if bad(server) || bad(share) {
+        return Err(format!(
+            "`{}` is not a valid network path. Write it as //server/share/folder.",
+            q(input)
+        ));
+    }
+    check_windows_name(server)?;
+    check_windows_name(share)?;
+    Ok((PathBuf::from(format!(r"\\?\UNC\{server}\{share}\")), rest))
+}
+
+#[cfg(not(windows))]
+fn platform_parse(s: &str, input: &str) -> Result<Parsed, String> {
+    if !s.starts_with('/') {
+        return Err(format!(
+            "`{}` is not a full path. Write a full path starting with /, or start with ~/ for your home folder.",
+            q(input)
+        ));
+    }
+    let comps = s
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(str::to_string)
+        .collect();
+    Ok(Parsed {
+        root: PathBuf::from("/"),
+        comps,
+    })
+}
+
+/// Section 7 item 5: names Windows cannot use. Applied to every name of every
+/// path argument on Windows. (On other systems these names are legal and
+/// harmless, so they are accepted there.)
+pub(crate) fn check_windows_name(name: &str) -> Result<(), String> {
+    if let Some(c) = name
+        .chars()
+        .find(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (*c as u32) < 32)
+    {
+        let shown = q(name);
+        return Err(if c == ':' {
+            format!(
+                "The name `{shown}` contains `:`, which Windows does not allow in names (it would reach a hidden data stream of the file)."
+            )
+        } else if (c as u32) < 32 {
+            format!(
+                "The name `{shown}` contains a control character, which Windows does not allow."
+            )
+        } else {
+            format!("The name `{shown}` contains `{c}`, which Windows does not allow in names.")
+        });
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err(format!(
+            "The name `{}` ends with a dot or a space, which Windows silently removes. Use the name without it.",
+            q(name)
+        ));
+    }
+    let base = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = base.to_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+        && upper.chars().count() == 4
+        && upper
+            .chars()
+            .nth(3)
+            .is_some_and(|d| matches!(d, '1'..='9' | '¹' | '²' | '³')));
+    if reserved {
+        return Err(format!(
+            "The name `{}` is reserved by Windows for a device and cannot be used for a file or folder.",
+            q(name)
+        ));
+    }
+    Ok(())
+}
+
+fn is_missing(e: &io::Error) -> bool {
+    if matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) {
+        return true;
+    }
+    // ERROR_DIRECTORY (267): a file was used as a folder on the way.
+    cfg!(windows) && e.raw_os_error() == Some(267)
+}
+
+/// Section 7 item 1: the real location of a parsed path. Links and junctions
+/// are followed for every name that exists; the names below the deepest
+/// existing folder are appended as written.
+pub(crate) fn resolve(p: &Parsed) -> Result<Resolved, String> {
+    let mut cur = fs::canonicalize(&p.root).map_err(|e| {
+        format!(
+            "The drive or network share {} cannot be reached: {}.",
+            display(&p.root),
+            io_text(&e)
+        )
+    })?;
+    let mut missing: Vec<&str> = Vec::new();
+    for c in &p.comps {
+        if !missing.is_empty() {
+            if c == ".." {
+                return Err(
+                    "The path goes into a folder that does not exist and then back out with `..`."
+                        .into(),
+                );
+            }
+            missing.push(c);
+            continue;
+        }
+        if c == ".." {
+            if let Some(parent) = cur.parent() {
+                cur = parent.to_path_buf();
+            }
+            continue;
+        }
+        let cand = cur.join(c);
+        match fs::symlink_metadata(&cand) {
+            Ok(_) => match fs::canonicalize(&cand) {
+                Ok(real) => cur = real,
+                Err(e) if is_missing(&e) => {
+                    return Err(format!(
+                        "{} is a link to something that does not exist, so Galamay cannot tell where it leads.",
+                        display(&cand)
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Galamay could not check where {} leads: {}.",
+                        display(&cand),
+                        io_text(&e)
+                    ));
+                }
+            },
+            Err(e) if is_missing(&e) => missing.push(c),
+            Err(e) => {
+                return Err(format!(
+                    "Galamay could not check {}: {}.",
+                    display(&cand),
+                    io_text(&e)
+                ));
+            }
+        }
+    }
+    if cur.to_str().is_none() {
+        return Err(format!(
+            "{} contains characters that are not valid Unicode, which Galamay cannot handle safely.",
+            display(&cur)
+        ));
+    }
+    let n = missing.len();
+    for m in missing {
+        cur.push(m);
+    }
+    Ok(Resolved {
+        path: cur,
+        missing: n,
+    })
+}
+
+/// The real location of a path that is expected to exist, used to check that
+/// nothing on the way was swapped for a link. `None` if it does not exist.
+pub(crate) fn real_location(path: &Path) -> io::Result<Option<PathBuf>> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => fs::canonicalize(path).map(Some),
+        Err(e) if is_missing(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A path for people and the AI: forward slashes, no `\\?\` prefix.
+pub(crate) fn display(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let s = if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{r}")
+        } else if let Some(r) = s.strip_prefix(r"\\?\") {
+            r.to_string()
+        } else {
+            s.into_owned()
+        };
+        let mut out = s.replace('\\', "/");
+        // "C:/" stays; "C:/x/" loses the trailing slash.
+        if out.len() > 3 && out.ends_with('/') {
+            out.pop();
+        }
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        s.into_owned()
+    }
+}
+
+/// Case folding used for comparisons: one-to-one lowercase mapping per
+/// character (like the file systems do), so lengths never change.
+pub(crate) fn fold(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            let mut l = c.to_lowercase();
+            match (l.next(), l.next()) {
+                (Some(x), None) => x,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+fn name_eq(a: &OsStr, b: &OsStr) -> bool {
+    if a == b {
+        return true;
+    }
+    if !CASE_INSENSITIVE {
+        return false;
+    }
+    match (a.to_str(), b.to_str()) {
+        (Some(x), Some(y)) => fold(x) == fold(y),
+        _ => false,
+    }
+}
+
+/// Whether `path` is `root` or inside it, comparing whole names (so
+/// `C:/a` does not contain `C:/ab`), without regard to case on Windows and
+/// macOS (section 7 item 2).
+pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
+    let mut pc = path.components();
+    for rc in root.components() {
+        match pc.next() {
+            Some(c) if name_eq(c.as_os_str(), rc.as_os_str()) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Same location, by the rules of [`is_within`].
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    a.components().count() == b.components().count() && is_within(a, b)
+}
+
+/// The plain names of a path, folded to lowercase.
+fn folded_names(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(fold(&n.to_string_lossy())),
+            _ => None,
+        })
+        .collect()
+}
+
+const PROTECTED_FOLDERS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker"];
+const PROTECTED_FILES: &[&str] = &[
+    "id_rsa",
+    "id_rsa.pub",
+    "id_ed25519",
+    "id_ed25519.pub",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+];
+
+/// Section 7 item 4, without the data folder (checked by the caller): why a
+/// path is sensitive, or `None`. Every name is checked, case ignored.
+pub(crate) fn sensitive_reason(path: &Path) -> Option<String> {
+    sensitive_in(&folded_names(path))
+}
+
+/// Same as [`sensitive_reason`] for names that are not a full path yet.
+pub(crate) fn sensitive_in_names(names: &[String]) -> Option<String> {
+    let folded: Vec<String> = names.iter().map(|n| fold(n)).collect();
+    sensitive_in(&folded)
+}
+
+fn sensitive_in(names: &[String]) -> Option<String> {
+    for (i, n) in names.iter().enumerate() {
+        let n = n.as_str();
+        if PROTECTED_FOLDERS.contains(&n) {
+            return Some(format!("`{n}` holds keys or credentials"));
+        }
+        if PROTECTED_FILES.contains(&n) {
+            return Some(format!("`{n}` is a key or credentials file"));
+        }
+        if n == ".env" || n.starts_with(".env.") {
+            return Some(format!(
+                "`{n}` is an environment file that usually holds secrets"
+            ));
+        }
+        let prev = if i > 0 { names[i - 1].as_str() } else { "" };
+        let prev2 = if i > 1 { names[i - 2].as_str() } else { "" };
+        let browser = (n == "user data"
+            && ["chrome", "chromium", "edge", "brave"]
+                .iter()
+                .any(|b| prev.contains(b)))
+            || (prev == "application support"
+                && (n.starts_with("microsoft edge")
+                    || n == "bravesoftware"
+                    || n == "firefox"
+                    || n == "chromium"))
+            || (prev2 == "application support" && prev == "google" && n.starts_with("chrome"))
+            || (prev == ".config"
+                && (n.starts_with("google-chrome")
+                    || n == "chromium"
+                    || n.starts_with("microsoft-edge")
+                    || n == "bravesoftware"))
+            || n == ".mozilla"
+            || (prev == "mozilla" && n == "firefox");
+        if browser {
+            return Some(
+                "it is a web browser's profile folder, which holds passwords and cookies".into(),
+            );
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(r"C:\Users\someone")
+        } else {
+            PathBuf::from("/home/someone")
+        }
+    }
+
+    #[test]
+    fn rule6_tilde_expands_to_home() {
+        let p = parse("~/Documents/a.txt", Some(&home())).unwrap();
+        assert_eq!(p.comps.last().unwrap(), "a.txt");
+        assert!(p.comps.iter().any(|c| c == "someone"));
+        let p = parse("~", Some(&home())).unwrap();
+        assert_eq!(p.comps.last().unwrap(), "someone");
+        let p = parse(r"~\x", Some(&home())).unwrap();
+        assert_eq!(p.comps.last().unwrap(), "x");
+    }
+
+    #[test]
+    fn rule6_tilde_user_form_is_rejected() {
+        assert!(parse("~bob/x", Some(&home())).is_err());
+    }
+
+    #[test]
+    fn rule6_tilde_without_known_home_is_rejected() {
+        let e = parse("~/x", None).unwrap_err();
+        assert!(e.contains("home folder"), "{e}");
+    }
+
+    #[test]
+    fn rule6_relative_paths_are_rejected() {
+        for p in ["Documents/x", "./x", "../x", "x"] {
+            let e = parse(p, None).unwrap_err();
+            assert!(e.contains("not a full path"), "{p}: {e}");
+        }
+    }
+
+    #[test]
+    fn rule1_empty_and_nul_paths_are_rejected() {
+        assert!(parse("", None).is_err());
+        assert!(parse("/a\0b", None).is_err());
+        assert!(parse("C:/a\0b", None).is_err());
+    }
+
+    #[test]
+    fn rule1_overlong_path_is_rejected_without_echoing_it() {
+        let long = format!("C:/{}", "a".repeat(40_000));
+        let e = parse(&long, None).unwrap_err();
+        assert!(e.contains("too long"));
+        assert!(e.len() < 300);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rule1_mixed_separators_and_dots_normalize_on_windows() {
+        let p = parse(r"C:\a/b\.\c/..\d", None).unwrap();
+        assert_eq!(p.root, PathBuf::from(r"\\?\C:\"));
+        assert_eq!(p.comps, vec!["a", "b", "d"]);
+        let p = parse("c:/a//b/", None).unwrap();
+        assert_eq!(p.root, PathBuf::from(r"\\?\C:\"));
+        assert_eq!(p.comps, vec!["a", "b"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rule1_dotdot_above_drive_root_is_rejected() {
+        assert!(parse("C:/../x", None).is_err());
+        assert!(parse("C:/a/../../x", None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rule1_verbatim_and_unc_prefixes_are_understood() {
+        let p = parse(r"\\?\C:\a\b", None).unwrap();
+        assert_eq!(p.root, PathBuf::from(r"\\?\C:\"));
+        assert_eq!(p.comps, vec!["a", "b"]);
+        let p = parse(r"\\?\UNC\srv\share\x", None).unwrap();
+        assert_eq!(p.root, PathBuf::from(r"\\?\UNC\srv\share\"));
+        assert_eq!(p.comps, vec!["x"]);
+        let p = parse("//srv/share/x/y", None).unwrap();
+        assert_eq!(p.root, PathBuf::from(r"\\?\UNC\srv\share\"));
+        assert_eq!(p.comps, vec!["x", "y"]);
+        assert!(parse(r"\\srv", None).is_err());
+        assert!(parse(r"\\srv\", None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rule1_device_and_odd_verbatim_paths_are_rejected() {
+        for p in [
+            r"\\.\C:\x",
+            r"\\.\PhysicalDrive0",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\x",
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\x",
+            r"\??\C:\x",
+        ] {
+            assert!(parse(p, None).is_err(), "{p}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rule1_drive_relative_and_root_relative_paths_are_rejected() {
+        let e = parse("C:foo", None).unwrap_err();
+        assert!(e.contains("current folder of drive C"), "{e}");
+        assert!(parse("C:", None).is_err());
+        let e = parse(r"\Windows\x", None).unwrap_err();
+        assert!(e.contains("drive letter"), "{e}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rule5_reserved_device_names_are_rejected() {
+        for n in [
+            "CON",
+            "con",
+            "PRN",
+            "AUX",
+            "NUL",
+            "nul.txt",
+            "COM1",
+            "com9.log",
+            "LPT1",
+            "lpt9",
+            "COM¹",
+            "LPT³.txt",
+            "CONIN$",
+            "conout$",
+            "NUL .txt",
+        ] {
+            assert!(check_windows_name(n).is_err(), "{n}");
+        }
+        for n in [
+            "CONSOLE",
+            "COM10",
+            "LPT0",
+            "com",
+            "nullable.txt",
+            "aux_files",
+        ] {
+            assert!(check_windows_name(n).is_ok(), "{n}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rule5_trailing_dot_or_space_is_rejected() {
+        for n in ["a.", "a ", "...", "a. "] {
+            assert!(check_windows_name(n).is_err(), "{n}");
+        }
+        assert!(parse("C:/x/secret./y", None).is_err());
+        assert!(check_windows_name(" leading-space-is-legal").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rule5_forbidden_characters_and_streams_are_rejected() {
+        for n in [
+            "a<b",
+            "a>b",
+            "a:b",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "a\tb",
+            "file.txt::$DATA",
+        ] {
+            assert!(check_windows_name(n).is_err(), "{n}");
+        }
+        let e = parse("C:/x/file.txt:hidden", None).unwrap_err();
+        assert!(e.contains("hidden data stream"), "{e}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rule1_backslash_is_a_separator_on_unix_too() {
+        let p = parse(r"/a\b/./c", None).unwrap();
+        assert_eq!(p.comps, vec!["a", "b", "c"]);
+        let p = parse("/a/../b", None).unwrap();
+        assert_eq!(p.comps, vec!["a", "..", "b"]);
+    }
+
+    #[test]
+    fn rule2_within_compares_whole_names() {
+        let base = if cfg!(windows) {
+            r"\\?\C:\data\a"
+        } else {
+            "/data/a"
+        };
+        let root = PathBuf::from(base);
+        assert!(is_within(&root.join("x"), &root));
+        assert!(is_within(&root, &root));
+        let sibling = PathBuf::from(format!("{base}b"));
+        assert!(!is_within(&sibling, &root));
+        assert!(!is_within(root.parent().unwrap(), &root));
+    }
+
+    #[test]
+    fn rule2_within_ignores_case_only_on_windows_and_macos() {
+        let (a, b) = if cfg!(windows) {
+            (r"\\?\C:\Data\Scope\x", r"\\?\c:\data\SCOPE")
+        } else {
+            ("/Data/Scope/x", "/data/SCOPE")
+        };
+        assert_eq!(is_within(Path::new(a), Path::new(b)), CASE_INSENSITIVE);
+    }
+
+    #[test]
+    fn rule2_fold_keeps_length_for_odd_characters() {
+        assert_eq!(fold("ÄBC"), "äbc");
+        // U+0130 lowercases to two characters; it is kept as is.
+        assert_eq!(fold("\u{130}"), "\u{130}");
+    }
+
+    #[test]
+    fn rule4_protected_folders_are_sensitive_anywhere_any_case() {
+        for p in [
+            "/home/u/.ssh/config",
+            "/home/u/.SSH",
+            "/x/.gnupg/k",
+            "/x/.aws/credentials",
+            "/x/.kube/config",
+            "/x/.Docker/config.json",
+        ] {
+            assert!(sensitive_reason(Path::new(p)).is_some(), "{p}");
+        }
+    }
+
+    #[test]
+    fn rule4_secret_files_are_sensitive() {
+        for p in [
+            "/p/.env",
+            "/p/.env.local",
+            "/p/.ENV.production",
+            "/k/id_rsa",
+            "/k/id_rsa.pub",
+            "/k/id_ed25519",
+            "/k/ID_ED25519.PUB",
+            "/h/.npmrc",
+            "/h/.pypirc",
+            "/h/.netrc",
+            "/h/_netrc",
+            "/h/.git-credentials",
+        ] {
+            assert!(sensitive_reason(Path::new(p)).is_some(), "{p}");
+        }
+        for p in [
+            "/p/env",
+            "/p/.environment",
+            "/p/my.env",
+            "/k/id_rsa_backup.txt",
+        ] {
+            assert!(sensitive_reason(Path::new(p)).is_none(), "{p}");
+        }
+    }
+
+    #[test]
+    fn rule4_browser_profiles_are_sensitive() {
+        for p in [
+            "/u/AppData/Local/Google/Chrome/User Data/Default/Cookies",
+            "/u/AppData/Local/Microsoft/Edge/User Data",
+            "/u/AppData/Local/BraveSoftware/Brave-Browser/User Data/x",
+            "/u/AppData/Roaming/Mozilla/Firefox/Profiles/a.default",
+            "/Users/u/Library/Application Support/Google/Chrome/Default",
+            "/Users/u/Library/Application Support/Firefox/Profiles",
+            "/Users/u/Library/Application Support/Microsoft Edge/Default",
+            "/home/u/.config/google-chrome/Default",
+            "/home/u/.config/chromium/Default",
+            "/home/u/.mozilla/firefox/x.default",
+        ] {
+            assert!(sensitive_reason(Path::new(p)).is_some(), "{p}");
+        }
+        for p in ["/u/Projects/Chrome/notes.txt", "/u/Google/Drive/x"] {
+            assert!(sensitive_reason(Path::new(p)).is_none(), "{p}");
+        }
+    }
+
+    #[test]
+    fn rule4_names_are_checked_before_resolution_too() {
+        let names = vec!["Users".to_string(), ".SSH".to_string(), "x".to_string()];
+        assert!(sensitive_in_names(&names).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_strips_verbatim_prefix_and_uses_forward_slashes() {
+        assert_eq!(display(Path::new(r"\\?\C:\a\b")), "C:/a/b");
+        assert_eq!(display(Path::new(r"\\?\C:\")), "C:/");
+        assert_eq!(display(Path::new(r"\\?\UNC\srv\share\x")), "//srv/share/x");
+    }
+}

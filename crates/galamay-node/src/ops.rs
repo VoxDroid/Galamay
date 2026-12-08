@@ -1,0 +1,1126 @@
+//! Running the tools, with the write-ahead journal (section 8).
+
+use std::collections::BinaryHeap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+use crate::db::{OpRecord, Progress};
+use crate::durable::{
+    self, copy_file_verified, copy_tree_verified, place_dir_no_clobber, place_file_no_clobber,
+    remove_file_forced, remove_temp, remove_tree_checked, rename_retry, sync_dir, sync_parent,
+    temp_in, write_new,
+};
+use crate::hash::{self, hash_bytes, hash_file};
+use crate::node::{Inner, outcome};
+use crate::paths::{display, fold, is_within};
+use crate::policy::Action;
+use crate::text::{bytes, escape_name, io_text, nanos, thousands, utc};
+use crate::tools::LIST_PAGE_SIZE;
+use crate::types::{Checkpoint, Outcome, Planned, Request, Status, StepStatus};
+
+/// A failed call: the text for the AI and the journal step, if one was written.
+struct Fail {
+    body: String,
+    step: Option<u32>,
+}
+
+impl Fail {
+    fn new(body: String) -> Self {
+        Fail { body, step: None }
+    }
+}
+
+type OpResult = Result<(String, Option<u32>), Fail>;
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+fn parent_of(p: &Path) -> Result<&Path, Fail> {
+    p.parent()
+        .ok_or_else(|| Fail::new(format!("{} has no parent folder.", display(p))))
+}
+
+fn require_folder(dir: &Path) -> Result<(), Fail> {
+    match fs::metadata(dir) {
+        Ok(m) if m.is_dir() => Ok(()),
+        Ok(_) => Err(Fail::new(format!(
+            "{} is a file, not a folder.",
+            display(dir)
+        ))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Fail::new(format!(
+            "The folder {} does not exist. Create it first with fs.mkdir.",
+            display(dir)
+        ))),
+        Err(e) => Err(Fail::new(format!(
+            "Could not check the folder {}: {}.",
+            display(dir),
+            io_text(&e)
+        ))),
+    }
+}
+
+fn exists(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok()
+}
+
+fn kind_word(m: &fs::Metadata) -> &'static str {
+    let t = m.file_type();
+    if t.is_symlink() {
+        "link"
+    } else if t.is_dir() {
+        "folder"
+    } else if t.is_file() {
+        "file"
+    } else {
+        "other"
+    }
+}
+
+/// Sets a file's modified time from nanoseconds since 1970.
+pub(crate) fn set_mtime(p: &Path, ns: i64) -> io::Result<()> {
+    let Ok(ns) = u64::try_from(ns) else {
+        return Ok(());
+    };
+    let f = OpenOptions::new().write(true).open(p)?;
+    f.set_modified(UNIX_EPOCH + Duration::from_nanos(ns))?;
+    f.sync_all()
+}
+
+impl Inner {
+    /// Runs a call whose verdict allows it. Never panics; every failure is an
+    /// outcome with plain text.
+    pub(crate) fn run(
+        &mut self,
+        task: &str,
+        r: &Request,
+        planned: &Planned,
+        action: Action,
+    ) -> Outcome {
+        let summary = planned.summary.as_str();
+        let result: OpResult = match action {
+            Action::List { path, page } => self.op_list(&path, page).map(|b| (b, None)),
+            Action::Stat { path } => op_stat(&path).map(|b| (b, None)),
+            Action::Read {
+                path,
+                offset,
+                max_bytes,
+            } => self
+                .op_read(task, &path, offset, max_bytes)
+                .map(|b| (b, None)),
+            Action::Mkdir { path, create } => self.op_mkdir(task, r, summary, &path, &create),
+            Action::Write {
+                path,
+                content,
+                replace: false,
+            } => self.op_write_new(task, r, summary, &path, &content),
+            Action::Write {
+                path,
+                content,
+                replace: true,
+            } => self.op_overwrite(task, r, summary, &path, &content),
+            Action::Copy { from, to } => self.op_copy(task, r, summary, &from, &to),
+            Action::Move {
+                from,
+                to,
+                case_rename,
+            } => self.op_move(task, r, summary, &from, &to, case_rename),
+            Action::Delete { path } => self.op_delete(task, r, summary, &path),
+        };
+        match result {
+            Ok((body, step)) => outcome(r, Status::Ok, body, step),
+            Err(f) => outcome(r, Status::Error, f.body, f.step),
+        }
+    }
+
+    // ---- reads -------------------------------------------------------------
+
+    fn op_list(&self, path: &Path, page: u64) -> Result<String, Fail> {
+        let shown = display(path);
+        let meta = fs::metadata(path)
+            .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
+        if !meta.is_dir() {
+            return Err(Fail::new(format!(
+                "{shown} is a file, not a folder. Use fs.stat or fs.read for files."
+            )));
+        }
+        let keep = usize::try_from(page.saturating_mul(LIST_PAGE_SIZE)).unwrap_or(usize::MAX);
+        // Keep only the first `keep` names in sort order, so a huge folder
+        // never sits in memory or in the reply.
+        let mut heap: BinaryHeap<(String, String, PathBuf)> = BinaryHeap::new();
+        let mut total: u64 = 0;
+        let entries = fs::read_dir(path)
+            .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
+        for entry in entries {
+            let entry = entry
+                .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
+            let raw = entry.file_name();
+            let name = raw.to_string_lossy().into_owned();
+            heap.push((fold(&name), name, entry.path()));
+            if heap.len() > keep {
+                heap.pop();
+            }
+            total += 1;
+        }
+        let pages = total.div_ceil(LIST_PAGE_SIZE).max(1);
+        if page > pages {
+            return Err(Fail::new(format!(
+                "Page {page} does not exist: {shown} has {} entries, which is {pages} page{}.",
+                thousands(total),
+                if pages == 1 { "" } else { "s" }
+            )));
+        }
+        if total == 0 {
+            return Ok(format!("{shown} is empty."));
+        }
+        let sorted = heap.into_sorted_vec();
+        let start = usize::try_from((page - 1) * LIST_PAGE_SIZE).unwrap_or(usize::MAX);
+        let mut out = format!(
+            "{shown}: {} entries, page {page} of {pages} ({LIST_PAGE_SIZE} per page, sorted by name).\ntype\tsize\tmodified\tname\n",
+            thousands(total)
+        );
+        for (_, name, p) in sorted.iter().skip(start) {
+            let line = match fs::symlink_metadata(p) {
+                Ok(m) => {
+                    let size = if m.is_file() {
+                        bytes(m.len())
+                    } else {
+                        "-".into()
+                    };
+                    format!(
+                        "{}\t{size}\t{}\t{}",
+                        kind_word(&m),
+                        utc(m.modified().ok()),
+                        escape_name(name)
+                    )
+                }
+                Err(_) => format!("gone\t-\t-\t{}", escape_name(name)),
+            };
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if page < pages {
+            out.push_str(&format!(
+                "There are more entries: call fs.list with \"page\": {}.",
+                page + 1
+            ));
+        }
+        Ok(out.trim_end().to_string())
+    }
+
+    /// Reads one page of a text file (section 6): at most `max_bytes` bytes
+    /// from `offset`, never splitting a character. Only that page (plus up to
+    /// three bytes before it) is read from disk.
+    fn op_read(
+        &self,
+        task: &str,
+        path: &Path,
+        offset: u64,
+        max_bytes: u64,
+    ) -> Result<String, Fail> {
+        let shown = display(path);
+        let fail_io = |e: io::Error| Fail::new(format!("Could not read {shown}: {}.", io_text(&e)));
+        let meta = fs::metadata(path).map_err(fail_io)?;
+        if meta.is_dir() {
+            return Err(Fail::new(format!(
+                "{shown} is a folder. Use fs.list to see what is in it."
+            )));
+        }
+        if !meta.is_file() {
+            return Err(Fail::new(format!("{shown} is not a regular file.")));
+        }
+        let mut f = File::open(path).map_err(fail_io)?;
+        let size = f.metadata().map(|m| m.len()).unwrap_or(meta.len());
+        if offset > size {
+            return Err(Fail::new(format!(
+                "Offset {offset} is past the end of {shown}, which has {size} bytes. Offsets go from 0 to {size}."
+            )));
+        }
+        let lead_len = offset.min(3);
+        f.seek(SeekFrom::Start(offset - lead_len))
+            .map_err(fail_io)?;
+        let mut all = Vec::new();
+        f.take(lead_len + max_bytes)
+            .read_to_end(&mut all)
+            .map_err(fail_io)?;
+        let split = usize::try_from(lead_len).unwrap_or(0).min(all.len());
+        let (lead, buf) = all.split_at(split);
+        let more = offset + (buf.len() as u64) < size;
+        let n = match utf8_page(lead, buf, offset, more) {
+            Ok(n) => n,
+            Err(PageError::InsideChar { nearest }) => {
+                return Err(Fail::new(format!(
+                    "Offset {offset} falls inside a character of {shown}. The nearest offset where a character starts is {nearest}."
+                )));
+            }
+            Err(PageError::TooSmall { need }) => {
+                return Err(Fail::new(format!(
+                    "The character at offset {offset} of {shown} takes {need} bytes, more than max_bytes ({max_bytes}). Use a max_bytes of at least {need}."
+                )));
+            }
+            Err(PageError::Invalid) => {
+                return Err(Fail::new(format!(
+                    "{shown} is not a UTF-8 text file (it may be binary or use another encoding), so its content is not shown. It is a file of {}, modified {}.",
+                    bytes(size),
+                    utc(meta.modified().ok())
+                )));
+            }
+        };
+        let text = std::str::from_utf8(&buf[..n]).unwrap_or_default();
+        if n > 0 {
+            // Section 7 item 8: returning content taints the task. Recorded
+            // before the content leaves, so a failure here returns nothing.
+            self.db.set_tainted(task).map_err(|e| {
+                Fail::new(format!(
+                    "The content of {shown} was not returned because Galamay could not record that it was read: {e}"
+                ))
+            })?;
+        }
+        let end = offset + n as u64;
+        let header = if size == 0 {
+            format!("{shown} is empty (0 bytes).")
+        } else if n == 0 {
+            format!(
+                "{shown} has {size} bytes in total. Offset {offset} is the end of the file; there is nothing more to read."
+            )
+        } else if end < size {
+            format!(
+                "{shown} has {size} bytes in total. This is bytes {offset} to {end} (byte {end} not included). More remains: call fs.read with \"offset\": {end}."
+            )
+        } else {
+            format!(
+                "{shown} has {size} bytes in total. This is bytes {offset} to {end} (byte {end} not included), the end of the file."
+            )
+        };
+        Ok(format!("{header}\n{text}"))
+    }
+
+    // ---- the journal skeleton ---------------------------------------------
+
+    fn begin(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        rec: &OpRecord,
+        progress: Option<&Progress>,
+    ) -> Result<(i64, u32), Fail> {
+        let res = self
+            .db
+            .insert_pending(task, &r.id, &r.tool, summary, rec, progress)
+            .map_err(|e| {
+                Fail::new(format!(
+                    "Galamay could not record this change in its journal, so it did not make it. {e}"
+                ))
+            })?;
+        self.cp(Checkpoint::Pending);
+        Ok(res)
+    }
+
+    fn fail_row(&self, id: i64, step: u32, rec: &OpRecord, body: String) -> Fail {
+        // If this update fails the row stays pending and recovery settles it.
+        let _ = self
+            .db
+            .update(id, StepStatus::Failed, rec, None, Some(&body));
+        Fail {
+            body,
+            step: Some(step),
+        }
+    }
+
+    fn finish_row(&self, id: i64, step: u32, rec: &OpRecord, body: String) -> OpResult {
+        self.cp(Checkpoint::Applied);
+        match self.db.update(id, StepStatus::Done, rec, None, None) {
+            Ok(()) => Ok((body, Some(step))),
+            Err(e) => Err(Fail {
+                body: format!(
+                    "The change was made, but Galamay could not mark it finished in its journal ({e}). It will check this step the next time it starts."
+                ),
+                step: Some(step),
+            }),
+        }
+    }
+
+    // ---- changes -------------------------------------------------------------
+
+    fn op_mkdir(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        path: &Path,
+        create: &[PathBuf],
+    ) -> OpResult {
+        let shown = display(path);
+        if create.is_empty() {
+            return match fs::symlink_metadata(path) {
+                Ok(m) if m.is_dir() => Ok((
+                    format!("The folder {shown} already exists. Nothing was changed."),
+                    None,
+                )),
+                Ok(_) => Err(Fail::new(format!(
+                    "{shown} already exists and is a file, not a folder."
+                ))),
+                Err(e) => Err(Fail::new(format!(
+                    "Could not create {shown}: {}.",
+                    io_text(&e)
+                ))),
+            };
+        }
+        let mut rec = OpRecord::Mkdir {
+            path: s(path),
+            created: create.iter().map(|p| s(p)).collect(),
+        };
+        let (id, step) = self.begin(task, r, summary, &rec, None)?;
+        let mut made: Vec<PathBuf> = Vec::new();
+        let mut error: Option<String> = None;
+        for (i, d) in create.iter().enumerate() {
+            match fs::create_dir(d) {
+                Ok(()) => {
+                    sync_parent(d);
+                    made.push(d.clone());
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        && i + 1 < create.len()
+                        && fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) =>
+                {
+                    // Someone else made this parent meanwhile; it is not ours.
+                }
+                Err(e) => {
+                    error = Some(format!("Could not create {}: {}.", display(d), io_text(&e)));
+                    break;
+                }
+            }
+        }
+        if let Some(msg) = error {
+            // Take back the folders this call made (they are empty).
+            let mut left: Vec<String> = Vec::new();
+            for d in made.iter().rev() {
+                if fs::remove_dir(d).is_err() {
+                    left.push(s(d));
+                }
+            }
+            if left.is_empty() {
+                return Err(self.fail_row(id, step, &rec, format!("{msg} Nothing was changed.")));
+            }
+            left.reverse();
+            rec = OpRecord::Mkdir {
+                path: s(path),
+                created: left,
+            };
+            let _ = self.db.update(id, StepStatus::Done, &rec, None, Some(&msg));
+            return Err(Fail {
+                body: format!("{msg} Some folders were created; undo removes them."),
+                step: Some(step),
+            });
+        }
+        rec = OpRecord::Mkdir {
+            path: s(path),
+            created: made.iter().map(|p| s(p)).collect(),
+        };
+        let extra = made.len().saturating_sub(1);
+        let body = if extra == 0 {
+            format!("Created the folder {shown}.")
+        } else {
+            format!(
+                "Created the folder {shown} and {extra} parent folder{}.",
+                if extra == 1 { "" } else { "s" }
+            )
+        };
+        self.finish_row(id, step, &rec, body)
+    }
+
+    fn op_write_new(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        path: &Path,
+        content: &str,
+    ) -> OpResult {
+        let shown = display(path);
+        let parent = parent_of(path)?;
+        require_folder(parent)?;
+        if let Ok(m) = fs::symlink_metadata(path) {
+            return Err(Fail::new(if m.is_dir() {
+                format!("{shown} is an existing folder. Nothing was changed.")
+            } else {
+                format!(
+                    "{shown} already exists. Galamay never replaces a file silently: pass \"overwrite\": true to replace it (the old content is kept for undo). Nothing was changed."
+                )
+            }));
+        }
+        let data = content.as_bytes();
+        let temp = temp_in(parent);
+        let rec = OpRecord::WriteNew {
+            path: s(path),
+            hash: hash_bytes(data),
+            temp: s(&temp),
+        };
+        let (id, step) = self.begin(task, r, summary, &rec, None)?;
+        if let Err(e) = write_new(&temp, data) {
+            remove_temp(&temp);
+            return Err(self.fail_row(
+                id,
+                step,
+                &rec,
+                format!(
+                    "Could not write {shown}: {}. Nothing was changed.",
+                    io_text(&e)
+                ),
+            ));
+        }
+        if let Err(e) = place_file_no_clobber(&temp, path) {
+            remove_temp(&temp);
+            let msg = if e.kind() == io::ErrorKind::AlreadyExists {
+                format!(
+                    "{shown} appeared while Galamay was writing it, so Galamay did not replace it. Nothing was changed."
+                )
+            } else {
+                format!(
+                    "Could not write {shown}: {}. Nothing was changed.",
+                    io_text(&e)
+                )
+            };
+            return Err(self.fail_row(id, step, &rec, msg));
+        }
+        sync_dir(parent);
+        self.finish_row(
+            id,
+            step,
+            &rec,
+            format!(
+                "Wrote {} to the new file {shown}.",
+                bytes(data.len() as u64)
+            ),
+        )
+    }
+
+    fn op_overwrite(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        path: &Path,
+        content: &str,
+    ) -> OpResult {
+        let shown = display(path);
+        let parent = parent_of(path)?;
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| Fail::new(format!("Could not replace {shown}: {}.", io_text(&e))))?;
+        if !meta.is_file() {
+            return Err(Fail::new(format!(
+                "{shown} is not a file. Nothing was changed."
+            )));
+        }
+        if meta.permissions().readonly() {
+            return Err(Fail::new(format!(
+                "{shown} is read-only, so Galamay will not replace it. Nothing was changed."
+            )));
+        }
+        let stamp = |m: &fs::Metadata| (m.len(), m.modified().ok());
+        let before = stamp(&meta);
+        let old_blob = self.store_blob(path).map_err(|e| {
+            Fail::new(format!(
+                "Could not save the current content of {shown} before replacing it ({}), so nothing was changed.",
+                io_text(&e)
+            ))
+        })?;
+        let unchanged = || fs::symlink_metadata(path).is_ok_and(|m| stamp(&m) == before);
+        if !unchanged() {
+            return Err(Fail::new(format!(
+                "{shown} changed while Galamay was saving its current content. Nothing was changed; try again."
+            )));
+        }
+        let data = content.as_bytes();
+        let temp = temp_in(parent);
+        let rec = OpRecord::Overwrite {
+            path: s(path),
+            old_blob,
+            old_mtime_ns: meta
+                .modified()
+                .ok()
+                .and_then(nanos)
+                .and_then(|n| i64::try_from(n).ok()),
+            new_hash: hash_bytes(data),
+            temp: s(&temp),
+        };
+        let (id, step) = self.begin(task, r, summary, &rec, None)?;
+        if let Err(e) = write_new(&temp, data) {
+            remove_temp(&temp);
+            return Err(self.fail_row(
+                id,
+                step,
+                &rec,
+                format!(
+                    "Could not replace {shown}: {}. Nothing was changed.",
+                    io_text(&e)
+                ),
+            ));
+        }
+        if !unchanged() {
+            remove_temp(&temp);
+            return Err(self.fail_row(
+                id,
+                step,
+                &rec,
+                format!("{shown} changed just before Galamay replaced it. Nothing was changed; try again."),
+            ));
+        }
+        if let Err(e) = rename_retry(&temp, path) {
+            remove_temp(&temp);
+            return Err(self.fail_row(
+                id,
+                step,
+                &rec,
+                format!(
+                    "Could not replace {shown}: {}. Nothing was changed.",
+                    io_text(&e)
+                ),
+            ));
+        }
+        sync_dir(parent);
+        self.finish_row(
+            id,
+            step,
+            &rec,
+            format!(
+                "Replaced the content of {shown} with {}. The old content is saved; undo restores it.",
+                bytes(data.len() as u64)
+            ),
+        )
+    }
+
+    fn op_copy(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        from: &Path,
+        to: &Path,
+    ) -> OpResult {
+        let (fs_, ts) = (display(from), display(to));
+        let meta = fs::metadata(from)
+            .map_err(|e| Fail::new(format!("Could not copy {fs_}: {}.", io_text(&e))))?;
+        if meta.is_dir() {
+            return Err(Fail::new(format!(
+                "fs.copy copies one file, and {fs_} is a folder. Nothing was changed."
+            )));
+        }
+        if !meta.is_file() {
+            return Err(Fail::new(format!("{fs_} is not a regular file.")));
+        }
+        if exists(to) {
+            return Err(Fail::new(format!(
+                "{ts} already exists. fs.copy never replaces anything. Nothing was changed."
+            )));
+        }
+        let parent = parent_of(to)?;
+        require_folder(parent)?;
+        let temp = temp_in(parent);
+        let mut rec = OpRecord::Copy {
+            from: s(from),
+            to: s(to),
+            temp: s(&temp),
+            hash: None,
+        };
+        let (id, step) = self.begin(task, r, summary, &rec, None)?;
+        let chunk = || self.cp(Checkpoint::CopyChunk);
+        let h = match copy_file_verified(from, &temp, false, &chunk) {
+            Ok(h) => h,
+            Err(e) => {
+                return Err(self.fail_row(
+                    id,
+                    step,
+                    &rec,
+                    format!(
+                        "Could not copy {fs_}: {}. Nothing was changed.",
+                        io_text(&e)
+                    ),
+                ));
+            }
+        };
+        rec = OpRecord::Copy {
+            from: s(from),
+            to: s(to),
+            temp: s(&temp),
+            hash: Some(h),
+        };
+        if let Err(e) = self.db.update(id, StepStatus::Pending, &rec, None, None) {
+            remove_temp(&temp);
+            return Err(self.fail_row(
+                id,
+                step,
+                &rec,
+                format!("Galamay could not record the copy in its journal, so it removed it again ({e}). Nothing was changed."),
+            ));
+        }
+        if let Err(e) = place_file_no_clobber(&temp, to) {
+            remove_temp(&temp);
+            let msg = if e.kind() == io::ErrorKind::AlreadyExists {
+                format!(
+                    "{ts} appeared while Galamay was copying, so Galamay did not replace it. Nothing was changed."
+                )
+            } else {
+                format!(
+                    "Could not copy to {ts}: {}. Nothing was changed.",
+                    io_text(&e)
+                )
+            };
+            return Err(self.fail_row(id, step, &rec, msg));
+        }
+        sync_dir(parent);
+        self.finish_row(
+            id,
+            step,
+            &rec,
+            format!("Copied {fs_} to {ts} ({}).", bytes(meta.len())),
+        )
+    }
+
+    fn op_move(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        from: &Path,
+        to: &Path,
+        case_rename: bool,
+    ) -> OpResult {
+        let (fs_, ts) = (display(from), display(to));
+        let meta = fs::symlink_metadata(from)
+            .map_err(|e| Fail::new(format!("Could not move {fs_}: {}.", io_text(&e))))?;
+        let is_dir = meta.is_dir();
+        if !case_rename {
+            if is_dir && is_within(to, from) {
+                return Err(Fail::new(format!(
+                    "Cannot move the folder {fs_} into itself. Nothing was changed."
+                )));
+            }
+            if exists(to) {
+                return Err(Fail::new(format!(
+                    "{ts} already exists. fs.move never replaces anything. Nothing was changed."
+                )));
+            }
+            require_folder(parent_of(to)?)?;
+        }
+        let mut rec = OpRecord::Move {
+            from: s(from),
+            to: s(to),
+            is_dir,
+            case_rename,
+            fingerprint: None,
+        };
+        let (id, step) = self.begin(task, r, summary, &rec, Some(&Progress::Rename))?;
+        let note = if case_rename {
+            match rename_retry(from, to) {
+                Ok(()) => {
+                    sync_parent(to);
+                    None
+                }
+                Err(e) => {
+                    return Err(self.fail_row(
+                        id,
+                        step,
+                        &rec,
+                        format!(
+                            "Could not rename {fs_}: {}. Nothing was changed.",
+                            io_text(&e)
+                        ),
+                    ));
+                }
+            }
+        } else {
+            match self.relocate(id, StepStatus::Pending, &rec, from, to, is_dir) {
+                Ok(note) => note,
+                Err(msg) => {
+                    return Err(self.fail_row(
+                        id,
+                        step,
+                        &rec,
+                        format!("Could not move {fs_} to {ts}: {msg}. Nothing was changed."),
+                    ));
+                }
+            }
+        };
+        rec = OpRecord::Move {
+            from: s(from),
+            to: s(to),
+            is_dir,
+            case_rename,
+            fingerprint: hash::fingerprint(to, is_dir).ok(),
+        };
+        let mut body = format!("Moved {fs_} to {ts}.");
+        if let Some(n) = note {
+            body.push(' ');
+            body.push_str(&n);
+        }
+        self.finish_row(id, step, &rec, body)
+    }
+
+    fn op_delete(&mut self, task: &str, r: &Request, summary: &str, path: &Path) -> OpResult {
+        let shown = display(path);
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| Fail::new(format!("Could not delete {shown}: {}.", io_text(&e))))?;
+        let is_dir = meta.is_dir();
+        let name = path
+            .file_name()
+            .ok_or_else(|| Fail::new(format!("{shown} cannot be deleted.")))?;
+        let bin = self.trash.join(durable::token());
+        let dst = bin.join(name);
+        let mut rec = OpRecord::Delete {
+            path: s(path),
+            trash: s(&dst),
+            is_dir,
+            fingerprint: None,
+        };
+        let (id, step) = self.begin(task, r, summary, &rec, Some(&Progress::Rename))?;
+        if let Err(e) = fs::create_dir(&bin) {
+            return Err(self.fail_row(
+                id,
+                step,
+                &rec,
+                format!(
+                    "Could not prepare Galamay's trash: {}. Nothing was changed.",
+                    io_text(&e)
+                ),
+            ));
+        }
+        sync_dir(&self.trash);
+        let note = match self.relocate(id, StepStatus::Pending, &rec, path, &dst, is_dir) {
+            Ok(n) => n,
+            Err(msg) => {
+                let _ = fs::remove_dir(&bin);
+                return Err(self.fail_row(
+                    id,
+                    step,
+                    &rec,
+                    format!("Could not delete {shown}: {msg}. Nothing was changed."),
+                ));
+            }
+        };
+        rec = OpRecord::Delete {
+            path: s(path),
+            trash: s(&dst),
+            is_dir,
+            fingerprint: hash::fingerprint(&dst, is_dir).ok(),
+        };
+        let mut body = format!("Moved {shown} to Galamay's trash. Undo puts it back.");
+        if let Some(n) = note {
+            body.push(' ');
+            body.push_str(&n);
+        }
+        self.finish_row(id, step, &rec, body)
+    }
+
+    // ---- moving things, across volumes if needed ------------------------------
+
+    /// Moves `src` to `dst` (which must not exist). A rename when both are on
+    /// the same volume; otherwise copy, verify by SHA-256, record, then remove
+    /// the source, with each stage committed to the row first so recovery can
+    /// finish or take back an interrupted move. Returns a note when some of
+    /// the source could not be removed after a complete copy.
+    pub(crate) fn relocate(
+        &self,
+        id: i64,
+        status: StepStatus,
+        rec: &OpRecord,
+        src: &Path,
+        dst: &Path,
+        is_dir: bool,
+    ) -> Result<Option<String>, String> {
+        if !self.opts.force_copy_moves {
+            let r = if is_dir {
+                place_dir_no_clobber(src, dst)
+            } else {
+                place_file_no_clobber(src, dst)
+            };
+            match r {
+                Ok(()) => {
+                    sync_parent(dst);
+                    sync_parent(src);
+                    return Ok(None);
+                }
+                Err(e) if durable::is_cross_device(&e) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err("something with that name appeared at the target meanwhile".into());
+                }
+                Err(e) => return Err(io_text(&e)),
+            }
+        }
+        let parent = dst
+            .parent()
+            .ok_or_else(|| "the target has no parent folder".to_string())?;
+        let temp = temp_in(parent);
+        self.db
+            .update(
+                id,
+                status,
+                rec,
+                Some(&Progress::Copying { temp: s(&temp) }),
+                None,
+            )
+            .map_err(|e| format!("Galamay could not record progress in its journal ({e})"))?;
+        let chunk = || self.cp(Checkpoint::CopyChunk);
+        let copied = if is_dir {
+            copy_tree_verified(src, &temp, &chunk)
+        } else {
+            copy_file_verified(src, &temp, true, &chunk).map(|_| ())
+        };
+        let reset = |why: String| {
+            remove_temp(&temp);
+            let _ = self
+                .db
+                .update(id, status, rec, Some(&Progress::Rename), None);
+            why
+        };
+        if let Err(e) = copied {
+            return Err(reset(io_text(&e)));
+        }
+        let src_read_only =
+            !is_dir && fs::symlink_metadata(src).is_ok_and(|m| m.permissions().readonly());
+        let placed = if is_dir {
+            place_dir_no_clobber(&temp, dst)
+        } else {
+            place_file_no_clobber(&temp, dst)
+        };
+        if let Err(e) = placed {
+            return Err(reset(if e.kind() == io::ErrorKind::AlreadyExists {
+                "something with that name appeared at the target meanwhile".into()
+            } else {
+                io_text(&e)
+            }));
+        }
+        if src_read_only {
+            let _ = durable::set_read_only(dst, true);
+        }
+        sync_dir(parent);
+        if let Err(e) = self
+            .db
+            .update(id, status, rec, Some(&Progress::Copied), None)
+        {
+            // The copy is complete and identical; take it back so the journal
+            // and the disk agree.
+            if is_dir {
+                let _ = durable::remove_tree(dst);
+            } else {
+                let _ = remove_file_forced(dst);
+            }
+            return Err(reset(format!(
+                "Galamay could not record progress in its journal ({e})"
+            )));
+        }
+        self.cp(Checkpoint::Copied);
+        let kept = if is_dir {
+            remove_tree_checked(src, None).unwrap_or_else(|_| vec![src.to_path_buf()])
+        } else if remove_file_forced(src).is_err() {
+            vec![src.to_path_buf()]
+        } else {
+            Vec::new()
+        };
+        sync_parent(src);
+        if kept.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(format!(
+                "The copy is complete, but {} item{} could not be removed from the old place, for example {}.",
+                kept.len(),
+                if kept.len() == 1 { "" } else { "s" },
+                display(&kept[0])
+            )))
+        }
+    }
+
+    // ---- blob store ----------------------------------------------------------
+
+    /// Saves a file's content in the blob store under its SHA-256 (written to
+    /// a temporary name, flushed, verified, then renamed). Returns the hash.
+    pub(crate) fn store_blob(&self, src: &Path) -> io::Result<String> {
+        let tmp = temp_in(&self.blobs);
+        let h = copy_file_verified(src, &tmp, false, &|| {})?;
+        let dir = self.blobs.join(&h[..2]);
+        fs::create_dir_all(&dir)?;
+        let fin = dir.join(&h);
+        if hash_file(&fin).is_ok_and(|x| x == h) {
+            let _ = fs::remove_file(&tmp);
+        } else {
+            if exists(&fin) {
+                remove_file_forced(&fin)?;
+            }
+            if let Err(e) = rename_retry(&tmp, &fin) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+            sync_dir(&dir);
+        }
+        sync_dir(&self.blobs);
+        Ok(h)
+    }
+
+    /// Where a blob lives, if the hash is well formed.
+    pub(crate) fn blob_path(&self, h: &str) -> Option<PathBuf> {
+        if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Some(self.blobs.join(&h[..2]).join(h))
+        } else {
+            None
+        }
+    }
+}
+
+/// Why a page of a file cannot be returned as text.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PageError {
+    /// The offset is inside a character; `nearest` is the closest offset
+    /// where a character starts.
+    InsideChar { nearest: u64 },
+    /// `max_bytes` is smaller than the character at the offset.
+    TooSmall { need: usize },
+    /// Not UTF-8.
+    Invalid,
+}
+
+fn utf8_len(lead: u8) -> usize {
+    match lead {
+        0x00..=0x7f => 1,
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => 0,
+    }
+}
+
+/// How many bytes of `buf` (read at `offset`) form whole UTF-8 characters.
+/// `lead` holds up to three bytes just before `offset`; `more` says whether
+/// the file continues after `buf`.
+pub(crate) fn utf8_page(
+    lead: &[u8],
+    buf: &[u8],
+    offset: u64,
+    more: bool,
+) -> Result<usize, PageError> {
+    let is_cont = |b: u8| b & 0xc0 == 0x80;
+    if buf.first().is_some_and(|b| is_cont(*b)) {
+        let k = lead.len();
+        let Some(i) = lead.iter().rposition(|b| !is_cont(*b)) else {
+            return Err(PageError::Invalid);
+        };
+        let len = utf8_len(lead[i]) as u64;
+        let start = offset - (k - i) as u64;
+        let end = start + len;
+        if len < 2 || end <= offset {
+            return Err(PageError::Invalid);
+        }
+        let nearest = if offset - start <= end - offset {
+            start
+        } else {
+            end
+        };
+        return Err(PageError::InsideChar { nearest });
+    }
+    match std::str::from_utf8(buf) {
+        Ok(_) => Ok(buf.len()),
+        // The page limit cut a character: move the cut back to its start.
+        Err(e) if more && e.error_len().is_none() => {
+            let n = e.valid_up_to();
+            if n == 0 {
+                Err(PageError::TooSmall {
+                    need: utf8_len(buf[0]).max(2),
+                })
+            } else {
+                Ok(n)
+            }
+        }
+        Err(_) => Err(PageError::Invalid),
+    }
+}
+
+fn op_stat(path: &Path) -> Result<String, Fail> {
+    let shown = display(path);
+    let m = fs::metadata(path).map_err(|e| {
+        Fail::new(if e.kind() == io::ErrorKind::NotFound {
+            format!("{shown} does not exist.")
+        } else {
+            format!("Could not get details of {shown}: {}.", io_text(&e))
+        })
+    })?;
+    let size = if m.is_file() {
+        bytes(m.len())
+    } else {
+        "-".into()
+    };
+    Ok(format!(
+        "{shown}\ntype: {}\nsize: {size}\nmodified: {}\nread-only: {}",
+        kind_word(&m),
+        utc(m.modified().ok()),
+        if m.permissions().readonly() {
+            "yes"
+        } else {
+            "no"
+        }
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_page_never_splits_a_character_at_the_end() {
+        // "aé€" = 61 | c3 a9 | e2 82 ac
+        let all = "aé€".as_bytes();
+        assert_eq!(utf8_page(&[], &all[..2], 0, true), Ok(1));
+        assert_eq!(utf8_page(&[], &all[..4], 0, true), Ok(3));
+        assert_eq!(utf8_page(&[], &all[..5], 0, true), Ok(3));
+        assert_eq!(utf8_page(&[], all, 0, false), Ok(6));
+    }
+
+    #[test]
+    fn read_offset_inside_a_character_names_the_nearest_start() {
+        let all = "a\u{1F600}b".as_bytes(); // 61 | f0 9f 98 80 | 62
+        // Offset 2 is one byte into the 4-byte character: nearest start is 1.
+        assert_eq!(
+            utf8_page(&all[..2], &all[2..], 2, false),
+            Err(PageError::InsideChar { nearest: 1 })
+        );
+        // Offset 4 is three bytes in: the next character (at 5) is nearer.
+        assert_eq!(
+            utf8_page(&all[1..4], &all[4..], 4, false),
+            Err(PageError::InsideChar { nearest: 5 })
+        );
+        // A tie goes back to the start, so nothing is skipped.
+        assert_eq!(
+            utf8_page(&all[..3], &all[3..], 3, false),
+            Err(PageError::InsideChar { nearest: 1 })
+        );
+    }
+
+    #[test]
+    fn read_max_bytes_smaller_than_one_character_is_an_error() {
+        let all = "\u{1F600}".as_bytes();
+        assert_eq!(
+            utf8_page(&[], &all[..3], 0, true),
+            Err(PageError::TooSmall { need: 4 })
+        );
+    }
+
+    #[test]
+    fn read_invalid_utf8_is_refused() {
+        assert_eq!(
+            utf8_page(&[], &[0xff, 0x41], 0, false),
+            Err(PageError::Invalid)
+        );
+        // A character cut by the end of the file is invalid, not a page cut.
+        assert_eq!(
+            utf8_page(&[], &[0x41, 0xc3], 0, false),
+            Err(PageError::Invalid)
+        );
+        // Continuation bytes with no start byte before them.
+        assert_eq!(
+            utf8_page(&[0x80, 0x80, 0x80], &[0x80], 3, false),
+            Err(PageError::Invalid)
+        );
+    }
+}

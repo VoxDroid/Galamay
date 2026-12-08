@@ -1,0 +1,456 @@
+//! Undo (section 8): reverse `done` rows newest first, after checking that
+//! every file is still exactly as Galamay left it.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::db::{OpRecord, Progress, Row};
+use crate::durable::{
+    copy_file_verified, place_file_no_clobber, remove_file_forced, remove_temp, rename_retry,
+    sync_parent, temp_in,
+};
+use crate::error::NodeError;
+use crate::hash::{fingerprint, hash_file};
+use crate::node::Inner;
+use crate::ops::set_mtime;
+use crate::paths::{display, real_location, same_path};
+use crate::text::{io_text, quote};
+use crate::types::{Checkpoint, StepStatus, UndoFailure, UndoReport};
+
+/// Why a row was not reversed: the path concerned and the reason.
+type Refusal = (String, String);
+
+fn refuse(p: &Path, reason: impl Into<String>) -> Refusal {
+    (display(p), reason.into())
+}
+
+/// Checks that `p` is still reached at the same real location (no folder on
+/// the way, and not `p` itself, was swapped for a link), and whether it exists.
+pub(crate) fn location(p: &Path) -> Result<bool, String> {
+    let parent = p
+        .parent()
+        .ok_or_else(|| "it has no parent folder".to_string())?;
+    match fs::canonicalize(parent) {
+        Ok(real) if same_path(&real, parent) => {}
+        Ok(_) => {
+            return Err(
+                "a folder on the way to it was replaced by a link, so Galamay did not touch it"
+                    .into(),
+            );
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err("the folder it was in no longer exists".into());
+        }
+        Err(e) => return Err(format!("Galamay could not check it ({})", io_text(&e))),
+    }
+    match real_location(p) {
+        Ok(None) => Ok(false),
+        Ok(Some(real)) if same_path(&real, p) => Ok(true),
+        Ok(Some(_)) => Err("it was replaced by a link, so Galamay did not touch it".into()),
+        Err(e) => Err(format!("Galamay could not check it ({})", io_text(&e))),
+    }
+}
+
+impl Inner {
+    pub(crate) fn undo(&mut self, task: &str, step: Option<u32>) -> Result<UndoReport, NodeError> {
+        if !self.db.task_exists(task)? {
+            return Err(NodeError::UnknownTask(quote(task, 64)));
+        }
+        let rows = self.db.task_rows(task)?;
+        let mut targets: Vec<Row> = match step {
+            Some(n) => {
+                let found: Vec<Row> = rows.into_iter().filter(|r| r.step == n).collect();
+                if found.is_empty() {
+                    return Err(NodeError::Invalid(format!(
+                        "Task `{}` has no step {n}.",
+                        quote(task, 64)
+                    )));
+                }
+                found
+            }
+            None => rows
+                .into_iter()
+                .filter(|r| r.status == StepStatus::Done)
+                .collect(),
+        };
+        targets.sort_by_key(|r| std::cmp::Reverse(r.step));
+        let mut report = UndoReport {
+            task: task.to_string(),
+            restored: 0,
+            failed: Vec::new(),
+        };
+        for row in targets {
+            if row.status != StepStatus::Done {
+                let path = row.record.paths().first().map(|p| display(Path::new(p)));
+                report.failed.push(UndoFailure {
+                    step: row.step,
+                    path: path.unwrap_or_default(),
+                    reason: match row.status {
+                        StepStatus::Undone => "This step was already undone.".into(),
+                        StepStatus::Failed => {
+                            "This step did not change anything, so there is nothing to undo.".into()
+                        }
+                        _ => "This step is not finished, so it cannot be undone now.".into(),
+                    },
+                });
+                continue;
+            }
+            match self.undo_row(&row) {
+                Ok(()) => report.restored += 1,
+                Err((path, reason)) => {
+                    let _ = self.db.update(
+                        row.id,
+                        StepStatus::Done,
+                        &row.record,
+                        None,
+                        Some(&format!("Undo did not reverse this step: {reason}.")),
+                    );
+                    report.failed.push(UndoFailure {
+                        step: row.step,
+                        path,
+                        reason: format!("{}.", first_upper(&reason)),
+                    });
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    fn mark(
+        &self,
+        row: &Row,
+        status: StepStatus,
+        progress: Option<&Progress>,
+    ) -> Result<(), Refusal> {
+        self.db
+            .update(row.id, status, &row.record, progress, None)
+            .map_err(|e| {
+                (
+                    row.record
+                        .paths()
+                        .first()
+                        .map(|p| display(Path::new(p)))
+                        .unwrap_or_default(),
+                    format!("Galamay could not record the undo in its journal ({e})"),
+                )
+            })
+    }
+
+    fn undo_row(&mut self, row: &Row) -> Result<(), Refusal> {
+        match &row.record {
+            OpRecord::Mkdir { created, .. } => self.undo_mkdir(row, created),
+            OpRecord::WriteNew { path, hash, .. } => self.undo_created(row, Path::new(path), hash),
+            OpRecord::Copy { to, hash, .. } => match hash {
+                Some(h) => self.undo_created(row, Path::new(to), h),
+                None => Err(refuse(
+                    Path::new(to),
+                    "the copy was never verified, so Galamay cannot tell whether it is safe to remove",
+                )),
+            },
+            OpRecord::Overwrite {
+                path,
+                old_blob,
+                old_mtime_ns,
+                new_hash,
+                ..
+            } => self.undo_overwrite(row, Path::new(path), old_blob, *old_mtime_ns, new_hash),
+            OpRecord::Move {
+                from,
+                to,
+                is_dir,
+                case_rename,
+                fingerprint,
+            } => self.undo_move(
+                row,
+                Path::new(from),
+                Path::new(to),
+                *is_dir,
+                *case_rename,
+                fingerprint.as_deref(),
+            ),
+            OpRecord::Delete {
+                path,
+                trash,
+                is_dir,
+                fingerprint,
+            } => self.undo_delete(
+                row,
+                Path::new(path),
+                Path::new(trash),
+                *is_dir,
+                fingerprint.as_deref(),
+            ),
+        }
+    }
+
+    fn undo_mkdir(&mut self, row: &Row, created: &[String]) -> Result<(), Refusal> {
+        self.mark(row, StepStatus::Undoing, None)?;
+        self.cp(Checkpoint::UndoPending);
+        for d in created.iter().rev() {
+            let d = PathBuf::from(d);
+            let here = location(&d).map_err(|e| refuse(&d, e))?;
+            if !here {
+                continue; // already gone: nothing of the user's to protect
+            }
+            if !fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
+                return Err(refuse(&d, "it is no longer a folder, so it was kept"));
+            }
+            if fs::remove_dir(&d).is_err() {
+                return Err(refuse(
+                    &d,
+                    "the folder is not empty: it holds things that were not undone or were added later, so it was kept",
+                ));
+            }
+            sync_parent(&d);
+        }
+        self.cp(Checkpoint::UndoApplied);
+        self.mark(row, StepStatus::Undone, None)
+    }
+
+    /// Reverses the creation of a file (fs.write of a new file, fs.copy).
+    fn undo_created(&mut self, row: &Row, p: &Path, h: &str) -> Result<(), Refusal> {
+        if !location(p).map_err(|e| refuse(p, e))? {
+            return Err(refuse(
+                p,
+                "it no longer exists, so there was nothing to undo",
+            ));
+        }
+        if !fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
+            return Err(refuse(p, "it is no longer a file, so it was kept"));
+        }
+        if hash_file(p).ok().as_deref() != Some(h) {
+            return Err(refuse(
+                p,
+                "it was changed after Galamay wrote it, so your version was kept",
+            ));
+        }
+        let parent = p
+            .parent()
+            .ok_or_else(|| refuse(p, "it has no parent folder"))?;
+        let aside = temp_in(parent);
+        self.mark(
+            row,
+            StepStatus::Undoing,
+            Some(&Progress::Aside {
+                aside: aside.to_string_lossy().into_owned(),
+                temp: None,
+            }),
+        )?;
+        self.cp(Checkpoint::UndoPending);
+        // Move it out of the way first, then check again: an edit that lands
+        // in between is never lost.
+        if let Err(e) = rename_retry(p, &aside) {
+            return Err(refuse(
+                p,
+                format!("it could not be removed ({})", io_text(&e)),
+            ));
+        }
+        if hash_file(&aside).ok().as_deref() != Some(h) {
+            let _ = place_file_no_clobber(&aside, p);
+            return Err(refuse(
+                p,
+                "it changed while being undone, so your version was kept",
+            ));
+        }
+        if let Err(e) = remove_file_forced(&aside) {
+            let _ = place_file_no_clobber(&aside, p);
+            return Err(refuse(
+                p,
+                format!("it could not be removed ({})", io_text(&e)),
+            ));
+        }
+        sync_parent(p);
+        self.cp(Checkpoint::UndoApplied);
+        self.mark(row, StepStatus::Undone, None)
+    }
+
+    fn undo_overwrite(
+        &mut self,
+        row: &Row,
+        p: &Path,
+        old_blob: &str,
+        old_mtime_ns: Option<i64>,
+        new_hash: &str,
+    ) -> Result<(), Refusal> {
+        if !location(p).map_err(|e| refuse(p, e))? {
+            return Err(refuse(
+                p,
+                "it no longer exists, so the old content was not put back",
+            ));
+        }
+        if hash_file(p).ok().as_deref() != Some(new_hash) {
+            return Err(refuse(
+                p,
+                "it was changed after Galamay replaced it, so your version was kept",
+            ));
+        }
+        let blob = self
+            .blob_path(old_blob)
+            .filter(|b| hash_file(b).ok().as_deref() == Some(old_blob))
+            .ok_or_else(|| refuse(p, "the saved old content is missing or damaged"))?;
+        let parent = p
+            .parent()
+            .ok_or_else(|| refuse(p, "it has no parent folder"))?;
+        let aside = temp_in(parent);
+        let temp = temp_in(parent);
+        self.mark(
+            row,
+            StepStatus::Undoing,
+            Some(&Progress::Aside {
+                aside: aside.to_string_lossy().into_owned(),
+                temp: Some(temp.to_string_lossy().into_owned()),
+            }),
+        )?;
+        self.cp(Checkpoint::UndoPending);
+        if let Err(e) = rename_retry(p, &aside) {
+            return Err(refuse(
+                p,
+                format!("it could not be replaced ({})", io_text(&e)),
+            ));
+        }
+        let put_back = |why: String| {
+            remove_temp(&temp);
+            let _ = place_file_no_clobber(&aside, p);
+            refuse(p, why)
+        };
+        if hash_file(&aside).ok().as_deref() != Some(new_hash) {
+            return Err(put_back(
+                "it changed while being undone, so your version was kept".into(),
+            ));
+        }
+        if let Err(e) = copy_file_verified(&blob, &temp, false, &|| {}) {
+            return Err(put_back(format!(
+                "the old content could not be written back ({})",
+                io_text(&e)
+            )));
+        }
+        if let Some(ns) = old_mtime_ns {
+            let _ = set_mtime(&temp, ns);
+        }
+        if let Err(e) = place_file_no_clobber(&temp, p) {
+            return Err(put_back(format!(
+                "the old content could not be put back ({})",
+                io_text(&e)
+            )));
+        }
+        let _ = remove_file_forced(&aside);
+        sync_parent(p);
+        self.cp(Checkpoint::UndoApplied);
+        self.mark(row, StepStatus::Undone, None)
+    }
+
+    fn undo_move(
+        &mut self,
+        row: &Row,
+        from: &Path,
+        to: &Path,
+        is_dir: bool,
+        case_rename: bool,
+        fp: Option<&str>,
+    ) -> Result<(), Refusal> {
+        if !location(to).map_err(|e| refuse(to, e))? {
+            return Err(refuse(to, "it is no longer where Galamay moved it"));
+        }
+        let Some(fp) = fp else {
+            return Err(refuse(
+                to,
+                "Galamay could not fingerprint it after moving it, so it cannot tell whether it changed",
+            ));
+        };
+        if fingerprint(to, is_dir).ok().as_deref() != Some(fp) {
+            return Err(refuse(
+                to,
+                "it was changed after Galamay moved it, so it was left where it is",
+            ));
+        }
+        if case_rename {
+            self.mark(row, StepStatus::Undoing, Some(&Progress::Rename))?;
+            self.cp(Checkpoint::UndoPending);
+            if let Err(e) = rename_retry(to, from) {
+                return Err(refuse(
+                    to,
+                    format!("it could not be renamed back ({})", io_text(&e)),
+                ));
+            }
+            sync_parent(from);
+        } else {
+            match location(from) {
+                Ok(false) => {}
+                Ok(true) => {
+                    return Err(refuse(
+                        from,
+                        "something new is at the original place, so Galamay did not move it back",
+                    ));
+                }
+                Err(e) => return Err(refuse(from, e)),
+            }
+            self.mark(row, StepStatus::Undoing, Some(&Progress::Rename))?;
+            self.cp(Checkpoint::UndoPending);
+            if let Err(msg) =
+                self.relocate(row.id, StepStatus::Undoing, &row.record, to, from, is_dir)
+            {
+                return Err(refuse(to, format!("it could not be moved back ({msg})")));
+            }
+        }
+        self.cp(Checkpoint::UndoApplied);
+        self.mark(row, StepStatus::Undone, None)
+    }
+
+    fn undo_delete(
+        &mut self,
+        row: &Row,
+        path: &Path,
+        trash: &Path,
+        is_dir: bool,
+        fp: Option<&str>,
+    ) -> Result<(), Refusal> {
+        let Some(fp) = fp else {
+            return Err(refuse(
+                path,
+                "Galamay could not fingerprint it in the trash, so it cannot tell whether it is intact",
+            ));
+        };
+        if fingerprint(trash, is_dir).ok().as_deref() != Some(fp) {
+            return Err(refuse(
+                path,
+                "the copy in Galamay's trash is missing or was changed",
+            ));
+        }
+        match location(path) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(refuse(
+                    path,
+                    "something new is at the original place, so the deleted item stays in Galamay's trash",
+                ));
+            }
+            Err(e) => return Err(refuse(path, e)),
+        }
+        self.mark(row, StepStatus::Undoing, Some(&Progress::Rename))?;
+        self.cp(Checkpoint::UndoPending);
+        if let Err(msg) = self.relocate(
+            row.id,
+            StepStatus::Undoing,
+            &row.record,
+            trash,
+            path,
+            is_dir,
+        ) {
+            return Err(refuse(path, format!("it could not be put back ({msg})")));
+        }
+        if let Some(bin) = trash.parent() {
+            let _ = fs::remove_dir(bin);
+        }
+        self.cp(Checkpoint::UndoApplied);
+        self.mark(row, StepStatus::Undone, None)
+    }
+}
+
+fn first_upper(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}

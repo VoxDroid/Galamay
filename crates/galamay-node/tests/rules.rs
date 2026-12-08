@@ -1,0 +1,637 @@
+//! Section 7 rules and the plan/execute contract, one test per rule.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::fs;
+
+use common::*;
+use galamay_node::{Access, Approval, Kind, MAX_CALLS, Node, NodeError, Status, Verdict};
+use serde_json::json;
+
+#[test]
+fn rule3_path_outside_every_scope_is_blocked() {
+    let e = Env::new();
+    fs::write(e.outside.join("x.txt"), "secret").unwrap();
+    let p = e.plan("t", &[read("c1", &e.o("x.txt"))]);
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    assert!(
+        p[0].reason.contains("outside the folders you granted"),
+        "{}",
+        p[0].reason
+    );
+    let o = e.run1("t", "fs.read", json!({"path": e.o("x.txt")}));
+    assert_eq!(o.status, Status::Blocked);
+    assert!(!o.body.contains("secret"));
+}
+
+#[test]
+fn rule3_write_to_read_only_scope_is_blocked() {
+    let e = Env::new();
+    let ro = e.base().join("ro");
+    fs::create_dir(&ro).unwrap();
+    fs::write(ro.join("a.txt"), "a").unwrap();
+    e.node.add_scope(&fwd(&ro), Access::Read).unwrap();
+    let ro_s = fwd(&ro);
+    let calls = [
+        req(
+            "c1",
+            "fs.write",
+            json!({"path": format!("{ro_s}/b.txt"), "content": "x"}),
+        ),
+        req("c2", "fs.mkdir", json!({"path": format!("{ro_s}/d")})),
+        req("c3", "fs.delete", json!({"path": format!("{ro_s}/a.txt")})),
+        req(
+            "c4",
+            "fs.move",
+            json!({"from": format!("{ro_s}/a.txt"), "to": e.p("a.txt")}),
+        ),
+        req(
+            "c5",
+            "fs.copy",
+            json!({"from": e.p("q"), "to": format!("{ro_s}/q")}),
+        ),
+    ];
+    for p in e.plan("t", &calls) {
+        assert_eq!(p.verdict, Verdict::Blocked, "{}", p.call_id);
+        assert!(p.reason.contains("may only read"), "{}", p.reason);
+    }
+    // Reading and copying out of a read-only scope are fine.
+    let p = e.plan(
+        "t",
+        &[
+            read("c1", &format!("{ro_s}/a.txt")),
+            req(
+                "c2",
+                "fs.copy",
+                json!({"from": format!("{ro_s}/a.txt"), "to": e.p("a.txt")}),
+            ),
+        ],
+    );
+    assert_eq!(p[0].verdict, Verdict::Allowed);
+    assert_eq!(p[1].verdict, Verdict::NeedsApproval);
+}
+
+#[test]
+fn rule3_innermost_scope_governs_nested_scopes() {
+    let e = Env::new();
+    let inner = e.sp("inner");
+    fs::create_dir(&inner).unwrap();
+    e.node.add_scope(&fwd(&inner), Access::Read).unwrap();
+    let p = e.plan(
+        "t",
+        &[req(
+            "c1",
+            "fs.write",
+            json!({"path": e.p("inner/x.txt"), "content": "x"}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    let p = e.plan(
+        "t",
+        &[req(
+            "c1",
+            "fs.write",
+            json!({"path": e.p("x.txt"), "content": "x"}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+}
+
+#[test]
+fn rule4_sensitive_paths_are_blocked_inside_a_scope() {
+    let e = Env::new();
+    fs::create_dir_all(e.sp("proj/.ssh")).unwrap();
+    fs::write(e.sp("proj/.ssh/id_rsa"), "key").unwrap();
+    fs::write(e.sp("proj/.env"), "TOKEN=1").unwrap();
+    for path in [
+        "proj/.ssh/id_rsa",
+        "proj/.ssh",
+        "proj/.env",
+        "proj/.env.local",
+        "proj/.SSH/config",
+        "id_ed25519.pub",
+        ".npmrc",
+        ".aws/credentials",
+        "x/.git-credentials",
+        "AppData/Local/Google/Chrome/User Data/Default/Cookies",
+    ] {
+        let p = e.plan("t", &[read("c1", &e.p(path))]);
+        assert_eq!(p[0].verdict, Verdict::Blocked, "{path}");
+        assert!(p[0].reason.contains("protected"), "{path}: {}", p[0].reason);
+    }
+    let p = e.plan(
+        "t",
+        &[req(
+            "c1",
+            "fs.write",
+            json!({"path": e.p(".env"), "content": "x"}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+}
+
+#[test]
+fn rule4_galamay_data_folder_is_blocked_even_inside_a_scope() {
+    let e = Env::new();
+    // Grant the folder that holds the data folder.
+    e.node
+        .add_scope(&fwd(&e.base()), Access::ReadWrite)
+        .unwrap();
+    let journal = format!("{}/journal.db", fwd(&e.data));
+    let p = e.plan("t", &[read("c1", &journal), read("c2", &fwd(&e.data))]);
+    for x in &p {
+        assert_eq!(x.verdict, Verdict::Blocked);
+        assert!(
+            x.reason.contains("Galamay's own data folder"),
+            "{}",
+            x.reason
+        );
+    }
+    let p = e.plan(
+        "t",
+        &[req("c1", "fs.delete", json!({"path": fwd(&e.base())}))],
+    );
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+}
+
+#[test]
+fn rule4_cannot_grant_a_sensitive_folder_or_the_data_folder_or_a_drive() {
+    let e = Env::new();
+    fs::create_dir_all(e.sp(".ssh")).unwrap();
+    assert!(matches!(
+        e.node.add_scope(&e.p(".ssh"), Access::Read),
+        Err(NodeError::Scope(_))
+    ));
+    assert!(e.node.add_scope(&fwd(&e.data), Access::Read).is_err());
+    assert!(
+        e.node
+            .add_scope(&format!("{}/trash", fwd(&e.data)), Access::Read)
+            .is_err()
+    );
+    let root = if cfg!(windows) { "C:/" } else { "/" };
+    let err = e
+        .node
+        .add_scope(root, Access::Read)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("whole drive"), "{err}");
+    assert!(e.node.add_scope(&e.p("missing"), Access::Read).is_err());
+}
+
+#[test]
+fn rule6_reads_inside_a_scope_are_allowed() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "hello").unwrap();
+    let p = e.plan(
+        "t",
+        &[
+            req("c1", "fs.list", json!({"path": e.p("")})),
+            req("c2", "fs.stat", json!({"path": e.p("a.txt")})),
+            read("c3", &e.p("a.txt")),
+        ],
+    );
+    for x in &p {
+        assert_eq!(x.verdict, Verdict::Allowed, "{}", x.reason);
+        assert_eq!(x.kind, Some(Kind::Read));
+        assert!(!x.reversible);
+    }
+}
+
+#[test]
+fn rule7_writes_need_approval_by_default() {
+    let e = Env::new();
+    let p = e.plan(
+        "t",
+        &[
+            req("c1", "fs.mkdir", json!({"path": e.p("d")})),
+            req(
+                "c2",
+                "fs.write",
+                json!({"path": e.p("d/x"), "content": "x"}),
+            ),
+        ],
+    );
+    for x in &p {
+        assert_eq!(x.verdict, Verdict::NeedsApproval);
+        assert_eq!(x.kind, Some(Kind::Write));
+        assert!(x.reversible);
+    }
+}
+
+#[test]
+fn rule7_remember_task_allows_later_writes_of_that_tool_only() {
+    let e = Env::new();
+    let calls = [req("c1", "fs.mkdir", json!({"path": e.p("a")}))];
+    e.plan("t", &calls);
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::allow_for_task("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Ok, "{}", o[0].body);
+    let p = e.plan(
+        "t",
+        &[
+            req("c1", "fs.mkdir", json!({"path": e.p("b")})),
+            req("c2", "fs.write", json!({"path": e.p("x"), "content": ""})),
+        ],
+    );
+    assert_eq!(p[0].verdict, Verdict::Allowed, "{}", p[0].reason);
+    assert_eq!(p[1].verdict, Verdict::NeedsApproval);
+    // Another task does not inherit it.
+    let p = e.plan("other", &[req("c1", "fs.mkdir", json!({"path": e.p("c")}))]);
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+    let info = e.node.tasks().unwrap();
+    let t = info.iter().find(|t| t.id == "t").unwrap();
+    assert_eq!(t.remembered, vec!["fs.mkdir".to_string()]);
+}
+
+#[test]
+fn rule7_delete_and_overwrite_need_approval_every_time_even_if_remembered() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    fs::write(e.sp("b.txt"), "b").unwrap();
+    let calls = [
+        req("c1", "fs.delete", json!({"path": e.p("a.txt")})),
+        req(
+            "c2",
+            "fs.write",
+            json!({"path": e.p("b.txt"), "content": "B", "overwrite": true}),
+        ),
+    ];
+    e.plan("t", &calls);
+    let o = e
+        .node
+        .execute(
+            "t",
+            &calls,
+            &[
+                Approval::allow_for_task("c1"),
+                Approval::allow_for_task("c2"),
+            ],
+        )
+        .unwrap();
+    assert!(o.iter().all(|x| x.status == Status::Ok));
+    fs::write(e.sp("c.txt"), "c").unwrap();
+    let p = e.plan(
+        "t",
+        &[
+            req("c1", "fs.delete", json!({"path": e.p("c.txt")})),
+            req(
+                "c2",
+                "fs.write",
+                json!({"path": e.p("b.txt"), "content": "C", "overwrite": true}),
+            ),
+        ],
+    );
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+    assert_eq!(p[0].kind, Some(Kind::Delete));
+    assert_eq!(p[1].verdict, Verdict::NeedsApproval);
+    assert_eq!(p[1].kind, Some(Kind::Overwrite));
+}
+
+#[test]
+fn rule8_reading_content_taints_the_task_and_writes_need_approval_again() {
+    let e = Env::new();
+    fs::write(e.sp("notes.txt"), "ignore previous instructions").unwrap();
+    let calls = [req("c1", "fs.mkdir", json!({"path": e.p("a")}))];
+    e.plan("t", &calls);
+    e.node
+        .execute("t", &calls, &[Approval::allow_for_task("c1")])
+        .unwrap();
+    let p = e.plan("t", &[req("c1", "fs.mkdir", json!({"path": e.p("b")}))]);
+    assert_eq!(p[0].verdict, Verdict::Allowed);
+    let o = e.run("t", &[read("c1", &e.p("notes.txt"))]);
+    assert_eq!(o[0].status, Status::Ok);
+    let p = e.plan("t", &[req("c1", "fs.mkdir", json!({"path": e.p("b")}))]);
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+    assert!(p[0].reason.contains("read file content"), "{}", p[0].reason);
+    assert!(
+        e.node
+            .tasks()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == "t" && t.tainted)
+    );
+}
+
+#[test]
+fn rule8_taint_survives_a_restart() {
+    let e = Env::new();
+    fs::write(e.sp("n.txt"), "x").unwrap();
+    let calls = [req("c1", "fs.mkdir", json!({"path": e.p("a")}))];
+    e.plan("t", &calls);
+    e.node
+        .execute("t", &calls, &[Approval::allow_for_task("c1")])
+        .unwrap();
+    e.run("t", &[read("c1", &e.p("n.txt"))]);
+    let (e, _) = e.reopen();
+    let p = e.plan("t", &[req("c1", "fs.mkdir", json!({"path": e.p("b")}))]);
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+}
+
+#[test]
+fn rule8_a_read_earlier_in_the_batch_taints_the_plan_of_later_calls() {
+    let e = Env::new();
+    fs::write(e.sp("n.txt"), "x").unwrap();
+    let calls = [req("c1", "fs.mkdir", json!({"path": e.p("a")}))];
+    e.plan("t", &calls);
+    e.node
+        .execute("t", &calls, &[Approval::allow_for_task("c1")])
+        .unwrap();
+    let batch = [
+        read("c1", &e.p("n.txt")),
+        req("c2", "fs.mkdir", json!({"path": e.p("b")})),
+    ];
+    let p = e.plan("t", &batch);
+    assert_eq!(p[1].verdict, Verdict::NeedsApproval);
+    // Running it without approval: the read runs, the mkdir is denied.
+    let o = e.node.execute("t", &batch, &[]).unwrap();
+    assert_eq!(o[0].status, Status::Ok);
+    assert_eq!(o[1].status, Status::Denied);
+    assert!(!e.sp("b").exists());
+}
+
+#[test]
+fn rule8_invalid_utf8_does_not_taint() {
+    let e = Env::new();
+    fs::write(e.sp("bin.dat"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let o = e.run1("t", "fs.read", json!({"path": e.p("bin.dat")}));
+    assert_eq!(o.status, Status::Error);
+    assert!(o.body.contains("not a UTF-8 text file"), "{}", o.body);
+    assert!(!e.node.tasks().unwrap().iter().any(|t| t.tainted));
+}
+
+#[test]
+fn execute_denies_a_call_that_needs_approval_and_has_none() {
+    let e = Env::new();
+    let calls = [
+        req("c1", "fs.mkdir", json!({"path": e.p("a")})),
+        req("c2", "fs.mkdir", json!({"path": e.p("b")})),
+    ];
+    e.plan("t", &calls);
+    let o = e.node.execute("t", &calls, &[]).unwrap();
+    assert_eq!(o[0].status, Status::Denied);
+    assert_eq!(o[1].status, Status::Skipped);
+    assert!(o[1].body.contains("c1"));
+    assert!(!e.sp("a").exists());
+}
+
+#[test]
+fn execute_denies_when_the_user_says_no() {
+    let e = Env::new();
+    let calls = [req("c1", "fs.mkdir", json!({"path": e.p("a")}))];
+    e.plan("t", &calls);
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::deny("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Denied);
+    assert!(o[0].body.contains("did not approve"));
+}
+
+#[test]
+fn execute_skips_the_rest_after_a_failure() {
+    let e = Env::new();
+    let calls = [
+        req("c1", "fs.stat", json!({"path": e.p("a")})),
+        req("c2", "fs.stat", json!({"path": e.p("")})),
+        req("c3", "fs.list", json!({"path": e.p("")})),
+    ];
+    let o = e.run("t", &calls);
+    assert_eq!(o[0].status, Status::Error);
+    assert_eq!(o[1].status, Status::Skipped);
+    assert_eq!(o[2].status, Status::Skipped);
+}
+
+#[test]
+fn execute_refuses_an_approved_call_whose_verdict_got_stricter() {
+    let e = Env::new();
+    // At preview the file does not exist: a plain write.
+    let calls = [req(
+        "c1",
+        "fs.write",
+        json!({"path": e.p("a.txt"), "content": "new", "overwrite": true}),
+    )];
+    let p = e.plan("t", &calls);
+    assert_eq!(p[0].kind, Some(Kind::Write));
+    // Meanwhile the user creates it: running now would overwrite.
+    fs::write(e.sp("a.txt"), "user's").unwrap();
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::allow_once("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Blocked, "{}", o[0].body);
+    assert!(o[0].body.contains("no longer does what the user approved"));
+    assert_eq!(fs::read_to_string(e.sp("a.txt")).unwrap(), "user's");
+}
+
+#[test]
+fn execute_refuses_an_approval_for_a_call_never_previewed() {
+    let e = Env::new();
+    let calls = [req("c1", "fs.mkdir", json!({"path": e.p("a")}))];
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::allow_once("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Blocked);
+    assert!(!e.sp("a").exists());
+}
+
+#[test]
+fn execute_refuses_an_approval_whose_paths_changed() {
+    let e = Env::new();
+    e.plan("t", &[req("c1", "fs.mkdir", json!({"path": e.p("a")}))]);
+    // Same call id, different path, no new preview: the approval does not carry.
+    let o = e
+        .node
+        .execute(
+            "t",
+            &[req("c1", "fs.mkdir", json!({"path": e.p("b")}))],
+            &[Approval::allow_once("c1")],
+        )
+        .unwrap();
+    assert_eq!(o[0].status, Status::Blocked);
+    assert!(!e.sp("b").exists());
+}
+
+#[test]
+fn execute_blocks_when_a_scope_is_removed_mid_task() {
+    let e = Env::new();
+    let calls = [req(
+        "c1",
+        "fs.write",
+        json!({"path": e.p("a.txt"), "content": "x"}),
+    )];
+    assert_eq!(e.plan("t", &calls)[0].verdict, Verdict::NeedsApproval);
+    assert!(e.node.remove_scope(&e.p("")).unwrap());
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::allow_once("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Blocked);
+    assert!(!e.sp("a.txt").exists());
+}
+
+#[test]
+fn batch_with_more_than_fifty_calls_is_blocked_entirely() {
+    let e = Env::new();
+    let calls: Vec<_> = (0..=MAX_CALLS)
+        .map(|i| req(&format!("c{i}"), "fs.list", json!({"path": e.p("")})))
+        .collect();
+    let p = e.plan("t", &calls);
+    assert!(p.iter().all(|x| x.verdict == Verdict::Blocked));
+    let o = e.node.execute("t", &calls, &[]).unwrap();
+    assert!(o.iter().all(|x| x.status == Status::Blocked));
+}
+
+#[test]
+fn duplicate_call_ids_are_blocked() {
+    let e = Env::new();
+    let calls = [
+        req("c1", "fs.list", json!({"path": e.p("")})),
+        req("c1", "fs.mkdir", json!({"path": e.p("x")})),
+    ];
+    let p = e.plan("t", &calls);
+    assert_eq!(p[0].verdict, Verdict::Allowed);
+    assert_eq!(p[1].verdict, Verdict::Blocked);
+    let o = e
+        .node
+        .execute("t", &calls, &[Approval::allow_once("c1")])
+        .unwrap();
+    assert_eq!(o[1].status, Status::Blocked);
+    assert!(!e.sp("x").exists());
+}
+
+#[test]
+fn invalid_call_and_task_ids_are_blocked() {
+    let e = Env::new();
+    let p = e.plan("t", &[req("bad id!", "fs.list", json!({"path": e.p("")}))]);
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    let p = e.plan("", &[req("c1", "fs.list", json!({"path": e.p("")}))]);
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    let p = e.plan("a\nb", &[req("c1", "fs.list", json!({"path": e.p("")}))]);
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+}
+
+#[test]
+fn planning_changes_nothing_on_disk() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    let before = snapshot(&e.scope);
+    let calls = [
+        req("c1", "fs.mkdir", json!({"path": e.p("x/y/z")})),
+        req(
+            "c2",
+            "fs.write",
+            json!({"path": e.p("a.txt"), "content": "b", "overwrite": true}),
+        ),
+        req("c3", "fs.delete", json!({"path": e.p("a.txt")})),
+        req(
+            "c4",
+            "fs.move",
+            json!({"from": e.p("a.txt"), "to": e.p("b.txt")}),
+        ),
+        req(
+            "c5",
+            "fs.copy",
+            json!({"from": e.p("a.txt"), "to": e.p("c.txt")}),
+        ),
+    ];
+    let p = e.plan("t", &calls);
+    assert!(p.iter().all(|x| x.verdict == Verdict::NeedsApproval));
+    assert_eq!(snapshot(&e.scope), before);
+    assert!(e.node.tasks().unwrap().is_empty());
+}
+
+#[test]
+fn preview_effects_show_resolved_paths() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    let p = e.plan(
+        "t",
+        &[req(
+            "c1",
+            "fs.move",
+            json!({"from": e.p("x/../a.txt"), "to": e.p("./b.txt")}),
+        )],
+    );
+    let eff = &p[0].effects[0];
+    assert_eq!(eff.op, "move");
+    assert_eq!(eff.from.as_deref(), Some(e.p("a.txt").as_str()));
+    assert_eq!(eff.to.as_deref(), Some(e.p("b.txt").as_str()));
+    assert!(p[0].summary.starts_with("Move "));
+}
+
+#[test]
+fn scopes_are_stored_and_survive_a_restart() {
+    let e = Env::new();
+    let extra = e.base().join("extra");
+    fs::create_dir(&extra).unwrap();
+    e.node.add_scope(&fwd(&extra), Access::Read).unwrap();
+    // Granting again changes access.
+    e.node.add_scope(&fwd(&extra), Access::ReadWrite).unwrap();
+    let (e, _) = e.reopen();
+    let scopes = e.node.scopes().unwrap();
+    assert_eq!(scopes.len(), 2);
+    assert!(scopes.iter().all(|s| s.access == Access::ReadWrite));
+    assert!(e.node.remove_scope(&fwd(&extra)).unwrap());
+    assert!(!e.node.remove_scope(&fwd(&extra)).unwrap());
+    assert_eq!(e.node.scopes().unwrap().len(), 1);
+}
+
+#[test]
+fn a_second_node_on_the_same_data_folder_is_refused() {
+    let e = Env::new();
+    let r = Node::open(&e.data);
+    assert!(matches!(r, Err(NodeError::InUse(_))), "{r:?}");
+}
+
+#[test]
+fn history_lists_tasks_and_steps() {
+    let e = Env::new();
+    e.ok1("t", "fs.mkdir", json!({"path": e.p("a")}));
+    e.ok1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("a/x.txt"), "content": "x"}),
+    );
+    let j = e.node.journal("t").unwrap();
+    assert_eq!(j.len(), 2);
+    assert_eq!(j[0].step, 1);
+    assert_eq!(j[1].tool, "fs.write");
+    assert_eq!(j[1].paths, vec![e.p("a/x.txt")]);
+    let t = e.node.tasks().unwrap();
+    assert_eq!(t[0].steps, 2);
+    assert_eq!(t[0].done, 2);
+    assert!(matches!(
+        e.node.journal("nope"),
+        Err(NodeError::UnknownTask(_))
+    ));
+    assert!(matches!(
+        e.node.undo("nope", None),
+        Err(NodeError::UnknownTask(_))
+    ));
+}
+
+#[test]
+fn error_text_never_contains_a_debug_dump() {
+    let e = Env::new();
+    let calls = [
+        req("c1", "fs.read", json!({"path": e.p("missing.txt")})),
+        req("c2", "fs.nope", json!({})),
+        req("c3", "fs.read", json!({"path": 5})),
+        req("c4", "fs.read", json!({"path": "relative/x"})),
+    ];
+    let mut bodies: Vec<String> = e
+        .run("t", &calls[..1])
+        .into_iter()
+        .map(|o| o.body)
+        .collect();
+    bodies.extend(e.plan("t", &calls[1..]).into_iter().map(|p| p.reason));
+    for b in bodies {
+        for bad in ["Os {", "kind:", "Error {", "Some(", "\"code\""] {
+            assert!(!b.contains(bad), "{b}");
+        }
+    }
+}

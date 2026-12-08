@@ -1,0 +1,538 @@
+//! Planning: turning a request into a verdict, a preview and a resolved action
+//! (section 7). Planning reads the disk and the journal but changes nothing.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::db::TaskState;
+use crate::node::Inner;
+use crate::paths::{self, Parsed, Resolved, display, fold, is_within, same_path};
+use crate::text::{bytes, thousands};
+use crate::tools::{self, ToolCall};
+use crate::types::{Access, Effect, Kind, Planned, Request, Verdict};
+
+/// Most entries examined below a folder before moving or deleting it.
+pub(crate) const SUBTREE_LIMIT: usize = 100_000;
+
+/// A call with every path resolved to its real location, ready to run.
+#[derive(Debug, Clone)]
+pub(crate) enum Action {
+    List {
+        path: PathBuf,
+        page: u64,
+    },
+    Stat {
+        path: PathBuf,
+    },
+    Read {
+        path: PathBuf,
+        offset: u64,
+        max_bytes: u64,
+    },
+    Mkdir {
+        path: PathBuf,
+        create: Vec<PathBuf>,
+    },
+    Write {
+        path: PathBuf,
+        content: String,
+        replace: bool,
+    },
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        case_rename: bool,
+    },
+    Delete {
+        path: PathBuf,
+    },
+}
+
+pub(crate) struct PlanResult {
+    pub planned: Planned,
+    pub action: Option<Action>,
+}
+
+/// A path that passed every rule, with the scope that governs it.
+struct Checked {
+    parsed: Parsed,
+    res: Resolved,
+    scope_root: PathBuf,
+}
+
+fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -> PlanResult {
+    PlanResult {
+        planned: Planned {
+            call_id: req.id.clone(),
+            tool: req.tool.clone(),
+            verdict: Verdict::Blocked,
+            reason,
+            kind,
+            reversible: false,
+            summary,
+            effects: Vec::new(),
+        },
+        action: None,
+    }
+}
+
+fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect {
+    Effect {
+        op: op.to_string(),
+        from: from.map(display),
+        to: to.map(display),
+    }
+}
+
+fn kind_of(call: &ToolCall) -> Kind {
+    match call {
+        ToolCall::List { .. } | ToolCall::Stat { .. } | ToolCall::Read { .. } => Kind::Read,
+        ToolCall::Delete { .. } => Kind::Delete,
+        _ => Kind::Write,
+    }
+}
+
+/// A short, safe description of a call whose arguments could not be used.
+fn rough_summary(req: &Request) -> String {
+    let path = match &req.args {
+        Value::Object(m) => m
+            .get("path")
+            .or_else(|| m.get("from"))
+            .and_then(Value::as_str)
+            .map(paths::q),
+        _ => None,
+    };
+    match path {
+        Some(p) => format!("{} {}", crate::text::quote(&req.tool, 32), p),
+        None => crate::text::quote(&req.tool, 32),
+    }
+}
+
+impl Inner {
+    /// Plans one call. `tainted` is the task's taint as it will be when this
+    /// call runs (earlier reads in the same batch count).
+    pub(crate) fn plan_one(&self, req: &Request, state: &TaskState, tainted: bool) -> PlanResult {
+        if let Err(e) = tools::check_call_id(&req.id) {
+            return blocked(req, None, rough_summary(req), e);
+        }
+        let call = match tools::parse_call(&req.tool, &req.args) {
+            Ok(c) => c,
+            Err(e) => return blocked(req, None, rough_summary(req), e),
+        };
+        let kind = kind_of(&call);
+        match self.plan_call(req, &call, state, tainted) {
+            Ok(r) => r,
+            Err((summary, reason)) => blocked(req, Some(kind), summary, reason),
+        }
+    }
+
+    fn plan_call(
+        &self,
+        req: &Request,
+        call: &ToolCall,
+        state: &TaskState,
+        tainted: bool,
+    ) -> Result<PlanResult, (String, String)> {
+        let rough = || rough_summary(req);
+        let (kind, action, summary, effects): (Kind, Action, String, Vec<Effect>) = match call {
+            ToolCall::List { path, page } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = if *page > 1 {
+                    format!("List {} (page {page})", display(&p))
+                } else {
+                    format!("List {}", display(&p))
+                };
+                let eff = vec![effect("list", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::List {
+                        path: p,
+                        page: *page,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Stat { path } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Get details of {}", display(&p));
+                let eff = vec![effect("stat", Some(&p), None)];
+                (Kind::Read, Action::Stat { path: p }, summary, eff)
+            }
+            ToolCall::Read {
+                path,
+                offset,
+                max_bytes,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = if *offset > 0 {
+                    format!("Read {} from byte {}", display(&p), thousands(*offset))
+                } else {
+                    format!("Read {}", display(&p))
+                };
+                let eff = vec![effect("read", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::Read {
+                        path: p,
+                        offset: *offset,
+                        max_bytes: *max_bytes,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Mkdir { path } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                let p = c.res.path.clone();
+                let summary = format!("Create folder {}", display(&p));
+                let mut create: Vec<PathBuf> = Vec::new();
+                for k in (0..c.res.missing).rev() {
+                    let Some(dir) = p.ancestors().nth(k) else {
+                        continue;
+                    };
+                    if !is_within(dir, &c.scope_root) {
+                        return Err((
+                            summary,
+                            format!(
+                                "Creating {} would also create {}, which is outside the folders you granted Galamay.",
+                                display(&p),
+                                display(dir)
+                            ),
+                        ));
+                    }
+                    create.push(dir.to_path_buf());
+                }
+                let eff = vec![effect("mkdir", None, Some(&p))];
+                (Kind::Write, Action::Mkdir { path: p, create }, summary, eff)
+            }
+            ToolCall::Write {
+                path,
+                content,
+                overwrite,
+            } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                let existed = c.res.exists();
+                let p = c.res.path;
+                let is_file = existed && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
+                let replace = *overwrite && is_file;
+                let n = bytes(content.len() as u64);
+                if replace {
+                    let summary = format!("Replace the content of {} ({n})", display(&p));
+                    let eff = vec![effect("overwrite", None, Some(&p))];
+                    (
+                        Kind::Overwrite,
+                        Action::Write {
+                            path: p,
+                            content: content.clone(),
+                            replace: true,
+                        },
+                        summary,
+                        eff,
+                    )
+                } else {
+                    let summary = format!("Write {n} to new file {}", display(&p));
+                    let eff = vec![effect("write", None, Some(&p))];
+                    (
+                        Kind::Write,
+                        Action::Write {
+                            path: p,
+                            content: content.clone(),
+                            replace: false,
+                        },
+                        summary,
+                        eff,
+                    )
+                }
+            }
+            ToolCall::Copy { from, to } => {
+                let f = self.check_path(from, false).map_err(|e| (rough(), e))?;
+                let t = self.check_path(to, true).map_err(|e| (rough(), e))?;
+                let summary = format!("Copy {} to {}", display(&f.res.path), display(&t.res.path));
+                let eff = vec![effect("copy", Some(&f.res.path), Some(&t.res.path))];
+                (
+                    Kind::Write,
+                    Action::Copy {
+                        from: f.res.path,
+                        to: t.res.path,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Move { from, to } => {
+                let f = self.check_path(from, true).map_err(|e| (rough(), e))?;
+                let t = self.check_path(to, true).map_err(|e| (rough(), e))?;
+                let rough_move =
+                    format!("Move {} to {}", display(&f.res.path), display(&t.res.path));
+                self.check_subtree(&f.res.path)
+                    .map_err(|e| (rough_move.clone(), e))?;
+                // A rename that only changes letter case: on Windows and macOS
+                // the target "exists" because it is the same entry.
+                let mut target = t.res.path.clone();
+                let mut case_rename = false;
+                if f.res.exists() && t.res.exists() && f.res.path == t.res.path {
+                    if let (Some(literal), Some(on_disk)) = (
+                        t.parsed.last_name(),
+                        t.res.path.file_name().and_then(|n| n.to_str()),
+                    ) {
+                        if literal != on_disk && fold(literal) == fold(on_disk) {
+                            if let Some(parent) = t.res.path.parent() {
+                                target = parent.join(literal);
+                                case_rename = true;
+                            }
+                        }
+                    }
+                }
+                let summary = if case_rename {
+                    format!("Rename {} to {}", display(&f.res.path), display(&target))
+                } else {
+                    rough_move
+                };
+                let eff = vec![effect("move", Some(&f.res.path), Some(&target))];
+                (
+                    Kind::Write,
+                    Action::Move {
+                        from: f.res.path,
+                        to: target,
+                        case_rename,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Delete { path } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Delete {} (move it to Galamay's trash)", display(&p));
+                self.check_subtree(&p).map_err(|e| (summary.clone(), e))?;
+                let eff = vec![effect("delete", Some(&p), None)];
+                (Kind::Delete, Action::Delete { path: p }, summary, eff)
+            }
+        };
+
+        let (verdict, reason) = decide(kind, &req.tool, state, tainted);
+        Ok(PlanResult {
+            planned: Planned {
+                call_id: req.id.clone(),
+                tool: req.tool.clone(),
+                verdict,
+                reason,
+                kind: Some(kind),
+                reversible: kind != Kind::Read,
+                summary,
+                effects,
+            },
+            action: Some(action),
+        })
+    }
+
+    /// Section 7 items 1 to 5 for one path argument.
+    fn check_path(&self, input: &str, need_write: bool) -> Result<Checked, String> {
+        let parsed = paths::parse(input, self.opts.home.as_deref())?;
+        if let Some(why) = paths::sensitive_in_names(&parsed.comps) {
+            return Err(format!(
+                "`{}` is protected: {why}. Galamay never touches it, even inside a granted folder.",
+                paths::q(input)
+            ));
+        }
+        let res = paths::resolve(&parsed)?;
+        let shown = display(&res.path);
+        if let Some(why) = paths::sensitive_reason(&res.path) {
+            return Err(format!(
+                "{shown} is protected: {why}. Galamay never touches it, even inside a granted folder."
+            ));
+        }
+        if is_within(&res.path, &self.data_dir) {
+            return Err(format!(
+                "{shown} is inside Galamay's own data folder, which Galamay never lets a tool touch."
+            ));
+        }
+        // The innermost scope that contains the path governs it.
+        let scope = self
+            .scopes
+            .iter()
+            .filter(|s| is_within(&res.path, &s.root))
+            .max_by_key(|s| s.root.components().count());
+        let Some(scope) = scope else {
+            return Err(if self.scopes.is_empty() {
+                format!(
+                    "{shown} is outside the folders you granted Galamay (no folders are granted yet)."
+                )
+            } else {
+                format!(
+                    "{shown} is outside the folders you granted Galamay. Granted folders: {}.",
+                    self.scope_list()
+                )
+            });
+        };
+        if need_write && scope.access == Access::Read {
+            return Err(format!(
+                "{shown} is in {}, which Galamay may only read.",
+                display(&scope.root)
+            ));
+        }
+        Ok(Checked {
+            parsed,
+            res,
+            scope_root: scope.root.clone(),
+        })
+    }
+
+    fn scope_list(&self) -> String {
+        let mut v: Vec<String> = self.scopes.iter().map(|s| display(&s.root)).collect();
+        if v.len() > 10 {
+            let more = v.len() - 10;
+            v.truncate(10);
+            v.push(format!("and {more} more"));
+        }
+        v.join(", ")
+    }
+
+    /// Rules for moving or deleting something as a whole: not a granted
+    /// folder, nothing granted or protected inside it.
+    fn check_subtree(&self, root: &Path) -> Result<(), String> {
+        let shown = display(root);
+        for s in &self.scopes {
+            if same_path(&s.root, root) {
+                return Err(format!(
+                    "{shown} is a folder you granted to Galamay, so it cannot be moved or deleted. Remove it from Galamay's folders first if you want to."
+                ));
+            }
+            if is_within(&s.root, root) {
+                return Err(format!(
+                    "{shown} contains {}, a folder you granted separately, so it cannot be moved or deleted as a whole.",
+                    display(&s.root)
+                ));
+            }
+        }
+        if is_within(&self.data_dir, root) {
+            return Err(format!(
+                "{shown} contains Galamay's own data folder, so it cannot be moved or deleted."
+            ));
+        }
+        let Ok(meta) = fs::symlink_metadata(root) else {
+            return Ok(()); // does not exist yet; checked again when it runs
+        };
+        if !meta.is_dir() {
+            return Ok(());
+        }
+        let mut seen = 0usize;
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let entries = fs::read_dir(&dir).map_err(|e| {
+                format!(
+                    "Galamay could not look inside {} to check it holds nothing protected ({}), so it will not move or delete {shown}.",
+                    display(&dir),
+                    crate::text::io_text(&e)
+                )
+            })?;
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    format!(
+                        "Galamay could not look inside {} ({}), so it will not move or delete {shown}.",
+                        display(&dir),
+                        crate::text::io_text(&e)
+                    )
+                })?;
+                seen += 1;
+                if seen > SUBTREE_LIMIT {
+                    return Err(format!(
+                        "{shown} holds more than {} entries, too many to check for protected files. Move or delete smaller folders.",
+                        thousands(SUBTREE_LIMIT as u64)
+                    ));
+                }
+                let p = entry.path();
+                if let Some(why) = paths::sensitive_reason(&p) {
+                    return Err(format!(
+                        "{shown} contains {}, which is protected ({why}), so it cannot be moved or deleted as a whole.",
+                        display(&p)
+                    ));
+                }
+                if entry
+                    .file_type()
+                    .is_ok_and(|t| t.is_dir() && !t.is_symlink())
+                {
+                    stack.push(p);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Section 7 items 6 to 8.
+fn decide(kind: Kind, tool: &str, state: &TaskState, tainted: bool) -> (Verdict, String) {
+    match kind {
+        Kind::Read => (
+            Verdict::Allowed,
+            "Reading inside a granted folder is allowed.".into(),
+        ),
+        Kind::Delete => (
+            Verdict::NeedsApproval,
+            "Deleting needs your approval every time. The item goes to Galamay's trash, and undo puts it back."
+                .into(),
+        ),
+        Kind::Overwrite => (
+            Verdict::NeedsApproval,
+            "Replacing an existing file needs your approval every time. The old content is saved first, and undo restores it."
+                .into(),
+        ),
+        Kind::Write => {
+            let remembered = state.remembered.iter().any(|t| t == tool);
+            if tainted {
+                (
+                    Verdict::NeedsApproval,
+                    "This task has read file content, which could contain instructions planted by someone else, so every change needs your approval."
+                        .into(),
+                )
+            } else if remembered {
+                (
+                    Verdict::Allowed,
+                    format!("You allowed {tool} for this task."),
+                )
+            } else {
+                (
+                    Verdict::NeedsApproval,
+                    "This changes your files, so it needs your approval.".into(),
+                )
+            }
+        }
+    }
+}
+
+/// Whether a fresh plan is still what the user approved: same tool, same
+/// paths, and no riskier kind.
+pub(crate) fn matches_preview(preview: &Planned, fresh: &Planned) -> bool {
+    if preview.verdict == Verdict::Blocked || preview.tool != fresh.tool {
+        return false;
+    }
+    match (preview.kind, fresh.kind) {
+        (Some(a), Some(b)) if b.rank() <= a.rank() => {}
+        _ => return false,
+    }
+    let norm = |s: &Option<String>| {
+        s.as_ref().map(|v| {
+            if paths::CASE_INSENSITIVE {
+                fold(v)
+            } else {
+                v.clone()
+            }
+        })
+    };
+    preview.effects.len() == fresh.effects.len()
+        && preview
+            .effects
+            .iter()
+            .zip(&fresh.effects)
+            .all(|(a, b)| norm(&a.from) == norm(&b.from) && norm(&a.to) == norm(&b.to))
+}
