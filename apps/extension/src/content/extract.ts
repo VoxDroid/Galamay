@@ -6,9 +6,111 @@
  * element names; nothing from the page is ever parsed as HTML.
  */
 
+import type { CodeBlockRule, LanguageSource } from '../providers/spec.ts';
+
 const BLOCKS = new Set([
   'P', 'DIV', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'TABLE', 'THEAD', 'TBODY', 'TR', 'FIGURE', 'DETAILS', 'SUMMARY',
 ]);
+
+/** A language tag as it may stand after a fence: a short word, lower case. Anything else is dropped. */
+function cleanLanguage(raw: string): string {
+  const t = raw.trim().toLowerCase();
+  return /^[a-z0-9_+.#-]{1,40}$/.test(t) ? t : '';
+}
+
+function inside(block: Element, selector: string | undefined): Element | null {
+  if (selector === undefined) return block;
+  try {
+    return block.matches(selector) ? block : block.querySelector(selector);
+  } catch {
+    return null;
+  }
+}
+
+function stripRe(source: string | undefined): RegExp | null {
+  if (source === undefined || source === '') return null;
+  try {
+    return new RegExp(source);
+  } catch {
+    return null;
+  }
+}
+
+function languageFrom(block: Element, src: LanguageSource): string {
+  if ('attr' in src) {
+    const v = inside(block, src.selector)?.getAttribute(src.attr) ?? '';
+    const re = stripRe(src.strip);
+    return cleanLanguage(re ? v.replace(re, '') : v);
+  }
+  if ('classPrefix' in src) {
+    const el = inside(block, src.selector);
+    if (!el) return '';
+    for (const cls of Array.from(el.classList)) {
+      if (cls.startsWith(src.classPrefix)) return cleanLanguage(cls.slice(src.classPrefix.length));
+    }
+    return '';
+  }
+  const el = inside(block, src.text);
+  if (!el) return '';
+  const re = stripRe(src.strip);
+  const v = el.textContent;
+  return cleanLanguage(re ? v.replace(re, '') : v);
+}
+
+/** The `top` of a line drawn by a code editor, from its inline style; lines without one keep their order. */
+function lineTop(el: Element): number {
+  const top = (el as HTMLElement).style.top;
+  const n = Number.parseFloat(top);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
+/**
+ * The exact code and language of one code block drawn the way `rule` says.
+ * Null when the block holds no code element, no code attribute and no lines.
+ */
+export function readCodeBlock(block: Element, rule: CodeBlockRule): { code: string; language: string } | null {
+  let code: string | null = null;
+  if (rule.codeAttr) {
+    const v = inside(block, rule.codeAttr.selector)?.getAttribute(rule.codeAttr.name);
+    if (v !== null && v !== undefined) code = v;
+  }
+  if (code === null) {
+    const sels = rule.code !== undefined ? [rule.code] : ['pre > code', 'pre', 'code'];
+    for (const sel of sels) {
+      const el = inside(block, sel);
+      if (el && el !== block) {
+        code = el.textContent;
+        break;
+      }
+      if (el === block && rule.code !== undefined) {
+        code = el.textContent;
+        break;
+      }
+    }
+  }
+  if (code === null && rule.lines !== undefined) {
+    let lines: Element[];
+    try {
+      lines = Array.from(block.querySelectorAll(rule.lines));
+    } catch {
+      lines = [];
+    }
+    if (lines.length > 0) {
+      const ordered = lines
+        .map((el, i) => ({ el, i, top: lineTop(el) }))
+        .sort((a, b) => (Number.isNaN(a.top) || Number.isNaN(b.top) ? a.i - b.i : a.top - b.top || a.i - b.i));
+      code = ordered.map((l) => l.el.textContent.replace(/\u00a0/g, ' ')).join('\n');
+    }
+  }
+  if (code === null) return null;
+  if (rule.trimTrailingNewline && code.endsWith('\n')) code = code.slice(0, -1);
+  let language = '';
+  for (const src of rule.language ?? []) {
+    language = languageFrom(block, src);
+    if (language !== '') break;
+  }
+  return { code, language };
+}
 
 function codeLanguage(pre: Element): string {
   const code = pre.querySelector('code') ?? pre;
@@ -30,9 +132,25 @@ function fence(content: string): string {
   return ticks;
 }
 
-export function toMarkdown(root: Element, ignore?: string): string {
+function matchesSafe(el: Element, sel: string | undefined): boolean {
+  if (sel === undefined || sel === '') return false;
+  try {
+    return el.matches(sel);
+  } catch {
+    return false;
+  }
+}
+
+export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockRule): string {
   const out: string[] = [];
   const blocks: string[] = [];
+
+  const pushBlock = (code: string, language: string): void => {
+    const body = code.endsWith('\n') ? code : `${code}\n`;
+    const f = fence(body);
+    blocks.push(`${f}${language}\n${body}${f}`);
+    out.push(`\n\n\uE000${blocks.length - 1}\uE000\n\n`);
+  };
 
   const walk = (node: Node, listDepth: number): void => {
     if (node.nodeType === 3) {
@@ -42,7 +160,14 @@ export function toMarkdown(root: Element, ignore?: string): string {
     }
     if (node.nodeType !== 1) return;
     const el = node as Element;
-    if (ignore && el.matches(ignore)) return;
+    if (matchesSafe(el, ignore)) return;
+    if (codeRule && matchesSafe(el, codeRule.block)) {
+      const read = readCodeBlock(el, codeRule);
+      if (read !== null) {
+        pushBlock(read.code, read.language);
+        return;
+      }
+    }
     const tag = el.tagName.toUpperCase();
     switch (tag) {
       case 'SCRIPT':
@@ -54,14 +179,9 @@ export function toMarkdown(root: Element, ignore?: string): string {
       case 'BR':
         out.push('\n');
         return;
-      case 'PRE': {
-        let code = (el.querySelector('code') ?? el).textContent;
-        if (!code.endsWith('\n')) code += '\n';
-        const f = fence(code);
-        blocks.push(`${f}${codeLanguage(el)}\n${code}${f}`);
-        out.push(`\n\n\uE000${blocks.length - 1}\uE000\n\n`);
+      case 'PRE':
+        pushBlock((el.querySelector('code') ?? el).textContent, codeLanguage(el));
         return;
-      }
       case 'CODE': {
         const t = el.textContent;
         const f = t.includes('`') ? '``' : '`';
@@ -92,7 +212,7 @@ export function toMarkdown(root: Element, ignore?: string): string {
         return;
       }
       case 'BLOCKQUOTE': {
-        const inner = toMarkdown(el, ignore);
+        const inner = toMarkdown(el, ignore, codeRule);
         out.push(`\n\n${inner.split('\n').map((l) => `> ${l}`).join('\n')}\n\n`);
         return;
       }
@@ -186,7 +306,7 @@ export function toPlainText(root: Element, ignore?: string): string {
   const out: string[] = [];
   const walk = (node: Node): void => {
     if (node.nodeType === 3) out.push(node.nodeValue ?? '');
-    else if (node.nodeType === 1 && !(node as Element).matches(ignore)) node.childNodes.forEach(walk);
+    else if (node.nodeType === 1 && !matchesSafe(node as Element, ignore)) node.childNodes.forEach(walk);
   };
   root.childNodes.forEach(walk);
   return out.join('').trim();

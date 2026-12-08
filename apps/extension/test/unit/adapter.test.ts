@@ -601,11 +601,18 @@ describe('hostile page', () => {
 });
 
 describe('composer kinds', () => {
-  it('writes into a contenteditable composer', async () => {
+  it('writes into a contenteditable composer through the browser text insertion', async () => {
     const editor = document.createElement('div');
     editor.id = 'editor';
     editor.setAttribute('contenteditable', 'true');
     document.body.append(editor);
+    // jsdom has no editing commands: this one inserts into the editor, as a browser does.
+    const exec = vi.fn((cmd: string, _ui?: boolean, value?: string) => {
+      if (cmd === 'insertText') editor.textContent = value ?? '';
+      if (cmd === 'delete') editor.textContent = '';
+      return true;
+    });
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
     const send = $('#send');
     const fresh = send.cloneNode(true);
     send.replaceWith(fresh);
@@ -616,10 +623,37 @@ describe('composer kinds', () => {
     const spec: ProviderSpec = { ...mockProvider, composer: { selector: '#editor', kind: 'contenteditable' } };
     const { a, r } = makeAdapter(spec);
     adapter = a;
+    try {
+      const res = a.send('[galamay] rich editor');
+      await flush();
+      await expect(res).resolves.toEqual({ ok: true });
+      expect(r.expects).toEqual([1]);
+      expect(exec).toHaveBeenCalledWith('insertText', false, '[galamay] rich editor');
+    } finally {
+      Reflect.deleteProperty(document, 'execCommand');
+    }
+  });
+
+  it('an editor that takes no way of inserting: nothing is written behind its back, nothing is sent', async () => {
+    const editor = document.createElement('div');
+    editor.id = 'editor';
+    editor.setAttribute('contenteditable', 'true');
+    document.body.append(editor);
+    let clicks = 0;
+    const send = $('#send');
+    const fresh = send.cloneNode(true);
+    send.replaceWith(fresh);
+    fresh.addEventListener('click', () => clicks++);
+    const spec: ProviderSpec = { ...mockProvider, composer: { selector: '#editor', kind: 'contenteditable' } };
+    const { a, r } = makeAdapter(spec);
+    adapter = a;
     const res = a.send('[galamay] rich editor');
     await flush();
-    await expect(res).resolves.toEqual({ ok: true });
-    expect(r.expects).toEqual([1]);
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(res).resolves.toEqual({ ok: false, error: 'not_inserted' });
+    expect(editor.textContent).toBe('');
+    expect(clicks).toBe(0);
+    expect(r.expects).toEqual([]);
   });
 
   it('writes through input events into an editor that keeps its own model', async () => {

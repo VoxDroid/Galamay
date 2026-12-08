@@ -35,7 +35,10 @@ export type ChipWord = (typeof CHIP_WORDS)[number];
 /**
  * Send failures where the text was certainly not sent. `not_recorded`: the
  * record that keeps a send from being typed twice could not be stored, so
- * nothing was typed. The engine's single
+ * nothing was typed. `not_inserted`: the composer did not take the text as
+ * text and was emptied again. (`pasted_as_attachment` is final: the site
+ * made the text an attachment, which was removed; typing it again would do
+ * the same.) The engine's single
  * retry of the same `(task, seq)` may type these. Every other result
  * (success, `not_sent`, `page_left_during_send` and anything unknown) is
  * final: a repeat gets the same answer and nothing is typed.
@@ -50,7 +53,8 @@ export function notTyped(error: string | undefined): boolean {
     error === 'composer_changed' ||
     error === 'send_button_unavailable' ||
     error === 'tab_not_available' ||
-    error === 'not_recorded'
+    error === 'not_recorded' ||
+    error === 'not_inserted'
   );
 }
 
@@ -60,6 +64,14 @@ const MAX_KEY = 600;
 const MAX_TEXT = 1024 * 1024;
 
 // ---- content script -> background ------------------------------------------
+
+/**
+ * What keeps Galamay from working on a page of a supported site, named for
+ * the side panel: not one of the site's chat pages, a design of the site
+ * Galamay does not support, or a part it works with that is not found.
+ */
+export const PAGE_PROBLEMS = ['off_route', 'design', 'composer', 'messages'] as const;
+export type PageProblem = (typeof PAGE_PROBLEMS)[number];
 
 /**
  * Which conversation a message is about. `chatId` is the provider's own id
@@ -88,8 +100,8 @@ export interface ReplyReport {
 
 export type ContentToBg =
   /** `lost`: messages this page could not keep for the worker since its last hello. */
-  | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number } & Conv)
-  | ({ k: 'state'; state: AdapterState } & Conv)
+  | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number; problems?: PageProblem[] } & Conv)
+  | ({ k: 'state'; state: AdapterState; problems?: PageProblem[] } & Conv)
   | ({ k: 'user_message'; text: string; turn: number } & Conv)
   | ({ k: 'expect'; turn: number } & Conv)
   | ({ k: 'assistant_done' } & ReplyReport & Conv)
@@ -259,6 +271,8 @@ export interface TabView {
   providerName: string;
   state: AdapterState;
   live: boolean;
+  /** What keeps Galamay from working on the page, when anything does. */
+  problems: PageProblem[];
 }
 
 export interface Snapshot {
@@ -297,6 +311,18 @@ const isState = (x: unknown): x is AdapterState => typeof x === 'string' && (ADA
 const isTask = (x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 256;
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
 
+/** Page problems from a content script: absent is none; anything not on the list makes the message invalid. */
+function problemList(x: unknown): PageProblem[] | null {
+  if (x === undefined) return [];
+  if (!Array.isArray(x) || x.length > PAGE_PROBLEMS.length) return null;
+  const out: PageProblem[] = [];
+  for (const p of x as unknown[]) {
+    if (typeof p !== 'string' || !(PAGE_PROBLEMS as readonly string[]).includes(p)) return null;
+    if (!out.includes(p as PageProblem)) out.push(p as PageProblem);
+  }
+  return out;
+}
+
 /** A session token: random, and already in the form of a wire `chat` value. */
 export const SESSION_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
@@ -318,11 +344,14 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       if (!inflight.every((key) => isStr(key, MAX_KEY))) return null;
       const lost = x['lost'] === undefined ? 0 : x['lost'];
       if (!isCount(lost)) return null;
-      return { k: 'hello', ...c, state: x['state'], inflight: inflight.slice(), lost };
+      const problems = problemList(x['problems']);
+      if (problems === null) return null;
+      return { k: 'hello', ...c, state: x['state'], inflight: inflight.slice(), lost, problems };
     }
     case 'state': {
       const c = conv(x);
-      return c && isState(x['state']) ? { k: 'state', ...c, state: x['state'] } : null;
+      const problems = problemList(x['problems']);
+      return c && isState(x['state']) && problems !== null ? { k: 'state', ...c, state: x['state'], problems } : null;
     }
     case 'user_message': {
       const c = conv(x);

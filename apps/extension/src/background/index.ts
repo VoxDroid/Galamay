@@ -333,6 +333,7 @@ function snapshot(): Snapshot {
       providerName: providerName(t.provider),
       state: t.state,
       live: t.live,
+      problems: t.live ? (t.problems ?? []) : [],
     })),
     tasks: latestTasks(),
     lastError,
@@ -809,6 +810,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     }
     t.live = true;
     t.state = m.state;
+    t.problems = m.problems ?? [];
     follow(t, m);
     // After a worker restart: sends this page is neither typing nor reporting were lost with an earlier page.
     pageLeft(tab, new Set(m.inflight));
@@ -845,6 +847,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
   switch (m.k) {
     case 'state':
       t.state = m.state;
+      t.problems = m.problems ?? [];
       follow(t, m);
       announce(t);
       break;

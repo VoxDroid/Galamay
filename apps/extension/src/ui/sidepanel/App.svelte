@@ -3,7 +3,7 @@
   import type { CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
   import type { BgToPanel, Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, noticeAlertKind, plural } from '../lib/text.ts';
+  import { adapterStateText, noticeAlertKind, pageProblemText, plural } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
@@ -146,6 +146,9 @@
         <span class="strong">{tabInfo.providerName}</span>
         <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
       </p>
+      {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
+        <p class="sm" data-testid="page-problem">{pageProblemText(tabInfo.problems)}</p>
+      {/if}
       {#if task}
         {#key withPathStyle(snapshot.pathStyle)}
           <TaskPanel {task} {connected} session={snapshot.session} {decide} {stop} {undo} />

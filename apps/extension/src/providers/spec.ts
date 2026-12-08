@@ -5,6 +5,10 @@
  * Only add a provider whose selectors have been checked against the real
  * site. Unverified selectors are worse than none: they make the adapter send
  * into the wrong element or miss the end of a reply.
+ *
+ * Every field past the first block is optional, and leaving it out keeps the
+ * behaviour the mock chat has always had. Regular expressions are strings so
+ * the object stays plain data; one that does not compile counts as absent.
  */
 export interface ProviderSpec {
   /** Short stable id sent to the engine in `chat_ready.provider`. */
@@ -19,14 +23,31 @@ export interface ProviderSpec {
   /** Exact origins the content script and background accept at run time. */
   origins: string[];
   /**
+   * Regular expression applied to `pathname`: the pages of the site where
+   * Galamay works. Elsewhere on the site (a library, settings, an image
+   * tool) the content script reads nothing, sends nothing and reports the
+   * page as not a chat. Absent: every page of the origins.
+   */
+  paths?: string;
+  /**
    * Regular expression applied to `pathname + search + hash`. The first
-   * capture group is the chat id. No match means a new chat without an id yet.
+   * capture group is the chat id. No match means a new chat without an id
+   * yet. A temporary id that a site shows before the real one (for example
+   * `local-...` or a `pa` prefix) must not match: the adapter then sees one
+   * conversation that gets its id, not two. Query parameters that change per
+   * reply (for example `?rid=`) must stay outside the capture group.
    */
   chatIdPattern?: string;
-  composer: { selector: string; kind: 'textarea' | 'contenteditable' };
+  composer: ComposerSpec;
   sendButton: string;
   /** Present and visible while the provider is writing a reply. */
   stopButton: string;
+  /**
+   * Regular expression on the text of `stopButton`. Set when the site uses
+   * one control for both send and stop (it reads "Run" or "Stop"): the
+   * control counts as the stop button only while its text matches.
+   */
+  stopText?: string;
   messageList: string;
   userMessage: string;
   assistantMessage: string;
@@ -38,21 +59,98 @@ export interface ProviderSpec {
    * and position relative to the messages already seen.
    */
   messageId?: string;
+  /** Where `messageId` sits when not on the message element itself: a selector inside the message. */
+  messageIdFrom?: string;
+  /**
+   * Regular expression for ids the site gives a message for a moment before
+   * its real one (for example ids starting with "assistant"). Such an id
+   * counts as no id.
+   */
+  messageIdTemporary?: string;
+  /**
+   * Where the exact text of a user message is, when the element shows more
+   * (or less) than what was sent: a selector inside the user message, and a
+   * regular expression removed from the start of that text (for example a
+   * hidden label that reads "You said ").
+   */
+  userText?: { selector: string; strip?: string };
+  /**
+   * How a sent message is recognised on the page as the text that was typed.
+   * `spacing` (default): the same text once all white space is removed.
+   * `letters`: the same letters and digits in the same order, for sites that
+   * render a user message as markdown (punctuation such as `*`, `_`, `#` and
+   * backticks may vanish). Used only for text Galamay or the user sent from
+   * this page a moment ago, never to read anything else.
+   */
+  ownTextMatch?: 'spacing' | 'letters';
+  /**
+   * The key that sends from the composer. `enter` (default): Enter without
+   * Shift or Alt. `mod-enter`: Ctrl+Enter (Cmd+Enter on a Mac); plain Enter is
+   * a new line there and is never treated as a send.
+   */
+  sendKey?: 'enter' | 'mod-enter';
   /** Inside an assistant message: the element that holds the reply text. Defaults to the message. */
   assistantContent?: string;
-  /** Inside an assistant message: appears once the reply is finished (for example the copy button). */
+  /**
+   * Inside an assistant message: the element that holds the text while it is
+   * being written, for sites that replace it with a new element (matched by
+   * `assistantContent`) once the reply is finished. Used only while
+   * `assistantContent` is not there.
+   */
+  streamingContent?: string;
+  /**
+   * Appears once the reply is finished (for example the copy button). Looked
+   * for on and inside the reply, or inside `replyDoneScope` when set.
+   */
   replyDone?: string;
+  /** A selector for an ancestor of the reply (the turn wrapper) in which `replyDone` is looked for. */
+  replyDoneScope?: string;
+  /**
+   * `replyDone` alone does not end the reply: the site shows it while the
+   * text is still being written out. The reply ends once the marker is there,
+   * the stop button is gone, and the text has not changed for `settleMs`.
+   */
+  settleAfterDone?: boolean;
   /** Anywhere on the page or in the last reply: the reply was cut off or stopped. */
   replyCutOff?: string;
-  /** Elements inside a reply that are not part of its text (buttons, toolbars). */
+  /** Elements inside a reply that are not part of its text (buttons, toolbars, thinking cards, headers). */
   replyIgnore?: string;
+  /** How fenced code blocks are drawn on this site, so they are read back exactly. */
+  codeBlock?: CodeBlockRule;
   newChatButton?: string;
+  /**
+   * Attributes whose changes the adapter watches, on top of its own list
+   * (hidden, disabled, aria-disabled, class, style, data-state, data-stopped).
+   * Needed when a site marks the end of a reply only by an attribute.
+   */
+  observe?: string[];
+  /**
+   * Visibility also requires a box with a size: a stop button the site
+   * keeps in the page at zero size, or inside a collapsed container, does
+   * not count as shown.
+   */
+  strictVisibility?: boolean;
+  /**
+   * States of the page. Each is a selector that, when visible, puts the page
+   * in that state. Galamay only reports them; it never clicks or answers
+   * anything on them.
+   */
   states: {
     signedOut?: string;
     captcha?: string;
     messageCap?: string;
     needsUser?: string;
     error?: string;
+    /** Regular expression on `pathname + search`: a bot check page (for example `/sorry/`). */
+    captchaUrl?: string;
+    /** Regular expression on `pathname + search`: a sign-in page of the site. */
+    signedOutUrl?: string;
+    /**
+     * A design of the site Galamay does not support (yet): when visible, the
+     * page is reported as one Galamay cannot read, by name, instead of
+     * being read with selectors that do not fit it.
+     */
+    unsupported?: string;
   };
   /** How to read a reply: convert rendered HTML back to markdown, or take the plain text. */
   extract: 'markdown' | 'text';
@@ -62,7 +160,92 @@ export interface ProviderSpec {
   stallMs: number;
 }
 
+/**
+ * One way of putting text into the composer.
+ *
+ * - `value`: a textarea's value, then an `input` event (React, Angular, Vue
+ *   forms follow it).
+ * - `execCommand`: the browser's own text insertion. ProseMirror and Tiptap
+ *   take it, line breaks included. Lexical loses line breaks with it.
+ * - `beforeinput`: an `insertText` input event. Lexical takes it; ProseMirror
+ *   ignores it.
+ * - `paste`: a paste event with the text as `text/plain`. Many sites turn a
+ *   long paste into an attachment, so it is limited by `maxChars` and
+ *   `maxBytes` (UTF-8): longer text skips this way.
+ * - `lines`: the browser's text insertion one line at a time, with a new
+ *   paragraph between lines, for editors that drop line breaks in one
+ *   insertion (Quill).
+ */
+export type Insertion =
+  | { via: 'value' }
+  | { via: 'execCommand' }
+  | { via: 'beforeinput' }
+  | { via: 'paste'; maxChars?: number; maxBytes?: number }
+  | { via: 'lines' };
+
+export interface ComposerSpec {
+  selector: string;
+  kind: 'textarea' | 'contenteditable';
+  /**
+   * The ways text is put in, tried in order until the composer reads back
+   * exactly the text. Default: `value` for a textarea; `execCommand`, then
+   * `beforeinput`, for a rich editor. Never a paste unless listed here.
+   */
+  insert?: Insertion[];
+  /**
+   * Shown when the site turned inserted text into an attachment (a pasted
+   * text chip, a file card) instead of text. When it appears, the text is
+   * not sent.
+   */
+  attachment?: string;
+  /** The control that removes such an attachment again. */
+  attachmentRemove?: string;
+}
+
+/**
+ * How a site draws a fenced code block. Only what is needed to get the
+ * exact text and, where the site keeps it, the language tag. A lost
+ * language tag is acceptable; a lost byte of the code is not.
+ */
+export interface CodeBlockRule {
+  /** The element of one code block inside a reply. Its header and buttons are never part of the text. */
+  block: string;
+  /** Inside the block: the element whose text is the code. Default `pre > code`, else `pre`, else `code`. */
+  code?: string;
+  /** An attribute that holds the exact code, preferred when present: a selector inside the block (or the block) and the attribute's name. */
+  codeAttr?: { selector?: string; name: string };
+  /**
+   * Inside the block: one element per line, for editors that draw the code
+   * themselves (CodeMirror, Monaco). Used when no `code` element is there.
+   * Lines are put in order by their `top` style and joined with line
+   * breaks; no-break spaces become spaces.
+   */
+  lines?: string;
+  /** Where the language tag is, tried in order. */
+  language?: LanguageSource[];
+  /** The site's code text always ends with one extra line break: remove it. */
+  trimTrailingNewline?: boolean;
+}
+
+export type LanguageSource =
+  /** An attribute of the block, or of `selector` inside it. */
+  | { attr: string; selector?: string; strip?: string }
+  /** A class with this prefix on the block, or on `selector` inside it (for example `language-`). */
+  | { classPrefix: string; selector?: string }
+  /** The text of an element inside the block (a display label), with `strip` removed. */
+  | { text: string; strip?: string };
+
 /** Finds the provider for an origin, or null. */
 export function providerForOrigin(providers: readonly ProviderSpec[], origin: string): ProviderSpec | null {
   return providers.find((p) => p.origins.includes(origin)) ?? null;
+}
+
+/** A regular expression from a spec string, or null when absent or not valid. */
+export function specRegExp(source: string | undefined, flags = ''): RegExp | null {
+  if (source === undefined || source === '') return null;
+  try {
+    return new RegExp(source, flags);
+  } catch {
+    return null;
+  }
 }

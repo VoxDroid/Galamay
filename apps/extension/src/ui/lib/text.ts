@@ -3,7 +3,7 @@ import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
-import type { NoticeKind, SentAnswer, Withdrawn } from '../../shared/internal.ts';
+import type { NoticeKind, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
 
 /**
@@ -134,6 +134,20 @@ export function adapterStateText(s: AdapterState): string {
     case 'error':
       return 'Galamay cannot read this chat page';
   }
+}
+
+/**
+ * What keeps Galamay from working on a page of a supported site, in plain
+ * words. Null when nothing does.
+ */
+export function pageProblemText(problems: readonly PageProblem[]): string | null {
+  if (problems.includes('off_route')) return 'Not a chat page of this site. Open a chat to use Galamay here.';
+  if (problems.includes('design')) return 'This version of the chat page is not supported yet, so Galamay does nothing on it.';
+  const parts: string[] = [];
+  if (problems.includes('composer')) parts.push('the message box');
+  if (problems.includes('messages')) parts.push('the list of messages');
+  if (parts.length === 0) return null;
+  return `Galamay cannot find ${parts.join(' or ')} on this page. The site may have changed; Galamay does nothing here until it is updated.`;
 }
 
 export function taskStateText(s: TaskState | null): string {

@@ -39,8 +39,8 @@ function run(spec: ProviderSpec): void {
   const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH) });
 
   const adapter = new ChatAdapter(spec, window, {
-    onState: (state) => post({ k: 'state', ...adapter.conv(), state }),
-    onChatChanged: () => post({ k: 'state', ...adapter.conv(), state: adapter.state() }),
+    onState: (state) => post({ k: 'state', ...adapter.conv(), state, problems: adapter.problems() }),
+    onChatChanged: () => post({ k: 'state', ...adapter.conv(), state: adapter.state(), problems: adapter.problems() }),
     onUserMessage: (text, turn) => post({ k: 'user_message', ...adapter.conv(), text, turn }),
     onExpect: (turn) => post({ k: 'expect', ...adapter.conv(), turn }),
     // A reply over the limit is not carried further than this page: only its length is.
@@ -164,7 +164,14 @@ function run(spec: ProviderSpec): void {
       scheduleConnect();
     });
     try {
-      p.postMessage({ k: 'hello', ...adapter.conv(), state: adapter.state(), inflight: inflight(), lost } satisfies ContentToBg);
+      p.postMessage({
+        k: 'hello',
+        ...adapter.conv(),
+        state: adapter.state(),
+        problems: adapter.problems(),
+        inflight: inflight(),
+        lost,
+      } satisfies ContentToBg);
       lost = 0;
       while (outbox.length > 0 && port === p) {
         const m = outbox.shift();

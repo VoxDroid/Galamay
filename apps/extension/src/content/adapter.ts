@@ -27,7 +27,7 @@
  * Its turn number is fixed when it is asked for and never counted again.
  */
 import type { AdapterState } from '../shared/protocol.ts';
-import type { ProviderSpec } from '../providers/spec.ts';
+import { specRegExp, type Insertion, type ProviderSpec } from '../providers/spec.ts';
 import { readEditable, toMarkdown, toPlainText } from './extract.ts';
 import {
   InstructionGate,
@@ -36,7 +36,7 @@ import {
   stripInstructions,
   type DeliveryRecord,
 } from './instructions.ts';
-import { INSTRUCTIONS_START, chatKey, newSession, type Conv } from '../shared/internal.ts';
+import { INSTRUCTIONS_START, chatKey, newSession, type Conv, type PageProblem } from '../shared/internal.ts';
 
 export interface Reply {
   turn: number;
@@ -87,6 +87,22 @@ function compact(s: string): string {
   return s.replace(/\s+/g, '');
 }
 
+/** Only the letters and digits of a text, for sites that draw a sent message as markdown. */
+function lettersOnly(s: string): string {
+  return s.normalize('NFC').replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/** Length of a text in UTF-8 bytes. */
+function utf8Bytes(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
+/** How a text put into the composer came out. */
+type WriteResult = 'ok' | 'not_inserted' | 'attachment';
+
+/** Attributes whose changes are always watched. */
+const OBSERVED = ['hidden', 'disabled', 'aria-disabled', 'class', 'style', 'data-state', 'data-stopped'];
+
 /**
  * Text Galamay typed for one send. It stays recognisable as Galamay's own
  * from the moment it is typed until it is seen sent, by whatever route
@@ -126,11 +142,20 @@ export class ChatAdapter {
   private readonly doc: Document;
   private readonly hooks: AdapterHooks;
   private readonly chatRe: RegExp | null;
+  private readonly pathsRe: RegExp | null;
+  private readonly stopTextRe: RegExp | null;
+  private readonly tempIdRe: RegExp | null;
+  private readonly userStripRe: RegExp | null;
+  private readonly captchaUrlRe: RegExp | null;
+  private readonly signedOutUrlRe: RegExp | null;
   private readonly trusted: (e: Event) => boolean;
 
   private observer: MutationObserver | null = null;
   private started = false;
   private lastState: AdapterState | null = null;
+  private lastProblems = '';
+  /** Whether the page shown last was one of the site's chat pages (`paths`). */
+  private lastOnRoute = true;
   private lastChatId: string | null = null;
   /** User messages already seen: never new again, wherever the page puts them. */
   private readonly seenUsers = new WeakSet<Element>();
@@ -179,7 +204,13 @@ export class ChatAdapter {
     this.win = win;
     this.doc = win.document;
     this.hooks = hooks;
-    this.chatRe = spec.chatIdPattern ? new RegExp(spec.chatIdPattern) : null;
+    this.chatRe = specRegExp(spec.chatIdPattern);
+    this.pathsRe = specRegExp(spec.paths);
+    this.stopTextRe = specRegExp(spec.stopText);
+    this.tempIdRe = specRegExp(spec.messageIdTemporary);
+    this.userStripRe = specRegExp(spec.userText?.strip);
+    this.captchaUrlRe = specRegExp(spec.states.captchaUrl);
+    this.signedOutUrlRe = specRegExp(spec.states.signedOutUrl);
   }
 
   // ---- lifecycle ---------------------------------------------------------
@@ -188,6 +219,7 @@ export class ChatAdapter {
     if (this.started) return;
     this.started = true;
     this.lastChatId = this.chatId();
+    this.lastOnRoute = this.onRoute();
     this.markAllSeen();
     // Capture phase on the window: runs before the page's own handlers on
     // the composer and the send button.
@@ -201,7 +233,7 @@ export class ChatAdapter {
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['hidden', 'disabled', 'aria-disabled', 'class', 'style', 'data-state', 'data-stopped'],
+      attributeFilter: [...new Set([...OBSERVED, ...(this.spec.observe ?? [])])],
     });
     this.evaluate();
   }
@@ -274,17 +306,41 @@ export class ChatAdapter {
     return id && id.length <= 256 ? id : null;
   }
 
+  /** Whether the page shown is one of the site's chat pages (the spec's `paths`). */
+  onRoute(): boolean {
+    return this.pathsRe === null || this.pathsRe.test(this.win.location.pathname);
+  }
+
   state(): AdapterState {
+    if (!this.onRoute()) return 'error';
     const s = this.spec.states;
-    if (s.captcha && this.visible(this.one(s.captcha))) return 'captcha';
-    if (s.signedOut && this.visible(this.one(s.signedOut))) return 'signed_out';
+    const loc = `${this.win.location.pathname}${this.win.location.search}`;
+    if (this.captchaUrlRe?.test(loc) || (s.captcha && this.visible(this.one(s.captcha)))) return 'captcha';
+    if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut)))) return 'signed_out';
     if (s.messageCap && this.visible(this.one(s.messageCap))) return 'message_cap';
     if (this.stalled || (s.needsUser && this.visible(this.one(s.needsUser)))) return 'needs_user';
     if (s.error && this.visible(this.one(s.error))) return 'error';
-    // Health check: without a composer and a message list the adapter cannot work.
-    if (!this.one(this.spec.composer.selector) || !this.one(this.spec.messageList)) return 'error';
+    // Health check: without the parts it works with, the adapter cannot work.
+    if (this.problems().length > 0) return 'error';
     if (this.generating() || this.expect !== null) return 'busy';
     return 'ready';
+  }
+
+  /**
+   * What keeps Galamay from working on this page, by name, for the side
+   * panel: not a chat page of the site, a design of the site it does not
+   * support, or a part it works with that is not found (the site changed).
+   * The message list counts only where a conversation is shown: a new chat
+   * page may have none until the first message.
+   */
+  problems(): PageProblem[] {
+    if (!this.onRoute()) return ['off_route'];
+    const unsupported = this.spec.states.unsupported;
+    if (unsupported && this.visible(this.one(unsupported))) return ['design'];
+    const out: PageProblem[] = [];
+    if (!this.one(this.spec.composer.selector)) out.push('composer');
+    if (!this.one(this.spec.messageList) && (this.chatId() !== null || this.expect !== null)) out.push('messages');
+    return out;
   }
 
   // ---- actions -------------------------------------------------------------
@@ -301,8 +357,8 @@ export class ChatAdapter {
 
   /** Presses the provider's stop button if a reply is being written. */
   stop(): boolean {
-    const btn = this.one(this.spec.stopButton);
-    if (!this.visible(btn) || !(btn instanceof this.win.HTMLElement)) return false;
+    const btn = this.stopEl();
+    if (!(btn instanceof this.win.HTMLElement)) return false;
     this.stoppedByUs = true;
     btn.click();
     return true;
@@ -338,11 +394,24 @@ export class ChatAdapter {
     }
   }
 
+  private within(root: Element, sel: string): Element | null {
+    try {
+      return root.matches(sel) ? root : root.querySelector(sel);
+    } catch {
+      return null;
+    }
+  }
+
   private visible(el: Element | null): boolean {
     if (!el || !el.isConnected) return false;
     if (el.closest('[hidden]') || el.closest('[aria-hidden="true"]')) return false;
     const style = this.win.getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden';
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (this.spec.strictVisibility) {
+      const box = el.getBoundingClientRect();
+      if (box.width <= 0 || box.height <= 0) return false;
+    }
+    return true;
   }
 
   private enabled(el: Element | null): el is HTMLElement {
@@ -351,13 +420,31 @@ export class ChatAdapter {
     return el.getAttribute('aria-disabled') !== 'true';
   }
 
+  /** The stop control while it is shown (and, where the spec says so, while its text says stop). */
+  private stopEl(): Element | null {
+    for (const el of this.all(this.spec.stopButton)) {
+      if (!this.visible(el)) continue;
+      if (this.stopTextRe !== null && !this.stopTextRe.test(el.textContent)) continue;
+      return el;
+    }
+    return null;
+  }
+
+  /** The send control; never the same control while it is the stop button. */
+  private sendEl(): Element | null {
+    const el = this.one(this.spec.sendButton);
+    if (el !== null && this.stopTextRe !== null && this.stopTextRe.test(el.textContent)) return null;
+    return el;
+  }
+
   private generating(): boolean {
-    return this.visible(this.one(this.spec.stopButton));
+    return this.stopEl() !== null;
   }
 
   private readComposer(el: Element): string {
     if (el instanceof this.win.HTMLTextAreaElement || el instanceof this.win.HTMLInputElement) return el.value;
-    return readEditable(el);
+    // Editors write runs of spaces as no-break spaces.
+    return readEditable(el).replace(/\u00a0/g, ' ');
   }
 
   /** A rich editor (contenteditable). Checked by attribute as well, for engines without isContentEditable. */
@@ -368,76 +455,181 @@ export class ChatAdapter {
     );
   }
 
-  /** The composer now holds exactly `text` (up to surrounding whitespace). */
+  /** The composer now holds exactly `text` (up to surrounding whitespace and no-break spaces). */
   private composerHolds(text: string): boolean {
     const el = this.one(this.spec.composer.selector);
-    return el !== null && normalize(this.readComposer(el)) === normalize(text);
+    if (el === null) return false;
+    const want = this.editable(el) ? text.replace(/\u00a0/g, ' ') : text;
+    return normalize(this.readComposer(el)) === normalize(want);
   }
 
-  /**
-   * Replaces everything in the composer with `text` (empty text clears it).
-   *
-   * Rich editors (ProseMirror, Lexical and the like) keep their own model and
-   * ignore DOM changes they did not make, so the text goes in through input
-   * events they listen to, in this order, stopping at the first one the page
-   * takes: a paste with the text as `text/plain`, then a `beforeinput`, then
-   * `execCommand`, and only as a last resort a direct DOM write. When the
-   * page takes an event, its editor may apply the change a moment later, so
-   * this waits for it instead of trying the next way (that could type twice).
-   */
-  private async writeComposer(el: Element, text: string): Promise<void> {
+  private composerEmpty(): boolean {
+    const el = this.one(this.spec.composer.selector);
+    return el !== null && this.readComposer(el).trim() === '';
+  }
+
+  /** The site turned inserted text into an attachment (a pasted text chip, a file card). */
+  private attachmentShown(): boolean {
+    const sel = this.spec.composer.attachment;
+    return sel !== undefined && this.all(sel).some((el) => this.visible(el));
+  }
+
+  /** Removes attachments the site made of inserted text, with the site's own remove control. */
+  private async removeAttachments(): Promise<void> {
+    const sel = this.spec.composer.attachmentRemove;
+    if (sel === undefined) return;
+    for (const btn of this.all(sel).slice(0, 5)) {
+      if (btn instanceof this.win.HTMLElement) btn.click();
+    }
+    await this.waitFor(() => !this.attachmentShown(), 1000);
+  }
+
+  /** The ways text goes into this composer, in order. Never a paste unless the spec lists it. */
+  private insertions(el: Element): Insertion[] {
+    const listed = this.spec.composer.insert;
+    if (listed !== undefined && listed.length > 0) return listed;
+    if (el instanceof this.win.HTMLTextAreaElement || el instanceof this.win.HTMLInputElement) return [{ via: 'value' }];
+    return [{ via: 'execCommand' }, { via: 'beforeinput' }];
+  }
+
+  private fits(way: Insertion, text: string): boolean {
+    if (way.via !== 'paste') return true;
+    if (way.maxChars !== undefined && text.length > way.maxChars) return false;
+    if (way.maxBytes !== undefined && utf8Bytes(text) > way.maxBytes) return false;
+    return true;
+  }
+
+  private selectAll(el: Element): void {
+    const sel = this.win.getSelection();
+    if (!sel) return;
+    const range = this.doc.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  /** The browser's own editing command; false when the engine has none or it did nothing. */
+  private exec(command: string, value?: string): boolean {
+    const exec: unknown = Reflect.get(this.doc, 'execCommand');
+    if (typeof exec !== 'function') return false;
+    try {
+      return Reflect.apply(exec, this.doc, value === undefined ? [command, false] : [command, false, value]) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private setValue(el: HTMLTextAreaElement | HTMLInputElement, text: string): void {
+    el.focus();
+    // The element's own setter: a page that wrapped `value` on the element does not see the change as its own.
+    const proto = el instanceof this.win.HTMLTextAreaElement ? this.win.HTMLTextAreaElement.prototype : this.win.HTMLInputElement.prototype;
+    if (!Reflect.set(proto, 'value', text, el)) el.value = text;
+    el.dispatchEvent(new this.win.Event('input', { bubbles: true }));
+    el.dispatchEvent(new this.win.Event('change', { bubbles: true }));
+  }
+
+  /** Empties the composer through the ways its editor takes. True when it reads empty afterwards. */
+  private async clearComposer(): Promise<boolean> {
+    const el = this.one(this.spec.composer.selector);
+    if (el === null) return false;
+    if (this.readComposer(el).trim() === '') return true;
     if (el instanceof this.win.HTMLTextAreaElement || el instanceof this.win.HTMLInputElement) {
-      el.focus();
-      el.value = text;
-      el.dispatchEvent(new this.win.Event('input', { bubbles: true }));
-      el.dispatchEvent(new this.win.Event('change', { bubbles: true }));
+      this.setValue(el, '');
+      return this.composerEmpty();
+    }
+    if (!this.editable(el)) return false;
+    el.focus();
+    this.selectAll(el);
+    this.exec('delete');
+    if (this.composerEmpty()) return true;
+    // Editors that take only input events (Lexical); the selection may need a moment to reach their model.
+    for (let i = 0; i < 2; i++) {
+      this.selectAll(el);
+      el.dispatchEvent(new this.win.InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
+      if (await this.waitFor(() => this.composerEmpty(), 300)) return true;
+    }
+    return this.composerEmpty();
+  }
+
+  /** One way of putting `text` in place of everything in the composer. */
+  private async insertBy(way: Insertion, el: Element, text: string): Promise<void> {
+    if (way.via === 'value') {
+      if (el instanceof this.win.HTMLTextAreaElement || el instanceof this.win.HTMLInputElement) this.setValue(el, text);
       return;
     }
     if (!this.editable(el)) return;
     el.focus();
-    const selectAll = (): void => {
-      const sel = this.win.getSelection();
-      if (!sel) return;
-      const range = this.doc.createRange();
-      range.selectNodeContents(el);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    };
-    const taken = async (ev: Event): Promise<boolean> => {
-      selectAll();
-      el.dispatchEvent(ev);
-      if (!ev.defaultPrevented) return false;
-      await this.waitFor(() => this.composerHolds(text), 1000);
-      return true;
-    };
-
-    // Some engines (and jsdom) have neither.
-    if (text !== '' && 'DataTransfer' in this.win && 'ClipboardEvent' in this.win) {
-      const data = new this.win.DataTransfer();
-      data.setData('text/plain', text);
-      if (await taken(new this.win.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))) return;
-    }
-    const inputType = text === '' ? 'deleteContentBackward' : 'insertText';
-    const before = new this.win.InputEvent('beforeinput', {
-      inputType,
-      data: text === '' ? null : text,
-      bubbles: true,
-      cancelable: true,
-    });
-    if (await taken(before)) return;
-
-    selectAll();
-    const exec: unknown = Reflect.get(this.doc, 'execCommand');
-    try {
-      if (typeof exec === 'function') {
-        Reflect.apply(exec, this.doc, text === '' ? ['delete', false] : ['insertText', false, text]);
+    this.selectAll(el);
+    switch (way.via) {
+      case 'execCommand':
+        this.exec('insertText', text);
+        return;
+      case 'lines': {
+        this.exec('delete');
+        text.split('\n').forEach((line, i) => {
+          if (i > 0) this.exec('insertParagraph');
+          if (line !== '') this.exec('insertText', line);
+        });
+        return;
       }
-    } catch {
-      // fall back below
+      case 'beforeinput': {
+        const ev = new this.win.InputEvent('beforeinput', { inputType: 'insertText', data: text, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+        // The editor applies a change it took a moment later.
+        if (ev.defaultPrevented) await this.waitFor(() => this.composerHolds(text) || this.attachmentShown(), 1000);
+        return;
+      }
+      case 'paste': {
+        if (!('DataTransfer' in this.win) || !('ClipboardEvent' in this.win)) return;
+        const data = new this.win.DataTransfer();
+        data.setData('text/plain', text);
+        const ev = new this.win.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+        if (ev.defaultPrevented) await this.waitFor(() => this.composerHolds(text) || this.attachmentShown(), 1000);
+        return;
+      }
     }
-    if (this.composerHolds(text)) return;
-    el.textContent = text;
-    el.dispatchEvent(new this.win.InputEvent('input', { bubbles: true, inputType, data: text }));
+  }
+
+  /**
+   * Puts `text` in place of everything in the composer, through the ways
+   * the spec lists, in order, until the composer reads back exactly `text`.
+   * A way that changed the composer without getting the text in is undone
+   * before the next one. When the site turns the text into an attachment, the
+   * attachment is removed and nothing more is tried. When no way gets the
+   * text in, the composer is put back as it was (empty for Galamay's own
+   * sends) and nothing is sent.
+   */
+  private async writeComposer(el: Element, text: string): Promise<WriteResult> {
+    const before = this.readComposer(el);
+    const result = await this.tryWays(el, text);
+    if (result === 'ok') return result;
+    if (before.trim() !== '' && !this.composerHolds(before)) {
+      // What the user had typed goes back, if any way takes it.
+      const now = this.one(this.spec.composer.selector);
+      if (now !== null) await this.tryWays(now, before);
+    }
+    return result;
+  }
+
+  private async tryWays(el: Element, text: string): Promise<WriteResult> {
+    const start = this.readComposer(el);
+    for (const way of this.insertions(el)) {
+      if (!this.fits(way, text)) continue;
+      const target = this.one(this.spec.composer.selector) ?? el;
+      await this.insertBy(way, target, text);
+      if (this.attachmentShown()) {
+        await this.removeAttachments();
+        await this.clearComposer();
+        return 'attachment';
+      }
+      if (this.composerHolds(text)) return 'ok';
+      // Not in as text. Anything this way left behind goes before the next way is tried.
+      const now = this.one(this.spec.composer.selector);
+      if (now !== null && normalize(this.readComposer(now)) !== normalize(start) && !(await this.clearComposer())) break;
+    }
+    await this.clearComposer();
+    return 'not_inserted';
   }
 
   /**
@@ -466,7 +658,8 @@ export class ChatAdapter {
     if (state !== 'ready') return { ok: false, error: `provider_${state}` };
     const composer = this.one(this.spec.composer.selector);
     if (!composer) return { ok: false, error: 'composer_not_found' };
-    if (this.readComposer(composer).trim() !== '') return { ok: false, error: 'composer_not_empty' };
+    // An attachment waiting in the composer would go out with the text.
+    if (this.readComposer(composer).trim() !== '' || this.attachmentShown()) return { ok: false, error: 'composer_not_empty' };
 
     // From here on the text is Galamay's own, whichever way it goes out.
     const own: OwnText = { key, text, sent: false, until: Number.POSITIVE_INFINITY };
@@ -481,10 +674,18 @@ export class ChatAdapter {
       return { ok: false, error: 'not_sent' };
     };
 
-    await this.writeComposer(composer, text);
-    const canSend = await this.waitFor(() => own.sent || this.enabled(this.one(this.spec.sendButton)), 3000);
+    // Read through a function: the page may mark it sent while this waits, which narrowing does not see.
+    const isSent = (): boolean => own.sent;
+    const written = await this.writeComposer(composer, text);
+    if (isSent()) return { ok: true };
+    if (written !== 'ok') {
+      // The text did not arrive as text; the composer was emptied again and nothing went out.
+      forget();
+      return { ok: false, error: written === 'attachment' ? 'pasted_as_attachment' : 'not_inserted' };
+    }
+    const canSend = await this.waitFor(() => isSent() || this.enabled(this.sendEl()), 3000);
     // Sent meanwhile (the user pressed Enter on it): that is this send, and it went out once.
-    if (own.sent) return { ok: true };
+    if (isSent()) return { ok: true };
     const now = this.one(this.spec.composer.selector);
     const holds = now !== null && normalize(this.readComposer(now)) === normalize(text);
     if (!holds) {
@@ -496,9 +697,9 @@ export class ChatAdapter {
       // The composer emptied: the page may be sending it. Only seeing it sent counts.
       return (await this.waitFor(() => own.sent, 10_000)) ? { ok: true } : notSent();
     }
-    const btn = this.one(this.spec.sendButton);
+    const btn = this.sendEl();
     if (!canSend || !this.enabled(btn)) {
-      await this.writeComposer(now, '');
+      await this.clearComposer();
       forget();
       return { ok: false, error: 'send_button_unavailable' };
     }
@@ -519,23 +720,49 @@ export class ChatAdapter {
   /** Galamay's own text that has not been seen sent yet and reads exactly as `text`. */
   private ownText(text: string): OwnText | null {
     const n = normalize(text);
-    const c = compact(text);
+    const c = this.textKey(text);
     const now = Date.now();
-    return this.ownTexts.find((o) => !o.sent && o.until >= now && (normalize(o.text) === n || compact(o.text) === c)) ?? null;
+    return this.ownTexts.find((o) => !o.sent && o.until >= now && (normalize(o.text) === n || this.textKey(o.text) === c)) ?? null;
+  }
+
+  /**
+   * What is compared when a page draws a sent message its own way: the text
+   * without white space, or only its letters and digits where the spec says
+   * the site draws user messages as markdown. A text without any letter or
+   * digit is compared without white space in either case.
+   */
+  private textKey(s: string): string {
+    if (this.spec.ownTextMatch === 'letters') {
+      const k = lettersOnly(s);
+      if (k !== '') return k;
+    }
+    return compact(s);
+  }
+
+  /** The text of a user message as sent: from the place the spec names, else the whole element. */
+  private userTextOf(el: Element): string {
+    const u = this.spec.userText;
+    const at = u ? this.within(el, u.selector) : null;
+    if (at === null) return toPlainText(el);
+    const t = at.textContent.trim();
+    return (this.userStripRe ? t.replace(this.userStripRe, '') : t).trim();
   }
 
   private readonly onNavigate = (): void => this.evaluate();
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (!this.trusted(e) || e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing) return;
+    // Where plain Enter is a new line, only Ctrl+Enter (Cmd+Enter) sends.
+    if (this.spec.sendKey === 'mod-enter' && !e.ctrlKey && !e.metaKey) return;
+    if (!this.onRoute()) return;
     const composer = this.one(this.spec.composer.selector);
     if (!composer || !(e.target instanceof this.win.Node) || !composer.contains(e.target)) return;
     this.userSendIntent(e, composer);
   };
 
   private readonly onClick = (e: MouseEvent): void => {
-    if (!this.trusted(e) || !(e.target instanceof this.win.Node)) return;
-    const stop = this.one(this.spec.stopButton);
+    if (!this.trusted(e) || !(e.target instanceof this.win.Node) || !this.onRoute()) return;
+    const stop = this.stopEl();
     if (stop?.contains(e.target)) {
       this.stoppedByUs = true; // the user stopped the reply; it is not complete
       return;
@@ -545,7 +772,7 @@ export class ChatAdapter {
       this.newConversation();
       return;
     }
-    const send = this.one(this.spec.sendButton);
+    const send = this.sendEl();
     if (!send?.contains(e.target)) return;
     const composer = this.one(this.spec.composer.selector);
     if (composer) this.userSendIntent(e, composer);
@@ -586,12 +813,12 @@ export class ChatAdapter {
     const drop = (): void => {
       this.intents = this.intents.filter((i) => i !== intent);
     };
+    // When the block cannot go in as text, the user's text is put back and nothing is sent.
     void this.writeComposer(composer, composed)
-      .then(() => this.waitFor(() => this.enabled(this.one(this.spec.sendButton)), 3000))
+      .then((written) => (written === 'ok' ? this.waitFor(() => this.enabled(this.sendEl()), 3000) : false))
       .then((ok) => {
-        const now2 = this.one(this.spec.composer.selector);
-        const btn = this.one(this.spec.sendButton);
-        if (!ok || !now2 || normalize(this.readComposer(now2)) !== normalize(composed) || !this.enabled(btn)) {
+        const btn = this.sendEl();
+        if (!ok || !this.composerHolds(composed) || !this.enabled(btn)) {
           drop();
           return;
         }
@@ -606,7 +833,7 @@ export class ChatAdapter {
     const chat = this.chatId();
     const record = this.gate.markDelivered(chat, block);
     // A chat without an id yet: the record moves to its id only while this message is still on the page.
-    if (chat === null) this.newChatMsg = { ...msg, compact: compact(text) };
+    if (chat === null) this.newChatMsg = { ...msg, compact: this.textKey(text) };
     if (record) this.hooks.onInstructionsDelivered?.(record);
   }
 
@@ -614,13 +841,28 @@ export class ChatAdapter {
   evaluate(): void {
     if (!this.started) return;
     const chat = this.chatId();
-    if (chat !== this.lastChatId) this.chatSwitched(this.lastChatId, chat);
-    this.scanUserMessages();
-    this.trackReply();
+    const switched = chat !== this.lastChatId;
+    if (switched) this.chatSwitched(this.lastChatId, chat);
+    const onRoute = this.onRoute();
+    if (onRoute !== this.lastOnRoute) {
+      this.lastOnRoute = onRoute;
+      // Without chat ids, leaving the chat pages and coming back is the only sign of another conversation.
+      if (chat === null && !switched) {
+        this.gate.newChat();
+        this.newConversation();
+      }
+    }
+    // Off the chat pages of the site nothing is read: only the state is told.
+    if (onRoute) {
+      this.scanUserMessages();
+      this.trackReply();
+    }
     for (const w of [...this.waiters]) w.check();
     const s = this.state();
-    if (s !== this.lastState) {
+    const problems = this.problems().join(',');
+    if (s !== this.lastState || problems !== this.lastProblems) {
       this.lastState = s;
+      this.lastProblems = problems;
       this.hooks.onState?.(s);
     }
   }
@@ -660,7 +902,7 @@ export class ChatAdapter {
     if (m.el.isConnected && this.matches(m.el, sel)) return m.el;
     const all = this.all(sel);
     if (m.id !== null) return all.find((e) => this.msgId(e) === m.id) ?? null;
-    if (text !== undefined && text !== '') return all.find((e) => compact(toPlainText(e)) === text) ?? null;
+    if (text !== undefined && text !== '') return all.find((e) => this.textKey(this.userTextOf(e)) === text) ?? null;
     return null;
   }
 
@@ -675,8 +917,11 @@ export class ChatAdapter {
   /** The provider's id of a message, when the spec names the attribute that holds it. */
   private msgId(el: Element): string | null {
     if (!this.spec.messageId) return null;
-    const v = el.getAttribute(this.spec.messageId);
-    return v !== null && v !== '' && v.length <= 256 ? v : null;
+    const at = this.spec.messageIdFrom ? this.within(el, this.spec.messageIdFrom) : el;
+    const v = at?.getAttribute(this.spec.messageId) ?? null;
+    if (v === null || v === '' || v.length > 256) return null;
+    // An id the site gives for a moment before the real one is no id.
+    return this.tempIdRe?.test(v) ? null : v;
   }
 
   private ref(el: Element): MsgRef {
@@ -752,15 +997,17 @@ export class ChatAdapter {
       }
     }
     const from = anchor >= 0 ? anchor + 1 : Math.min(this.lastUserCount, users.length);
-    const fresh = users.slice(from).filter((u) => !this.isSeen(u));
-    for (const u of users) this.markSeen(u);
-    this.lastUserCount = users.length;
+    // A new message the page has not filled in yet is looked at again once it has text.
+    const fresh = users.slice(from).filter((u) => !this.isSeen(u) && this.userTextOf(u) !== '');
+    const unfilled = new Set(users.slice(from).filter((u) => !this.isSeen(u) && !fresh.includes(u)));
+    for (const u of users) if (!unfilled.has(u)) this.markSeen(u);
+    this.lastUserCount = users.length - unfilled.size;
     for (const u of fresh) this.userMessage(u);
   }
 
   /** A message that is new on the page: Galamay's own text, the user's, or neither (history). */
   private userMessage(el: Element): void {
-    const text = toPlainText(el);
+    const text = this.userTextOf(el);
     const own = this.ownText(text);
     if (own !== null) {
       // Galamay's own text went out (by the send button, the user's Enter, or later by hand):
@@ -785,10 +1032,10 @@ export class ChatAdapter {
 
   /** Whether a message on the page is the one `intent` sent. White space may differ; nothing else may. */
   private sentBy(intent: Intent, shown: string): boolean {
-    const c = compact(shown);
-    if (c === compact(intent.sent)) return true;
+    const c = this.textKey(shown);
+    if (c === this.textKey(intent.sent)) return true;
     // The block in front, drawn by the page its own way: the start marker, and what the user typed at the end.
-    return intent.block !== null && c.startsWith(compact(INSTRUCTIONS_START)) && c.endsWith(compact(intent.text));
+    return intent.block !== null && c.startsWith(this.textKey(INSTRUCTIONS_START)) && c.endsWith(this.textKey(intent.text));
   }
 
   /**
@@ -806,7 +1053,7 @@ export class ChatAdapter {
 
   private startExpecting(turn: number, ask: Element): void {
     this.expect = { turn, live: true, ask: this.ref(ask), again: false };
-    this.asks.push({ key: chatKey(this.conv()), turn, ask: this.ref(ask), compact: compact(toPlainText(ask)) });
+    this.asks.push({ key: chatKey(this.conv()), turn, ask: this.ref(ask), compact: this.textKey(this.userTextOf(ask)) });
     if (this.asks.length > 200) this.asks.shift();
     this.current = null;
     this.stoppedByUs = false;
@@ -815,11 +1062,34 @@ export class ChatAdapter {
     this.armStall();
   }
 
+  /**
+   * The reply's text. Where the spec names a content element, only that
+   * element is read (the final one, else the one written into while
+   * streaming); a reply without it has no text yet.
+   */
   private readReply(el: Element): string {
-    const content = this.spec.assistantContent ? (el.querySelector(this.spec.assistantContent) ?? el) : el;
-    return this.spec.extract === 'markdown'
-      ? toMarkdown(content, this.spec.replyIgnore)
-      : toPlainText(content, this.spec.replyIgnore);
+    const s = this.spec;
+    let content: Element | null = el;
+    if (s.assistantContent || s.streamingContent) {
+      content = (s.assistantContent ? this.within(el, s.assistantContent) : null) ?? (s.streamingContent ? this.within(el, s.streamingContent) : null);
+    }
+    if (content === null) return '';
+    return s.extract === 'markdown' ? toMarkdown(content, s.replyIgnore, s.codeBlock) : toPlainText(content, s.replyIgnore);
+  }
+
+  /** The reply's finished marker: on or inside the reply, or inside the turn wrapper the spec names. */
+  private doneMarker(el: Element): boolean {
+    const sel = this.spec.replyDone;
+    if (!sel) return false;
+    let scope: Element = el;
+    if (this.spec.replyDoneScope) {
+      try {
+        scope = el.closest(this.spec.replyDoneScope) ?? el;
+      } catch {
+        scope = el;
+      }
+    }
+    return this.within(scope, sel) !== null;
   }
 
   /**
@@ -880,7 +1150,7 @@ export class ChatAdapter {
       this.unstall();
       this.hooks.onStream?.(turn, text);
     }
-    const marker = this.spec.replyDone ? el.querySelector(this.spec.replyDone) !== null : false;
+    const marker = this.doneMarker(el);
     if (!generating && !this.current.watched && (marker || (!this.spec.replyDone && text.length > 0))) {
       // First seen already finished: it was on the page before (for example
       // rendered again after a reload), not a reply we watched arrive.
@@ -893,13 +1163,19 @@ export class ChatAdapter {
       return;
     }
     if (!marker) this.current.watched = true;
-    if (generating) return;
+    if (generating) {
+      // Quiet time counts only once the page stopped writing.
+      this.clearSettle();
+      return;
+    }
 
-    if (marker) {
+    const afterMarker = this.spec.settleAfterDone === true && this.spec.replyDone !== undefined;
+    if (marker && !afterMarker) {
       this.finish(el, turn, text);
       return;
     }
-    const mayFinish = text.length > 0 && (this.current.sawGenerating || !this.spec.replyDone);
+    // With `settleAfterDone` the marker must be there, and then the text must stay quiet.
+    const mayFinish = text.length > 0 && (afterMarker ? marker : this.current.sawGenerating || !this.spec.replyDone);
     if (!mayFinish) return;
     if (this.settleDue) {
       this.finish(el, turn, text);
@@ -941,7 +1217,7 @@ export class ChatAdapter {
     const e = this.expect;
     if (e === null) return null;
     if (e.ask !== null) {
-      const again = this.findAgain(e.ask, this.spec.userMessage, compact(toPlainText(e.ask.el)));
+      const again = this.findAgain(e.ask, this.spec.userMessage, this.textKey(this.userTextOf(e.ask.el)));
       if (again !== null) {
         e.ask.el = again;
         return again;

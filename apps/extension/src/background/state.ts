@@ -33,6 +33,7 @@ import {
   type Conv,
   type Notice,
   type NoticeKind,
+  type PageProblem,
   type TaskView,
 } from '../shared/internal.ts';
 import { CHAT_ID_PATTERN, EXCHANGE_TYPES, PATH_STYLES } from '../shared/protocol.ts';
@@ -42,6 +43,8 @@ export interface TabRecord {
   tab: number;
   provider: string;
   state: AdapterState;
+  /** What keeps Galamay from working on the page, as the page last said. */
+  problems?: PageProblem[];
   chatId: string | null;
   /** Session token of the conversation the page shows (see `Conv`). */
   session: string;
