@@ -36,7 +36,7 @@
       {#each report.failed as f, i (i)}
         <li>
           <span class="faint xs">step {f.step}</span>
-          <PathText value={f.path} max={64} />
+          <PathText value={f.path} />
           <span class="sm"><SafeText value={nativePathsIn(f.reason, [f.path])} max={400} /></span>
         </li>
       {/each}

@@ -84,11 +84,11 @@
             <span class="op sm strong">{OP_WORDS[e.op]}</span>
             <span class="paths">
               {#if e.op === 'move' || e.op === 'copy'}
-                <PathText value={e.from ?? ''} max={64} />
+                <PathText value={e.from ?? ''} />
                 <span class="muted sm">to</span>
-                <PathText value={e.to ?? ''} max={64} />
+                <PathText value={e.to ?? ''} />
               {:else}
-                <PathText value={e.path ?? ''} max={64} />
+                <PathText value={e.path ?? ''} />
               {/if}
             </span>
           </li>
@@ -107,7 +107,7 @@
         {#if contents.sample.length > 0}
           <ul class="effects" class:long={contents.sample.length > 8} data-testid="contents-sample">
             {#each contents.sample as entry, i (i)}
-              <li><PathText value={entry} max={64} /></li>
+              <li><PathText value={entry} /></li>
             {/each}
             {#if contents.more > 0}
               <li class="muted sm" data-testid="contents-more">and {contents.more.toLocaleString('en')} more</li>

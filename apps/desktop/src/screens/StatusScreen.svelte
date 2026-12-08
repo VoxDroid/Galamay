@@ -132,7 +132,7 @@
       </div>
       <div>
         <dt class="muted">Data folder</dt>
-        <dd><PathText value={app.dataDir} max={56} raw /></dd>
+        <dd><PathText value={app.dataDir} raw /></dd>
       </div>
     </dl>
   {/if}

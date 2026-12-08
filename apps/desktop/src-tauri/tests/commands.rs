@@ -716,6 +716,77 @@ async fn two_approvals_at_once_are_decided_separately() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn calls_decided_in_the_extension_leave_the_window_and_a_late_answer_decides_nothing() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Write three files").await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.write", "args": {"path": env.at("a.txt"), "content": "a"}},
+            {"id": "c2", "tool": "fs.write", "args": {"path": env.at("b.txt"), "content": "b"}},
+            {"id": "c3", "tool": "fs.write", "args": {"path": env.at("c.txt"), "content": "c"}}
+        ]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let shown = pending(&env, &task).await;
+    assert_eq!(shown.len(), 3);
+    let offered = c.expect_type("approval").await;
+    let c1_preview = offered["calls"][0]["preview"].clone();
+    assert_eq!(offered["calls"][0]["call_id"], "c1");
+
+    // The user allows c1 in the side panel. The window is told the calls
+    // still waiting, with the previews it already shows.
+    c.send(json!({"type": "decision", "task": task, "calls": [{"call_id": "c1", "preview": c1_preview}], "allow": true, "remember": "once"}))
+        .await;
+    match env
+        .engine_event(
+            |e| matches!(e, EngineEvent::ApprovalPending { calls, .. } if calls.len() == 2),
+        )
+        .await
+    {
+        EngineEvent::ApprovalPending { calls, .. } => assert_eq!(calls, shown[1..].to_vec()),
+        _ => unreachable!(),
+    }
+    assert_eq!(pending(&env, &task).await, shown[1..].to_vec());
+
+    // The window's answer for c1 comes too late: nothing is decided.
+    assert_eq!(
+        env.core
+            .decide(input(&task, shown[..1].to_vec(), false))
+            .await,
+        Err(AppError::approval_changed())
+    );
+    assert_eq!(pending(&env, &task).await, shown[1..].to_vec());
+
+    // The window decides c2; the extension is offered c3 alone.
+    env.core
+        .decide(input(&task, shown[1..2].to_vec(), true))
+        .await
+        .unwrap();
+    let again = c
+        .expect("the smaller approval", |v| {
+            v["type"] == "approval" && v["calls"].as_array().is_some_and(|a| a.len() == 1)
+        })
+        .await;
+    assert_eq!(again["calls"][0]["call_id"], "c3");
+    assert_eq!(pending(&env, &task).await, shown[2..].to_vec());
+
+    // The last call runs the batch.
+    env.core
+        .decide(input(&task, shown[2..].to_vec(), true))
+        .await
+        .unwrap();
+    c.deliver_next(1).await;
+    until(async || env.path("c.txt").exists()).await;
+    assert!(env.path("a.txt").exists() && env.path("b.txt").exists());
+    assert!(env.core.approvals().await.unwrap().is_empty());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_extension_disconnecting_during_an_approval_keeps_it_answerable() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;

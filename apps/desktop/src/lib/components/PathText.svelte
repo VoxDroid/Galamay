@@ -8,9 +8,9 @@
   // the engine (`raw`: the data folder, a folder the user typed) is first
   // put in the form the engine shows paths, so it is escaped the same way.
   import Pieces from './Pieces.svelte';
-  import { charCount, displayPath, plural, shownPath, splitShortened } from '../text.ts';
+  import { PATH_SHOWN_WHOLE, charCount, displayPath, plural, shownPath, splitShortened } from '../text.ts';
 
-  let { value, max = 64, raw = false }: { value: string; max?: number; raw?: boolean } = $props();
+  let { value, max = PATH_SHOWN_WHOLE, raw = false }: { value: string; max?: number; raw?: boolean } = $props();
 
   let whole = $state(false);
   const split = $derived(raw ? { path: shownPath(value), fullLength: null } : splitShortened(value));

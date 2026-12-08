@@ -194,6 +194,16 @@ function pathUnits(p: string): Piece[] {
 }
 
 /**
+ * Paths up to this many characters are shown whole, wrapped over as many
+ * lines as they need (about three in an approval card); only a longer one
+ * loses its middle, with "Show all" one click away. Ordinary paths are far
+ * shorter, so they are never cut: their middle is the folder chain the user
+ * is deciding on. The engine's own bound on what it sends (512) is a
+ * different thing and is not changed here.
+ */
+export const PATH_SHOWN_WHOLE = 160;
+
+/**
  * The one way a path is shown: this system's separators, and every hidden
  * character as an escape kept apart from the text, so `\u{202E}` cannot be
  * mistaken for a folder name after a backslash. Long paths lose their middle

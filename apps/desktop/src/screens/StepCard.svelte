@@ -46,7 +46,7 @@
   {#if entry.paths.length > 0}
     <ul class="paths">
       {#each entry.paths as p, i (i)}
-        <li><PathText value={p} max={72} /></li>
+        <li><PathText value={p} /></li>
       {/each}
     </ul>
   {/if}

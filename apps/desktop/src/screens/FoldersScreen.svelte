@@ -123,7 +123,7 @@
   {#if pending}
     <div class="grant raised reach" data-testid="grant-panel">
       <p class="lg">Grant this folder to Galamay?</p>
-      <PathText value={pending.path} max={70} raw />
+      <PathText value={pending.path} raw />
       <fieldset class="choices">
         <legend class="strong">How much access?</legend>
         <label class="choice">
@@ -190,7 +190,7 @@
           <div class="what">
             <span class="glyph muted"><Glyph name="folder" size={20} /></span>
             <div class="main">
-              <PathText value={s.path} max={60} />
+              <PathText value={s.path} />
               <p class="sm meta">
                 <span class="strong" data-testid="folder-access">{s.access === 'read' ? 'Read only' : 'Read and write'}</span>
                 <span class="faint">granted {when(s.added_at)}</span>

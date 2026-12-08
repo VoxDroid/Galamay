@@ -8,7 +8,7 @@ import Confirm from '../../src/lib/components/Confirm.svelte';
 import Glyph from '../../src/lib/components/Glyph.svelte';
 import Alert from '../../src/lib/components/Alert.svelte';
 import { GLYPHS } from '../../src/generated/glyphs.ts';
-import { setPathStyle } from '../../src/lib/text.ts';
+import { PATH_SHOWN_WHOLE, setPathStyle } from '../../src/lib/text.ts';
 import { HOSTILE, buttonByText, byTestId, click, injected, render } from './helpers.ts';
 
 declare global {
@@ -43,6 +43,21 @@ describe('PathText', () => {
     expect(byTestId(target, 'path').classList.contains('whole')).toBe(true);
     click(buttonByText(target, 'Show less'));
     expect(byTestId(target, 'path').dataset['cut']).toBe('true');
+  });
+
+  it('shows an ordinary path whole and cuts only a truly long one', () => {
+    const to = 'C:/Users/Public/galamay-hands-on/Downloads/Text/Kelvin letter.txt';
+    const whole = render(PathText, { value: to });
+    expect(byTestId(whole.target, 'path').dataset['cut']).toBeUndefined();
+    expect(byTestId(whole.target, 'path').textContent).toBe(to);
+    const atLimit = `C:/${'a'.repeat(PATH_SHOWN_WHOLE - 3)}`;
+    expect(byTestId(render(PathText, { value: atLimit }).target, 'path').dataset['cut']).toBeUndefined();
+    const over = `${atLimit}b`;
+    const cut = render(PathText, { value: over });
+    expect(byTestId(cut.target, 'path').dataset['cut']).toBe('true');
+    expect(Array.from(byTestId(cut.target, 'path').textContent)).toHaveLength(PATH_SHOWN_WHOLE);
+    click(buttonByText(cut.target, `Show all ${String(PATH_SHOWN_WHOLE + 1)} characters`));
+    expect(byTestId(cut.target, 'path').textContent).toBe(over);
   });
 
   it('isolates the direction of the path from the text around it', () => {

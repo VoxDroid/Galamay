@@ -9,6 +9,7 @@ import StartFailure from '../../src/screens/StartFailure.svelte';
 import CloseNotice from '../../src/screens/CloseNotice.svelte';
 import App from '../../src/App.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
+import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { PendingApproval } from '../../src/lib/types.ts';
 import { showAll } from './setup.ts';
@@ -304,6 +305,44 @@ describe('Approvals', () => {
     expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [a, b], allow: true, remember: 'once' });
   });
 
+  it('drops calls decided in the browser and keeps the rest as they were, a ticked box too', async () => {
+    const write = (id: string): ReturnType<typeof preview> =>
+      preview({ call_id: id, risk: 'write', summary: `Write ${id}.txt`, effects: [{ op: 'write', path: `C:/Users/me/${id}.txt` }] });
+    const [a, b, c] = [write('c1'), write('c2'), write('c3')];
+    const { app, backend, target } = await setup([approval(T1, [a, b, c])]);
+    readAndWait();
+    const ids = (): (string | undefined)[] => allByTestId(target, 'approval-call').map((x) => x.dataset['call']);
+    const box = (id: string): HTMLInputElement => {
+      const card = target.querySelector(`[data-call="${id}"]`);
+      if (!card) throw new Error(`no card ${id}`);
+      return byTestId<HTMLInputElement>(card, 'remember-task');
+    };
+    expect(byTestId(target, 'allow-all').textContent.trim()).toBe('Allow all 3 changes');
+    click(box('c3'));
+    expect(box('c3').checked).toBe(true);
+
+    // c1 is decided in the side panel: the engine now lists c2 and c3 only.
+    await newApprovals(app, backend, [approval(T1, [b, c])]);
+    expect(ids()).toEqual(['c2', 'c3']);
+    expect(target.textContent).toContain('2 changes ask for your answer.');
+    expect(byTestId(target, 'allow-all').textContent.trim()).toBe('Allow all 2 changes');
+    expect(byTestId(target, 'withdrawn').textContent).toContain('answered in the browser');
+    // The cards left keep their state: unlocked, and the box still ticked.
+    expect(box('c3').checked).toBe(true);
+    expect(isDisabled(byTestId(target.querySelector('[data-call="c3"]') as HTMLElement, 'allow'))).toBe(false);
+
+    // c2 too: one call is left, with no batch buttons.
+    await newApprovals(app, backend, [approval(T1, [c])]);
+    expect(ids()).toEqual(['c3']);
+    expect(target.textContent).toContain('1 change asks for your answer.');
+    expect(target.querySelector('[data-testid="allow-all"]')).toBeNull();
+    expect(box('c3').checked).toBe(true);
+    click(byTestId(target, 'allow'));
+    await settle();
+    expect(backend.decide).toHaveBeenCalledTimes(1);
+    expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [c], allow: true, remember: 'task' });
+  });
+
   it('keeps two tasks apart', async () => {
     const { backend, target } = await setup([approval(T1, [preview()]), approval(T2, [preview()])]);
     expect(allByTestId(target, 'approval-group')).toHaveLength(2);
@@ -338,7 +377,7 @@ describe('Approvals', () => {
     expect(text).toContain('\\u{A}');
     const paths = allByTestId(target, 'path');
     expect(paths[0]?.dataset['cut']).toBe('true');
-    expect(Array.from(paths[0]?.textContent ?? '')).toHaveLength(64);
+    expect(Array.from(paths[0]?.textContent ?? '')).toHaveLength(PATH_SHOWN_WHOLE);
   });
 
   it('asks to scroll a long list before it unlocks', async () => {
