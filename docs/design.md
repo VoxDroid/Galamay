@@ -1,0 +1,278 @@
+# Galamay design guidelines
+
+For the engineers building the desktop app and the extension side panel (Svelte 5). Every token named here is defined, with the same value, in `design/tokens.css`. If the two disagree, this file wins and the CSS is the bug.
+
+## The idea
+
+An octopus keeps most of its neurons in its arms. Each arm feels, grips and lets go on its own while one mind decides. Galamay is that arm for a chat: it does the handling and the chat does the thinking. The icon is one arm, hand-modelled in Blender and drawn like a block print. It loops a full turn and curls its tip back in: the undo gesture, and a loop you can always come back round. Its root dissolves into halftone dots, so you never see where the arm was cut.
+
+Four rules come out of that picture, and everything below follows from them:
+
+1. **Print, not glass.** Flat inks, a keyline, hard edges. No gradients, blur or glow. A print looks made by a hand and holds up at small sizes.
+2. **The taper means "acting".** Anything that acts on your computer (a tool card) carries a spine that tapers like an arm, from its root to its tip.
+3. **The sucker means "state".** Circles are reserved for status glyphs. A sucker either grips or it doesn't, so state is shown as a ring that fills, opens or closes.
+4. **Every motion can run backwards.** Undo plays the original animation in reverse. Nothing moves in a way that can't be taken back.
+
+## App icon
+
+- Source: `design/icon/galamay-icon.blend`. The geometry is rebuilt by the text blocks `gm_arm_lib` (arm, suckers, taper) and `gm_build_icon` (the parameters of both variants) inside the file.
+- Re-render: `blender -b design/icon/galamay-icon.blend --python design/icon/render_icon.py`. It writes `design/icon/out/galamay-{1024,512,256,128,64,48,32,16}.png` and `galamay.ico`.
+- Two variants. **Main** (two rows of suckers, halftone root) is used at 64 px and up. **Small** is used at 48, 32 and 16 px: a heavier arm, one sparse row of suckers and a thicker keyline. It is drawn separately, not scaled down, because the main mark turns into a pale ring below 48 px.
+- Both have a transparent background and are checked on cream, white, grey, near-black and black (`design/icon/preview-grounds.png`). On dark grounds the ink keyline drops out and the madder arm carries the silhouette.
+- Don't put the mark on a plate or tile, recolour it, add a gradient or shadow, or set it next to the word "AI". To show it on madder, use the cream suckers only.
+
+## Colour
+
+### Pigments
+
+The five inks of the icon. They belong to the mark and to illustrations. Don't use them for UI text; use the roles below, which are tuned for contrast.
+
+| Token | Value | From the mark |
+| --- | --- | --- |
+| `--gm-pigment-ink` | `#1C1214` | keyline ink of the mark |
+| `--gm-pigment-madder` | `#B4452B` | the arm |
+| `--gm-pigment-madder-deep` | `#7E2A1B` | the arm's shadow |
+| `--gm-pigment-blush` | `#E3A48A` | the sucker side of the arm |
+| `--gm-pigment-sucker` | `#F3E7D3` | the suckers |
+
+### Roles
+
+| Token | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `--gm-bg` | `#F4EDE2` | `#16100E` | window and panel background |
+| `--gm-surface` | `#FBF8F2` | `#211816` | cards, sheets, menus |
+| `--gm-sunk` | `#ECE3D5` | `#100B0A` | wells: inputs, diffs, terminal output |
+| `--gm-line` | `#D8CAB6` | `#3A2B27` | hairline dividers (decorative only) |
+| `--gm-line-strong` | `#8A7666` | `#7A675C` | borders that identify a control (inputs, outline buttons) |
+| `--gm-keyline` | `#1C1214` | `#F3E7D3` | the ink keyline: focus ring, approval prompt edge |
+| `--gm-text` | `#1C1214` | `#F3E7D3` | body text |
+| `--gm-text-muted` | `#5C4B43` | `#BFAE9F` | secondary text, node names, line numbers |
+| `--gm-text-faint` | `#6E5C52` | `#9A887B` | placeholders, timestamps |
+| `--gm-accent` | `#A63E25` | `#E5805F` | madder: buttons that change files, the running arm |
+| `--gm-accent-strong` | `#8E3220` | `#F0A084` | accent hover and pressed |
+| `--gm-on-accent` | `#FFF8EE` | `#1C1214` | text on an accent fill |
+| `--gm-accent-tint` | `#F5DDD3` | `#3A1D15` | accent wash behind selected rows |
+
+- `--gm-accent` (madder) means **"this changes your files"** and nothing else. It is used for the approve button of a write, move, rename or delete, for the running state and for the brand. It is not used for links (those use `--gm-text` with an underline), for decoration or for read-only actions. In the light theme it is darker than the pigment so that it passes 4.5:1 as text.
+- The backgrounds are warm paper and warm ink, never neutral grey. The page is the paper the print sits on.
+
+### Status
+
+Each status has `-fg` (chip text and glyph), `-bg` (chip fill) and `-mark` (the card spine and a glyph on its own). Status is never shown by colour alone: a chip always has its glyph and its word.
+
+| Status | Meaning | Light fg / bg / mark | Dark fg / bg / mark |
+| --- | --- | --- | --- |
+| `waiting` | queued, not started | `#5E5049` / `#E9E0D4` / `#5E5049` | `#BFAE9F` / `#2C221F` / `#BFAE9F` |
+| `approval` | needs your approval | `#7A5200` / `#F5E2B3` / `#7A5200` | `#F2C35C` / `#3A2A0C` / `#F2C35C` |
+| `running` | the arm is working | `#953820` / `#F6DBCF` / `#953820` | `#F2906F` / `#3E1E16` / `#F2906F` |
+| `done` | finished, undo available | `#2D6638` / `#D9EAD6` / `#2D6638` | `#8ECB95` / `#173020` / `#8ECB95` |
+| `failed` | the tool failed (ink: the only chip that inverts) | `#FBF3E8` / `#1C1214` / `#1C1214` | `#1C1214` / `#F3E7D3` / `#F3E7D3` |
+| `blocked` | stopped by a permission rule (blue ring) | `#1946A0` / `#DCE5F8` / `#1946A0` | `#94B4FF` / `#15244A` / `#94B4FF` |
+| `paused` | paused by you or by a message cap | `#44535C` / `#DFE4E6` / `#44535C` | `#AEBCC4` / `#232B30` / `#AEBCC4` |
+
+- **Blocked** uses the blue of the blue-ringed octopus, whose rings flash as a warning. It is the only blue in the system, so it can't be confused with anything else.
+- **Failed** is ink: the chip inverts the page, like an octopus inking when something goes wrong. It is the only inverted chip.
+- **Running** is madder, the colour of the arm itself.
+
+### Diffs
+
+| Token | Light | Dark |
+| --- | --- | --- |
+| `--gm-diff-add-bg` | `#DDEDD9` | `#15291A` |
+| `--gm-diff-add-fg` | `#24552F` | `#9AD3A1` |
+| `--gm-diff-add-word` | `#BCDDB5` | `#22492C` |
+| `--gm-diff-del-bg` | `#F6DCD3` | `#34160F` |
+| `--gm-diff-del-fg` | `#7E2A1B` | `#F4A68C` |
+| `--gm-diff-del-word` | `#EDBBA9` | `#5A2417` |
+
+### Contrast (WCAG 2.1, checked)
+
+Text pairs need 4.5:1. Control borders, glyphs and spines need 3:1. Decorative hairlines (`--gm-line`) are exempt and must never be the only thing that marks a control.
+
+| Foreground | Background | Light | Dark | Needs |
+| --- | --- | --- | --- | --- |
+| `--gm-text` | `--gm-bg` | 15.8 | 15.4 | 4.5 |
+| `--gm-text` | `--gm-surface` | 17.3 | 14.2 | 4.5 |
+| `--gm-text` | `--gm-sunk` | 14.4 | 16.0 | 4.5 |
+| `--gm-text-muted` | `--gm-bg` | 7.1 | 8.8 | 4.5 |
+| `--gm-text-muted` | `--gm-surface` | 7.8 | 8.1 | 4.5 |
+| `--gm-text-muted` | `--gm-sunk` | 6.5 | 9.1 | 4.5 |
+| `--gm-text-faint` | `--gm-bg` | 5.4 | 5.5 | 4.5 |
+| `--gm-text-faint` | `--gm-surface` | 6.0 | 5.1 | 4.5 |
+| `--gm-text-faint` | `--gm-sunk` | 5.0 | 5.8 | 4.5 |
+| `--gm-accent` | `--gm-bg` | 5.4 | 6.8 | 4.5 |
+| `--gm-accent` | `--gm-surface` | 5.9 | 6.3 | 4.5 |
+| `--gm-accent-strong` | `--gm-surface` | 7.5 | 8.3 | 4.5 |
+| `--gm-on-accent` | `--gm-accent` | 6.0 | 6.6 | 4.5 |
+| `--gm-on-accent` | `--gm-accent-strong` | 7.6 | 8.8 | 4.5 |
+| `--gm-text` | `--gm-accent-tint` | 14.1 | 12.6 | 4.5 |
+| `--gm-line-strong` | `--gm-surface` | 4.1 | 3.2 | 3 |
+| `--gm-line-strong` | `--gm-bg` | 3.7 | 3.5 | 3 |
+| `--gm-keyline` | `--gm-surface` | 17.3 | 14.2 | 3 |
+| `--gm-diff-add-fg` | `--gm-diff-add-bg` | 7.1 | 8.9 | 4.5 |
+| `--gm-diff-add-fg` | `--gm-diff-add-word` | 5.9 | 5.9 | 4.5 |
+| `--gm-diff-del-fg` | `--gm-diff-del-bg` | 7.2 | 8.4 | 4.5 |
+| `--gm-diff-del-fg` | `--gm-diff-del-word` | 5.5 | 6.3 | 4.5 |
+| `--gm-text` | `--gm-diff-add-bg` | 15.0 | 12.6 | 4.5 |
+| `--gm-text` | `--gm-diff-del-bg` | 14.0 | 13.6 | 4.5 |
+| `--gm-status-waiting-fg` | `--gm-status-waiting-bg` | 5.9 | 7.2 | 4.5 |
+| `--gm-status-waiting-mark` | `--gm-surface` | 7.3 | 8.1 | 3 |
+| `--gm-status-approval-fg` | `--gm-status-approval-bg` | 5.4 | 8.4 | 4.5 |
+| `--gm-status-approval-mark` | `--gm-surface` | 6.5 | 10.6 | 3 |
+| `--gm-status-running-fg` | `--gm-status-running-bg` | 5.6 | 6.4 | 4.5 |
+| `--gm-status-running-mark` | `--gm-surface` | 6.9 | 7.5 | 3 |
+| `--gm-status-done-fg` | `--gm-status-done-bg` | 5.4 | 7.5 | 4.5 |
+| `--gm-status-done-mark` | `--gm-surface` | 6.5 | 9.2 | 3 |
+| `--gm-status-failed-fg` | `--gm-status-failed-bg` | 16.7 | 15.0 | 4.5 |
+| `--gm-status-failed-mark` | `--gm-surface` | 17.3 | 14.2 | 3 |
+| `--gm-status-blocked-fg` | `--gm-status-blocked-bg` | 6.8 | 7.4 | 4.5 |
+| `--gm-status-blocked-mark` | `--gm-surface` | 8.2 | 8.5 | 3 |
+| `--gm-status-paused-fg` | `--gm-status-paused-bg` | 6.2 | 7.4 | 4.5 |
+| `--gm-status-paused-mark` | `--gm-surface` | 7.5 | 8.9 | 3 |
+
+## Typography
+
+| Role | Typeface | Licence | Why |
+| --- | --- | --- | --- |
+| Display | **Fraunces** (Undercase Type), variable, axes `opsz`, `wght`, `SOFT`, `WONK` | SIL Open Font License 1.1 | Set with `SOFT` 100 and `WONK` 1, its terminals go round and fleshy and a few letters lean on their own. That is the arm's soft, slightly wilful hand. |
+| Text | **Atkinson Hyperlegible Next** (Braille Institute), variable weight | SIL Open Font License 1.1 | Built to keep look-alike characters apart (I l 1, O 0, rn m). The UI asks people to approve file names, paths and counts, so telling `l0g` from `log` is a safety feature. |
+| Mono | **Atkinson Hyperlegible Mono** (Braille Institute) | SIL Open Font License 1.1 | Same skeleton as the text face, for paths, diffs, terminal output and "View raw". |
+
+- Bundle the `.woff2` files and each family's `OFL.txt` with the app and load them with `@font-face` from local files. Never fetch fonts from a CDN: Galamay is local-first and must render offline. Confirm the licence file in each download before shipping.
+| Token | Value |
+| --- | --- |
+| `--gm-font-display` | `"Fraunces", "Iowan Old Style", Georgia, serif` |
+| `--gm-font-text` | `"Atkinson Hyperlegible Next", "Segoe UI", system-ui, sans-serif` |
+| `--gm-font-mono` | `"Atkinson Hyperlegible Mono", "Cascadia Mono", Consolas, monospace` |
+| `--gm-display-axes` | `"SOFT" 100, "WONK" 1` (apply with `font-variation-settings`) |
+
+The fallbacks are only there for a broken install. The bundled faces are the design.
+
+| Token (size / leading) | Value | Face, weight | Use |
+| --- | --- | --- | --- |
+| `--gm-size-xs` / `--gm-leading-xs` | 12px / 16px | Text 600 | chips, counts, timestamps |
+| `--gm-size-sm` / `--gm-leading-sm` | 13px / 18px | Text 400 and 600 | card summaries, secondary rows |
+| `--gm-size-md` / `--gm-leading-md` | 14px / 20px | Text 400 | default UI text, buttons (600) |
+| `--gm-size-lg` / `--gm-leading-lg` | 16px / 24px | Text 400 | the one-sentence approval question, settings help |
+| `--gm-size-mono` / `--gm-leading-mono` | 13px / 20px | Mono 400 | paths, diffs, terminal, raw view |
+| `--gm-size-d1` / `--gm-leading-d1` | 20px / 26px | Display 620 | section titles in the app window |
+| `--gm-size-d2` / `--gm-leading-d2` | 26px / 32px | Display 620 | page titles (History, Memory, Settings) |
+| `--gm-size-d3` / `--gm-leading-d3` | 34px / 40px | Display 620 | onboarding and pairing steps |
+| `--gm-size-d4` / `--gm-leading-d4` | 48px / 52px | Display 620 | empty states, the first-run screen |
+
+Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-display` 620.
+
+- Fraunces is only for 20 px and up, and never inside cards, chips, buttons, menus or the side panel's card list. Dense UI is Atkinson.
+- Sentence case everywhere. No all-caps labels and no letter-spaced eyebrows.
+- Paths are mono and truncate in the middle (`~/Downloads/.../final_v3 (2).png`) so the file name stays visible. Counts in approvals are exact ("214 files"), never "200+".
+
+## Shape, space, borders, elevation
+
+**Space** is a 4 px grid with one half step: `--gm-space-1` 2px, `--gm-space-2` 4px, `--gm-space-3` 8px, `--gm-space-4` 12px, `--gm-space-5` 16px, `--gm-space-6` 24px, `--gm-space-7` 32px, `--gm-space-8` 48px. Card padding is `--gm-space-4`, the gap between cards is `--gm-space-3`, and section gaps are `--gm-space-6`. Minimum hit target is `--gm-hit-min` (28px). Glyphs come in `--gm-icon-sm` 16px, `--gm-icon-md` 20px and `--gm-icon-lg` 24px.
+
+**Radius.** `--gm-radius-sm` 4px for chips, inputs and buttons. `--gm-radius-md` 10px for cards. `--gm-radius-lg` 16px for sheets and dialogs. A card's top-left corner is `--gm-radius-root` 2px, because that is where the arm's spine is rooted, so cards are `border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md)`. No pill shapes: circles are kept for status glyphs.
+
+**Borders.** `--gm-border-hair` (1px) in `--gm-line` divides rows. Controls are outlined in `--gm-line-strong`. The ink keyline, `--gm-border-key` (1.5px) in `--gm-keyline`, is used only for keyboard focus (offset by `--gm-focus-offset`) and for the edge of an approval prompt. It is the same keyline that outlines the icon.
+
+**The spine.** Every tool card has a spine on its left edge in its status `-mark` colour, tapering from `--gm-spine-width` (4px) at the top to `--gm-spine-tip` (1px) at the bottom:
+
+```css
+.card { position: relative; border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md); }
+.card::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: var(--gm-spine-width);
+  background: var(--spine, var(--gm-status-waiting-mark));
+  clip-path: polygon(0 0, 100% 0, var(--gm-spine-tip) 100%, 0 100%);
+}
+```
+
+**Elevation.** Prints don't float, so nothing has a blurred shadow. There are two levels. **Flat** (the default): separate things by surface tone (`--gm-bg`, `--gm-surface`, `--gm-sunk`) and hairlines. **Raised** is only for the approval prompt, menus and toasts: `box-shadow: var(--gm-elev-raised)`, a hard plate offset 3 px down, like a second print pass. Its value is `0 3px 0 0 rgba(28, 18, 20, 0.18)` in light and `0 3px 0 0 rgba(0, 0, 0, 0.55)` in dark.
+
+## Motion
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--gm-dur-tap` | 120ms | hover, press, chip colour change |
+| `--gm-dur-reach` | 200ms | a card arriving, a row expanding |
+| `--gm-dur-undo` | 240ms | an undo playing the original motion backwards |
+| `--gm-dur-sheet` | 320ms | the batch-preview sheet |
+| `--gm-dur-hold` | 600ms | press-and-hold to approve a delete |
+| `--gm-dur-wave` | 1600ms | one pass of the running wave down a spine |
+| `--gm-ease-reach` | `cubic-bezier(0.2, 0, 0, 1)` | anything entering: quick start, long settle |
+| `--gm-ease-return` | `cubic-bezier(0.4, 0, 1, 1)` | anything leaving or drawing back |
+
+- **Reach and settle.** Things enter by growing from their root (a card from its spine's top-left corner, a sheet from the bottom edge) with `--gm-ease-reach`. There is no bounce or overshoot: careful hands don't wobble.
+- **Running** is a wave, not a spinner: a band of `--gm-status-running-bg` travels down the spine from root to tip every `--gm-dur-wave`, like a contraction moving along an arm. It is the only looping animation in the product.
+- **Undo** reverses whatever happened. A moved row slides back to where it came from, a deleted row reappears from where it left, and the card's spine retracts and re-extends in the `done` colour.
+- **Hold to approve deletes.** For deletes and overwrites the approve button fills its own spine from left to right over `--gm-dur-hold` while it is held, and releasing early cancels. Keyboard: hold Enter for the same time. It stands for the grip of the suckers: a delete needs a deliberate hold, not a twitch.
+- **Reduced motion.** `tokens.css` sets every animation duration to 0. `--gm-dur-hold` stays, because it is a safety delay, not an animation. The running wave becomes a static halftone spine (dots, like the icon's root), and the word "running" stays.
+
+## Components
+
+### Tool card
+
+A card for a move that needs approval, from top to bottom (the spine runs down the whole left edge):
+
+| Row | Content in the example |
+| --- | --- |
+| Header | folder glyph, "Move files", "on: this PC", chip "needs approval" |
+| Summary | `~/Downloads to ~/Downloads/Images, PDFs, Archives and 3 more` |
+| Body | "214 files into 6 folders. 3 names change." |
+| Actions | button "Move 214 files", button "Deny", text button "View raw" on the right |
+
+- Header row: tool glyph (`--gm-icon-sm`, `--gm-text-muted`), tool name (Text 600, `--gm-size-sm`), the node it runs on (Mono, `--gm-text-muted`) and the status chip on the right.
+- Summary line: one line of arguments in Mono, with paths truncated in the middle.
+- Body by output type: diff, terminal (on `--gm-sunk`, ANSI colours mapped to the status and diff tokens), thumbnail grid, before-and-after list, or a plain-language error.
+- Cards needing approval, and failed or blocked cards, open expanded. Done cards collapse to the header and summary, and keep **Undo** visible on the header row.
+- "View raw" is a text button at the bottom right. It opens the exact text exchanged with the chat, in Mono, read-only.
+
+### Approval prompt
+
+- It lives inside its card, not in a modal. It has a 1.5px keyline edge and `--gm-elev-raised`, and it is the only raised thing on the panel.
+- It opens with one sentence in Text at `--gm-size-lg` that says exactly what will happen, with counts and places: "Move 214 files from Downloads into 6 folders." It never says "The AI wants to".
+- Buttons name the action and the count: **Move 214 files**, never "OK", "Yes" or "Approve". The approve button is madder when it changes files and ink (`--gm-text` fill, `--gm-bg` text) when it only reads. **Deny** is an outline button beside it. "Always allow in this folder" is a text button, never pre-selected.
+- Deletes and overwrites use hold-to-approve (see Motion). Enter never approves them with a single press.
+- A batch (more than 5 items) adds **Preview all** and opens the batch sheet.
+
+### Batch preview sheet
+
+- A sheet that rises from the bottom of the side panel (`--gm-radius-lg` top corners). Items are grouped by destination with counts ("Images: 88"). Each group shows its first 5 items and "Show all 88".
+- Every row is before-and-after in Mono, with the part of the path that changes set in `--gm-accent` (text, not fill).
+- Rows can be unticked, and the approve button count updates live ("Move 211 files").
+
+### Diffs
+
+- Mono, `--gm-size-mono` / `--gm-leading-mono`, on `--gm-sunk`, with line numbers in `--gm-text-muted`.
+- Added lines use `--gm-diff-add-bg` with `--gm-diff-add-fg` text, and removed lines use `--gm-diff-del-bg` with `--gm-diff-del-fg`. The changed words inside a line get the `-word` fill. The gutter always shows `+` or `-`, so colour isn't the only signal.
+- For renames and moves, show the before-and-after list (as in the batch sheet) instead of a text diff. For binary files, show the thumbnail and size before and after.
+
+### Status chips
+
+Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-space-3) 0 var(--gm-space-2)`, `--gm-size-xs` Text 600, `-fg` on `-bg`. The glyph (12px) comes first, then the word. The glyphs are sucker forms, drawn in the same tapered-stroke style as the UI icon set.
+
+| Status | Glyph | Word |
+| --- | --- | --- |
+| waiting | open ring | waiting |
+| approval | ring with a dot in its mouth | needs approval |
+| running | ring with one thickened arc | running |
+| done | filled disc | done |
+| failed | ink blot: a filled disc with one notch | failed |
+| blocked | double ring (the blue ring) | blocked |
+| paused | ring with two short bars | paused |
+
+The chip the extension puts in the provider's page shows the glyph and one word (idle, working, needs approval, paused) and nothing else. It never shows local file names or content.
+
+## Never do
+
+- Purple-to-blue gradients, glassmorphism, blur, glow, or soft drop shadows.
+- Sparkles, stars, magic wands, robots, brains, neural-net nodes or chat bubbles to mean "AI". The product is the hands, not the mind.
+- The mark on a rounded-square tile, or as a letter in a shape.
+- Pills, toggles shaped like pills, or circles used for anything except status glyphs.
+- Spinners, skeleton shimmer, typing dots or confetti. Running is the spine wave, and success is the chip turning `done`.
+- Colour as the only signal for a status or a diff line.
+- Madder on anything that doesn't change files, and blue on anything that isn't a block.
+- Fraunces under 20 px or inside dense UI. Default system fonts on grey.
+- Approve buttons that say "OK", "Yes" or "Approve", approvals pre-selected, or single-key approval of deletes.
+- Icons from a stock pack. UI glyphs are drawn in Blender in the icon's tapered stroke (see `design/explorations/ui-glyph-pipeline-test.png` for the pipeline).
+- Local file names or content anywhere inside the provider's page.
+- Emoji, anywhere: in UI text, labels, empty states, notifications, release notes, code comments or docs. Use a word or one of our own glyphs instead.
+- Anything that makes the product look AI-made: sparkle or star glyphs, "magic" wording, gradient text, glowing borders, decorative symbols used as bullets or headings, and template layouts such as a centred hero with three feature cards. Write plain prose and plain tables.

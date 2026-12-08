@@ -1,0 +1,227 @@
+/* Galamay design tokens. Source of truth: docs/design.md (names and values match it).
+   Light is the default. Dark applies with [data-theme="dark"] on <html>, or follows the OS
+   when no data-theme is set. Fonts are bundled with the app (see docs/design.md, Typography). */
+
+:root {
+  /* Pigments: the five inks of the app icon. Theme independent; use the roles below in UI. */
+  --gm-pigment-ink: #1C1214;
+  --gm-pigment-madder: #B4452B;
+  --gm-pigment-madder-deep: #7E2A1B;
+  --gm-pigment-blush: #E3A48A;
+  --gm-pigment-sucker: #F3E7D3;
+
+  /* Type */
+  --gm-font-display: "Fraunces", "Iowan Old Style", Georgia, serif;
+  --gm-font-text: "Atkinson Hyperlegible Next", "Segoe UI", system-ui, sans-serif;
+  --gm-font-mono: "Atkinson Hyperlegible Mono", "Cascadia Mono", Consolas, monospace;
+  --gm-display-axes: "SOFT" 100, "WONK" 1;
+  --gm-weight-regular: 400;
+  --gm-weight-strong: 600;
+  --gm-weight-display: 620;
+
+  --gm-size-xs: 12px;
+  --gm-leading-xs: 16px;
+  --gm-size-sm: 13px;
+  --gm-leading-sm: 18px;
+  --gm-size-md: 14px;
+  --gm-leading-md: 20px;
+  --gm-size-lg: 16px;
+  --gm-leading-lg: 24px;
+  --gm-size-mono: 13px;
+  --gm-leading-mono: 20px;
+  --gm-size-d1: 20px;
+  --gm-leading-d1: 26px;
+  --gm-size-d2: 26px;
+  --gm-leading-d2: 32px;
+  --gm-size-d3: 34px;
+  --gm-leading-d3: 40px;
+  --gm-size-d4: 48px;
+  --gm-leading-d4: 52px;
+
+  /* Space: a 4 px grid with one half step */
+  --gm-space-1: 2px;
+  --gm-space-2: 4px;
+  --gm-space-3: 8px;
+  --gm-space-4: 12px;
+  --gm-space-5: 16px;
+  --gm-space-6: 24px;
+  --gm-space-7: 32px;
+  --gm-space-8: 48px;
+
+  /* Shape */
+  --gm-radius-root: 2px;
+  --gm-radius-sm: 4px;
+  --gm-radius-md: 10px;
+  --gm-radius-lg: 16px;
+  --gm-border-hair: 1px;
+  --gm-border-key: 1.5px;
+  --gm-spine-width: 4px;
+  --gm-spine-tip: 1px;
+  --gm-focus-offset: 2px;
+
+  /* Sizes */
+  --gm-hit-min: 28px;
+  --gm-chip-height: 20px;
+  --gm-icon-sm: 16px;
+  --gm-icon-md: 20px;
+  --gm-icon-lg: 24px;
+
+  /* Motion */
+  --gm-dur-tap: 120ms;
+  --gm-dur-reach: 200ms;
+  --gm-dur-undo: 240ms;
+  --gm-dur-sheet: 320ms;
+  --gm-dur-hold: 600ms;
+  --gm-dur-wave: 1600ms;
+  --gm-ease-reach: cubic-bezier(0.2, 0, 0, 1);
+  --gm-ease-return: cubic-bezier(0.4, 0, 1, 1);
+
+  /* Light theme roles */
+  --gm-bg: #F4EDE2;
+  --gm-surface: #FBF8F2;
+  --gm-sunk: #ECE3D5;
+  --gm-line: #D8CAB6;
+  --gm-line-strong: #8A7666;
+  --gm-keyline: #1C1214;
+  --gm-text: #1C1214;
+  --gm-text-muted: #5C4B43;
+  --gm-text-faint: #6E5C52;
+  --gm-accent: #A63E25;
+  --gm-accent-strong: #8E3220;
+  --gm-on-accent: #FFF8EE;
+  --gm-accent-tint: #F5DDD3;
+  --gm-status-waiting-fg: #5E5049;
+  --gm-status-waiting-bg: #E9E0D4;
+  --gm-status-waiting-mark: #5E5049;
+  --gm-status-approval-fg: #7A5200;
+  --gm-status-approval-bg: #F5E2B3;
+  --gm-status-approval-mark: #7A5200;
+  --gm-status-running-fg: #953820;
+  --gm-status-running-bg: #F6DBCF;
+  --gm-status-running-mark: #953820;
+  --gm-status-done-fg: #2D6638;
+  --gm-status-done-bg: #D9EAD6;
+  --gm-status-done-mark: #2D6638;
+  --gm-status-failed-fg: #FBF3E8;
+  --gm-status-failed-bg: #1C1214;
+  --gm-status-failed-mark: #1C1214;
+  --gm-status-blocked-fg: #1946A0;
+  --gm-status-blocked-bg: #DCE5F8;
+  --gm-status-blocked-mark: #1946A0;
+  --gm-status-paused-fg: #44535C;
+  --gm-status-paused-bg: #DFE4E6;
+  --gm-status-paused-mark: #44535C;
+  --gm-diff-add-bg: #DDEDD9;
+  --gm-diff-add-fg: #24552F;
+  --gm-diff-add-word: #BCDDB5;
+  --gm-diff-del-bg: #F6DCD3;
+  --gm-diff-del-fg: #7E2A1B;
+  --gm-diff-del-word: #EDBBA9;
+  --gm-elev-raised: 0 3px 0 0 rgba(28, 18, 20, 0.18);
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --gm-bg: #16100E;
+  --gm-surface: #211816;
+  --gm-sunk: #100B0A;
+  --gm-line: #3A2B27;
+  --gm-line-strong: #7A675C;
+  --gm-keyline: #F3E7D3;
+  --gm-text: #F3E7D3;
+  --gm-text-muted: #BFAE9F;
+  --gm-text-faint: #9A887B;
+  --gm-accent: #E5805F;
+  --gm-accent-strong: #F0A084;
+  --gm-on-accent: #1C1214;
+  --gm-accent-tint: #3A1D15;
+  --gm-status-waiting-fg: #BFAE9F;
+  --gm-status-waiting-bg: #2C221F;
+  --gm-status-waiting-mark: #BFAE9F;
+  --gm-status-approval-fg: #F2C35C;
+  --gm-status-approval-bg: #3A2A0C;
+  --gm-status-approval-mark: #F2C35C;
+  --gm-status-running-fg: #F2906F;
+  --gm-status-running-bg: #3E1E16;
+  --gm-status-running-mark: #F2906F;
+  --gm-status-done-fg: #8ECB95;
+  --gm-status-done-bg: #173020;
+  --gm-status-done-mark: #8ECB95;
+  --gm-status-failed-fg: #1C1214;
+  --gm-status-failed-bg: #F3E7D3;
+  --gm-status-failed-mark: #F3E7D3;
+  --gm-status-blocked-fg: #94B4FF;
+  --gm-status-blocked-bg: #15244A;
+  --gm-status-blocked-mark: #94B4FF;
+  --gm-status-paused-fg: #AEBCC4;
+  --gm-status-paused-bg: #232B30;
+  --gm-status-paused-mark: #AEBCC4;
+  --gm-diff-add-bg: #15291A;
+  --gm-diff-add-fg: #9AD3A1;
+  --gm-diff-add-word: #22492C;
+  --gm-diff-del-bg: #34160F;
+  --gm-diff-del-fg: #F4A68C;
+  --gm-diff-del-word: #5A2417;
+  --gm-elev-raised: 0 3px 0 0 rgba(0, 0, 0, 0.55);
+
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --gm-bg: #16100E;
+    --gm-surface: #211816;
+    --gm-sunk: #100B0A;
+    --gm-line: #3A2B27;
+    --gm-line-strong: #7A675C;
+    --gm-keyline: #F3E7D3;
+    --gm-text: #F3E7D3;
+    --gm-text-muted: #BFAE9F;
+    --gm-text-faint: #9A887B;
+    --gm-accent: #E5805F;
+    --gm-accent-strong: #F0A084;
+    --gm-on-accent: #1C1214;
+    --gm-accent-tint: #3A1D15;
+    --gm-status-waiting-fg: #BFAE9F;
+    --gm-status-waiting-bg: #2C221F;
+    --gm-status-waiting-mark: #BFAE9F;
+    --gm-status-approval-fg: #F2C35C;
+    --gm-status-approval-bg: #3A2A0C;
+    --gm-status-approval-mark: #F2C35C;
+    --gm-status-running-fg: #F2906F;
+    --gm-status-running-bg: #3E1E16;
+    --gm-status-running-mark: #F2906F;
+    --gm-status-done-fg: #8ECB95;
+    --gm-status-done-bg: #173020;
+    --gm-status-done-mark: #8ECB95;
+    --gm-status-failed-fg: #1C1214;
+    --gm-status-failed-bg: #F3E7D3;
+    --gm-status-failed-mark: #F3E7D3;
+    --gm-status-blocked-fg: #94B4FF;
+    --gm-status-blocked-bg: #15244A;
+    --gm-status-blocked-mark: #94B4FF;
+    --gm-status-paused-fg: #AEBCC4;
+    --gm-status-paused-bg: #232B30;
+    --gm-status-paused-mark: #AEBCC4;
+    --gm-diff-add-bg: #15291A;
+    --gm-diff-add-fg: #9AD3A1;
+    --gm-diff-add-word: #22492C;
+    --gm-diff-del-bg: #34160F;
+    --gm-diff-del-fg: #F4A68C;
+    --gm-diff-del-word: #5A2417;
+    --gm-elev-raised: 0 3px 0 0 rgba(0, 0, 0, 0.55);
+
+    color-scheme: dark;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --gm-dur-tap: 0ms;
+    --gm-dur-reach: 0ms;
+    --gm-dur-undo: 0ms;
+    --gm-dur-sheet: 0ms;
+    --gm-dur-wave: 0ms;
+  }
+}
