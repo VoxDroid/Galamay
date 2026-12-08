@@ -12,25 +12,40 @@ bytes on disk, not only what the side panel or the chat says.
 cd tests/e2e
 pnpm e2e                 # builds galamayd and the extension, runs everything
 pnpm e2e -g "crash"      # extra arguments go to Playwright
+pnpm build               # only builds the extension into .out/extension
 ```
 
-`pnpm e2e` runs `cargo build -p galamay-engine --bin galamayd`, copies the
-binary to `.out/`, builds the extension into `.out/extension` (the
-extension's own `dist` is not touched), runs the specs one at a time, and
-then checks that no `galamayd` or Chromium process and no temporary folder of
-the run was left behind (it removes them and fails the run if it finds any).
+`pnpm e2e` (and `pnpm test`, the same script, `scripts/run.ts`) runs
+`cargo build -p galamay-engine --bin galamayd`, copies the binary to
+`.out/`, builds the extension into `.out/extension` (the extension's own
+`dist` is not touched), runs the specs one at a time with the Playwright of
+`apps/extension`, and then checks that no `galamayd` or Chromium process and
+no temporary folder of the run was left behind, removing any it finds.
 
-The suite uses the Playwright, Vite and `@noble/curves` that
-`apps/extension` already installs (see `tsconfig.json` paths), so this
-package has no dependencies of
-its own and needs no install. Run `pnpm install` once at the repository root
-if `apps/extension/node_modules` is missing, and `npx playwright install
-chromium` there if Chromium is.
+Exit code: the cargo build's own code if that build fails; otherwise
+Playwright's code if a test failed; 3 if every test passed but something was
+left behind; 0 when all passed and nothing was left.
 
-A full run takes about 12 to 13 minutes on a desktop. Much of it is spent
-waiting out real time limits: the two minutes a pairing code lives, the
-engine's 30 second delivery wait, and the 10 seconds a pairing exchange may
-run.
+What a run leaves in `.out/` (ignored by git): `galamayd.exe`, the
+`extension` build, `results.json` (Playwright's JSON report) and
+`test-results/` (a folder for each failed test, holding its
+`galamayd.log` and Playwright's error context). Running Playwright directly
+works once `pnpm e2e` has put `galamayd.exe` and the extension in place
+(`pnpm build` alone refreshes only the extension); the setup stops with a
+message saying so otherwise.
+
+This package has no dependencies of its own and needs no install. Playwright
+finds `@playwright/test` and `@noble/curves` through the `paths` in
+`tsconfig.json`, which point into `apps/extension/node_modules`; Vite is
+reached through the extension's own build script
+(`apps/extension/scripts/build.ts`), and the mock chat comes from
+`apps/extension/test/mock-chat`. Run `pnpm install` once at the repository
+root if `apps/extension/node_modules` is missing, and `npx playwright
+install chromium` there if Chromium is.
+
+A full run takes about 11 minutes on a desktop. Much of it is spent waiting
+out real time limits: the two minutes a pairing code lives, the engine's 30
+second delivery wait, and the 10 seconds a pairing exchange may run.
 
 `GALAMAY_E2E_KEEP_LOGS=1` writes each test's `galamayd` output to
 `.out/test-results/<test>/galamayd.log` even when it passes (failures always
@@ -53,15 +68,21 @@ given and answers like an AI would), types as the user, clicks in the side
 panel (opened as a tab at its own address with `?tab=<id>`; delete and
 replace buttons are held, as a person holds them, for at least 700 ms and
 until they have done their work), and reads results from what the extension
-typed into the chat. The mock chat must be free on
-`127.0.0.1:47690`, so specs run one at a time.
+typed into the chat. The mock chat needs `127.0.0.1:47690`, so specs run
+one at a time, and the suite cannot run while anything else holds that port
+(the extension's own browser tests use it too): the run then stops before
+the first test with a message naming the port.
 
 The suite never lets its extension talk to an engine it did not start: if
 another program, such as a running Galamay desktop app, listens on a lower
 port of the range and accepts this extension, the test waits up to a minute
-for it to go and is otherwise skipped with that reason. The `07-link` tests
-that put a program or a second engine on a lower port are skipped, with that
-reason, if another program takes that port while the test runs.
+for it to go and is otherwise skipped with that reason. If another program
+takes the port `galamayd` picked while it starts, `galamayd` is started
+again on the next free port (up to five times) and the test notes it. The
+`07-link` tests that put a program of their own, or a second engine, on
+another port of the range are skipped, with that reason, if another program
+takes that port before they can start on it. On Windows no other test is
+skipped.
 
 ## What is covered
 
@@ -151,7 +172,8 @@ reason, if another program takes that port while the test runs.
     port with the engine side of the exchange and a guess. Over up to three
     tries the user either pairs with the real engine or is told that pairing
     did not complete because a program failed the pairing check; the
-    program's guess fails every time and its keys open nothing; the recorded exchange replayed at the real engine is refused;
+    program's guess fails every time and its keys open nothing; the
+    recorded exchange replayed at the real engine is refused;
     and the code's attempt count is checked exactly (the wrong tags it takes
     to void the code are five minus the replay minus any exchange the
     extension had with the real engine, read from the extension's own log).
