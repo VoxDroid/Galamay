@@ -8,6 +8,7 @@
   import Glyph from './Glyph.svelte';
   import PathText from './PathText.svelte';
   import SafeText from './SafeText.svelte';
+  import { effectPaths, nativePathsIn } from '../lib/visible.ts';
 
   let {
     task,
@@ -26,6 +27,8 @@
   const active = $derived(task.state === null || task.state === 'running' || task.state === 'waiting_approval' || task.state === 'paused');
   const undoable = $derived(!active && task.cards.some((c) => c.reversible && c.status === 'done'));
   const look = $derived(taskLook(task.state));
+  // The paths this task's requests named, the open one included: text from the app names them.
+  const paths = $derived([...(task.approval?.calls.flatMap((c) => effectPaths(c.effects)) ?? []), ...(task.paths ?? [])]);
 </script>
 
 <section class="task" data-testid="task" data-task-id={task.task} data-state={task.state ?? ''}>
@@ -41,8 +44,8 @@
       >
     {/if}
   </header>
-  {#if task.reason}<p class="sm muted"><SafeText value={task.reason} max={400} testid="task-reason" /></p>{/if}
-  {#if task.error}<Alert text={task.error} lead="Not done." testid="task-error" code={task.errorCode ?? undefined} />{/if}
+  {#if task.reason}<p class="sm muted"><SafeText value={nativePathsIn(task.reason, paths)} max={400} testid="task-reason" /></p>{/if}
+  {#if task.error}<Alert text={nativePathsIn(task.error, paths)} lead="Not done." testid="task-error" code={task.errorCode ?? undefined} />{/if}
 
   {#if task.undo}
     <div class="undo-report well" data-testid="undo-report" role="status">
@@ -57,7 +60,7 @@
               <li class="sm">
                 <span class="muted">Step {f.step}</span>
                 <PathText value={f.path} />
-                <SafeText value={f.reason} max={400} />
+                <SafeText value={nativePathsIn(f.reason, [f.path, ...paths])} max={400} />
               </li>
             {/each}
           </ul>
@@ -80,7 +83,7 @@
     {#if task.cards.length > 0}
       <ul class="plain cards" data-testid="cards">
         {#each task.cards as card (card.id)}
-          <CardItem {card} />
+          <CardItem {card} {paths} />
         {/each}
       </ul>
     {:else}

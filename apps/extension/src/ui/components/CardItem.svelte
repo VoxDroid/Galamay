@@ -4,7 +4,7 @@
   // characters shown as marked escapes, never as HTML.
   import type { Card } from '../../shared/protocol.ts';
   import { CARD_LOOK, diffLines, toolInfo } from '../lib/text.ts';
-  import { proseParts, rawParts } from '../lib/visible.ts';
+  import { nativePathsIn, proseParts, rawParts } from '../lib/visible.ts';
   import Chip from './Chip.svelte';
   import Glyph from './Glyph.svelte';
   import PathText from './PathText.svelte';
@@ -12,7 +12,8 @@
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
 
-  let { card }: { card: Card } = $props();
+  /** `paths`: the paths the app named for this task, shown with the system's separators where the card names them. */
+  let { card, paths = [] }: { card: Card; paths?: readonly string[] } = $props();
 
   const look = $derived(CARD_LOOK[card.status]);
   const tool = $derived(toolInfo(card.tool));
@@ -27,17 +28,17 @@
     <Chip {look} testid="card-status" />
   </header>
 
-  <p class="sm summary"><SafeText value={card.summary} max={400} testid="card-summary" /></p>
+  <p class="sm summary"><SafeText value={nativePathsIn(card.summary, paths)} max={400} testid="card-summary" /></p>
 
   {#if card.detail}
     {#if card.detail.kind === 'error'}
-      <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={card.detail.text ?? ''} max={800} /></p>
+      <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(card.detail.text ?? '', paths)} max={800} /></p>
     {:else if card.detail.kind === 'diff'}
       <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(card.detail.text ?? '') as d, i (i)}<span
             class="diff-{d.kind}"><Pieces pieces={rawParts(d.line)} />
 </span>{/each}</pre>
     {:else if card.detail.kind === 'list'}
-      {#if card.detail.text}<p class="sm" data-testid="card-detail"><SafeText value={card.detail.text} max={400} /></p>{/if}
+      {#if card.detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(card.detail.text, [...paths, ...(card.detail.items ?? [])])} max={400} /></p>{/if}
       <ul class="plain well items" data-testid="card-items">
         {#each card.detail.items ?? [] as item, i (i)}
           <li><PathText value={item} /></li>

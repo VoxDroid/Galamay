@@ -66,6 +66,7 @@ export const LIMITS = Object.freeze({
   chatAliases: 500,
   deliveredPerTab: 200,
   notices: 20,
+  pathsPerTask: 200,
 });
 
 export function emptyState(): PersistedState {
@@ -180,6 +181,8 @@ export function applyCards(s: PersistedState, m: CardsMsg, now: number): void {
 
 export function applyApproval(s: PersistedState, m: ApprovalMsg, now: number): void {
   const t = taskRecord(s, m.task, m.tab, now);
+  const named = m.calls.flatMap((c) => c.effects.flatMap((e) => ('from' in e ? [e.from, e.to] : [e.path])));
+  t.paths = [...new Set([...named, ...(t.paths ?? [])])].slice(0, LIMITS.pathsPerTask);
   const part = m.part ?? 1;
   const old = t.approval;
   if (part === 1 || !old || old.parts?.of !== m.parts) {

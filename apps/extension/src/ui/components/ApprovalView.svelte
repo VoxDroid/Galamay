@@ -6,7 +6,7 @@
   import type { CallPreview, Remember } from '../../shared/protocol.ts';
   import { partsMissing, type ApprovalView } from '../../shared/internal.ts';
   import { OP_WORDS, RISK_WORDS, allowAllLabel, allowLabel, needsHold, plural, toolInfo } from '../lib/text.ts';
-  import { proseParts } from '../lib/visible.ts';
+  import { effectPaths, nativePathsIn, proseParts } from '../lib/visible.ts';
   import Chip from './Chip.svelte';
   import FolderContents from './FolderContents.svelte';
   import Glyph from './Glyph.svelte';
@@ -88,7 +88,7 @@
         </header>
 
         <div class="prompt raised">
-          <p class="lg question"><SafeText value={call.summary} max={400} /></p>
+          <p class="lg question"><SafeText value={nativePathsIn(call.summary, effectPaths(call.effects))} max={400} testid="approval-summary" /></p>
 
           <div class="change">
             <p class="strong sm">
@@ -129,7 +129,7 @@
             {#if call.reason}
               <div>
                 <dt class="muted">Why it asks</dt>
-                <dd><SafeText value={call.reason} max={400} /></dd>
+                <dd><SafeText value={nativePathsIn(call.reason, effectPaths(call.effects))} max={400} /></dd>
               </div>
             {/if}
           </dl>

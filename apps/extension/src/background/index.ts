@@ -15,6 +15,7 @@ import {
   chatKey,
   parseContentMessage,
   parsePanelMessage,
+  cutUnits,
   partsMissing,
   type ApprovalView,
   type BgToContent,
@@ -602,7 +603,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
       if (m.text.length > REPLY_MAX_CHARS) {
         // A frame holds at most 1 MiB; the app uses the start of a message as the task's goal.
-        link.send({ type: 'user_message', tab, text: m.text.slice(0, REPLY_MAX_CHARS) }, true);
+        link.send({ type: 'user_message', tab, text: cutUnits(m.text, REPLY_MAX_CHARS) }, true);
         addNotice(
           state,
           tab,

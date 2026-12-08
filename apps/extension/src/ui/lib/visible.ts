@@ -230,6 +230,40 @@ export function displayPath(p: string, max = Number.POSITIVE_INFINITY): ShownPat
 /** The node's note at the end of a shortened path, for example "(shortened: 32,000 characters in full)". */
 const SHORTENED_NOTE = / \(shortened: [0-9][0-9,]* characters in full\)$/;
 
+/** The engine's escapes, for finding a raw path as the engine quotes it. */
+const ENGINE_HIDDEN_ALL = new RegExp(ENGINE_HIDDEN.source, 'gu');
+
+/**
+ * Text the engine wrote (a summary, a reason, a step note, an error) with
+ * the paths it names in this system's separators, as the desktop app shows
+ * it (apps/desktop/src/lib/text.ts). Only the exact paths given, from the
+ * same message or task, are touched: as written, without the node's
+ * "(shortened: …)" note, and as the engine quotes them with escapes. Every
+ * other slash in the text, such as "read/write", stays as it is.
+ */
+export function nativePathsIn(text: string, paths: readonly (string | null | undefined)[]): string {
+  if (pathStyle !== 'windows') return text;
+  const forms = new Set<string>();
+  for (const p of paths) {
+    if (!p?.includes('/')) continue;
+    const noted = SHORTENED_NOTE.exec(p);
+    for (const form of new Set([p, noted ? p.slice(0, noted.index) : p])) {
+      forms.add(form);
+      forms.add(form.replace(ENGINE_HIDDEN_ALL, hex));
+    }
+  }
+  let out = text;
+  for (const f of [...forms].sort((a, b) => b.length - a.length)) {
+    if (f.includes('/')) out = out.split(f).join(f.replace(/\//g, '\\'));
+  }
+  return out;
+}
+
+/** Every path a call names in its effects. */
+export function effectPaths(effects: ReadonlyArray<{ path: string } | { from: string; to: string }>): string[] {
+  return effects.flatMap((e) => ('from' in e ? [e.from, e.to] : [e.path]));
+}
+
 /** A displayed path as plain text, whole. */
 export function displayPathText(p: string): string {
   const d = displayPath(p);
