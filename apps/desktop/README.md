@@ -11,10 +11,14 @@ The data folder is `--data-dir=<folder>` when given, then the
 data folder (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
 
 - The engine's files: `pairing.json`, `engine-tasks.jsonl` (each task's goal,
-  state and reason, kept across restarts) and the node's journal. See
-  `crates/galamay-engine/README.md`. A `pairing.json` written by an earlier
-  version (link version 1 or 2) is not carried over: the app starts unpaired
-  and says on the Status screen that the extension has to pair again.
+  state and reason, kept across restarts), `engine-calls.jsonl` (the replies
+  the engine handled and the calls it accepted, so that a reply the extension
+  sends again after a restart does nothing; if it cannot be read or written,
+  the engine acts on no reply from the AI and says so in a start warning) and
+  the node's journal. See `crates/galamay-engine/README.md`. A `pairing.json`
+  written for an earlier wire version (1 or 2) is not carried over: the app
+  starts unpaired and says on the Status screen that the extension has to
+  pair again.
 - `desktop-prefs.json`: whether the "keeps running in the tray" notice was
   answered.
 - `desktop-tasks.json`: written by earlier versions of this app, which kept

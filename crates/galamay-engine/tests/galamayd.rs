@@ -440,11 +440,12 @@ async fn after_a_kill_with_a_batch_half_decided_nothing_of_it_runs() {
 }
 
 #[tokio::test]
-async fn a_reply_sent_again_after_a_kill_runs_none_of_its_calls() {
+async fn a_reply_sent_again_after_a_kill_does_nothing() {
     // The extension may send an `assistant_done` again after it reconnects
     // to a restarted engine, from its outbox. The task it belonged to is
     // failed by the restart, so the reply would start a new task; the
-    // accepted calls are kept on disk, so it starts nothing.
+    // handled replies and accepted calls are kept on disk, so it starts
+    // nothing, whether it held calls or a tool call that could not be read.
     let data = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = fwd(root.path());
@@ -459,14 +460,25 @@ async fn a_reply_sent_again_after_a_kill_runs_none_of_its_calls() {
     c.calls(1, 2, list.clone()).await;
     let st = c.send_text(1).await;
     c.deliver(&st).await;
+    // A reply whose tool call cannot be read: its note goes into the chat.
+    let bad = "```galamay\n{\"calls\": [ {\"id\": \"c1\", \"tool\": \n```";
+    c.reply(1, 3, bad).await;
+    let st = c.send_text(1).await;
+    assert!(
+        st["text"].as_str().unwrap().contains("could not be read"),
+        "{st}"
+    );
+    c.deliver(&st).await;
     std::fs::write(root.path().join("x.txt"), "changed by the user").unwrap();
 
     let (mut d, mut c, before, synced) = killed_and_back(d, c, data.path(), &key).await;
     failed_by_the_crash(&before, &synced, &task);
     c.chat_ready(1).await;
-    // Both replies again, exactly as before: no task, no approval, no text.
+    // The replies again, exactly as before: no task, no approval, no text,
+    // and no format-error note typed a second time.
     c.calls(1, 1, write).await;
     c.calls(1, 2, list.clone()).await;
+    c.reply(1, 3, bad).await;
     let got = c.quiet(QUIET).await;
     assert!(
         !got.iter().any(|v| matches!(
@@ -480,7 +492,7 @@ async fn a_reply_sent_again_after_a_kill_runs_none_of_its_calls() {
         "changed by the user"
     );
     // A new turn still runs.
-    c.calls(1, 3, list).await;
+    c.calls(1, 4, list).await;
     let st = c.send_text(1).await;
     assert_ne!(st["task"], task.as_str());
     d.cmd(json!({"cmd": "shutdown"}));

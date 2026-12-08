@@ -12,7 +12,6 @@
 //! (section 9, "One at a time").
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::Hash;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,7 +32,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
-use crate::callstore::{CallKey, CallStore};
+use crate::callstore::{CallStore, Key};
 use crate::config::{
     DELIVERY_TIMEOUT, MAX_FORMAT_ERRORS, MAX_GOAL_CHARS, MAX_STEPS, TAB_RETURN_TIMEOUT,
 };
@@ -47,8 +46,6 @@ use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
 
-/// Most replies remembered per tab.
-const MAX_REMEMBERED: usize = 20_000;
 /// Most tabs remembered; closed tabs without a task are forgotten first.
 const MAX_TABS: usize = 256;
 /// Most ended tasks kept in memory (for card updates and undo).
@@ -200,29 +197,6 @@ pub(crate) enum JobMsg {
     },
 }
 
-/// A set that forgets its oldest entries beyond a limit.
-#[derive(Debug, Default)]
-struct Bounded<T: Eq + Hash + Clone> {
-    set: HashSet<T>,
-    order: VecDeque<T>,
-}
-
-impl<T: Eq + Hash + Clone> Bounded<T> {
-    /// Inserts; returns false if it was there already.
-    fn insert(&mut self, v: T) -> bool {
-        if !self.set.insert(v.clone()) {
-            return false;
-        }
-        self.order.push_back(v);
-        while self.order.len() > MAX_REMEMBERED {
-            if let Some(old) = self.order.pop_front() {
-                self.set.remove(&old);
-            }
-        }
-        true
-    }
-}
-
 #[derive(Debug)]
 struct Tab {
     state: AdapterState,
@@ -233,9 +207,6 @@ struct Tab {
     lost_since: Option<Duration>,
     /// The conversation shown in the tab (`chat` of `chat_ready`).
     chat: String,
-    /// Replies already handled in this run: chat, turn, hash of the text,
-    /// `complete`. (The calls they held are in [`Core::calls`].)
-    replies: Bounded<(String, u64, [u8; 32], bool)>,
     last_user_message: Option<String>,
     open_task: Option<String>,
     touched: Duration,
@@ -249,7 +220,6 @@ impl Tab {
             present: false,
             closed: false,
             lost_since: None,
-            replies: Bounded::default(),
             last_user_message: None,
             open_task: None,
             touched: now,
@@ -369,8 +339,8 @@ pub(crate) struct Core {
     ended: VecDeque<String>,
     send_ids: HashMap<String, String>,
     instructions: String,
-    /// Section 4, "Running a call at most once": every call accepted, by
-    /// chat, turn and call id, kept on disk across restarts.
+    /// Section 4, "Running a call at most once": every reply handled and
+    /// every call accepted, kept on disk across restarts.
     calls: CallStore,
 }
 
@@ -948,7 +918,9 @@ impl Core {
             Ok(text) => sha256(text.as_bytes()),
             Err(o) => sha256(format!("oversize {} {}", o.chars, o.limit).as_bytes()),
         };
-        if !tab.replies.insert((chat.clone(), turn, digest, complete)) {
+        let open = tab.open_task.clone();
+        let reply_key = Key::reply(&chat, turn, &digest, complete);
+        if self.calls.any_seen(std::slice::from_ref(&reply_key)) {
             self.shared.emit(EngineEvent::ReplyIgnored {
                 tab: tab_id,
                 turn,
@@ -958,7 +930,7 @@ impl Core {
         }
         // A reply while results wait for their delivery means they reached
         // the chat: the AI answered them.
-        if let Some(task_id) = tab.open_task.clone() {
+        if let Some(task_id) = open {
             if self
                 .tasks
                 .get(&task_id)
@@ -971,7 +943,9 @@ impl Core {
         let text = match reply {
             Ok(text) => text,
             Err(o) => {
-                self.on_reply_too_large(re, tab_id, turn, o);
+                if self.record_reply(re, tab_id, turn, &[reply_key]) {
+                    self.on_reply_too_large(re, tab_id, turn, o);
+                }
                 return;
             }
         };
@@ -979,12 +953,18 @@ impl Core {
 
         match outcome {
             ParseOutcome::None => {
+                if !self.record_reply(re, tab_id, turn, &[reply_key]) {
+                    return;
+                }
                 let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
                 if let Some(task_id) = open {
                     self.end_task(&task_id, TaskState::Done, None);
                 }
             }
             ParseOutcome::Malformed(why) => {
+                if !self.record_reply(re, tab_id, turn, &[reply_key]) {
+                    return;
+                }
                 let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
                     return;
                 };
@@ -998,16 +978,15 @@ impl Core {
                 self.queue_send(&task_id, format_error_message(&why));
             }
             ParseOutcome::Calls(batch) => {
-                let keys: Vec<CallKey> = batch
+                let calls: Vec<Key> = batch
                     .calls
                     .iter()
-                    .map(|c| CallKey {
-                        chat: chat.clone(),
-                        turn,
-                        call: c.id.as_str().to_owned(),
-                    })
+                    .map(|c| Key::call(&chat, turn, c.id.as_str()))
                     .collect();
-                if self.calls.any_accepted(&keys) {
+                if self.calls.any_seen(&calls) {
+                    // Remembered all the same, so this reply is ignored
+                    // quietly when it comes again.
+                    let _ = self.calls.record(&[reply_key]);
                     self.shared.emit(EngineEvent::ReplyIgnored {
                         tab: tab_id,
                         turn,
@@ -1017,26 +996,9 @@ impl Core {
                     });
                     return;
                 }
-                // Recorded on disk before anything else happens, so these
-                // calls can never run later, whatever becomes of this reply,
-                // even after a restart. When they cannot be recorded, they
-                // do not run.
-                if let Err(why) = self.calls.accept(&keys) {
-                    self.shared.emit(EngineEvent::Warning {
-                        message: format!("The calls of a reply did not run: {why}."),
-                    });
-                    self.shared.emit(EngineEvent::ReplyIgnored {
-                        tab: tab_id,
-                        turn,
-                        reason:
-                            "Galamay could not record the calls on disk, so it did not run them."
-                                .into(),
-                    });
-                    self.reply_error(
-                        re,
-                        ErrorCode::Internal,
-                        "Galamay could not record these calls on disk, so it did not run them.",
-                    );
+                let mut keys = calls;
+                keys.push(reply_key);
+                if !self.record_reply(re, tab_id, turn, &keys) {
                     return;
                 }
                 let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
@@ -1045,6 +1007,31 @@ impl Core {
                 self.start_step(&task_id, batch.calls);
             }
         }
+    }
+
+    /// Records a reply's keys (the reply, and its calls if any) on disk
+    /// before the engine acts on it, so it never acts twice, even after a
+    /// restart (section 4, "Running a call at most once"). `false`, with a
+    /// warning and an `internal` answer, when they could not be written: the
+    /// reply is then not acted on.
+    fn record_reply(&mut self, re: &MessageId, tab_id: TabId, turn: u64, keys: &[Key]) -> bool {
+        let Err(why) = self.calls.record(keys) else {
+            return true;
+        };
+        self.shared.emit(EngineEvent::Warning {
+            message: format!("A reply from the AI was not acted on: {why}."),
+        });
+        self.shared.emit(EngineEvent::ReplyIgnored {
+            tab: tab_id,
+            turn,
+            reason: "Galamay could not record the reply on disk, so it did not act on it.".into(),
+        });
+        self.reply_error(
+            re,
+            ErrorCode::Internal,
+            "Galamay could not record this reply on disk, so it did not act on it; none of its calls ran.",
+        );
+        false
     }
 
     /// A reply too large to read (section 3, "Reply size"): nothing of it

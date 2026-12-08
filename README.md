@@ -80,7 +80,9 @@ What does not exist yet:
   to use, copy or change it are granted. The fonts in `design/fonts` are under
   the SIL Open Font License 1.1, and each family ships with its `OFL.txt`
   (see [design/fonts/README.md](design/fonts/README.md)).
-- Version 1 covers one desktop computer and file tools only.
+- Galamay version 1, the first release, covers one desktop computer and file
+  tools only. (Its link protocol is wire version 3; `docs/protocol.md` keeps
+  the two numbers apart.)
 
 ## Safety model
 
@@ -92,7 +94,9 @@ the task, and deletes and overwrites need it every time, as does every
 change once the task has read a file's content. An approval counts
 only for the exact call you were shown. Every change is journaled before it
 is made, so it can be undone, and deleted files go to Galamay's own trash.
-The rules are in [protocol section 7](docs/protocol.md#7-scopes-and-permissions)
+A reply from the AI is acted on at most once, and each call in it runs at
+most once, also after the app restarts: the engine records them on disk
+before it acts, and acts on nothing it cannot record. The rules are in [protocol section 7](docs/protocol.md#7-scopes-and-permissions)
 and [section 8](docs/protocol.md#8-journal-and-undo).
 
 The link between the extension and the app is open to any program on the

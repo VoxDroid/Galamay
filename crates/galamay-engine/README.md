@@ -34,7 +34,7 @@ engine.stop().await;                         // releases the data folder
 | `port()` | The port the link listens on. |
 | `path_style()` | `PathStyle::Windows` or `PathStyle::Posix`: how this system writes paths, the value the engine sends in `welcome.path_style`. For display only. Also in `status()`. |
 | `recovery()` | What the node's recovery found at start. |
-| `start_warnings()` | Warnings from the start: a damaged pairing record, a pairing record from an earlier version (the extension must pair again), a damaged task record. |
+| `start_warnings()` | Warnings from the start: a damaged pairing record, a pairing record from an earlier version (the extension must pair again), a damaged task record, lines of the record of handled replies that could not be read, or that record not readable or writable at all (then no reply from the AI is acted on in this run). |
 | `subscribe()` | A new receiver of `EngineEvent`s. Events emitted before the call are not delivered. |
 | `status()` | Port, whether the extension is connected (and its version), the paired origin, whether a code is active, the number of open tasks. |
 | `start_pairing()` / `cancel_pairing()` | Opens a new code (voiding any earlier one) / voids it. |
@@ -70,15 +70,22 @@ use, so the desktop app needs no direct dependency on `galamay-node` or
 `EffectOp`, `FolderContents`, `PathStyle`, `Remember`, `Risk`, `TabId`,
 `TaskState`.
 
-**Files in the data folder.** `pairing.json` (version 3) holds the paired
-origin and the link key `K` that pairing derived (`docs/protocol.md` section
-2). Anyone who reads it can act as either side of the link. A version 1 or 2
-file is treated as no pairing, with a start warning to pair again.
+**Files in the data folder.** `pairing.json` (`"version": 3`, for wire
+version 3) holds the paired origin and the link key `K` that pairing derived
+(`docs/protocol.md` section 2). Anyone who reads it can act as either side of
+the link. A record of `version` 1 or 2 is treated as no pairing, with a start
+warning to pair again.
 `engine-tasks.jsonl` is the task record: one line per
 change of a task's state, compacted at start, and during a run once it holds
 more than 2000 tasks, to the latest line of the 1000 most recently changed
 tasks. A task that was open when the engine last stopped is recorded as
 `stopped` after an orderly stop and as `failed` after a crash.
+`engine-calls.jsonl` (`CALLS_FILE`) is the record of handled replies and
+accepted calls that keeps a reply from acting twice, even after a restart:
+one line per reply (`chat`, `turn`, SHA-256 of the text, `complete`) and per
+call (`chat`, `turn`, call id), synced to disk before the reply is acted on,
+compacted at start, and during a run once it grew by more than
+100,000 lines, to the newest 100,000 keys (`MAX_KEPT_CALLS`).
 
 ## galamayd
 
@@ -194,8 +201,12 @@ details are noted.
   over 1 MiB is closed without an answer) naming what was refused, is not acted on, and the connection is then
   closed with code 1008. Pairing is CPace over ristretto255
   (`galamay_protocol::auth`); an attempt is counted when `pair_share` arrives,
-  five per code, and fails at a wrong tag, a refused share, or when its
-  connection ends first; the fifth failure voids the code at once. `pair` is
+  five per code, and fails at a wrong tag, a refused share, a failure of the
+  engine's random source (answered `internal`), or when its connection ends
+  first; the fifth failure voids the code at once. An exchange counts only
+  against the code that was open at its `pair`: a share or tag that comes
+  after that code ended gets `pairing_closed` with how it ended and costs a
+  newer code nothing. `pair` is
   limited to 10 per second (burst 20) for the whole
   engine; beyond that it gets `busy` and code 1013.
 - **Rate.** A connection may send 400 messages in a burst and 200 per second
@@ -209,6 +220,9 @@ details are noted.
   the proof is wrong, the 10 seconds pass or the engine stops first, the
   pending key is dropped, the code ends as `unfinished`, and the earlier
   pairing stays in force; `status()` shows a pairing only once it is stored.
+  When the 10 seconds pass without a `hello`, the connection is closed with
+  1008 and nothing is answered; a `prove` that comes after them (its `hello`
+  came in time) is answered `pairing_closed` with cause `unfinished`.
 - **After `welcome`.** Without being asked, the engine sends a `task_state`
   for every open task and for the 100 most recently changed ended ones (from
   this run, or from the task record of an earlier run, such as tasks a
@@ -220,10 +234,16 @@ details are noted.
 - **Conversations.** Each tab shows one `chat`. A `chat_ready` with a new
   `chat` ends the tab's open task with `stopped` and cancels its approval. An
   `assistant_done` whose `chat` is not the tab's current one gets `error`
-  `bad_message` and is not acted on. Calls run at most once per
-  `(tab, chat, turn, call id)`; keys of earlier chats are kept (the newest
-  20,000 per tab, in memory only), so going back
-  to an earlier conversation runs nothing twice.
+  `bad_message` and is not acted on. A reply is acted on at most once and a
+  call runs at most once, across all tabs and across restarts: their keys
+  go to `engine-calls.jsonl` before anything happens (see "Files in the data
+  folder"), so going back to an earlier conversation, the same chat in two
+  tabs, or a reply the extension sends again after a restart does nothing.
+  When the keys cannot be written, the reply is not acted on: it gets
+  `error` `internal`, and a `warning` event says why.
+- **Tabs.** The engine keeps its tabs across reconnects, so `unknown_tab`
+  comes only for a tab not reported with `chat_ready` since the engine
+  started (or closed with `chat_closed` since, or forgotten beyond 256 tabs).
 - **Card ids** are `<task>:<step>:<call id>`, so ids stay unique across steps.
 - **Frame size.** No message to the extension exceeds 1 MiB (`docs/protocol.md`
   section 3, "Frame size"); the bounds are checked at compile time in
@@ -243,5 +263,7 @@ details are noted.
   a call that changes a file an earlier call of the same batch overwrote runs
   together with that call, because the node allows such a file to differ from
   its preview only within one `execute`.
-- **Effects** in an approval: `copy` and `move` carry `from` and `to`; every
-  other operation carries `path`.
+- **Effects** in an approval: `copy` and `move` carry exactly `from` and
+  `to`; every other operation carries exactly `path`. An effect with any
+  other field is refused when decoded (the one exception to "unknown fields
+  are ignored").
