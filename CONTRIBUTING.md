@@ -1,0 +1,93 @@
+# Contributing
+
+Thanks for helping. Bug reports and pull requests are welcome. Please read
+the [Code of Conduct](CODE_OF_CONDUCT.md) first.
+
+## Before you start
+
+- For anything larger than a small fix, open an issue first so we can agree
+  on the approach.
+- Security problems go to [SECURITY.md](SECURITY.md), not to public issues.
+- [docs/protocol.md](docs/protocol.md) is the contract between the parts.
+  A change to behaviour it describes changes the document in the same pull
+  request, so the two stay equal. Its safety rules (scopes, protected paths,
+  approvals, the journal, the authenticated link) are not loosened to make a
+  feature easier.
+- Galamay works only while the user is present on the chat page. Changes that
+  sign in for the user, solve captchas or disguise scripted input as human
+  input will not be merged.
+
+## Setting up
+
+The prerequisites, with the versions the repository needs, are in the
+[README](README.md#prerequisites). Then, at the repository root:
+
+```
+pnpm install
+cargo check --workspace
+```
+
+Each app is worked on from its own folder: `apps/extension` and
+`apps/desktop`. The README's "Build and run" section has the commands for
+each part.
+
+## Checks
+
+From the repository root:
+
+```
+cargo test --workspace
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+In `apps/extension`:
+
+```
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm e2e          # Playwright in Chromium
+```
+
+In `apps/desktop`, `pnpm check` runs every check of the app in order, from
+the emoji check to the real-window tests (see its
+[README](apps/desktop/README.md)). In `tests/e2e`, `pnpm e2e` runs the
+end-to-end suite (see its [README](tests/e2e/README.md)).
+
+The browser and end-to-end tests use fixed local ports (47615 to 47624, 47690
+and 47691), so run one suite at a time and close a running Galamay app first.
+There is no CI yet: run the checks yourself before opening a pull request.
+
+## Style
+
+- Rust is formatted with `cargo fmt`; `unsafe` code is forbidden in the
+  workspace, and Clippy warns on `unwrap` and `expect`.
+- TypeScript is strict; Svelte 5 runes only. ESLint runs with no warnings
+  allowed.
+- No emoji anywhere: not in the interface, the docs, code comments or commit
+  messages. The desktop app checks its own files (`pnpm check:emoji`) and the
+  extension has a test for it.
+- Interface text is plain and specific. Visual rules, tokens and glyphs are
+  in [docs/design.md](docs/design.md); glyphs come from `design/icons/out/`
+  and are drawn in Blender, never taken from an icon pack.
+- Text that comes from the AI, the engine or the disk is shown as text, never
+  as markup, with hidden characters escaped.
+- Commit messages start with the part they change (`Engine:`, `Node:`,
+  `Extension:`, `Desktop:`, `e2e:`) and say plainly what changed.
+
+## Pull requests
+
+- Keep them focused; one change per pull request.
+- Add or update tests. A change to the link, the parser or the file tools
+  needs a test that would have failed before it.
+- Update `CHANGELOG.md` under Unreleased.
+- Attach screenshots for visible changes. The test suites regenerate the ones
+  under `apps/extension/test/screenshots` and `apps/desktop/test/screenshots`.
+
+## Licence of contributions
+
+Galamay is licensed under MIT OR Apache-2.0. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in the work
+by you, as defined in the Apache-2.0 license, shall be dual licensed as
+above, without any additional terms or conditions.

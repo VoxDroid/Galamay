@@ -1,0 +1,77 @@
+# Security Policy
+
+## Supported versions
+
+Galamay has not been released. There are no published builds, so security
+fixes go into the `main` branch only.
+
+| Version              | Supported |
+| -------------------- | --------- |
+| `main`               | Yes       |
+| Any other branch     | No        |
+
+## Reporting a vulnerability
+
+Please report vulnerabilities privately, never in a public issue.
+
+- **GitHub**: on the repository's
+  [Security tab](https://github.com/VoxDroid/Galamay/security/advisories/new),
+  choose **Report a vulnerability**. Only the maintainers can see the report.
+- If that option is not offered to you, open an issue that asks for a private
+  channel and leave every detail of the problem out of it.
+
+Include the commit you built from, your operating system and browser, the
+steps to reproduce, and what an attacker could achieve. You will get an answer
+within a week, and credit in the changelog if you want it.
+
+## What Galamay does to stay safe
+
+The rules are written down in [docs/protocol.md](docs/protocol.md); this is
+the short version.
+
+- **Nothing the AI writes is trusted.** Every reply, and everything a tool
+  reads, is data. Tool calls run only inside folders you granted, each
+  granted read-only or read-write (protocol
+  [section 7](docs/protocol.md#7-scopes-and-permissions)).
+- **Protected paths.** Keys and credentials (`.ssh`, `.gnupg`, `.aws`,
+  `.env` files, `id_rsa` and others), browser profile folders and Galamay's
+  own data folder are blocked even inside a granted folder.
+- **Approval for changes.** Writes need your approval unless you allowed that
+  tool for the task; deletes and overwrites need it every time, and so does
+  every change once the task has read a file's content. An approval counts
+  only for the exact call you were shown; if the call or the files on disk
+  changed since, it does not run.
+- **Undo.** Every change is journaled before it is made, deleted files go to
+  Galamay's own trash, and overwritten content is kept, so a task or a single
+  step can be undone (protocol
+  [section 8](docs/protocol.md#8-journal-and-undo)).
+- **Names cannot hide.** Control, invisible and direction-changing characters
+  in names and paths are shown as visible escapes, and results written into
+  the chat cannot close or forge their own result blocks (protocol
+  [section 5](docs/protocol.md#5-text-galamay-puts-into-the-chat)).
+- **A local, authenticated link.** The engine listens on `127.0.0.1` only and
+  refuses web pages. The extension and the engine pair with a six-digit code
+  through CPace over ristretto255, and every session starts with proofs under
+  the key that pairing made (protocol
+  [section 2](docs/protocol.md#2-local-link)). The construction uses
+  established libraries, but it has not been independently audited.
+- **Tight app permissions.** The desktop app's webview has a strict Content
+  Security Policy, and the extension asks only for the `storage`, `sidePanel`
+  and `alarms` permissions, plus access to the chat sites it supports (the
+  production build supports none yet, so it asks for no site access).
+
+What Galamay does not protect against is listed in the protocol's
+["Known limits"](docs/protocol.md#known-limits) (the link and pairing) and
+["Known limits of version 1"](docs/protocol.md#known-limits-of-version-1)
+(the file tools). Read them before reporting: a limit listed there is known,
+though a better fix is welcome.
+
+## Scope
+
+In scope: the crates under `crates/`, the extension in `apps/extension`, the
+desktop app in `apps/desktop`, and their build and test files in this
+repository. Out of scope: the AI chat sites themselves, what an AI provider
+does with text that Galamay typed into its chat, and attacks that need an
+already compromised user account (anything that can read Galamay's data
+folder or the browser profile can act as either side of the link; see
+"Known limits").

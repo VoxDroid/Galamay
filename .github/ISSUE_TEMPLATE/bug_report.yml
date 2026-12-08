@@ -1,0 +1,63 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems go to the Security tab, not here. Leave out file contents, private paths and chat text you do not want to share.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Grant a folder in the desktop app
+        2. Send a message in the mock chat
+        3. Approve the move in the side panel
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The commit you built from (`git rev-parse --short HEAD`). There are no releases yet.
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part
+      multiple: true
+      options:
+        - Browser extension
+        - Desktop app
+        - galamayd
+        - Engine, node or protocol crates
+        - Tests
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and browser
+      description: Galamay is built and tested on Windows only so far.
+      placeholder: Windows 11 24H2, Edge 143
+  - type: textarea
+    id: logs
+    attributes:
+      label: Messages and logs
+      description: Error messages from the side panel or the desktop app, or the lines `galamayd` printed around the problem.
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Optional. Crop out anything private.
