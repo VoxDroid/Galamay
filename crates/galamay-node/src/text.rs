@@ -76,67 +76,157 @@ pub(crate) fn is_direction_char(c: char) -> bool {
     )
 }
 
-/// Characters never shown as themselves and never put into a new name:
-/// control characters and direction-changing characters.
+/// Characters never put into a new name (section 7 item 11): control
+/// characters and direction-changing characters.
 pub(crate) fn is_hidden_char(c: char) -> bool {
     c.is_control() || is_direction_char(c)
 }
 
-/// One character of a string as it is shown: itself, or an escape
-/// `\u{HEX}` (section 7 item 11).
+/// Characters never shown as themselves (section 7 item 11): controls,
+/// format characters (direction controls, zero-width characters, the byte
+/// order mark, the soft hyphen, tags), line and paragraph separators, and
+/// characters that look blank: U+115F, U+1160, U+3164, U+FFA0 and U+2800.
+/// This is a superset of what the extension and the desktop app escape.
+pub(crate) fn is_shown_escaped(c: char) -> bool {
+    use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
+    is_hidden_char(c)
+        || matches!(
+            c.general_category(),
+            G::Control | G::Format | G::LineSeparator | G::ParagraphSeparator
+        )
+        || matches!(
+            c,
+            '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
+        )
+}
+
+/// More than this many combining marks in a row are escaped, so a name
+/// cannot pile marks over its neighbours.
+const MAX_MARKS: usize = 3;
+
+fn is_mark(c: char) -> bool {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+    c.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+/// One unit of a name as the system stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unit {
+    /// A Unicode character.
+    Char(char),
+    /// A part that is not valid Unicode, as the code shown for it. On
+    /// Windows it is an unpaired UTF-16 surrogate (D800 to DFFF); elsewhere
+    /// a byte that is not part of valid UTF-8, shown as DC00 plus the byte
+    /// (DC80 to DCFF, since such a byte is always 80 or more). No character
+    /// has a code in D800 to DFFF, so an invalid part is never shown like a
+    /// character.
+    Invalid(u32),
+}
+
+/// The units of a system string, keeping what is not valid Unicode.
+pub(crate) fn os_units(s: &std::ffi::OsStr) -> Vec<Unit> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        char::decode_utf16(s.encode_wide())
+            .map(|r| match r {
+                Ok(c) => Unit::Char(c),
+                Err(e) => Unit::Invalid(u32::from(e.unpaired_surrogate())),
+            })
+            .collect()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut v = Vec::new();
+        for chunk in s.as_bytes().utf8_chunks() {
+            v.extend(chunk.valid().chars().map(Unit::Char));
+            v.extend(
+                chunk
+                    .invalid()
+                    .iter()
+                    .map(|b| Unit::Invalid(0xDC00 + u32::from(*b))),
+            );
+        }
+        v
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        s.to_string_lossy().chars().map(Unit::Char).collect()
+    }
+}
+
+fn str_units(s: &str) -> Vec<Unit> {
+    s.chars().map(Unit::Char).collect()
+}
+
+/// One unit as it is shown: itself, or an escape `\u{HEX}`.
 #[derive(Debug, Clone, Copy)]
 enum Piece {
     Plain(char),
-    Escaped(char),
+    Escaped(u32),
 }
 
 impl Piece {
-    /// Length in characters as shown.
-    fn len(self) -> usize {
-        match self {
-            Piece::Plain(_) => 1,
-            Piece::Escaped(c) => {
-                // `\u{` + hex digits + `}`
-                let mut digits = 1;
-                let mut v = u32::from(c) >> 4;
-                while v > 0 {
-                    digits += 1;
-                    v >>= 4;
-                }
-                digits + 4
-            }
-        }
-    }
-
     fn push(self, out: &mut String) {
         match self {
             Piece::Plain(c) => out.push(c),
-            Piece::Escaped(c) => out.push_str(&format!("\\u{{{:X}}}", u32::from(c))),
+            Piece::Escaped(code) => out.push_str(&format!("\\u{{{code:X}}}")),
         }
     }
 }
 
-/// The pieces of `s` as shown. Control and direction-changing characters are
-/// escaped, and so is a backslash directly followed by `u{`, written
-/// `\u{5C}`: in shown text, `\u{` always starts an escape, so two different
-/// strings are never shown the same. Every other backslash is shown as it
+/// The pieces of a name as shown (section 7 item 11). Escaped are: the
+/// characters of [`is_shown_escaped`], combining marks after the third in a
+/// row, every part that is not valid Unicode (see [`Unit::Invalid`]), and a
+/// backslash directly followed by `u{`, written `\u{5C}`. So in shown text
+/// `\u{` always starts an escape, and shown text read back escape by escape
+/// gives exactly the units it came from. Every other backslash is shown as it
 /// is, so paths stay readable.
-fn pieces(s: &str) -> impl Iterator<Item = Piece> + '_ {
-    s.char_indices().map(move |(i, c)| {
-        if is_hidden_char(c) || (c == '\\' && s[i + 1..].starts_with("u{")) {
-            Piece::Escaped(c)
-        } else {
-            Piece::Plain(c)
+fn pieces(units: &[Unit]) -> Vec<Piece> {
+    let mut out = Vec::with_capacity(units.len());
+    let mut marks = 0usize;
+    for (i, u) in units.iter().enumerate() {
+        match *u {
+            Unit::Invalid(code) => {
+                marks = 0;
+                out.push(Piece::Escaped(code));
+            }
+            Unit::Char(c) => {
+                marks = if is_mark(c) { marks + 1 } else { 0 };
+                let backslash = c == '\\'
+                    && units.get(i + 1) == Some(&Unit::Char('u'))
+                    && units.get(i + 2) == Some(&Unit::Char('{'));
+                out.push(if backslash || marks > MAX_MARKS || is_shown_escaped(c) {
+                    Piece::Escaped(u32::from(c))
+                } else {
+                    Piece::Plain(c)
+                });
+            }
         }
-    })
+    }
+    out
 }
 
-/// Quotes an untrusted string for a message: control and direction-changing
-/// characters are shown as visible escapes such as `\u{202E}` (see
-/// [`pieces`]), and the result is cut after `max` characters of the input.
+/// Units as shown (see [`pieces`]).
+pub(crate) fn shown(units: &[Unit]) -> String {
+    let mut out = String::new();
+    for p in pieces(units) {
+        p.push(&mut out);
+    }
+    out
+}
+
+/// A system string as shown, parts that are not valid Unicode included.
+pub(crate) fn shown_os(s: &std::ffi::OsStr) -> String {
+    shown(&os_units(s))
+}
+
+/// Quotes an untrusted string for a message: see [`pieces`]. The result is
+/// cut after `max` characters of the input.
 pub(crate) fn quote(s: &str, max: usize) -> String {
     let mut out = String::new();
-    for (count, p) in pieces(s).enumerate() {
+    for (count, p) in pieces(&str_units(s)).into_iter().enumerate() {
         if count >= max {
             out.push('…');
             break;
@@ -146,114 +236,125 @@ pub(crate) fn quote(s: &str, max: usize) -> String {
     out
 }
 
-/// Escapes control and direction-changing characters in a name (see
-/// [`pieces`]).
+/// A name or path as shown (see [`pieces`]).
+#[cfg(test)]
 pub(crate) fn escape_name(s: &str) -> String {
-    quote(s, usize::MAX)
+    shown(&str_units(s))
 }
 
-/// [`escape_name`], cut so the result has at most `max` characters (at
-/// least 1), counting the escapes: a cut result ends with `…`, never inside
-/// an escape. Returns whether it was cut.
-pub(crate) fn escape_within(s: &str, max: usize) -> (String, bool) {
+/// Shown text in tokens: an escape `\u{…}` whole, or one character. Each
+/// token stands for one unit of the original.
+fn tokens(shown: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = shown;
+    while let Some(c) = rest.chars().next() {
+        let n = if rest.starts_with("\\u{") {
+            rest.find('}')
+                .filter(|&end| {
+                    (4..=9).contains(&end) && rest[3..end].chars().all(|h| h.is_ascii_hexdigit())
+                })
+                .map_or(c.len_utf8(), |end| end + 1)
+        } else {
+            c.len_utf8()
+        };
+        out.push(&rest[..n]);
+        rest = &rest[n..];
+    }
+    out
+}
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// Shown text cut at the end to at most `max` characters (at least 1): a
+/// cut result ends with `…`, never inside an escape. Returns whether it was
+/// cut.
+pub(crate) fn cut_shown_end(shown: &str, max: usize) -> (String, bool) {
     let max = max.max(1);
+    if chars(shown) <= max {
+        return (shown.to_string(), false);
+    }
     let mut out = String::new();
     let mut used = 0usize;
-    let mut it = pieces(s).peekable();
-    while let Some(p) = it.next() {
-        let n = p.len();
-        // Room for the piece, and for `…` if more follows.
-        let room = if it.peek().is_some() { max - 1 } else { max };
-        if used + n > room {
-            out.push('…');
-            return (out, true);
+    for t in tokens(shown) {
+        let n = chars(t);
+        if used + n > max - 1 {
+            break;
         }
-        p.push(&mut out);
+        out.push_str(t);
         used += n;
     }
-    (out, false)
+    out.push('…');
+    (out, true)
 }
 
-/// [`escape_name`] for a path in a preview: when the result would be longer
-/// than `max` characters, its start and end are kept around `…`, followed by
-/// a note giving the full length, such as `(shortened: 32,000 characters in
-/// full)`. The result never has more than `max` characters (for `max` of at
-/// least 80) and never cuts an escape.
-pub(crate) fn escape_middle(s: &str, max: usize) -> String {
-    let all: Vec<Piece> = pieces(s).collect();
-    let total: usize = all.iter().map(|p| p.len()).sum();
-    let mut out = String::new();
-    if total <= max {
-        for p in &all {
-            p.push(&mut out);
-        }
-        return out;
+/// [`escape_name`], cut at the end (see [`cut_shown_end`]).
+#[cfg(test)]
+pub(crate) fn escape_within(s: &str, max: usize) -> (String, bool) {
+    cut_shown_end(&escape_name(s), max)
+}
+
+/// Shown text of a path for a preview: when it is longer than `max`
+/// characters, its start and end are kept around `…`, followed by a note
+/// giving the full length in units of the original, such as `(shortened:
+/// 32,000 characters in full)`. The result never has more than `max`
+/// characters (for `max` of at least 80) and never cuts an escape. Two long
+/// paths with the same start, end and length are shown the same; only the
+/// real path is ever used to decide or act.
+pub(crate) fn shorten_shown(shown: &str, max: usize) -> String {
+    if chars(shown) <= max {
+        return shown.to_string();
     }
+    let all = tokens(shown);
     let note = format!(
         " (shortened: {} characters in full)",
-        thousands(s.chars().count() as u64)
+        thousands(all.len() as u64)
     );
-    let room = max.saturating_sub(1 + note.chars().count());
+    let room = max.saturating_sub(1 + chars(&note));
     let mut head = 0usize;
     let mut used = 0usize;
-    while head < all.len() && used + all[head].len() <= room / 2 {
-        used += all[head].len();
+    while head < all.len() && used + chars(all[head]) <= room / 2 {
+        used += chars(all[head]);
         head += 1;
     }
     let mut tail = all.len();
-    while tail > head && used + all[tail - 1].len() <= room {
-        used += all[tail - 1].len();
+    while tail > head && used + chars(all[tail - 1]) <= room {
+        used += chars(all[tail - 1]);
         tail -= 1;
     }
-    for p in &all[..head] {
-        p.push(&mut out);
-    }
-    out.push('…');
-    for p in &all[tail..] {
-        p.push(&mut out);
-    }
-    out.push_str(&note);
-    out
+    format!("{}…{}{note}", all[..head].concat(), all[tail..].concat())
+}
+
+/// [`escape_name`], shortened in the middle (see [`shorten_shown`]).
+#[cfg(test)]
+pub(crate) fn escape_middle(s: &str, max: usize) -> String {
+    shorten_shown(&escape_name(s), max)
 }
 
 /// Cuts text that is already safe to show (its escapes made) to at most
 /// `max` characters by leaving out its middle, with a note saying how much
 /// was left out. An escape `\u{…}` is never split.
 pub(crate) fn cut_middle(text: &str, max: usize) -> String {
-    let total = text.chars().count();
-    if total <= max {
+    if chars(text) <= max {
         return text.to_string();
     }
-    // Units: an escape whole, or one character.
-    let mut units: Vec<&str> = Vec::new();
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let n = if rest.starts_with("\\u{") {
-            rest.find('}')
-                .filter(|&end| end <= 11 && rest[3..end].chars().all(|h| h.is_ascii_hexdigit()))
-                .map_or(c.len_utf8(), |end| end + 1)
-        } else {
-            c.len_utf8()
-        };
-        units.push(&rest[..n]);
-        rest = &rest[n..];
-    }
-    let len = |u: &str| u.chars().count();
+    let units = tokens(text);
     // The note is at most this long whatever the count.
     let note_max = " (… 18,446,744,073,709,551,615 characters left out …) ".len();
     let room = max.saturating_sub(note_max);
     let mut head = 0usize;
     let mut used = 0usize;
-    while head < units.len() && used + len(units[head]) <= room / 2 {
-        used += len(units[head]);
+    while head < units.len() && used + chars(units[head]) <= room / 2 {
+        used += chars(units[head]);
         head += 1;
     }
     let mut tail = units.len();
-    while tail > head && used + len(units[tail - 1]) <= room {
-        used += len(units[tail - 1]);
+    while tail > head && used + chars(units[tail - 1]) <= room {
+        used += chars(units[tail - 1]);
         tail -= 1;
     }
-    let left_out: usize = units[head..tail].iter().map(|u| len(u)).sum();
+    let left_out: usize = units[head..tail].iter().map(|u| chars(u)).sum();
     format!(
         "{} (… {} characters left out …) {}",
         units[..head].concat(),
@@ -363,24 +464,38 @@ mod tests {
         assert_eq!(bytes(2), "2 bytes");
     }
 
-    /// Reads shown text back: `\u{HEX}` is an escape, everything else is
-    /// itself. Shown text that is not exactly what [`escape_name`] makes
-    /// gives `None`.
-    fn unescape(shown: &str) -> Option<String> {
-        let mut out = String::new();
+    /// Reads shown text back, unit by unit: `\u{HEX}` is an escape (a code
+    /// in D800 to DFFF is a part that is not valid Unicode), everything else
+    /// is itself.
+    fn unescape_units(shown: &str) -> Option<Vec<Unit>> {
+        let mut out = Vec::new();
         let mut rest = shown;
         while let Some(c) = rest.chars().next() {
             if let Some(after) = rest.strip_prefix("\\u{") {
                 let end = after.find('}')?;
-                let c = char::from_u32(u32::from_str_radix(&after[..end], 16).ok()?)?;
-                out.push(c);
+                let code = u32::from_str_radix(&after[..end], 16).ok()?;
+                out.push(if (0xD800..=0xDFFF).contains(&code) {
+                    Unit::Invalid(code)
+                } else {
+                    Unit::Char(char::from_u32(code)?)
+                });
                 rest = &after[end + 1..];
             } else {
-                out.push(c);
+                out.push(Unit::Char(c));
                 rest = &rest[c.len_utf8()..];
             }
         }
         Some(out)
+    }
+
+    fn unescape(shown: &str) -> Option<String> {
+        unescape_units(shown)?
+            .into_iter()
+            .map(|u| match u {
+                Unit::Char(c) => Some(c),
+                Unit::Invalid(_) => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -401,31 +516,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn invalid_parts_are_shown_as_codes_no_character_has() {
+        let units = [
+            Unit::Char('a'),
+            Unit::Invalid(0xD800),
+            Unit::Char('b'),
+            Unit::Invalid(0xDCFF),
+        ];
+        assert_eq!(shown(&units), "a\\u{D800}b\\u{DCFF}");
+        assert_eq!(unescape_units(&shown(&units)).unwrap(), units);
+        // Distinct from U+FFFD and from a name that spells the escape.
+        assert_ne!(shown(&units), escape_name("a\u{FFFD}b\u{FFFD}"));
+        assert_ne!(shown(&units), escape_name("a\\u{D800}b\\u{DCFF}"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unpaired_surrogate_in_a_windows_name_is_shown_as_its_code_unit() {
+        use std::os::windows::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_wide(&[0x61, 0xD83D, 0x62, 0xDE00]);
+        assert_eq!(shown_os(&name), "a\\u{D83D}b\\u{DE00}");
+        // A proper pair is one character, shown as itself.
+        let pair = std::ffi::OsString::from_wide(&[0xD83D, 0xDE00]);
+        assert_eq!(shown_os(&pair), "\u{1F600}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_invalid_byte_in_a_unix_name_is_shown_as_dc00_plus_the_byte() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"a\xffb\xc3");
+        assert_eq!(shown_os(name), "a\\u{DCFF}b\\u{DCC3}");
+        let ok = std::ffi::OsStr::from_bytes("é".as_bytes());
+        assert_eq!(shown_os(ok), "é");
+    }
+
+    fn unit_strategy() -> impl proptest::strategy::Strategy<Value = Unit> {
+        use proptest::prelude::*;
+        prop_oneof![
+            8 => proptest::sample::select(vec![
+                '\\', 'u', '{', '}', '2', '0', 'E', '5', 'C', 'D', '8', 'a', ' ', '/', 'é',
+                '\u{202E}', '\u{7}', '\n', '\u{200B}', '\u{200D}', '\u{FEFF}', '\u{AD}',
+                '\u{2028}', '\u{3164}', '\u{2800}', '\u{301}', '\u{E0041}', '\u{FFFD}',
+            ]).prop_map(Unit::Char),
+            1 => (0xD800u32..=0xDFFF).prop_map(Unit::Invalid),
+        ]
+    }
+
     proptest::proptest! {
         #[test]
-        fn two_different_strings_are_never_shown_the_same(
-            a in proptest::collection::vec(proptest::sample::select(vec![
-                '\\', 'u', '{', '}', '2', '0', 'E', '5', 'C', 'a', ' ', '/', '\u{202E}', '\u{7}', '\n', 'é',
-            ]), 0..24),
-            b in proptest::collection::vec(proptest::sample::select(vec![
-                '\\', 'u', '{', '}', '2', '0', 'E', '5', 'C', 'a', '\u{202E}', '\u{7}',
-            ]), 0..24),
+        fn two_different_names_are_never_shown_the_same(
+            a in proptest::collection::vec(unit_strategy(), 0..24),
+            b in proptest::collection::vec(unit_strategy(), 0..24),
         ) {
-            let a: String = a.into_iter().collect();
-            let b: String = b.into_iter().collect();
-            let sa = escape_name(&a);
-            // Shown text reads back to exactly the string it came from, so
-            // the display is one to one.
-            proptest::prop_assert_eq!(unescape(&sa), Some(a.clone()));
-            proptest::prop_assert!(!sa.chars().any(is_hidden_char));
+            let sa = shown(&a);
+            // Shown text reads back to exactly the units it came from, so
+            // the display is one to one, invalid parts included.
+            proptest::prop_assert_eq!(unescape_units(&sa), Some(a.clone()));
+            proptest::prop_assert!(!sa.chars().any(is_shown_escaped));
             if a != b {
-                proptest::prop_assert_ne!(sa, escape_name(&b));
+                proptest::prop_assert_ne!(&sa, &shown(&b));
             }
-            // A shortened form never splits an escape: what is kept reads
-            // back to a piece of the original.
-            let (cut, _) = escape_within(&a, 9);
-            let kept = cut.trim_end_matches('…');
-            proptest::prop_assert!(a.starts_with(&unescape(kept).unwrap()));
+            // A cut form never splits an escape: what is kept reads back to
+            // the start of the original.
+            let (cut, _) = cut_shown_end(&sa, 9);
+            let kept = unescape_units(cut.trim_end_matches('…')).unwrap();
+            proptest::prop_assert!(a.starts_with(&kept));
         }
     }
 
@@ -445,6 +602,7 @@ mod tests {
         let odd = "\u{202E}".repeat(10_000);
         let s = escape_middle(&odd, 512);
         assert!(s.chars().count() <= 512);
+        assert!(s.ends_with("(shortened: 10,000 characters in full)"), "{s}");
         let (head, _) = s.split_once('…').unwrap();
         assert!(head.len() % 8 == 0 && unescape(head).is_some(), "{head}");
         // Text already escaped is cut in the middle, escapes whole.
@@ -495,10 +653,34 @@ mod tests {
             escape_name("a\u{200E}b\u{200F}c\u{061C}d"),
             "a\\u{200E}b\\u{200F}c\\u{61C}d"
         );
-        // Right-to-left text itself is ordinary and shown as is, and so are
-        // zero-width joiners, which emoji need.
+        // Right-to-left text itself is ordinary and shown as is.
         assert_eq!(escape_name("שלום.txt"), "שלום.txt");
-        assert_eq!(escape_name("a\u{200D}b\u{200B}c"), "a\u{200D}b\u{200B}c");
+    }
+
+    #[test]
+    fn rule11_invisible_characters_are_shown_as_escapes_like_the_apps_do() {
+        // Zero-width space and joiner, byte order mark, soft hyphen, a tag,
+        // line and paragraph separators, and the letters that look blank.
+        assert_eq!(escape_name("a\u{200D}b\u{200B}c"), "a\\u{200D}b\\u{200B}c");
+        assert_eq!(
+            escape_name("\u{FEFF}\u{AD}\u{E0041}\u{2028}\u{2029}"),
+            "\\u{FEFF}\\u{AD}\\u{E0041}\\u{2028}\\u{2029}"
+        );
+        assert_eq!(
+            escape_name("\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}"),
+            "\\u{115F}\\u{1160}\\u{3164}\\u{FFA0}\\u{2800}"
+        );
+        // Up to three combining marks in a row are shown; more are escaped.
+        assert_eq!(
+            escape_name("e\u{301}\u{302}\u{303}"),
+            "e\u{301}\u{302}\u{303}"
+        );
+        assert_eq!(
+            escape_name("e\u{301}\u{302}\u{303}\u{304}\u{305}x\u{301}"),
+            "e\u{301}\u{302}\u{303}\\u{304}\\u{305}x\u{301}"
+        );
+        // Ordinary spaces and letters are not touched.
+        assert_eq!(escape_name("a b\u{A0}c"), "a b\u{A0}c");
     }
 
     #[test]

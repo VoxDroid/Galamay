@@ -36,7 +36,7 @@ fn list_pages_fit_one_result_body_sorted_by_name() {
     assert!(lines[next - 1].ends_with(&format!("\tf{:03}.txt", next - 1)));
     assert!(
         o.body.contains(&format!(
-            "call fs.list with \"offset\": {next} (or \"page\": 2)"
+            "call fs.list with \"offset\": {next} to see the next ones."
         )),
         "{}",
         o.body
@@ -52,22 +52,12 @@ fn list_pages_fit_one_result_body_sorted_by_name() {
         o.body
     );
     // The folder sorts last (`f` before `Z` without regard to case).
-    let mut page = 1;
-    let last = loop {
-        let o = e.ok1("t", "fs.list", json!({"path": e.p(""), "page": page}));
-        if !o.body.contains("There are more entries") {
-            break o;
-        }
-        page += 1;
-    };
-    assert!(last.body.contains("folder\t-\t"));
-    assert!(last.body.trim_end().ends_with("\tZfolder"));
-    let o = e.run1("t", "fs.list", json!({"path": e.p(""), "page": page + 1}));
+    let o = e.ok1("t", "fs.list", json!({"path": e.p(""), "offset": 450}));
+    assert!(o.body.contains("folder\t-\t"));
+    assert!(o.body.trim_end().ends_with("\tZfolder"));
+    let o = e.run1("t", "fs.list", json!({"path": e.p(""), "offset": 451}));
     assert_eq!(o.status, Status::Error);
-    assert!(
-        o.body
-            .contains(&format!("Page {} does not exist", page + 1))
-    );
+    assert!(o.body.contains("Offset 451 is past the end"), "{}", o.body);
 }
 
 #[test]

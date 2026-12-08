@@ -13,7 +13,7 @@ use crate::node::Inner;
 // the real paths, never this text.
 use crate::paths::{self, Parsed, Resolved, display_short as display, fold, is_within};
 use crate::text::{bytes, thousands};
-use crate::tools::{self, ListStart, ToolCall};
+use crate::tools::{self, ToolCall};
 use crate::types::{Access, Effect, FolderContents, Kind, Planned, Request, Verdict};
 
 /// Most entries examined below a folder before moving or deleting it.
@@ -24,7 +24,7 @@ pub(crate) const SUBTREE_LIMIT: usize = 100_000;
 pub(crate) enum Action {
     List {
         path: PathBuf,
-        start: ListStart,
+        offset: u64,
     },
     Stat {
         path: PathBuf,
@@ -185,22 +185,20 @@ impl Inner {
     ) -> Result<PlanResult, (String, String)> {
         let rough = || rough_summary(req);
         let (kind, action, summary, effects): (Kind, Action, String, Vec<Effect>) = match call {
-            ToolCall::List { path, start } => {
+            ToolCall::List { path, offset } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
                 let p = c.res.path;
-                let summary = match start {
-                    ListStart::Page(1) | ListStart::Offset(0) => format!("List {}", display(&p)),
-                    ListStart::Page(n) => format!("List {} (page {n})", display(&p)),
-                    ListStart::Offset(n) => {
-                        format!("List {} from entry {}", display(&p), thousands(*n))
-                    }
+                let summary = if *offset == 0 {
+                    format!("List {}", display(&p))
+                } else {
+                    format!("List {} from offset {offset}", display(&p))
                 };
                 let eff = vec![effect("list", Some(&p), None)];
                 (
                     Kind::Read,
                     Action::List {
                         path: p,
-                        start: *start,
+                        offset: *offset,
                     },
                     summary,
                     eff,

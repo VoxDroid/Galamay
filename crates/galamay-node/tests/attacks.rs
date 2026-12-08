@@ -821,11 +821,11 @@ fn attack_deeply_nested_arguments_are_refused() {
 fn attack_wrong_types_for_every_argument_are_blocked() {
     let e = Env::new();
     let good = json!({
-        "path": e.p("a.txt"), "page": 1, "offset": 0, "max_bytes": 10, "content": "x",
+        "path": e.p("a.txt"), "offset": 0, "max_bytes": 10, "content": "x",
         "overwrite": false, "from": e.p("a.txt"), "to": e.p("b.txt"),
     });
     let tools: [(&str, &[&str]); 8] = [
-        ("fs.list", &["path", "page", "offset"]),
+        ("fs.list", &["path", "offset"]),
         ("fs.stat", &["path"]),
         ("fs.read", &["path", "offset", "max_bytes"]),
         ("fs.mkdir", &["path"]),
@@ -852,8 +852,7 @@ fn attack_wrong_types_for_every_argument_are_blocked() {
                 let same_type = std::mem::discriminant(right) == std::mem::discriminant(w)
                     && !(right.is_number() && (w == &json!(-1) || w == &json!(1.5)));
                 if same_type
-                    || (w.is_null()
-                        && matches!(*target, "page" | "offset" | "max_bytes" | "overwrite"))
+                    || (w.is_null() && matches!(*target, "offset" | "max_bytes" | "overwrite"))
                 {
                     continue;
                 }

@@ -862,13 +862,19 @@ fn rule11_direction_marks_are_refused_in_new_names_and_shown_as_escapes() {
         );
         fs::remove_file(e.sp(&bad)).unwrap();
     }
-    // Zero-width characters are left as they are.
+    // Zero-width characters may still be used in new names (emoji need
+    // them), but they are shown as escapes, as the apps show them.
     let joined = "a\u{200D}b.txt";
     e.ok1(
         "t3",
         "fs.write",
         json!({"path": e.p(joined), "content": "x"}),
     );
+    assert!(e.sp(joined).exists());
     let o = e.run1("t4", "fs.list", json!({"path": e.p("")}));
-    assert!(o.body.contains(joined), "{}", o.body);
+    assert!(
+        !o.body.contains(joined) && o.body.contains("a\\u{200D}b.txt"),
+        "{}",
+        o.body
+    );
 }

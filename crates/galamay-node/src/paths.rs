@@ -553,17 +553,55 @@ pub(crate) mod test_hook {
     }
 }
 
-/// A path for people and the AI: forward slashes, no `\\?\` prefix, control
-/// and direction-changing characters shown as escapes (section 7 item 11).
+/// A path for people and the AI: forward slashes, no `\\?\` prefix, and
+/// hidden characters and parts that are not valid Unicode shown as escapes
+/// (section 7 item 11), so two different paths are never shown the same.
 pub(crate) fn display(p: &Path) -> String {
-    crate::text::escape_name(&display_raw(p))
+    crate::text::shown(&display_units(p))
+}
+
+/// The units of [`display`], before escaping: the same steps as
+/// [`display_raw`], on the path as the system stores it.
+fn display_units(p: &Path) -> Vec<crate::text::Unit> {
+    let units = crate::text::os_units(p.as_os_str());
+    #[cfg(windows)]
+    {
+        use crate::text::Unit;
+        let starts = |pre: &str| {
+            units.len() >= pre.chars().count()
+                && pre.chars().zip(&units).all(|(c, u)| *u == Unit::Char(c))
+        };
+        let mut out: Vec<Unit> = if starts(r"\\?\UNC\") {
+            let mut v = vec![Unit::Char('\\'), Unit::Char('\\')];
+            v.extend_from_slice(&units[8..]);
+            v
+        } else if starts(r"\\?\") {
+            units[4..].to_vec()
+        } else {
+            units
+        };
+        for u in &mut out {
+            if *u == Unit::Char('\\') {
+                *u = Unit::Char('/');
+            }
+        }
+        // "C:/" stays; "C:/x/" loses the trailing slash.
+        if out.len() > 3 && out.last() == Some(&Unit::Char('/')) {
+            out.pop();
+        }
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        units
+    }
 }
 
 /// [`display`] for a plan: at most [`crate::PREVIEW_PATH_CHARS`]
 /// characters, a longer path keeping its start and end and stating its full
-/// length (see `text::escape_middle`). For showing only, never for deciding.
+/// length (see `text::shorten_shown`). For showing only, never for deciding.
 pub(crate) fn display_short(p: &Path) -> String {
-    crate::text::escape_middle(&display_raw(p), crate::tools::PREVIEW_PATH_CHARS)
+    crate::text::shorten_shown(&display(p), crate::tools::PREVIEW_PATH_CHARS)
 }
 
 /// [`display`] without the escapes, for talking to the system.

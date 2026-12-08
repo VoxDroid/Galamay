@@ -72,21 +72,6 @@ fn walk_by_offset(e: &Env, dir: &str) -> Vec<Page> {
     pages
 }
 
-/// Asks for page 1, 2, 3 … until a page says it is the last.
-fn walk_by_page(e: &Env, dir: &str) -> Vec<Page> {
-    let mut pages = Vec::new();
-    let mut n = 1u64;
-    loop {
-        let p = list(e, json!({ "path": dir, "page": n }));
-        let last = p.next.is_none();
-        pages.push(p);
-        if last {
-            return pages;
-        }
-        n += 1;
-    }
-}
-
 fn names(pages: &[Page]) -> Vec<String> {
     pages.iter().flat_map(|p| p.names.iter().cloned()).collect()
 }
@@ -183,10 +168,43 @@ fn four_hundred_fifty_long_names_are_all_reachable_in_full_pages() {
         let longest_line = p.body.lines().map(|l| l.chars().count()).max().unwrap();
         assert!(p.body.chars().count() + longest_line > RESULT_BODY_CHARS - 200);
     }
-    // Asking by page number gives the same pages.
-    let by_page = walk_by_page(&e, &e.p("many"));
-    assert_eq!(names(&by_page), names(&pages));
-    assert!(by_page[0].body.contains("(or \"page\": 2)"));
+    assert!(pages[0].body.ends_with(&format!(
+        "call fs.list with \"offset\": {} to see the next ones.",
+        pages[0].names.len()
+    )));
+}
+
+#[test]
+fn offsets_never_skip_an_entry_when_lines_change_length() {
+    // A page's size depends on the length of its lines. Continuing from the
+    // offset the last page gave reaches every entry even when lines got
+    // shorter or longer in between (a size of 1,000 bytes that became 999,
+    // an entry that turned `gone`).
+    let e = Env::new();
+    let created: Vec<String> = (0..400)
+        .map(|i| format!("entry_{i:04}_{}.bin", "y".repeat(30)))
+        .collect();
+    fs::create_dir(e.sp("var")).unwrap();
+    for n in &created {
+        fs::write(e.sp("var").join(n), vec![0u8; 1_000]).unwrap();
+    }
+    let first = list(&e, json!({"path": e.p("var")}));
+    for n in &created[..first.names.len()] {
+        fs::write(e.sp("var").join(n), vec![0u8; 999]).unwrap();
+    }
+    let mut pages = vec![first];
+    while let Some(next) = pages.last().unwrap().next {
+        // Every file on the next page grows, so its lines get longer.
+        for n in created
+            .iter()
+            .skip(usize::try_from(next).unwrap())
+            .take(150)
+        {
+            fs::write(e.sp("var").join(n), vec![0u8; 10_000]).unwrap();
+        }
+        pages.push(list(&e, json!({"path": e.p("var"), "offset": next})));
+    }
+    assert_complete(&pages, &created);
 }
 
 #[test]
@@ -202,9 +220,7 @@ fn five_thousand_entries_are_all_reachable() {
     let pages = walk_by_offset(&e, &e.p("big"));
     assert_complete(&pages, &created);
     assert!(pages[0].body.contains("5,000 entries"));
-    // A page in the middle, asked for directly, by offset and by number.
-    let third = list(&e, json!({"path": e.p("big"), "page": 3}));
-    assert_eq!(third.names, pages[2].names);
+    // A page in the middle, asked for directly by its offset.
     let at = (pages[0].names.len() + pages[1].names.len()) as u64;
     let direct = list(&e, json!({"path": e.p("big"), "offset": at}));
     assert_eq!(direct.names, pages[2].names);
@@ -269,29 +285,29 @@ fn names_whose_escapes_make_them_much_longer() {
 }
 
 #[test]
-fn pages_and_offsets_past_the_end_are_errors_that_say_where_it_ends() {
+fn offsets_past_the_end_are_errors_and_page_is_refused() {
     let e = Env::new();
     let created: Vec<String> = (0..300).map(|i| format!("name_{i:04}.bin")).collect();
     make_files(&e, "d", &created);
     let pages = walk_by_offset(&e, &e.p("d"));
-    let n = pages.len();
-    let o = e.run1("t", "fs.list", json!({"path": e.p("d"), "page": n + 1}));
-    assert_eq!(o.status, Status::Error);
-    assert!(
-        o.body.contains(&format!("Page {} does not exist", n + 1)),
-        "{}",
-        o.body
-    );
-    assert!(o.body.contains(&format!("fill {n} pages")), "{}", o.body);
+    assert!(pages.len() > 1);
+    // `page` is not an argument: the answer says to use the offset.
+    for args in [
+        json!({"path": e.p("d"), "page": 2}),
+        json!({"path": e.p("d"), "offset": 1, "page": 1}),
+    ] {
+        let o = e.run1("t", "fs.list", args);
+        assert_eq!(o.status, Status::Blocked);
+        assert!(
+            o.body
+                .contains("pass the number from the last line of the previous result"),
+            "{}",
+            o.body
+        );
+    }
     let o = e.run1("t", "fs.list", json!({"path": e.p("d"), "offset": 300}));
     assert_eq!(o.status, Status::Error);
     assert!(o.body.contains("offsets go from 0 to 299"), "{}", o.body);
-    let o = e.run1(
-        "t",
-        "fs.list",
-        json!({"path": e.p("d"), "offset": 1, "page": 1}),
-    );
-    assert_eq!(o.status, Status::Blocked);
     // An empty folder.
     fs::create_dir(e.sp("empty")).unwrap();
     let o = e.ok1("t", "fs.list", json!({"path": e.p("empty"), "offset": 0}));
@@ -369,8 +385,6 @@ proptest! {
         } else {
             let pages = walk_by_offset(&e, &e.p("p"));
             assert_complete(&pages, &created);
-            let by_page = walk_by_page(&e, &e.p("p"));
-            prop_assert_eq!(names(&by_page), names(&pages));
         }
     }
 }

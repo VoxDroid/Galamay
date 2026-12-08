@@ -52,24 +52,18 @@ pub const READ_MAX: u64 = 6_000;
 const OFFSET_MAX: u64 = i64::MAX as u64;
 /// Largest `content` for `fs.write`, in bytes.
 pub const WRITE_MAX: usize = 10 * 1024 * 1024;
-/// Largest page number accepted (far beyond any real folder).
-const PAGE_MAX: u64 = 100_000_000;
-
-/// Where an `fs.list` page starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListStart {
-    /// The n-th page (from 1), counting pages from the first entry.
-    Page(u64),
-    /// The entry at this index (from 0) in the listing's order.
-    Offset(u64),
-}
+/// The answer to an `fs.list` call that still passes `page`. Pages counted
+/// from the start could skip an entry when the length of a line changed
+/// between two calls, so only `offset` is accepted.
+const LIST_PAGE_GONE: &str = "fs.list has no argument `page`. Use `offset` instead: leave it out to start at the beginning, and to continue, pass the number from the last line of the previous result, as in \"offset\": 105.";
 
 /// A call whose arguments passed the checks.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToolCall {
     List {
         path: String,
-        start: ListStart,
+        /// The entry to start at (from 0) in the listing's order.
+        offset: u64,
     },
     Stat {
         path: String,
@@ -179,7 +173,7 @@ impl<'a> Args<'a> {
 /// echoes more than a short piece of the input.
 pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let allowed: &[&str] = match tool {
-        "fs.list" => &["path", "page", "offset"],
+        "fs.list" => &["path", "offset"],
         "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
         "fs.read" => &["path", "offset", "max_bytes"],
         "fs.write" => &["path", "content", "overwrite"],
@@ -203,6 +197,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         }
     };
     if let Some(m) = map {
+        if tool == "fs.list" && m.contains_key("page") {
+            return Err(LIST_PAGE_GONE.into());
+        }
         if let Some(k) = m.keys().find(|k| !allowed.contains(&k.as_str())) {
             return Err(format!(
                 "{tool} has no argument `{}`. Its arguments are: {}.",
@@ -215,20 +212,8 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     Ok(match tool {
         "fs.list" => {
             let path = a.string("path")?.to_string();
-            let page = a.maybe_uint("page", 1, PAGE_MAX)?;
-            let offset = a.maybe_uint("offset", 0, OFFSET_MAX)?;
-            let start = match (page, offset) {
-                (None, None) => ListStart::Page(1),
-                (Some(p), None) => ListStart::Page(p),
-                (None, Some(o)) => ListStart::Offset(o),
-                (Some(_), Some(_)) => {
-                    return Err(
-                        "fs.list takes either `page` or `offset`, not both. Use `offset` from the last result to continue."
-                            .into(),
-                    );
-                }
-            };
-            ToolCall::List { path, start }
+            let offset = a.opt_uint("offset", 0, 0, OFFSET_MAX)?;
+            ToolCall::List { path, offset }
         }
         "fs.stat" => ToolCall::Stat {
             path: a.string("path")?.to_string(),
@@ -328,10 +313,8 @@ mod tests {
     fn wrong_types_name_the_argument() {
         let cases = [
             ("fs.list", json!({"path": 1})),
-            ("fs.list", json!({"path": "/x", "page": "2"})),
-            ("fs.list", json!({"path": "/x", "page": 0})),
-            ("fs.list", json!({"path": "/x", "page": 1.5})),
-            ("fs.list", json!({"path": "/x", "page": -1})),
+            ("fs.list", json!({"path": "/x", "page": 2})),
+            ("fs.list", json!({"path": "/x", "page": null})),
             ("fs.list", json!({"path": "/x", "offset": -1})),
             ("fs.list", json!({"path": "/x", "offset": "10"})),
             ("fs.list", json!({"path": "/x", "offset": 2.5})),
@@ -370,25 +353,23 @@ mod tests {
             parse_call("fs.list", &json!({"path": "/x"})).unwrap(),
             ToolCall::List {
                 path: "/x".into(),
-                start: ListStart::Page(1)
+                offset: 0
             }
         );
         assert_eq!(
-            parse_call("fs.list", &json!({"path": "/x", "offset": 0})).unwrap(),
+            parse_call("fs.list", &json!({"path": "/x", "offset": 105})).unwrap(),
             ToolCall::List {
                 path: "/x".into(),
-                start: ListStart::Offset(0)
+                offset: 105
             }
         );
-        assert_eq!(
-            parse_call("fs.list", &json!({"path": "/x", "page": 3, "offset": null})).unwrap(),
-            ToolCall::List {
-                path: "/x".into(),
-                start: ListStart::Page(3)
-            }
-        );
-        let e = parse_call("fs.list", &json!({"path": "/x", "page": 1, "offset": 0})).unwrap_err();
-        assert!(e.contains("not both"), "{e}");
+        for args in [
+            json!({"path": "/x", "page": 2}),
+            json!({"path": "/x", "page": 1, "offset": 0}),
+        ] {
+            let e = parse_call("fs.list", &args).unwrap_err();
+            assert!(e.contains("has no argument `page`. Use `offset`"), "{e}");
+        }
         assert_eq!(
             parse_call("fs.write", &json!({"path": "/x", "content": ""})).unwrap(),
             ToolCall::Write {

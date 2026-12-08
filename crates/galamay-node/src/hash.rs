@@ -78,8 +78,9 @@ pub(crate) struct FolderWalk {
 #[derive(Default)]
 struct Seen {
     lines: Vec<String>,
-    /// Relative path and whether it is a folder, for the sample.
-    entries: Vec<(String, bool)>,
+    /// Relative path (as in the fingerprint), the same as shown, and
+    /// whether it is a folder, for the sample.
+    entries: Vec<(String, String, bool)>,
     files: u64,
     folders: u64,
     bytes: u64,
@@ -112,14 +113,14 @@ pub(crate) fn walk_folder(root: &Path, limit: usize) -> FolderWalk {
     entries.sort_by(|a, b| rel_order(&a.0, &b.0));
     let sample: Vec<String> = entries
         .iter()
-        .map(|(rel, is_dir)| {
+        .map(|(_, shown, is_dir)| {
             // A folder's `/` counts toward the limit.
             let shown = if *is_dir {
-                format!("{rel}/")
+                format!("{shown}/")
             } else {
-                rel.clone()
+                shown.clone()
             };
-            crate::text::escape_middle(&shown, PREVIEW_PATH_CHARS)
+            crate::text::shorten_shown(&shown, PREVIEW_PATH_CHARS)
         })
         .collect();
     let more = (total - sample.len()) as u64;
@@ -138,33 +139,37 @@ pub(crate) fn walk_folder(root: &Path, limit: usize) -> FolderWalk {
 
 /// `Ok(false)` when there were more than `limit` entries.
 fn walk_into(root: &Path, limit: usize, seen: &mut Seen) -> io::Result<bool> {
-    let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
-    while let Some((dir, rel)) = stack.pop() {
+    let mut stack: Vec<(PathBuf, String, String)> =
+        vec![(root.to_path_buf(), String::new(), String::new())];
+    while let Some((dir, rel, rel_shown)) = stack.pop() {
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             if seen.lines.len() >= limit {
                 return Ok(false);
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let rel_name = if rel.is_empty() {
-                name
+            let file_name = entry.file_name();
+            let name = exact_text(&file_name);
+            let shown = crate::text::shown_os(&file_name);
+            let (rel_name, rel_shown_name) = if rel.is_empty() {
+                (name, shown)
             } else {
-                format!("{rel}/{name}")
+                (format!("{rel}/{name}"), format!("{rel_shown}/{shown}"))
             };
             let meta = fs::symlink_metadata(entry.path())?;
             let ft = meta.file_type();
             if ft.is_symlink() {
                 let target = fs::read_link(entry.path())
-                    .map(|t| t.to_string_lossy().into_owned())
+                    .map(|t| exact_text(t.as_os_str()))
                     .unwrap_or_default();
                 seen.lines.push(format!("L\0{rel_name}\0{target}"));
                 seen.files += 1;
-                seen.entries.push((rel_name, false));
+                seen.entries.push((rel_name, rel_shown_name, false));
             } else if ft.is_dir() {
                 seen.lines.push(format!("D\0{rel_name}"));
                 seen.folders += 1;
-                seen.entries.push((rel_name.clone(), true));
-                stack.push((entry.path(), rel_name));
+                seen.entries
+                    .push((rel_name.clone(), rel_shown_name.clone(), true));
+                stack.push((entry.path(), rel_name, rel_shown_name));
             } else {
                 let mtime = meta
                     .modified()
@@ -177,11 +182,23 @@ fn walk_into(root: &Path, limit: usize, seen: &mut Seen) -> io::Result<bool> {
                 if ft.is_file() {
                     seen.bytes = seen.bytes.saturating_add(meta.len());
                 }
-                seen.entries.push((rel_name, false));
+                seen.entries.push((rel_name, rel_shown_name, false));
             }
         }
     }
     Ok(true)
+}
+
+/// A name as text that loses nothing: the name itself when it is valid
+/// Unicode (so fingerprints of such folders are unchanged), and otherwise a
+/// NUL, which no real name contains, followed by the shown form, which keeps
+/// every unit that is not valid Unicode. Two different names never give the
+/// same text.
+fn exact_text(s: &std::ffi::OsStr) -> String {
+    match s.to_str() {
+        Some(t) => t.to_string(),
+        None => format!("\0{}", crate::text::shown_os(s)),
+    }
 }
 
 /// The order of relative paths in a sample: name by name from the top, each
