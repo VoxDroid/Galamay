@@ -59,7 +59,7 @@
     only from this computer.
   </p>
 
-  {#if error}<Alert text={error} ondismiss={() => (error = null)} />{/if}
+  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} />{/if}
 
   {#if !s}
     <p class="muted">Galamay is starting.</p>

@@ -236,9 +236,21 @@ describe('Confirm', () => {
 
 describe('Alert', () => {
   it('starts errors with words, not only colour, and renders text only', () => {
-    const { target } = render(Alert, { text: HOSTILE.script });
+    const { target } = render(Alert, { text: HOSTILE.script, kind: 'failed' });
     expect(target.textContent).toContain('Not done.');
+    expect(target.querySelector('[role="alert"]')).not.toBeNull();
     expect(injected(target)).toEqual([]);
+  });
+
+  it('takes its glyph and word from its kind, and puts no glyph beside a plain note', () => {
+    const glyphOf = (kind: 'failed' | 'done' | 'note'): { word: string; paths: number } => {
+      const { target } = render(Alert, { text: 'Something happened.', kind });
+      const alert = target.querySelector('.alert');
+      return { word: alert?.querySelector('p')?.textContent ?? '', paths: alert?.querySelectorAll('svg path').length ?? -1 };
+    };
+    expect(glyphOf('failed')).toEqual({ word: 'Not done. Something happened.', paths: 1 });
+    expect(glyphOf('done')).toEqual({ word: 'Done. Something happened.', paths: 1 });
+    expect(glyphOf('note')).toEqual({ word: 'Something happened.', paths: 0 });
   });
 });
 

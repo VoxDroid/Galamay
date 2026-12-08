@@ -532,6 +532,22 @@ export interface StatusLook {
   word: string;
 }
 
+/** What a notice is about. Each call site names one; the glyph and the word come from here. */
+export type NoticeKind = 'failed' | 'done' | 'note';
+
+/**
+ * The one place a notice gets its glyph. A status glyph always sits next to
+ * its word (docs/design.md, Icons): "Not done." beside the ink blot for an
+ * action that failed, "Done." beside the seal for one that worked. A plain
+ * note (a request withdrawn or changed) has neither, so no glyph stands
+ * beside a sentence it does not name.
+ */
+export const NOTICE_LOOK: Record<NoticeKind, { glyph: 'failed' | 'done' | null; word: string | null }> = {
+  failed: { glyph: 'failed', word: 'Not done.' },
+  done: { glyph: 'done', word: 'Done.' },
+  note: { glyph: null, word: null },
+};
+
 export const TASK_LOOK: Record<HistoryState, StatusLook> = {
   running: { palette: 'running', glyph: 'running', word: 'running' },
   waiting_approval: { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' },

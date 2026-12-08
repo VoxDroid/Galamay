@@ -72,7 +72,7 @@
 
   <div class="prompt raised">
     {#if changedNote}
-      <Alert text={changedNote} tone="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
+      <Alert text={changedNote} kind="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
     {/if}
     <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(call.summary, paths)} max={400} /></p>
 
@@ -133,7 +133,7 @@
       </div>
     </dl>
 
-    {#if error}<Alert text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
+    {#if error}<Alert kind="failed" text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
 
     {#if rememberable}
       <label class="remember sm">

@@ -159,6 +159,22 @@ describe('Galamay, from first start to undo', () => {
     await b.execute(() => document.querySelector('main')?.scrollTo({ top: 0 }));
     await shots(b, '12-approvals-two-calls');
 
+    // A ticked box shows the drawn check at 16 px; unticked again before answering.
+    const box = g.$('[data-call="c2"] [data-testid="remember-task"]');
+    await box.click();
+    expect(await box.isSelected()).toBe(true);
+    const tick = await b.execute(() => {
+      const el = document.querySelector('[data-call="c2"] [data-testid="remember-task"]');
+      if (!el) return null;
+      const s = getComputedStyle(el, '::before');
+      return { width: s.width, height: s.height, mask: s.maskImage.endsWith('/glyphs/approve-16.svg")') };
+    });
+    expect(tick).toEqual({ width: '16px', height: '16px', mask: true });
+    await box.scrollIntoView({ block: 'center' });
+    await shots(b, '12b-approvals-remember-ticked');
+    await box.click();
+    expect(await box.isSelected()).toBe(false);
+
     // A plain click on a replace never confirms it.
     await first.click();
     await sleep(800);

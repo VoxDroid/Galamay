@@ -51,9 +51,9 @@ The five inks of the icon. They belong to the mark and to illustrations. Don't u
 | `--gm-accent` | `#A63E25` | `#E5805F` | madder: buttons that change files, the running arm |
 | `--gm-accent-strong` | `#8E3220` | `#F0A084` | accent hover and pressed |
 | `--gm-on-accent` | `#FFF8EE` | `#1C1214` | text on an accent fill |
-| `--gm-accent-tint` | `#F5DDD3` | `#3A1D15` | accent wash behind selected rows |
+| `--gm-accent-tint` | `#F5DDD3` | `#3A1D15` | accent wash behind escapes and selected text |
 
-- `--gm-accent` (madder) means **"this changes your files"** and nothing else. It is used for the approve button of a write, move, rename or delete, for the running state and for the brand. It is not used for links (those use `--gm-text` with an underline), for decoration or for read-only actions. In the light theme it is darker than the pigment so that it passes 4.5:1 as text.
+- `--gm-accent` (madder) means **"this changes your files"**. It is used for the approve button of a write, move, rename or delete, for the running state and for the brand. There are two named exceptions, both in both apps: the escapes of hidden characters (see "Hidden and look-alike characters" below) are madder on `--gm-accent-tint`, because an escape is a warning that a name is not what it looks like; and selected text is highlighted in `--gm-accent-tint` behind `--gm-text`. It is not used for links (those use `--gm-text` with an underline), for decoration or for read-only actions. In the light theme it is darker than the pigment so that it passes 4.5:1 as text.
 - The backgrounds are warm paper and warm ink, never neutral grey. The page is the paper the print sits on.
 
 ### Status
@@ -106,6 +106,7 @@ Text pairs need 4.5:1. Control borders, glyphs and spines need 3:1. Decorative h
 | `--gm-on-accent` | `--gm-accent` | 6.0 | 6.6 | 4.5 |
 | `--gm-on-accent` | `--gm-accent-strong` | 7.6 | 8.8 | 4.5 |
 | `--gm-text` | `--gm-accent-tint` | 14.1 | 12.6 | 4.5 |
+| `--gm-accent` | `--gm-accent-tint` | 4.8 | 5.6 | 4.5 |
 | `--gm-line-strong` | `--gm-surface` | 4.1 | 3.2 | 3 |
 | `--gm-line-strong` | `--gm-bg` | 3.7 | 3.5 | 3 |
 | `--gm-keyline` | `--gm-surface` | 17.3 | 14.2 | 3 |
@@ -270,6 +271,39 @@ Other words use these palettes: "stopped", "skipped" and "ended" use the `stop` 
 
 The chip the extension puts in the provider's page shows the glyph and one word (idle, working, needs approval, paused) and nothing else. It never shows local file names or content. Unlike the panel chips it has a `--gm-border-hair` edge in `--gm-line-strong`, so it reads on light and dark chat pages.
 
+### Hidden and look-alike characters
+
+Text that came from the AI, the engine or the disk (paths, summaries, reasons, errors, raw text) is only ever put on the page as text, never as markup. Characters that cannot be seen, or that change the reading direction, are shown as escapes `\u{X}` (X in uppercase hexadecimal) instead of as themselves: controls, format characters (direction controls, zero-width characters, the byte order mark, the soft hyphen, tags), the line and paragraph separators, the blank-looking letters U+115F, U+1160, U+3164, U+FFA0 and U+2800, a fourth or later combining mark in a row, and an unpaired surrogate. Line breaks and tabs in prose are kept for layout. The engine writes the same escapes into its own text (`docs/protocol.md` section 7 item 11), and both apps recognise those and mark them the same way.
+
+- An escape is set apart as its own span: Mono at the regular weight, `--gm-accent` on `--gm-accent-tint`, a 2px radius, with the tooltip "A hidden character, shown as its code". It is madder because it is a warning: the name is not what it looks like.
+- A path shown on its own line or in a path box is isolated from the text around it and always reads left to right, and the escapes inside it keep a direction character from reordering it.
+- The text face is part of this: Atkinson Hyperlegible keeps look-alike letters and digits apart (see Typography).
+
+### Notices
+
+A notice reports something that did not happen, an error, or a plain note. It sits on `--gm-sunk` with a 3px left edge: `--gm-text` for a notice that needs attention (announced as an alert), `--gm-line-strong` for the others (announced as a status). It opens with its fixed words in Text 600, followed by the message as safe text. The glyph, its colour and the opening words come from one table per app, never chosen freely:
+
+| App | Kind | Glyph | Glyph colour | Opening words | Edge |
+| --- | --- | --- | --- | --- | --- |
+| desktop | `failed` | `failed` | `--gm-status-failed-mark` | "Not done." | `--gm-text` |
+| desktop | `done` | `done` | `--gm-status-done-mark` | "Done." | `--gm-line-strong` |
+| desktop | `note` | none | none | none | `--gm-line-strong` |
+| extension | `not_done` | `failed` | `--gm-status-failed-mark` | "Not done." | `--gm-text` |
+| extension | `app_error` | `failed` | `--gm-status-failed-mark` | "The app reported an error:" | `--gm-text` |
+| extension | `not_passed` | `failed` | `--gm-status-failed-mark` | "Not passed on." | `--gm-text` |
+| extension | `not_read` | `blocked` | `--gm-status-blocked-mark` | "Not read." | `--gm-text` |
+| extension | `shortened` | none | none | "Shortened." | `--gm-line-strong` |
+
+The desktop table is `NOTICE_LOOK` in `apps/desktop/src/lib/text.ts`; the extension's is `ALERT_LOOK` in `apps/extension/src/ui/lib/text.ts`. A desktop notice can also carry a **Dismiss** text button.
+
+### Check boxes and choices
+
+- Square, never round and never pre-filled in madder: `--gm-radius-sm`, a 1.5px `--gm-line-strong` border on `--gm-surface`. Checked, the box fills with `--gm-text`.
+- The tick is the drawn `approve` glyph at 16 px (`approve-16.svg`), used as a mask in the ground colour `--gm-bg`, so it is carved out of the ink in both themes.
+- A chosen radio shows an 8px square with a 1px radius in `--gm-bg`.
+- Disabled, the box loses its fill and its border turns dashed.
+- Sizes, the same in the desktop app and the extension: a check box is 20px, so the 16 px tick has room, centred on the first line of a small label (18px); a radio is 18px.
+
 ### Icons
 
 The UI glyphs live in `design/icons/out/`, two SVGs per glyph (`<name>.svg` and `<name>-16.svg`), each a single filled path on a 24-unit grid. They are drawn in Blender (`design/icons/galamay-icons.blend`, authored by `design/icons/author_icons.py`) in the app icon's hand, cut like a block print rather than outlined:
@@ -305,7 +339,7 @@ Colour. Inline the SVG (or use it as a CSS mask) so `fill="currentColor"` follow
 | tainted | `--gm-status-approval-fg` |
 | connected, disconnected | `--gm-status-done-fg`, `--gm-text-muted` |
 
-Status is never a glyph alone. Every status glyph sits next to its word (the Word column under Status chips, or "denied", "undone", "tainted", "connected", "not connected"). Action glyphs that stand alone in an icon button carry an `aria-label` and a tooltip with the same word; delete and deny always show their word.
+Status is never a glyph alone. Every status glyph sits next to its word (the Word column under Status chips, or "denied", "undone", "tainted", "connected", "not connected"). In a notice the word is its opening words from the Notices table: the `failed` glyph sits next to "Not done.", for example. Action glyphs that stand alone in an icon button carry an `aria-label` and a tooltip with the same word; delete and deny always show their word.
 
 Meanings that sit close together get different drawings:
 
@@ -336,7 +370,7 @@ Look at the result at 16, 20 and 24 px on both grounds before using it. Do not h
 - Pills, toggles shaped like pills, or circles used as decoration. A circle in the UI is a sucker, a status glyph or part of a glyph.
 - Spinners, skeleton shimmer, typing dots or confetti. Running is the spine wave, and success is the chip turning `done`.
 - Colour as the only signal for a status or a diff line.
-- Madder on anything that doesn't change files, and blue on anything that isn't a block.
+- Madder on anything that doesn't change files (the escapes of hidden characters and the selection tint are the only exceptions, see Colour), and blue on anything that isn't a block.
 - Fraunces under 20 px or inside dense UI. Default system fonts on grey.
 - Approve buttons that say "OK", "Yes" or "Approve", approvals pre-selected, or single-key approval of deletes.
 - Icons from a stock pack. UI glyphs come only from `design/icons/out/`, drawn in Blender in the app icon's block-print hand. A glyph that is missing gets drawn there, in the same hand.

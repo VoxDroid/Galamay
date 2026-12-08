@@ -1,22 +1,26 @@
 <script lang="ts">
-  // A message about something that did not work, or a plain note. Errors start
-  // with the word "Not done" next to the ink blot, so they never rely on colour.
+  // A notice: an action that did not work, one that did, or a plain note.
+  // The caller names the kind; its glyph and lead word come from NOTICE_LOOK,
+  // so a failure always starts with the words "Not done." next to the ink
+  // blot and never relies on colour, and no glyph is picked freely.
   import Glyph from './Glyph.svelte';
   import SafeText from './SafeText.svelte';
+  import { NOTICE_LOOK, type NoticeKind } from '../text.ts';
 
   let {
     text,
-    tone = 'error',
+    kind,
     ondismiss,
     testid,
-  }: { text: string; tone?: 'error' | 'note'; ondismiss?: (() => void) | undefined; testid?: string | undefined } =
-    $props();
+  }: { text: string; kind: NoticeKind; ondismiss?: (() => void) | undefined; testid?: string | undefined } = $props();
+
+  const look = $derived(NOTICE_LOOK[kind]);
 </script>
 
-<div class="alert reach" data-tone={tone} role={tone === 'error' ? 'alert' : 'status'} data-testid={testid}>
-  <Glyph name={tone === 'error' ? 'failed' : 'waiting'} size={16} />
+<div class="alert reach" data-kind={kind} role={kind === 'failed' ? 'alert' : 'status'} data-testid={testid}>
+  {#if look.glyph}<span class="glyph"><Glyph name={look.glyph} size={16} /></span>{/if}
   <p class="sm">
-    {#if tone === 'error'}<span class="strong">Not done. </span>{/if}<SafeText value={text} max={800} />
+    {#if look.word}<span class="strong">{`${look.word} `}</span>{/if}<SafeText value={text} max={800} />
   </p>
   {#if ondismiss}
     <button type="button" class="text-btn sm" onclick={ondismiss}>Dismiss</button>
@@ -35,12 +39,21 @@
     min-width: 0;
   }
 
-  .alert[data-tone='note'] {
+  .alert:not([data-kind='failed']) {
     border-left-color: var(--gm-line-strong);
   }
 
-  .alert > :global(svg) {
+  .glyph {
+    display: inline-flex;
     margin-top: 1px;
+  }
+
+  [data-kind='failed'] .glyph {
+    color: var(--gm-status-failed-mark);
+  }
+
+  [data-kind='done'] .glyph {
+    color: var(--gm-status-done-mark);
   }
 
   p {

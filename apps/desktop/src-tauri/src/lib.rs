@@ -8,8 +8,8 @@
 //! - [`core`]: the command layer over a real engine, with no Tauri in it,
 //!   so it can be tested against a temporary data folder.
 //! - [`validate`]: checks on everything the window sends.
-//! - [`store`]: the app's own small files (task goals and states,
-//!   preferences).
+//! - [`store`]: the app's own small file, its preferences (task goals and
+//!   states are the engine's).
 //! - `commands` and `shell`: the Tauri side (commands, window, tray, single
 //!   instance, quitting).
 
