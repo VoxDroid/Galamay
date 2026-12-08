@@ -46,10 +46,10 @@ pub type TabId = i64;
 
 /// A message id: 1 to 64 characters (section 3, fields `id` and `re`).
 ///
-/// Length is counted in Unicode scalar values (Rust `char`s). JavaScript's
-/// `String.length` counts UTF-16 code units, which differs only for
-/// characters outside the Basic Multilingual Plane; ids made of ASCII, as the
-/// extension and engine make them, agree in both counts.
+/// Length is counted in Unicode characters, not bytes, as section 3 says
+/// (Rust `char`s; JavaScript code must not use `String.length`, which counts
+/// UTF-16 code units). Senders use ASCII letters, digits, `-` and `_`;
+/// receivers check only the length.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct MessageId(String);
