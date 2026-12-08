@@ -1,2 +1,3 @@
 # Written by scripts/sync-assets.ts from design/.
 src/generated/
+test-results/
