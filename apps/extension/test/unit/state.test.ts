@@ -7,6 +7,7 @@ import {
   applyDecision,
   applyTaskState,
   applyUndoReport,
+  canDecide,
   chipWord,
   emptyState,
   notTyped,
@@ -14,6 +15,8 @@ import {
   recordDelivered,
   reviveState,
   sendKey,
+  settleUnconfirmed,
+  unconfirmed,
   wireChat,
   chatFromId,
   type TabRecord,
@@ -71,11 +74,14 @@ describe('task state', () => {
 
   it('records decisions only for open calls, once', () => {
     const s = emptyState();
-    applyApproval(s, { v: 3, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1'), call('c2')] }, 1);
-    expect(applyDecision(s, 't', ['c1'], true)).toBe(true);
-    expect(applyDecision(s, 't', ['c1'], false)).toBe(false);
-    expect(applyDecision(s, 't', ['nope'], true)).toBe(false);
-    expect(applyDecision(s, 'other', ['c2'], true)).toBe(false);
+    applyApproval(s, { v: 3, id: '1', type: 'approval', tab: 1, task: 't', calls: [call('c1'), call('c2')] }, 1, 'S1');
+    expect(applyDecision(s, 't', ['c1'], true, 'S1')).toBe(true);
+    expect(applyDecision(s, 't', ['c1'], false, 'S1')).toBe(false);
+    expect(applyDecision(s, 't', ['nope'], true, 'S1')).toBe(false);
+    expect(applyDecision(s, 'other', ['c2'], true, 'S1')).toBe(false);
+    // Never for a request of another session, nor without a session.
+    expect(applyDecision(s, 't', ['c2'], true, 'S2')).toBe(false);
+    expect(applyDecision(s, 't', ['c2'], true, null)).toBe(false);
     expect(s.tasks['t']?.approval?.decided).toEqual({ c1: 'allowed' });
   });
 
@@ -158,11 +164,11 @@ describe('approval in parts', () => {
 
   it('keeps decisions on earlier parts when a later part arrives', () => {
     const s = emptyState();
-    applyApproval(s, part('t', ['c1'], 1, 2), 1);
-    expect(applyDecision(s, 't', ['c1'], true)).toBe(true);
-    applyApproval(s, part('t', ['c2'], 2, 2), 2);
+    applyApproval(s, part('t', ['c1'], 1, 2), 1, 'S1');
+    expect(applyDecision(s, 't', ['c1'], true, 'S1')).toBe(true);
+    applyApproval(s, part('t', ['c2'], 2, 2), 2, 'S1');
     expect(s.tasks['t']?.approval?.decided).toEqual({ c1: 'allowed' });
-    expect(applyDecision(s, 't', ['c2'], false)).toBe(true);
+    expect(applyDecision(s, 't', ['c2'], false, 'S1')).toBe(true);
   });
 
   it('a new part 1 or a whole approval replaces an older set', () => {
@@ -174,7 +180,7 @@ describe('approval in parts', () => {
     expect(s.tasks['t']?.approval?.calls.map((c) => c.call_id)).toEqual(['c9']);
     expect(s.tasks['t']?.approval?.decided).toEqual({});
     applyApproval(s, part('t', ['c7']), 4);
-    expect(s.tasks['t']?.approval).toEqual({ calls: [call('c7')], decided: {} });
+    expect(s.tasks['t']?.approval).toEqual({ calls: [call('c7')], decided: {}, session: null });
   });
 
   it('remembers the paths the requests of a task named, newest first, bounded', () => {
@@ -265,24 +271,180 @@ describe('send log', () => {
   });
 });
 
+describe('a new link session (after every welcome)', () => {
+  const approval = (ids: string[], p?: number, of = 2): ApprovalMsg => ({
+    v: 3,
+    id: 'a',
+    type: 'approval',
+    tab: 1,
+    task: 't',
+    calls: ids.map((id) => call(id)),
+    ...(p === undefined ? {} : { part: p, parts: of }),
+  });
+  const waiting = (s: ReturnType<typeof emptyState>, session: string | null): void => {
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'waiting_approval' }, 1, session);
+    applyApproval(s, approval(['c1'], 1), 1, session);
+    applyApproval(s, approval(['c2'], 2), 1, session);
+    expect(applyDecision(s, 't', ['c1'], true, session)).toBe(true);
+  };
+
+  it('does not trust a request or an open state from an earlier session, and allows no answer to it', () => {
+    const s = emptyState();
+    waiting(s, 'S1');
+    const t = s.tasks['t'];
+    if (!t) throw new Error('no task');
+    expect(unconfirmed(t, 'S1')).toBe(false);
+    expect(canDecide(t, 'S1')).toBe(true);
+    // The app reconnected (S2), or no session is open: checking, and no answer goes out.
+    for (const now of ['S2', null]) {
+      expect(unconfirmed(t, now)).toBe(true);
+      expect(canDecide(t, now)).toBe(false);
+      expect(applyDecision(s, 't', ['c2'], true, now)).toBe(false);
+    }
+    expect(chipWord(s, 1, 'S2')).toBe('idle');
+    // An ended task with nothing open needs no confirming.
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 1, task: 'u', state: 'done' }, 2, 'S1');
+    expect(unconfirmed(s.tasks['u'] ?? t, 'S2')).toBe(false);
+  });
+
+  it('the app sends the request again: answerable again, with its own previews, earlier answers forgotten', () => {
+    const s = emptyState();
+    waiting(s, 'S1');
+    // A later part from the new session never joins a request of the old one.
+    applyApproval(s, approval(['c2'], 2), 2, 'S2');
+    expect(s.tasks['t']?.approval?.calls.map((c) => c.call_id)).toEqual(['c2']);
+    applyApproval(s, approval(['c1'], 1), 3, 'S2');
+    applyApproval(s, approval(['c2'], 2), 3, 'S2');
+    const t = s.tasks['t'];
+    if (!t) throw new Error('no task');
+    expect(t.approval?.calls.map((c) => c.call_id)).toEqual(['c1', 'c2']);
+    expect(t.approval?.decided).toEqual({});
+    expect(t.approval?.session).toBe('S2');
+    expect(canDecide(t, 'S2')).toBe(true);
+    expect(applyDecision(s, 't', ['c1', 'c2'], true, 'S2')).toBe(true);
+  });
+
+  it('the app reports the task ended: the request is withdrawn with that reason', () => {
+    const s = emptyState();
+    waiting(s, 'S1');
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'failed', reason: 'Galamay stopped before it ended.' }, 2, 'S2');
+    const t = s.tasks['t'];
+    expect(t?.approval).toBeNull();
+    expect(t?.withdrawn).toBe('ended');
+    expect(t?.reason).toBe('Galamay stopped before it ended.');
+    expect(t && unconfirmed(t, 'S2')).toBe(false);
+    // A request closed in its own session is not "withdrawn": it was answered or ended there.
+    const n = emptyState();
+    waiting(n, 'S1');
+    applyTaskState(n, { v: 3, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'running' }, 2, 'S1');
+    expect(n.tasks['t']?.withdrawn ?? null).toBeNull();
+  });
+
+  it('the app says nothing of the task in the new session: it is gone, and its request withdrawn', () => {
+    const s = emptyState();
+    waiting(s, 'S1');
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 2, task: 'r', state: 'running' }, 2, 'S1');
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 3, task: 'kept', state: 'running' }, 3, 'S2');
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 4, task: 'old', state: 'done' }, 3, 'S1');
+    expect(settleUnconfirmed(s, 'S2')).toBe(true);
+    expect(s.tasks['t']).toMatchObject({ gone: true, approval: null, withdrawn: 'unknown' });
+    expect(s.tasks['r']?.gone).toBe(true);
+    expect(s.tasks['r']?.withdrawn ?? null).toBeNull();
+    expect(s.tasks['kept']?.gone).toBe(false);
+    expect(s.tasks['old']?.gone).toBe(false);
+    expect(chipWord(s, 2, 'S2')).toBe('idle');
+    expect(settleUnconfirmed(s, 'S2')).toBe(false);
+    // An ended task the app did not name is left as it ended.
+    expect(s.tasks['old']?.state).toBe('done');
+    // The app speaks of it again later: it is known again.
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 2, task: 'r', state: 'running' }, 4, 'S2');
+    expect(s.tasks['r']?.gone).toBe(false);
+    expect(chipWord(s, 2, 'S2')).toBe('working');
+  });
+
+  it('the app names the task as waiting but does not send its request again: the request is closed on synced', () => {
+    const s = emptyState();
+    waiting(s, 'S1');
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab: 1, task: 't', state: 'waiting_approval' }, 2, 'S2');
+    // Until synced: still shown, being checked, and not answerable.
+    const t = s.tasks['t'];
+    if (!t) throw new Error('no task');
+    expect(t.approval).not.toBeNull();
+    expect(canDecide(t, 'S2')).toBe(false);
+    expect(settleUnconfirmed(s, 'S2')).toBe(true);
+    expect(t).toMatchObject({ approval: null, withdrawn: 'closed', gone: false, state: 'waiting_approval' });
+  });
+
+  it('survives a worker restart: the stored session is not the new one', () => {
+    const s = emptyState();
+    waiting(s, 'S1');
+    const back = reviveState(JSON.parse(JSON.stringify(s)));
+    const t = back.tasks['t'];
+    if (!t) throw new Error('no task');
+    expect(unconfirmed(t, null)).toBe(true);
+    expect(unconfirmed(t, 'S2')).toBe(true);
+    expect(applyDecision(back, 't', ['c2'], true, 'S2')).toBe(false);
+  });
+});
+
+describe('a long task stays bounded', () => {
+  const step = (task: string, i: number, status: Card['status'] = 'done'): Card => ({ ...card(`${task}:${i}:c${i}`, status), call_id: `c${i}` });
+
+  it(`keeps the newest ${LIMITS.cardsPerTask} steps, counts the rest, and does not bring back a dropped one`, () => {
+    const s = emptyState();
+    for (let i = 1; i <= 2000; i++) {
+      applyCards(s, { v: 3, id: 'm', type: 'cards', tab: 1, task: 't', cards: [step('t', i, 'running')] }, i);
+      applyCards(s, { v: 3, id: 'm', type: 'cards', tab: 1, task: 't', cards: [step('t', i)] }, i);
+    }
+    const t = s.tasks['t'];
+    expect(t?.cards).toHaveLength(LIMITS.cardsPerTask);
+    expect(t?.cards[0]?.id).toBe(`t:${2001 - LIMITS.cardsPerTask}:c${2001 - LIMITS.cardsPerTask}`);
+    expect(t?.earlier).toBe(2000 - LIMITS.cardsPerTask);
+    // Undo marks old steps: those dropped stay in the app's History, the kept ones change.
+    applyCards(s, { v: 3, id: 'm', type: 'cards', tab: 1, task: 't', cards: [step('t', 5, 'undone'), step('t', 2000, 'undone')] }, 3000);
+    expect(t?.cards).toHaveLength(LIMITS.cardsPerTask);
+    expect(t?.cards.some((c) => c.id === 't:5:c5')).toBe(false);
+    expect(t?.cards.at(-1)?.status).toBe('undone');
+    // A new step after them is still added.
+    applyCards(s, { v: 3, id: 'm', type: 'cards', tab: 1, task: 't', cards: [step('t', 2001)] }, 3001);
+    expect(t?.cards.at(-1)?.id).toBe('t:2001:c2001');
+  });
+
+  it('keeps all tasks together under a size budget, the tasks touched longest ago losing steps first', () => {
+    const s = emptyState();
+    const big = (task: string, i: number): Card => ({ ...step(task, i), raw: 'x'.repeat(3900), summary: 'y'.repeat(2000) });
+    for (let k = 0; k < 20; k++) {
+      for (let i = 1; i <= LIMITS.cardsPerTask; i += 50) {
+        applyCards(s, { v: 3, id: 'm', type: 'cards', tab: k, task: `t${k}`, cards: Array.from({ length: 50 }, (_, j) => big(`t${k}`, i + j)) }, k * 1000 + i);
+      }
+    }
+    const total = Object.values(s.tasks).reduce((n, t) => n + t.cards.reduce((m, c) => m + JSON.stringify(c).length, 0), 0);
+    expect(total).toBeLessThanOrEqual(LIMITS.cardChars);
+    // The newest task keeps all its steps; the oldest lost theirs first.
+    expect(s.tasks['t19']?.cards).toHaveLength(LIMITS.cardsPerTask);
+    expect(s.tasks['t0']?.cards.length ?? 0).toBeLessThan(LIMITS.cardsPerTask);
+    expect(s.tasks['t0']?.earlier ?? 0).toBeGreaterThan(0);
+  });
+});
+
 describe('status chip word', () => {
   const at = (s: ReturnType<typeof emptyState>, task: string, tab: number, state: TaskState, now: number): void =>
-    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab, task, state }, now);
+    applyTaskState(s, { v: 3, id: 'x', type: 'task_state', tab, task, state }, now, 'S1');
 
   it('follows the latest task of the tab', () => {
     const s = emptyState();
-    expect(chipWord(s, 1)).toBe('idle');
+    expect(chipWord(s, 1, 'S1')).toBe('idle');
     at(s, 'a', 1, 'running', 1);
-    expect(chipWord(s, 1)).toBe('working');
+    expect(chipWord(s, 1, 'S1')).toBe('working');
     at(s, 'a', 1, 'waiting_approval', 2);
-    expect(chipWord(s, 1)).toBe('needs approval');
+    expect(chipWord(s, 1, 'S1')).toBe('needs approval');
     at(s, 'a', 1, 'paused', 3);
-    expect(chipWord(s, 1)).toBe('paused');
+    expect(chipWord(s, 1, 'S1')).toBe('paused');
     at(s, 'b', 2, 'running', 4);
-    expect(chipWord(s, 1)).toBe('paused');
+    expect(chipWord(s, 1, 'S1')).toBe('paused');
     for (const end of ['done', 'stopped', 'failed'] as const) {
       at(s, 'a', 1, end, 5);
-      expect(chipWord(s, 1)).toBe('idle');
+      expect(chipWord(s, 1, 'S1')).toBe('idle');
     }
   });
 

@@ -8,6 +8,25 @@ edition = "2024"
 rust-version = "1.85"
 publish = false
 
+# The shipped binaries (galamayd and the desktop app). Smaller, without
+# giving up what a crash report needs:
+# - fat LTO and one codegen unit let the optimizer drop unused and
+#   duplicated code across crates;
+# - panics still unwind: the engine and Tauri catch a panicking task or
+#   command instead of losing the whole process, so `panic = "abort"` is
+#   not used;
+# - line tables go to a separate debug file (`.pdb` on Windows, `.dSYM` on
+#   macOS, `.dwp` on Linux), not into the binary: keep it beside each
+#   release, and a crash's addresses map back to file and line;
+# - the symbol table is not stripped, so a backtrace names its functions
+#   where the platform keeps symbols in the binary.
+# Dev and test profiles are unchanged.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+split-debuginfo = "packed"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

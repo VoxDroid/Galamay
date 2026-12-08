@@ -31,8 +31,9 @@ pub(crate) const ENVELOPE_BYTES: usize = 2_048;
 /// What is left of a frame for the lists and long texts of one message.
 pub(crate) const BUDGET: usize = MAX_FRAME_BYTES - ENVELOPE_BYTES;
 
-/// Most effects a preview may have. The node makes one per call.
-pub(crate) const MAX_PREVIEW_EFFECTS: usize = 4;
+/// Most effects a preview may have: the node makes one per call (section 7
+/// item 14), and a preview with more is not offered.
+pub(crate) use galamay_protocol::wire::MAX_PREVIEW_EFFECTS;
 
 /// Most bytes of one `CallPreview` outside its call id, tool and texts:
 /// field names, punctuation, `risk`, `reversible`, `preview`, the effects'
@@ -49,7 +50,8 @@ pub(crate) const MAX_CARD_ID_CHARS: usize = 64 + 1 + 10 + 1 + MAX_CALL_ID_CHARS;
 
 /// Most bytes of one `Card` outside its texts: field names, punctuation,
 /// `status`, `reversible`, the detail's kind and the quotes and commas of
-/// up to [`MAX_CARD_PATHS`] paths.
+/// up to [`MAX_CARD_PATHS`] paths and of the detail's items. The detail's
+/// `text` and items share its [`MAX_DETAIL_CHARS`] characters.
 const CARD_FIXED_BYTES: usize = 640;
 
 /// Most bytes of one `Card` as JSON.
@@ -63,6 +65,7 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_DETAIL_CHARS
             + MAX_RAW_CHARS);
 const _: () = assert!(MAX_CARD_BYTES == 86_728);
+const _: () = assert!(MAX_DETAIL_CHARS == galamay_protocol::wire::MAX_DETAIL_TEXT_CHARS);
 const _: () = assert!(MAX_PREVIEW_BYTES == 93_856);
 
 /// Longest path of a listed undo failure, in characters.
@@ -368,7 +371,10 @@ mod tests {
             detail: Some(CardDetail {
                 kind: DetailKind::Error,
                 text: Some(String::new()),
-                items: None,
+                items: Some(vec![
+                    String::new();
+                    galamay_protocol::wire::MAX_DETAIL_ITEMS
+                ]),
             }),
             raw: Some(String::new()),
         };

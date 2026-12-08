@@ -482,9 +482,27 @@ pub struct CardDetail {
     pub items: Option<Vec<String>>,
 }
 
-/// Most entries of [`Card::paths`]: two paths for each of at most four
-/// effects.
+/// Most entries of [`Card::paths`]. A plan has one effect (section 7 item
+/// 14), so the engine sends at most two; the bound leaves room without
+/// changing the frame arithmetic of section 3.
 pub const MAX_CARD_PATHS: usize = 8;
+
+/// Most effects of one [`CallPreview`]: the node makes one per call
+/// (section 7 item 14).
+pub const MAX_PREVIEW_EFFECTS: usize = 1;
+
+/// Most entries of [`CardDetail::items`].
+pub const MAX_DETAIL_ITEMS: usize = 20;
+
+/// Longest entry of [`CardDetail::items`], in characters.
+pub const MAX_DETAIL_ITEM_CHARS: usize = 512;
+
+/// Most characters of a card detail's `text` and `items` together.
+pub const MAX_DETAIL_TEXT_CHARS: usize = 4_000;
+
+/// Most parts of one `approval`: one call each at the very least, and a
+/// step has at most [`crate::parse::MAX_CALLS`] calls.
+pub const MAX_APPROVAL_PARTS: u64 = crate::parse::MAX_CALLS as u64;
 
 /// Longest entry of [`Card::paths`], in characters.
 pub const MAX_CARD_PATH_CHARS: usize = 512;
@@ -518,6 +536,52 @@ pub struct Card {
     /// The exact text exchanged with the AI for this call, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+}
+
+impl Card {
+    /// The limits of section 3 that the receiver checks for its lists: the
+    /// card's `paths` and its detail's `items`. A card that breaks one makes
+    /// the whole message invalid (section 3, "Limits are strict on
+    /// receipt").
+    fn check(&self) -> Result<(), String> {
+        if let Some(paths) = &self.paths {
+            if paths.len() > MAX_CARD_PATHS {
+                return Err(format!("a card lists more than {MAX_CARD_PATHS} paths"));
+            }
+            if paths
+                .iter()
+                .any(|p| p.chars().count() > MAX_CARD_PATH_CHARS)
+            {
+                return Err(format!(
+                    "a card path is longer than {MAX_CARD_PATH_CHARS} characters"
+                ));
+            }
+        }
+        if let Some(d) = &self.detail {
+            let items = d.items.as_deref().unwrap_or_default();
+            if items.len() > MAX_DETAIL_ITEMS {
+                return Err(format!(
+                    "a card detail has more than {MAX_DETAIL_ITEMS} items"
+                ));
+            }
+            if items
+                .iter()
+                .any(|i| i.chars().count() > MAX_DETAIL_ITEM_CHARS)
+            {
+                return Err(format!(
+                    "a card detail item is longer than {MAX_DETAIL_ITEM_CHARS} characters"
+                ));
+            }
+            let total = d.text.as_deref().map_or(0, |t| t.chars().count())
+                + items.iter().map(|i| i.chars().count()).sum::<usize>();
+            if total > MAX_DETAIL_TEXT_CHARS {
+                return Err(format!(
+                    "a card detail holds more than {MAX_DETAIL_TEXT_CHARS} characters"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Risk of a call that needs approval (section 3, `CallPreview.risk`).
@@ -849,6 +913,14 @@ pub enum EngineMessage {
         /// How the engine's system writes paths, for display only.
         path_style: PathStyle,
     },
+    /// Ends what the engine sends right after `welcome` (section 3, "After
+    /// welcome"): a `task_state` for every task it mentions, with the cards
+    /// of those it holds and any approval still waiting. A task the
+    /// extension holds that was not mentioned is gone.
+    Synced {
+        /// How many tasks were mentioned before it.
+        tasks: u64,
+    },
     /// The instruction block (section 5). The extension puts it in front of
     /// the user's next message in that tab, once per chat; a later block with
     /// different text goes in front of the next message once more, the same
@@ -1020,6 +1092,7 @@ impl WireMessage for EngineMessage {
         "paired",
         "challenge",
         "welcome",
+        "synced",
         "instructions",
         "send_text",
         "cards",
@@ -1037,6 +1110,7 @@ impl WireMessage for EngineMessage {
             Self::Paired { .. } => "paired",
             Self::Challenge { .. } => "challenge",
             Self::Welcome { .. } => "welcome",
+            Self::Synced { .. } => "synced",
             Self::Instructions { .. } => "instructions",
             Self::SendText { .. } => "send_text",
             Self::Cards { .. } => "cards",
@@ -1050,14 +1124,34 @@ impl WireMessage for EngineMessage {
 
     fn check(&self) -> Result<(), String> {
         match self {
-            Self::Approval { part, parts, .. } => match (part, parts) {
-                (None, None) => Ok(()),
-                (Some(part), Some(parts)) if *parts >= 2 && (1..=*parts).contains(part) => Ok(()),
-                _ => Err(
-                    "`approval` must carry both `part` and `parts`, with 1 <= part <= parts and parts >= 2, or neither"
-                        .into(),
-                ),
-            },
+            Self::Approval {
+                part, parts, calls, ..
+            } => {
+                if calls.len() > crate::parse::MAX_CALLS {
+                    return Err(format!(
+                        "`approval` lists more than {} calls",
+                        crate::parse::MAX_CALLS
+                    ));
+                }
+                if calls.iter().any(|c| c.effects.len() > MAX_PREVIEW_EFFECTS) {
+                    return Err(format!(
+                        "a call preview has more than {MAX_PREVIEW_EFFECTS} effect"
+                    ));
+                }
+                match (part, parts) {
+                    (None, None) => Ok(()),
+                    (Some(part), Some(parts))
+                        if (2..=MAX_APPROVAL_PARTS).contains(parts)
+                            && (1..=*parts).contains(part) =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(format!(
+                        "`approval` must carry both `part` and `parts`, with 1 <= part <= parts and 2 <= parts <= {MAX_APPROVAL_PARTS}, or neither"
+                    )),
+                }
+            }
+            Self::Cards { cards, .. } => cards.iter().try_for_each(Card::check),
             Self::UndoReport {
                 failed,
                 more_failed,
@@ -1520,6 +1614,7 @@ mod tests {
             r#","part":0,"parts":2"#,
             r#","part":3,"parts":2"#,
             r#","part":1,"parts":1"#,
+            r#","part":1,"parts":51"#,
         ] {
             assert_eq!(
                 code_of(eng(&frame(bad))),
@@ -1527,9 +1622,47 @@ mod tests {
                 "{bad}"
             );
         }
+        assert!(eng(&frame(r#","part":50,"parts":50"#)).is_ok());
         // Sent whole, an approval has no part fields at all.
         let env = eng(&frame("")).unwrap();
         assert!(!encode(&env).unwrap().contains("part"));
+    }
+
+    #[test]
+    fn a_card_over_a_list_limit_makes_the_whole_message_invalid() {
+        let frame = |paths: &str, detail: &str| {
+            format!(
+                r#"{{"v":3,"type":"cards","id":"e1","tab":1,"task":"t1","cards":[{{"id":"t1:1:c1","call_id":"c1","tool":"fs.list","summary":"s","status":"done","reversible":false,"paths":{paths},"detail":{detail}}}]}}"#
+            )
+        };
+        let list = |n: usize, len: usize| serde_json::to_string(&vec!["a".repeat(len); n]).unwrap();
+        let items = |n: usize, len: usize| format!(r#"{{"kind":"list","items":{}}}"#, list(n, len));
+        let text = |len: usize, extra: &str| {
+            format!(r#"{{"kind":"text","text":"{}"{extra}}}"#, "a".repeat(len))
+        };
+        for ok in [
+            frame(&list(8, 512), &items(20, 200)),
+            frame(&list(0, 1), &text(4_000, "")),
+            frame(
+                &list(1, 1),
+                &text(3_000, &format!(r#","items":{}"#, list(2, 500))),
+            ),
+        ] {
+            assert!(eng(&ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            frame(&list(9, 1), &items(1, 1)),
+            frame(&list(1, 513), &items(1, 1)),
+            frame(&list(1, 1), &items(21, 1)),
+            frame(&list(1, 1), &items(1, 513)),
+            frame(&list(1, 1), &text(4_001, "")),
+            frame(
+                &list(1, 1),
+                &text(3_500, &format!(r#","items":{}"#, list(2, 300))),
+            ),
+        ] {
+            assert_eq!(code_of(eng(&bad)), Some(ErrorCode::BadMessage));
+        }
     }
 
     #[test]

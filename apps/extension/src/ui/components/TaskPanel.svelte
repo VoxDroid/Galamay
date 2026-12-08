@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { CallPreview, Remember } from '../../shared/protocol.ts';
-  import type { TaskView } from '../../shared/internal.ts';
-  import { plural, taskLook, taskStateText } from '../lib/text.ts';
+  import { GONE_WORDS, unconfirmed, type TaskView } from '../../shared/internal.ts';
+  import { GONE_LOOK, GONE_TEXT, plural, taskLook, taskStateText, withdrawnText } from '../lib/text.ts';
   import Alert from './Alert.svelte';
   import ApprovalView from './ApprovalView.svelte';
   import CardItem from './CardItem.svelte';
@@ -13,27 +13,40 @@
   let {
     task,
     connected,
+    session = null,
     decide,
     stop,
     undo,
   }: {
     task: TaskView;
     connected: boolean;
+    /** The current link session; what was shown for an open task from an earlier one is checked with the app first. */
+    session?: string | null;
     decide: (calls: CallPreview[], allow: boolean, remember: Remember) => void;
     stop: () => void;
     undo: () => void;
   } = $props();
 
-  const active = $derived(task.state === null || task.state === 'running' || task.state === 'waiting_approval' || task.state === 'paused');
-  const undoable = $derived(!active && task.cards.some((c) => c.reversible && c.status === 'done'));
-  const look = $derived(taskLook(task.state));
+  const gone = $derived(task.gone === true);
+  const checking = $derived(unconfirmed(task, session));
+  const active = $derived(!gone && (task.state === null || task.state === 'running' || task.state === 'waiting_approval' || task.state === 'paused'));
+  // Nothing more goes to the app for a task it no longer has: its History in the app can undo it.
+  const undoable = $derived(!active && !gone && task.cards.some((c) => c.reversible && c.status === 'done'));
+  const look = $derived(gone ? GONE_LOOK : taskLook(task.state));
   // The paths this task's requests named, the open one included: text from the app names them.
-  const paths = $derived([...(task.approval?.calls.flatMap((c) => effectPaths(c.effects)) ?? []), ...(task.paths ?? [])]);
+  // The same list keeps the same array, so steps that name none of their own are not drawn again.
+  let lastPaths: string[] = [];
+  const paths = $derived.by(() => {
+    const next = [...(task.approval?.calls.flatMap((c) => effectPaths(c.effects)) ?? []), ...(task.paths ?? [])];
+    if (next.length === lastPaths.length && next.every((p, i) => p === lastPaths[i])) return lastPaths;
+    lastPaths = next;
+    return next;
+  });
 </script>
 
-<section class="task" data-testid="task" data-task-id={task.task} data-state={task.state ?? ''}>
+<section class="task" class:checking data-testid="task" data-task-id={task.task} data-state={gone ? 'gone' : (task.state ?? '')} data-checking={checking}>
   <header class="head">
-    <h2 class="state" data-palette={look.palette} data-testid="task-state"><Glyph name={look.glyph} size={16} />{taskStateText(task.state)}</h2>
+    <h2 class="state" data-palette={look.palette} data-testid="task-state"><Glyph name={look.glyph} size={16} />{gone ? GONE_TEXT : taskStateText(task.state)}</h2>
     <span class="spacer"></span>
     {#if active}
       <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} /> Stop</button>
@@ -44,6 +57,22 @@
       >
     {/if}
   </header>
+  {#if checking && !task.approval}
+    <p class="sm muted status-line" data-testid="task-checking" role="status">
+      <Glyph name="waiting" size={16} />{connected
+        ? 'Checking with the Galamay app whether this task is still open.'
+        : 'The Galamay app is not connected. Whether this task is still open is checked once it is back.'}
+    </p>
+  {/if}
+  {#if gone}
+    <p class="sm" data-testid="task-gone">{GONE_WORDS} Nothing of it runs now. Ask the AI again if it should go on.</p>
+  {/if}
+  {#if task.withdrawn}
+    <div class="withdrawn well" data-testid="approval-withdrawn" data-why={task.withdrawn} role="status">
+      <p class="sm strong">Request withdrawn</p>
+      <p class="sm">{withdrawnText(task.withdrawn)}</p>
+    </div>
+  {/if}
   {#if task.reason}<p class="sm muted"><SafeText value={nativePathsIn(task.reason, paths)} max={400} testid="task-reason" /></p>{/if}
   {#if task.error}<Alert text={nativePathsIn(task.error, paths)} lead="Not done." testid="task-error" code={task.errorCode ?? undefined} />{/if}
 
@@ -75,11 +104,16 @@
   {/if}
 
   {#if task.approval}
-    <ApprovalView approval={task.approval} {connected} {decide} />
+    <ApprovalView approval={task.approval} {connected} {checking} {decide} />
   {/if}
 
   <div class="steps">
     <h3 class="sm">Steps</h3>
+    {#if (task.earlier ?? 0) > 0}
+      <p class="sm muted" data-testid="earlier-steps">
+        {plural(task.earlier ?? 0, 'earlier step is', 'earlier steps are')} in the app's History, not here.
+      </p>
+    {/if}
     {#if task.cards.length > 0}
       <ul class="plain cards" data-testid="cards">
         {#each task.cards as card (card.id)}
@@ -124,6 +158,23 @@
 
   .spacer {
     flex: 1;
+  }
+
+  /* What the panel cannot trust yet is greyed until the app confirms it. */
+  .checking .state,
+  .checking .steps {
+    opacity: 0.55;
+  }
+
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-2);
+  }
+
+  .withdrawn {
+    display: grid;
+    gap: var(--gm-space-1);
   }
 
   .undo-report {

@@ -73,12 +73,19 @@ export function setPathStyle(style: PathStyle): void {
   pathStyle = style;
 }
 
+/** A separator that, written as a backslash, would stand right before `u{`. */
+const SEPARATOR_BEFORE_ESCAPE = /\/(?=u\{)/g;
+
 /**
  * A path with this system's separators: backslashes on Windows. For display
- * only; what is sent to the engine is never rewritten.
+ * only; what is sent to the engine is never rewritten. A backslash written
+ * for a separator right before `u{` would read as the start of an escape, so
+ * it is written as the escape `\u{5C}` itself: a folder `x` holding a file
+ * named `u{202E}a` shows as `x\u{5C}u{202E}a`, never like a file whose name
+ * holds the real character, `x\\u{202E}a`.
  */
 export function nativePath(p: string): string {
-  return pathStyle === 'windows' ? p.replace(/\//g, '\\') : p;
+  return pathStyle === 'windows' ? p.replace(SEPARATOR_BEFORE_ESCAPE, '\\u{5C}').replace(/\//g, '\\') : p;
 }
 
 /**
@@ -121,8 +128,14 @@ function pathUnits(p: string): PathPiece[] {
       return;
     }
     // Anything the engine left as itself is checked again, in case it
-    // should not have been.
-    for (const u of escapeUnits(part, true)) raw.push(u.escape ? u : { text: nativePath(u.text), escape: false });
+    // should not have been: a backslash it passed through right before
+    // `u{` is marked as `\u{5C}`.
+    const units = escapeUnits(part, true);
+    units.forEach((u, j) => {
+      if (u.escape || u.text !== '/' || pathStyle !== 'windows') raw.push(u);
+      else if (units[j + 1]?.text === 'u' && units[j + 2]?.text === '{') raw.push({ text: '\\u{5C}', escape: true });
+      else raw.push({ text: '\\', escape: false });
+    });
   });
   return pieces(raw).flatMap((x) => (x.escape ? [x] : graphemes(x.text).map((text) => ({ text, escape: false }))));
 }
@@ -174,16 +187,21 @@ export function displayPathText(p: string, max?: number): string {
  */
 export function nativePathsIn(text: string, paths: readonly (string | null | undefined)[]): string {
   if (pathStyle !== 'windows') return text;
-  const forms = new Set<string>();
+  // Each form a path may be written in, and how it is shown.
+  const forms = new Map<string, string>();
   for (const p of paths) {
     if (!p) continue;
     for (const form of [p, splitShortened(p).path, shownPath(p)]) {
-      if (form.includes('/')) forms.add(form);
+      if (form.includes('/')) forms.set(form, nativePath(form));
     }
+    // A path the app wrote itself with backslashes only (the engine always
+    // writes `/`) is shown as the engine would show it, so it reads the
+    // same as everywhere else.
+    if (p.includes('\\') && !p.includes('/')) forms.set(p, nativePath(shownPath(p)));
   }
   let out = text;
-  for (const f of [...forms].sort((a, b) => b.length - a.length)) {
-    out = out.split(f).join(f.replace(/\//g, '\\'));
+  for (const [f, shown] of [...forms].sort((a, b) => b[0].length - a[0].length)) {
+    if (f !== shown) out = out.split(f).join(shown);
   }
   return out;
 }

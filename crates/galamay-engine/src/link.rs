@@ -518,6 +518,17 @@ impl Conn {
             | ExtensionMessage::Prove { .. }) => self.on_exchange(id, m).await,
             other => {
                 if !self.authed() {
+                    // Answered before the close, like an exchange message
+                    // out of place: a client with a bug learns which
+                    // message was refused and why.
+                    let _ = self.error(
+                        Some(id),
+                        ErrorCode::BadMessage,
+                        format!(
+                            "`{}` is not accepted before `welcome`: only `ping` and the messages of the pairing and session exchanges are.",
+                            other.type_name()
+                        ),
+                    );
                     return Flow::Close(Kill {
                         code: CLOSE_POLICY,
                         reason: "only the pairing and session exchanges and ping are accepted before welcome",
@@ -857,9 +868,12 @@ impl Conn {
         ext_version: &str,
         pending: bool,
     ) -> Flow {
-        if pending && let Some(why) = self.pending_gone() {
-            let _ = self.closed(id, why);
-            return Flow::Close(PAIRING_FAILED);
+        // A pending pairing gone by now is told how its code ended.
+        if pending {
+            if let Some(why) = self.pending_gone() {
+                let _ = self.closed(id, why);
+                return Flow::Close(PAIRING_FAILED);
+            }
         }
         let now = self.shared.now();
         let ok = {

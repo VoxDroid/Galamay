@@ -136,6 +136,12 @@ export interface LinkOptions {
   pingIntervalMs?: number;
   /** An engine that has sent nothing for this long is treated as gone. */
   silenceLimitMs?: number;
+  /**
+   * How long after `welcome` the engine has to finish what it sends then
+   * with `synced` (section 3, "After welcome"). A session without it by then
+   * is treated as failed: it is closed and the client connects again.
+   */
+  syncTimeoutMs?: number;
   backoffBaseMs?: number;
   backoffCapMs?: number;
   outboxMax?: number;
@@ -151,14 +157,21 @@ export type { PairFailure } from '../shared/pairing-words.ts';
  */
 export type Found = 'nothing' | 'other_app' | 'needs_update';
 
+/**
+ * `unconfirmed`: the only pairing is one whose last step was cut off, and no
+ * engine has shown yet whether it kept it (section 2, "Pending pairing"): the
+ * user is told "Pairing not confirmed yet", not that this browser is paired.
+ * `keptAfterCut` on `connected`: this session's engine showed that it kept
+ * such a pairing.
+ */
 export type LinkStatus =
   | { kind: 'not_paired' }
   | { kind: 'old_pairing' }
-  | { kind: 'connecting' }
+  | { kind: 'connecting'; unconfirmed?: true }
   | { kind: 'pairing' }
-  | { kind: 'connected'; port: number; appVersion: string; pathStyle: PathStyle }
-  | { kind: 'app_not_found'; retryInMs: number; found: Found }
-  | { kind: 'disconnected'; retryInMs: number; found: Found }
+  | { kind: 'connected'; port: number; appVersion: string; pathStyle: PathStyle; keptAfterCut?: true }
+  | { kind: 'app_not_found'; retryInMs: number; found: Found; unconfirmed?: true }
+  | { kind: 'disconnected'; retryInMs: number; found: Found; unconfirmed?: true }
   | ({ kind: 'pairing_failed' } & Failure);
 
 /**
@@ -189,6 +202,19 @@ export interface LinkEvents {
 
 const OPEN = 1;
 
+/**
+ * Section 3, "After welcome": until `synced` arrives the extension sends no
+ * `decision`, `stop` or `undo`, so none is made against a request the engine
+ * is about to send again or close.
+ */
+export const HELD_UNTIL_SYNCED: readonly string[] = Object.freeze(['decision', 'stop', 'undo']);
+
+/** Section 3, "After welcome": what the engine may send between `welcome` and `synced` (`pong` aside). */
+const BEFORE_SYNCED: readonly string[] = Object.freeze(['task_state', 'cards', 'approval', 'synced']);
+
+/** How long the engine has after `welcome` to send `synced`. It names at most a few hundred messages' worth of tasks over a local socket. */
+export const SYNC_TIMEOUT_MS = 15_000;
+
 /** Delay before reconnect attempt `attempt` (0-based): exponential with "equal jitter". */
 export function backoffDelay(attempt: number, baseMs: number, capMs: number, random: () => number): number {
   const exp = Math.min(capMs, baseMs * 2 ** Math.min(attempt, 30));
@@ -207,6 +233,7 @@ type Saw = 'old_version' | 'stranger' | 'closed';
  */
 type PairNote =
   | { kind: 'incomplete' }
+  | { kind: 'failed_check' }
   | { kind: 'bad_code' }
   | { kind: 'closed'; at: 'pair' | 'attempt'; cause: string | undefined }
   | { kind: 'busy' }
@@ -214,6 +241,12 @@ type PairNote =
   | { kind: 'nothing' };
 
 const INCOMPLETE: PairNote = { kind: 'incomplete' };
+/**
+ * A peer failed the pairing check (section 2, "If no port pairs", item 3):
+ * `bad_message` after the share, a share that must be refused, or a wrong
+ * `Tb`. The real engine does none of these with an honest extension.
+ */
+const FAILED_CHECK: PairNote = { kind: 'failed_check' };
 const NOTHING: PairNote = { kind: 'nothing' };
 
 /** How long the ports a code was spent on are remembered: longer than any code lives (120 seconds). */
@@ -281,9 +314,13 @@ class Reader {
   }
 }
 
+/**
+ * `noKey` on `next`: an engine answered, and holds none of the keys (it said
+ * `not_paired`, or its proof is right under none of them).
+ */
 type SessionOutcome =
   | { kind: 'welcome'; appVersion: string; pathStyle: PathStyle }
-  | { kind: 'next'; why: string; saw?: Saw }
+  | { kind: 'next'; why: string; saw?: Saw; noKey?: true }
   | { kind: 'superseded' };
 
 /**
@@ -298,7 +335,7 @@ type PairOutcome =
 /** The session exchange with a new key right after `paired` (section 2, pairing steps 8 and 9). */
 type ConfirmOutcome =
   | { kind: 'welcome'; appVersion: string; pathStyle: PathStyle }
-  | { kind: 'failed'; why: string; error?: string }
+  | { kind: 'failed'; why: string; error?: string; notSaved?: string }
   | { kind: 'superseded' };
 
 const next = (why: string, saw?: Saw): { kind: 'next'; why: string; saw?: Saw } =>
@@ -307,8 +344,8 @@ const next = (why: string, saw?: Saw): { kind: 'next'; why: string; saw?: Saw } 
 const passOn = (why: string, note: PairNote, spent = false): PairOutcome => ({ kind: 'next', why, note, spent });
 const failed = (why: string): ConfirmOutcome => ({ kind: 'failed', why });
 
-function failure(reason: PairFailure, cause?: string): Failure {
-  const message = pairFailureWords(reason, cause);
+function failure(reason: PairFailure, cause?: string, engineMessage = ''): Failure {
+  const message = pairFailureWords(reason, cause, engineMessage);
   return cause === undefined ? { reason, message } : { reason, message, cause };
 }
 
@@ -325,6 +362,9 @@ export class LinkClient {
   private socket: SocketLike | null = null;
   private port = 0;
   private ready = false;
+  /** `synced` arrived in the open session. */
+  private synced = false;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private nextId = 1;
   private outbox: Outgoing[] = [];
@@ -336,6 +376,10 @@ export class LinkClient {
   private stopped = false;
   private currentStatus: LinkStatus = { kind: 'not_paired' };
   private everConnected = false;
+  /** An engine's proof showed it kept a pairing whose last step was cut off; the next `connected` says so. */
+  private keptAfterCut = false;
+  /** The only stored pairing is unconfirmed (a first pairing cut off before `welcome`). */
+  private onlyUnconfirmed = false;
   /**
    * For each code the user typed lately, the ports it must never be sent to
    * again and what their exchange left for the user. Kept in memory only:
@@ -354,6 +398,7 @@ export class LinkClient {
       answerTimeoutMs: ANSWER_TIMEOUT_MS,
       pingIntervalMs: PING_INTERVAL_MS,
       silenceLimitMs: 45_000,
+      syncTimeoutMs: SYNC_TIMEOUT_MS,
       backoffBaseMs: 500,
       backoffCapMs: 30_000,
       outboxMax: 200,
@@ -370,6 +415,11 @@ export class LinkClient {
   /** True when a session is open (`welcome` received) and messages go out right away. */
   get isReady(): boolean {
     return this.ready && this.socket !== null && this.socket.readyState === OPEN;
+  }
+
+  /** True when a session is open and the engine has sent `synced` in it: its view of the tasks is complete. */
+  get isSynced(): boolean {
+    return this.isReady && this.synced;
   }
 
   /** Increases each time a new session opens. */
@@ -404,6 +454,7 @@ export class LinkClient {
     if (this.retryTimer !== null) return; // a retry is already scheduled
     const stored = await this.o.pairing.load();
     const keys = sessionKeys(stored);
+    this.onlyUnconfirmed = keys !== null && keys.key === null;
     if (keys === null) {
       if (this.currentStatus.kind !== 'pairing_failed') {
         this.setStatus(stored.kind === 'old' ? { kind: 'old_pairing' } : { kind: 'not_paired' });
@@ -434,6 +485,9 @@ export class LinkClient {
     if (this.running) await this.running.catch(() => {});
     this.dropSocket(1000, 'pairing');
     this.setStatus({ kind: 'pairing' });
+    this.keptAfterCut = false;
+    // A new pairing drops keys still waiting to be confirmed (never the pairing in force).
+    await this.dropAllUnconfirmed('a new pairing started');
     let result: PairResult = { ok: false, reason: 'error', message: 'Pairing did not finish.' };
     this.running = this.scan({ kind: 'pair', code }, (r) => {
       result = r;
@@ -448,6 +502,8 @@ export class LinkClient {
   async unpair(): Promise<void> {
     this.clearRetry();
     this.dropSocket(1000, 'unpaired');
+    this.keptAfterCut = false;
+    this.onlyUnconfirmed = false;
     await this.o.pairing.clear();
     this.outbox = [];
     this.outboxChanged();
@@ -461,7 +517,8 @@ export class LinkClient {
    */
   send(msg: Outgoing, queue = false): string | null {
     if (EXCHANGE_TYPES.includes(msg.type)) throw new Error(`${msg.type} belongs to the link exchanges`);
-    if (this.isReady && this.socket) return this.write(this.socket, msg);
+    const held = HELD_UNTIL_SYNCED.includes(msg.type) && !this.synced;
+    if (this.isReady && this.socket && !held) return this.write(this.socket, msg);
     if (queue) {
       if (this.outbox.length >= this.o.outboxMax) this.dropOldest();
       this.outbox.push(msg);
@@ -469,6 +526,19 @@ export class LinkClient {
       void this.ensureConnected();
     }
     return null;
+  }
+
+  /**
+   * Sends the held `decision`, `stop` and `undo` messages once the session
+   * is synced, keeping only those `keep` accepts (the caller drops those for
+   * tasks the engine no longer has). Does nothing before `synced`.
+   */
+  releaseHeld(keep: (msg: Outgoing) => boolean): void {
+    if (!this.isSynced) return;
+    const before = this.outbox.length;
+    this.outbox = this.outbox.filter((m) => !HELD_UNTIL_SYNCED.includes(m.type) || keep(m));
+    if (this.outbox.length !== before) this.outboxChanged();
+    this.flush();
   }
 
   /** Stops the client for good (used by tests and on extension shutdown). */
@@ -535,6 +605,13 @@ export class LinkClient {
     }
   }
 
+  private clearSyncTimer(): void {
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+  }
+
   private stopPing(): void {
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
@@ -544,9 +621,11 @@ export class LinkClient {
 
   private dropSocket(code: number, reason: string): void {
     this.stopPing();
+    this.clearSyncTimer();
     const s = this.socket;
     this.socket = null;
     this.ready = false;
+    this.synced = false;
     if (s) closeQuietly(s, code, reason);
   }
 
@@ -555,9 +634,8 @@ export class LinkClient {
     this.clearRetry();
     const delay = backoffDelay(this.attempt, this.o.backoffBaseMs, this.o.backoffCapMs, this.o.random);
     this.attempt++;
-    this.setStatus(
-      this.everConnected ? { kind: 'disconnected', retryInMs: delay, found } : { kind: 'app_not_found', retryInMs: delay, found },
-    );
+    const base = this.everConnected ? ({ kind: 'disconnected', retryInMs: delay, found } as const) : ({ kind: 'app_not_found', retryInMs: delay, found } as const);
+    this.setStatus(this.onlyUnconfirmed ? { ...base, unconfirmed: true } : base);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       void this.ensureConnected();
@@ -623,7 +701,10 @@ export class LinkClient {
     const challenge = await this.answer(reader, helloId);
     if (this.socket !== socket) return { kind: 'superseded' };
     if (!('type' in challenge)) return next(challenge.why, challenge.saw);
-    if (challenge.type === 'error') return next(`error ${challenge.code}`, challenge.code === 'not_paired' ? 'closed' : 'stranger');
+    if (challenge.type === 'error') {
+      if (challenge.code === 'not_paired') return { kind: 'next', why: 'error not_paired', saw: 'closed', noKey: true };
+      return next(`error ${challenge.code}`, 'stranger');
+    }
     if (challenge.type !== 'challenge') return next(`unexpected ${challenge.type}`, 'stranger');
     const ng = decodeB64(challenge.nonce);
     // A nonce sent back as the engine's own is a reflection, never an engine.
@@ -634,11 +715,14 @@ export class LinkClient {
       if ((await verifyProof(k, LABELS.linkEngine, port, ne, ng, challenge.proof)) && key === null) key = k;
     }
     if (this.socket !== socket) return { kind: 'superseded' };
-    if (key === null) return next('wrong engine proof', 'stranger');
+    if (key === null) return { kind: 'next', why: 'wrong engine proof', saw: 'stranger', noKey: true };
     if (keys.unconfirmed.length > 0) {
+      const keptNew = key !== keys.key;
+      // Told to the user with the next session that opens, even if this one goes no further.
+      this.keptAfterCut = keptNew;
       try {
         await this.o.pairing.save(key);
-        this.o.log(key === keys.key ? 'the engine holds the earlier key: unconfirmed keys dropped' : 'the engine holds the newer key: it is now the pairing');
+        this.o.log(keptNew ? 'the engine holds the newer key: it is now the pairing' : 'the engine holds the earlier key: unconfirmed keys dropped');
       } catch (e) {
         this.o.log(`could not settle the unconfirmed keys: ${String(e)}`);
       }
@@ -694,12 +778,14 @@ export class LinkClient {
     if (!('type' in reply)) return passOn(`after pair_share: ${reply.why}`, INCOMPLETE, true);
     if (reply.type === 'error') {
       if (reply.code === 'pairing_closed') return passOn('pairing_closed after pair_share', { kind: 'closed', at: 'attempt', cause: reply.cause });
+      // The real engine refuses a share only from a peer that is not an honest extension.
+      if (reply.code === 'bad_message') return passOn('bad_message after pair_share', FAILED_CHECK, true);
       return passOn(`error ${reply.code} after pair_share`, INCOMPLETE, true);
     }
     if (reply.type !== 'pair_reply') return passOn(`unexpected ${reply.type}`, INCOMPLETE, true);
     // Invalid, non-canonical, the identity or our own share: refused before any tag is sent.
     const keys = party.finish(reply.share);
-    if (keys === null) return passOn('refused share', INCOMPLETE, true);
+    if (keys === null) return passOn('refused share', FAILED_CHECK, true);
     const confirmId = this.write(socket, { type: 'pair_confirm', confirm: keys.ownTag });
     if (confirmId === null) return passOn('could not send', INCOMPLETE, true);
     const paired = await this.answer(reader, confirmId);
@@ -712,7 +798,7 @@ export class LinkClient {
     }
     if (paired.type !== 'paired') return passOn(`unexpected ${paired.type}`, INCOMPLETE, true);
     // The engine's tag is checked in full before anything is used; a wrong one discards the exchange.
-    if (!keys.checkPeerTag(paired.confirm)) return passOn('wrong engine tag in paired', INCOMPLETE, true);
+    if (!keys.checkPeerTag(paired.confirm)) return passOn('wrong engine tag in paired', FAILED_CHECK, true);
     return { kind: 'paired', key: keys.linkKey };
   }
 
@@ -770,9 +856,30 @@ export class LinkClient {
       await this.forget(key);
       return failed(`error ${welcome.code} after prove`);
     }
+    if ('type' in welcome && welcome.type === 'error' && welcome.code === 'internal') {
+      // The engine could not save the pairing: it wrote nothing, and its earlier pairing stays in force.
+      await this.forget(key);
+      return { kind: 'failed', why: 'error internal after prove: the engine could not save the pairing', notSaved: welcome.message };
+    }
     // Closed, no answer or anything else: the engine may have kept either key.
     const why = 'type' in welcome ? `unexpected ${welcome.type === 'error' ? `error ${welcome.code}` : welcome.type}` : welcome.why;
     return failed(`after prove: ${why}; both keys kept until the engine shows which it holds`);
+  }
+
+  /** Drops every unconfirmed key; the pairing in force, if any, stays. Returns whether one was dropped. */
+  private async dropAllUnconfirmed(why: string): Promise<boolean> {
+    let stored: StoredPairing;
+    try {
+      stored = await this.o.pairing.load();
+    } catch (e) {
+      this.o.log(`could not read the pairing: ${String(e)}`);
+      return false;
+    }
+    const keys = sessionKeys(stored);
+    if (keys === null || keys.unconfirmed.length === 0) return false;
+    for (const k of keys.unconfirmed) await this.forget(k);
+    this.o.log(`unconfirmed keys dropped: ${why}`);
+    return true;
   }
 
   private async forget(key: Bytes): Promise<void> {
@@ -799,8 +906,9 @@ export class LinkClient {
   private async pairingFailed(f: Failure, onPair?: (r: PairResult) => void): Promise<void> {
     this.setStatus({ kind: 'pairing_failed', ...f });
     onPair?.({ ok: false, ...f });
-    const stored = await this.o.pairing.load();
-    if (sessionKeys(stored) !== null && !this.busyElsewhere()) this.scheduleRetry(foundFrom(new Set()));
+    const keys = sessionKeys(await this.o.pairing.load());
+    this.onlyUnconfirmed = keys !== null && keys.key === null;
+    if (keys !== null && !this.busyElsewhere()) this.scheduleRetry(foundFrom(new Set()));
   }
 
   /** Whether a session is open or the client was stopped; read fresh after an await. */
@@ -810,8 +918,10 @@ export class LinkClient {
 
   private async scan(mode: { kind: 'session'; keys: SessionKeys } | { kind: 'pair'; code: string }, onPair?: (r: PairResult) => void): Promise<void> {
     if (this.stopped) return;
-    if (mode.kind === 'session') this.setStatus({ kind: 'connecting' });
+    if (mode.kind === 'session') this.setStatus(this.onlyUnconfirmed ? { kind: 'connecting', unconfirmed: true } : { kind: 'connecting' });
     const seen = new Set<Saw>();
+    /** In this round, an engine answered that holds none of the keys. */
+    let answeredNoKey = false;
     const notes: PairNote[] = [];
     const spent = mode.kind === 'pair' ? this.spentPorts(mode.code) : new Map<number, PairNote>();
     for (const port of this.o.ports) {
@@ -856,7 +966,12 @@ export class LinkClient {
         // Pairing did not complete. Stop: no other port gets this code.
         this.o.log(`port ${port}: ${conf.why}`);
         this.dropSocket(1000, 'pairing did not complete');
-        const f: Failure = conf.error === undefined ? failure('incomplete') : { reason: 'error', message: conf.error };
+        const f: Failure =
+          conf.notSaved !== undefined
+            ? failure('not_saved', undefined, conf.notSaved)
+            : conf.error === undefined
+              ? failure('incomplete')
+              : { reason: 'error', message: conf.error };
         await this.pairingFailed(f, onPair);
         return;
       }
@@ -868,11 +983,25 @@ export class LinkClient {
       }
       this.o.log(`port ${port}: ${out.why}`);
       if (out.saw) seen.add(out.saw);
+      if (out.noKey) answeredNoKey = true;
       this.dropSocket(1000, 'not the paired engine');
     }
     if (mode.kind === 'pair') {
       await this.pairingFailed(pairFailure(notes), onPair);
       return;
+    }
+    // Section 2, "Pending pairing": a whole round in which an engine answered and none proved with
+    // any key means the engine that made the unconfirmed keys is up and did not keep them. (A key
+    // that was proved with was settled on the spot.) A round with no answer at all settles nothing.
+    if (answeredNoKey && mode.keys.unconfirmed.length > 0 && (await this.dropAllUnconfirmed('a whole round found no engine holding them'))) {
+      if (this.halted()) return;
+      const left = sessionKeys(await this.o.pairing.load());
+      this.onlyUnconfirmed = left !== null && left.key === null;
+      if (left === null) {
+        // A first pairing that was never confirmed: this browser is not paired.
+        this.setStatus({ kind: 'not_paired' });
+        return;
+      }
     }
     this.scheduleRetry(foundFrom(seen));
   }
@@ -892,10 +1021,19 @@ export class LinkClient {
 
   private opened(socket: SocketLike, reader: Reader, port: number, appVersion: string, pathStyle: PathStyle): void {
     this.ready = true;
+    this.synced = false;
     this.port = port;
     this.attempt = 0;
     this.everConnected = true;
     this.generation++;
+    this.clearSyncTimer();
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = null;
+      if (this.socket !== socket || this.synced) return;
+      // Section 3, "After welcome": a session whose engine never finished telling its tasks has failed.
+      this.o.log(`no synced within ${this.o.syncTimeoutMs} ms of welcome: reconnecting`);
+      this.lost();
+    }, this.o.syncTimeoutMs);
     socket.onmessage = (ev) => this.receive(socket, ev.data);
     socket.onclose = () => {
       if (this.socket === socket) this.lost();
@@ -904,7 +1042,10 @@ export class LinkClient {
       if (this.socket === socket) this.lost();
     };
     this.startPing(socket);
-    this.setStatus({ kind: 'connected', port, appVersion, pathStyle });
+    this.onlyUnconfirmed = false;
+    const kept = this.keptAfterCut;
+    this.keptAfterCut = false;
+    this.setStatus(kept ? { kind: 'connected', port, appVersion, pathStyle, keptAfterCut: true } : { kind: 'connected', port, appVersion, pathStyle });
     this.events.welcome?.({ port, appVersion, pathStyle, generation: this.generation });
     this.flush();
     // Frames that came right behind `welcome`, while it was being handled.
@@ -921,15 +1062,22 @@ export class LinkClient {
     const pending = this.outbox;
     if (pending.length === 0) return;
     this.outbox = [];
+    // Before `synced`, decisions, stops and undos stay, in order, for `releaseHeld`.
+    const held: Outgoing[] = [];
     for (let i = 0; i < pending.length; i++) {
       const msg = pending[i];
       if (msg === undefined) continue;
+      if (!this.synced && HELD_UNTIL_SYNCED.includes(msg.type)) {
+        held.push(msg);
+        continue;
+      }
       if (this.write(socket, msg) === null && socket.readyState !== OPEN) {
         // The socket went away while flushing: keep the rest, in order.
         this.outbox = pending.slice(i).concat(this.outbox);
         break;
       }
     }
+    this.outbox = held.concat(this.outbox);
     this.outboxChanged();
   }
 
@@ -950,6 +1098,19 @@ export class LinkClient {
     if (EXCHANGE_TYPES.includes(m.type)) {
       // Only meaningful during the exchanges.
       this.events.invalid?.(`${m.type} after welcome`);
+      return;
+    }
+    if (m.type === 'synced') {
+      // Sent once per session.
+      if (this.synced) {
+        this.events.invalid?.('a second synced in one session');
+        return;
+      }
+      this.synced = true;
+      this.clearSyncTimer();
+    } else if (!this.synced && !BEFORE_SYNCED.includes(m.type)) {
+      // Section 3, "After welcome": before `synced` the engine sends only task states, cards and approvals.
+      this.events.invalid?.(`${m.type} before synced`);
       return;
     }
     this.events.message?.(m);
@@ -983,6 +1144,7 @@ function superseded(socket: SocketLike): void {
 function pairFailure(notes: readonly PairNote[]): Failure {
   const has = (kind: PairNote['kind']): boolean => notes.some((n) => n.kind === kind);
   if (has('incomplete')) return failure('incomplete');
+  if (has('failed_check')) return failure('failed_check');
   if (has('bad_code')) return failure('bad_code');
   const closed = notes.filter((n): n is Extract<PairNote, { kind: 'closed' }> => n.kind === 'closed');
   const onAttempt = closed.find((n) => n.at === 'attempt');

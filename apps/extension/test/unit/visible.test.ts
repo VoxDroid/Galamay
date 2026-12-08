@@ -8,6 +8,7 @@ import {
   displayPath,
   displayPathText,
   effectPaths,
+  merge,
   nativePathsIn,
   piecesText,
   proseParts,
@@ -255,4 +256,149 @@ describe('paths named in text the app wrote', () => {
     expect(nativePathsIn('Move /home/me/a.txt', ['/home/me/a.txt'])).toBe('Move /home/me/a.txt');
     expect(effectPaths([{ path: '/a' }, { from: '/b', to: '/c' }])).toEqual(['/a', '/b', '/c']);
   });
+
+  it('never makes a separator before u{ read as an escape: a file named u{202E}fdp.txt is not one with a real U+202E', () => {
+    setPathStyle('windows');
+    try {
+      // In folder x, a file literally named u{202E}fdp.txt; beside it, x‮fdp.txt with a real U+202E.
+      const literal = 'C:/p/x/u{202E}fdp.txt';
+      const real = 'C:/p/x\\u{202E}fdp.txt';
+      const a = nativePathsIn(`Read ${literal}`, [literal]);
+      const b = nativePathsIn(`Read ${real}`, [real]);
+      expect(a).toBe('Read C:\\p\\x\\u{5C}u{202E}fdp.txt');
+      expect(b).toBe('Read C:\\p\\x\\u{202E}fdp.txt');
+      expect(escapes(proseParts(a))).toEqual(['\\u{5C}']);
+      expect(escapes(proseParts(b))).toEqual(['\\u{202E}']);
+      // The summary line and the path box read the same.
+      expect(piecesText(proseParts(a))).toBe(`Read ${displayPathText(literal)}`);
+      expect(piecesText(proseParts(b))).toBe(`Read ${displayPathText(real)}`);
+      // A path that ends in a separator, with u{ in the text right after it.
+      expect(nativePathsIn('In C:/p/u{41} now', ['C:/p/'])).toBe('In C:\\p\\u{5C}u{41} now');
+    } finally {
+      setPathStyle('posix');
+    }
+  });
+});
+
+/** Section 7 item 11, as the node writes a real name: the text the extension receives. */
+const NODE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const nodeEscape = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+function nodeQuote(real: string): string {
+  const cs = Array.from(real);
+  let marks = 0;
+  return cs
+    .map((c, i) => {
+      if (/\p{M}/u.test(c)) {
+        marks += 1;
+        return marks > 3 ? nodeEscape(c) : c;
+      }
+      marks = 0;
+      if (NODE_HIDDEN.test(c)) return nodeEscape(c);
+      if (c === '\\' && cs[i + 1] === 'u' && cs[i + 2] === '{') return nodeEscape(c);
+      return c;
+    })
+    .join('');
+}
+
+/** A small, seeded generator, so a failure can be run again. */
+function rng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** What the user sees, with which spans are marked as escapes. */
+const shownWithMarks = (pieces: readonly Piece[]): string => JSON.stringify(pieces.map((p) => [p.escape, p.text]));
+
+describe('displayed paths stay one-to-one (section 7 item 11)', () => {
+  // Pieces of names that make look-alikes: the escape syntax whole and in parts, the
+  // characters those escapes stand for, marks, a lone surrogate.
+  const NAME_CHARS = [
+    'a',
+    'x',
+    'u',
+    '{',
+    '}',
+    '2',
+    'E',
+    '.',
+    ' ',
+    'u{202E}',
+    'u{5C}',
+    'u{D800}',
+    'u{301}',
+    'u{41}',
+    RLO,
+    '\u{200D}',
+    '\u{0301}',
+    '\u{2800}',
+    '\u{D800}',
+    '\u{3164}',
+  ];
+  for (const style of ['windows', 'posix'] as const) {
+    it(`two different real paths never render the same, in the path box or in a summary (${style})`, () => {
+      setPathStyle(style);
+      try {
+        const rand = rng(style === 'windows' ? 0x5eed1 : 0x5eed2);
+        // On Windows a name cannot hold a backslash (it is a separator); elsewhere it can.
+        const chars = style === 'windows' ? NAME_CHARS : [...NAME_CHARS, '\\', '\\', '\\'];
+        const pick = (xs: readonly string[]): string => xs[Math.floor(rand() * xs.length)] ?? '';
+        // A path as its pieces: a root, then names and separators.
+        // Names often start with an escape-like piece, the case a separator can turn into an escape.
+        const name = (): string[] => [
+          rand() < 0.4 ? pick(['u{202E}', 'u{D800}', 'u{301}', 'u{5C}']) : pick(chars),
+          ...Array.from({ length: Math.floor(rand() * 4) }, () => pick(chars)),
+        ];
+        const pieces = (): string[] => {
+          const out = [style === 'windows' ? 'C:/' : '/', ...name()];
+          for (let k = Math.floor(rand() * 3); k > 0; k--) out.push('/', ...name());
+          return out;
+        };
+        // The characters some of the escape-like pieces stand for.
+        const REAL: Record<string, string> = { 'u{202E}': RLO, 'u{D800}': '\u{D800}', 'u{301}': '\u{0301}', 'u{5C}': '\\' };
+        // Near look-alikes: one piece changed, from or into a separator too; or a separator
+        // and the escape-like piece after it folded into the one real character it reads as.
+        const mutate = (p: readonly string[]): string[] => {
+          const out = [...p];
+          const folds = out.flatMap((x, i) => (x === '/' && (out[i + 1] ?? '') in REAL ? [i] : []));
+          if (folds.length > 0 && rand() < 0.5) {
+            const i = folds[Math.floor(rand() * folds.length)] ?? 0;
+            const real = REAL[out[i + 1] ?? ''] ?? '';
+            if (style !== 'windows' || real !== '\\') out.splice(i, 2, real);
+            return out;
+          }
+          const i = 1 + Math.floor(rand() * (out.length - 1));
+          out[i] = rand() < 0.3 ? '/' : pick(chars);
+          return out;
+        };
+        const render = (real: string): [string, string] => {
+          const q = nodeQuote(real);
+          const box = displayPath(q);
+          const summary = proseParts(nativePathsIn(`Read ${q} now`, [q]));
+          return [shownWithMarks(merge([...box.head, ...box.middle, ...box.tail])), shownWithMarks(summary)];
+        };
+        let compared = 0;
+        for (let n = 0; n < 4000; n++) {
+          const pa = pieces();
+          const a = pa.join('');
+          const b = (rand() < 0.7 ? mutate(pa) : pieces()).join('');
+          // A path with an empty name is not a real path.
+          if (a === b || b.includes('//') || b.endsWith('/') || (style === 'windows' && !b.startsWith('C:/'))) continue;
+          const [boxA, sumA] = render(a);
+          const [boxB, sumB] = render(b);
+          expect(boxA, `${JSON.stringify(a)} and ${JSON.stringify(b)} in the path box`).not.toBe(boxB);
+          expect(sumA, `${JSON.stringify(a)} and ${JSON.stringify(b)} in a summary`).not.toBe(sumB);
+          compared++;
+        }
+        expect(compared).toBeGreaterThan(3000);
+      } finally {
+        setPathStyle('posix');
+      }
+    });
+  }
 });

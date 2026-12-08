@@ -52,6 +52,9 @@ const MAX_REMEMBERED: usize = 20_000;
 const MAX_TABS: usize = 256;
 /// Most ended tasks kept in memory (for card updates and undo).
 const MAX_ENDED_TASKS: usize = 200;
+/// Most ended tasks named right after `welcome` (section 3, "After
+/// welcome"), the most recently changed first.
+const MAX_SYNC_ENDED: usize = 100;
 /// Most cards kept per task.
 const MAX_CARDS: usize = 2000;
 
@@ -1519,7 +1522,6 @@ impl Core {
             .tabs
             .entry(tab_id)
             .or_insert_with(|| Tab::new(state, chat.clone(), now));
-        let first = !tab.present;
         tab.state = state;
         tab.present = true;
         tab.closed = false;
@@ -1533,12 +1535,9 @@ impl Core {
                 self.end_task(&task_id, TaskState::Stopped, Some(NEW_CHAT_REASON.into()));
             }
         }
+        // The tab's task, its cards and any waiting approval went out right
+        // after `welcome` (`sync_session`); nothing is sent again here.
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
-        if first {
-            if let Some(task_id) = &open {
-                self.resync(task_id);
-            }
-        }
         if state == AdapterState::Ready {
             let text = self.instructions.clone();
             let _ = self.send(EngineMessage::Instructions { tab: tab_id, text });
@@ -1549,25 +1548,77 @@ impl Core {
         self.evict_tabs();
     }
 
-    /// Sends a tab's open task again to a new session: state, cards and any
-    /// approval still waiting (section 9, "Connection lost").
-    fn resync(&mut self, task_id: &str) {
-        let Some(task) = self.tasks.get(task_id) else {
-            return;
-        };
-        let (tab, state, reason) = (task.tab, task.state, task.reason.clone());
-        let ids: Vec<String> = task.cards.iter().map(|c| c.id.clone()).collect();
-        let approving = task.phase == Phase::Approving;
-        let _ = self.send(EngineMessage::TaskState {
-            tab,
-            task: task_id.to_owned(),
-            state,
-            reason,
-        });
-        self.send_cards(task_id, &ids);
-        if approving {
-            self.send_approval(task_id);
+    /// Right after `welcome`: makes the extension's view of tasks the
+    /// engine's, without being asked (section 3, "After welcome"). A
+    /// `task_state` for every open task and for the most recently changed
+    /// ended ones (at most [`MAX_SYNC_ENDED`]), whether this run of the
+    /// engine ran them or the task record remembers them from an earlier
+    /// run; the cards of each task this run holds, and the approval of each
+    /// task still waiting for one, all its parts; then `synced`. Only
+    /// messages go out: nothing is run, decided or sent to the chat again.
+    fn sync_session(&mut self) {
+        let mut listed: Vec<(String, TabId, TaskState, Option<String>)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for t in self.tasks.values().filter(|t| !t.ended()) {
+            seen.insert(t.id.clone());
+            listed.push((t.id.clone(), t.tab, t.state, t.reason.clone()));
         }
+        // The task record holds this run's tasks and earlier runs', newest
+        // first; this run's own state of a task wins over the record.
+        let mut known = self.shared.task_store().all();
+        known.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.task.cmp(&a.task)));
+        let mut ended = 0usize;
+        let from_memory = self
+            .ended
+            .iter()
+            .rev()
+            .filter_map(|id| self.tasks.get(id))
+            .map(|t| (t.id.clone(), t.tab, t.state, t.reason.clone()));
+        let from_record = known.into_iter().map(|r| match self.tasks.get(&r.task) {
+            Some(t) => (t.id.clone(), t.tab, t.state, t.reason.clone()),
+            None => (r.task, r.tab, r.state, r.reason),
+        });
+        let rest: Vec<_> = from_record.chain(from_memory).collect();
+        for (id, tab, state, reason) in rest {
+            if seen.contains(&id) {
+                continue;
+            }
+            let open = matches!(
+                state,
+                TaskState::Running | TaskState::WaitingApproval | TaskState::Paused
+            );
+            if !open {
+                if ended >= MAX_SYNC_ENDED {
+                    continue;
+                }
+                ended += 1;
+            }
+            seen.insert(id.clone());
+            listed.push((id, tab, state, reason));
+        }
+        let count = listed.len() as u64;
+        for (id, tab, state, reason) in listed {
+            let _ = self.send(EngineMessage::TaskState {
+                tab,
+                task: id.clone(),
+                state,
+                reason,
+            });
+            let Some(task) = self.tasks.get(&id) else {
+                continue;
+            };
+            let mut out = frames::card_messages(tab, &id, &task.cards);
+            if task.phase == Phase::Approving {
+                let calls = Self::undecided_previews(task);
+                if !calls.is_empty() {
+                    out.extend(frames::approval_messages(tab, &id, &calls));
+                }
+            }
+            for m in out {
+                let _ = self.send(m);
+            }
+        }
+        let _ = self.send(EngineMessage::Synced { tasks: count });
     }
 
     fn evict_tabs(&mut self) {
@@ -1771,6 +1822,7 @@ impl Core {
                     connected: true,
                     ext_version: Some(ext_version),
                 });
+                self.sync_session();
             }
             CoreMsg::ConnClosed { conn } => {
                 if self.session.as_ref().is_some_and(|s| s.conn == conn) {

@@ -254,6 +254,26 @@ describe('panel text helpers', () => {
       'Pairing failed: this code was replaced by a newer one. Type the code the Galamay app shows now.',
     );
   });
+
+  it('words the failures after the share and a pairing not confirmed yet as section 2 does', () => {
+    // Item 1: the app could not save the pairing, followed by its own message.
+    expect(pairFailureText('not_saved', 'The disk is full.')).toBe('Galamay could not save the pairing. Start pairing in the Galamay app again. The disk is full.');
+    const whole = 'Galamay could not save the pairing. Start pairing in the Galamay app again. The disk is full.';
+    expect(pairFailureText('not_saved', whole)).toBe(whole);
+    // Item 3: a peer failed the pairing check.
+    expect(pairFailureText('failed_check', 'ignored')).toBe(
+      'pairing did not complete: a program on this computer answered for Galamay but failed the pairing check, so nothing was paired with it. Start pairing in the Galamay app again. If this keeps happening, look for programs you do not know.',
+    );
+    // A first pairing cut off before it finished: never "paired" until an engine shows it kept it.
+    for (const s of [
+      linkStatusText({ kind: 'connecting', unconfirmed: true }),
+      linkStatusText({ kind: 'app_not_found', retryInMs: 1500, found: 'nothing', unconfirmed: true }),
+      linkStatusText({ kind: 'disconnected', retryInMs: 1500, found: 'nothing', unconfirmed: true }),
+    ]) {
+      expect(s.startsWith('Pairing not confirmed yet.')).toBe(true);
+      expect(s).not.toContain('paired Galamay app');
+    }
+  });
 });
 
 describe('folder contents in an approval', () => {

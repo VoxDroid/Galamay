@@ -243,6 +243,58 @@ describe('Galamay, from first start to undo', () => {
     expect(existsSync(path.join(old, '2019', 'summer', 'boat.jpg'))).toBe(true);
   });
 
+  it('never shows a name that spells an escape like the escaped character', async () => {
+    // A folder x holding a file literally named u{202E}fdp.txt, and a file
+    // whose name holds the real U+202E: written with backslashes, both would
+    // read x\u{202E}fdp.txt.
+    const p = path.join(dirs.root, 'spelled');
+    mkdirSync(path.join(p, 'x'), { recursive: true });
+    writeFileSync(path.join(p, 'x', 'u{202E}fdp.txt'), 'a');
+    writeFileSync(path.join(p, 'x', '\u{202E}fdp.txt'), 'b');
+    const literal = 'x\\u{5C}u{202E}fdp.txt';
+    const real = 'x\\\\u{202E}fdp.txt';
+
+    // Each file on its own: the summary lines and the paths.
+    await chat(14, 'Remove the two look-alike files');
+    ext.calls(14, 1, [
+      { id: 'c1', tool: 'fs.delete', args: { path: at('spelled/x/u{202E}fdp.txt') } },
+      { id: 'c2', tool: 'fs.delete', args: { path: at('spelled/x/\u{202E}fdp.txt') } },
+    ]);
+    await tab(b, 'approvals');
+    const g = await groupFor(b, 'Remove the two look-alike files');
+    const one = g.$('[data-call="c1"]');
+    const two = g.$('[data-call="c2"]');
+    await one.$('[data-testid="approval-summary"]').waitForExist({ timeout: WAIT });
+    const s1 = await one.$('[data-testid="approval-summary"]').getText();
+    const s2 = await two.$('[data-testid="approval-summary"]').getText();
+    expect(s1).toContain(`spelled\\${literal}`);
+    expect(s2).toContain(`spelled\\${real}`);
+    expect(s1).not.toBe(s2);
+    expect(await one.$('[data-testid="effects"] .esc').getText()).toBe('\\u{5C}');
+    expect(await two.$('[data-testid="effects"] .esc').getText()).toBe('\\u{202E}');
+    for (const id of ['c1', 'c2']) await (await armed(g, id, 'deny')).click();
+    expect(await ext.deliverNext(14)).toContain('status=denied');
+
+    // Both side by side in one folder-delete approval.
+    await chat(15, 'Remove the spelled folder');
+    ext.calls(15, 1, [{ id: 'c1', tool: 'fs.delete', args: { path: at('spelled') } }]);
+    const f = await groupFor(b, 'Remove the spelled folder');
+    const card = f.$('[data-call="c1"]');
+    await card.$('[data-testid="contents-sample"]').waitForExist({ timeout: WAIT });
+    const sample = await card.$('[data-testid="contents-sample"]').getText();
+    expect(sample).toContain(literal);
+    expect(sample).toContain(real);
+    const marked: string[] = [];
+    for (const m of await card.$$('[data-testid="contents-sample"] .esc')) marked.push(await m.getText());
+    expect(marked.sort()).toEqual(['\\u{202E}', '\\u{5C}']);
+    await card.$('[data-testid="contents-sample"]').scrollIntoView({ block: 'center' });
+    await shots(b, '17d-approvals-spelled-escape');
+    await answer(b, f, 'c1', 'deny');
+    expect(await ext.deliverNext(15)).toContain('status=denied');
+    expect(readFileSync(path.join(p, 'x', 'u{202E}fdp.txt'), 'utf8')).toBe('a');
+    expect(readFileSync(path.join(p, 'x', '\u{202E}fdp.txt'), 'utf8')).toBe('b');
+  });
+
   it('marks every hidden part of a name, a part that is not valid Unicode too', async () => {
     const odd = path.join(dirs.root, 'odd-names');
     mkdirSync(odd);

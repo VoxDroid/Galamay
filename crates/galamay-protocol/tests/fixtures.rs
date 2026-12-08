@@ -82,7 +82,7 @@ fn every_message_type_has_a_fixture() {
         .map(|t| (*t).to_owned())
         .collect();
     assert_eq!(have, want);
-    assert_eq!(want.len(), 27);
+    assert_eq!(want.len(), 28);
 }
 
 #[test]

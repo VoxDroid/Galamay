@@ -188,7 +188,9 @@ details are noted.
 - **Exchanges.** Before `welcome` only `ping`, `pair`, `pair_share`,
   `pair_confirm`, `hello` and `prove` are read, each only in its place, and
   each connection may run one pairing and one session exchange; anything
-  else gets `bad_message` and code 1008. Pairing is CPace over ristretto255
+  else is answered `error` `bad_message` (`unknown_type` for an unknown
+  type) naming what was refused, is not acted on, and the connection is then
+  closed with code 1008. Pairing is CPace over ristretto255
   (`galamay_protocol::auth`); an attempt is counted when `pair_share` arrives,
   five per code, and fails at a wrong tag, a refused share, or when its
   connection ends first; the fifth failure voids the code at once. `pair` is
@@ -205,6 +207,14 @@ details are noted.
   the proof is wrong, the 10 seconds pass or the engine stops first, the
   pending key is dropped, the code ends as `unfinished`, and the earlier
   pairing stays in force; `status()` shows a pairing only once it is stored.
+- **After `welcome`.** Without being asked, the engine sends a `task_state`
+  for every open task and for the 100 most recently changed ended ones (from
+  this run, or from the task record of an earlier run, such as tasks a
+  crash failed), the cards of each task it holds in memory and the approval
+  of each task still waiting (undecided calls only, same previews), then
+  `synced` with the number of tasks named. A task the extension holds that
+  was not named is gone. Nothing runs again; `chat_ready` sends none of it
+  again (`docs/protocol.md` section 3, "After welcome").
 - **Conversations.** Each tab shows one `chat`. A `chat_ready` with a new
   `chat` ends the tab's open task with `stopped` and cancels its approval. An
   `assistant_done` whose `chat` is not the tab's current one gets `error`

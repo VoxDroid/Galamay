@@ -185,9 +185,30 @@ async fn messages_before_hello_close_the_connection() {
         json!({"type": "undo", "task": "t1"}),
         json!({"type": "nonsense"}),
     ] {
+        // Each is answered before the close, so a client with a bug sees
+        // which message was refused, and nothing is acted on.
+        let unknown = msg["type"] == "nonsense";
         let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
-        c.send(msg).await;
+        let id = c.send(msg).await;
+        let e = c
+            .expect("the refusal", |v| {
+                v["type"] == "error" && v["re"] == id.as_str()
+            })
+            .await;
+        let want = if unknown {
+            "unknown_type"
+        } else {
+            "bad_message"
+        };
+        assert_eq!(e["code"], want, "{e}");
+        if !unknown {
+            assert!(
+                e["message"].as_str().unwrap().contains("before `welcome`"),
+                "{e}"
+            );
+        }
         assert_eq!(c.closed_with().await, Some(1008));
+        assert!(c.inbox.is_empty(), "{:?}", c.inbox);
     }
     let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
     c.raw(Message::text("{not json")).await;
@@ -1695,7 +1716,7 @@ async fn every_wire_fixture_passes_the_server_decode_path() {
         assert!(c.closed.is_none(), "{t} closed the connection");
     }
     assert_eq!(seen, 15);
-    assert_eq!(engine_side, 16);
+    assert_eq!(engine_side, 17);
     still_serves(&mut env).await;
     env.stop().await;
 }

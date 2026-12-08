@@ -20,12 +20,35 @@ export type PairingCause = (typeof PAIRING_CAUSES)[number];
 
 /**
  * Why pairing did not pair, as the user is told. `pairing_closed` comes with
- * the engine's cause; `interrupted` is the pages' own word for a worker that
- * stopped while pairing ran.
+ * the engine's cause; `not_saved` with the engine's message; `interrupted`
+ * is the pages' own word for a worker that stopped while pairing ran.
  */
-export type PairFailure = 'incomplete' | 'bad_code' | 'pairing_closed' | 'busy' | 'needs_update' | 'interrupted' | 'error';
+export type PairFailure =
+  | 'not_saved'
+  | 'incomplete'
+  | 'failed_check'
+  | 'bad_code'
+  | 'pairing_closed'
+  | 'busy'
+  | 'needs_update'
+  | 'interrupted'
+  | 'error';
 
 const INCOMPLETE = 'Pairing did not complete. Start pairing in the Galamay app again and type the new code.';
+
+/** Section 2, "If no port pairs", item 1: the engine could not save the pairing it confirmed. */
+const NOT_SAVED = 'Galamay could not save the pairing. Start pairing in the Galamay app again.';
+
+/** Section 2, "If no port pairs", item 3: a peer failed the pairing check. */
+const FAILED_CHECK =
+  'Pairing did not complete: a program on this computer answered for Galamay but failed the pairing check, so nothing was paired with it. Start pairing in the Galamay app again. If this keeps happening, look for programs you do not know.';
+
+/**
+ * Section 2, "Pending pairing": what the pairing page says once the next
+ * session exchange shows that the engine kept a pairing whose last step was
+ * cut off.
+ */
+export const KEPT_AFTER_CUT = 'Paired. The connection was cut just before pairing finished, but the Galamay app kept the new pairing.';
 
 const CAUSE_WORDS: Readonly<Record<PairingCause, string>> = {
   none_open: 'No Galamay app is waiting for a code. Start pairing in the Galamay app.',
@@ -54,8 +77,14 @@ export function causeWords(cause: string | undefined): string {
 /** The whole sentence for a failure. `fallback` is used for `error`. */
 export function pairFailureWords(reason: PairFailure, cause?: string, fallback = ''): string {
   switch (reason) {
+    case 'not_saved':
+      // Followed by the engine's own message (`fallback` may already be the whole sentence).
+      if (fallback.startsWith(NOT_SAVED)) return fallback;
+      return fallback ? `${NOT_SAVED} ${fallback}` : NOT_SAVED;
     case 'incomplete':
       return INCOMPLETE;
+    case 'failed_check':
+      return FAILED_CHECK;
     case 'bad_code':
       return 'The code was not accepted. Check the code the Galamay app shows.';
     case 'pairing_closed':

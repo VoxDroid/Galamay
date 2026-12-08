@@ -370,9 +370,14 @@ describe('paths that did not come from the engine', () => {
     setPathStyle('windows');
     const lone = String.fromCharCode(0xdc00);
     expect(shownPath(`C:${BS}Users${BS}me${BS}a${lone}b\u{202E}c`)).toBe(`C:/Users/me/a${esc('DC00')}b${esc('202E')}c`);
-    // On Windows a backslash is a separator, never part of a name.
+    // On Windows a backslash is a separator, never part of a name; shown
+    // right before u{ it is the marked escape, so it cannot read as one.
     expect(shownPath(`C:${BS}u{41}`)).toBe('C:/u{41}');
-    expect(displayPath(shownPath(`C:${BS}u{41}`)).pieces).toEqual([{ text: `C:${BS}u{41}`, escape: false }]);
+    expect(displayPath(shownPath(`C:${BS}u{41}`)).pieces).toEqual([
+      { text: 'C:', escape: false },
+      { text: esc('5C'), escape: true },
+      { text: 'u{41}', escape: false },
+    ]);
     setPathStyle('posix');
     // Elsewhere it is part of the name, and is escaped before u{.
     expect(shownPath(`/home/me/a${BS}u{41}`)).toBe(`/home/me/a${esc('5C')}u{41}`);
@@ -382,6 +387,100 @@ describe('paths that did not come from the engine', () => {
     setPathStyle('windows');
     const raw = `C:${BS}Users${BS}me${BS}l\u{200B}og`;
     expect(nativePathsIn(`Grant C:/Users/me/l${esc('200B')}og now`, [raw])).toBe(`Grant C:${BS}Users${BS}me${BS}l${esc('200B')}og now`);
+  });
+});
+
+describe('a separator right before u{', () => {
+  const BS = String.fromCharCode(92);
+  const esc = (hexDigits: string): string => `${BS}u{${hexDigits}}`;
+  // A folder x holding a file named `u{202E}fdp.txt`, and one holding a
+  // file whose name holds the real U+202E, as the engine shows them.
+  const literal = 'C:/p/x/u{202E}fdp.txt';
+  const real = `C:/p/x/${esc('202E')}fdp.txt`;
+
+  afterEach(() => {
+    setPathStyle('posix');
+  });
+
+  it('is shown as the escape of a backslash, so the two names never read the same', () => {
+    setPathStyle('windows');
+    expect(displayPath(literal).pieces).toEqual([
+      { text: `C:${BS}p${BS}x`, escape: false },
+      { text: esc('5C'), escape: true },
+      { text: 'u{202E}fdp.txt', escape: false },
+    ]);
+    expect(displayPath(real).pieces).toEqual([
+      { text: `C:${BS}p${BS}x${BS}`, escape: false },
+      { text: esc('202E'), escape: true },
+      { text: 'fdp.txt', escape: false },
+    ]);
+    expect(displayPathText(literal)).not.toBe(displayPathText(real));
+  });
+
+  it('is written the same way in prose, step text, shortened paths and the app own paths', () => {
+    setPathStyle('windows');
+    const a = nativePathsIn(`Delete ${literal}.`, [literal]);
+    const b = nativePathsIn(`Delete ${real}.`, [real]);
+    expect(a).toBe(`Delete C:${BS}p${BS}x${esc('5C')}u{202E}fdp.txt.`);
+    expect(b).toBe(`Delete C:${BS}p${BS}x${BS}${esc('202E')}fdp.txt.`);
+    expect(a).not.toBe(b);
+    // A shortened path, as a card or a summary names it.
+    const short = `C:/p/${'d'.repeat(5)}\u{2026}/x/u{41}.txt`;
+    expect(nativePathsIn(`Delete ${short}`, [`${short} (shortened: 900 characters in full)`])).toBe(
+      `Delete C:${BS}p${BS}${'d'.repeat(5)}\u{2026}${BS}x${esc('5C')}u{41}.txt`,
+    );
+    // A folder the user typed, named in a message of the app.
+    const typed = `D:${BS}Work${BS}u{41}`;
+    expect(nativePathsIn(`Galamay cannot use ${typed}.`, [typed])).toBe(`Galamay cannot use D:${BS}Work${esc('5C')}u{41}.`);
+    expect(displayPathText(shownPath(typed))).toBe(`D:${BS}Work${esc('5C')}u{41}`);
+    // On other systems nothing is rewritten.
+    setPathStyle('posix');
+    expect(displayPath(literal).pieces).toEqual([{ text: literal, escape: false }]);
+  });
+
+  it('keeps every two different paths apart, in what is shown and what is marked', () => {
+    // Names built from the pieces that can be confused: the parts of an
+    // escape, backslashes (a name may hold one outside Windows), hidden and
+    // combining characters, an unpaired surrogate, and the replacement
+    // character that one turns into elsewhere.
+    const tokens = ['u', 'u{', '{', '}', '202E}', '5C}', 'D800}', 'a', BS, '\u{202E}', '\u{200D}', '\u{301}', '\u{FFFD}', String.fromCharCode(0xd800)];
+    let state = 0x2545f491;
+    const random = (n: number): number => {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      return (state >>> 0) % n;
+    };
+    const randomPath = (windows: boolean): string => {
+      const names = Array.from({ length: 1 + random(3) }, () =>
+        Array.from({ length: 1 + random(4) }, () => tokens[random(tokens.length)] ?? 'a')
+          .join('')
+          // On Windows a backslash is a separator, never part of a name.
+          .replaceAll(windows ? BS : '\u{0}', ''),
+      );
+      return `${windows ? 'C:' : ''}/${names.filter((n) => n !== '').join('/')}`;
+    };
+    // Pairs that read the same if a separator before u{ is not marked.
+    const known = ['/p/x/u{202E}fdp.txt', '/p/x/\u{202E}fdp.txt', '/p/xu{5C}u{202E}', '/p/x/u{5C}u{202E}', '/p/x\u{202E}', '/p/x/u{D800}', `/p/x/${String.fromCharCode(0xd800)}`];
+    for (const style of ['windows', 'posix'] as const) {
+      setPathStyle(style);
+      const byText = new Map<string, string>();
+      const byPieces = new Map<string, string>();
+      const paths = [...known.map((k) => (style === 'windows' ? `C:${k}` : k)), ...Array.from({ length: 5000 }, () => randomPath(style === 'windows'))];
+      for (const raw of paths) {
+        // The engine's form of the path, then what the window shows of it.
+        const shown = displayPath(shownPath(raw)).pieces;
+        const text = shown.map((x) => x.text).join('');
+        const marked = JSON.stringify(shown);
+        expect(byText.get(text) ?? raw).toBe(raw);
+        expect(byPieces.get(marked) ?? raw).toBe(raw);
+        byText.set(text, raw);
+        byPieces.set(marked, raw);
+        // Prose names it the same way, as plain text.
+        expect(nativePathsIn(`Delete ${shownPath(raw)}`, [shownPath(raw)])).toBe(`Delete ${text}`);
+      }
+      expect(byText.size).toBeGreaterThan(1000);
+    }
   });
 });
 

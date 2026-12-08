@@ -333,6 +333,136 @@ async fn a_task_cut_off_by_a_crash_is_failed_after_the_restart() {
     assert_eq!(d.exit_code().await, Some(0));
 }
 
+/// galamayd on `data` with `dir` granted, paired, and a session with tab 1
+/// ready. Returns the daemon, its port, the link key and the session.
+async fn paired_daemon(data: &std::path::Path, dir: &str) -> (Daemon, u16, [u8; 32], Client) {
+    let mut d = Daemon::start(data);
+    let port = u16::try_from(d.event("listening").await["port"].as_u64().unwrap()).unwrap();
+    d.ok(json!({"cmd": "add_scope", "path": dir, "access": "read_write"}))
+        .await;
+    d.cmd(json!({"cmd": "pair"}));
+    let code = d.event("pairing_code").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let key = c.pair(port, &code).await.unwrap();
+    c.chat_ready(1).await;
+    (d, port, key, c)
+}
+
+/// Kills `d` (no orderly stop), starts galamayd again on `data`, and opens
+/// a session with `key`. Returns the new daemon, the session and what came
+/// after its `welcome`.
+async fn killed_and_back(
+    d: Daemon,
+    c: Client,
+    data: &std::path::Path,
+    key: &[u8; 32],
+) -> (Daemon, Client, Vec<Value>, Value) {
+    drop(c);
+    drop(d);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut d = Daemon::start(data);
+    let port = u16::try_from(d.event("listening").await["port"].as_u64().unwrap()).unwrap();
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    c.hello(port, key).await.unwrap();
+    let (before, synced) = c.after_welcome().await;
+    (d, c, before, synced)
+}
+
+/// The one `task_state` after a restart says the crash failed the task, and
+/// nothing else of it came: no cards, no approval.
+fn failed_by_the_crash(before: &[Value], synced: &Value, task: &str) {
+    assert_eq!(synced["tasks"], 1, "{before:?}");
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0]["type"], "task_state");
+    assert_eq!(before[0]["task"], task);
+    assert_eq!(before[0]["state"], "failed");
+    assert_eq!(
+        before[0]["reason"],
+        "Galamay stopped before this task ended."
+    );
+}
+
+#[tokio::test]
+async fn after_a_kill_with_an_approval_waiting_the_extension_learns_the_task_failed() {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = fwd(root.path());
+    let (d, _, key, mut c) = paired_daemon(data.path(), &dir).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": format!("{dir}/A")}}]),
+    )
+    .await;
+    let task = c.approval(1).await["task"].as_str().unwrap().to_owned();
+    let (mut d, mut c, before, synced) = killed_and_back(d, c, data.path(), &key).await;
+    failed_by_the_crash(&before, &synced, &task);
+    // The old approval decides nothing, and nothing runs.
+    c.decide(&task, &["c1"], true, "once").await;
+    c.error("unknown_task").await;
+    c.chat_ready(1).await;
+    c.none_of("approval").await;
+    assert!(!root.path().join("A").exists());
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+}
+
+#[tokio::test]
+async fn after_a_kill_with_a_batch_half_decided_nothing_of_it_runs() {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = fwd(root.path());
+    let (d, _, key, mut c) = paired_daemon(data.path(), &dir).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.mkdir", "args": {"path": format!("{dir}/A")}},
+            {"id": "c2", "tool": "fs.mkdir", "args": {"path": format!("{dir}/B")}},
+        ]),
+    )
+    .await;
+    let task = c.approval(1).await["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["c1"], true, "once").await;
+    c.sync().await;
+    let (mut d, mut c, before, synced) = killed_and_back(d, c, data.path(), &key).await;
+    failed_by_the_crash(&before, &synced, &task);
+    c.decide(&task, &["c2"], true, "once").await;
+    c.error("unknown_task").await;
+    c.chat_ready(1).await;
+    c.none_of("send_text").await;
+    assert!(!root.path().join("A").exists() && !root.path().join("B").exists());
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+}
+
+#[tokio::test]
+async fn after_a_kill_with_a_task_running_its_text_is_not_typed_again() {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = fwd(root.path());
+    std::fs::write(root.path().join("a.txt"), "alpha").unwrap();
+    let (d, _, key, mut c) = paired_daemon(data.path(), &dir).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": dir}}]),
+    )
+    .await;
+    // The results wait for their delivery when the engine is killed.
+    let st = c.send_text(1).await;
+    let task = st["task"].as_str().unwrap().to_owned();
+    let (mut d, mut c, before, synced) = killed_and_back(d, c, data.path(), &key).await;
+    failed_by_the_crash(&before, &synced, &task);
+    c.chat_ready(1).await;
+    c.none_of("send_text").await;
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+}
+
 #[tokio::test]
 async fn galamayd_refuses_bad_arguments() {
     let out = Command::new(env!("CARGO_BIN_EXE_galamayd"))

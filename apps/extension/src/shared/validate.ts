@@ -13,14 +13,18 @@ import {
   CARD_PATH_CHARS,
   CARD_PATHS_MAX,
   CARD_STATUSES,
+  CAUSE_CHARS,
   CHAT_ID_PATTERN,
   DETAIL_CHARS,
+  DETAIL_ITEM_CHARS,
+  DETAIL_ITEMS_MAX,
   DETAIL_KINDS,
   EFFECT_OPS,
   ID_CHARS,
   INSTRUCTIONS_CHARS,
   NOTE_CHARS,
   PREVIEW_EFFECTS_MAX,
+  PREVIEW_PATH_CHARS,
   PREVIEW_TEXT_CHARS,
   SEND_TEXT_CHARS,
   TOOL_CHARS,
@@ -189,11 +193,12 @@ function detail(v: unknown, path: string): CardDetail {
   const d: CardDetail = { kind: oneOf(o, 'kind', path, DETAIL_KINDS) };
   if (has(o, 'text')) d.text = chars(o, 'text', path, 0, DETAIL_CHARS);
   if (has(o, 'items')) {
-    d.items = arr(o, 'items', path, 0, LIMITS.itemsMax).map((item, i) => {
-      if (typeof item !== 'string') fail(`${path}.items[${i}]`, 'must be a string');
-      return item;
-    });
+    const items = arr(o, 'items', path, 0, DETAIL_ITEMS_MAX);
+    d.items = items.map((_, i) => chars(items as unknown as Obj, String(i), `${path}.items`, 0, DETAIL_ITEM_CHARS));
   }
+  // Section 3, "Frame size": `text` and `items` together.
+  const total = charCount(d.text ?? '') + (d.items ?? []).reduce((n, s) => n + charCount(s), 0);
+  if (total > DETAIL_CHARS) fail(path, `text and items must have at most ${DETAIL_CHARS} characters together`);
   return d;
 }
 
@@ -233,7 +238,7 @@ function effect(v: unknown, path: string): Effect {
   for (const key of Object.keys(o)) {
     if (!allowed.includes(key)) fail(`${path}.${key.slice(0, 64)}`, `does not belong to a ${op} effect`);
   }
-  const p = (key: string): string => str(o, key, path, 1, LIMITS.pathMax);
+  const p = (key: string): string => chars(o, key, path, 1, PREVIEW_PATH_CHARS);
   if (twoPath) return { op: op as TwoPathOp, from: p('from'), to: p('to') };
   return { op: op as Exclude<EffectOp, TwoPathOp>, path: p('path') };
 }
@@ -245,7 +250,8 @@ function contents(v: unknown, path: string): FolderContents {
     folders: int(o, 'folders', path, 0),
     bytes: int(o, 'bytes', path, 0),
     sample: arr(o, 'sample', path, 0, SAMPLE_MAX).map((s, i) => {
-      if (typeof s !== 'string' || s.length === 0 || s.length > LIMITS.pathMax) fail(`${path}.sample[${i}]`, 'must be a path');
+      if (typeof s !== 'string' || s.length === 0) fail(`${path}.sample[${i}]`, 'must be a path');
+      if (s.length > PREVIEW_PATH_CHARS && charCount(s) > PREVIEW_PATH_CHARS) fail(`${path}.sample[${i}]`, `must have at most ${PREVIEW_PATH_CHARS} characters`);
       return s;
     }),
     more: int(o, 'more', path, 0),
@@ -377,10 +383,13 @@ function buildEngine(o: Obj): EngineMessage {
       return { ...base, type, re: requireRe(re) };
     case 'error': {
       const m = { ...base, type, code: str(o, 'code', p, 1, LIMITS.codeMax), message: chars(o, 'message', p, 0, NOTE_CHARS) };
-      // `cause` belongs to `pairing_closed`; a value this version does not know is kept and worded as unknown.
-      const cause = has(o, 'cause') ? chars(o, 'cause', p, 1, LIMITS.codeMax) : undefined;
-      return cause === undefined || m.code !== 'pairing_closed' ? m : { ...m, cause };
+      // `cause` belongs to `pairing_closed`, at most 32 characters; on any other code it is ignored, unread.
+      // A value this version does not know is kept and worded as unknown.
+      if (m.code !== 'pairing_closed' || !has(o, 'cause')) return m;
+      return { ...m, cause: chars(o, 'cause', p, 1, CAUSE_CHARS) };
     }
+    case 'synced':
+      return { ...base, type, tasks: int(o, 'tasks', p, 0) };
     default:
       fail('$.type', `unknown engine message type ${JSON.stringify(type.slice(0, 64))}`);
   }
@@ -538,6 +547,7 @@ const ENGINE_TYPES = new Set([
   'cards',
   'approval',
   'task_state',
+  'synced',
   'undo_report',
   'pong',
   'error',
