@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "undo_report",
+  "id": "e8",
+  "re": "x10",
+  "task": "t1",
+  "restored": 2,
+  "failed": [
+    { "step": 3, "path": "C:/Users/me/Documents/Reports/report.pdf", "reason": "The file was changed after Galamay moved it." }
+  ]
+}

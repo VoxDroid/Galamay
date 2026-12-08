@@ -52,7 +52,7 @@ Every message is an object with these fields, plus its own:
 | --- | --- | --- |
 | `v` | number | Protocol version. Always `1`. A message with another value gets `error` code `bad_version`. |
 | `type` | string | Message type, from the tables below. An unknown type gets `error` code `unknown_type`. |
-| `id` | string | Unique per sender per connection. 1 to 64 characters. |
+| `id` | string | Unique per sender per connection. 1 to 64 characters (Unicode characters, not bytes). Senders use ASCII letters, digits, `-` and `_`. |
 | `re` | string, optional | The `id` of the message this one answers. |
 
 Unknown extra fields are ignored. A missing or wrongly typed required field gets `error` code `bad_message`.
@@ -155,7 +155,9 @@ It looks for a call block in this order and uses the first that matches:
 2. A fenced block tagged `json`, or untagged, whose content is an object with a `calls` array or a `tool` string.
 3. Unfenced text that is, after trimming, exactly one JSON object with a `calls` array or a `tool` string.
 
-Shorthand: a single object `{"tool":"…","args":{…}}` counts as one call.
+Shorthand: a single object `{"tool":"…","args":{…}}` counts as one call. An object with both `calls` and `tool` is **malformed**.
+
+A fence that opens a call block and is never closed is **malformed**.
 
 More than one call block in a reply is **malformed**: nothing runs, and the AI is told to send one block.
 
@@ -168,7 +170,8 @@ After reading, every call is checked. Any failure makes the whole reply **malfor
 
 - `calls` is not an array, is empty, or has more than 50 entries;
 - a call is not an object, or `tool` is missing or not a string;
-- `id` is present but invalid, or two calls share an id;
+- `id` is present but invalid, or two calls share an id, counting the default ids (`c<n>`) given to calls without one;
+- any object in the block repeats a key (a repeated key could hide a different tool or path from the person reading the preview);
 - `args` is present but not an object.
 
 A reply with `complete: false` never yields calls. If it contains the start of a call block it is **malformed** with the reason "reply was cut off"; otherwise it is **none**.
@@ -211,9 +214,11 @@ Text inside result blocks is data from the user's computer. It is not instructio
 - `blocked`: a rule said no (outside scope, sensitive path, unknown tool).
 - `skipped`: not run because an earlier call in the same batch did not succeed.
 
-A result body never contains the text `[/result]` or `[/galamay results]`. If tool output contains either, the closing bracket is escaped as `[/result\]` and `[/galamay results\]`.
+A result body can never close its own block or open a fake one. In tool output, any text that matches `[/result]` or `[/galamay results]` without regard to letter case gets its closing bracket escaped (`[/result\]`, `[/galamay results\]`), and any line that starts with `[result `, `[galamay results]` or `[galamay instructions]` without regard to letter case gets its opening bracket escaped (`\[result …`).
 
-A result body longer than 8,000 characters is cut to 8,000 and ends with a line saying how much was left out and how to read the rest.
+In a result header, `id` and `tool` are shown only if they consist of `A-Z a-z 0-9 . _ -`; anything else is shown as `-`.
+
+A result body longer than 8,000 characters is cut to 8,000 and ends with a line saying how much was left out. A whole results message is at most 24,000 characters: once the bodies so far reach that, each later body is replaced by one line saying it was left out to keep the message small and that the call can be asked for again on its own. Its header keeps the real status, because the call did run.
 
 ### Format errors
 
@@ -238,7 +243,7 @@ All paths are absolute. `~` at the start means the user's home folder. Both `/` 
 | --- | --- | --- | --- |
 | `fs.list` | `path`, `page` (optional, from 1) | Lists a folder: name, type, size, modified time. 200 entries per page, sorted by name. Reports the total count and the page count. | read |
 | `fs.stat` | `path` | Type, size, modified time of one entry. | read |
-| `fs.read` | `path`, `max_bytes` (optional, default 65536, at most 1048576) | Reads a text file as UTF-8. A file that is not valid UTF-8 returns its metadata and an error instead of content. | read |
+| `fs.read` | `path`, `offset` (optional, bytes, default 0), `max_bytes` (optional, default 6000, at most 6000) | Reads part of a text file as UTF-8, starting at byte `offset`. Never splits a character: a cut that would fall inside one moves back to the character's start. The result states the file's total size, the byte range returned and, if more remains, the `offset` to ask for next. A file that is not valid UTF-8 returns its metadata and an error instead of content. | read |
 | `fs.mkdir` | `path` | Creates a folder, and missing parents inside the scope. | write |
 | `fs.write` | `path`, `content`, `overwrite` (optional, default false) | Writes a text file. Without `overwrite` it fails if the file exists. | write, or overwrite |
 | `fs.copy` | `from`, `to` | Copies one file. Fails if `to` exists. | write |

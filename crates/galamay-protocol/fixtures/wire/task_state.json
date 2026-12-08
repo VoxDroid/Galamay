@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "task_state",
+  "id": "e7",
+  "tab": 1742,
+  "task": "t1",
+  "state": "paused",
+  "reason": "The AI sent two tool calls in a row that could not be read."
+}

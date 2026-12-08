@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "type": "approval",
+  "id": "e6",
+  "tab": 1742,
+  "task": "t1",
+  "calls": [
+    {
+      "call_id": "c1",
+      "tool": "fs.move",
+      "summary": "Move report.pdf to ~/Documents/Reports/report.pdf",
+      "risk": "write",
+      "reversible": true,
+      "reason": "Moving a file changes your folders.",
+      "effects": [
+        { "op": "move", "from": "C:/Users/me/Downloads/report.pdf", "to": "C:/Users/me/Documents/Reports/report.pdf" }
+      ]
+    },
+    {
+      "call_id": "c2",
+      "tool": "fs.delete",
+      "summary": "Delete old.zip",
+      "risk": "delete",
+      "reversible": true,
+      "reason": "Deleting always needs your approval.",
+      "effects": [{ "op": "delete", "path": "C:/Users/me/Downloads/old.zip" }]
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{ "v": 1, "type": "decision", "id": "x8", "task": "t1", "call_ids": ["c1", "c2"], "allow": true, "remember": "once" }

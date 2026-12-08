@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "type": "cards",
+  "id": "e5",
+  "tab": 1742,
+  "task": "t1",
+  "cards": [
+    {
+      "id": "t1:c1",
+      "call_id": "c1",
+      "tool": "fs.move",
+      "summary": "Move 214 files into ~/Downloads/Images",
+      "status": "needs_approval",
+      "reversible": true,
+      "detail": { "kind": "list", "items": ["IMG_0001.jpg", "IMG_0002.jpg"] },
+      "raw": "{\"id\":\"c1\",\"tool\":\"fs.move\",\"args\":{\"from\":\"C:/Users/me/Downloads/IMG_0001.jpg\",\"to\":\"C:/Users/me/Downloads/Images/IMG_0001.jpg\"}}"
+    },
+    {
+      "id": "t1:c2",
+      "call_id": "c2",
+      "tool": "fs.read",
+      "summary": "Read notes.txt",
+      "status": "failed",
+      "reversible": false,
+      "detail": { "kind": "error", "text": "The file is not valid UTF-8." },
+      "raw": "{\"id\":\"c2\",\"tool\":\"fs.read\",\"args\":{\"path\":\"C:/Users/me/notes.txt\"}}"
+    }
+  ]
+}
