@@ -172,15 +172,17 @@ grants a folder. The full list is in the
 Extension, in `apps/extension`:
 
 ```
-pnpm build        # production build into dist/production (no providers)
-pnpm build:dev    # development build into dist/development (mock chat provider)
+pnpm build        # production build into dist/production (the five chat sites)
+pnpm build:dev    # development build into dist/development (the mock chat pages and the five sites)
 pnpm mock-chat    # serves the mock chat page on http://127.0.0.1:47690
 ```
 
 To try it by hand, load `dist/development` as an unpacked extension
 (`chrome://extensions` or `edge://extensions`, developer mode, "Load
 unpacked"), start `galamayd` or the desktop app, pair with the code it
-shows, grant a folder and open the mock chat page.
+shows, grant a folder and open the mock chat page. To try a real chat site,
+load `dist/production` instead and follow "Checking a site by hand" in
+[docs/providers.md](docs/providers.md).
 
 Desktop app, in `apps/desktop`:
 
