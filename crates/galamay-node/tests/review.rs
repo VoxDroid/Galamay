@@ -523,7 +523,11 @@ fn review_network_share_folder_delete_lists_windows_folder() {
     );
     const HIDDEN: u32 = 0x2;
     assert!(
-        fs::metadata(nas.join("album/raw")).unwrap().file_attributes() & HIDDEN != 0,
+        fs::metadata(nas.join("album/raw"))
+            .unwrap()
+            .file_attributes()
+            & HIDDEN
+            != 0,
         "the hidden folder came back plain"
     );
 }
@@ -551,7 +555,11 @@ fn review_new_grant_at_old_name_unlocks_moved_read_only_folder() {
     fs::create_dir(e.sp("Secrets")).unwrap();
     let refused = e.node.add_scope(&fwd(&e.sp("Secrets")), Access::Read);
     assert!(refused.is_err(), "the grant at the old name was accepted");
-    assert_eq!(e.node.scopes().unwrap(), before, "a refused grant changed the grants");
+    assert_eq!(
+        e.node.scopes().unwrap(),
+        before,
+        "a refused grant changed the grants"
+    );
     // Granting it read-write is refused the same way.
     assert!(
         e.node
@@ -570,7 +578,11 @@ fn review_new_grant_at_old_name_unlocks_moved_read_only_folder() {
         );
         assert_ne!(o.status, Status::Ok, "{path}: {}", o.body);
     }
-    let o = e.run1("t3", "fs.delete", json!({"path": e.p("Secrets 2025/keep.txt")}));
+    let o = e.run1(
+        "t3",
+        "fs.delete",
+        json!({"path": e.p("Secrets 2025/keep.txt")}),
+    );
     assert_ne!(o.status, Status::Ok, "{}", o.body);
     let o = e.run1("t4", "fs.delete", json!({"path": e.p("Secrets 2025")}));
     assert_ne!(o.status, Status::Ok, "{}", o.body);
@@ -591,7 +603,6 @@ fn review_new_grant_at_old_name_unlocks_moved_read_only_folder() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "review finding 12: the refused grant tells the user to remove a read-only grant whose folder still exists, which makes it writable"]
 fn review_following_the_refusal_makes_the_moved_read_only_folder_writable() {
     let e = Env::new();
     fs::create_dir(e.sp("Secrets")).unwrap();

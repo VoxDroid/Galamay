@@ -423,3 +423,180 @@ fn reopening_after_a_large_task_reports_nothing_to_recover() {
     let r = e.node.undo("t", None).unwrap();
     assert_eq!(r.restored, 40);
 }
+
+/// An environment whose data folder and a second granted folder (returned
+/// path) are on the volume named by `GALAMAY_TEST_OTHER_VOLUME`, or `None`.
+fn real_far_env(opts: galamay_node::NodeOptions) -> Option<(Env, tempfile::TempDir, PathBuf)> {
+    let Some((t, far)) = other_volume_tmp("galamay-xvol-") else {
+        skip("GALAMAY_TEST_OTHER_VOLUME is not set, so no second volume to test against");
+        return None;
+    };
+    let e = Env::with(opts);
+    e.node.add_scope(&fwd(&far), Access::ReadWrite).unwrap();
+    Some((e, t, far))
+}
+
+#[test]
+fn real_cross_volume_moves_and_deletes_keep_attributes_and_file_streams() {
+    let Some((e, _t, far)) = real_far_env(galamay_node::NodeOptions::default()) else {
+        return;
+    };
+    let far_s = fwd(&far);
+    fs::create_dir_all(e.sp("proj/.git/objects")).unwrap();
+    fs::write(e.sp("proj/.git/HEAD"), "ref: refs/heads/main").unwrap();
+    fs::write(e.sp("proj/report.docm"), "macro document").unwrap();
+    fs::write(e.sp("proj/frozen.txt"), "do not edit").unwrap();
+    fs::write(e.sp("lone.docm"), "another").unwrap();
+    #[cfg(windows)]
+    let (attrs, zone) = {
+        use std::os::windows::fs::MetadataExt;
+        let set = |p: &Path, flag: &str| {
+            let out = std::process::Command::new("attrib")
+                .arg(flag)
+                .arg(p)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        set(&e.sp("proj/.git"), "+h");
+        set(&e.sp("proj/frozen.txt"), "+r");
+        set(&e.sp("lone.docm"), "+h");
+        let zone = |p: &Path| PathBuf::from(format!("{}:Zone.Identifier", p.display()));
+        for f in ["proj/report.docm", "lone.docm"] {
+            fs::write(zone(&e.sp(f)), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        }
+        let attrs = |p: &Path| fs::metadata(p).unwrap().file_attributes() & 0x7;
+        (attrs, zone)
+    };
+    let before = snapshot(&e.scope);
+
+    // Scope (temp volume) to the far folder, and back the other way; deletes
+    // cross into the trash on the far volume.
+    e.ok1(
+        "t",
+        "fs.move",
+        json!({"from": e.p("proj"), "to": format!("{far_s}/proj")}),
+    );
+    e.ok1(
+        "t",
+        "fs.move",
+        json!({"from": e.p("lone.docm"), "to": format!("{far_s}/lone.docm")}),
+    );
+    #[cfg(windows)]
+    {
+        assert_eq!(attrs(&far.join("proj/.git")) & 0x2, 0x2);
+        assert_eq!(attrs(&far.join("proj/frozen.txt")) & 0x1, 0x1);
+        assert_eq!(attrs(&far.join("lone.docm")) & 0x2, 0x2);
+        for f in ["proj/report.docm", "lone.docm"] {
+            assert!(
+                fs::read_to_string(zone(&far.join(f)))
+                    .unwrap()
+                    .contains("ZoneId=3")
+            );
+        }
+    }
+    e.ok1(
+        "t",
+        "fs.move",
+        json!({"from": format!("{far_s}/proj"), "to": e.p("proj2")}),
+    );
+    e.ok1("t", "fs.delete", json!({"path": e.p("proj2")}));
+    assert!(!e.sp("proj2").exists() && !far.join("proj").exists());
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!((r.restored, r.failed.len()), (4, 0), "{r:?}");
+    assert_eq!(snapshot(&e.scope), before);
+    assert!(snapshot(&far).is_empty());
+    #[cfg(windows)]
+    {
+        assert_eq!(attrs(&e.sp("proj/.git")) & 0x2, 0x2);
+        assert_eq!(attrs(&e.sp("proj/frozen.txt")) & 0x1, 0x1);
+        assert_eq!(attrs(&e.sp("lone.docm")) & 0x2, 0x2);
+        for f in ["proj/report.docm", "lone.docm"] {
+            assert!(
+                fs::read_to_string(zone(&e.sp(f)))
+                    .unwrap()
+                    .contains("ZoneId=3")
+            );
+        }
+    }
+    assert_no_temps(&e.scope);
+    assert_no_temps(&far);
+}
+
+#[test]
+fn real_cross_volume_move_of_a_file_edited_during_the_copy_keeps_the_edit() {
+    use std::sync::{Arc, Mutex};
+    let target: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+    let t2 = Arc::clone(&target);
+    let hook = move |c: galamay_node::Checkpoint| {
+        if c == galamay_node::Checkpoint::CopyChunk {
+            if let Some(p) = t2.lock().unwrap().take() {
+                // Another program saves the file once while it is copied.
+                fs::write(&p, vec![7u8; 3 * 1024 * 1024 + 5]).unwrap();
+            }
+        }
+    };
+    let opts = galamay_node::NodeOptions {
+        checkpoint: Some(Arc::new(hook)),
+        ..galamay_node::NodeOptions::default()
+    };
+    let Some((e, _t, far)) = real_far_env(opts) else {
+        return;
+    };
+    fs::write(e.sp("big.bin"), vec![1u8; 3 * 1024 * 1024]).unwrap();
+    *target.lock().unwrap() = Some(e.sp("big.bin"));
+    let o = e.run1(
+        "t",
+        "fs.move",
+        json!({"from": e.p("big.bin"), "to": format!("{}/big.bin", fwd(&far))}),
+    );
+    if o.status == Status::Ok {
+        // Copied again after the edit: the moved file is the edited one.
+        assert_eq!(
+            fs::read(far.join("big.bin")).unwrap(),
+            vec![7u8; 3 * 1024 * 1024 + 5]
+        );
+        assert!(!e.sp("big.bin").exists());
+    } else {
+        // Or refused, with the edited original in place.
+        assert_eq!(
+            fs::read(e.sp("big.bin")).unwrap(),
+            vec![7u8; 3 * 1024 * 1024 + 5]
+        );
+        assert!(!far.join("big.bin").exists());
+    }
+    assert_no_temps(&e.scope);
+    assert_no_temps(&far);
+}
+
+#[cfg(windows)]
+#[test]
+fn real_cross_volume_move_and_delete_of_a_file_in_use_fail_and_change_nothing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let Some((e, _t, far)) = real_far_env(galamay_node::NodeOptions::default()) else {
+        return;
+    };
+    fs::create_dir(e.sp("docs")).unwrap();
+    fs::write(e.sp("docs/open.docx"), b"being edited").unwrap();
+    fs::write(e.sp("docs/other.txt"), b"other").unwrap();
+    // Readable by others, but not deletable: like an editor holding it.
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1)
+        .open(e.sp("docs/open.docx"))
+        .unwrap();
+    let before = snapshot(&e.scope);
+    let o = e.run1(
+        "t",
+        "fs.move",
+        json!({"from": e.p("docs"), "to": format!("{}/docs", fwd(&far))}),
+    );
+    assert_ne!(o.status, Status::Ok, "{}", o.body);
+    let o = e.run1("t2", "fs.delete", json!({"path": e.p("docs")}));
+    assert_ne!(o.status, Status::Ok, "{}", o.body);
+    drop(handle);
+    assert_eq!(snapshot(&e.scope), before);
+    assert!(snapshot(&far).is_empty());
+    assert!(snapshot(&e.data.join("trash")).is_empty());
+    assert_no_temps(&e.scope);
+}

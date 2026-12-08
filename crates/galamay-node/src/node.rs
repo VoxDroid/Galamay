@@ -127,6 +127,22 @@ fn request_hash(r: &Request) -> String {
     crate::hash::hash_bytes(text.as_bytes())
 }
 
+/// What removing a grant by a name does (see [`Node::remove_scope`]).
+#[derive(Debug, Clone)]
+pub(crate) enum RemovalStep {
+    /// The grant is removed. `now` is where its folder is, if known.
+    Delete {
+        grant: ScopeEntry,
+        now: Option<PathBuf>,
+    },
+    /// The name was out of date: the grant's folder is at `now`, and only
+    /// the list changes.
+    Relist { grant: ScopeEntry, now: PathBuf },
+}
+
+/// How many entries the search for a moved granted folder looks at, in all.
+const FIND_LIMIT: usize = 100_000;
+
 fn access_word(a: Access) -> &'static str {
     match a {
         Access::Read => "read-only",
@@ -268,18 +284,21 @@ impl Node {
             .to_str()
             .ok_or_else(|| NodeError::Scope(format!("{shown} is not valid Unicode.")))?
             .to_string();
+        paths::check_grantable_volume(&res.path).map_err(NodeError::Scope)?;
         let ident = paths::stable_identity(&res.path).map_err(NodeError::Scope)?;
         // A grant is never replaced or removed automatically (section 7 item
         // 2). Another grant still listed under this name belongs to a folder
         // that was moved or renamed away unseen; dropping it could make that
         // folder writable through an outer grant.
-        if let Some(old) = inner.scopes.iter().find(|s| {
-            s.id.as_deref() != Some(ident.as_str()) && paths::same_name(&s.root, &res.path)
-        }) {
-            return Err(NodeError::Scope(format!(
-                "An older grant ({}) is still listed under {shown}, for a folder that has since been moved, renamed or deleted. Remove that grant first, then grant this folder.",
-                access_word(old.access)
-            )));
+        if let Some(old) = inner
+            .scopes
+            .iter()
+            .find(|s| {
+                s.id.as_deref() != Some(ident.as_str()) && paths::same_name(&s.root, &res.path)
+            })
+            .cloned()
+        {
+            return Err(NodeError::Scope(inner.older_grant_refusal(&old, &shown)));
         }
         let added_at = inner.db.grant_scope(&ident, &key, access)?;
         inner.load_scopes()?;
@@ -291,54 +310,47 @@ impl Node {
     }
 
     /// Removes a granted folder. Returns whether it was granted.
+    ///
+    /// The folder at `path` is found by its identity. Failing that, a grant
+    /// listed under exactly that name is meant: if its folder can still be
+    /// found inside the granted folders under another name, only the list is
+    /// corrected (the folder keeps its grant, now listed where it is);
+    /// otherwise the grant is removed. Call [`Node::scope_removal_notice`]
+    /// first to show the user what removing it would change.
     pub fn remove_scope(&self, path: &str) -> Result<bool, NodeError> {
         let mut inner = self.lock()?;
-        let parsed = paths::parse(path, inner.opts.home.as_deref()).map_err(NodeError::Scope)?;
-        let lexical = parsed
-            .comps
-            .iter()
-            .fold(parsed.root.clone(), |acc, c| acc.join(c));
-        let resolved = paths::resolve(&parsed).ok();
-        // The folder as the filesystem identifies it, whatever the spelling.
-        let ident = resolved
-            .as_ref()
-            .filter(|r| r.exists())
-            .and_then(|r| paths::identity(&r.path).ok());
-        let resolved = resolved.map(|r| r.path);
-        // The folder there now, by identity; failing that, a grant last seen
-        // under this name (its folder may have moved, or be gone).
-        let mut found: Vec<ScopeEntry> = inner
-            .scopes
-            .iter()
-            .filter(|s| ident.is_some() && s.id == ident)
-            .cloned()
-            .collect();
-        if found.is_empty() {
-            found = inner
-                .scopes
-                .iter()
-                .filter(|s| {
-                    paths::same_name(&s.root, &lexical)
-                        || resolved
-                            .as_ref()
-                            .is_some_and(|r| paths::same_name(&s.root, r))
-                })
-                .cloned()
-                .collect();
+        let steps = inner.plan_scope_removal(path)?;
+        for step in &steps {
+            match step {
+                RemovalStep::Delete { grant, .. } => {
+                    inner.db.delete_scope(grant.key)?;
+                }
+                RemovalStep::Relist { grant, now } => {
+                    if let Some(p) = now.to_str() {
+                        inner.db.set_scope_path(grant.key, p)?;
+                    }
+                }
+            }
         }
-        // No folding or guessing: removing the wrong grant is not "safe", since
-        // a read-only grant nested in a read-write one would make its folder
-        // writable. A grant whose folder is gone is removed by the exact name
-        // it is listed under.
-        for s in &found {
-            inner.db.delete_scope(s.key)?;
-        }
-        inner
-            .scopes
-            .retain(|s| !found.iter().any(|f| f.key == s.key));
-        Ok(!found.is_empty())
+        inner.load_scopes()?;
+        Ok(!steps.is_empty())
     }
 
+    /// What [`Node::remove_scope`] would change for `path`, in plain words,
+    /// for the user to read before confirming; `None` when it would simply
+    /// remove the grant (or find none). Notably it warns when the grant is
+    /// read-only and removing it would make its folder writable through an
+    /// outer read and write grant. Changes nothing.
+    pub fn scope_removal_notice(&self, path: &str) -> Result<Option<String>, NodeError> {
+        let inner = self.lock()?;
+        let steps = inner.plan_scope_removal(path)?;
+        let notes: Vec<String> = steps.iter().filter_map(|s| inner.removal_note(s)).collect();
+        Ok(if notes.is_empty() {
+            None
+        } else {
+            Some(notes.join(" "))
+        })
+    }
     /// The granted folders, each shown where it was last seen.
     pub fn scopes(&self) -> Result<Vec<Scope>, NodeError> {
         let mut inner = self.lock()?;
@@ -590,6 +602,202 @@ impl Inner {
         )
     }
 
+    /// What removing the grant(s) named by `path` would do.
+    fn plan_scope_removal(&self, path: &str) -> Result<Vec<RemovalStep>, NodeError> {
+        let parsed = paths::parse(path, self.opts.home.as_deref()).map_err(NodeError::Scope)?;
+        let lexical = parsed
+            .comps
+            .iter()
+            .fold(parsed.root.clone(), |acc, c| acc.join(c));
+        let resolved = paths::resolve(&parsed).ok().filter(|r| r.exists());
+        // The folder there now, as the filesystem identifies it.
+        if let Some(r) = &resolved {
+            if let Ok(id) = paths::identity(&r.path) {
+                let by_id: Vec<RemovalStep> = self
+                    .scopes
+                    .iter()
+                    .filter(|s| s.id.as_deref() == Some(id.as_str()))
+                    .map(|s| RemovalStep::Delete {
+                        grant: s.clone(),
+                        now: Some(r.path.clone()),
+                    })
+                    .collect();
+                if !by_id.is_empty() {
+                    return Ok(by_id);
+                }
+            }
+        }
+        // Failing that, a grant listed under exactly this name. No folding
+        // or guessing: removing the wrong grant could make a read-only folder
+        // writable.
+        let named: Vec<ScopeEntry> = self
+            .scopes
+            .iter()
+            .filter(|s| {
+                paths::same_name(&s.root, &lexical)
+                    || resolved
+                        .as_ref()
+                        .is_some_and(|r| paths::same_name(&s.root, &r.path))
+            })
+            .cloned()
+            .collect();
+        Ok(named
+            .into_iter()
+            .map(|grant| match self.find_grant_folder(&grant) {
+                Some(now) if !paths::same_name(&now, &grant.root) => {
+                    RemovalStep::Relist { grant, now }
+                }
+                now => RemovalStep::Delete { grant, now },
+            })
+            .collect())
+    }
+
+    /// Where a grant's folder is now: at its listed place if that is still
+    /// it, or else found by its identity inside the granted folders (breadth
+    /// first, links not followed, at most [`FIND_LIMIT`] entries in all).
+    fn find_grant_folder(&self, grant: &ScopeEntry) -> Option<PathBuf> {
+        let want = grant.id.as_deref()?;
+        let is_it = |p: &Path| {
+            fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                && paths::identity(p).is_ok_and(|id| id == want)
+        };
+        if is_it(&grant.root) {
+            return Some(grant.root.clone());
+        }
+        // Granted folders that are where they are listed.
+        let mut queue: std::collections::VecDeque<PathBuf> = self
+            .scopes
+            .iter()
+            .filter(|s| s.key != grant.key)
+            .filter(|s| {
+                s.id.as_deref()
+                    .is_some_and(|id| paths::identity(&s.root).is_ok_and(|now| now == id))
+            })
+            .map(|s| s.root.clone())
+            .collect();
+        let mut seen = 0usize;
+        while let Some(dir) = queue.pop_front() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                seen += 1;
+                if seen > FIND_LIMIT {
+                    return None;
+                }
+                if entry
+                    .file_type()
+                    .is_ok_and(|t| t.is_dir() && !t.is_symlink())
+                {
+                    let p = entry.path();
+                    if is_it(&p) {
+                        return Some(p);
+                    }
+                    queue.push_back(p);
+                }
+            }
+        }
+        None
+    }
+
+    /// The grant that would decide for `place` if the grant `key` were
+    /// gone, and where its folder is.
+    fn grant_without(&self, place: &Path, key: i64) -> std::io::Result<Option<(Access, PathBuf)>> {
+        let mut found = None;
+        paths::walk_folders(place, |a, id| {
+            match self
+                .scopes
+                .iter()
+                .find(|s| s.key != key && s.id.as_deref() == Some(id))
+            {
+                Some(s) => {
+                    found = Some((s.access, a.to_path_buf()));
+                    true
+                }
+                None => false,
+            }
+        })?;
+        Ok(found)
+    }
+
+    /// A plain warning when removing `grant` would make `place` writable.
+    fn writable_after_removal(&self, grant: &ScopeEntry, place: &Path) -> Option<String> {
+        if grant.access != Access::Read {
+            return None;
+        }
+        match self.grant_without(place, grant.key) {
+            Ok(Some((Access::ReadWrite, outer))) => Some(format!(
+                "Removing this read-only grant would make {} writable, because it is inside {}, which Galamay may read and change.",
+                display(place),
+                display(&outer)
+            )),
+            Ok(_) => None,
+            Err(e) => Some(format!(
+                "Galamay could not check whether removing this read-only grant would make {} writable ({}).",
+                display(place),
+                crate::text::io_text(&e)
+            )),
+        }
+    }
+
+    fn removal_note(&self, step: &RemovalStep) -> Option<String> {
+        match step {
+            RemovalStep::Delete {
+                grant,
+                now: Some(place),
+            } => self.writable_after_removal(grant, place),
+            RemovalStep::Delete { now: None, .. } => None,
+            RemovalStep::Relist { grant, now } => {
+                let mut s = format!(
+                    "{} is out of date: the folder granted under that name ({}) is now at {}. Removing it under the old name only updates the list; {} keeps its grant.",
+                    display(&grant.root),
+                    access_word(grant.access),
+                    display(now),
+                    display(now)
+                );
+                if let Some(w) = self.writable_after_removal(grant, now) {
+                    s.push_str(&format!(
+                        " To take the grant off that folder itself, remove {}. {w}",
+                        display(now)
+                    ));
+                }
+                Some(s)
+            }
+        }
+    }
+
+    /// Why granting a folder at `shown` is refused while `old` is listed
+    /// there (section 7 item 2), with where `old`'s folder is now if it can
+    /// be found and a warning if removing `old` would make it writable.
+    fn older_grant_refusal(&self, old: &ScopeEntry, shown: &str) -> String {
+        let word = access_word(old.access);
+        match self.find_grant_folder(old) {
+            Some(now) => {
+                let mut s = format!(
+                    "{shown} is still listed as a {word} grant, but that grant's folder was moved or renamed: it is now at {}. Remove that grant first, then grant this folder. Removing it under the name {shown} only updates the list; {} keeps its {word} grant.",
+                    display(&now),
+                    display(&now)
+                );
+                if let Some(w) = self.writable_after_removal(old, &now) {
+                    s.push_str(&format!(
+                        " Do not remove the grant on {} itself unless you mean to: {w}",
+                        display(&now)
+                    ));
+                }
+                s
+            }
+            None => {
+                let mut s = format!(
+                    "{shown} is still listed as a {word} grant for a folder that has since been moved, renamed or deleted, and Galamay could not find it inside your granted folders. Remove that grant first, then grant this folder."
+                );
+                if old.access == Access::Read {
+                    s.push_str(" If that folder still exists inside a folder Galamay may change, removing its read-only grant makes it writable.");
+                }
+                s
+            }
+        }
+    }
+
     /// The scope that governs `path` (section 7 item 2): walking up from the
     /// deepest existing folder, the first one whose identity on disk is a
     /// granted folder. Returns its index and where it is now. A folder on the
@@ -813,5 +1021,26 @@ mod tests {
 
     fn display_raw_for_test(p: &Path) -> String {
         paths::display_raw(p)
+    }
+
+    #[test]
+    fn a_folder_on_a_fat_or_exfat_volume_or_an_unknown_one_is_not_granted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("stick");
+        fs::create_dir(&dir).unwrap();
+        let (node, _) = Node::open(tmp.path().join("data")).unwrap();
+        for (t, says) in [
+            ("exFAT", "FAT or exFAT"),
+            ("FAT32", "FAT or exFAT"),
+            ("", "could not tell"),
+        ] {
+            paths::test_hook::pretend_fs_type(Some(t));
+            let r = node.add_scope(&display(&dir), Access::ReadWrite);
+            paths::test_hook::pretend_fs_type(None);
+            let err = r.unwrap_err().to_string();
+            assert!(err.contains(says), "{t}: {err}");
+        }
+        assert!(node.scopes().unwrap().is_empty());
+        node.add_scope(&display(&dir), Access::ReadWrite).unwrap();
     }
 }

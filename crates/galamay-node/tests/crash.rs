@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{assert_no_temps, fwd, snapshot};
+use common::{assert_no_temps, fwd, other_volume_tmp, skip, snapshot};
 use galamay_node::{
     Access, Approval, Checkpoint, Node, NodeOptions, Request, Status, StepStatus, Verdict,
 };
@@ -21,8 +21,10 @@ use serde_json::json;
 
 const TASK: &str = "t";
 
-fn scenario_calls(scenario: &str, scope: &str) -> Vec<Request> {
+fn scenario_calls(scenario: &str, scope: &str, far: Option<&str>) -> Vec<Request> {
     let p = |r: &str| format!("{scope}/{r}");
+    // A granted folder on another real volume (see `GALAMAY_TEST_OTHER_VOLUME`).
+    let x = |r: &str| format!("{}/{r}", far.expect("a scenario on the other volume"));
     let r = |id: &str, tool: &str, args: serde_json::Value| Request::new(id, tool, args);
     match scenario {
         "write_new" => vec![r(
@@ -54,6 +56,21 @@ fn scenario_calls(scenario: &str, scope: &str) -> Vec<Request> {
             "c1",
             "fs.move",
             json!({"from": p("dir"), "to": p("sub/dir")}),
+        )],
+        "move_file_x" => vec![r(
+            "c1",
+            "fs.move",
+            json!({"from": p("a.txt"), "to": x("a.txt")}),
+        )],
+        "move_big_x" => vec![r(
+            "c1",
+            "fs.move",
+            json!({"from": p("big.bin"), "to": x("big.bin")}),
+        )],
+        "move_dir_x" => vec![r(
+            "c1",
+            "fs.move",
+            json!({"from": p("dir"), "to": x("dir")}),
         )],
         "delete_dir" => vec![r("c1", "fs.delete", json!({"path": p("dir")}))],
         "delete_file" => vec![r("c1", "fs.delete", json!({"path": p("big.bin")}))],
@@ -108,6 +125,7 @@ fn crash_helper() {
     let at = std::env::var("GALAMAY_CRASH_AT").unwrap();
     let nth: usize = std::env::var("GALAMAY_CRASH_NTH").unwrap().parse().unwrap();
     let force = std::env::var("GALAMAY_CRASH_FORCE_COPY").is_ok();
+    let far = std::env::var("GALAMAY_CRASH_FAR").ok();
     let seen = Arc::new(AtomicUsize::new(0));
     let hook = move |c: Checkpoint| {
         let name = serde_json::to_value(c).unwrap();
@@ -124,7 +142,7 @@ fn crash_helper() {
     if scenario == "undo" {
         node.undo(TASK, None).unwrap();
     } else {
-        run_all(&node, &scenario_calls(&scenario, &scope));
+        run_all(&node, &scenario_calls(&scenario, &scope, far.as_deref()));
     }
     // Reaching here means the checkpoint was never hit; the parent sees a
     // normal exit and fails the test.
@@ -132,9 +150,31 @@ fn crash_helper() {
 
 struct Place {
     _tmp: tempfile::TempDir,
+    _far_tmp: Option<tempfile::TempDir>,
     data: PathBuf,
     scope: PathBuf,
     scope_s: String,
+    /// A granted folder on the other volume, when one is configured.
+    far: Option<PathBuf>,
+    far_s: Option<String>,
+}
+
+/// The scope, and the far folder under `far/`, as one snapshot.
+fn snap(pl: &Place) -> common_snapshot::Snap {
+    let mut s = snapshot(&pl.scope);
+    if let Some(far) = &pl.far {
+        for (k, v) in snapshot(far) {
+            s.insert(format!("far/{k}"), v);
+        }
+    }
+    s
+}
+
+fn no_temps(pl: &Place) {
+    assert_no_temps(&pl.scope);
+    if let Some(far) = &pl.far {
+        assert_no_temps(far);
+    }
 }
 
 fn fixture(root: &Path) {
@@ -155,19 +195,34 @@ fn place(force: bool) -> Place {
         .unwrap();
     let base = fs::canonicalize(tmp.path()).unwrap();
     let base = PathBuf::from(fwd(&base).trim_start_matches("//?/").to_string());
-    let data = base.join("data");
+    // With a second volume configured, the data folder (trash, saved
+    // versions) and a second granted folder live there.
+    let other = other_volume_tmp("galamay-crash-");
+    let data = match &other {
+        Some((_, o)) => o.join("data"),
+        None => base.join("data"),
+    };
+    let far = other.as_ref().map(|(_, o)| o.join("far"));
     let scope = base.join("scope");
     fs::create_dir_all(&scope).unwrap();
     fixture(&scope);
     let (node, _) = Node::open_with(&data, opts(force)).unwrap();
     node.add_scope(&fwd(&scope), Access::ReadWrite).unwrap();
+    if let Some(far) = &far {
+        fs::create_dir_all(far).unwrap();
+        node.add_scope(&fwd(far), Access::ReadWrite).unwrap();
+    }
     drop(node);
     let scope_s = fwd(&scope);
+    let far_s = far.as_deref().map(fwd);
     Place {
         _tmp: tmp,
+        _far_tmp: other.map(|(t, _)| t),
         data,
         scope,
         scope_s,
+        far,
+        far_s,
     }
 }
 
@@ -196,6 +251,9 @@ fn crash(pl: &Place, scenario: &str, at: &str, nth: usize, force: bool) -> bool 
     .env("GALAMAY_CRASH_NTH", nth.to_string());
     if force {
         cmd.env("GALAMAY_CRASH_FORCE_COPY", "1");
+    }
+    if let Some(far) = &pl.far_s {
+        cmd.env("GALAMAY_CRASH_FAR", far);
     }
     let out = cmd.output().unwrap();
     let aborted = was_abort(&out.status);
@@ -227,9 +285,12 @@ fn was_abort(status: &std::process::ExitStatus) -> bool {
 fn expected_after(scenario: &str, force: bool) -> common_snapshot::Snap {
     let pl = place(force);
     let (node, _) = Node::open_with(&pl.data, opts(force)).unwrap();
-    let out = run_all(&node, &scenario_calls(scenario, &pl.scope_s));
+    let out = run_all(
+        &node,
+        &scenario_calls(scenario, &pl.scope_s, pl.far_s.as_deref()),
+    );
     assert!(out.iter().all(|o| o.status == Status::Ok), "{out:?}");
-    snapshot(&pl.scope)
+    snap(&pl)
 }
 
 mod common_snapshot {
@@ -247,7 +308,7 @@ enum Expect {
 /// Crash a single-call scenario, recover, check, then undo.
 fn check(scenario: &str, at: &str, nth: usize, force: bool, expect: Expect) {
     let pl = place(force);
-    let before = snapshot(&pl.scope);
+    let before = snap(&pl);
     assert!(
         crash(&pl, scenario, at, nth, force),
         "{scenario}: the child never reached checkpoint {at} #{nth}"
@@ -260,12 +321,12 @@ fn check(scenario: &str, at: &str, nth: usize, force: bool, expect: Expect) {
         Expect::After => StepStatus::Done,
     };
     assert_eq!(step.status, want, "{scenario} at {at}: {}", step.note);
-    let now = snapshot(&pl.scope);
+    let now = snap(&pl);
     match expect {
         Expect::Before => assert_eq!(now, before, "{scenario} at {at}"),
         Expect::After => assert_eq!(now, expected_after(scenario, force), "{scenario} at {at}"),
     }
-    assert_no_temps(&pl.scope);
+    no_temps(&pl);
     for j in node.journal(TASK).unwrap() {
         assert!(
             matches!(j.status, StepStatus::Done | StepStatus::Failed),
@@ -274,7 +335,7 @@ fn check(scenario: &str, at: &str, nth: usize, force: bool, expect: Expect) {
     }
     let r = node.undo(TASK, None).unwrap();
     assert!(r.failed.is_empty(), "{scenario} at {at}: {r:?}");
-    assert_eq!(snapshot(&pl.scope), before, "{scenario} at {at}: undo");
+    assert_eq!(snap(&pl), before, "{scenario} at {at}: undo");
     assert!(snapshot(&pl.data.join("trash")).is_empty());
     // Recovery runs once: a second start finds nothing.
     drop(node);
@@ -351,14 +412,14 @@ fn crash_at_every_step_of_a_batch_keeps_journal_and_disk_consistent() {
         ("copy_chunk", 6),
     ] {
         let pl = place(false);
-        let before = snapshot(&pl.scope);
+        let before = snap(&pl);
         assert!(
             crash(&pl, "batch", at, nth, false),
             "{at} #{nth} never reached"
         );
         let (node, report) = Node::open_with(&pl.data, opts(false)).unwrap();
         assert_eq!(report.steps.len(), 1, "{at} #{nth}: {report:?}");
-        assert_no_temps(&pl.scope);
+        no_temps(&pl);
         let journal = node.journal(TASK).unwrap();
         assert!(
             journal
@@ -373,20 +434,23 @@ fn crash_at_every_step_of_a_batch_keeps_journal_and_disk_consistent() {
         assert_eq!(done, expected_done, "{at} #{nth}: {journal:?}");
         let r = node.undo(TASK, None).unwrap();
         assert!(r.failed.is_empty(), "{at} #{nth}: {r:?}");
-        assert_eq!(snapshot(&pl.scope), before, "{at} #{nth}");
+        assert_eq!(snap(&pl), before, "{at} #{nth}");
     }
 }
 
 /// Executes a scenario normally, then crashes the child during undo.
 fn check_undo_crash(scenario: &str, at: &str, nth: usize, force: bool) {
     let pl = place(force);
-    let before = snapshot(&pl.scope);
+    let before = snap(&pl);
     {
         let (node, _) = Node::open_with(&pl.data, opts(force)).unwrap();
-        let out = run_all(&node, &scenario_calls(scenario, &pl.scope_s));
+        let out = run_all(
+            &node,
+            &scenario_calls(scenario, &pl.scope_s, pl.far_s.as_deref()),
+        );
         assert!(out.iter().all(|o| o.status == Status::Ok), "{out:?}");
     }
-    let after = snapshot(&pl.scope);
+    let after = snap(&pl);
     assert!(
         crash(&pl, "undo", at, nth, force),
         "undo of {scenario}: never reached {at} #{nth}"
@@ -399,15 +463,15 @@ fn check_undo_crash(scenario: &str, at: &str, nth: usize, force: bool) {
     );
     let s = report.steps[0].status;
     assert!(matches!(s, StepStatus::Done | StepStatus::Undone), "{s:?}");
-    let now = snapshot(&pl.scope);
+    let now = snap(&pl);
     // (In a batch, newer steps were already undone before the crash.)
     if s == StepStatus::Done && scenario != "batch" {
         assert_eq!(now, after, "undo of {scenario} at {at}: recovered as done");
     }
-    assert_no_temps(&pl.scope);
+    no_temps(&pl);
     let r = node.undo(TASK, None).unwrap();
     assert!(r.failed.is_empty(), "undo of {scenario} at {at}: {r:?}");
-    assert_eq!(snapshot(&pl.scope), before, "undo of {scenario} at {at}");
+    assert_eq!(snap(&pl), before, "undo of {scenario} at {at}");
 }
 
 #[test]
@@ -433,5 +497,31 @@ fn crash_during_a_cross_volume_undo_is_recovered() {
     for s in ["move_dir", "delete_dir", "move_big"] {
         check_undo_crash(s, "copy_chunk", 2, true);
         check_undo_crash(s, "copied", 1, true);
+    }
+}
+
+/// Crashes at each checkpoint of real cross-volume moves and deletes (needs
+/// `GALAMAY_TEST_OTHER_VOLUME`; the trash is then on the other volume too).
+#[test]
+fn crash_at_each_real_cross_volume_checkpoint_is_recovered_and_undone() {
+    if std::env::var_os("GALAMAY_TEST_OTHER_VOLUME").is_none() {
+        skip("GALAMAY_TEST_OTHER_VOLUME is not set, so no second volume to test against");
+        return;
+    }
+    for s in [
+        "move_file_x",
+        "move_big_x",
+        "move_dir_x",
+        "delete_file",
+        "delete_dir",
+    ] {
+        check(s, "pending", 1, false, Expect::Before);
+        check(s, "copy_chunk", 1, false, Expect::Before);
+        check(s, "copied", 1, false, Expect::After);
+        check(s, "applied", 1, false, Expect::After);
+        check_undo_crash(s, "undo_pending", 1, false);
+        check_undo_crash(s, "copy_chunk", 1, false);
+        check_undo_crash(s, "copied", 1, false);
+        check_undo_crash(s, "undo_applied", 1, false);
     }
 }

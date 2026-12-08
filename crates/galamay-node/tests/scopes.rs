@@ -377,10 +377,36 @@ fn a_new_grant_under_a_name_an_older_grant_is_listed_under_is_refused_and_change
         .add_scope(&fwd(&e.sp("Secrets")), Access::Read)
         .unwrap_err()
         .to_string();
+    // The refusal says where the old grant's folder is now, and warns that
+    // removing the grant on that folder itself would make it writable.
+    assert!(err.contains("Remove that grant first"), "{err}");
     assert!(
-        err.contains("older grant (read-only)") && err.contains("Remove that grant first"),
+        err.contains("it is now at") && err.contains("Secrets 2025"),
         "{err}"
     );
+    assert!(
+        err.contains("would make") && err.contains("writable"),
+        "{err}"
+    );
+    // The notice for removing by the old name says only the list changes;
+    // for removing by the folder's real name it warns about writability.
+    let by_old = e
+        .node
+        .scope_removal_notice(&fwd(&e.sp("Secrets")))
+        .unwrap()
+        .unwrap();
+    assert!(by_old.contains("only updates the list"), "{by_old}");
+    let by_new = e
+        .node
+        .scope_removal_notice(&fwd(&e.sp("Secrets 2025")))
+        .unwrap()
+        .unwrap();
+    assert!(
+        by_new.contains("would make") && by_new.contains("writable"),
+        "{by_new}"
+    );
+    // A plain grant gives no notice.
+    assert_eq!(e.node.scope_removal_notice(&e.p("")).unwrap(), None);
     // The moved folder is still read-only.
     let o = e.run1(
         "t",
@@ -441,4 +467,35 @@ fn a_folder_on_a_network_share_is_moved_to_the_trash_quickly_and_keeps_its_attri
             & HIDDEN
             != 0
     );
+}
+
+#[test]
+fn removing_a_grant_by_its_out_of_date_name_keeps_the_moved_folder_read_only() {
+    let e = Env::new();
+    fs::create_dir_all(e.sp("deep/Ro")).unwrap();
+    e.node
+        .add_scope(&fwd(&e.sp("deep/Ro")), Access::Read)
+        .unwrap();
+    fs::create_dir(e.sp("other")).unwrap();
+    fs::rename(e.sp("deep/Ro"), e.sp("other/Ro moved")).unwrap();
+    // By the old name: only the list changes.
+    assert!(e.node.remove_scope(&fwd(&e.sp("deep/Ro"))).unwrap());
+    let now = listed(&e);
+    assert!(
+        now.contains(&(fwd(&e.sp("other/Ro moved")), Access::Read)),
+        "{now:?}"
+    );
+    assert_eq!(
+        write_status(&e, "t", &e.p("other/Ro moved/a.txt")),
+        Status::Blocked
+    );
+    // By the folder's real name: the grant goes, after a warning.
+    let notice = e
+        .node
+        .scope_removal_notice(&e.p("other/Ro moved"))
+        .unwrap()
+        .unwrap();
+    assert!(notice.contains("writable"), "{notice}");
+    assert!(e.node.remove_scope(&e.p("other/Ro moved")).unwrap());
+    assert_eq!(listed(&e).len(), 1);
 }

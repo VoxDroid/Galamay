@@ -7,7 +7,8 @@
 //! - [`Node::open`] opens the data folder (SQLite journal, blob store, trash)
 //!   and recovers interrupted steps.
 //! - [`Node::add_scope`], [`Node::remove_scope`], [`Node::scopes`] manage the
-//!   granted folders.
+//!   granted folders; [`Node::scope_removal_notice`] says, before the user
+//!   confirms a removal, whether it would make a read-only folder writable.
 //! - [`Node::plan`] decides, per call, allowed / needs approval / blocked, and
 //!   describes the effects for the approval preview. It changes nothing.
 //! - [`Node::execute`] re-plans and runs calls in order, journaling how to

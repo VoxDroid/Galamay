@@ -466,7 +466,62 @@ fn judge_identity(
     }
 }
 
-/// Lets unit tests make identity reads fail for every path inside a folder.
+/// Section 7 item 2: a folder can be granted only on a volume whose
+/// filesystem gives folders a lasting identity. FAT and exFAT give a folder a
+/// new identity when it is renamed or moved, so they are refused; so is a
+/// volume whose filesystem type cannot be determined.
+pub(crate) fn check_grantable_volume(p: &Path) -> Result<(), String> {
+    let shown = display(p);
+    let fs_type = volume_fs_type(p).map_err(|e| {
+        format!(
+            "Galamay cannot grant {shown}: it could not tell what kind of drive it is on ({}). Galamay only grants folders on drives whose folders keep their identity when renamed or moved.",
+            io_text(&e)
+        )
+    })?;
+    match fs_kind(&fs_type) {
+        FsKind::Fine => Ok(()),
+        FsKind::Fat => Err(format!(
+            "Galamay cannot grant {shown}: it is on a FAT or exFAT drive (most USB sticks and memory cards), where a folder gets a new identity when it is renamed or moved, so Galamay could not keep track of the grant. Copy the files to a folder on an internal drive and grant that instead."
+        )),
+        FsKind::Unknown => Err(format!(
+            "Galamay cannot grant {shown}: it could not tell what kind of drive it is on. Galamay only grants folders on drives whose folders keep their identity when renamed or moved."
+        )),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FsKind {
+    Fine,
+    Fat,
+    Unknown,
+}
+
+/// What a filesystem type name, as the system spells it, says about
+/// identities. FUSE block mounts name only the transport (an exFAT or NTFS
+/// driver could be behind them), so they count as unknown.
+fn fs_kind(fs_type: &str) -> FsKind {
+    let t = fs_type.trim().to_ascii_lowercase();
+    if t.is_empty() || t == "fuseblk" || t == "fuse" {
+        FsKind::Unknown
+    } else if t.contains("fat") || t == "msdos" || t == "umsdos" || t == "pcfs" {
+        FsKind::Fat
+    } else {
+        FsKind::Fine
+    }
+}
+
+/// The filesystem type of the volume that holds `p` (`NTFS`, `apfs`,
+/// `ext4`, `exFAT`, ...).
+fn volume_fs_type(p: &Path) -> io::Result<String> {
+    #[cfg(test)]
+    if let Some(t) = test_hook::fs_type() {
+        return Ok(t);
+    }
+    Ok(whichdisk::resolve(p)?.fs_type().to_string())
+}
+
+/// Lets unit tests make identity reads fail for every path inside a folder,
+/// and pretend a volume has a given filesystem type.
 #[cfg(test)]
 pub(crate) mod test_hook {
     use std::cell::RefCell;
@@ -474,6 +529,15 @@ pub(crate) mod test_hook {
 
     thread_local! {
         static FAIL_UNDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        static FS_TYPE: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn pretend_fs_type(t: Option<&str>) {
+        FS_TYPE.with(|f| *f.borrow_mut() = t.map(str::to_string));
+    }
+
+    pub(crate) fn fs_type() -> Option<String> {
+        FS_TYPE.with(|f| f.borrow().clone())
     }
 
     pub(crate) fn fail_under(p: Option<PathBuf>) {
@@ -1074,5 +1138,36 @@ mod tests {
         // A real folder has a stable identity that is not zero.
         let d = tempfile::tempdir().unwrap();
         assert!(stable_identity(d.path()).is_ok());
+    }
+
+    #[test]
+    fn rule2_fat_exfat_and_unknown_filesystems_cannot_hold_a_grant() {
+        for t in [
+            "FAT", "FAT32", "exFAT", "vfat", "msdos", "exfat", "fat16", "pcfs",
+        ] {
+            assert_eq!(fs_kind(t), FsKind::Fat, "{t}");
+        }
+        for t in ["", "  ", "fuseblk", "fuse"] {
+            assert_eq!(fs_kind(t), FsKind::Unknown, "{t:?}");
+        }
+        for t in [
+            "NTFS", "ReFS", "apfs", "ext4", "btrfs", "xfs", "zfs", "nfs", "smbfs",
+        ] {
+            assert_eq!(fs_kind(t), FsKind::Fine, "{t}");
+        }
+        let d = tempfile::tempdir().unwrap();
+        // The real volume of the temporary folder is accepted.
+        assert_eq!(check_grantable_volume(d.path()), Ok(()));
+        test_hook::pretend_fs_type(Some("exFAT"));
+        let fat = check_grantable_volume(d.path());
+        test_hook::pretend_fs_type(Some(""));
+        let unknown = check_grantable_volume(d.path());
+        test_hook::pretend_fs_type(None);
+        assert!(fat.unwrap_err().contains("FAT or exFAT"));
+        assert!(
+            unknown
+                .unwrap_err()
+                .contains("could not tell what kind of drive")
+        );
     }
 }

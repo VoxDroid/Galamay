@@ -748,7 +748,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1187,6 +1187,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "whichdisk",
 ]
 
 [[package]]
@@ -4475,6 +4476,19 @@ dependencies = [
  "thiserror 2.0.21",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "whichdisk"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9255a7ba730e55aaeae918d4baadae1f8addf1b19c8fc5b36a1ebf3584fc2b9"
+dependencies = [
+ "bytes",
+ "libc",
+ "memchr",
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

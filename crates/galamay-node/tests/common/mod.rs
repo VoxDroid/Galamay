@@ -22,6 +22,25 @@ pub struct Env {
     pub home: PathBuf,
     pub opts: NodeOptions,
     pub tmp: TempDir,
+    /// The folder on the other volume that holds `data`, when
+    /// `GALAMAY_TEST_OTHER_VOLUME` is set.
+    pub far_tmp: Option<TempDir>,
+}
+
+/// A new temporary folder on the volume named by `GALAMAY_TEST_OTHER_VOLUME`
+/// (a folder on a different drive than the system temp folder), if set. With
+/// it, every test keeps Galamay's data folder (trash and saved versions) on
+/// that other drive, so every delete and every overwrite crosses volumes for
+/// real.
+pub fn other_volume_tmp(prefix: &str) -> Option<(TempDir, PathBuf)> {
+    let other = std::env::var_os("GALAMAY_TEST_OTHER_VOLUME")?;
+    let t = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(other)
+        .unwrap();
+    let p = fs::canonicalize(t.path()).unwrap();
+    let p = PathBuf::from(fwd(&p).trim_start_matches("//?/").to_string());
+    Some((t, p))
 }
 
 pub fn fwd(p: &Path) -> String {
@@ -40,7 +59,12 @@ impl Env {
             .unwrap();
         let base = fs::canonicalize(tmp.path()).unwrap();
         let base = PathBuf::from(fwd(&base).trim_start_matches("//?/").to_string());
-        let data = base.join("data");
+        let far_tmp = other_volume_tmp("galamay-data-");
+        let data = match &far_tmp {
+            Some((_, far)) => far.join("data"),
+            None => base.join("data"),
+        };
+        let far_tmp = far_tmp.map(|(t, _)| t);
         let scope = base.join("scope");
         let outside = base.join("outside");
         let home = base.join("home");
@@ -59,6 +83,7 @@ impl Env {
             home,
             opts,
             tmp,
+            far_tmp,
         }
     }
 
@@ -115,6 +140,7 @@ impl Env {
             home,
             opts,
             tmp,
+            far_tmp,
         } = self;
         drop(node);
         let (node, report) = Node::open_with(&data, opts.clone()).unwrap();
@@ -127,9 +153,15 @@ impl Env {
                 home,
                 opts,
                 tmp,
+                far_tmp,
             },
             report,
         )
+    }
+
+    /// Whether Galamay's trash is on another volume than the scope.
+    pub fn trash_on_other_volume(&self) -> bool {
+        self.far_tmp.is_some()
     }
 
     pub fn base(&self) -> PathBuf {

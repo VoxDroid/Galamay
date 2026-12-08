@@ -328,11 +328,30 @@ fn attack_link_loop_inside_a_folder_is_moved_as_a_link_not_followed() {
         &[req("c1", "fs.delete", json!({"path": e.p("d/loop")}))],
     );
     assert_eq!(p[0].verdict, Verdict::Blocked);
+    if e.trash_on_other_volume() {
+        // Section 7 item 9: a delete that crosses volumes fails for a folder
+        // holding a link, and changes nothing.
+        assert_link_folder_delete_across_volumes_changes_nothing(&e, "d");
+        return;
+    }
     e.ok1("t", "fs.delete", json!({"path": e.p("d")}));
     assert_eq!(fs::read_to_string(e.sp("keep.txt")).unwrap(), "keep");
     let r = e.node.undo("t", None).unwrap();
     assert_eq!(r.restored, 1, "{r:?}");
     assert!(e.sp("d/loop/keep.txt").exists());
+}
+
+fn assert_link_folder_delete_across_volumes_changes_nothing(e: &Env, dir: &str) {
+    let before = snapshot(&e.scope);
+    let o = e.run1("tx", "fs.delete", json!({"path": e.p(dir)}));
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(
+        o.body.contains("cannot carry to another drive"),
+        "{}",
+        o.body
+    );
+    assert_eq!(snapshot(&e.scope), before);
+    assert!(snapshot(&e.data.join("trash")).is_empty());
 }
 
 /// Section 7 item 9: every call that would delete, move, overwrite or copy
@@ -439,12 +458,16 @@ fn attack_a_junction_inside_a_folder_is_moved_as_a_link_on_delete_move_and_undo(
     let before = snapshot(&e.scope);
     let is_link = |p: &Path| fs::symlink_metadata(p).unwrap().file_type().is_symlink();
 
-    e.ok1("t", "fs.delete", json!({"path": e.p("d")}));
-    assert!(!e.sp("d").exists());
-    assert_outside_intact(&e);
-    let r = e.node.undo("t", None).unwrap();
-    assert_eq!(r.restored, 1, "{r:?}");
-    assert_eq!(snapshot(&e.scope), before);
+    if e.trash_on_other_volume() {
+        assert_link_folder_delete_across_volumes_changes_nothing(&e, "d");
+    } else {
+        e.ok1("t", "fs.delete", json!({"path": e.p("d")}));
+        assert!(!e.sp("d").exists());
+        assert_outside_intact(&e);
+        let r = e.node.undo("t", None).unwrap();
+        assert_eq!(r.restored, 1, "{r:?}");
+        assert_eq!(snapshot(&e.scope), before);
+    }
     assert!(is_link(&e.sp("d/door")));
     assert_outside_intact(&e);
 
