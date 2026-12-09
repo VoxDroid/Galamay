@@ -16,7 +16,11 @@ provider's own privacy terms apply to it. It is:
   Galamay is, the tools, and the paths of the folders you granted.
 - **Results**, after each batch of tool calls: what the calls returned. That
   includes folder listings (names, sizes and times), the content of files
-  the AI asked to read, and error messages that name paths.
+  the AI asked to read, and error messages that name paths. When you turn
+  on commands for a folder, results also carry what the AI's commands wrote
+  (their output), a line with your computer's local time and time zone
+  offset (a setting in the desktop app can leave it out), and short news of
+  the AI's processes in that chat.
 
 In this text your home folder is written as `~`: `C:\Users\you\Documents`
 goes out as `~/Documents`, so the provider is not told your account name
@@ -31,6 +35,12 @@ Galamay reads and sends only what the AI asks for, and only inside the
 folders you granted, with keys, credentials and browser profiles blocked (see
 [SECURITY.md](SECURITY.md)). Still, grant only folders whose contents you
 are willing to share with the provider.
+
+Commands are different: a command you approve runs with your rights and is
+not limited to the granted folders. It can read any file you can and send
+it over the network, and what it prints goes to the provider in the results.
+Commands are off until you turn them on for a folder, and each one asks for
+your approval (except in Bypass mode).
 
 On the chat page the extension shows a small chip with one word of state. It
 never puts file names or file content into the page other than as the typed
@@ -52,6 +62,9 @@ the desktop app (or the folder given with `--data-dir=` or
 | What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
 | The approval mode (Manual, Accept edits or Auto; Bypass is never kept) | `engine-mode.json` in the data folder | So Galamay starts in the mode you chose, changed in the desktop app's Settings |
 | When you turn on "Start Galamay when you sign in to Windows": the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
+| For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |
+| Everything each command wrote (its output), with the command line and folder at the top | `processes` in the data folder, one log per process | So you and the AI can read the output; deleted 7 days after it was last written (or kept until you clear it, as you choose in the desktop app), at most 2 GiB and 500 files in all, and "Clear now" deletes the logs of every process not running |
+| The process settings: what happens to background processes when Galamay quits, whether results carry the local time, how long logs are kept, and the longest wait of a command | `process-settings.json` in the data folder | Your settings, changed in the desktop app |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |
 | The side panel's settings: where Galamay works (every chat, only when you ask, or off), the chat sites (by name) it is off on, and whether Galamay's text is collapsed in the chat | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
 | The chats you chose with "Use Galamay in this chat", as the chat site's id for each chat (at most 500) | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |

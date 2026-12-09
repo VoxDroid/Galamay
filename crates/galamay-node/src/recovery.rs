@@ -179,6 +179,10 @@ impl Inner {
         let done = |rec: OpRecord, note: &str| (StepStatus::Done, rec, note.to_string());
         let failed = |rec: OpRecord, note: &str| (StepStatus::Failed, rec, note.to_string());
         match &row.record {
+            OpRecord::Run { .. } => failed(
+                rec,
+                "Galamay stopped before this command started, so it did not run.",
+            ),
             OpRecord::Mkdir { path, created } => {
                 let present: Vec<String> = created
                     .iter()
@@ -343,6 +347,7 @@ impl Inner {
         const FINISHED: &str =
             "Undo was interrupted after it had reversed this step; it counts as undone.";
         match &row.record {
+            OpRecord::Run { .. } => done("A command is never undone."),
             OpRecord::Mkdir { created, .. } => {
                 if created.iter().any(|d| exists(Path::new(d))) {
                     done(

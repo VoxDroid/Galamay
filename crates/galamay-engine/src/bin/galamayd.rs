@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use galamay_engine::{
-    Access, ApprovalMode, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, Remember,
+    Access, ApprovalMode, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent,
+    ProcessSettings, Remember,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -76,6 +77,41 @@ enum Cmd {
     WouldRunWithoutAsking {
         mode: ApprovalMode,
     },
+    /// Switches commands on or off for a granted read and write folder.
+    SetCommands {
+        path: String,
+        on: bool,
+    },
+    /// The AI's processes.
+    Processes,
+    /// Lines of a process's output from line `from`.
+    ProcessOutput {
+        id: String,
+        #[serde(default)]
+        from: Option<u64>,
+        #[serde(default)]
+        max: Option<u64>,
+    },
+    StopProcess {
+        id: String,
+    },
+    MoreTime {
+        id: String,
+        secs: u64,
+    },
+    ToBackground {
+        id: String,
+    },
+    SetProcessLimit {
+        id: String,
+        #[serde(default)]
+        secs: Option<u64>,
+    },
+    ProcessSettings,
+    SetProcessSettings {
+        settings: ProcessSettings,
+    },
+    ClearProcessLogs,
     Shutdown,
 }
 
@@ -365,6 +401,25 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
         Cmd::WouldRunWithoutAsking { mode } => {
             engine.would_run_without_asking(mode).await.map(|n| to_json(&n))
         }
+        Cmd::SetCommands { path, on } => engine.set_commands(&path, on).await.map(|s| to_json(&s)),
+        Cmd::Processes => engine.processes().await.map(|v| to_json(&v)),
+        Cmd::ProcessOutput { id, from, max } => engine
+            .process_output(&id, from.unwrap_or(1), max.unwrap_or(500))
+            .await
+            .map(|p| to_json(&p)),
+        Cmd::StopProcess { id } => engine.stop_process(&id).await.map(|()| Value::Null),
+        Cmd::MoreTime { id, secs } => engine.more_time(&id, secs).await.map(|()| Value::Null),
+        Cmd::ToBackground { id } => engine.to_background(&id).await.map(|()| Value::Null),
+        Cmd::SetProcessLimit { id, secs } => engine
+            .set_process_limit(&id, secs)
+            .await
+            .map(|()| Value::Null),
+        Cmd::ProcessSettings => Ok(to_json(&engine.process_settings())),
+        Cmd::SetProcessSettings { settings } => engine
+            .set_process_settings(settings)
+            .await
+            .map(|s| to_json(&s)),
+        Cmd::ClearProcessLogs => engine.clear_process_logs().await.map(|n| to_json(&n)),
         Cmd::Shutdown => Ok(Value::Null),
     };
     match result {

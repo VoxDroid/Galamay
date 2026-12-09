@@ -1,0 +1,28 @@
+{
+  "v": 3,
+  "type": "approval",
+  "id": "e9",
+  "tab": 1742,
+  "task": "t1",
+  "calls": [
+    {
+      "call_id": "c1",
+      "tool": "proc.run",
+      "summary": "Run npm.cmd run dev in the background in C:/Users/me/Projects/site",
+      "risk": "run",
+      "reversible": false,
+      "reason": "Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay. Running one needs your approval every time.",
+      "effects": [{ "op": "run", "path": "C:/Users/me/Projects/site" }],
+      "preview": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "command": {
+        "program": "C:/Program Files/nodejs/npm.cmd",
+        "args": ["run", "dev"],
+        "line": "C:\\WINDOWS\\system32\\cmd.exe /e:ON /v:OFF /d /c \"\"C:\\Program Files\\nodejs\\npm.cmd\" run dev\"",
+        "background": true,
+        "wait_secs": 5,
+        "at_limit": "background",
+        "limit_secs": 3600
+      }
+    }
+  ]
+}

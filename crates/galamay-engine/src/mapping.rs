@@ -6,7 +6,7 @@ use galamay_node::{
 };
 use galamay_protocol::auth;
 use galamay_protocol::parse::Call;
-use galamay_protocol::text::{ResultStatus, ToolResult, results_message};
+use galamay_protocol::text::{ResultStatus, ToolResult, results_message_with};
 use galamay_protocol::wire::{
     ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp,
     FolderContents, MAX_CARD_PATH_CHARS, MAX_CARD_PATHS, Risk,
@@ -44,6 +44,7 @@ pub(crate) fn risk(kind: Option<Kind>) -> Option<Risk> {
         Kind::Write => Some(Risk::Write),
         Kind::Overwrite => Some(Risk::Overwrite),
         Kind::Delete => Some(Risk::Delete),
+        Kind::Run => Some(Risk::Run),
         Kind::Read => None,
     }
 }
@@ -62,6 +63,7 @@ pub(crate) fn effect(e: &NodeEffect) -> Option<Effect> {
         "copy" => (EffectOp::Copy, true),
         "move" => (EffectOp::Move, true),
         "delete" => (EffectOp::Delete, false),
+        "run" => (EffectOp::Run, false),
         _ => return None,
     };
     if two {
@@ -131,6 +133,7 @@ pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
         preview: Bytes32::new([0; 32]),
         contents: p.contents.as_ref().map(contents),
         content: p.content.clone(),
+        command: p.command.clone(),
     };
     // Within the limits every approval frame is sized from (section 3,
     // "Frame size"); a preview beyond them is not offered.
@@ -153,7 +156,7 @@ pub(crate) fn plan_status(v: Verdict) -> CardStatus {
 /// The card status for an outcome.
 pub(crate) fn outcome_status(s: Status) -> CardStatus {
     match s {
-        Status::Ok => CardStatus::Done,
+        Status::Ok | Status::Running => CardStatus::Done,
         Status::Error => CardStatus::Failed,
         Status::Skipped => CardStatus::Skipped,
         Status::Denied => CardStatus::Denied,
@@ -169,6 +172,7 @@ pub(crate) fn result_status(s: Status) -> ResultStatus {
         Status::Denied => ResultStatus::Denied,
         Status::Blocked => ResultStatus::Blocked,
         Status::Skipped => ResultStatus::Skipped,
+        Status::Running => ResultStatus::Running,
     }
 }
 
@@ -270,7 +274,11 @@ pub(crate) fn apply_outcome(card: &mut Card, o: &Outcome) {
 
 /// The results message of section 5 for a batch.
 /// `home`: the home folder to write as `~` in the bodies, if any.
-pub(crate) fn results_text(outcomes: &[Outcome], home: Option<&std::path::Path>) -> String {
+pub(crate) fn results_text(
+    outcomes: &[Outcome],
+    home: Option<&std::path::Path>,
+    (preamble, processes): (&str, &str),
+) -> String {
     let bodies: Vec<std::borrow::Cow<'_, str>> = outcomes
         .iter()
         .map(|o| match home {
@@ -294,7 +302,11 @@ pub(crate) fn results_text(outcomes: &[Outcome], home: Option<&std::path::Path>)
             more_hint: None,
         })
         .collect();
-    results_message(&blocks)
+    let processes = match home {
+        Some(h) => galamay_node::home_as_tilde(processes, h),
+        None => processes.to_owned(),
+    };
+    results_message_with(&blocks, preamble, &processes)
 }
 
 #[cfg(test)]
@@ -317,6 +329,7 @@ mod tests {
             moves_folder: false,
             auto_run: None,
             content: None,
+            command: None,
         }
     }
 

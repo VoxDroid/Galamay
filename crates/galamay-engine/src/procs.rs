@@ -1,0 +1,2599 @@
+//! Processes the AI starts with `proc.run` (section 6, "Commands"): starting
+//! them in a job object, their output and log files, waits, stops, and what
+//! the AI, the side panel and the desktop app see of them.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+use galamay_node::{Node, OpenRun, ReadForm, RunEnd, RunStart};
+use galamay_protocol::wire::{MAX_PROCESS_ENTRIES, ProcessEntry, TabId};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+
+use crate::core::JobMsg;
+use crate::events::EngineEvent;
+use crate::shared::Shared;
+
+/// The file the process settings are kept in, in the data folder.
+pub const PROCESS_SETTINGS_FILE: &str = "process-settings.json";
+/// The folder of the process logs, in the data folder.
+pub const PROCESS_LOG_FOLDER: &str = "processes";
+
+/// Default longest wait of a command in the foreground, in seconds.
+pub const DEFAULT_MAX_WAIT_SECS: u64 = 600;
+/// Default wait of a command in the foreground, in seconds.
+const FOREGROUND_WAIT: u64 = 120;
+/// Default first wait of a command started in the background, in seconds.
+const BACKGROUND_WAIT: u64 = 5;
+/// Most processes running at once.
+pub const MAX_RUNNING: usize = 8;
+/// Most background processes running at once in one chat.
+pub const MAX_BACKGROUND_PER_CHAT: usize = 4;
+/// Ended processes kept in memory.
+const KEEP_ENDED: usize = 32;
+/// Output after which a command is stopped, in bytes.
+const OUTPUT_CAP: u64 = 256 * 1024 * 1024;
+/// A line is written out after this long without a line break.
+const PARTIAL_AFTER: Duration = Duration::from_secs(2);
+/// A longer line is split.
+const LINE_SPLIT: usize = 8_000;
+/// Output kept in memory per process: the start and the end.
+const HEAD_CHARS: usize = 16 * 1024;
+const TAIL_CHARS: usize = 512 * 1024;
+/// Log segments: size, and how many are kept per process.
+const SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
+const SEGMENTS_KEPT: usize = 4;
+/// All logs together, and how many files, at most.
+const LOGS_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const LOGS_MAX_FILES: usize = 500;
+/// One index point per this many log lines.
+const INDEX_EVERY: u64 = 256;
+/// Leftovers in a job are ended this long after its first process exits.
+const LEFTOVER_GRACE: Duration = Duration::from_secs(2);
+/// The excerpt of a command's output in its `proc.run` result.
+const EXCERPT_HEAD: usize = 2_000;
+const EXCERPT_TAIL: usize = 5_000;
+/// Most characters of the lines one `proc.read` returns.
+const READ_CHARS_NEW: usize = 6_000;
+const READ_CHARS: usize = 7_000;
+/// Most bytes of a log one search reads.
+const SEARCH_BYTES: u64 = 64 * 1024 * 1024;
+/// Most matches one search returns.
+const SEARCH_MATCHES: usize = 200;
+
+/// What happens to the AI's background processes when Galamay quits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnQuit {
+    /// They are stopped (the default). A crash ends them too.
+    #[default]
+    Stop,
+    /// Background processes started while this is set keep running; their
+    /// output goes straight to their log files. Galamay cannot stop them
+    /// after it quit or crashed.
+    LeaveRunning,
+}
+
+/// When results tell the AI the local time and time zone offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalTime {
+    /// While commands are on for some folder (the default).
+    #[default]
+    WhileCommandsOn,
+    /// Never.
+    Off,
+}
+
+/// How long process logs are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogRetention {
+    /// 7 days after they were last written (the default).
+    #[default]
+    SevenDays,
+    /// Until cleared; the size caps still apply.
+    Forever,
+}
+
+/// The process settings the desktop app changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessSettings {
+    /// What happens to background processes when Galamay quits.
+    #[serde(default)]
+    pub on_quit: OnQuit,
+    /// When results carry the local time.
+    #[serde(default)]
+    pub local_time: LocalTime,
+    /// How long logs are kept.
+    #[serde(default)]
+    pub log_retention: LogRetention,
+    /// The longest wait a command in the foreground may ask for, in seconds
+    /// (60 to 3,600).
+    #[serde(default = "default_max_wait")]
+    pub max_wait_secs: u64,
+}
+
+fn default_max_wait() -> u64 {
+    DEFAULT_MAX_WAIT_SECS
+}
+
+impl Default for ProcessSettings {
+    fn default() -> Self {
+        Self {
+            on_quit: OnQuit::Stop,
+            local_time: LocalTime::WhileCommandsOn,
+            log_retention: LogRetention::SevenDays,
+            max_wait_secs: DEFAULT_MAX_WAIT_SECS,
+        }
+    }
+}
+
+/// One process, as the desktop app's Processes view shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    /// `p3`; empty for a process of an earlier run of Galamay.
+    pub id: String,
+    /// The chat it belongs to.
+    pub chat: String,
+    /// The tab that started it.
+    pub tab: Option<TabId>,
+    /// The task that started it.
+    pub task: String,
+    /// Its journal step.
+    pub step: u32,
+    /// The card of its call.
+    pub card_id: String,
+    /// The program, resolved.
+    pub program: String,
+    /// The arguments.
+    pub args: Vec<String>,
+    /// The command line.
+    pub line: String,
+    /// The working folder.
+    pub cwd: String,
+    /// Whether it runs in the background.
+    pub background: bool,
+    /// Whether it still runs.
+    pub running: bool,
+    /// Its state in plain words.
+    pub state: String,
+    /// Its exit code, once it exited by itself.
+    pub exit_code: Option<i64>,
+    /// When it started, in milliseconds since 1970.
+    pub started_at: i64,
+    /// How long it has run or ran, in milliseconds.
+    pub running_ms: u64,
+    /// Milliseconds since its last output.
+    pub last_output_ms_ago: Option<u64>,
+    /// Milliseconds left before its time limit.
+    pub limit_left_ms: Option<u64>,
+    /// Who stopped it: `ai`, `user`, `limit` or `galamay`.
+    pub stopped_by: Option<String>,
+    /// Output lines and bytes so far.
+    pub output_lines: u64,
+    /// Output bytes so far.
+    pub output_bytes: u64,
+    /// Its log file.
+    pub log: Option<String>,
+    /// Why its log stopped, when it did.
+    pub log_problem: Option<String>,
+    /// Its process id on this computer.
+    pub pid: Option<u32>,
+    /// Whether it keeps running when Galamay quits.
+    pub detached: bool,
+    /// True for a process of an earlier run of Galamay, listed from the
+    /// journal.
+    pub earlier: bool,
+}
+
+/// Lines of a process's output, for the desktop app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputPage {
+    /// The first line returned.
+    pub from: u64,
+    /// The last line returned; `from - 1` when none.
+    pub to: u64,
+    /// The lines, each `<n> <o|e> <seconds>| <text>`.
+    pub lines: Vec<String>,
+    /// Lines in all so far.
+    pub total: u64,
+    /// When lines before `from` are gone, why.
+    pub gap: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Output lines
+
+/// One line of output: its number, stream, time since start in tenths of a
+/// second, its text (escaped), and whether it goes on in the next entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    n: u64,
+    err: bool,
+    tenths: u64,
+    text: String,
+    cont: bool,
+}
+
+impl Entry {
+    fn marker(&self) -> &'static str {
+        match (self.err, self.cont) {
+            (false, false) => "o",
+            (false, true) => "o+",
+            (true, false) => "e",
+            (true, true) => "e+",
+        }
+    }
+
+    fn time(&self) -> String {
+        format!("{}.{}", self.tenths / 10, self.tenths % 10)
+    }
+
+    /// As the log file writes it.
+    fn log_line(&self) -> String {
+        format!("{} {}| {}\n", self.marker(), self.time(), self.text)
+    }
+
+    /// As `proc.read` and the app show it.
+    fn shown(&self) -> String {
+        format!(
+            "{} {} {}| {}",
+            self.n,
+            self.marker(),
+            self.time(),
+            self.text
+        )
+    }
+
+    fn parse(n: u64, line: &str) -> Option<Entry> {
+        let (head, text) = line.split_once("| ")?;
+        let (marker, time) = head.split_once(' ')?;
+        let (secs, tenth) = time.split_once('.')?;
+        let tenths = secs.parse::<u64>().ok()? * 10 + tenth.parse::<u64>().ok()?;
+        let (err, cont) = match marker {
+            "o" => (false, false),
+            "o+" => (false, true),
+            "e" => (true, false),
+            "e+" => (true, true),
+            _ => return None,
+        };
+        Some(Entry {
+            n,
+            err,
+            tenths,
+            text: text.trim_end_matches(['\n', '\r']).to_string(),
+            cont,
+        })
+    }
+}
+
+/// Text as a line shows it: escaped as section 7 item 11 says, tabs kept.
+fn clean(text: &str) -> String {
+    text.split('\t')
+        .map(galamay_protocol::text::shown)
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Esc {
+    #[default]
+    None,
+    Start,
+    Csi,
+    Osc,
+    OscTail,
+}
+
+/// Turns a byte stream into lines: UTF-8 with U+FFFD for invalid bytes,
+/// terminal escape sequences removed, a lone carriage return keeping only
+/// the text after it, long lines split.
+#[derive(Debug, Default)]
+pub(crate) struct Decoder {
+    pending: Vec<u8>,
+    line: String,
+    len: usize,
+    cr: bool,
+    esc: Esc,
+}
+
+impl Decoder {
+    fn emit(&mut self, cont: bool, out: &mut Vec<(String, bool)>) {
+        out.push((clean(&self.line), cont));
+        self.line.clear();
+        self.len = 0;
+    }
+
+    fn push(&mut self, c: char, out: &mut Vec<(String, bool)>) {
+        match self.esc {
+            Esc::Start => {
+                self.esc = match c {
+                    '[' => Esc::Csi,
+                    ']' => Esc::Osc,
+                    _ => Esc::None,
+                };
+                return;
+            }
+            Esc::Csi => {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    self.esc = Esc::None;
+                }
+                return;
+            }
+            Esc::Osc => {
+                if c == '\u{7}' {
+                    self.esc = Esc::None;
+                } else if c == '\u{1b}' {
+                    self.esc = Esc::OscTail;
+                }
+                return;
+            }
+            Esc::OscTail => {
+                self.esc = Esc::None;
+                return;
+            }
+            Esc::None => {}
+        }
+        if self.cr {
+            self.cr = false;
+            if c == '\n' {
+                self.emit(false, out);
+                return;
+            }
+            self.line.clear();
+            self.len = 0;
+        }
+        match c {
+            '\u{1b}' => self.esc = Esc::Start,
+            '\r' => self.cr = true,
+            '\n' => self.emit(false, out),
+            _ => {
+                self.line.push(c);
+                self.len += 1;
+                if self.len >= LINE_SPLIT {
+                    self.emit(true, out);
+                }
+            }
+        }
+    }
+
+    /// Decodes a chunk; returns the lines it completed.
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        let mut buf = std::mem::take(&mut self.pending);
+        buf.extend_from_slice(bytes);
+        let mut i = 0;
+        while i < buf.len() {
+            match std::str::from_utf8(&buf[i..]) {
+                Ok(s) => {
+                    for c in s.chars() {
+                        self.push(c, &mut out);
+                    }
+                    break;
+                }
+                Err(e) => {
+                    let valid = e.valid_up_to();
+                    if let Ok(s) = std::str::from_utf8(&buf[i..i + valid]) {
+                        for c in s.chars() {
+                            self.push(c, &mut out);
+                        }
+                    }
+                    match e.error_len() {
+                        Some(n) => {
+                            self.push('\u{FFFD}', &mut out);
+                            i += valid + n;
+                        }
+                        None => {
+                            self.pending = buf[i + valid..].to_vec();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a line is waiting for its end.
+    pub(crate) fn has_partial(&self) -> bool {
+        !self.line.is_empty() || !self.pending.is_empty()
+    }
+
+    /// Writes out a line still open: after a pause, or at the end.
+    pub(crate) fn flush(&mut self, at_end: bool) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        if !self.pending.is_empty() {
+            self.pending.clear();
+            self.line.push('\u{FFFD}');
+        }
+        if !self.line.is_empty() {
+            self.emit(!at_end, &mut out);
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Logs
+
+#[derive(Debug)]
+struct Log {
+    base: PathBuf,
+    seg: u32,
+    file: Option<File>,
+    seg_bytes: u64,
+    /// Kept segments: number and first line.
+    segs: VecDeque<(u32, u64)>,
+    /// Points to find a line: line, segment, byte offset.
+    index: Vec<(u64, u32, u64)>,
+    /// Lines up to this one were removed to save space.
+    removed_upto: u64,
+    problem: Option<String>,
+    header: Vec<String>,
+}
+
+impl Log {
+    fn seg_path(base: &Path, seg: u32) -> PathBuf {
+        let name = base
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if seg == 0 {
+            base.with_file_name(format!("{name}.log"))
+        } else {
+            base.with_file_name(format!("{name}.{seg}.log"))
+        }
+    }
+
+    fn create(base: PathBuf, header: Vec<String>) -> Log {
+        let mut log = Log {
+            base,
+            seg: 0,
+            file: None,
+            seg_bytes: 0,
+            segs: VecDeque::new(),
+            index: Vec::new(),
+            removed_upto: 0,
+            problem: None,
+            header,
+        };
+        log.open_segment(1);
+        log
+    }
+
+    fn fail(&mut self, e: &std::io::Error) {
+        self.file = None;
+        self.problem = Some(if e.kind() == std::io::ErrorKind::StorageFull {
+            "Log stopped: the disk is full.".into()
+        } else {
+            format!("Log stopped: {e}.")
+        });
+    }
+
+    fn open_segment(&mut self, first_line: u64) {
+        let path = Log::seg_path(&self.base, self.seg);
+        let opened = OpenOptions::new().create(true).append(true).open(&path);
+        match opened {
+            Ok(mut f) => {
+                let mut head = String::new();
+                for h in &self.header {
+                    head.push_str("# ");
+                    head.push_str(h);
+                    head.push('\n');
+                }
+                if self.seg > 0 {
+                    head.push_str(&format!("# continued, part {}\n", self.seg + 1));
+                }
+                if let Err(e) = f.write_all(head.as_bytes()) {
+                    self.fail(&e);
+                    return;
+                }
+                self.seg_bytes = head.len() as u64;
+                self.file = Some(f);
+                self.segs.push_back((self.seg, first_line));
+                self.index.push((first_line, self.seg, self.seg_bytes));
+            }
+            Err(e) => self.fail(&e),
+        }
+    }
+
+    fn write(&mut self, e: &Entry) {
+        if self.problem.is_some() {
+            return;
+        }
+        if self.seg_bytes >= SEGMENT_BYTES {
+            self.seg += 1;
+            self.open_segment(e.n);
+            while self.segs.len() > SEGMENTS_KEPT {
+                if let Some((old, _)) = self.segs.pop_front() {
+                    let _ = fs::remove_file(Log::seg_path(&self.base, old));
+                    self.index.retain(|(_, s, _)| *s != old);
+                }
+                if let Some((_, first)) = self.segs.front() {
+                    self.removed_upto = first.saturating_sub(1);
+                }
+            }
+            if self.problem.is_some() {
+                return;
+            }
+        } else if e.n % INDEX_EVERY == 0 {
+            self.index.push((e.n, self.seg, self.seg_bytes));
+        }
+        let line = e.log_line();
+        let Some(f) = self.file.as_mut() else {
+            return;
+        };
+        match f.write_all(line.as_bytes()) {
+            Ok(()) => self.seg_bytes += line.len() as u64,
+            Err(err) => self.fail(&err),
+        }
+    }
+
+    fn footer(&mut self, text: &str) {
+        if let Some(f) = self.file.as_mut() {
+            let _ = f.write_all(format!("# ended: {text}\n").as_bytes());
+        }
+        self.file = None;
+    }
+
+    fn path(&self) -> PathBuf {
+        Log::seg_path(&self.base, self.seg)
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        self.segs
+            .iter()
+            .map(|(s, _)| Log::seg_path(&self.base, *s))
+            .collect()
+    }
+
+    /// Reads lines from `from` on, until `keep` says stop. Returns whether
+    /// the log could be read.
+    fn scan(&self, from: u64, mut keep: impl FnMut(Entry, u64) -> bool) -> bool {
+        let Some(&(mut line, mut seg, offset)) =
+            self.index.iter().rev().find(|(l, _, _)| *l <= from)
+        else {
+            return false;
+        };
+        let mut offset = offset;
+        let mut read_bytes = 0u64;
+        loop {
+            let Ok(mut f) = File::open(Log::seg_path(&self.base, seg)) else {
+                return false;
+            };
+            if f.seek(SeekFrom::Start(offset)).is_err() {
+                return false;
+            }
+            let reader = BufReader::new(f);
+            for raw in reader.split(b'\n') {
+                let Ok(raw) = raw else {
+                    return true;
+                };
+                read_bytes += raw.len() as u64 + 1;
+                let text = String::from_utf8_lossy(&raw);
+                if text.starts_with('#') {
+                    continue;
+                }
+                if line >= from {
+                    if let Some(e) = Entry::parse(line, &text) {
+                        if !keep(e, read_bytes) {
+                            return true;
+                        }
+                    }
+                }
+                line += 1;
+            }
+            match self.segs.iter().find(|(s, _)| *s > seg) {
+                Some(&(next, first)) => {
+                    seg = next;
+                    line = first;
+                    offset = 0;
+                }
+                None => return true,
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Processes
+
+#[derive(Debug, Default)]
+struct Output {
+    head: Vec<Entry>,
+    head_chars: usize,
+    tail: VecDeque<Entry>,
+    tail_chars: usize,
+    lines: u64,
+    chars: u64,
+    bytes: u64,
+    last_at: Option<Instant>,
+}
+
+impl Output {
+    fn push(&mut self, e: Entry) {
+        let n = e.text.chars().count() + 1;
+        self.chars += n as u64;
+        if self.head_chars < HEAD_CHARS {
+            self.head_chars += n;
+            self.head.push(e.clone());
+        }
+        self.tail_chars += n;
+        self.tail.push_back(e);
+        while self.tail_chars > TAIL_CHARS && self.tail.len() > 1 {
+            if let Some(old) = self.tail.pop_front() {
+                self.tail_chars -= old.text.chars().count() + 1;
+            }
+        }
+    }
+
+    /// The lines from `from` to `to` that are still in memory.
+    fn range(&self, from: u64, to: u64) -> Vec<Entry> {
+        let first_tail = self.tail.front().map_or(u64::MAX, |e| e.n);
+        let mut out: Vec<Entry> = self
+            .head
+            .iter()
+            .filter(|e| e.n >= from && e.n <= to && e.n < first_tail)
+            .cloned()
+            .collect();
+        out.extend(
+            self.tail
+                .iter()
+                .filter(|e| e.n >= from && e.n <= to)
+                .cloned(),
+        );
+        out
+    }
+}
+
+/// Why a process ended other than by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopBy {
+    Ai,
+    User,
+    Limit,
+    WaitLimit,
+    TooMuch,
+    Galamay,
+    TaskEnded,
+}
+
+impl StopBy {
+    fn who(self) -> &'static str {
+        match self {
+            StopBy::Ai => "ai",
+            StopBy::User => "user",
+            StopBy::Limit | StopBy::WaitLimit | StopBy::TooMuch => "limit",
+            StopBy::Galamay | StopBy::TaskEnded => "galamay",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Kill,
+}
+
+#[derive(Debug)]
+struct Proc {
+    n: u64,
+    id: String,
+    chat: String,
+    tab: TabId,
+    task: String,
+    step: u32,
+    card_id: String,
+    program: PathBuf,
+    args: Vec<String>,
+    line: String,
+    cwd: PathBuf,
+    background: bool,
+    detached: bool,
+    pid: Option<u32>,
+    started: Instant,
+    started_wall: SystemTime,
+    ended: Option<Instant>,
+    exit_code: Option<i64>,
+    could_not_start: Option<String>,
+    stop_by: Option<StopBy>,
+    moved_at_wait: Option<u64>,
+    limit: Option<Instant>,
+    /// For a command in the foreground: when its wait ends, and whether the
+    /// user or a message moved it to the background.
+    deadline: Option<Instant>,
+    to_background: bool,
+    out: Output,
+    log: Option<Log>,
+    /// The last line this chat's AI read with `proc.read`.
+    cursor: u64,
+    /// What the AI last heard of it in process news.
+    news_lines: u64,
+    news_end: bool,
+    control: Option<tokio::sync::mpsc::UnboundedSender<Control>>,
+    streams_open: u32,
+}
+
+impl Proc {
+    fn running(&self) -> bool {
+        self.ended.is_none()
+    }
+
+    fn short_command(&self, max: usize) -> String {
+        let name = self
+            .program
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut s = name;
+        for a in &self.args {
+            s.push(' ');
+            s.push_str(a);
+        }
+        let s = clean(&s.replace(['\n', '\r'], " "));
+        if s.chars().count() > max {
+            let mut cut: String = s.chars().take(max.saturating_sub(1)).collect();
+            cut.push('…');
+            cut
+        } else {
+            s
+        }
+    }
+
+    fn state(&self) -> String {
+        if let Some(why) = &self.could_not_start {
+            return format!("could not start: {why}");
+        }
+        if self.ended.is_none() {
+            return match self.moved_at_wait {
+                Some(s) => format!("running (moved to the background at the wait limit of {s} s)"),
+                None => "running".into(),
+            };
+        }
+        match self.stop_by {
+            Some(StopBy::Ai) => "stopped by you".into(),
+            Some(StopBy::User) => "stopped by the user".into(),
+            Some(StopBy::Limit) => "stopped at its time limit".into(),
+            Some(StopBy::WaitLimit) => "stopped at the end of its wait".into(),
+            Some(StopBy::TooMuch) => "stopped: too much output".into(),
+            Some(StopBy::Galamay) => "ended when Galamay stopped".into(),
+            Some(StopBy::TaskEnded) => "stopped because its task ended".into(),
+            None => match self.exit_code {
+                Some(c) => format!("exited with code {c}"),
+                None => "ended".into(),
+            },
+        }
+    }
+
+    fn ran(&self, now: Instant) -> Duration {
+        self.ended
+            .unwrap_or(now)
+            .saturating_duration_since(self.started)
+    }
+
+    fn succeeded(&self) -> bool {
+        self.ended.is_some() && self.stop_by.is_none() && self.exit_code == Some(0)
+    }
+}
+
+fn secs_text(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 60 {
+        format!("{s} s")
+    } else if s < 3600 {
+        format!("{s} s ({} min {} s)", s / 60, s % 60)
+    } else {
+        format!("{s} s ({} h {} min)", s / 3600, (s % 3600) / 60)
+    }
+}
+
+/// Whether Galamay runs with administrator rights: `whoami` lists the high
+/// or system integrity level. A check that cannot be made counts as yes, so
+/// commands are refused (fail closed).
+pub(crate) fn elevated() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let Some(root) = std::env::var_os("SystemRoot") else {
+            return true;
+        };
+        let whoami = PathBuf::from(root).join("System32").join("whoami.exe");
+        let out = std::process::Command::new(whoami)
+            .args(["/groups", "/fo", "csv", "/nh"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                text.contains("S-1-16-12288") || text.contains("S-1-16-16384")
+            }
+            _ => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// The local time and its offset from UTC, as results show it.
+pub(crate) fn local_time_line() -> String {
+    let z = jiff::Zoned::now();
+    format!(
+        "Local time: {} (UTC{})",
+        z.strftime("%Y-%m-%d %H:%M:%S"),
+        z.strftime("%:z")
+    )
+}
+
+fn local_of(t: SystemTime) -> String {
+    jiff::Timestamp::try_from(t)
+        .map(|ts| {
+            ts.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M:%S %:z")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn wall_ms(t: SystemTime) -> i64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Where a call to `proc.run` comes from.
+#[derive(Debug, Clone)]
+pub(crate) struct RunContext {
+    pub chat: String,
+    pub tab: TabId,
+    pub card_id: String,
+}
+
+/// How the wait for a command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Waited {
+    /// It ended.
+    Ended,
+    /// It still runs, in the background.
+    Running,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    next: u64,
+    procs: BTreeMap<u64, Proc>,
+    earlier: Vec<OpenRun>,
+    settings: ProcessSettings,
+    output_event: Option<Instant>,
+}
+
+struct Inner {
+    state: Mutex<State>,
+    cv: Condvar,
+    shared: Arc<Shared>,
+    node: Arc<Node>,
+    data_dir: PathBuf,
+    dir: PathBuf,
+    run_tag: String,
+    job_tx: Mutex<Option<mpsc::UnboundedSender<JobMsg>>>,
+}
+
+/// The process table (cheap to clone).
+#[derive(Clone)]
+pub(crate) struct Procs {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Procs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Procs").finish_non_exhaustive()
+    }
+}
+
+impl Procs {
+    /// Loads the settings and the commands an earlier run left open, and
+    /// applies log retention. Returns a warning when the settings file
+    /// could not be read.
+    pub(crate) fn open(
+        data_dir: &Path,
+        shared: Arc<Shared>,
+        node: Arc<Node>,
+    ) -> (Procs, Option<String>) {
+        let (settings, warning) = load_settings(data_dir);
+        let _ = node.set_elevated(elevated());
+        let dir = data_dir.join(PROCESS_LOG_FOLDER);
+        let run_tag = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
+        let mut earlier = node.open_runs(7 * 24 * 3600).unwrap_or_default();
+        for o in &mut earlier {
+            if o.state == "ended when Galamay stopped" {
+                let _ = node.run_ended(
+                    &o.task,
+                    o.step,
+                    RunEnd {
+                        state: o.state.clone(),
+                        exit_code: None,
+                        ran_ms: 0,
+                        stopped_by: Some("galamay".into()),
+                        left_running: false,
+                    },
+                );
+            }
+        }
+        let procs = Procs {
+            inner: Arc::new(Inner {
+                state: Mutex::new(State {
+                    next: 0,
+                    procs: BTreeMap::new(),
+                    earlier,
+                    settings,
+                    output_event: None,
+                }),
+                cv: Condvar::new(),
+                shared,
+                node,
+                data_dir: data_dir.to_path_buf(),
+                dir,
+                run_tag,
+                job_tx: Mutex::new(None),
+            }),
+        };
+        procs.sweep_logs();
+        (procs, warning)
+    }
+
+    pub(crate) fn set_job_tx(&self, tx: mpsc::UnboundedSender<JobMsg>) {
+        if let Ok(mut g) = self.inner.job_tx.lock() {
+            *g = Some(tx);
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn changed(&self, p: &Proc) {
+        self.inner.cv.notify_all();
+        let info = Box::new(self.info_of(p, Instant::now()));
+        self.inner.shared.emit(EngineEvent::ProcessChanged { info });
+        if let Ok(g) = self.inner.job_tx.lock() {
+            if let Some(tx) = g.as_ref() {
+                let _ = tx.send(JobMsg::ProcessesChanged {
+                    chat: p.chat.clone(),
+                });
+            }
+        }
+    }
+
+    // ---- settings ---------------------------------------------------------
+
+    pub(crate) fn settings(&self) -> ProcessSettings {
+        self.lock().settings
+    }
+
+    pub(crate) fn set_settings(&self, s: ProcessSettings) -> Result<ProcessSettings, String> {
+        if !(60..=galamay_node::WAIT_MAX).contains(&s.max_wait_secs) {
+            return Err(format!(
+                "The longest wait must be from 60 to {} seconds.",
+                galamay_node::WAIT_MAX
+            ));
+        }
+        let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
+        let path = self.inner.data_dir.join(PROCESS_SETTINGS_FILE);
+        let tmp = self
+            .inner
+            .data_dir
+            .join(format!("{PROCESS_SETTINGS_FILE}.tmp"));
+        fs::write(&tmp, text)
+            .and_then(|()| fs::rename(&tmp, &path))
+            .map_err(|e| format!("The settings could not be saved: {e}"))?;
+        self.lock().settings = s;
+        self.sweep_logs();
+        Ok(s)
+    }
+
+    // ---- starting -----------------------------------------------------------
+
+    /// Starts a command the node approved. Returns its number, or why it
+    /// could not start (the journal row is then marked failed).
+    pub(crate) fn start(&self, run: &RunStart, ctx: &RunContext) -> Result<u64, String> {
+        let detached;
+        let n;
+        let id;
+        {
+            let mut st = self.lock();
+            let running = st.procs.values().filter(|p| p.running()).count();
+            if running >= MAX_RUNNING {
+                return Err(format!(
+                    "{MAX_RUNNING} processes are already running. proc.list shows yours; stop one first."
+                ));
+            }
+            if run.background {
+                let mine = st
+                    .procs
+                    .values()
+                    .filter(|p| p.running() && p.background && p.chat == ctx.chat)
+                    .count();
+                if mine >= MAX_BACKGROUND_PER_CHAT {
+                    return Err(format!(
+                        "{MAX_BACKGROUND_PER_CHAT} background processes of this chat are already running. proc.list shows them; stop one first."
+                    ));
+                }
+            }
+            detached = run.background && st.settings.on_quit == OnQuit::LeaveRunning;
+            st.next += 1;
+            n = st.next;
+            id = format!("p{n}");
+            let now = Instant::now();
+            let header = vec![
+                format!("galamay process {id}"),
+                format!("command: {}", run.line),
+                format!("folder: {}", run.cwd.display()),
+                format!("started: {}", local_of(SystemTime::now())),
+            ];
+            let log = match fs::create_dir_all(&self.inner.dir) {
+                Ok(()) => Some(Log::create(
+                    self.inner.dir.join(format!("{}-{id}", self.inner.run_tag)),
+                    header,
+                )),
+                Err(_) => None,
+            };
+            let limit = run.limit_secs.map(|s| now + Duration::from_secs(s));
+            let max_wait = st.settings.max_wait_secs;
+            let deadline = (!run.background).then(|| {
+                now + Duration::from_secs(run.wait_secs.unwrap_or(FOREGROUND_WAIT).min(max_wait))
+            });
+            st.procs.insert(
+                n,
+                Proc {
+                    n,
+                    id: id.clone(),
+                    chat: ctx.chat.clone(),
+                    tab: ctx.tab,
+                    task: run.task.clone(),
+                    step: run.step,
+                    card_id: ctx.card_id.clone(),
+                    program: run.program.clone(),
+                    args: run.args.clone(),
+                    line: run.line.clone(),
+                    cwd: run.cwd.clone(),
+                    background: run.background,
+                    detached,
+                    pid: None,
+                    started: now,
+                    started_wall: SystemTime::now(),
+                    ended: None,
+                    exit_code: None,
+                    could_not_start: None,
+                    stop_by: None,
+                    moved_at_wait: None,
+                    limit,
+                    deadline,
+                    to_background: false,
+                    out: Output::default(),
+                    log,
+                    cursor: 0,
+                    news_lines: 0,
+                    news_end: false,
+                    control: None,
+                    streams_open: 0,
+                },
+            );
+            Self::evict(&mut st);
+        }
+        match self.spawn(n, run, detached) {
+            Ok(pid) => {
+                let log = {
+                    let mut st = self.lock();
+                    let p = st.procs.get_mut(&n);
+                    p.and_then(|p| {
+                        p.pid = Some(pid);
+                        p.log.as_ref().map(|l| l.path().display().to_string())
+                    })
+                };
+                let _ = self
+                    .inner
+                    .node
+                    .run_started(&run.task, run.step, pid, log, detached);
+                if let Some(p) = self.lock().procs.get(&n) {
+                    let info = Box::new(self.info_of(p, Instant::now()));
+                    self.inner.shared.emit(EngineEvent::ProcessStarted { info });
+                    self.changed(p);
+                }
+                Ok(n)
+            }
+            Err(why) => {
+                let _ = self.inner.node.run_not_started(&run.task, run.step, &why);
+                let mut st = self.lock();
+                if let Some(p) = st.procs.get_mut(&n) {
+                    p.could_not_start = Some(why.clone());
+                    p.ended = Some(Instant::now());
+                    if let Some(l) = p.log.as_mut() {
+                        l.footer(&format!("could not start: {why}"));
+                    }
+                }
+                if let Some(p) = st.procs.get(&n) {
+                    self.changed(p);
+                }
+                Err(why)
+            }
+        }
+    }
+
+    fn evict(st: &mut State) {
+        let ended: Vec<u64> = st
+            .procs
+            .values()
+            .filter(|p| !p.running())
+            .map(|p| p.n)
+            .collect();
+        if ended.len() > KEEP_ENDED {
+            for n in &ended[..ended.len() - KEEP_ENDED] {
+                st.procs.remove(n);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn spawn(&self, _n: u64, _run: &RunStart, _detached: bool) -> Result<u32, String> {
+        Err("Commands run only on Windows in this version of Galamay.".into())
+    }
+
+    #[cfg(windows)]
+    fn spawn(&self, n: u64, run: &RunStart, detached: bool) -> Result<u32, String> {
+        use process_wrap::tokio::{CreationFlags, JobObject, KillOnDrop, TokioCommandWrap};
+        use std::process::Stdio;
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| "Galamay's engine is not running.".to_string())?;
+        let _guard = handle.enter();
+        let raw = if detached {
+            let path = self
+                .inner
+                .dir
+                .join(format!("{}-p{n}.out", self.inner.run_tag));
+            let f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map_err(|e| format!("its output file could not be created ({e})"))?;
+            Some((path, f))
+        } else {
+            None
+        };
+        let mut cmd = TokioCommandWrap::with_new(&run.program, |c| {
+            c.args(&run.args);
+            c.current_dir(&run.cwd);
+            c.stdin(Stdio::null());
+            for (k, _) in std::env::vars_os() {
+                let key = k.to_string_lossy().to_ascii_uppercase();
+                if key.starts_with("GALAMAY_")
+                    || key.starts_with("TAURI_")
+                    || key.starts_with("WEBVIEW2_")
+                {
+                    c.env_remove(&k);
+                }
+            }
+            c.env("NO_COLOR", "1");
+            c.env("GIT_TERMINAL_PROMPT", "0");
+            c.env("GCM_INTERACTIVE", "never");
+            c.env("PYTHONUNBUFFERED", "1");
+        });
+        match &raw {
+            Some((_, f)) => {
+                let out = f
+                    .try_clone()
+                    .map_err(|e| format!("its output file could not be opened ({e})"))?;
+                let err = f
+                    .try_clone()
+                    .map_err(|e| format!("its output file could not be opened ({e})"))?;
+                cmd.command_mut().stdout(Stdio::from(out));
+                cmd.command_mut().stderr(Stdio::from(err));
+            }
+            None => {
+                cmd.command_mut().stdout(Stdio::piped());
+                cmd.command_mut().stderr(Stdio::piped());
+            }
+        }
+        cmd.wrap(CreationFlags(CREATE_NO_WINDOW));
+        cmd.wrap(JobObject);
+        if !detached {
+            cmd.wrap(KillOnDrop);
+        }
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let pid = child.id().unwrap_or(0);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut streams = 0;
+        match raw {
+            Some((path, _)) => {
+                streams = 1;
+                let me = self.clone();
+                handle.spawn(async move { me.tail_file(n, path).await });
+            }
+            None => {
+                if let Some(out) = child.stdout().take() {
+                    streams += 1;
+                    let me = self.clone();
+                    handle.spawn(async move { me.read_stream(n, false, out).await });
+                }
+                if let Some(err) = child.stderr().take() {
+                    streams += 1;
+                    let me = self.clone();
+                    handle.spawn(async move { me.read_stream(n, true, err).await });
+                }
+            }
+        }
+        {
+            let mut st = self.lock();
+            if let Some(p) = st.procs.get_mut(&n) {
+                p.control = Some(tx);
+                p.streams_open = streams;
+            }
+        }
+        let me = self.clone();
+        handle.spawn(async move { me.supervise(n, child, rx).await });
+        Ok(pid)
+    }
+
+    // ---- output -------------------------------------------------------------
+
+    fn add_lines(&self, n: u64, err: bool, lines: Vec<(String, bool)>, bytes: u64) {
+        if lines.is_empty() && bytes == 0 {
+            return;
+        }
+        let mut st = self.lock();
+        let emit_output = {
+            let Some(p) = st.procs.get_mut(&n) else {
+                return;
+            };
+            let now = Instant::now();
+            p.out.bytes += bytes;
+            let tenths = u64::try_from(now.saturating_duration_since(p.started).as_millis() / 100)
+                .unwrap_or(u64::MAX);
+            for (text, cont) in lines {
+                p.out.lines += 1;
+                let e = Entry {
+                    n: p.out.lines,
+                    err,
+                    tenths,
+                    text,
+                    cont,
+                };
+                if let Some(l) = p.log.as_mut() {
+                    l.write(&e);
+                }
+                p.out.push(e);
+                p.out.last_at = Some(now);
+            }
+            if p.out.bytes > OUTPUT_CAP && p.stop_by.is_none() && p.running() {
+                p.stop_by = Some(StopBy::TooMuch);
+                if let Some(c) = &p.control {
+                    let _ = c.send(Control::Kill);
+                }
+            }
+            (p.id.clone(), p.out.lines)
+        };
+        let now = Instant::now();
+        let due = st
+            .output_event
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(250));
+        if due {
+            st.output_event = Some(now);
+        }
+        drop(st);
+        self.inner.cv.notify_all();
+        if due {
+            self.inner.shared.emit(EngineEvent::ProcessOutput {
+                id: emit_output.0,
+                lines: emit_output.1,
+            });
+        }
+    }
+
+    fn stream_closed(&self, n: u64) {
+        let mut st = self.lock();
+        if let Some(p) = st.procs.get_mut(&n) {
+            p.streams_open = p.streams_open.saturating_sub(1);
+        }
+        drop(st);
+        self.inner.cv.notify_all();
+    }
+
+    #[cfg(windows)]
+    async fn read_stream<R: tokio::io::AsyncRead + Unpin>(&self, n: u64, err: bool, mut r: R) {
+        use tokio::io::AsyncReadExt;
+        let mut dec = Decoder::default();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let read = if dec.has_partial() {
+                match tokio::time::timeout(PARTIAL_AFTER, r.read(&mut buf)).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        let lines = dec.flush(false);
+                        self.add_lines(n, err, lines, 0);
+                        continue;
+                    }
+                }
+            } else {
+                r.read(&mut buf).await
+            };
+            match read {
+                Ok(0) | Err(_) => break,
+                Ok(k) => {
+                    let lines = dec.feed(&buf[..k]);
+                    self.add_lines(n, err, lines, k as u64);
+                }
+            }
+        }
+        let lines = dec.flush(true);
+        self.add_lines(n, err, lines, 0);
+        self.stream_closed(n);
+    }
+
+    /// Follows the output file of a process that writes to it directly.
+    #[cfg(windows)]
+    async fn tail_file(&self, n: u64, path: PathBuf) {
+        use std::io::Read;
+        let mut dec = Decoder::default();
+        let mut offset = 0u64;
+        let mut quiet_since = Instant::now();
+        loop {
+            let ended = self.lock().procs.get(&n).is_none_or(|p| !p.running());
+            let mut got = 0usize;
+            if let Ok(mut f) = File::open(&path) {
+                if f.seek(SeekFrom::Start(offset)).is_ok() {
+                    let mut buf = vec![0u8; 256 * 1024];
+                    while let Ok(k) = f.read(&mut buf) {
+                        if k == 0 {
+                            break;
+                        }
+                        offset += k as u64;
+                        got += k;
+                        let lines = dec.feed(&buf[..k]);
+                        self.add_lines(n, false, lines, k as u64);
+                    }
+                }
+            }
+            if got > 0 {
+                quiet_since = Instant::now();
+            } else if dec.has_partial() && quiet_since.elapsed() >= PARTIAL_AFTER {
+                let lines = dec.flush(false);
+                self.add_lines(n, false, lines, 0);
+            }
+            if ended && got == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let lines = dec.flush(true);
+        self.add_lines(n, false, lines, 0);
+        self.stream_closed(n);
+    }
+
+    /// Waits for the process to end, ends what it left in its job, and
+    /// records the end.
+    #[cfg(windows)]
+    async fn supervise(
+        &self,
+        n: u64,
+        mut child: Box<dyn process_wrap::tokio::TokioChildWrapper>,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<Control>,
+    ) {
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        let mut rx_open = true;
+        let status = loop {
+            tokio::select! {
+                s = child.inner_mut().wait() => break s.ok(),
+                c = rx.recv(), if rx_open => {
+                    match c {
+                        Some(_) => {
+                            let _ = child.start_kill();
+                        }
+                        // Galamay quit and left it running.
+                        None => rx_open = false,
+                    }
+                }
+                _ = tick.tick() => {
+                    let kill = {
+                        let mut st = self.lock();
+                        match st.procs.get_mut(&n) {
+                            Some(p) if p.stop_by.is_none() && p.limit.is_some_and(|l| Instant::now() >= l) => {
+                                p.stop_by = Some(StopBy::Limit);
+                                true
+                            }
+                            _ => false,
+                        }
+                    };
+                    if kill {
+                        let _ = child.start_kill();
+                    }
+                }
+            }
+        };
+        let code = status.and_then(|s| s.code()).map(i64::from);
+        // The first process exited: give what it left a moment, then end
+        // everything still in its job, so the output closes.
+        let grace = tokio::time::Instant::now() + LEFTOVER_GRACE;
+        loop {
+            let open = self.lock().procs.get(&n).map_or(0, |p| p.streams_open);
+            if open == 0 || tokio::time::Instant::now() >= grace {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = child.start_kill();
+        let wait_streams = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let open = self.lock().procs.get(&n).map_or(0, |p| p.streams_open);
+            let detached = self.lock().procs.get(&n).is_some_and(|p| p.detached);
+            if open == 0 || detached || tokio::time::Instant::now() >= wait_streams {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        drop(child);
+        self.finish(n, code);
+        // A detached process's file is read to its end once more.
+        let detached = self.lock().procs.get(&n).is_some_and(|p| p.detached);
+        if detached {
+            let until = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let open = self.lock().procs.get(&n).map_or(0, |p| p.streams_open);
+                if open == 0 || tokio::time::Instant::now() >= until {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    fn finish(&self, n: u64, code: Option<i64>) {
+        let (task, step, end, notice) = {
+            let mut st = self.lock();
+            let Some(p) = st.procs.get_mut(&n) else {
+                return;
+            };
+            if p.ended.is_some() {
+                return;
+            }
+            let now = Instant::now();
+            p.ended = Some(now);
+            p.control = None;
+            if p.stop_by.is_none() {
+                p.exit_code = code;
+            }
+            let state = p.state();
+            let ran = p.ran(now);
+            if let Some(l) = p.log.as_mut() {
+                l.footer(&format!("{state} after {:.1} s", ran.as_secs_f64()));
+            }
+            let notice = match p.stop_by {
+                Some(StopBy::Limit) => Some(format!("{} was stopped at its time limit.", p.id)),
+                Some(StopBy::TooMuch) => Some(format!("{} was stopped: too much output.", p.id)),
+                None if p.exit_code != Some(0) => Some(format!("{} {}.", p.id, state)),
+                _ => None,
+            };
+            (
+                p.task.clone(),
+                p.step,
+                RunEnd {
+                    state,
+                    exit_code: p.exit_code,
+                    ran_ms: ms(ran),
+                    stopped_by: p.stop_by.map(|s| s.who().to_string()),
+                    left_running: false,
+                },
+                notice.map(|w| (p.id.clone(), w)),
+            )
+        };
+        let node = self.inner.node.clone();
+        std::thread::spawn(move || {
+            let _ = node.run_ended(&task, step, end);
+        });
+        if let Some((id, what)) = notice {
+            self.inner
+                .shared
+                .emit(EngineEvent::ProcessNotice { id, what });
+        }
+        let st = self.lock();
+        if let Some(p) = st.procs.get(&n) {
+            self.changed(p);
+        }
+    }
+
+    // ---- waiting ----------------------------------------------------------
+
+    /// Waits for a command just started, as `proc.run` says: a command in
+    /// the foreground until it ends or its wait is over, one started in the
+    /// background until a line holds `until`, it ends, or its first wait
+    /// is over. A set `stop` (the task ended) stops it.
+    pub(crate) fn wait_run(
+        &self,
+        n: u64,
+        until: Option<&str>,
+        first_wait: Option<u64>,
+        stop_at_limit: bool,
+        stop: &AtomicBool,
+    ) -> Waited {
+        let start = Instant::now();
+        let mut st = self.lock();
+        let background = st.procs.get(&n).is_some_and(|p| p.background);
+        let bg_deadline = start + Duration::from_secs(first_wait.unwrap_or(BACKGROUND_WAIT));
+        let mut seen = 0u64;
+        let mut stopping_since: Option<Instant> = None;
+        loop {
+            let Some(p) = st.procs.get_mut(&n) else {
+                return Waited::Ended;
+            };
+            if !p.running() {
+                return Waited::Ended;
+            }
+            let now = Instant::now();
+            if stop.load(Ordering::SeqCst) && stopping_since.is_none() {
+                // A background process outlives its task (the user's Stop
+                // and undo stop it on their own); a command waited for in
+                // the foreground ends with the step.
+                if background {
+                    return Waited::Running;
+                }
+                p.stop_by.get_or_insert(StopBy::TaskEnded);
+                if let Some(c) = &p.control {
+                    let _ = c.send(Control::Kill);
+                }
+                stopping_since = Some(now);
+            }
+            if stopping_since
+                .is_some_and(|s| now.saturating_duration_since(s) > Duration::from_secs(10))
+            {
+                return Waited::Ended;
+            }
+            if stopping_since.is_none() {
+                if let Some(text) = until {
+                    let lines = p.out.range(seen + 1, u64::MAX);
+                    if lines.iter().any(|e| e.text.contains(text)) {
+                        if !background {
+                            p.background = true;
+                            p.deadline = None;
+                        }
+                        return Waited::Running;
+                    }
+                    seen = p.out.lines;
+                }
+                if background {
+                    if now >= bg_deadline {
+                        return Waited::Running;
+                    }
+                } else if p.to_background {
+                    p.background = true;
+                    p.deadline = None;
+                    drop(st);
+                    self.notify_changed(n);
+                    return Waited::Running;
+                } else if p.deadline.is_some_and(|d| now >= d) {
+                    let waited = now.saturating_duration_since(p.started).as_secs();
+                    if stop_at_limit {
+                        p.stop_by = Some(StopBy::WaitLimit);
+                        if let Some(c) = &p.control {
+                            let _ = c.send(Control::Kill);
+                        }
+                        stopping_since = Some(now);
+                    } else {
+                        p.background = true;
+                        p.deadline = None;
+                        p.moved_at_wait = Some(waited);
+                        drop(st);
+                        self.notify_changed(n);
+                        return Waited::Running;
+                    }
+                }
+            }
+            st = self
+                .inner
+                .cv
+                .wait_timeout(st, Duration::from_millis(200))
+                .map(|(g, _)| g)
+                .unwrap_or_else(|e| e.into_inner().0);
+        }
+    }
+
+    fn notify_changed(&self, n: u64) {
+        let st = self.lock();
+        if let Some(p) = st.procs.get(&n) {
+            self.changed(p);
+        }
+    }
+
+    /// The `proc.run` result for a command, after its wait.
+    pub(crate) fn run_result(&self, n: u64, home: Option<&Path>) -> (bool, String) {
+        let st = self.lock();
+        let Some(p) = st.procs.get(&n) else {
+            return (false, "The process is no longer known.".into());
+        };
+        let now = Instant::now();
+        let mut body = self.timer_lines(p, now, home);
+        let total = p.out.chars;
+        let mut text = String::new();
+        let head: Vec<&Entry> = p.out.head.iter().collect();
+        let tail: Vec<&Entry> = p.out.tail.iter().collect();
+        let mut first = String::new();
+        let mut first_last = 0u64;
+        for e in &head {
+            if first.chars().count() + e.text.chars().count() + 1 > EXCERPT_HEAD {
+                break;
+            }
+            first.push_str(&e.text);
+            first.push('\n');
+            first_last = e.n;
+        }
+        let mut last: Vec<&str> = Vec::new();
+        let mut last_chars = 0usize;
+        let mut last_first = u64::MAX;
+        for e in tail.iter().rev() {
+            if e.n <= first_last {
+                break;
+            }
+            let k = e.text.chars().count() + 1;
+            if last_chars + k > EXCERPT_TAIL {
+                break;
+            }
+            last_chars += k;
+            last.push(&e.text);
+            last_first = e.n;
+        }
+        last.reverse();
+        text.push_str(&first);
+        let left_out = p
+            .out
+            .lines
+            .saturating_sub(first_last)
+            .saturating_sub(last.len() as u64);
+        if left_out > 0 && last_first != u64::MAX {
+            text.push_str(&format!(
+                "… {left_out} lines left out; proc.read {} reads them …\n",
+                p.id
+            ));
+        } else if left_out > 0 {
+            text.push_str(&format!(
+                "… {left_out} more lines; proc.read {} reads them …\n",
+                p.id
+            ));
+        }
+        for l in last {
+            text.push_str(l);
+            text.push('\n');
+        }
+        body.push_str(&format!(
+            "output: {} characters in {} lines{}\n\n",
+            thousands(total),
+            thousands(p.out.lines),
+            if p.out.lines > 0 {
+                format!(", log lines 1 to {} (proc.read {})", p.out.lines, p.id)
+            } else {
+                String::new()
+            }
+        ));
+        body.push_str(&text);
+        (p.succeeded(), cut_body(body))
+    }
+
+    fn timer_lines(&self, p: &Proc, now: Instant, home: Option<&Path>) -> String {
+        let folder = p.cwd.display().to_string().replace('\\', "/");
+        let folder = match home {
+            Some(h) => galamay_node::home_as_tilde(&folder, h),
+            None => folder,
+        };
+        let mut s = format!(
+            "process: {}\ncommand: {}\nfolder: {}\nstate: {}\nstarted: {} local time\n",
+            p.id,
+            p.short_command(300),
+            clean(&folder),
+            p.state(),
+            local_of(p.started_wall),
+        );
+        let ran = p.ran(now);
+        if p.running() {
+            s.push_str(&format!("running for: {}\n", secs_text(ran)));
+        } else {
+            s.push_str(&format!("ran for: {}\n", secs_text(ran)));
+        }
+        match p.out.last_at {
+            Some(t) => s.push_str(&format!(
+                "last output: {} ago\n",
+                secs_text(now.saturating_duration_since(t))
+            )),
+            None => s.push_str("last output: no output yet\n"),
+        }
+        match p.limit {
+            Some(l) if p.running() => s.push_str(&format!(
+                "time limit: {} left\n",
+                secs_text(l.saturating_duration_since(now))
+            )),
+            _ => s.push_str("time limit: none\n"),
+        }
+        if let Some(problem) = p.log.as_ref().and_then(|l| l.problem.as_ref()) {
+            s.push_str(&format!("log: {problem}\n"));
+        }
+        s
+    }
+
+    // ---- the AI's calls ---------------------------------------------------
+
+    fn find<'a>(st: &'a mut State, id: &str, chat: &str) -> Result<&'a mut Proc, String> {
+        let restarted = !st.earlier.is_empty();
+        match st.procs.values_mut().find(|p| p.id == id) {
+            Some(p) if p.chat == chat => Ok(p),
+            Some(_) => Err(format!(
+                "{id} is not a process of this chat. proc.list shows yours."
+            )),
+            None => Err(if restarted {
+                format!(
+                    "No process {id} in this chat. Galamay restarted since processes of earlier runs were started; proc.list shows what is known."
+                )
+            } else {
+                format!("No process {id} in this chat. proc.list shows yours.")
+            }),
+        }
+    }
+
+    /// `proc.stop`.
+    pub(crate) fn ai_stop(
+        &self,
+        id: &str,
+        chat: &str,
+        home: Option<&Path>,
+    ) -> Result<String, String> {
+        let n = {
+            let mut st = self.lock();
+            let p = Self::find(&mut st, id, chat)?;
+            if p.running() {
+                p.stop_by.get_or_insert(StopBy::Ai);
+                if let Some(c) = &p.control {
+                    let _ = c.send(Control::Kill);
+                }
+            }
+            p.n
+        };
+        self.wait_ended(n, Duration::from_secs(5));
+        let st = self.lock();
+        let p = st
+            .procs
+            .get(&n)
+            .ok_or_else(|| "The process is no longer known.".to_string())?;
+        Ok(cut_body(self.timer_lines(p, Instant::now(), home)))
+    }
+
+    fn wait_ended(&self, n: u64, max: Duration) {
+        let until = Instant::now() + max;
+        let mut st = self.lock();
+        while st.procs.get(&n).is_some_and(Proc::running) && Instant::now() < until {
+            st = self
+                .inner
+                .cv
+                .wait_timeout(st, Duration::from_millis(100))
+                .map(|(g, _)| g)
+                .unwrap_or_else(|e| e.into_inner().0);
+        }
+    }
+
+    /// `proc.list`.
+    pub(crate) fn ai_list(&self, chat: &str, home: Option<&Path>) -> String {
+        let st = self.lock();
+        let now = Instant::now();
+        let mut mine: Vec<&Proc> = st.procs.values().filter(|p| p.chat == chat).collect();
+        mine.sort_by_key(|p| (!p.running(), std::cmp::Reverse(p.n)));
+        let mut out = String::new();
+        if mine.is_empty() {
+            out.push_str("No processes in this chat.\n");
+        }
+        let mut ended = 0;
+        for p in mine {
+            if !p.running() {
+                ended += 1;
+                if ended > 8 {
+                    continue;
+                }
+            }
+            out.push_str(&self.timer_lines(p, now, home));
+            out.push_str(&format!(
+                "output: {} lines, {} not read yet\n\n",
+                thousands(p.out.lines),
+                thousands(p.out.lines.saturating_sub(p.cursor))
+            ));
+        }
+        if !st.earlier.is_empty() {
+            out.push_str(&format!(
+                "{} commands of earlier runs of Galamay are listed in the Galamay app.\n",
+                st.earlier.len()
+            ));
+        }
+        cut_body(out)
+    }
+
+    /// `proc.read`. Returns the body and whether it returned output.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ai_read(
+        &self,
+        id: &str,
+        chat: &str,
+        form: &ReadForm,
+        wait_secs: u64,
+        until: Option<&str>,
+        stop: &AtomicBool,
+        home: Option<&Path>,
+    ) -> Result<(String, bool), String> {
+        let n = {
+            let mut st = self.lock();
+            Self::find(&mut st, id, chat)?.n
+        };
+        if wait_secs > 0 {
+            let max = self.settings().max_wait_secs;
+            let until_at = Instant::now() + Duration::from_secs(wait_secs.min(max));
+            let mut st = self.lock();
+            while let Some(p) = st.procs.get(&n) {
+                if !p.running() || stop.load(Ordering::SeqCst) || Instant::now() >= until_at {
+                    break;
+                }
+                let new = p.out.range(p.cursor + 1, u64::MAX);
+                let hit = match until {
+                    Some(t) => new.iter().any(|e| e.text.contains(t)),
+                    None => !new.is_empty(),
+                };
+                if hit {
+                    break;
+                }
+                st = self
+                    .inner
+                    .cv
+                    .wait_timeout(st, Duration::from_millis(200))
+                    .map(|(g, _)| g)
+                    .unwrap_or_else(|e| e.into_inner().0);
+            }
+        }
+        let mut st = self.lock();
+        let p = st
+            .procs
+            .get_mut(&n)
+            .ok_or_else(|| "The process is no longer known.".to_string())?;
+        let now = Instant::now();
+        let mut body = self.timer_lines(p, now, home);
+        let total = p.out.lines;
+        let (from, count, budget, moves) = match form {
+            ReadForm::New => (
+                p.cursor + 1,
+                galamay_node::PROC_READ_LINES_MAX,
+                READ_CHARS_NEW,
+                true,
+            ),
+            ReadForm::Tail(k) => (
+                total.saturating_sub(*k).saturating_add(1).max(1),
+                *k,
+                READ_CHARS,
+                true,
+            ),
+            ReadForm::Range { line, lines } => (*line, *lines, READ_CHARS, false),
+            ReadForm::Search { .. } => (0, 0, READ_CHARS, false),
+        };
+        let mut lines: Vec<String> = Vec::new();
+        let mut used = 0usize;
+        let mut last = from.saturating_sub(1);
+        let mut gap = None;
+        if let ReadForm::Search {
+            text,
+            ignore_case,
+            line,
+        } = form
+        {
+            let needle = if *ignore_case {
+                text.to_lowercase()
+            } else {
+                text.clone()
+            };
+            let mut next = None;
+            let mut scanned_to = *line;
+            let mut visit = |e: Entry, read: u64| -> bool {
+                scanned_to = e.n;
+                let hay = if *ignore_case {
+                    e.text.to_lowercase()
+                } else {
+                    e.text.clone()
+                };
+                if hay.contains(&needle) {
+                    let s = e.shown();
+                    if lines.len() >= SEARCH_MATCHES || used + s.chars().count() + 1 > READ_CHARS {
+                        next = Some(e.n);
+                        return false;
+                    }
+                    used += s.chars().count() + 1;
+                    lines.push(s);
+                }
+                if read > SEARCH_BYTES {
+                    next = Some(e.n + 1);
+                    return false;
+                }
+                true
+            };
+            let from_log = p
+                .log
+                .as_ref()
+                .is_some_and(|l| l.problem.is_none() && l.scan(*line, &mut visit));
+            if !from_log {
+                for e in p.out.range(*line, u64::MAX) {
+                    if !visit(e, 0) {
+                        break;
+                    }
+                }
+                if *line < p.out.tail.front().map_or(1, |e| e.n) && p.out.lines > 0 {
+                    gap = Some("Older lines are not kept (the log could not be read); only the start and the most recent output are searched.".to_string());
+                }
+            }
+            body.push_str(&format!(
+                "search: {} matching lines{}\n",
+                lines.len(),
+                match next {
+                    Some(k) => format!(", more may follow: search again with \"line\": {k}"),
+                    None => format!(", up to line {}", scanned_to.max(total)),
+                }
+            ));
+        } else {
+            let to = from.saturating_add(count.saturating_sub(1)).min(total);
+            if from <= to {
+                let removed = p.log.as_ref().map_or(0, |l| l.removed_upto);
+                let mut start = from;
+                if removed >= from {
+                    gap = Some(format!(
+                        "Lines 1 to {} were removed from the log to save space.",
+                        thousands(removed)
+                    ));
+                    start = removed + 1;
+                }
+                let mut visit = |e: Entry, _: u64| -> bool {
+                    if e.n > to {
+                        return false;
+                    }
+                    let s = e.shown();
+                    let k = s.chars().count() + 1;
+                    if used + k > budget && !lines.is_empty() {
+                        return false;
+                    }
+                    used += k;
+                    last = e.n;
+                    lines.push(s);
+                    true
+                };
+                let mem = p.out.range(start, to);
+                let in_memory = mem.first().is_some_and(|e| e.n == start);
+                if in_memory {
+                    for e in mem {
+                        if !visit(e, 0) {
+                            break;
+                        }
+                    }
+                } else if !p
+                    .log
+                    .as_ref()
+                    .is_some_and(|l| l.problem.is_none() && l.scan(start, &mut visit))
+                {
+                    gap = Some("These lines are not kept: the log could not be read, and only the start and the most recent output stay in memory.".to_string());
+                    for e in p.out.range(start, to) {
+                        if !visit(e, 0) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if moves {
+                p.cursor = p.cursor.max(last);
+            }
+            let more = total.saturating_sub(last);
+            body.push_str(&format!(
+                "lines: {} to {} of {}{}\n",
+                if lines.is_empty() {
+                    last + 1
+                } else {
+                    from.max(1)
+                },
+                last,
+                thousands(total),
+                if matches!(form, ReadForm::New) && more > 0 {
+                    format!(
+                        "; {} more new lines: call proc.read again, or use tail",
+                        thousands(more)
+                    )
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        p.news_lines = p.news_lines.max(p.cursor);
+        if !p.running() {
+            p.news_end = true;
+        }
+        if let Some(g) = gap {
+            body.push_str(&g);
+            body.push('\n');
+        }
+        body.push('\n');
+        let any = !lines.is_empty();
+        for l in lines {
+            body.push_str(&l);
+            body.push('\n');
+        }
+        Ok((cut_body(body), any))
+    }
+
+    /// The process news for a chat (the lines inside `[processes]`): each
+    /// process whose state changed
+    /// or that has new output since the AI last heard of it. Marks them
+    /// heard.
+    pub(crate) fn news(&self, chat: &str) -> Option<String> {
+        let mut st = self.lock();
+        let now = Instant::now();
+        let mut out = String::new();
+        let mut count = 0;
+        for p in st.procs.values_mut().filter(|p| p.chat == chat) {
+            let ended_news = !p.running() && !p.news_end;
+            let new_lines = p.out.lines.saturating_sub(p.news_lines.max(p.cursor));
+            if !ended_news && new_lines == 0 {
+                continue;
+            }
+            count += 1;
+            if count > 8 {
+                continue;
+            }
+            let when = match p.ended {
+                Some(t) => format!(
+                    ", {} ago, after {}",
+                    secs_text(now.saturating_duration_since(t)),
+                    secs_text(p.ran(now))
+                ),
+                None => format!(", for {}", secs_text(p.ran(now))),
+            };
+            out.push_str(&format!(
+                "{} {}: {}{when}; {} new lines since your last read (proc.read {})\n",
+                p.id,
+                p.short_command(120),
+                p.state(),
+                thousands(new_lines),
+                p.id
+            ));
+            p.news_end = !p.running();
+            p.news_lines = p.out.lines;
+        }
+        if count > 8 {
+            out.push_str(&format!("and {} more: proc.list shows them\n", count - 8));
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    // ---- the core's and the app's calls -------------------------------------
+
+    /// A user message: a command of the task running in the foreground goes
+    /// on in the background, so the step ends.
+    pub(crate) fn to_background_task(&self, task: &str) {
+        let mut st = self.lock();
+        for p in st.procs.values_mut() {
+            if p.task == task && p.running() && !p.background {
+                p.to_background = true;
+            }
+        }
+        drop(st);
+        self.inner.cv.notify_all();
+    }
+
+    /// Stops every process a task started (the user's Stop, or undo).
+    pub(crate) fn stop_task(&self, task: &str) {
+        let mut st = self.lock();
+        for p in st.procs.values_mut() {
+            if p.task == task && p.running() {
+                p.stop_by.get_or_insert(StopBy::User);
+                if let Some(c) = &p.control {
+                    let _ = c.send(Control::Kill);
+                }
+            }
+        }
+    }
+
+    /// The desktop app's Stop for one process.
+    pub(crate) fn stop(&self, id: &str) -> Result<(), String> {
+        let mut st = self.lock();
+        let p = st
+            .procs
+            .values_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("No process {id}."))?;
+        if p.running() {
+            p.stop_by.get_or_insert(StopBy::User);
+            if let Some(c) = &p.control {
+                let _ = c.send(Control::Kill);
+            }
+        }
+        Ok(())
+    }
+
+    /// More time for a command in the foreground.
+    pub(crate) fn more_time(&self, id: &str, secs: u64) -> Result<(), String> {
+        let mut st = self.lock();
+        let p = st
+            .procs
+            .values_mut()
+            .find(|p| p.id == id && p.running())
+            .ok_or_else(|| format!("No running process {id}."))?;
+        let d = p
+            .deadline
+            .as_mut()
+            .ok_or_else(|| format!("{id} runs in the background; it has no wait."))?;
+        *d += Duration::from_secs(secs.min(galamay_node::WAIT_MAX));
+        Ok(())
+    }
+
+    /// Moves a command in the foreground to the background now.
+    pub(crate) fn to_background(&self, id: &str) -> Result<(), String> {
+        let mut st = self.lock();
+        let p = st
+            .procs
+            .values_mut()
+            .find(|p| p.id == id && p.running())
+            .ok_or_else(|| format!("No running process {id}."))?;
+        p.to_background = true;
+        drop(st);
+        self.inner.cv.notify_all();
+        Ok(())
+    }
+
+    /// Sets or clears the time limit of a running process.
+    pub(crate) fn set_limit(&self, id: &str, secs: Option<u64>) -> Result<(), String> {
+        let mut st = self.lock();
+        let p = st
+            .procs
+            .values_mut()
+            .find(|p| p.id == id && p.running())
+            .ok_or_else(|| format!("No running process {id}."))?;
+        p.limit = secs.map(|s| p.started + Duration::from_secs(s));
+        let n = p.n;
+        drop(st);
+        self.notify_changed(n);
+        Ok(())
+    }
+
+    /// Lines of a process's output for the app.
+    pub(crate) fn output(&self, id: &str, from: u64, max: u64) -> Result<OutputPage, String> {
+        let st = self.lock();
+        let p = st
+            .procs
+            .values()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("No process {id}."))?;
+        let total = p.out.lines;
+        let from = from.max(1);
+        let to = from.saturating_add(max.clamp(1, 2_000) - 1).min(total);
+        let mut lines = Vec::new();
+        let mut gap = None;
+        let mem = p.out.range(from, to);
+        if mem.first().is_some_and(|e| e.n == from) || from > to {
+            lines = mem.iter().map(Entry::shown).collect();
+        } else if let Some(l) = p.log.as_ref().filter(|l| l.problem.is_none()) {
+            if l.removed_upto >= from {
+                gap = Some(format!(
+                    "Lines 1 to {} were removed from the log to save space.",
+                    l.removed_upto
+                ));
+            }
+            l.scan(from.max(l.removed_upto + 1), |e, _| {
+                if e.n > to {
+                    return false;
+                }
+                lines.push(e.shown());
+                true
+            });
+        } else {
+            gap = Some("Older lines are not kept.".into());
+            lines = mem.iter().map(Entry::shown).collect();
+        }
+        let first = lines
+            .first()
+            .and_then(|l| l.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(from);
+        Ok(OutputPage {
+            from: first,
+            to: first + lines.len() as u64 - u64::from(!lines.is_empty()),
+            lines,
+            total,
+            gap,
+        })
+    }
+
+    fn info_of(&self, p: &Proc, now: Instant) -> ProcessInfo {
+        ProcessInfo {
+            id: p.id.clone(),
+            chat: p.chat.clone(),
+            tab: Some(p.tab),
+            task: p.task.clone(),
+            step: p.step,
+            card_id: p.card_id.clone(),
+            program: p.program.display().to_string(),
+            args: p.args.clone(),
+            line: p.line.clone(),
+            cwd: p.cwd.display().to_string(),
+            background: p.background,
+            running: p.running(),
+            state: p.state(),
+            exit_code: p.exit_code,
+            started_at: wall_ms(p.started_wall),
+            running_ms: ms(p.ran(now)),
+            last_output_ms_ago: p.out.last_at.map(|t| ms(now.saturating_duration_since(t))),
+            limit_left_ms: p
+                .limit
+                .filter(|_| p.running())
+                .map(|l| ms(l.saturating_duration_since(now))),
+            stopped_by: p.stop_by.map(|s| s.who().to_string()),
+            output_lines: p.out.lines,
+            output_bytes: p.out.bytes,
+            log: p.log.as_ref().map(|l| l.path().display().to_string()),
+            log_problem: p.log.as_ref().and_then(|l| l.problem.clone()),
+            pid: p.pid,
+            detached: p.detached,
+            earlier: false,
+        }
+    }
+
+    /// Every process known, running ones first, then those of earlier runs.
+    pub(crate) fn list(&self) -> Vec<ProcessInfo> {
+        let st = self.lock();
+        let now = Instant::now();
+        let mut v: Vec<ProcessInfo> = st.procs.values().map(|p| self.info_of(p, now)).collect();
+        v.sort_by_key(|i| !i.running);
+        for o in &st.earlier {
+            v.push(ProcessInfo {
+                id: String::new(),
+                chat: String::new(),
+                tab: None,
+                task: o.task.clone(),
+                step: o.step,
+                card_id: String::new(),
+                program: String::new(),
+                args: Vec::new(),
+                line: o.line.clone(),
+                cwd: o.cwd.clone(),
+                background: true,
+                running: false,
+                state: o.state.clone(),
+                exit_code: None,
+                started_at: o.started_at.saturating_mul(1000),
+                running_ms: 0,
+                last_output_ms_ago: None,
+                limit_left_ms: None,
+                stopped_by: None,
+                output_lines: 0,
+                output_bytes: 0,
+                log: o.log.clone(),
+                log_problem: None,
+                pid: o.pid,
+                detached: o.state.contains("no longer stop"),
+                earlier: true,
+            });
+        }
+        v
+    }
+
+    /// The `processes` message list for a chat.
+    pub(crate) fn entries(&self, chat: &str) -> Vec<ProcessEntry> {
+        let st = self.lock();
+        let now = Instant::now();
+        let mut mine: Vec<&Proc> = st.procs.values().filter(|p| p.chat == chat).collect();
+        mine.sort_by_key(|p| (!p.running(), std::cmp::Reverse(p.n)));
+        mine.into_iter()
+            .take(MAX_PROCESS_ENTRIES)
+            .map(|p| ProcessEntry {
+                id: p.id.clone(),
+                command: p.short_command(galamay_protocol::wire::MAX_PROCESS_COMMAND_CHARS),
+                running: p.running(),
+                state: {
+                    let s = p.state();
+                    if s.chars().count() > galamay_protocol::wire::MAX_PROCESS_STATE_CHARS {
+                        s.chars()
+                            .take(galamay_protocol::wire::MAX_PROCESS_STATE_CHARS - 1)
+                            .chain(std::iter::once('…'))
+                            .collect()
+                    } else {
+                        s
+                    }
+                },
+                started_at: wall_ms(p.started_wall),
+                running_ms: ms(p.ran(now)),
+            })
+            .collect()
+    }
+
+    /// Whether a chat has processes this run.
+    pub(crate) fn has_processes(&self, chat: &str) -> bool {
+        self.lock().procs.values().any(|p| p.chat == chat)
+    }
+
+    // ---- logs ---------------------------------------------------------------
+
+    /// Deletes logs as the retention setting and the caps say. Logs of
+    /// running processes are kept.
+    pub(crate) fn sweep_logs(&self) {
+        let (retention, keep) = {
+            let st = self.lock();
+            let keep: Vec<PathBuf> = st
+                .procs
+                .values()
+                .filter(|p| p.running())
+                .flat_map(|p| {
+                    let mut v = p.log.as_ref().map(Log::files).unwrap_or_default();
+                    if p.detached {
+                        v.push(
+                            self.inner
+                                .dir
+                                .join(format!("{}-{}.out", self.inner.run_tag, p.id)),
+                        );
+                    }
+                    v
+                })
+                .collect();
+            (st.settings.log_retention, keep)
+        };
+        let Ok(rd) = fs::read_dir(&self.inner.dir) else {
+            return;
+        };
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = rd
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                let m = e.metadata().ok()?;
+                m.is_file().then(|| {
+                    (
+                        m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                        m.len(),
+                        e.path(),
+                    )
+                })
+            })
+            .filter(|(_, _, p)| !keep.contains(p))
+            .collect();
+        files.sort();
+        let week = Duration::from_secs(7 * 24 * 3600);
+        let now = SystemTime::now();
+        let mut kept: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+        for f in files {
+            let old = now.duration_since(f.0).is_ok_and(|age| age > week);
+            if retention == LogRetention::SevenDays && old {
+                let _ = fs::remove_file(&f.2);
+            } else {
+                kept.push(f);
+            }
+        }
+        let mut total: u64 = kept.iter().map(|f| f.1).sum();
+        let mut count = kept.len() + keep.len();
+        for f in kept {
+            if total <= LOGS_MAX_BYTES && count <= LOGS_MAX_FILES {
+                break;
+            }
+            if fs::remove_file(&f.2).is_ok() {
+                total = total.saturating_sub(f.1);
+                count -= 1;
+            }
+        }
+    }
+
+    /// "Clear now": deletes every log of a process that is not running.
+    /// Returns how many files were deleted.
+    pub(crate) fn clear_logs(&self) -> usize {
+        let keep: Vec<PathBuf> = {
+            let st = self.lock();
+            st.procs
+                .values()
+                .filter(|p| p.running())
+                .flat_map(|p| {
+                    let mut v = p.log.as_ref().map(Log::files).unwrap_or_default();
+                    v.push(
+                        self.inner
+                            .dir
+                            .join(format!("{}-{}.out", self.inner.run_tag, p.id)),
+                    );
+                    v
+                })
+                .collect()
+        };
+        let Ok(rd) = fs::read_dir(&self.inner.dir) else {
+            return 0;
+        };
+        let mut n = 0;
+        for e in rd.filter_map(Result::ok) {
+            let p = e.path();
+            if !keep.contains(&p) && p.is_file() && fs::remove_file(&p).is_ok() {
+                n += 1;
+            }
+        }
+        let mut st = self.lock();
+        for p in st.procs.values_mut().filter(|p| !p.running()) {
+            if let Some(l) = p.log.as_mut() {
+                l.problem = Some("Log cleared.".into());
+            }
+        }
+        n
+    }
+
+    // ---- quitting -----------------------------------------------------------
+
+    /// Galamay quits: processes are stopped, or background processes left
+    /// running as the setting says, and the journal records which.
+    pub(crate) fn shutdown(&self) {
+        let mut left = Vec::new();
+        {
+            let mut st = self.lock();
+            let now = Instant::now();
+            for p in st.procs.values_mut().filter(|p| p.running()) {
+                if p.detached {
+                    left.push((
+                        p.task.clone(),
+                        p.step,
+                        RunEnd {
+                            state: "left running when Galamay quit; Galamay can no longer stop it"
+                                .into(),
+                            exit_code: None,
+                            ran_ms: ms(p.ran(now)),
+                            stopped_by: None,
+                            left_running: true,
+                        },
+                    ));
+                    if let Some(l) = p.log.as_mut() {
+                        l.footer("left running when Galamay quit");
+                    }
+                    p.control = None;
+                } else {
+                    p.stop_by.get_or_insert(StopBy::Galamay);
+                    if let Some(c) = &p.control {
+                        let _ = c.send(Control::Kill);
+                    }
+                }
+            }
+        }
+        for (task, step, end) in left {
+            let _ = self.inner.node.run_ended(&task, step, end);
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut st = self.lock();
+        while st.procs.values().any(|p| p.running() && !p.detached) && Instant::now() < until {
+            st = self
+                .inner
+                .cv
+                .wait_timeout(st, Duration::from_millis(100))
+                .map(|(g, _)| g)
+                .unwrap_or_else(|e| e.into_inner().0);
+        }
+    }
+}
+
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}
+
+/// A body within what one result may hold.
+fn cut_body(body: String) -> String {
+    let max = galamay_node::RESULT_BODY_CHARS;
+    if body.chars().count() <= max {
+        return body;
+    }
+    let mut s: String = body.chars().take(max - 80).collect();
+    s.push_str("\n… cut to fit one result; proc.read reads the rest.");
+    s
+}
+
+fn load_settings(dir: &Path) -> (ProcessSettings, Option<String>) {
+    let path = dir.join(PROCESS_SETTINGS_FILE);
+    match fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (ProcessSettings::default(), None),
+        Err(e) => (
+            ProcessSettings::default(),
+            Some(format!(
+                "The process settings could not be read ({e}); the defaults apply."
+            )),
+        ),
+        Ok(text) => match serde_json::from_str::<ProcessSettings>(&text) {
+            Ok(s) if (60..=galamay_node::WAIT_MAX).contains(&s.max_wait_secs) => (s, None),
+            _ => (
+                ProcessSettings::default(),
+                Some("The process settings file is not valid; the defaults apply.".into()),
+            ),
+        },
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn texts(v: Vec<(String, bool)>) -> Vec<(String, bool)> {
+        v
+    }
+
+    #[test]
+    fn output_is_cleaned_into_lines() {
+        let mut d = Decoder::default();
+        assert_eq!(
+            texts(d.feed(b"\x1b[32mgreen\x1b[0m\r\n10%\r50%\r100%\ndone")),
+            vec![("green".to_string(), false), ("100%".to_string(), false)]
+        );
+        assert!(d.has_partial());
+        assert_eq!(d.flush(true), vec![("done".to_string(), false)]);
+        // A character split across chunks, and an invalid byte.
+        let mut d = Decoder::default();
+        assert!(d.feed(&[0xc3]).is_empty());
+        assert_eq!(d.feed(&[0xa9, b'\n']), vec![("é".to_string(), false)]);
+        assert_eq!(d.feed(b"a\xffb\n"), vec![("a\u{FFFD}b".to_string(), false)]);
+        // Control characters are escaped, tabs kept, OSC titles removed.
+        assert_eq!(
+            d.feed(b"\x1b]0;title\x07x\ty\x01\n"),
+            vec![("x\ty\\u{1}".to_string(), false)]
+        );
+        // A long line is split.
+        let mut d = Decoder::default();
+        let long = vec![b'x'; LINE_SPLIT + 5];
+        let out = d.feed(&long);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].1);
+    }
+
+    #[test]
+    fn log_lines_read_back() {
+        let e = Entry {
+            n: 7,
+            err: true,
+            tenths: 123,
+            text: "a| b".into(),
+            cont: true,
+        };
+        let line = e.log_line();
+        assert_eq!(line, "e+ 12.3| a| b\n");
+        assert_eq!(Entry::parse(7, &line), Some(e.clone()));
+        assert_eq!(e.shown(), "7 e+ 12.3| a| b");
+    }
+
+    #[test]
+    fn logs_rotate_and_read_by_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::create(dir.path().join("t-p1"), vec!["galamay process p1".into()]);
+        for n in 1..=1000 {
+            log.write(&Entry {
+                n,
+                err: false,
+                tenths: n,
+                text: format!("line {n}"),
+                cont: false,
+            });
+        }
+        let mut got = Vec::new();
+        assert!(log.scan(600, |e, _| {
+            got.push(e.n);
+            got.len() < 3
+        }));
+        assert_eq!(got, vec![600, 601, 602]);
+        assert!(log.problem.is_none());
+    }
+}

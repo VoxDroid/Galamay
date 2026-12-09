@@ -261,6 +261,28 @@ pub const MAX_SAMPLE_ENTRIES: usize = 20;
 /// Longest entry of a call preview's `contents.sample`, in characters.
 pub const MAX_SAMPLE_ENTRY_CHARS: usize = 512;
 
+/// Longest `command.program` of a call preview, in characters.
+pub const MAX_COMMAND_PROGRAM_CHARS: usize = 1_024;
+
+/// Most `command.args` of a call preview.
+pub const MAX_COMMAND_ARGS: usize = 100;
+
+/// Longest `command.line` of a call preview, in characters; the `args`
+/// together are at most this long too.
+pub const MAX_COMMAND_LINE_CHARS: usize = 8_191;
+
+/// Most entries in a `processes` message.
+pub const MAX_PROCESS_ENTRIES: usize = 16;
+
+/// Longest process `id`, in characters.
+pub const MAX_PROCESS_ID_CHARS: usize = 16;
+
+/// Longest `command` of a `processes` entry, in characters.
+pub const MAX_PROCESS_COMMAND_CHARS: usize = 256;
+
+/// Longest `state` of a `processes` entry, in characters.
+pub const MAX_PROCESS_STATE_CHARS: usize = 200;
+
 /// Most lines in a call preview's `content` (section 3, `CallPreview`).
 pub const MAX_CONTENT_LINES: usize = 200;
 
@@ -317,6 +339,54 @@ pub struct FolderContents {
     /// False when the count stopped early; the numbers are then lower
     /// bounds.
     pub complete: bool,
+}
+
+/// What a command does when its wait is over (section 6, `proc.run`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtLimit {
+    /// It goes on in the background.
+    Background,
+    /// It is stopped.
+    Stop,
+}
+
+/// The command a `run` call preview runs (section 3, `CallPreview`,
+/// `command`). Texts are escaped as section 7 item 11 says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandPreview {
+    /// The program, resolved to its real location.
+    pub program: String,
+    /// The arguments, as the AI gave them.
+    pub args: Vec<String>,
+    /// The exact command line Windows passes to the program.
+    pub line: String,
+    /// Whether it starts in the background.
+    pub background: bool,
+    /// How long Galamay waits for it, in seconds.
+    pub wait_secs: u64,
+    /// What happens when the wait is over and it still runs.
+    pub at_limit: AtLimit,
+    /// When it is stopped at the latest, in seconds after it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_secs: Option<u64>,
+}
+
+/// One process in a `processes` message (section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessEntry {
+    /// The process id, such as `p3`.
+    pub id: String,
+    /// The command, short, escaped and cut with `…`.
+    pub command: String,
+    /// Whether it still runs.
+    pub running: bool,
+    /// Its state in plain words, such as "exited with code 1".
+    pub state: String,
+    /// When it started, in milliseconds since 1970 (for display only).
+    pub started_at: i64,
+    /// How long it has run or ran, in milliseconds, when this was sent.
+    pub running_ms: u64,
 }
 
 /// What a call preview shows of the text a call writes (section 3,
@@ -643,6 +713,9 @@ impl ApprovalMode {
             (Self::AcceptEdits, Risk::Delete) => false,
             (Self::Auto, Risk::Write | Risk::Overwrite) => true,
             (Self::Auto, Risk::Delete) => !tainted,
+            // Commands ask in every mode but Bypass (section 7, "Approval
+            // modes").
+            (Self::AcceptEdits | Self::Auto, Risk::Run) => false,
             (Self::Bypass, _) => true,
         }
     }
@@ -860,6 +933,9 @@ pub enum Risk {
     Delete,
     /// Replaces a file.
     Overwrite,
+    /// Runs a command, which Galamay cannot undo and which is not limited
+    /// to the granted folders.
+    Run,
 }
 
 /// Operation of an effect (section 3, `CallPreview.effects[].op`). A closed
@@ -885,6 +961,8 @@ pub enum EffectOp {
     Move,
     /// Move into Galamay's trash.
     Delete,
+    /// Run a command; `path` is its working folder.
+    Run,
 }
 
 /// One effect of a call (section 3, `CallPreview.effects[]`).
@@ -985,6 +1063,9 @@ pub struct CallPreview {
     /// What the call writes, for a call that writes or edits a text file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<ContentPreview>,
+    /// The command, for a call whose risk is `run`, and only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandPreview>,
 }
 
 impl CallPreview {
@@ -1018,6 +1099,27 @@ impl CallPreview {
             }
             for s in &c.sample {
                 within("a folder sample entry", s, MAX_SAMPLE_ENTRY_CHARS)?;
+            }
+        }
+        if self.command.is_some() != (self.risk == Risk::Run) {
+            return Err("a call preview has `command` exactly when its risk is `run`".into());
+        }
+        if self.command.is_some() && self.content.is_some() {
+            return Err("a call preview never has both `command` and `content`".into());
+        }
+        if let Some(c) = &self.command {
+            within("a command `program`", &c.program, MAX_COMMAND_PROGRAM_CHARS)?;
+            within("a command `line`", &c.line, MAX_COMMAND_LINE_CHARS)?;
+            if c.args.len() > MAX_COMMAND_ARGS {
+                return Err(format!(
+                    "a command has more than {MAX_COMMAND_ARGS} arguments"
+                ));
+            }
+            let total: usize = c.args.iter().map(|a| a.chars().count()).sum();
+            if total > MAX_COMMAND_LINE_CHARS {
+                return Err(format!(
+                    "the arguments of a command have more than {MAX_COMMAND_LINE_CHARS} characters together"
+                ));
             }
         }
         if let Some(c) = &self.content {
@@ -1357,6 +1459,18 @@ pub enum EngineMessage {
         /// The `ping` this answers.
         re: MessageId,
     },
+    /// The processes of a chat, for the side panel (section 3): sent after
+    /// `welcome` for each ready tab whose chat has processes, and on every
+    /// change. Replaces the list shown for that tab.
+    Processes {
+        /// The tab.
+        tab: TabId,
+        /// The chat, as in `chat_ready`.
+        #[serde(deserialize_with = "chat_id")]
+        chat: String,
+        /// At most [`MAX_PROCESS_ENTRIES`] processes, running ones first.
+        list: Vec<ProcessEntry>,
+    },
     /// Something was refused.
     Error {
         /// The message this answers, when known.
@@ -1458,6 +1572,7 @@ impl WireMessage for EngineMessage {
         "undo_report",
         "mode",
         "pong",
+        "processes",
         "error",
     ];
 
@@ -1477,6 +1592,7 @@ impl WireMessage for EngineMessage {
             Self::UndoReport { .. } => "undo_report",
             Self::Mode { .. } => "mode",
             Self::Pong { .. } => "pong",
+            Self::Processes { .. } => "processes",
             Self::Error { .. } => "error",
         }
     }
@@ -1525,6 +1641,21 @@ impl WireMessage for EngineMessage {
                 }
             }
             Self::Cards { cards, .. } => cards.iter().try_for_each(Card::check),
+            Self::Processes { list, .. } => {
+                if list.len() > MAX_PROCESS_ENTRIES {
+                    return Err(format!(
+                        "`processes` lists more than {MAX_PROCESS_ENTRIES} processes"
+                    ));
+                }
+                list.iter().try_for_each(|p| {
+                    if p.id.is_empty() {
+                        return Err("a process `id` is empty".into());
+                    }
+                    within("a process `id`", &p.id, MAX_PROCESS_ID_CHARS)?;
+                    within("a process `command`", &p.command, MAX_PROCESS_COMMAND_CHARS)?;
+                    within("a process `state`", &p.state, MAX_PROCESS_STATE_CHARS)
+                })
+            }
             Self::UndoReport {
                 failed,
                 more_failed,

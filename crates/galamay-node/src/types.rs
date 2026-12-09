@@ -49,6 +49,8 @@ pub enum Kind {
     Overwrite,
     /// Moves something into Galamay's trash.
     Delete,
+    /// Runs a command: not fenced by the granted folders, never undone.
+    Run,
 }
 
 impl Kind {
@@ -59,6 +61,7 @@ impl Kind {
             Kind::Write => "write",
             Kind::Overwrite => "overwrite",
             Kind::Delete => "delete",
+            Kind::Run => "run",
         }
     }
 
@@ -68,6 +71,7 @@ impl Kind {
             Kind::Read => 0,
             Kind::Write => 1,
             Kind::Overwrite | Kind::Delete => 2,
+            Kind::Run => 3,
         }
     }
 }
@@ -140,6 +144,9 @@ pub struct Planned {
     /// call that needs no approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<galamay_protocol::wire::ContentPreview>,
+    /// The command a `proc.run` call runs, as its approval shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<galamay_protocol::wire::CommandPreview>,
 }
 
 /// What is inside a folder, for the approval preview. Entries are counted
@@ -249,6 +256,9 @@ pub enum Status {
     /// Not run because an earlier change in the batch did not succeed;
     /// [`Outcome::skipped_after`] names it.
     Skipped,
+    /// A command that went on in the background before it ended: not a
+    /// success, so the changes after it are skipped.
+    Running,
 }
 
 impl Status {
@@ -260,6 +270,7 @@ impl Status {
             Status::Denied => "denied",
             Status::Blocked => "blocked",
             Status::Skipped => "skipped",
+            Status::Running => "running",
         }
     }
 }
@@ -384,6 +395,10 @@ pub struct Scope {
     pub access: Access,
     /// When it was granted, in seconds since 1970.
     pub added_at: i64,
+    /// Whether the AI may run commands in it (section 7 item 15); only a
+    /// read and write grant can have it.
+    #[serde(default)]
+    pub commands: bool,
 }
 
 /// One step undo could not reverse.
@@ -595,4 +610,78 @@ pub enum Checkpoint {
     UndoApplied,
     /// A batch is planned; its plans are about to be returned.
     Planned,
+}
+
+/// A command the node approved and journaled, for the engine to start
+/// (section 6, "Commands"). Paths are real locations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunStart {
+    /// The task.
+    pub task: String,
+    /// The call id.
+    pub call_id: String,
+    /// The journal step.
+    pub step: u32,
+    /// The program, resolved.
+    pub program: std::path::PathBuf,
+    /// The arguments, as given.
+    pub args: Vec<String>,
+    /// The command line Windows passes to the program.
+    pub line: String,
+    /// The working folder, resolved.
+    pub cwd: std::path::PathBuf,
+    /// Whether it starts in the background.
+    pub background: bool,
+    /// How long to wait, in seconds, when the call gave it.
+    pub wait_secs: Option<u64>,
+    /// A text that ends the wait when a line contains it.
+    pub until: Option<String>,
+    /// Whether it is stopped (rather than moved to the background) when
+    /// its wait ends.
+    pub stop_at_limit: bool,
+    /// When it is stopped at the latest, in seconds after it started.
+    pub limit_secs: Option<u64>,
+    /// Who let it run.
+    pub allowed_by: AllowedBy,
+}
+
+/// How a command ended, or that it was left running, for its journal row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnd {
+    /// In plain words, such as "exited with code 1".
+    pub state: String,
+    /// The exit code, when it exited by itself.
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    /// How long it ran, in milliseconds.
+    pub ran_ms: u64,
+    /// Who stopped it: `ai`, `user`, `limit` or `galamay`.
+    #[serde(default)]
+    pub stopped_by: Option<String>,
+    /// True when Galamay quit while it ran and left it running.
+    #[serde(default)]
+    pub left_running: bool,
+}
+
+/// A command of an earlier run of Galamay that the journal shows as never
+/// ended: it was left running when Galamay quit, or Galamay stopped while
+/// it ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenRun {
+    /// The task.
+    pub task: String,
+    /// The journal step.
+    pub step: u32,
+    /// The command line.
+    pub line: String,
+    /// The working folder.
+    pub cwd: String,
+    /// Its process id on this computer, when it started.
+    pub pid: Option<u32>,
+    /// Its log file, when it had one.
+    pub log: Option<String>,
+    /// In plain words, what is known of it.
+    pub state: String,
+    /// When it started, in seconds since 1970.
+    pub started_at: i64,
 }

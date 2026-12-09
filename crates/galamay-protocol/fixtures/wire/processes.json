@@ -1,0 +1,11 @@
+{
+  "v": 3,
+  "type": "processes",
+  "id": "e10",
+  "tab": 1742,
+  "chat": "c-8f2e",
+  "list": [
+    { "id": "p2", "command": "npm.cmd run dev", "running": true, "state": "running", "started_at": 1767000000000, "running_ms": 5300 },
+    { "id": "p1", "command": "cargo.exe test", "running": false, "state": "exited with code 0", "started_at": 1766999900000, "running_ms": 41200 }
+  ]
+}

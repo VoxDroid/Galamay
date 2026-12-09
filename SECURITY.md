@@ -41,6 +41,16 @@ the short version.
   every change once the task has read a file's content. An approval counts
   only for the exact call you were shown; if the call or the files on disk
   changed since, it does not run.
+- **Commands only where you allow them.** The AI can run programs only in
+  folders you turned commands on for, and only after you approve each
+  command (Bypass mode aside); a command can never be allowed for the rest
+  of a task. The approval shows the program Galamay found, every argument
+  and the exact command line. Commands run without a shell, with no input,
+  in a Windows job object so stopping one stops everything it started, and
+  never while Galamay runs as administrator. A command is not confined to
+  the granted folders and Galamay cannot undo what it does: approve it as
+  you would run it yourself (protocol
+  [section 6, "Commands"](docs/protocol.md#commands)).
 - **Undo.** Every change is journaled before it is made, deleted files go to
   Galamay's own trash, and overwritten content is kept, so a task or a single
   step can be undone (protocol

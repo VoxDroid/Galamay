@@ -15,6 +15,33 @@ use serde::Serialize;
 #[serde(tag = "event", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum EngineEvent {
+    /// The AI started a command (section 6, "Commands").
+    ProcessStarted {
+        /// The process.
+        info: Box<crate::procs::ProcessInfo>,
+    },
+    /// A process wrote output; at most four of these a second in all.
+    /// [`crate::Engine::process_output`] reads the lines.
+    ProcessOutput {
+        /// The process, such as `p3`.
+        id: String,
+        /// Its lines so far.
+        lines: u64,
+    },
+    /// A process changed: it moved to the background, its limit changed,
+    /// or it ended.
+    ProcessChanged {
+        /// The process as it is now.
+        info: Box<crate::procs::ProcessInfo>,
+    },
+    /// Something about a process the user may want to know at once: it
+    /// failed, or was stopped at its time limit or for too much output.
+    ProcessNotice {
+        /// The process.
+        id: String,
+        /// What happened, in plain words.
+        what: String,
+    },
     /// The link server listens on this port.
     Listening {
         /// The port.

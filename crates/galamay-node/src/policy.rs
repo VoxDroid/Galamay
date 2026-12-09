@@ -22,6 +22,15 @@ pub(crate) const SUBTREE_LIMIT: usize = 100_000;
 /// A call with every path resolved to its real location, ready to run.
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
+    /// A command for the engine to start (section 6, "Commands").
+    Run {
+        program: PathBuf,
+        line: String,
+        cwd: PathBuf,
+        args: crate::tools::RunArgs,
+    },
+    /// `proc.read`, `proc.stop` or `proc.list`, which the engine runs.
+    Proc,
     List {
         path: PathBuf,
         offset: u64,
@@ -105,6 +114,7 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             moves_folder: false,
             auto_run: None,
             content: None,
+            command: None,
         },
         action: None,
     }
@@ -159,7 +169,9 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::Read { .. }
         | ToolCall::ReadLines { .. }
         | ToolCall::Find { .. }
-        | ToolCall::Search { .. } => Kind::Read,
+        | ToolCall::Search { .. }
+        | ToolCall::Proc(_) => Kind::Read,
+        ToolCall::Run(_) => Kind::Run,
         ToolCall::Delete { .. } => Kind::Delete,
         ToolCall::Edit { .. } => Kind::Overwrite,
         ToolCall::Write {
@@ -244,7 +256,70 @@ impl Inner {
         tainted: bool,
     ) -> Result<PlanResult, (String, String)> {
         let rough = || rough_summary(req);
+        let mut command = None;
         let (kind, action, summary, effects): (Kind, Action, String, Vec<Effect>) = match call {
+            ToolCall::Run(a) => {
+                let c = self.check_path(&a.cwd, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "run a command in").map_err(|e| (rough(), e))?;
+                if !c.res.exists() {
+                    return Err((
+                        rough(),
+                        format!("The folder {} does not exist.", display(&c.res.path)),
+                    ));
+                }
+                let index = match self.scope_of(&c.res.path) {
+                    Ok(Some((i, _))) => i,
+                    Ok(None) => {
+                        return Err((rough(), "The folder is outside the granted folders.".into()));
+                    }
+                    Err(e) => return Err((rough(), e)),
+                };
+                let cwd = c.res.path;
+                let (program, line, preview) = self
+                    .plan_run(a, cwd.clone(), index)
+                    .map_err(|e| (rough(), e))?;
+                let name = program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut shown_args = a.args.join(" ");
+                if shown_args.chars().count() > 300 {
+                    shown_args = format!("{}…", shown_args.chars().take(299).collect::<String>());
+                }
+                let how = if a.background {
+                    " in the background"
+                } else {
+                    ""
+                };
+                let summary = if shown_args.is_empty() {
+                    format!("Run {name}{how} in {}", display(&cwd))
+                } else {
+                    format!("Run {name} {shown_args}{how} in {}", display(&cwd))
+                };
+                command = Some(preview);
+                let eff = vec![effect("run", Some(&cwd), None)];
+                (
+                    Kind::Run,
+                    Action::Run {
+                        program,
+                        line,
+                        cwd,
+                        args: a.clone(),
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Proc(p) => {
+                let summary = match p {
+                    crate::tools::ProcCall::Read { id, .. } => {
+                        format!("Read the output of process {id}")
+                    }
+                    crate::tools::ProcCall::Stop { id } => format!("Stop process {id}"),
+                    crate::tools::ProcCall::List => "List your processes".to_string(),
+                };
+                (Kind::Read, Action::Proc, summary, Vec::new())
+            }
             ToolCall::List { path, offset } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
                 let p = c.res.path;
@@ -660,7 +735,7 @@ impl Inner {
                 verdict,
                 reason,
                 kind: Some(kind),
-                reversible: kind != Kind::Read,
+                reversible: !matches!(kind, Kind::Read | Kind::Run),
                 summary,
                 effects,
                 contents: None,
@@ -668,6 +743,7 @@ impl Inner {
                 moves_folder,
                 auto_run,
                 content,
+                command,
             },
             action: Some(action),
         })
@@ -847,6 +923,13 @@ fn decide(
         Kind::Read => (
             Verdict::Allowed,
             "Reading inside a granted folder is allowed.".into(),
+        ),
+        Kind::Run => (
+            Verdict::NeedsApproval,
+            format!(
+                "{} Running one needs your approval every time.",
+                crate::command::NOT_FENCED
+            ),
         ),
         Kind::Delete => (
             Verdict::NeedsApproval,
@@ -1124,6 +1207,8 @@ pub(crate) fn changed_entries(a: &Action) -> Vec<PathBuf> {
         } => vec![path.clone()],
         Action::Move { from, .. } => vec![from.clone()],
         Action::Delete { path } => vec![path.clone()],
+        // The program must still be the file the preview showed.
+        Action::Run { program, .. } => vec![program.clone()],
         _ => Vec::new(),
     }
 }
@@ -1241,6 +1326,8 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         Action::Copy { from, to } | Action::Move { from, to, .. } => {
             vec![from.clone(), to.clone()]
         }
+        Action::Run { cwd, .. } => vec![cwd.clone()],
+        Action::Proc => Vec::new(),
     }
 }
 
@@ -1262,7 +1349,9 @@ pub(crate) fn matches_preview(
     }
     // Resolved paths, spelled as the disk spells them, compared exactly
     // (section 7 item 2).
-    preview.effects.len() == fresh.effects.len() && preview_paths == fresh_paths
+    preview.effects.len() == fresh.effects.len()
+        && preview_paths == fresh_paths
+        && preview.command == fresh.command
 }
 
 /// Holds a plan's text to its fixed largest size: summary and reason at most

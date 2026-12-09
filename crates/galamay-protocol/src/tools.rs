@@ -130,9 +130,24 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
         .collect()
 }
 
+/// A command tool (section 6, "Commands"): listed only while commands are
+/// on for some folder, and never undoable.
+fn command_tool(
+    name: &str,
+    kind: ToolKind,
+    taints: bool,
+    params: Vec<ParamSpec>,
+    description: &str,
+) -> ToolDef {
+    let mut d = builtin(name, kind, taints, params, description);
+    d.undoable = false;
+    d.shown_when = ShownWhen::CommandsOn;
+    d
+}
+
 fn make_builtin() -> Vec<ToolDef> {
-    use ParamKind::{Boolean, Edits, Number, Path, String as Text};
-    use ToolKind::{Change, Read};
+    use ParamKind::{Boolean, Edits, Number, Path, String as Text, Strings};
+    use ToolKind::{Change, Control, Read, Run};
     let req = ParamSpec::required;
     let opt = ParamSpec::optional;
     vec![
@@ -237,6 +252,52 @@ fn make_builtin() -> Vec<ToolDef> {
             vec![req("path", Path)],
             "Moves a file or folder into Galamay's trash, where the user can restore it.",
         ),
+        command_tool(
+            "proc.run",
+            Run,
+            true,
+            vec![
+                req("program", Text),
+                opt("args", Strings),
+                req("cwd", Path),
+                opt("background", Boolean),
+                opt("wait_secs", Number),
+                opt("until", Text),
+                opt("at_limit", Text),
+                opt("limit_secs", Number),
+            ],
+            "Runs one program directly, with no shell, in cwd (a folder marked commands). For pipes, &&, redirection or variables, run a shell as the program, for example program \"powershell\" with args [\"-NoProfile\",\"-Command\",\"...\"]. A command is not limited to the granted folders and Galamay cannot undo it. stdin is closed: never run anything that waits for input. It waits up to wait_secs (default 120) for the program to end; if it still runs then, it goes on in the background and the result gives its process id (at_limit \"stop\" ends it instead). background true returns after up to wait_secs (default 5, at most 60) or as soon as a line contains until: use it for servers and watchers, with limit_secs (60 to 86400) to stop it at the latest. Exit code 0 is ok; any other is error. The result shows the first 2,000 and last 5,000 characters of output.",
+        ),
+        command_tool(
+            "proc.read",
+            Read,
+            true,
+            vec![
+                req("id", Text),
+                opt("tail", Number),
+                opt("line", Number),
+                opt("lines", Number),
+                opt("search", Text),
+                opt("ignore_case", Boolean),
+                opt("wait_secs", Number),
+                opt("until", Text),
+            ],
+            "Output of one of your processes, from its log, one numbered line each: by default the new lines since you last read; tail gives the last lines; line and lines a range; search finds lines. Returns at once unless wait_secs is set: then it waits for a new line containing until, or for the process to end.",
+        ),
+        command_tool(
+            "proc.stop",
+            Control,
+            false,
+            vec![req("id", Text)],
+            "Stops one of your processes and everything it started.",
+        ),
+        command_tool(
+            "proc.list",
+            Read,
+            false,
+            vec![],
+            "Your processes in this chat: state, how long they have run, time since their last output.",
+        ),
     ]
 }
 
@@ -274,16 +335,33 @@ mod tests {
             .filter(|d| d.taints)
             .map(ToolDef::name)
             .collect();
-        assert_eq!(tainting, ["fs.read", "fs.search"]);
+        assert_eq!(tainting, ["fs.read", "fs.search", "proc.run", "proc.read"]);
     }
 
     #[test]
-    fn every_builtin_is_shown_and_undoable() {
-        assert_eq!(shown_tools(false).len(), builtin_tools().len());
-        assert!(
-            builtin_tools()
-                .iter()
-                .all(|d| d.undoable && d.source == ToolSource::Builtin)
+    fn file_tools_are_always_shown_and_undoable_command_tools_never_undoable() {
+        let commands: Vec<&str> = builtin_tools()
+            .iter()
+            .filter(|d| d.shown_when == ShownWhen::CommandsOn)
+            .map(ToolDef::name)
+            .collect();
+        assert_eq!(
+            commands,
+            ["proc.run", "proc.read", "proc.stop", "proc.list"]
         );
+        assert_eq!(
+            shown_tools(false).len(),
+            builtin_tools().len() - commands.len()
+        );
+        assert_eq!(shown_tools(true).len(), builtin_tools().len());
+        for d in builtin_tools() {
+            assert_eq!(d.source, ToolSource::Builtin);
+            assert_eq!(
+                d.undoable,
+                d.shown_when == ShownWhen::Always,
+                "{}",
+                d.name()
+            );
+        }
     }
 }

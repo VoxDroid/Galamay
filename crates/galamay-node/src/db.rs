@@ -27,6 +27,7 @@ pub(crate) struct ScopeRow {
     pub path: String,
     pub access: Access,
     pub added_at: i64,
+    pub commands: bool,
 }
 
 /// Everything needed to reverse one change (section 8). Paths are the real
@@ -72,6 +73,25 @@ pub(crate) enum OpRecord {
         is_dir: bool,
         fingerprint: Option<String>,
     },
+    /// A command (section 8): never undone. `pid` and `log` are set once it
+    /// started; `end` once it ended or was left running.
+    Run {
+        program: String,
+        args: Vec<String>,
+        line: String,
+        cwd: String,
+        background: bool,
+        #[serde(default)]
+        pid: Option<u32>,
+        #[serde(default)]
+        log: Option<String>,
+        /// Whether it would survive Galamay quitting (it was started while
+        /// the user's setting kept processes running).
+        #[serde(default)]
+        detached: bool,
+        #[serde(default)]
+        end: Option<crate::types::RunEnd>,
+    },
 }
 
 impl OpRecord {
@@ -83,6 +103,7 @@ impl OpRecord {
             | OpRecord::Overwrite { path, .. } => vec![path],
             OpRecord::Copy { from, to, .. } | OpRecord::Move { from, to, .. } => vec![from, to],
             OpRecord::Delete { path, .. } => vec![path],
+            OpRecord::Run { cwd, .. } => vec![cwd],
         }
     }
 }
@@ -201,6 +222,17 @@ impl Db {
                 added_at INTEGER NOT NULL);
             COMMIT;",
         )?;
+        // Commands per grant (section 7 item 15), added after format 2.
+        let has_commands: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('grants') WHERE name = 'commands'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_commands == 0 {
+            conn.execute_batch(
+                "ALTER TABLE grants ADD COLUMN commands INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         let old_scopes: i64 = conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'",
             [],
@@ -259,9 +291,9 @@ impl Db {
     }
 
     pub fn scopes(&self) -> Result<Vec<ScopeRow>, NodeError> {
-        let mut st = self
-            .conn
-            .prepare("SELECT id, ident, path, access, added_at FROM grants ORDER BY id")?;
+        let mut st = self.conn.prepare(
+            "SELECT id, ident, path, access, added_at, commands FROM grants ORDER BY id",
+        )?;
         let rows = st.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -269,11 +301,12 @@ impl Db {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (key, ident, path, a, added_at) = row?;
+            let (key, ident, path, a, added_at, commands) = row?;
             let access = Access::from_db(&a)
                 .ok_or_else(|| NodeError::Database(format!("unknown access `{a}`")))?;
             out.push(ScopeRow {
@@ -282,9 +315,28 @@ impl Db {
                 path,
                 access,
                 added_at,
+                commands: commands != 0 && access == Access::ReadWrite,
             });
         }
         Ok(out)
+    }
+
+    /// Switches commands on or off for one grant (section 7 item 15).
+    pub fn set_scope_commands(&self, key: i64, on: bool) -> Result<(), NodeError> {
+        self.conn.execute(
+            "UPDATE grants SET commands = ?2 WHERE id = ?1",
+            params![key, i64::from(on)],
+        )?;
+        Ok(())
+    }
+
+    /// The journal rows of commands that never ended, in any task.
+    pub fn open_run_rows(&self) -> Result<Vec<Row>, NodeError> {
+        Ok(self
+            .rows("tool = ?1 AND status = 'done'", "proc.run")?
+            .into_iter()
+            .filter(|r| matches!(&r.record, OpRecord::Run { end, .. } if end.as_ref().is_none_or(|e| e.left_running)))
+            .collect())
     }
 
     /// Grants the folder with this identity. Granting it again (under any
@@ -295,7 +347,8 @@ impl Db {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO grants(ident, path, access, added_at) VALUES(?1, ?2, ?3, ?4)
-             ON CONFLICT(ident) DO UPDATE SET access = excluded.access, path = excluded.path",
+             ON CONFLICT(ident) DO UPDATE SET access = excluded.access, path = excluded.path,
+                 commands = CASE WHEN excluded.access = 'read' THEN 0 ELSE grants.commands END",
             params![ident, path, access.as_str(), now],
         )?;
         let t: i64 = tx.query_row(

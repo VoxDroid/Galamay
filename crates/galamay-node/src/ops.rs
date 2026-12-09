@@ -381,6 +381,15 @@ impl Inner {
                 case_rename,
             } => self.op_move(task, r, summary, &from, &to, case_rename),
             Action::Delete { path } => self.op_delete(task, r, summary, &path),
+            Action::Run {
+                program,
+                line,
+                cwd,
+                args,
+            } => self.op_run(task, r, summary, program, line, cwd, args),
+            Action::Proc => Err(Fail::new(
+                "Nothing was run: this tool is run by Galamay's engine, not here.".into(),
+            )),
         };
         match result {
             Ok((body, step)) => outcome(r, Status::Ok, body, step),
@@ -803,6 +812,56 @@ impl Inner {
     }
 
     // ---- the journal skeleton ---------------------------------------------
+
+    /// Journals a command and hands it to the engine to start (section 8:
+    /// the row stays `pending` until the engine says it started). Taints the
+    /// task: a command can bring anything to the AI.
+    #[allow(clippy::too_many_arguments)]
+    fn op_run(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        program: std::path::PathBuf,
+        line: String,
+        cwd: std::path::PathBuf,
+        args: crate::tools::RunArgs,
+    ) -> OpResult {
+        let rec = OpRecord::Run {
+            program: s(&program),
+            args: args.args.clone(),
+            line: line.clone(),
+            cwd: s(&cwd),
+            background: args.background,
+            pid: None,
+            log: None,
+            detached: false,
+            end: None,
+        };
+        let (_, step) = self.begin(task, r, summary, &rec, None)?;
+        self.db.set_tainted(task).map_err(|e| {
+            Fail::new(format!(
+                "Galamay could not record this command in its journal, so it did not run it. {e}"
+            ))
+        })?;
+        let allowed_by = self.allowing.clone().unwrap_or(AllowedBy::User);
+        self.run_starts.push(crate::types::RunStart {
+            task: task.to_string(),
+            call_id: r.id.clone(),
+            step,
+            program,
+            args: args.args,
+            line,
+            cwd,
+            background: args.background,
+            wait_secs: args.wait_secs,
+            until: args.until,
+            stop_at_limit: args.stop_at_limit,
+            limit_secs: args.limit_secs,
+            allowed_by,
+        });
+        Ok((String::new(), Some(step)))
+    }
 
     fn begin(
         &mut self,

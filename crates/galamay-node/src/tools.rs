@@ -17,6 +17,10 @@ pub const TOOLS: &[&str] = &[
     "fs.copy",
     "fs.move",
     "fs.delete",
+    "proc.run",
+    "proc.read",
+    "proc.stop",
+    "proc.list",
 ];
 
 /// Whether `tool` only reads, by the tool registry
@@ -90,6 +94,8 @@ const LIST_PAGE_GONE: &str = "fs.list has no argument `page`. Use `offset` inste
 /// A call whose arguments passed the checks.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToolCall {
+    Run(RunArgs),
+    Proc(ProcCall),
     List {
         path: String,
         /// The entry to start at (from 0) in the listing's order.
@@ -264,6 +270,28 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "fs.write" => &["path", "content", "overwrite", "append"],
         "fs.edit" => &["path", "edits"],
         "fs.copy" | "fs.move" => &["from", "to"],
+        "proc.run" => &[
+            "program",
+            "args",
+            "cwd",
+            "background",
+            "wait_secs",
+            "until",
+            "at_limit",
+            "limit_secs",
+        ],
+        "proc.read" => &[
+            "id",
+            "tail",
+            "line",
+            "lines",
+            "search",
+            "ignore_case",
+            "wait_secs",
+            "until",
+        ],
+        "proc.stop" => &["id"],
+        "proc.list" => &[],
         _ => {
             return Err(format!(
                 "There is no tool named `{}`. The tools are: {}.",
@@ -358,6 +386,8 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
                 append,
             }
         }
+        "proc.run" => ToolCall::Run(run_args(&a)?),
+        "proc.read" | "proc.stop" | "proc.list" => ToolCall::Proc(proc_args(tool, &a)?),
         "fs.edit" => ToolCall::Edit {
             path: a.string("path")?.to_string(),
             edits: parse_edits(a.get("edits"))?,
@@ -374,6 +404,242 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             path: a.string("path")?.to_string(),
         },
     })
+}
+
+/// Longest `program` of `proc.run`, in characters.
+pub const PROGRAM_MAX: usize = 1_024;
+/// Most `args` of `proc.run`.
+pub const RUN_ARGS_MAX: usize = 100;
+/// Longest wait of a command in the foreground, in seconds.
+pub const WAIT_MAX: u64 = 3_600;
+/// Longest first wait of a command started in the background, in seconds.
+pub const BACKGROUND_WAIT_MAX: u64 = 60;
+/// Most lines one `proc.read` returns.
+pub const PROC_READ_LINES_MAX: u64 = 400;
+
+/// The arguments of `proc.run` (section 6, "Commands").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunArgs {
+    /// The program, as given.
+    pub program: String,
+    /// The arguments.
+    pub args: Vec<String>,
+    /// The working folder, as given.
+    pub cwd: String,
+    /// Whether it starts in the background.
+    pub background: bool,
+    /// The wait, in seconds, when given.
+    pub wait_secs: Option<u64>,
+    /// A text that ends the wait.
+    pub until: Option<String>,
+    /// Whether it is stopped when the wait ends.
+    pub stop_at_limit: bool,
+    /// When it is stopped at the latest, in seconds.
+    pub limit_secs: Option<u64>,
+}
+
+/// What `proc.read` returns (section 6, "Commands").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadForm {
+    /// The new lines since this chat last read.
+    New,
+    /// The last lines.
+    Tail(u64),
+    /// A range of lines, from 1.
+    Range {
+        /// The first line.
+        line: u64,
+        /// How many.
+        lines: u64,
+    },
+    /// The lines that contain a text.
+    Search {
+        /// The text.
+        text: String,
+        /// Whether letter case is ignored.
+        ignore_case: bool,
+        /// The line to start from.
+        line: u64,
+    },
+}
+
+/// A call of `proc.read`, `proc.stop` or `proc.list`, which the engine runs
+/// itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcCall {
+    /// `proc.read`.
+    Read {
+        /// The process id.
+        id: String,
+        /// What to return.
+        form: ReadForm,
+        /// How long to wait for new output, in seconds.
+        wait_secs: u64,
+        /// A text that ends the wait.
+        until: Option<String>,
+    },
+    /// `proc.stop`.
+    Stop {
+        /// The process id.
+        id: String,
+    },
+    /// `proc.list`.
+    List,
+}
+
+/// Checks the arguments of `proc.read`, `proc.stop` or `proc.list`, as the
+/// node does when it plans the call.
+pub fn parse_proc_call(tool: &str, args: &Value) -> Result<ProcCall, String> {
+    match parse_call(tool, args)? {
+        ToolCall::Proc(p) => Ok(p),
+        _ => Err(format!("{} is not run by the engine.", quote(tool, 64))),
+    }
+}
+
+fn process_id(a: &Args<'_>) -> Result<String, String> {
+    let id = a.text("id", 16)?;
+    let valid = id.len() >= 2 && id.starts_with('p') && id[1..].bytes().all(|b| b.is_ascii_digit());
+    if !valid {
+        return Err(format!(
+            "`{}` is not a process id. Process ids look like p3; proc.list shows yours.",
+            quote(&id, 16)
+        ));
+    }
+    Ok(id)
+}
+
+fn run_args(a: &Args<'_>) -> Result<RunArgs, String> {
+    let program = a.text("program", PROGRAM_MAX)?;
+    let args = match a.get("args") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            if items.len() > RUN_ARGS_MAX {
+                return Err(format!(
+                    "proc.run takes at most {RUN_ARGS_MAX} arguments in `args`."
+                ));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for (i, v) in items.iter().enumerate() {
+                let Value::String(s) = v else {
+                    return Err(format!(
+                        "Item {} of `args` of proc.run must be text, but it is {}.",
+                        i + 1,
+                        type_name(v)
+                    ));
+                };
+                if s.contains('\0') {
+                    return Err(format!(
+                        "Item {} of `args` of proc.run holds a zero character, which no program can receive.",
+                        i + 1
+                    ));
+                }
+                out.push(s.clone());
+            }
+            out
+        }
+        Some(v) => {
+            return Err(format!(
+                "Argument `args` of proc.run must be a list of texts, but it is {}.",
+                type_name(v)
+            ));
+        }
+    };
+    let cwd = a.string("cwd")?.to_string();
+    let background = a.opt_bool("background", false)?;
+    let until = a.opt_text("until", 200)?;
+    let (wait_secs, stop_at_limit, limit_secs) = if background {
+        if a.get("at_limit").is_some_and(|v| !v.is_null()) {
+            return Err("at_limit is for a command in the foreground; a command started with background true keeps running until it ends, is stopped, or reaches limit_secs.".into());
+        }
+        (
+            a.maybe_uint("wait_secs", 0, BACKGROUND_WAIT_MAX)?,
+            false,
+            a.maybe_uint("limit_secs", 60, 86_400)?,
+        )
+    } else {
+        if a.get("limit_secs").is_some_and(|v| !v.is_null()) {
+            return Err("limit_secs is for a command started with background true.".into());
+        }
+        let stop = match a.opt_text("at_limit", 20)?.as_deref() {
+            None | Some("background") => false,
+            Some("stop") => true,
+            Some(_) => {
+                return Err(
+                    "Argument `at_limit` of proc.run must be \"background\" or \"stop\".".into(),
+                );
+            }
+        };
+        (a.maybe_uint("wait_secs", 1, WAIT_MAX)?, stop, None)
+    };
+    Ok(RunArgs {
+        program,
+        args,
+        cwd,
+        background,
+        wait_secs,
+        until,
+        stop_at_limit,
+        limit_secs,
+    })
+}
+
+fn proc_args(tool: &str, a: &Args<'_>) -> Result<ProcCall, String> {
+    match tool {
+        "proc.stop" => Ok(ProcCall::Stop { id: process_id(a)? }),
+        "proc.list" => Ok(ProcCall::List),
+        _ => {
+            let id = process_id(a)?;
+            let tail = a.maybe_uint("tail", 1, PROC_READ_LINES_MAX)?;
+            let line = a.maybe_uint("line", 1, u64::from(u32::MAX))?;
+            let lines = a.maybe_uint("lines", 1, PROC_READ_LINES_MAX)?;
+            let search = a.opt_text("search", 200)?;
+            let ignore_case = a.opt_bool("ignore_case", false)?;
+            let wait_secs = a.maybe_uint("wait_secs", 0, WAIT_MAX)?;
+            let until = a.opt_text("until", 200)?;
+            let form = match (tail, search) {
+                (Some(_), Some(_)) => {
+                    return Err("proc.read takes tail or search, not both.".into());
+                }
+                (Some(n), None) => {
+                    if line.is_some() || lines.is_some() {
+                        return Err("proc.read takes tail or line and lines, not both.".into());
+                    }
+                    ReadForm::Tail(n)
+                }
+                (None, Some(text)) => {
+                    if lines.is_some() {
+                        return Err(
+                            "proc.read with search takes line (where to start), not lines.".into(),
+                        );
+                    }
+                    ReadForm::Search {
+                        text,
+                        ignore_case,
+                        line: line.unwrap_or(1),
+                    }
+                }
+                (None, None) if line.is_some() || lines.is_some() => ReadForm::Range {
+                    line: line.unwrap_or(1),
+                    lines: lines.unwrap_or(100),
+                },
+                (None, None) => ReadForm::New,
+            };
+            if form != ReadForm::New && (wait_secs.is_some() || until.is_some()) {
+                return Err("wait_secs and until work only when proc.read returns new lines (without tail, line, lines or search).".into());
+            }
+            if until.is_some() && wait_secs.is_none() {
+                return Err(
+                    "until needs wait_secs: how long to wait for a line that contains it.".into(),
+                );
+            }
+            Ok(ProcCall::Read {
+                id,
+                form,
+                wait_secs: wait_secs.unwrap_or(0),
+                until,
+            })
+        }
+    }
 }
 
 /// The `edits` of `fs.edit`: 1 to [`EDITS_MAX`] objects with exactly the

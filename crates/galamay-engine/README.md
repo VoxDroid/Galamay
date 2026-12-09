@@ -4,7 +4,8 @@ The desktop engine of Galamay. It runs the local link server that the browser
 extension connects to (`docs/protocol.md` section 2), the harness loop that
 turns the AI's replies into tool calls and results (sections 4, 5 and 9), and
 the node that runs file tools under the scope rules and keeps the journal
-(`galamay-node`, sections 6 to 8).
+(`galamay-node`, sections 6 to 8), and, on Windows, the processes the AI
+starts with `proc.run` (section 6, "Commands").
 
 The crate has two faces:
 
@@ -51,7 +52,13 @@ engine.stop().await;                         // releases the data folder
 | `decide(task, calls, allow, remember)` | Approves or denies calls, exactly like the extension's `decision`. `calls` are `DecidedCall { call_id, preview }`; a preview that is not the one of the call now waiting gives `EngineError::PreviewMismatch` and decides nothing; a call decided already (here or in the extension) gives `EngineError::Refused` and decides nothing. When calls are left undecided, the extension gets an `approval` with only those calls and `ApprovalPending` is emitted with the same calls; the same happens after a `decision` from the extension. |
 | `stop_task(task)` | Like the extension's stop button. |
 | `undo(task, step)` | Undoes a task or one step; an open task is stopped first. |
-| `stop()` | Closes the listener and every connection, lets a running call finish, releases the node. |
+| `set_commands(path, on)` | Turns commands on or off for a granted read and write folder (`docs/protocol.md` section 6, "Commands"); sends the instruction block again. Processes already running go on. |
+| `processes()` | `ProcessInfo` for each of the AI's processes: this run's, running first, then commands earlier runs left open (`earlier: true`, from the journal, for example "left running when Galamay quit; Galamay can no longer stop it", with `pid` and `log`). |
+| `process_output(id, from, max)` | Up to `max` (at most 2,000) lines of a process's output from line `from`, as an `OutputPage`; `gap` says when older lines were removed. |
+| `stop_process(id)`, `more_time(id, secs)`, `to_background(id)`, `set_process_limit(id, secs)` | Stop a process and all it started; give a command waiting in the foreground more time; move it to the background now (its result goes to the AI with status `running`); set or remove a time limit counted from its start. |
+| `process_settings()` / `set_process_settings(s)` | `ProcessSettings`: `on_quit` (`stop`, default, or `leave_running`, which applies to background processes started after the change), `local_time` (`while_commands_on`, default, or `off`), `log_retention` (`seven_days`, default, or `forever`) and `max_wait_secs` (60 to 3,600, default 600). Kept in `process-settings.json`. |
+| `clear_process_logs()` | "Clear now": deletes the logs of every process not running; returns how many files. |
+| `stop()` | Stops the AI's processes, or leaves background ones running as `on_quit` says; closes the listener and every connection, lets a running call finish, releases the node. |
 
 `EngineConfig` holds the data folder, the port (`None` scans 47615 to 47624,
 `Some(p)` uses `p`, `Some(0)` lets the system choose), the clock (`SystemClock`
@@ -141,6 +148,9 @@ Then the engine's events, as they happen:
 | `reply_ignored` | `tab`, `turn`, `reason` |
 | `reply_too_large` | `tab`, `turn`, `chars`, `limit` (UTF-16 code units; the reply was not read, the AI was told, and it counts as a format error) |
 | `mode_changed` | `mode`, `previous`, `by`: `app` or `extension` (the extension can only lower it) |
+| `process_started`, `process_changed` | `info`: a `ProcessInfo` (id, chat, tab, task, step, card id, program, args, line, folder, background, running, state, exit code, start, run time, last output, time left, who stopped it, lines and bytes, log, pid, detached) |
+| `process_output` | `id`, `lines` (lines so far; at most four of these a second; `process_output` reads them) |
+| `process_notice` | `id`, `what`: a process failed or was stopped at its limit or for too much output |
 | `warning` | `message` |
 
 ### Commands
@@ -154,6 +164,15 @@ are refused.
 | `status` | | `{port, connected, ext_version?, paired_origin?, pairing_open, open_tasks, path_style, mode}`; `path_style` is `"windows"` or `"posix"`, the value sent in `welcome`; `mode` is the approval mode |
 | `mode` | | the approval mode: `"manual"`, `"accept_edits"`, `"auto"` or `"bypass"` |
 | `set_mode` | `mode`: one of those four | the mode now in force; fails, and changes nothing, for a raise that cannot be saved |
+| `set_commands` | `path`, `on` | the grant (`commands` says whether commands are on) |
+| `processes` | | list of `ProcessInfo` |
+| `process_output` | `id`, `from` (optional, default 1), `max` (optional, default 500) | an `OutputPage` |
+| `stop_process`, `to_background` | `id` | `null` |
+| `more_time` | `id`, `secs` | `null` |
+| `set_process_limit` | `id`, `secs` (optional; absent removes the limit) | `null` |
+| `process_settings` | | the `ProcessSettings` |
+| `set_process_settings` | `settings`: a `ProcessSettings` | the settings now in force |
+| `clear_process_logs` | | how many files were deleted |
 | `would_run_without_asking` | `mode` | how many waiting calls a raise to `mode` would let run; changes nothing |
 | `pair` | | answered with `{"event":"pairing_code","code":"123456","expires_in_secs":120}` instead of a reply |
 | `cancel_pairing` | | `true` if a code was open (an expired one ends as `expired`) |

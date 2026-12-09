@@ -13,9 +13,9 @@ use crate::paths::{self, display, display_full, is_within};
 use crate::policy::{self, PlanResult};
 use crate::tools;
 use crate::types::{
-    Access, AccessAfter, AllowedBy, Approval, Checkpoint, JournalEntry, Kind, Outcome, Planned,
-    RecoveryReport, Remember, RemovalChange, Request, Scope, ScopeRemoval, Status, TaskInfo,
-    UndoReport, Verdict,
+    Access, AccessAfter, AllowedBy, Approval, Checkpoint, JournalEntry, Kind, OpenRun, Outcome,
+    Planned, RecoveryReport, Remember, RemovalChange, Request, RunEnd, RunStart, Scope,
+    ScopeRemoval, Status, StepStatus, TaskInfo, UndoReport, Verdict,
 };
 
 /// Most calls in one batch (section 4).
@@ -77,9 +77,14 @@ pub(crate) struct ScopeEntry {
     pub root: PathBuf,
     pub access: Access,
     pub added_at: i64,
+    /// Whether commands are on (section 7 item 15).
+    pub commands: bool,
 }
 
 pub(crate) struct Inner {
+    /// Whether Galamay runs with administrator rights, as the engine found
+    /// out; until it says, commands are refused (fail closed).
+    pub elevated: bool,
     pub db: Db,
     pub data_dir: PathBuf,
     /// The data folder's identity on disk.
@@ -96,6 +101,8 @@ pub(crate) struct Inner {
     pub opts: NodeOptions,
     /// Who let the call now running go ahead, for its journal row.
     pub allowing: Option<AllowedBy>,
+    /// Commands journaled by the `execute` now running, for the engine.
+    pub run_starts: Vec<crate::types::RunStart>,
 }
 
 /// What `plan` showed for one call (section 7 item 12).
@@ -257,6 +264,8 @@ impl Node {
             previews: HashMap::new(),
             opts,
             allowing: None,
+            run_starts: Vec::new(),
+            elevated: true,
         };
         inner.load_scopes()?;
         let report = inner.recover()?;
@@ -339,10 +348,15 @@ impl Node {
         }
         let added_at = inner.db.grant_scope(&ident, &key, access)?;
         inner.load_scopes()?;
+        let commands = inner
+            .scopes
+            .iter()
+            .any(|s| s.id.as_deref() == Some(ident.as_str()) && s.commands);
         Ok(Scope {
             path: display_full(&res.path),
             access,
             added_at,
+            commands,
         })
     }
 
@@ -429,6 +443,7 @@ impl Node {
                 path: display_full(&s.root),
                 access: s.access,
                 added_at: s.added_at,
+                commands: s.commands,
             })
             .collect();
         v.sort_by(|a, b| a.path.cmp(&b.path));
@@ -513,7 +528,39 @@ impl Node {
         requests: &[Request],
         approvals: &[Approval],
     ) -> Result<Vec<Outcome>, NodeError> {
+        self.execute_inner(task, requests, approvals, false)
+    }
+
+    /// Runs the node's part of one `proc.run` call as `execute` does
+    /// (approval, the checks of section 7 item 12, the journal row) and
+    /// returns what the engine must start. The row stays `pending` until
+    /// [`Node::run_started`] or [`Node::run_not_started`].
+    pub fn execute_run(
+        &self,
+        task: &str,
+        request: &Request,
+        approvals: &[Approval],
+    ) -> Result<(Outcome, Option<RunStart>), NodeError> {
+        if request.tool != "proc.run" {
+            return Err(NodeError::Invalid("execute_run runs proc.run only".into()));
+        }
+        let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
+        let start = self.lock()?.run_starts.pop();
+        let o = out
+            .pop()
+            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
+        Ok((o, start))
+    }
+
+    fn execute_inner(
+        &self,
+        task: &str,
+        requests: &[Request],
+        approvals: &[Approval],
+        engine_run: bool,
+    ) -> Result<Vec<Outcome>, NodeError> {
         let mut inner = self.lock()?;
+        inner.run_starts.clear();
         if let Some(reason) = batch_problem(task, requests) {
             return Ok(requests
                 .iter()
@@ -531,7 +578,14 @@ impl Node {
                 out.push(skipped_outcome(r, failed));
                 continue;
             }
-            let o = if seen.insert(r.id.as_str()) {
+            let o = if r.tool.starts_with("proc.") && !(engine_run && r.tool == "proc.run") {
+                outcome(
+                    r,
+                    Status::Blocked,
+                    "Nothing was run: this tool is run by Galamay's engine.".into(),
+                    None,
+                )
+            } else if seen.insert(r.id.as_str()) {
                 inner.execute_one(task, r, approvals, previews.get(&r.id), &mut written)
             } else {
                 outcome(r, Status::Blocked, duplicate_reason(&r.id), None)
@@ -543,6 +597,149 @@ impl Node {
         }
         inner.apply_scope_renames()?;
         Ok(out)
+    }
+
+    /// Records that the command of `step` started, with its process id and
+    /// log file (section 8). `detached` says whether it would survive
+    /// Galamay quitting.
+    pub fn run_started(
+        &self,
+        task: &str,
+        step: u32,
+        pid: u32,
+        log: Option<String>,
+        detached: bool,
+    ) -> Result<(), NodeError> {
+        let inner = self.lock()?;
+        let row = inner.run_row(task, step)?;
+        let mut rec = row.record.clone();
+        if let crate::db::OpRecord::Run {
+            pid: p,
+            log: l,
+            detached: d,
+            ..
+        } = &mut rec
+        {
+            *p = Some(pid);
+            *l = log;
+            *d = detached;
+        }
+        inner.db.update(row.id, StepStatus::Done, &rec, None, None)
+    }
+
+    /// Records that the command of `step` could not start.
+    pub fn run_not_started(&self, task: &str, step: u32, why: &str) -> Result<(), NodeError> {
+        let inner = self.lock()?;
+        let row = inner.run_row(task, step)?;
+        inner
+            .db
+            .update(row.id, StepStatus::Failed, &row.record, None, Some(why))
+    }
+
+    /// Records how the command of `step` ended, or that it was left
+    /// running when Galamay quit.
+    pub fn run_ended(&self, task: &str, step: u32, end: RunEnd) -> Result<(), NodeError> {
+        let inner = self.lock()?;
+        let row = inner.run_row(task, step)?;
+        let mut rec = row.record.clone();
+        let note = end.state.clone();
+        if let crate::db::OpRecord::Run { end: e, .. } = &mut rec {
+            *e = Some(end);
+        }
+        inner.db.update(row.id, row.status, &rec, None, Some(&note))
+    }
+
+    /// Commands from earlier runs of Galamay that the journal shows as never
+    /// ended, started at most `max_age_secs` ago.
+    pub fn open_runs(&self, max_age_secs: i64) -> Result<Vec<OpenRun>, NodeError> {
+        let inner = self.lock()?;
+        let since = crate::text::now_secs().saturating_sub(max_age_secs);
+        Ok(inner
+            .db
+            .open_run_rows()?
+            .into_iter()
+            .filter(|r| r.created_at >= since)
+            .filter_map(|r| match r.record {
+                crate::db::OpRecord::Run {
+                    line,
+                    cwd,
+                    pid,
+                    log,
+                    detached,
+                    end,
+                    ..
+                } => Some(OpenRun {
+                    task: r.task,
+                    step: r.step,
+                    line,
+                    cwd: display_full(Path::new(&cwd)),
+                    pid,
+                    log,
+                    state: match (end, detached) {
+                        (Some(_), _) => "left running when Galamay quit; Galamay can no longer stop it".into(),
+                        (None, true) => "Galamay stopped while it ran; it may still be running, and Galamay can no longer stop it".into(),
+                        (None, false) => "ended when Galamay stopped".into(),
+                    },
+                    started_at: r.created_at,
+                }),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// Tells the node whether Galamay runs with administrator rights. The
+    /// node never starts a program, so it cannot find out itself; until the
+    /// engine says no, every command is refused.
+    pub fn set_elevated(&self, elevated: bool) -> Result<(), NodeError> {
+        self.lock()?.elevated = elevated;
+        Ok(())
+    }
+
+    /// Marks a task tainted (section 7 item 8), as reading a command's
+    /// output does.
+    pub fn set_tainted(&self, task: &str) -> Result<(), NodeError> {
+        let inner = self.lock()?;
+        inner.db.ensure_task(task)?;
+        inner.db.set_tainted(task)
+    }
+
+    /// Switches commands on or off for the granted read and write folder at
+    /// `path` (section 7 item 15).
+    pub fn set_commands(&self, path: &str, on: bool) -> Result<Scope, NodeError> {
+        let mut inner = self.lock()?;
+        let parsed = paths::parse(path, inner.opts.home.as_deref()).map_err(NodeError::Scope)?;
+        let res = paths::resolve(&parsed).map_err(NodeError::Scope)?;
+        let ident = paths::stable_identity(&res.path).map_err(NodeError::Scope)?;
+        let Some(s) = inner
+            .scopes
+            .iter()
+            .find(|s| s.id.as_deref() == Some(ident.as_str()))
+            .cloned()
+        else {
+            return Err(NodeError::Scope(format!(
+                "{} is not a granted folder.",
+                display(&res.path)
+            )));
+        };
+        if on && s.access != Access::ReadWrite {
+            return Err(NodeError::Scope(format!(
+                "{} is granted for reading only. Commands can be switched on only for a read and write folder.",
+                display(&s.root)
+            )));
+        }
+        inner.db.set_scope_commands(s.key, on)?;
+        inner.load_scopes()?;
+        Ok(Scope {
+            path: display_full(&s.root),
+            access: s.access,
+            added_at: s.added_at,
+            commands: on,
+        })
+    }
+
+    /// Whether commands are on for some granted folder.
+    pub fn commands_on(&self) -> Result<bool, NodeError> {
+        Ok(self.lock()?.scopes.iter().any(|s| s.commands))
     }
 
     /// Undoes a task's steps from newest to oldest, or one step. Each step is
@@ -623,6 +820,7 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         moves_folder: false,
         auto_run: None,
         content: None,
+        command: None,
     };
     policy::bound_text(&mut p);
     p
@@ -685,6 +883,7 @@ impl Inner {
                 root: PathBuf::from(r.path),
                 access: r.access,
                 added_at: r.added_at,
+                commands: r.commands,
             })
             .collect();
         Ok(())
@@ -1267,6 +1466,17 @@ impl Inner {
             written.extend(changes);
         }
         o
+    }
+}
+
+impl Inner {
+    /// The journal row of a command.
+    fn run_row(&self, task: &str, step: u32) -> Result<crate::db::Row, NodeError> {
+        self.db
+            .task_rows(task)?
+            .into_iter()
+            .find(|r| r.step == step && matches!(r.record, crate::db::OpRecord::Run { .. }))
+            .ok_or_else(|| NodeError::Invalid(format!("task {task} has no command at step {step}")))
     }
 }
 

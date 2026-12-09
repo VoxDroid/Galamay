@@ -22,8 +22,12 @@ fn the_crate_never_starts_a_process() {
     let mut files = Vec::new();
     sources(&src, &mut files);
     assert!(files.len() > 5, "no sources found under {}", src.display());
+    // The node plans commands (`CommandPreview`) but never starts one: the
+    // engine does.
     let forbidden = [
-        "Command",
+        "process::Command",
+        "Command::new",
+        "CommandExt",
         "process::Child",
         ".spawn(",
         "CreateProcess",

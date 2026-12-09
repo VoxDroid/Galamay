@@ -47,10 +47,29 @@ const MAX_CONTENT_BYTES: usize = 128
     + galamay_protocol::wire::MAX_CONTENT_LINES * CONTENT_LINE_FIXED_BYTES
     + BYTES_PER_CHAR * galamay_protocol::wire::MAX_CONTENT_CHARS;
 
+/// Most bytes of a preview's `command` outside its texts: the field names,
+/// `background`, two numbers of up to 20 digits, `at_limit`, the braces.
+const COMMAND_FIXED_BYTES: usize = 164;
+
+/// Most bytes of a preview's `command` (section 3): the fixed part, the
+/// quotes and comma of each argument, and the program, line and arguments.
+const MAX_COMMAND_BYTES: usize = COMMAND_FIXED_BYTES
+    + 3 * galamay_protocol::wire::MAX_COMMAND_ARGS
+    + BYTES_PER_CHAR
+        * (galamay_protocol::wire::MAX_COMMAND_PROGRAM_CHARS
+            + 2 * galamay_protocol::wire::MAX_COMMAND_LINE_CHARS);
+
+/// The larger of `content` and `command`; a preview never has both.
+const MAX_DETAIL_BYTES: usize = if MAX_CONTENT_BYTES > MAX_COMMAND_BYTES {
+    MAX_CONTENT_BYTES
+} else {
+    MAX_COMMAND_BYTES
+};
+
 /// Most bytes of one `CallPreview` as JSON.
 pub(crate) const MAX_PREVIEW_BYTES: usize = PREVIEW_FIXED_BYTES
     + BYTES_PER_CHAR * (PLANNED_TEXT_MAX + MAX_CALL_ID_CHARS + MAX_TOOL_CHARS)
-    + MAX_CONTENT_BYTES;
+    + MAX_DETAIL_BYTES;
 
 /// Longest card id: `<task>:<step>:<call id>`, with a task id of at most 64
 /// characters (the engine's own are 17) and a step of at most 10 digits.
@@ -73,7 +92,8 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_DETAIL_CHARS
             + MAX_RAW_CHARS);
 const _: () = assert!(MAX_CARD_BYTES == 86_920);
-const _: () = assert!(MAX_PREVIEW_BYTES == 181_984);
+const _: () = assert!(MAX_COMMAND_BYTES == 104_900);
+const _: () = assert!(MAX_PREVIEW_BYTES == 198_756);
 
 // The engine's limits are the receiver's (section 3, "Limits are strict on
 // receipt"), so nothing it sends can be refused for its size.
@@ -373,6 +393,7 @@ mod tests {
                 complete: false,
             }),
             content: None,
+            command: None,
         }
     }
 
@@ -536,6 +557,49 @@ mod tests {
             moves_folder: false,
             auto_run: None,
             content: Some(worst_content(c)),
+            command: None,
+        }
+    }
+
+    /// A command preview at every limit: the longest program, line and
+    /// arguments, every character written in `c`'s width.
+    fn worst_run_plan(i: usize, c: char) -> Planned {
+        use galamay_protocol::wire as w;
+        let mut args: Vec<String> = (0..w::MAX_COMMAND_ARGS - 1).map(|_| rep(c, 81)).collect();
+        let used: usize = args.iter().map(|a| a.chars().count()).sum();
+        args.push(rep(c, w::MAX_COMMAND_LINE_CHARS - used));
+        Planned {
+            kind: Some(Kind::Run),
+            reversible: false,
+            content: None,
+            command: Some(w::CommandPreview {
+                program: rep(c, w::MAX_COMMAND_PROGRAM_CHARS),
+                args,
+                line: rep(c, w::MAX_COMMAND_LINE_CHARS),
+                background: false,
+                wait_secs: u64::MAX,
+                at_limit: w::AtLimit::Background,
+                limit_secs: Some(u64::MAX),
+            }),
+            ..worst_plan(i, c)
+        }
+    }
+
+    #[test]
+    fn the_worst_command_preview_fits_its_bound() {
+        for c in [SIX, FOUR] {
+            let previews: Vec<CallPreview> = (0..MIN_PREVIEWS_PER_MESSAGE)
+                .map(|i| mapping::preview(&worst_run_plan(i, c), &worst_card_id(i)).unwrap())
+                .collect();
+            for p in &previews {
+                let len = serde_json::to_vec(p).unwrap().len();
+                assert!(len <= MAX_PREVIEW_BYTES, "{len}");
+            }
+            let messages = approval_messages(i64::MIN, &worst_task(), &previews);
+            assert_eq!(messages.len(), 1);
+            for m in messages {
+                assert!(frame(m).len() <= MAX_FRAME_BYTES);
+            }
         }
     }
 
@@ -729,7 +793,7 @@ mod tests {
                     skipped_after: None,
                 })
                 .collect();
-            let text = mapping::results_text(&outcomes, None);
+            let text = mapping::results_text(&outcomes, None, ("", ""));
             assert!(text.chars().count() <= MAX_MESSAGE_CHARS);
             let send = M::SendText {
                 tab: i64::MIN,

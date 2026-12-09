@@ -115,6 +115,18 @@ impl Inner {
                 });
                 continue;
             }
+            if let OpRecord::Run { line, cwd, .. } = &row.record {
+                report.failed.push(UndoFailure {
+                    step: row.step,
+                    path: display(Path::new(cwd)),
+                    reason: format!(
+                        "A command cannot be undone: {} ran in {}. Galamay puts back its own changes around it, not what the command changed.",
+                        crate::text::quote(line, 200),
+                        display(Path::new(cwd))
+                    ),
+                });
+                continue;
+            }
             match self.undo_row(&row) {
                 Ok(()) => report.restored += 1,
                 Err((path, reason)) => {
@@ -158,6 +170,7 @@ impl Inner {
 
     fn undo_row(&mut self, row: &Row) -> Result<(), Refusal> {
         match &row.record {
+            OpRecord::Run { cwd, .. } => Err(refuse(Path::new(cwd), "a command cannot be undone")),
             OpRecord::Mkdir { created, .. } => self.undo_mkdir(row, created),
             OpRecord::WriteNew { path, hash, .. } => self.undo_created(row, Path::new(path), hash),
             OpRecord::Copy { to, hash, .. } => match hash {

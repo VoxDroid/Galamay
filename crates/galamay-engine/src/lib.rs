@@ -35,6 +35,7 @@ pub mod link;
 mod mapping;
 mod modestore;
 mod pairing;
+mod procs;
 mod secure;
 mod shared;
 mod taskstore;
@@ -56,6 +57,10 @@ pub use modestore::MODE_FILE;
 #[allow(deprecated)]
 pub use pairing::PAIRING_MAX_WRONG;
 pub use pairing::{PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS, PAIRING_PENDING_TTL};
+pub use procs::{
+    DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
+    OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
+};
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s

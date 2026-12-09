@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use galamay_node::{
-    Approval, JournalEntry, Node, NodeError, Outcome, Planned, Remember as NodeRemember, Request,
-    Status, StepStatus, UndoReport, Verdict, reads_only, skipped_outcome,
+    Approval, JournalEntry, Node, NodeError, Outcome, Planned, ProcCall, Remember as NodeRemember,
+    Request, Status, StepStatus, UndoReport, Verdict, reads_only, skipped_outcome,
 };
 use galamay_protocol::parse::{Call, ParseOutcome, parse_reply};
 use galamay_protocol::text::{format_error_message, reply_too_large_message};
@@ -41,6 +41,7 @@ use crate::events::{EngineEvent, ModeSource};
 use crate::frames;
 use crate::mapping::{self, clip};
 use crate::modestore::ModeStore;
+use crate::procs::{Procs, RunContext, Waited};
 use crate::secure::{new_task_id, sha256};
 use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
 
@@ -143,6 +144,7 @@ pub(crate) enum Api {
     },
     ScopesChanged {
         instructions: String,
+        commands_on: bool,
     },
     LiveTasks {
         reply: oneshot::Sender<Vec<LiveTask>>,
@@ -217,6 +219,10 @@ pub(crate) enum JobMsg {
         known: bool,
         result: Result<(UndoReport, Vec<JournalEntry>), NodeError>,
         reply: UndoReply,
+    },
+    /// A process of this chat started, changed state or ended.
+    ProcessesChanged {
+        chat: String,
     },
 }
 
@@ -375,9 +381,16 @@ pub(crate) struct Core {
     mode: ApprovalMode,
     /// Where the mode is kept across a restart.
     modes: ModeStore,
+    /// The AI's processes (section 6, "Commands").
+    procs: Procs,
+    /// Whether commands are on for some granted folder.
+    commands_on: bool,
+    /// When process logs were last swept.
+    last_sweep: std::time::Instant,
 }
 
 impl Core {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         shared: Arc<Shared>,
         node: Arc<Node>,
@@ -386,8 +399,10 @@ impl Core {
         instructions: String,
         calls: CallStore,
         (modes, mode): (ModeStore, ApprovalMode),
+        (procs, commands_on): (Procs, bool),
     ) -> Self {
         let (job_tx, job_rx) = mpsc::unbounded_channel();
+        procs.set_job_tx(job_tx.clone());
         Self {
             shared,
             node,
@@ -406,6 +421,9 @@ impl Core {
             calls,
             mode,
             modes,
+            procs,
+            commands_on,
+            last_sweep: std::time::Instant::now(),
         }
     }
 
@@ -423,6 +441,10 @@ impl Core {
                 _ = interval.tick() => self.housekeeping(),
             }
         };
+        // The AI's processes stop, or are left running as the setting says,
+        // before the batches waiting on them are stopped.
+        let procs = self.procs.clone();
+        let _ = tokio::task::spawn_blocking(move || procs.shutdown()).await;
         // Let running batches stop between calls, and wait for every node
         // job, so the node is free when the engine reports it has stopped.
         for t in self.tasks.values() {
@@ -1345,7 +1367,12 @@ impl Core {
             outcomes.push(o);
         }
         self.send_cards(task_id, &ids);
-        let text = mapping::results_text(&outcomes, self.shared.ai_home.as_deref());
+        let preamble = self.results_preamble(task_id);
+        let text = mapping::results_text(
+            &outcomes,
+            self.shared.ai_home.as_deref(),
+            (&preamble.0, &preamble.1),
+        );
         self.queue_send(task_id, text);
     }
 
@@ -1445,7 +1472,7 @@ impl Core {
         let remember = if allow { remember } else { Remember::Once };
         if let (Remember::Task, Some(call_id)) = (remember, not_creating) {
             return Err(Undecided::bad(format!(
-                "Call `{}` deletes or replaces something, or moves a whole folder, which needs an answer every time, so it cannot be allowed for the rest of the task; nothing was decided.",
+                "Call `{}` deletes or replaces something, runs a command or moves a whole folder, which needs an answer every time, so it cannot be allowed for the rest of the task; nothing was decided.",
                 quoted(&call_id, 40)
             )));
         }
@@ -1713,16 +1740,23 @@ impl Core {
                 })
             })
             .collect();
+        let ctx = ProcCtx {
+            procs: self.procs.clone(),
+            chat: self
+                .tabs
+                .get(&task.tab)
+                .map(|t| t.chat.clone())
+                .unwrap_or_default(),
+            tab: task.tab,
+            cards: batch.calls.iter().map(|c| c.card_id.clone()).collect(),
+        };
         let node = self.node.clone();
         let gate = self.gate.clone();
         let tx = self.job_tx.clone();
         let task_name = task_id.to_owned();
         self.jobs.spawn_blocking(move || {
-            let _gate = gate
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             run_batch(
-                &node, &task_name, no, &items, &groups, &approvals, &stop, &tx,
+                &node, &gate, &ctx, &task_name, no, &items, &groups, &approvals, &stop, &tx,
             );
             let _ = tx.send(JobMsg::BatchDone {
                 task: task_name,
@@ -1816,7 +1850,12 @@ impl Core {
         if task.steps >= MAX_STEPS {
             task.pause_after_send = Some(STEP_LIMIT_REASON.to_owned());
         }
-        let text = mapping::results_text(&outcomes, self.shared.ai_home.as_deref());
+        let preamble = self.results_preamble(task_id);
+        let text = mapping::results_text(
+            &outcomes,
+            self.shared.ai_home.as_deref(),
+            (&preamble.0, &preamble.1),
+        );
         self.queue_send(task_id, text);
     }
 
@@ -1853,7 +1892,10 @@ impl Core {
                     b.user_spoke = true;
                 }
             }
-            Phase::Idle | Phase::Running | Phase::Delivering => {}
+            // A command waiting in the foreground goes on in the background,
+            // so the step ends and the AI hears of the message.
+            Phase::Running => self.procs.to_background_task(&task_id),
+            Phase::Idle | Phase::Delivering => {}
         }
     }
 
@@ -1883,10 +1925,55 @@ impl Core {
             let text = self.instructions.clone();
             let _ = self.send(EngineMessage::Instructions { tab: tab_id, text });
         }
+        if let Some(chat) = self.tabs.get(&tab_id).map(|t| t.chat.clone()) {
+            self.send_processes(&chat, true);
+        }
         if let Some(task_id) = &open {
             self.flush_send(task_id);
         }
         self.evict_tabs();
+    }
+
+    /// What every results message starts with: the local time, when the
+    /// setting gives it, and the chat's process news (section 5).
+    fn results_preamble(&self, task_id: &str) -> (String, String) {
+        let settings = self.procs.settings();
+        let time = if self.commands_on
+            && settings.local_time == crate::procs::LocalTime::WhileCommandsOn
+        {
+            crate::procs::local_time_line()
+        } else {
+            String::new()
+        };
+        let chat = self
+            .tasks
+            .get(task_id)
+            .and_then(|t| self.tabs.get(&t.tab))
+            .map(|t| t.chat.clone());
+        let news = chat.and_then(|c| self.procs.news(&c)).unwrap_or_default();
+        (time, news)
+    }
+
+    /// Sends the chat's processes to each tab showing it (`processes`).
+    /// `only_if_any`: nothing goes out for a chat without processes.
+    fn send_processes(&mut self, chat: &str, only_if_any: bool) {
+        if chat.is_empty() || (only_if_any && !self.procs.has_processes(chat)) {
+            return;
+        }
+        let tabs: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.present && !t.closed && t.chat == chat)
+            .map(|(id, _)| *id)
+            .collect();
+        let list = self.procs.entries(chat);
+        for tab in tabs {
+            let _ = self.send(EngineMessage::Processes {
+                tab,
+                chat: chat.to_owned(),
+                list: list.clone(),
+            });
+        }
     }
 
     /// Right after `welcome`: makes the extension's view of tasks the
@@ -2015,6 +2102,7 @@ impl Core {
             return Err(EngineError::UnknownTask(quoted(task_id, 64)));
         };
         if !task.ended() {
+            self.procs.stop_task(task_id);
             self.end_task(
                 task_id,
                 TaskState::Stopped,
@@ -2026,6 +2114,9 @@ impl Core {
 
     fn start_undo(&mut self, task_id: String, step: Option<u32>, reply: UndoReply) {
         let known = self.tasks.contains_key(&task_id);
+        // Undo stops the task's commands first; what they changed is not
+        // undone (the report says so for each).
+        self.procs.stop_task(&task_id);
         if self.tasks.get(&task_id).is_some_and(|t| !t.ended()) {
             self.end_task(
                 &task_id,
@@ -2296,8 +2387,12 @@ impl Core {
             Api::Undo { task, step, reply } => {
                 self.start_undo(task, step, UndoReply::Api(reply));
             }
-            Api::ScopesChanged { instructions } => {
+            Api::ScopesChanged {
+                instructions,
+                commands_on,
+            } => {
                 self.instructions = instructions;
+                self.commands_on = commands_on;
                 let tabs: Vec<TabId> = self
                     .tabs
                     .iter()
@@ -2398,12 +2493,18 @@ impl Core {
                 result,
                 reply,
             } => self.on_undo_finished(&task, known, result, reply),
+            JobMsg::ProcessesChanged { chat } => self.send_processes(&chat, false),
         }
     }
 
     fn housekeeping(&mut self) {
         let now = self.now();
         while self.jobs.try_join_next().is_some() {}
+        if self.last_sweep.elapsed() >= std::time::Duration::from_secs(3600) {
+            self.last_sweep = std::time::Instant::now();
+            let procs = self.procs.clone();
+            self.jobs.spawn_blocking(move || procs.sweep_logs());
+        }
         self.shared.pairing().expire(now);
         self.shared.report_pairing_ends();
         let mut lost = Vec::new();
@@ -2587,6 +2688,8 @@ fn error_outcome(req: &Request, body: String) -> Outcome {
 #[allow(clippy::too_many_arguments)]
 fn run_batch(
     node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
     task: &str,
     no: u64,
     items: &[(Request, Option<String>)],
@@ -2652,9 +2755,22 @@ fn run_batch(
                 index,
             });
         }
+        let proc_call = match requests.as_slice() {
+            [r] if r.tool.starts_with("proc.") => Some(r),
+            _ => None,
+        };
         let outcomes: Vec<Outcome> = if requests.is_empty() {
             Vec::new()
+        } else if let Some(r) = proc_call {
+            vec![run_proc_call(
+                node, gate, ctx, task, runs[0], r, approvals, stop,
+            )]
         } else {
+            // The gate is held for one group, so a command that runs long
+            // does not hold up the other tasks.
+            let _gate = gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match node.execute(task, &requests, approvals) {
                 Ok(v) if v.len() == requests.len() => v,
                 Ok(_) => requests
@@ -2692,6 +2808,125 @@ fn run_batch(
     }
 }
 
+/// What a batch needs to run the process tools: the table, and where the
+/// calls come from.
+pub(crate) struct ProcCtx {
+    pub(crate) procs: Procs,
+    pub(crate) chat: String,
+    pub(crate) tab: TabId,
+    /// The card id of each call of the batch, by index.
+    pub(crate) cards: Vec<String>,
+}
+
+/// Runs one `proc.*` call: `proc.run` through the node (journal, approval
+/// and the checks of section 6), then starts and waits for the command
+/// without the gate; the other three on the chat's own processes.
+#[allow(clippy::too_many_arguments)]
+fn run_proc_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Outcome {
+    let done = |status: Status, body: String, step: Option<u32>| Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status,
+        body,
+        step,
+        skipped_after: None,
+    };
+    if req.tool == "proc.run" {
+        let started = {
+            let _gate = gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            node.execute_run(task, req, approvals)
+        };
+        let (outcome, start) = match started {
+            Ok(v) => v,
+            Err(e) => return error_outcome(req, format!("Nothing was run: {e}")),
+        };
+        let Some(start) = start else {
+            return outcome;
+        };
+        let rc = RunContext {
+            chat: ctx.chat.clone(),
+            tab: ctx.tab,
+            card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
+        };
+        let n = match ctx.procs.start(&start, &rc) {
+            Ok(n) => n,
+            Err(why) => {
+                return done(
+                    Status::Error,
+                    format!("The command could not start: {why}"),
+                    outcome.step,
+                );
+            }
+        };
+        let first_wait = if start.background {
+            start.wait_secs
+        } else {
+            None
+        };
+        let waited = ctx.procs.wait_run(
+            n,
+            start.until.as_deref(),
+            first_wait,
+            start.stop_at_limit,
+            stop,
+        );
+        let (ok, body) = ctx.procs.run_result(n, None);
+        let status = match waited {
+            Waited::Running if start.background => Status::Ok,
+            Waited::Running => Status::Running,
+            Waited::Ended if ok => Status::Ok,
+            Waited::Ended => Status::Error,
+        };
+        return done(status, body, outcome.step);
+    }
+    let call = match galamay_node::parse_proc_call(&req.tool, &req.args) {
+        Ok(c) => c,
+        Err(why) => return done(Status::Error, why, None),
+    };
+    match call {
+        ProcCall::List => done(Status::Ok, ctx.procs.ai_list(&ctx.chat, None), None),
+        ProcCall::Stop { id } => match ctx.procs.ai_stop(&id, &ctx.chat, None) {
+            Ok(body) => done(Status::Ok, body, None),
+            Err(why) => done(Status::Error, why, None),
+        },
+        ProcCall::Read {
+            id,
+            form,
+            wait_secs,
+            until,
+        } => match ctx.procs.ai_read(
+            &id,
+            &ctx.chat,
+            &form,
+            wait_secs,
+            until.as_deref(),
+            stop,
+            None,
+        ) {
+            Ok((body, output)) => {
+                // Output of a command is content from outside: the calls
+                // after it are planned as tainted (section 7 item 8).
+                if output {
+                    let _ = node.set_tainted(task);
+                }
+                done(Status::Ok, body, None)
+            }
+            Err(why) => done(Status::Error, why, None),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2719,6 +2954,7 @@ mod tests {
             moves_folder: false,
             auto_run: None,
             content: None,
+            command: None,
         }
     }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
-use galamay_protocol::text::{FolderAccess, GrantedFolder, ToolSpec, instruction_block};
+use galamay_protocol::text::{FolderAccess, GrantedFolder, instruction_block};
 use galamay_protocol::wire::{ApprovalMode, DecidedCall, PathStyle, Remember};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
@@ -21,6 +21,7 @@ use crate::events::EngineEvent;
 use crate::link;
 use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
+use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
 use crate::shared::{KILL_UNPAIRED, Shared};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
 
@@ -47,6 +48,7 @@ pub struct Engine {
     shutdown: watch::Sender<bool>,
     recovery: RecoveryReport,
     warnings: Vec<String>,
+    procs: Procs,
 }
 
 impl std::fmt::Debug for Engine {
@@ -71,9 +73,18 @@ pub(crate) fn instructions_for(scopes: &[Scope], home: Option<&Path>) -> String 
                 Access::Read => FolderAccess::ReadOnly,
                 Access::ReadWrite => FolderAccess::ReadWrite,
             },
+            commands: s.commands && s.access == Access::ReadWrite,
         })
         .collect();
-    instruction_block(&ToolSpec::v1_tools(), &folders)
+    let commands_on = folders.iter().any(|f| f.commands);
+    instruction_block(&galamay_protocol::tools::shown_tools(commands_on), &folders)
+}
+
+/// Whether commands are on for some granted read and write folder.
+fn commands_on(scopes: &[Scope]) -> bool {
+    scopes
+        .iter()
+        .any(|s| s.commands && s.access == Access::ReadWrite)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -147,6 +158,11 @@ impl Engine {
             )
             .with_ai_home(ai_home),
         );
+        let p_dir = dir.clone();
+        let p_shared = shared.clone();
+        let p_node = node.clone();
+        let (procs, procs_warning) =
+            blocking(move || Procs::open(&p_dir, p_shared, p_node)).await?;
         let (core_tx, core_rx) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
 
@@ -159,6 +175,7 @@ impl Engine {
                 instructions,
                 call_store,
                 (mode_store, mode),
+                (procs.clone(), commands_on(&scopes)),
             )
             .run(),
         );
@@ -181,6 +198,7 @@ impl Engine {
             .chain(task_warnings)
             .chain(call_warnings)
             .chain(mode_warning)
+            .chain(procs_warning)
             .collect();
         for message in &warnings {
             shared.emit(EngineEvent::Warning {
@@ -197,6 +215,7 @@ impl Engine {
             shutdown,
             recovery,
             warnings,
+            procs,
         })
     }
 
@@ -295,7 +314,10 @@ impl Engine {
         let scopes = self.scopes().await?;
         let instructions = instructions_for(&scopes, self.shared.ai_home.as_deref());
         self.core_tx
-            .send(CoreMsg::Api(Api::ScopesChanged { instructions }))
+            .send(CoreMsg::Api(Api::ScopesChanged {
+                instructions,
+                commands_on: commands_on(&scopes),
+            }))
             .await
             .map_err(|_| EngineError::Stopped)
     }
@@ -336,6 +358,102 @@ impl Engine {
         }
         self.scopes_changed().await?;
         Ok(scope)
+    }
+
+    /// Switches commands on or off for a granted read and write folder
+    /// (section 6, "Commands"). The instruction block is sent again, since
+    /// it lists the command tools only while commands are on somewhere.
+    /// Turning commands off does not stop processes already running.
+    pub async fn set_commands(&self, path: &str, on: bool) -> Result<Scope, EngineError> {
+        let n = self.node.clone();
+        let p = path.to_owned();
+        let scope = blocking(move || n.set_commands(&p, on)).await??;
+        self.scopes_changed().await?;
+        Ok(scope)
+    }
+
+    /// The AI's processes: this run's, running first, then the commands
+    /// earlier runs of Galamay left open, from the journal.
+    pub async fn processes(&self) -> Result<Vec<ProcessInfo>, EngineError> {
+        let p = self.procs.clone();
+        blocking(move || p.list()).await
+    }
+
+    /// Up to `max` lines (at most 2,000) of a process's output from line
+    /// `from` (1 is the first).
+    pub async fn process_output(
+        &self,
+        id: &str,
+        from: u64,
+        max: u64,
+    ) -> Result<OutputPage, EngineError> {
+        let p = self.procs.clone();
+        let id = id.to_owned();
+        blocking(move || p.output(&id, from, max))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// Stops a process and everything it started.
+    pub async fn stop_process(&self, id: &str) -> Result<(), EngineError> {
+        let p = self.procs.clone();
+        let id = id.to_owned();
+        blocking(move || p.stop(&id))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// Gives a command waiting in the foreground `secs` more seconds.
+    pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), EngineError> {
+        let p = self.procs.clone();
+        let id = id.to_owned();
+        blocking(move || p.more_time(&id, secs))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// Moves a command waiting in the foreground to the background now: the
+    /// AI gets its result with the status `running`.
+    pub async fn to_background(&self, id: &str) -> Result<(), EngineError> {
+        let p = self.procs.clone();
+        let id = id.to_owned();
+        blocking(move || p.to_background(&id))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// Sets a running process's time limit, counted from its start, or
+    /// removes it (`None`).
+    pub async fn set_process_limit(&self, id: &str, secs: Option<u64>) -> Result<(), EngineError> {
+        let p = self.procs.clone();
+        let id = id.to_owned();
+        blocking(move || p.set_limit(&id, secs))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// The process settings.
+    pub fn process_settings(&self) -> ProcessSettings {
+        self.procs.settings()
+    }
+
+    /// Changes the process settings and keeps them. `on_quit` applies to
+    /// processes started after the change.
+    pub async fn set_process_settings(
+        &self,
+        settings: ProcessSettings,
+    ) -> Result<ProcessSettings, EngineError> {
+        let p = self.procs.clone();
+        blocking(move || p.set_settings(settings))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// "Clear now": deletes the logs of every process that is not running.
+    /// Returns how many files were deleted.
+    pub async fn clear_process_logs(&self) -> Result<usize, EngineError> {
+        let p = self.procs.clone();
+        blocking(move || p.clear_logs()).await
     }
 
     /// Removes a granted folder. Returns whether it was granted. See
@@ -488,6 +606,8 @@ impl Engine {
             let _ = wait.await;
         }
         let _ = self.core.await;
+        // The process table holds the node too.
+        drop(self.procs);
         // Node calls of the API that were abandoned midway may still hold
         // the node for a moment; wait for them so the data folder is free.
         let node = self.node;
