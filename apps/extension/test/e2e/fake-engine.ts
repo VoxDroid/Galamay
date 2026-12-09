@@ -182,6 +182,17 @@ export class FakeEngine {
   readonly port: number;
   appVersion = '0.0.0-fake';
   pathStyle: PathStyle = 'posix';
+  /** The attachment settings sent right after `mode` (section 3, "After welcome"). */
+  appSettings = { long_results_as_file: false, ai_attachments: true };
+  /** Files the engine holds, by `task id`: what `get_attachment` is answered from. */
+  readonly files = new Map<string, Buffer>();
+  /** While set, the part at this offset is answered with these bytes instead (a file that does not match). */
+  corruptPart: { offset: number; data: Buffer } | null = null;
+  /** Holds `bytes` as file `id` of `task` and returns the `Attachment` a `send_text` names it with. */
+  holdFile(task: string, id: string, name: string, mime: string, bytes: Buffer): { id: string; name: string; mime: string; bytes: number; sha256: string } {
+    this.files.set(`${task} ${id}`, bytes);
+    return { id, name, mime, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  }
   /** Every valid message received, in order, across connections. */
   readonly received: ExtensionMessage[] = [];
   readonly upgrades: UpgradeAttempt[] = [];
@@ -887,7 +898,19 @@ export class FakeEngine {
           raw({ type: 'welcome', re: m.id, app_version: this.appVersion, path_style: this.pathStyle });
           // Section 3, "After welcome": the approval mode first, then every task it holds, then `synced`.
           raw({ type: 'mode', mode: this.approvalMode });
+          raw({ type: 'settings', ...this.appSettings });
           if (this.syncMode === 'auto') this.restate();
+          return;
+        }
+        case 'get_attachment': {
+          // Section 3, "Attachments": one part of 393,216 bytes from `offset`, or unknown_attachment.
+          const file = this.files.get(`${m.task} ${m.attachment}`);
+          const PART = 393_216;
+          if (!file || m.offset % PART !== 0 || (m.offset >= file.length && !(m.offset === 0 && file.length === 0))) {
+            return error(m.id, 'unknown_attachment', 'Galamay no longer holds that file, or the offset is not the start of a part.');
+          }
+          const part = this.corruptPart?.offset === m.offset ? this.corruptPart.data : file.subarray(m.offset, m.offset + PART);
+          raw({ type: 'attachment_part', re: m.id, task: m.task, attachment: m.attachment, offset: m.offset, data: part.toString('base64'), last: m.offset + PART >= file.length });
           return;
         }
         case 'user_message':

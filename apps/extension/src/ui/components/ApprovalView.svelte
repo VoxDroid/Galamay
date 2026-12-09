@@ -31,6 +31,7 @@
   import FolderContents from './FolderContents.svelte';
   import FileContent from './FileContent.svelte';
   import CommandView from './CommandView.svelte';
+  import ExternalView from './ExternalView.svelte';
   import Glyph from './Glyph.svelte';
   import HoldButton from './HoldButton.svelte';
   import PathText from './PathText.svelte';
@@ -143,6 +144,8 @@
           {#if call.command}
             {@const at = call.effects.find((e) => e.op === 'run')}
             <CommandView command={call.command} folder={at && 'path' in at ? at.path : null} />
+          {:else if call.external}
+            <ExternalView external={call.external} />
           {:else}
           <div class="change">
             <p class="strong sm">
@@ -161,7 +164,7 @@
                     <PathText value={effect.path} testid="effect-path" copy="Copy the path" />
                   {/if}
                   {#if holds && call.contents}<FolderContents contents={call.contents} />{/if}
-                  {#if call.content && i === 0}<FileContent content={call.content} />{/if}
+                  {#if call.content && i === 0 && call.effects.length === 1}<FileContent content={call.content} />{/if}
                 </li>
               {:else}
                 <li class="muted sm">The app did not list the paths for this request.</li>
@@ -169,7 +172,7 @@
               {#if call.contents && contentsAt(call) < 0}
                 <li class="effect"><FolderContents contents={call.contents} /></li>
               {/if}
-              {#if call.content && call.effects.length === 0}
+              {#if call.content && call.effects.length !== 1}
                 <li class="effect"><FileContent content={call.content} /></li>
               {/if}
             </ul>

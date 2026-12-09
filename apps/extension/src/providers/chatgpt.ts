@@ -46,6 +46,8 @@ export const chatGptProvider: ProviderSpec = {
     kind: 'contenteditable',
     insert: [{ via: 'execCommand' }],
   },
+  // Unsupported: the recording shows the attach button ('Add files and more') but no file input and no taken file.
+  attach: 'unsupported',
   sendButton: 'form[data-chatgpt-composer] button[type="submit"]',
   stopButton: 'form[data-chatgpt-composer] button[aria-label="Stop"]',
   messageList: '[data-virtualized-turn]',

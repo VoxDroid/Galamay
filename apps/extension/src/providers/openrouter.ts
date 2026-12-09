@@ -39,6 +39,14 @@ export const openRouterProvider: ProviderSpec = {
     attachment: 'button[aria-label^="Open attachment preview"]',
     attachmentRemove: 'button[aria-label="Remove attachment"]',
   },
+  // Unverified: the recording shows "Attach uploaded file" and the attachment preview a pasted text
+  // becomes; pasting a file was not recorded. A file that does not show up sends nothing.
+  attach: {
+    via: ['paste'],
+    added: 'button[aria-label^="Open attachment preview"]',
+    remove: 'button[aria-label="Remove attachment"]',
+    verified: false,
+  },
   sendButton: `${SEND}[aria-label="Send message"]`,
   stopButton: `${SEND}[aria-label="Stop"]`,
   messageList: '[data-testid="message-list-content"]',

@@ -407,6 +407,60 @@
     if (m.status === 'streaming') schedule(m.delay);
   }
 
+  // ---- files: a file input, drop on the composer, a card per file with Remove ----------
+  /** Files in the composer: {name, mime, bytes, sha256} as the page read them. */
+  let files = [];
+  /** Set by the test API: the next files are refused, as a site does past its upload limit. */
+  let refuseFiles = false;
+  const filesBox = $('#attachments');
+  const refusedNote = $('#attach-refused');
+  async function digest(file) {
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+    return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  function renderFiles() {
+    filesBox.replaceChildren(
+      ...files.map((f, i) => {
+        const card = document.createElement('span');
+        card.className = 'file';
+        card.textContent = f.name;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'remove';
+        remove.textContent = 'Remove';
+        remove.addEventListener('click', () => {
+          files.splice(i, 1);
+          renderFiles();
+        });
+        card.append(' ', remove);
+        return card;
+      }),
+    );
+    renderControls();
+  }
+  async function takeFiles(list) {
+    if (refuseFiles) {
+      refusedNote.hidden = false;
+      return;
+    }
+    refusedNote.hidden = true;
+    // Taken a moment later, as a site that uploads first.
+    await new Promise((r) => setTimeout(r, 150));
+    for (const f of Array.from(list)) files.push({ name: f.name, mime: f.type, bytes: f.size, sha256: await digest(f) });
+    renderFiles();
+  }
+  $('#file-input').addEventListener('change', (e) => void takeFiles(e.target.files));
+  // On the document: the rich editor replaces the composer element.
+  const onComposer = (e) => e.target instanceof Node && composer.contains(e.target);
+  document.addEventListener('dragover', (e) => {
+    if (onComposer(e)) e.preventDefault();
+  });
+  document.addEventListener('drop', (e) => {
+    if (!onComposer(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer && e.dataTransfer.files.length > 0) void takeFiles(e.dataTransfer.files);
+  });
+
   function send() {
     const text = composerText();
     if (text.trim() === '' || generating()) return;
@@ -418,6 +472,9 @@
     }
     messages().push({ role: 'user', id: newMessageId(), text });
     db.sent.push(text);
+    db.sentFiles = (db.sentFiles || []).concat([files.slice()]);
+    files = [];
+    renderFiles();
     clearComposer();
     save();
     renderAll();
@@ -509,6 +566,18 @@
     },
     sent() {
       return db.sent.slice();
+    },
+    /** The files each sent message carried, in order: [{name, mime, bytes, sha256}]. */
+    sentFiles() {
+      return (db.sentFiles || []).slice();
+    },
+    /** The files waiting in the composer. */
+    composerFiles() {
+      return files.slice();
+    },
+    /** Refuse (true) or take (false) the next files, as a site past its upload limit. */
+    refuseFiles(on) {
+      refuseFiles = on;
     },
     /** What the composer holds: the rich editor's model, or the textarea's value. */
     composerModel() {

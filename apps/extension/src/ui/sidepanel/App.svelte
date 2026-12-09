@@ -3,7 +3,7 @@
   import type { ApprovalMode, CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
   import { EARLIER_TASKS_SHOWN, newerFirst, type BgToPanel, type Mode, type Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, plural } from '../lib/text.ts';
+  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, plural } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
@@ -186,6 +186,8 @@
       onagain={again}
       onpacing={setPacing}
     />
+    {@const filesNote = filesNoteText(snapshot.appSettings, tabInfo ? (snapshot.providers.find((p) => p.id === tabInfo.provider) ?? null) : null)}
+    {#if filesNote !== null}<p class="sm muted" data-testid="files-note">{filesNote}</p>{/if}
     {/key}
     <ApprovalModeRow
       mode={snapshot.approvalMode}

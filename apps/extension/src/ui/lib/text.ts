@@ -3,7 +3,7 @@ import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, Card, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
-import type { ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
+import type { AppSettings, ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
 
 /**
@@ -226,6 +226,19 @@ export function durationText(ms: number): string {
   return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
+/**
+ * What the app's attachment settings mean on the site shown, or null when
+ * they do not matter there (the app does not let the AI attach files).
+ */
+export function filesNoteText(app: AppSettings | null, site: { name: string; attach?: 'unsupported' | 'unverified' | 'verified' } | null): string | null {
+  if (app === null || site === null || !app.aiAttachments) return null;
+  const long = app.longResultsAsFile ? ' Long results go as an attached text file too.' : '';
+  if (site.attach === 'unsupported' || site.attach === undefined) {
+    return `The Galamay app lets the AI attach files, but Galamay cannot attach files on ${site.name} yet: a message with files is not sent.`;
+  }
+  return `Files a connected server returns are attached to Galamay's messages on ${site.name}. They may count against the site's upload limits.${long}`;
+}
+
 export function bytesText(n: number): string {
   const exact = plural(n, 'byte', 'bytes');
   const units = ['KB', 'MB', 'GB', 'TB'];
@@ -310,8 +323,13 @@ const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {
   'fs.list': { words: 'List a folder', glyph: 'list' },
   'fs.stat': { words: 'Look at a file', glyph: 'file' },
   'fs.read': { words: 'Read a file', glyph: 'read' },
+  'fs.find': { words: 'Find files by name', glyph: 'list' },
+  'fs.search': { words: 'Search inside files', glyph: 'read' },
+  'fs.tree': { words: 'Show a folder as a tree', glyph: 'list' },
   'fs.mkdir': { words: 'Create a folder', glyph: 'mkdir' },
   'fs.write': { words: 'Write a file', glyph: 'write' },
+  'fs.edit': { words: 'Edit a file', glyph: 'write' },
+  'fs.replace': { words: 'Find and replace', glyph: 'write' },
   'fs.copy': { words: 'Copy a file', glyph: 'copy' },
   'fs.move': { words: 'Move or rename', glyph: 'move' },
   'fs.delete': { words: 'Delete', glyph: 'delete' },
@@ -319,6 +337,7 @@ const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {
   'proc.read': { words: "Read a command's output", glyph: 'read' },
   'proc.stop': { words: 'Stop a command', glyph: 'deny' },
   'proc.list': { words: 'List the commands', glyph: 'list' },
+  'tools.list': { words: "List a server's tools", glyph: 'list' },
 };
 
 /** What an effect does, as a short phrase that comes before its path. */
@@ -333,6 +352,7 @@ export const OP_WORDS: Record<EffectOp, string> = {
   move: 'Move',
   delete: "Move to Galamay's trash",
   run: 'Run a command in',
+  call: 'Use a tool of a connected server:',
 };
 
 /** What a call risks, in words. */
@@ -341,6 +361,7 @@ export const RISK_WORDS: Record<Risk, string> = {
   overwrite: "Replaces a file's content",
   delete: "Deletes (moves to Galamay's trash)",
   run: 'Runs a command (Galamay cannot undo it)',
+  external: 'Uses a tool of a connected server (Galamay cannot undo it)',
 };
 
 /** Deletes and overwrites need a deliberate press and hold. */
@@ -366,8 +387,10 @@ export function canRememberForTask(calls: readonly CallPreview[]): boolean {
 /** The approve button's label: the action, never "OK" or "Approve". */
 export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';
+  if (p.risk === 'overwrite' && (p.tool === 'fs.edit' || p.tool === 'fs.replace')) return p.effects.length > 1 ? 'Change files' : 'Change file';
   if (p.risk === 'overwrite') return 'Replace file';
   if (p.risk === 'run') return 'Run command';
+  if (p.risk === 'external') return 'Use tool';
   switch (p.tool) {
     case 'fs.mkdir':
       return 'Create folder';

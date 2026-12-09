@@ -13,6 +13,9 @@
     <div id="banners"></div>
     <main id="messages" aria-live="polite"></main>
     <footer id="composer-bar">
+      <div id="attachments"></div>
+      <p id="attach-refused" hidden>That file could not be uploaded.</p>
+      <input id="file-input" type="file" multiple hidden />
       <textarea id="composer" rows="3" placeholder="Message the mock AI"></textarea>
       <button id="send" type="button" disabled>Send</button>
       <button id="stop" type="button" hidden>Stop</button>

@@ -1,0 +1,76 @@
+<script lang="ts">
+  // A call of a connected server's tool (protocol section 3, `external`):
+  // what it is and what Galamay cannot do about it, then the server, the
+  // tool and the arguments Galamay will send, in full (wrapped, never cut by
+  // the panel, hidden characters shown as marked escapes). What the server
+  // says of its tool is shown as the server's words: a server can be wrong.
+  import type { ExternalPreview } from '../../shared/protocol.ts';
+  import RawText from './RawText.svelte';
+  import SafeText from './SafeText.svelte';
+
+  let { external }: { external: ExternalPreview } = $props();
+
+  const hint = $derived(
+    external.read_only
+      ? 'this tool only reads.'
+      : external.destructive
+        ? 'this tool can delete or overwrite things.'
+        : 'this tool can change things, but does not delete or overwrite them.',
+  );
+</script>
+
+<div class="external" data-testid="approval-external">
+  <p class="strong" data-testid="external-head">Use a tool from <SafeText value={external.server} max={24} oneLine />.</p>
+  <p class="sm warn" data-testid="external-warning">
+    This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.
+  </p>
+  <dl class="parts sm">
+    <div>
+      <dt class="muted">Server</dt>
+      <dd><RawText value={external.server} testid="external-server" /></dd>
+    </div>
+    <div>
+      <dt class="muted">Tool</dt>
+      <dd><RawText value={external.tool} testid="external-tool" /></dd>
+    </div>
+    <div>
+      <dt class="muted">What Galamay sends it</dt>
+      <dd><RawText value={external.arguments} testid="external-arguments" /></dd>
+    </div>
+  </dl>
+  {#if !external.complete}
+    <p class="sm" data-testid="external-incomplete">Not all of it is shown: the arguments are longer than this, and the tool gets them whole.</p>
+  {/if}
+  <p class="sm" data-testid="external-hint"><span class="muted">The server's words, not Galamay's:</span> {hint}</p>
+</div>
+
+<style>
+  .external {
+    display: grid;
+    gap: var(--gm-space-2);
+    min-width: 0;
+  }
+
+  .warn {
+    font-weight: var(--gm-weight-strong);
+  }
+
+  .parts {
+    display: grid;
+    gap: var(--gm-space-2);
+    margin: 0;
+    min-width: 0;
+  }
+
+  .parts dd {
+    margin: var(--gm-space-1) 0 0;
+    min-width: 0;
+  }
+
+  /* Shown in full: never in a box that scrolls out of sight. */
+  .external :global(.raw-text) {
+    max-height: none;
+    overflow: visible;
+    padding: var(--gm-space-1) var(--gm-space-2);
+  }
+</style>

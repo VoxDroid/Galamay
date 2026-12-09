@@ -57,6 +57,8 @@ export const deepSeekProvider: ProviderSpec = {
     // The cap reported for free input; the recording typed 12,000 characters without one.
     maxChars: 40_000,
   },
+  // Unsupported: no recording shows an upload control.
+  attach: 'unsupported',
   sendButton: `${ROUND}:not(.ds-button--disabled)`,
   // Enabled with an empty composer (writing), or showing the spinner (waiting for the first words).
   stopButton: `${ROUND}:not(.ds-button--disabled), ${ROUND}:has(.ds-loading)`,

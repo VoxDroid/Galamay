@@ -47,6 +47,8 @@ export const t3ChatProvider: ProviderSpec = {
     attachment: PILL,
     attachmentRemove: `${PILL} button[aria-label="Remove attachment"]`,
   },
+  // Unsupported: the recording says attaching files is for subscribers only.
+  attach: 'unsupported',
   sendButton: `${FORM} [aria-label="Message actions"] button[type="submit"][aria-label="Send message"]`,
   stopButton: `${FORM} button[aria-label="Cancel message"]`,
   messageList: '#chat-scroll-container > div[role="log"]',

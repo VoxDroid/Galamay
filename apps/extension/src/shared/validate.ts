@@ -18,6 +18,16 @@ import {
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
   AT_LIMIT,
+  ATTACHMENTS_MAX,
+  ATTACHMENT_BYTES_MAX,
+  ATTACHMENT_ID_PATTERN,
+  ATTACHMENT_MIME_CHARS,
+  ATTACHMENT_NAME_CHARS,
+  ATTACHMENT_PART_BYTES,
+  ATTACHMENT_PART_CHARS,
+  EXTERNAL_ARGUMENTS_CHARS,
+  EXTERNAL_SERVER_CHARS,
+  EXTERNAL_TOOL_CHARS,
   COMMAND_ARGS_CHARS,
   COMMAND_ARGS_MAX,
   COMMAND_LINE_CHARS,
@@ -60,6 +70,8 @@ import {
   type CardDetail,
   type CallPreview,
   type CommandPreview,
+  type Attachment,
+  type ExternalPreview,
   type ProcessEntry,
   type ContentLine,
   type FileContent,
@@ -154,6 +166,12 @@ function optStr(o: Obj, key: string, path: string, max: number): string | undefi
 function bool(o: Obj, key: string, path: string): boolean {
   const v = own(o, key);
   if (typeof v !== 'boolean') fail(`${path}.${key}`, 'must be a boolean');
+  return v;
+}
+
+function intUpTo(o: Obj, key: string, path: string, min: number, max: number): number {
+  const v = int(o, key, path, min);
+  if (v > max) fail(`${path}.${key}`, `must be at most ${max}`);
   return v;
 }
 
@@ -300,6 +318,18 @@ function fileContent(v: unknown, path: string): FileContent {
   return { kind, lines, added: int(o, 'added', path, 0), removed: int(o, 'removed', path, 0), complete: bool(o, 'complete', path) };
 }
 
+function attachmentId(o: Obj, p: string): string {
+  const id = str(o, 'attachment', p, 1, 16);
+  if (!ATTACHMENT_ID_PATTERN.test(id)) fail(`${p}.attachment`, 'must be 1 to 16 of a-z 0-9 -');
+  return id;
+}
+
+function attachments(o: Obj, p: string): Attachment[] {
+  const list = arr(o, 'attachments', p, 0, ATTACHMENTS_MAX).map((a, i) => attachment(a, `${p}.attachments[${i}]`));
+  if (new Set(list.map((a) => a.id)).size !== list.length) fail(`${p}.attachments`, 'must not name a file twice');
+  return list;
+}
+
 function command(v: unknown, path: string): CommandPreview {
   const o = obj(v, path);
   let together = 0;
@@ -319,6 +349,35 @@ function command(v: unknown, path: string): CommandPreview {
   };
   if (has(o, 'limit_secs')) c.limit_secs = int(o, 'limit_secs', path, 0);
   return c;
+}
+
+function external(v: unknown, path: string): ExternalPreview {
+  const o = obj(v, path);
+  return {
+    server: chars(o, 'server', path, 1, EXTERNAL_SERVER_CHARS),
+    tool: chars(o, 'tool', path, 1, EXTERNAL_TOOL_CHARS),
+    arguments: chars(o, 'arguments', path, 0, EXTERNAL_ARGUMENTS_CHARS),
+    complete: bool(o, 'complete', path),
+    read_only: bool(o, 'read_only', path),
+    destructive: bool(o, 'destructive', path),
+  };
+}
+
+/** A plain file name: no folder, none of `/ \ : * ? " < > |`, no control character. */
+// eslint-disable-next-line no-control-regex -- control characters are exactly what is refused
+const FILE_NAME_REFUSED = /[/\\:*?"<>|\u0000-\u001f\u007f]/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const STD_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function attachment(v: unknown, path: string): Attachment {
+  const o = obj(v, path);
+  const id = str(o, 'id', path, 1, 16);
+  if (!ATTACHMENT_ID_PATTERN.test(id)) fail(`${path}.id`, 'must be 1 to 16 of a-z 0-9 -');
+  const name = chars(o, 'name', path, 1, ATTACHMENT_NAME_CHARS);
+  if (FILE_NAME_REFUSED.test(name) || name === '.' || name === '..') fail(`${path}.name`, 'must be a plain file name');
+  const sha256 = str(o, 'sha256', path, 64, 64);
+  if (!SHA256_HEX.test(sha256)) fail(`${path}.sha256`, 'must be 64 lowercase hex digits');
+  return { id, name, mime: chars(o, 'mime', path, 1, ATTACHMENT_MIME_CHARS), bytes: intUpTo(o, 'bytes', path, 0, ATTACHMENT_BYTES_MAX), sha256 };
 }
 
 function processEntry(v: unknown, path: string): ProcessEntry {
@@ -348,6 +407,10 @@ function callPreview(v: unknown, path: string): CallPreview {
   if (has(o, 'contents')) c.contents = contents(o['contents'], `${path}.contents`);
   if (has(o, 'content')) c.content = fileContent(o['content'], `${path}.content`);
   if (has(o, 'command')) c.command = command(o['command'], `${path}.command`);
+  if (has(o, 'external')) c.external = external(o['external'], `${path}.external`);
+  // Section 3: `external` exactly when the risk is `external`, and never with `content` or `contents`.
+  if ((c.risk === 'external') !== (c.external !== undefined)) fail(`${path}.external`, 'must be present exactly when the risk is external');
+  if (c.external && (c.content || c.contents)) fail(`${path}.external`, 'must not come with content or contents');
   // Section 3: `command` exactly when the risk is `run`, and never with `content`.
   if ((c.risk === 'run') !== (c.command !== undefined)) fail(`${path}.command`, 'must be present exactly when the risk is run');
   if (c.command && c.content) fail(`${path}.content`, 'must not come with a command');
@@ -416,6 +479,7 @@ function buildEngine(o: Obj): EngineMessage {
         task: task(o, p),
         seq: int(o, 'seq', p, 1),
         text: chars(o, 'text', p, 1, SEND_TEXT_CHARS),
+        ...(has(o, 'attachments') ? { attachments: attachments(o, p) } : {}),
       };
     case 'cards':
       return {
@@ -458,6 +522,15 @@ function buildEngine(o: Obj): EngineMessage {
       // `more_failed` is absent when every failed step is listed, so it is never 0.
       return has(o, 'more_failed') ? { ...m, more_failed: int(o, 'more_failed', p, 1) } : m;
     }
+    case 'attachment_part': {
+      const data = str(o, 'data', p, 0, ATTACHMENT_PART_CHARS);
+      if (!STD_BASE64.test(data)) fail(`${p}.data`, 'must be standard base64 with padding');
+      const offset = intUpTo(o, 'offset', p, 0, ATTACHMENT_BYTES_MAX);
+      if (offset % ATTACHMENT_PART_BYTES !== 0) fail(`${p}.offset`, `must be a multiple of ${ATTACHMENT_PART_BYTES}`);
+      return { ...base, type, re: requireRe(re), task: task(o, p), attachment: attachmentId(o, p), offset, data, last: bool(o, 'last', p) };
+    }
+    case 'settings':
+      return { ...base, type, long_results_as_file: bool(o, 'long_results_as_file', p), ai_attachments: bool(o, 'ai_attachments', p) };
     case 'processes':
       return {
         ...base,
@@ -545,6 +618,11 @@ function buildExtension(o: Obj): ExtensionMessage {
       return { ...base, type };
     case 'set_mode':
       return { ...base, type, mode: oneOf(o, 'mode', p, APPROVAL_MODES) };
+    case 'get_attachment': {
+      const offset = intUpTo(o, 'offset', p, 0, ATTACHMENT_BYTES_MAX);
+      if (offset % ATTACHMENT_PART_BYTES !== 0) fail(`${p}.offset`, `must be a multiple of ${ATTACHMENT_PART_BYTES}`);
+      return { ...base, type, task: task(o, p), attachment: attachmentId(o, p), offset };
+    }
     default:
       fail('$.type', `unknown extension message type ${JSON.stringify(type.slice(0, 64))}`);
   }
@@ -642,6 +720,8 @@ const ENGINE_TYPES = new Set([
   'undo_report',
   'mode',
   'processes',
+  'attachment_part',
+  'settings',
   'pong',
   'error',
 ]);

@@ -41,6 +41,8 @@ export const grokProvider: ProviderSpec = {
     // A paste longer than the recorded 12,000 characters was not tried.
     insert: [{ via: 'execCommand' }, { via: 'paste', maxChars: 12_000 }],
   },
+  // Unsupported: the recording shows the attach button (data-testid="attach-button") but no file input and no taken file.
+  attach: 'unsupported',
   sendButton: 'form[data-composer] button[data-testid="chat-submit"]',
   stopButton: 'button[data-testid="composer-stop"]',
   messageList: '[data-testid="chat-transcript-scroller"]',

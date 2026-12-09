@@ -39,6 +39,13 @@ export interface ProviderSpec {
    */
   chatIdPattern?: string;
   composer: ComposerSpec;
+  /**
+   * How files are attached to a message (protocol section 3, "Attachments"),
+   * or `unsupported`: a `send_text` with files is then answered at once and
+   * nothing is typed. Filled only where a recording shows how the site takes
+   * a file and how a taken file looks.
+   */
+  attach: AttachSpec;
   sendButton: string;
   /** Present and visible while the provider is writing a reply. */
   stopButton: string;
@@ -220,6 +227,29 @@ export interface ProviderSpec {
  *   paragraph between lines, for editors that drop line breaks in one
  *   insertion (Quill).
  */
+/**
+ * How files go into the composer. `via`, tried in order: `input` sets the
+ * files on the site's own file input (`input`) and fires `change`; `paste`
+ * pastes them into the composer; `drop` drops them on it. A way counts as
+ * done when `added` (one element per file the site took) has grown by every
+ * file within `waitMs` (default 15 s); `refused` showing means the site
+ * turned a file down. When a way fails, what it added is taken out again
+ * with `remove` before the next is tried; when none works, nothing is sent.
+ * `verified` says whether the way was checked on the live site, or only
+ * read from recordings.
+ */
+export type AttachSpec =
+  | 'unsupported'
+  | {
+      via: Array<'input' | 'paste' | 'drop'>;
+      input?: string;
+      added: string;
+      refused?: string;
+      remove?: string;
+      waitMs?: number;
+      verified: boolean;
+    };
+
 export type Insertion =
   | { via: 'value' }
   | { via: 'execCommand' }

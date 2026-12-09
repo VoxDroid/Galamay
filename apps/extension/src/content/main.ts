@@ -15,6 +15,7 @@ import { CONTENT_PORT, notTyped, parseBgToContent, type BgToContent, type Conten
 import { StatusChip } from './chip.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
+import { ATTACH_WORDS } from '../background/attachments.ts';
 
 type SendOutcome = { ok: true } | { ok: false; error: string };
 
@@ -35,6 +36,18 @@ function run(spec: ProviderSpec): void {
   let lost = 0;
   /** Send keys being typed now. */
   const typing = new Set<string>();
+  /** Files of a send, by its key, until its send_text comes. */
+  const pendingFiles = new Map<string, Array<File | undefined>>();
+  const fileOf = (name: string, mime: string, b64: string): File | undefined => {
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new File([bytes], name, { type: mime });
+    } catch {
+      return undefined;
+    }
+  };
   /** Send key -> result, for this page's lifetime. */
   const results = new Map<string, SendOutcome>();
   const markUrls = { x1: chrome.runtime.getURL(CHIP_MARK_PATHS.x1), x2: chrome.runtime.getURL(CHIP_MARK_PATHS.x2) };
@@ -138,6 +151,17 @@ function run(spec: ProviderSpec): void {
       case 'turns':
         adapter.turnsUsed(m.turns);
         break;
+      case 'file': {
+        // Kept only for the send_text that follows; a few sends at most wait at once.
+        const list = pendingFiles.get(m.key) ?? [];
+        list[m.index] = fileOf(m.name, m.mime, m.b64);
+        pendingFiles.set(m.key, list);
+        if (pendingFiles.size > 4) {
+          const oldest = pendingFiles.keys().next();
+          if (!oldest.done) pendingFiles.delete(oldest.value);
+        }
+        break;
+      }
       case 'send_text': {
         const { rid, key } = m;
         // The background never sends a key twice; this page refuses to type one twice anyway.
@@ -148,7 +172,15 @@ function run(spec: ProviderSpec): void {
           return;
         }
         typing.add(key);
-        void adapter.send(m.text, key).then((r) => {
+        const files = pendingFiles.get(key) ?? [];
+        pendingFiles.delete(key);
+        if (files.length !== (m.files ?? 0) || files.some((f) => f === undefined)) {
+          // Not every file arrived: nothing is typed.
+          typing.delete(key);
+          post({ k: 'delivery', rid, key, ok: false, error: ATTACH_WORDS.page });
+          return;
+        }
+        void adapter.send(m.text, key, files.filter((f) => f !== undefined)).then((r) => {
           typing.delete(key);
           const result: SendOutcome = r.ok ? { ok: true } : { ok: false, error: r.error };
           // Only results that may have typed are final; the others may be retried.

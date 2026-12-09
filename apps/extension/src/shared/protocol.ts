@@ -58,8 +58,11 @@ export type CardStatus = (typeof CARD_STATUSES)[number];
 export const DETAIL_KINDS = ['text', 'list', 'diff', 'error'] as const;
 export type DetailKind = (typeof DETAIL_KINDS)[number];
 
-/** `run` is a command (`proc.run`, section 6, "Commands"): it always comes with the preview's `command`. */
-export const RISKS = ['write', 'delete', 'overwrite', 'run'] as const;
+/**
+ * `run` is a command (`proc.run`, section 6, "Commands"): it always comes with the preview's `command`.
+ * `external` is a tool of a server the user connected (section 6, "Connected servers"): it always comes with `external`.
+ */
+export const RISKS = ['write', 'delete', 'overwrite', 'run', 'external'] as const;
 export type Risk = (typeof RISKS)[number];
 
 /** Section 3: the form of a `chat` value. */
@@ -94,6 +97,7 @@ export const ERROR_CODES = [
   'internal',
   'turn_used',
   'mode_refused',
+  'unknown_attachment',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -151,8 +155,8 @@ export const DETAIL_CHARS = 4000;
 /** A card's `detail.items`, each at most `DETAIL_ITEM_CHARS` characters. */
 export const DETAIL_ITEMS_MAX = 20;
 export const DETAIL_ITEM_CHARS = 512;
-/** A preview's effects: the node plans one effect per call (section 7 item 14). */
-export const PREVIEW_EFFECTS_MAX = 1;
+/** A preview's effects: one per call, or one `overwrite` per file of an `fs.replace` or a multi-file `fs.edit` (section 3). */
+export const PREVIEW_EFFECTS_MAX = 5;
 /** Each path of a preview's effect, and each `contents.sample` entry. */
 export const PREVIEW_PATH_CHARS = 512;
 /** An `error` `cause` (with code `pairing_closed` only). */
@@ -170,7 +174,7 @@ export const UNDO_FAILURES_MAX = 100;
 export const UNDO_PATH_CHARS = 512;
 export const UNDO_REASON_CHARS = 500;
 
-export const EFFECT_OPS = ['list', 'stat', 'read', 'mkdir', 'write', 'overwrite', 'copy', 'move', 'delete', 'run'] as const;
+export const EFFECT_OPS = ['list', 'stat', 'read', 'mkdir', 'write', 'overwrite', 'copy', 'move', 'delete', 'run', 'call'] as const;
 export type EffectOp = (typeof EFFECT_OPS)[number];
 /** The operations that take a source and a target; every other one takes one path. */
 export const TWO_PATH_OPS = ['copy', 'move'] as const;
@@ -267,6 +271,41 @@ export const PROCESS_ID_CHARS = 16;
 export const PROCESS_COMMAND_CHARS = 256;
 export const PROCESS_STATE_CHARS = 200;
 
+/**
+ * A call of a connected server's tool (section 3, `external`): the server's
+ * name, the tool's name as the server gives it, and the arguments Galamay
+ * will send as indented JSON (cut when `complete` is false). `read_only` and
+ * `destructive` are what the server says of the tool, shown as its words.
+ */
+export interface ExternalPreview {
+  server: string;
+  tool: string;
+  arguments: string;
+  complete: boolean;
+  read_only: boolean;
+  destructive: boolean;
+}
+export const EXTERNAL_SERVER_CHARS = 24;
+export const EXTERNAL_TOOL_CHARS = 128;
+export const EXTERNAL_ARGUMENTS_CHARS = 12_000;
+
+/** A file to attach to a `send_text` (section 3, "Attachments"). */
+export interface Attachment {
+  id: string;
+  name: string;
+  mime: string;
+  bytes: number;
+  sha256: string;
+}
+export const ATTACHMENTS_MAX = 8;
+export const ATTACHMENT_ID_PATTERN = /^[a-z0-9-]{1,16}$/;
+export const ATTACHMENT_NAME_CHARS = 128;
+export const ATTACHMENT_MIME_CHARS = 100;
+export const ATTACHMENT_BYTES_MAX = 10 * 1024 * 1024;
+/** Each `attachment_part` holds this many bytes of the file, the last one fewer. */
+export const ATTACHMENT_PART_BYTES = 393_216;
+export const ATTACHMENT_PART_CHARS = 524_288;
+
 export interface CallPreview {
   call_id: string;
   tool: string;
@@ -281,6 +320,8 @@ export interface CallPreview {
   content?: FileContent;
   /** Present exactly when `risk` is `run`, never with `content`. */
   command?: CommandPreview;
+  /** Present exactly when `risk` is `external`, never with `content` or `contents`. */
+  external?: ExternalPreview;
 }
 
 export interface UndoFailure {
@@ -375,6 +416,12 @@ export type PingMsg = Base<'ping'>;
 export interface SetModeMsg extends Base<'set_mode'> {
   mode: ApprovalMode;
 }
+/** Asks for one part of a file named in a `send_text`; `offset` is a multiple of `ATTACHMENT_PART_BYTES`. */
+export interface GetAttachmentMsg extends Base<'get_attachment'> {
+  task: string;
+  attachment: string;
+  offset: number;
+}
 
 export type ExtensionMessage =
   | PairMsg
@@ -391,7 +438,8 @@ export type ExtensionMessage =
   | StopMsg
   | UndoMsg
   | PingMsg
-  | SetModeMsg;
+  | SetModeMsg
+  | GetAttachmentMsg;
 
 // ---- Engine to extension -------------------------------------------------
 
@@ -431,6 +479,8 @@ export interface SendTextMsg extends Base<'send_text'> {
   /** From 1, one up per new text in a task; a repeat of the same text keeps its seq. */
   seq: number;
   text: string;
+  /** Files to attach to the same message; every one is fetched with `get_attachment` first. */
+  attachments?: Attachment[];
 }
 export interface CardsMsg extends Base<'cards'> {
   tab: number;
@@ -472,6 +522,20 @@ export interface UndoReportMsg extends Base<'undo_report'> {
   /** How many more steps could not be restored and are not listed; absent when none. */
   more_failed?: number;
 }
+/** One part of an attachment, as standard base64; `last` ends the file. */
+export interface AttachmentPartMsg extends Base<'attachment_part'> {
+  re: string;
+  task: string;
+  attachment: string;
+  offset: number;
+  data: string;
+  last: boolean;
+}
+/** The user's attachment settings in the desktop app. */
+export interface SettingsMsg extends Base<'settings'> {
+  long_results_as_file: boolean;
+  ai_attachments: boolean;
+}
 /** The processes of a chat, newest first, running ones first; the newest message replaces what is shown. */
 export interface ProcessesMsg extends Base<'processes'> {
   tab: number;
@@ -508,6 +572,8 @@ export type EngineMessage =
   | UndoReportMsg
   | ModeMsg
   | ProcessesMsg
+  | AttachmentPartMsg
+  | SettingsMsg
   | PongMsg
   | ErrorMsg;
 

@@ -47,6 +47,8 @@ export const kimiProvider: ProviderSpec = {
     // Never the browser's insertion: Lexical drops the line breaks with it.
     insert: [{ via: 'beforeinput' }, { via: 'paste', maxBytes: 4000 }],
   },
+  // Unsupported: no recording shows an upload control.
+  attach: 'unsupported',
   sendButton: `${CONTROL}:not(.disabled):not(.loading):not(.stop)`,
   stopButton: `${CONTROL}.stop`,
   messageList: '.chat-detail-main',

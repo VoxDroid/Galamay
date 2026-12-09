@@ -506,12 +506,15 @@ describe('frame-size bounds (section 3)', () => {
     bound('undo reason', (s) => failure({ reason: s }), 500);
   });
 
-  it('holds a preview to one effect, paths and sample entries of 512 characters, and takes the largest one', () => {
+  it('holds a preview to five effects, paths and sample entries of 512 characters, and takes the largest one', () => {
     const approval = (c: Record<string, unknown>): string => frame(env('approval', { tab: 1, task: 't', calls: [{ ...call, ...c }] }));
     const move = (n: number): Record<string, string> => ({ op: 'move', from: `C:/${'f'.repeat(n)}`, to: 'C:/t' });
     expect(parseEngineMessage(approval({ effects: [move(1)] })).ok).toBe(true);
     expect(parseEngineMessage(approval({ effects: [] })).ok).toBe(true);
-    expect(parseEngineMessage(approval({ effects: [move(1), move(2)] })).ok).toBe(false);
+    // One effect per call, or one overwrite per file of an fs.replace or a multi-file fs.edit, at most five.
+    const over = (i: number): Record<string, string> => ({ op: 'overwrite', path: `C:/f${i}.txt` });
+    expect(parseEngineMessage(approval({ effects: [0, 1, 2, 3, 4].map(over) })).ok).toBe(true);
+    expect(parseEngineMessage(approval({ effects: [0, 1, 2, 3, 4, 5].map(over) })).ok).toBe(false);
     bound('effect path', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'delete', path: s }] }] }), 512, 1);
     bound('effect from', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'copy', from: s, to: 'C:/t' }] }] }), 512, 1);
     bound('effect to', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'copy', from: 'C:/f', to: s }] }] }), 512, 1);

@@ -8,6 +8,10 @@
 import {
   ADAPTER_STATES,
   APPROVAL_MODES,
+  ATTACHMENTS_MAX,
+  ATTACHMENT_BYTES_MAX,
+  ATTACHMENT_MIME_CHARS,
+  ATTACHMENT_NAME_CHARS,
   REMEMBER,
   REPLY_MAX_CHARS,
   type AdapterState,
@@ -22,6 +26,7 @@ import {
   type UndoFailure,
 } from './protocol.ts';
 import { isB64Value } from './auth.ts';
+import { isAttachFailure } from '../background/attachments.ts';
 import type { LinkStatus, PairResult } from '../background/link.ts';
 
 export const CONTENT_PORT = 'galamay-content';
@@ -69,7 +74,8 @@ export function notTyped(error: string | undefined): boolean {
     error === 'send_button_unavailable' ||
     error === 'tab_not_available' ||
     error === 'not_recorded' ||
-    error === 'not_inserted'
+    error === 'not_inserted' ||
+    isAttachFailure(error)
   );
 }
 
@@ -201,7 +207,10 @@ export type BgToContent =
   | { k: 'instructions'; text: string }
   /** Highest turns used in conversations, for one the page just opened. */
   | { k: 'turns'; turns: Record<string, number> }
-  | { k: 'send_text'; rid: string; key: string; text: string }
+  /** `files`: how many `file` messages for this `key` came just before; they go into the composer first. */
+  | { k: 'send_text'; rid: string; key: string; text: string; files?: number }
+  /** One checked file of the send `key` (`index` from 0), as standard base64; sent one by one to keep each message small. */
+  | { k: 'file'; key: string; index: number; name: string; mime: string; b64: string }
   | { k: 'stop_reply' }
   | { k: 'chip'; word: ChipWord }
   /** The mode changed for this page (see `ContentInit.mode`). */
@@ -433,6 +442,12 @@ export type Mode = (typeof MODES)[number];
  * What the user set in the side panel. Kept in `chrome.storage.local`, so it
  * outlives a browser restart.
  */
+/** The attachment settings of the desktop app (protocol section 3, `settings`). */
+export interface AppSettings {
+  longResultsAsFile: boolean;
+  aiAttachments: boolean;
+}
+
 export interface Settings {
   mode: Mode;
   /** Providers (ids) on whose sites Galamay is switched off while it is on elsewhere. */
@@ -462,7 +477,8 @@ export interface Snapshot {
   link: LinkStatus;
   settings: Settings;
   build: 'production' | 'development';
-  providers: Array<{ id: string; name: string }>;
+  /** `attach`: whether Galamay can attach files on the site, and whether that was checked on the live site. */
+  providers: Array<{ id: string; name: string; attach?: 'unsupported' | 'unverified' | 'verified' }>;
   tabs: TabView[];
   tasks: TaskView[];
   /** The last error the app reported that was not tied to a task. */
@@ -482,6 +498,8 @@ export interface Snapshot {
    * in memory only: it is the app's, and it says it again after each `welcome`.
    */
   approvalMode: ApprovalMode | null;
+  /** The app's attachment settings (`settings`), from its newest message in this session; null until the first. */
+  appSettings: AppSettings | null;
   /** A lower mode was asked for and the app has not answered yet. */
   modePending: boolean;
   /** What came of the last change of mode asked here, when it was not done. */
@@ -722,9 +740,24 @@ export function parseBgToContent(x: unknown): BgToContent | null {
     case 'instructions':
       return isStr(x['text']) ? { k: 'instructions', text: x['text'] } : null;
     case 'send_text':
-      return isStr(x['rid'], 128) && isStr(x['key'], MAX_KEY) && isStr(x['text'])
-        ? { k: 'send_text', rid: x['rid'], key: x['key'], text: x['text'] }
+      if (!(isStr(x['rid'], 128) && isStr(x['key'], MAX_KEY) && isStr(x['text']))) return null;
+      if (x['files'] === undefined) return { k: 'send_text', rid: x['rid'], key: x['key'], text: x['text'] };
+      return typeof x['files'] === 'number' && Number.isInteger(x['files']) && x['files'] >= 1 && x['files'] <= ATTACHMENTS_MAX
+        ? { k: 'send_text', rid: x['rid'], key: x['key'], text: x['text'], files: x['files'] }
         : null;
+    case 'file': {
+      const { key, index, name, mime, b64 } = x;
+      return isStr(key, MAX_KEY) &&
+        typeof index === 'number' &&
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < ATTACHMENTS_MAX &&
+        isStr(name, ATTACHMENT_NAME_CHARS) &&
+        isStr(mime, ATTACHMENT_MIME_CHARS) &&
+        isStr(b64, Math.ceil(ATTACHMENT_BYTES_MAX / 3) * 4)
+        ? { k: 'file', key, index, name, mime, b64 }
+        : null;
+    }
     case 'stop_reply':
       return { k: 'stop_reply' };
     case 'chip': {

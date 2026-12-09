@@ -37,7 +37,10 @@
     <ol class="plain lines" data-testid="content-lines">
       {#each content.lines as line, i (i)}
         <li class="line" data-op={line.op} data-testid="content-line">
-          {#if line.op === 'gap'}
+          {#if line.op === 'gap' && line.text.startsWith('File ')}
+            <!-- A change across several files: each file's lines follow its own heading. -->
+            <span class="file-head strong" role="heading" aria-level="4" data-testid="content-file"><Pieces pieces={rawParts(line.text)} /></span>
+          {:else if line.op === 'gap'}
             <span class="gap muted"><Pieces pieces={rawParts(line.text)} /></span>
           {:else}
             <span class="num muted" aria-hidden="true">{number(line) ?? ''}</span>
@@ -112,6 +115,13 @@
   .gap {
     grid-column: 1 / -1;
     font-style: italic;
+  }
+
+  .file-head {
+    grid-column: 1 / -1;
+    margin-top: var(--gm-space-2);
+    font-family: var(--gm-font-text);
+    overflow-wrap: anywhere;
   }
 
   .partial {

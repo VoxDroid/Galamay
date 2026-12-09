@@ -60,6 +60,8 @@ export const aiStudioProvider: ProviderSpec = {
     kind: 'textarea',
     insert: [{ via: 'value' }],
   },
+  // Unsupported: the recording shows the attach button ('Insert images, videos, audio, or files') but no file input and no taken file.
+  attach: 'unsupported',
   sendButton: 'ms-run-button button',
   stopButton: 'ms-run-button button',
   stopText: '\\bprogress_activity\\b|\\bStop\\b',

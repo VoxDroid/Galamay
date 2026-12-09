@@ -31,6 +31,8 @@
  * reported, nothing typed. Typing of Galamay's own already under way is
  * finished first, so nothing half-typed stays in the composer.
  */
+import { ATTACH_WORDS } from '../background/attachments.ts';
+import { ATTACHMENTS_MAX } from '../shared/protocol.ts';
 import type { AdapterState } from '../shared/protocol.ts';
 import { specRegExp, type Insertion, type ProviderSpec } from '../providers/spec.ts';
 import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
@@ -570,8 +572,8 @@ export class ChatAdapter {
    * Types `text` into the composer and sends it. Calls run one after another.
    * `key` names the send (task and seq) the text belongs to.
    */
-  send(text: string, key: string | null = null): Promise<SendResult> {
-    const run = this.sendChain.then(() => this.sendNow(text, key));
+  send(text: string, key: string | null = null, files: readonly File[] = []): Promise<SendResult> {
+    const run = this.sendChain.then(() => this.sendNow(text, key, files));
     this.sendChain = run.catch(() => undefined);
     return run;
   }
@@ -694,9 +696,16 @@ export class ChatAdapter {
 
   /** The site turned inserted text into an attachment (a pasted text chip, a file card). */
   private attachmentShown(): boolean {
-    const sel = this.spec.composer.attachment;
-    return sel !== undefined && this.all(sel).some((el) => this.visible(el));
+    return this.attachmentCount() > this.attachBase;
   }
+
+  private attachmentCount(): number {
+    const sel = this.spec.composer.attachment;
+    return sel === undefined ? 0 : this.all(sel).filter((el) => this.visible(el)).length;
+  }
+
+  /** How many attachments the files Galamay attached to this send account for (see `attachmentShown`). */
+  private attachBase = 0;
 
   /** Removes attachments the site made of inserted text, with the site's own remove control. */
   private async removeAttachments(): Promise<void> {
@@ -876,19 +885,76 @@ export class ChatAdapter {
       this.waiters.add(waiter);
     });
   }
-  private async sendNow(text: string, key: string | null): Promise<SendResult> {
+  private async sendNow(text: string, key: string | null, files: readonly File[]): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     if (!this.on) return { ok: false, error: this.offError };
     this.typing++;
     try {
-      return await this.typeAndSend(text, key);
+      return await this.typeAndSend(text, key, files);
     } finally {
+      this.attachBase = 0;
       this.typing--;
       this.maybeHalt();
     }
   }
 
-  private async typeAndSend(text: string, key: string | null): Promise<SendResult> {
+  /** Files the site shows as taken into the composer (`attach.added`). */
+  private filesShown(): number {
+    const a = this.spec.attach;
+    return a === 'unsupported' ? 0 : this.all(a.added).filter((el) => this.visible(el)).length;
+  }
+
+  /**
+   * Puts `files` into the composer by the ways the site's `attach` lists,
+   * and waits until the site shows every one as taken. Returns null when it
+   * did, or the words for why not; whatever a failed way added is taken out
+   * again, so nothing goes out with a later message.
+   */
+  private async attachFiles(composer: Element, files: readonly File[]): Promise<string | null> {
+    const a = this.spec.attach;
+    if (a === 'unsupported') return ATTACH_WORDS.unsupported(this.spec.name);
+    if (typeof this.win.DataTransfer !== 'function') return ATTACH_WORDS.page;
+    const refusedShown = (): boolean => a.refused !== undefined && this.all(a.refused).some((el) => this.visible(el));
+    for (const way of a.via) {
+      const before = this.filesShown();
+      // A refusal still shown from an earlier attempt is not this one's; a file not taken in time still fails.
+      const stale = refusedShown();
+      const refused = (): boolean => !stale && refusedShown();
+      const dt = new this.win.DataTransfer();
+      for (const f of files) dt.items.add(f);
+      if (way === 'input') {
+        const input = a.input === undefined ? null : this.one(a.input);
+        if (!(input instanceof this.win.HTMLInputElement) || input.type !== 'file') continue;
+        input.files = dt.files;
+        input.dispatchEvent(new this.win.Event('input', { bubbles: true }));
+        input.dispatchEvent(new this.win.Event('change', { bubbles: true }));
+      } else if (way === 'paste') {
+        composer.dispatchEvent(new this.win.ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+      } else {
+        for (const type of ['dragenter', 'dragover', 'drop']) {
+          composer.dispatchEvent(new this.win.DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }
+      }
+      const taken = await this.waitFor(() => refused() || this.filesShown() >= before + files.length, a.waitMs ?? 15_000);
+      if (taken && !refused()) return null;
+      const wasRefused = refused();
+      await this.removeFiles();
+      if (wasRefused) return ATTACH_WORDS.refused(this.spec.name);
+    }
+    return ATTACH_WORDS.refused(this.spec.name);
+  }
+
+  /** Takes every file out of the composer again with the site's own remove control. */
+  private async removeFiles(): Promise<void> {
+    const a = this.spec.attach;
+    if (a === 'unsupported' || a.remove === undefined) return;
+    for (const btn of this.all(a.remove).slice(0, 2 * ATTACHMENTS_MAX)) {
+      if (btn instanceof this.win.HTMLElement) btn.click();
+    }
+    await this.waitFor(() => this.filesShown() === 0, 1000);
+  }
+
+  private async typeAndSend(text: string, key: string | null, files: readonly File[]): Promise<SendResult> {
     const state = this.state();
     if (state !== 'ready') return { ok: false, error: `provider_${state}` };
     const max = this.spec.composer.maxChars;
@@ -899,7 +965,21 @@ export class ChatAdapter {
     const composer = this.one(this.spec.composer.selector);
     if (!composer) return { ok: false, error: 'composer_not_found' };
     // An attachment waiting in the composer would go out with the text.
-    if (this.readComposer(composer).trim() !== '' || this.attachmentShown()) return { ok: false, error: 'composer_not_empty' };
+    if (this.readComposer(composer).trim() !== '' || this.attachmentShown() || this.filesShown() > 0) return { ok: false, error: 'composer_not_empty' };
+    if (files.length > 0) {
+      // Files first: if any one is not taken, nothing is typed and nothing goes out.
+      const why = await this.attachFiles(composer, files);
+      if (why !== null) return { ok: false, error: why };
+      // From here on the files' own cards are expected; only more of them mean the text became one.
+      this.attachBase = this.attachmentCount();
+      const r = await this.typeOwn(composer, text, key);
+      if (!r.ok) await this.removeFiles();
+      return r;
+    }
+    return this.typeOwn(composer, text, key);
+  }
+
+  private async typeOwn(composer: Element, text: string, key: string | null): Promise<SendResult> {
 
     // From here on the text is Galamay's own, whichever way it goes out.
     const own: OwnText = { key, text, sent: false, until: Number.POSITIVE_INFINITY };

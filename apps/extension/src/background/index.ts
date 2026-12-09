@@ -6,6 +6,7 @@
  * port that connects is checked: content scripts only from provider origins
  * in a top frame, panels only from the extension's own pages.
  */
+import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
 import { Pacer, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
 import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
@@ -23,6 +24,7 @@ import {
   parseContentMessage,
   parsePanelMessage,
   cutUnits,
+  type AppSettings,
   type ApprovalView,
   type BgToContent,
   type BgToPanel,
@@ -33,7 +35,7 @@ import {
   type Snapshot,
   type TaskView,
 } from '../shared/internal.ts';
-import { REPLY_MAX_CHARS, type ApprovalMode, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
+import { REPLY_MAX_CHARS, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
 import {
   NOT_WAITING_WORDS,
@@ -136,6 +138,40 @@ let dropped = 0;
  * `welcome`. `modeAsked`: the id of a `set_mode` not answered yet.
  */
 let approvalMode: ApprovalMode | null = null;
+/** The app's attachment settings in this session (`settings`). */
+let appSettings: AppSettings | null = null;
+
+/** `get_attachment` asked and not answered yet, by its id. */
+const partWaiters = new Map<string, { task: string; attachment: string; offset: number; done: (p: Part) => void; fail: (e: Error) => void }>();
+
+/** Asks the app for the parts of a task's files, one at a time, each within 20 s. */
+function askPart(task: string): AskPart {
+  return (attachment, offset) =>
+    new Promise<Part>((resolve, reject) => {
+      const id = link.send({ type: 'get_attachment', task, attachment, offset });
+      if (id === null) {
+        reject(new AttachError(ATTACH_WORDS.fetch));
+        return;
+      }
+      const timer = setTimeout(() => {
+        partWaiters.delete(id);
+        reject(new AttachError(ATTACH_WORDS.fetch));
+      }, 20_000);
+      partWaiters.set(id, {
+        task,
+        attachment,
+        offset,
+        done: (p) => {
+          clearTimeout(timer);
+          resolve(p);
+        },
+        fail: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+    });
+}
 let modeAsked: string | null = null;
 let modeNote: string | null = null;
 
@@ -384,7 +420,7 @@ function snapshot(): Snapshot {
     link: linkStatus,
     settings: state.settings,
     build: BUILD_KIND,
-    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name })),
+    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: p.attach === 'unsupported' ? 'unsupported' : p.attach.verified ? 'verified' : 'unverified' })),
     tabs: Object.values(state.tabs).map((t) => ({
       tab: t.tab,
       provider: t.provider,
@@ -400,6 +436,7 @@ function snapshot(): Snapshot {
     tasks: panelTasks(state.tasks),
     lastError,
     approvalMode,
+    appSettings,
     modePending: modeAsked !== null,
     modeNote,
     dropped,
@@ -520,6 +557,7 @@ function startSession(): void {
   session = crypto.randomUUID();
   synced = false;
   approvalMode = null;
+  appSettings = null;
   modeAsked = null;
   modeNote = null;
   // The app's answers belong to the session they came in; the app restates what is still so.
@@ -531,6 +569,12 @@ function endSession(): void {
   session = null;
   synced = false;
   approvalMode = null;
+  appSettings = null;
+  // Parts asked for in the session that ended will not come: those sends type nothing.
+  for (const [id, w] of partWaiters) {
+    partWaiters.delete(id);
+    w.fail(new AttachError(ATTACH_WORDS.fetch));
+  }
   modeAsked = null;
 }
 
@@ -591,8 +635,19 @@ function onEngine(m: EngineMessage): void {
       return;
     }
     case 'send_text':
-      onSendText(m.id, m.tab, m.task, m.seq, m.text);
+      onSendText(m.id, m.tab, m.task, m.seq, m.text, m.attachments ?? []);
       return;
+    case 'attachment_part': {
+      const w = partWaiters.get(m.re);
+      if (!w) return;
+      partWaiters.delete(m.re);
+      if (m.task !== w.task || m.attachment !== w.attachment || m.offset !== w.offset) w.fail(new AttachError(ATTACH_WORDS.mismatch));
+      else w.done({ data: m.data, last: m.last });
+      return;
+    }
+    case 'settings':
+      appSettings = { longResultsAsFile: m.long_results_as_file, aiAttachments: m.ai_attachments };
+      break;
     case 'cards':
       applyCards(state, m, now, session);
       break;
@@ -624,6 +679,14 @@ function onEngine(m: EngineMessage): void {
       requests.delete(m.re);
       break;
     case 'error': {
+      const part = m.re !== undefined ? partWaiters.get(m.re) : undefined;
+      if (part && m.re !== undefined) {
+        // The app no longer holds the file (or never did): nothing of this send is typed.
+        partWaiters.delete(m.re);
+        log(`app error ${m.code}: ${m.message}`);
+        part.fail(new AttachError(ATTACH_WORDS.fetch));
+        break;
+      }
       if (m.re !== undefined && m.re === modeAsked) {
         // The app changed nothing; its next `mode` (or the one in force) stands.
         log(`app error ${m.code}: ${m.message}`);
@@ -723,7 +786,7 @@ function settleSend(key: string, ok: boolean, error?: string): void {
 /** Holds Galamay's messages so each site gets the shortest time between them the user set. */
 const pacer = new Pacer((site) => pacingMs(state.settings.pacing[site]));
 
-function onSendText(engineId: string, tab: number, task: string, seq: number, text: string): void {
+function onSendText(engineId: string, tab: number, task: string, seq: number, text: string, attachments: readonly Attachment[]): void {
   const gen = link.sessionGeneration;
   if (!text.startsWith(GALAMAY_MARKER)) {
     reply(engineId, false, 'missing_marker');
@@ -749,6 +812,14 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
     });
     return;
   }
+  if (known === undefined && attachments.length > 0) {
+    // A site that cannot take files: answered at once, nothing typed, nothing recorded.
+    const spec = PROVIDERS.find((p) => p.id === state.tabs[String(tab)]?.provider);
+    if (spec && spec.attach === 'unsupported') {
+      reply(engineId, false, ATTACH_WORDS.unsupported(spec.name));
+      return;
+    }
+  }
   const list = waiting.get(key) ?? [];
   list.push({ engineId, gen });
   waiting.set(key, list);
@@ -768,13 +839,24 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
       notRecorded(key, tab);
       return;
     }
-    // Galamay's messages on one site keep the gap the user set (Settings); the user's own are never held.
-    pacer.run(state.tabs[String(tab)]?.provider ?? '', () => {
-      if (state.sendLog[key]?.status !== 'pending') return false; // settled while it waited (the page left)
-      if (toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text })) return true;
-      settleSend(key, false, 'tab_not_available');
-      return false;
-    });
+    // Every file is fetched and checked before anything goes to the page; one that fails stops the send.
+    void fetchAll(attachments, askPart(task)).then(
+      (files) => {
+        // Galamay's messages on one site keep the gap the user set (Settings); the user's own are never held.
+        pacer.run(state.tabs[String(tab)]?.provider ?? '', () => {
+          if (state.sendLog[key]?.status !== 'pending') return false; // settled while it waited (the page left)
+          const handed =
+            files.every((f, index) => toTab(tab, { k: 'file', key, index, name: f.name, mime: f.mime, b64: f.b64 })) &&
+            toTab(tab, files.length > 0 ? { k: 'send_text', rid: crypto.randomUUID(), key, text, files: files.length } : { k: 'send_text', rid: crypto.randomUUID(), key, text });
+          if (handed) return true;
+          settleSend(key, false, 'tab_not_available');
+          return false;
+        });
+      },
+      (e: unknown) => {
+        settleSend(key, false, e instanceof AttachError ? e.message : ATTACH_WORDS.fetch);
+      },
+    );
   });
 }
 

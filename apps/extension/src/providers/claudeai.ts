@@ -43,6 +43,14 @@ export const claudeAiProvider: ProviderSpec = {
     // Unconfirmed: where the remove control sits relative to the thumbnail.
     attachmentRemove: '[data-testid="file-thumbnail"] button[aria-label^="Remove"]',
   },
+  // Unverified: a pasted file is taken as the same thumbnail a long pasted text becomes (recorded);
+  // pasting a file was not recorded. A file that does not show up sends nothing.
+  attach: {
+    via: ['paste'],
+    added: '[data-testid="file-thumbnail"]',
+    remove: '[data-testid="file-thumbnail"] button[aria-label^="Remove"]',
+    verified: false,
+  },
   sendButton: 'button[data-testid="chat-input-send"]',
   stopButton: 'button[data-testid="chat-input-stop"]',
   messageList: '[data-testid="transcript-list"], article[data-transcript-row]',

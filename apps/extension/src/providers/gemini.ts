@@ -50,6 +50,8 @@ export const geminiProvider: ProviderSpec = {
     // A paste longer than the recorded 12,149 characters was not tried.
     insert: [{ via: 'execCommand' }, { via: 'lines' }, { via: 'paste', maxChars: 12_000 }],
   },
+  // Unsupported: no recording shows an upload control.
+  attach: 'unsupported',
   sendButton: '.send-button.submit button, button[aria-label="Send message"]',
   stopButton: '.send-button.stop button, button[aria-label="Stop response"]',
   messageList: 'infinite-scroller[data-test-id="chat-history-container"], infinite-scroller.chat-history, #chat-history',
