@@ -18,6 +18,7 @@
     decide,
     stop,
     undo,
+    stopCall,
   }: {
     task: TaskView;
     connected: boolean;
@@ -26,6 +27,8 @@
     decide: (calls: CallPreview[], allow: boolean, remember: Remember) => void;
     stop: () => void;
     undo: () => void;
+    /** Stops one running call of a server the user connected. */
+    stopCall?: ((callId: string) => void) | undefined;
   } = $props();
 
   const gone = $derived(task.gone === true);
@@ -119,7 +122,7 @@
     {#if task.cards.length > 0}
       <ul class="plain cards" data-testid="cards">
         {#each task.cards as card (card.id)}
-          <CardItem {card} {paths} cards={task.cards} />
+          <CardItem {card} {paths} cards={task.cards} stopCall={stopCall && active ? () => stopCall(card.call_id) : undefined} />
         {/each}
       </ul>
     {:else}

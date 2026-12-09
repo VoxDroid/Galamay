@@ -19,6 +19,7 @@ import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
 import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
+import { activityText, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -62,6 +63,12 @@ export class StatusChip {
   private chip: HTMLElement | null = null;
   private label: HTMLElement | null = null;
   private path: SVGPathElement | null = null;
+  /** The live line after the word: what Galamay is doing now. */
+  private live: HTMLElement | null = null;
+  /** The slim line under the chip while a call runs. */
+  private note: HTMLElement | null = null;
+  private act: Activity | null = null;
+  private ticker: ReturnType<typeof setInterval> | null = null;
   private observer: MutationObserver | null = null;
   private fontAdded = false;
   private reattached = 0;
@@ -84,11 +91,48 @@ export class StatusChip {
     return true;
   }
 
+  /**
+   * What Galamay is doing now, after the word (null: nothing). A running
+   * call's seconds tick here, once a second. While a call runs, a slim line
+   * under the chip says the user can wait or send a message. Both let every
+   * click through: the user's typing is never in their way.
+   */
+  activity(a: Activity | null): void {
+    this.act = a;
+    if (a === null && this.host === null) return;
+    this.ensure();
+    this.renderActivity();
+    const tick = ticks(a);
+    if (tick && this.ticker === null) this.ticker = setInterval(() => this.renderActivity(), 1000);
+    if (!tick && this.ticker !== null) {
+      clearInterval(this.ticker);
+      this.ticker = null;
+    }
+  }
+
+  private renderActivity(): void {
+    const a = this.act;
+    if (this.live) {
+      this.live.hidden = a === null;
+      this.live.textContent = a === null ? '' : activityText(a, Date.now());
+    }
+    if (this.note) {
+      // Only while a call runs; otherwise it holds no text at all.
+      const shown = a?.kind === 'running';
+      this.note.hidden = !shown;
+      this.note.textContent = shown ? STILL_WORKING : '';
+    }
+  }
+
   dispose(): void {
+    if (this.ticker !== null) clearInterval(this.ticker);
+    this.ticker = null;
     this.observer?.disconnect();
     this.observer = null;
     this.host?.remove();
     this.host = null;
+    this.live = null;
+    this.note = null;
     this.chip = null;
     this.label = null;
     this.path = null;
@@ -143,8 +187,19 @@ export class StatusChip {
       const label = doc.createElement('span');
       label.className = 'word';
       if (this.markUrls) chip.append(markImage(doc, this.markUrls));
-      chip.append(svg, label);
+      const live = doc.createElement('span');
+      live.className = 'live';
+      // The seconds change every second: read out when the line changes, not on every tick.
+      live.setAttribute('aria-live', 'off');
+      live.hidden = true;
+      const note = doc.createElement('span');
+      note.className = 'note';
+      note.hidden = true;
+      // Inside the chip, so it takes the chip's tokens; placed under it.
+      chip.append(svg, label, live, note);
       root.append(chip);
+      this.live = live;
+      this.note = note;
       this.host = host;
       this.chip = chip;
       this.label = label;

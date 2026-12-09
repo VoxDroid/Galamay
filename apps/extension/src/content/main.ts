@@ -17,6 +17,7 @@ import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
 import { ATTACH_WORDS } from '../background/attachments.ts';
 import { titleFrom } from '../shared/client.ts';
+import { Holds } from './hold.ts';
 
 type SendOutcome = { ok: true } | { ok: false; error: string };
 
@@ -51,6 +52,8 @@ function run(spec: ProviderSpec): void {
   };
   /** Send key -> result, for this page's lifetime. */
   const results = new Map<string, SendOutcome>();
+  /** At most one held send per task: a newer one takes its place. */
+  const holds = new Holds();
   const markUrls = { x1: chrome.runtime.getURL(CHIP_MARK_PATHS.x1), x2: chrome.runtime.getURL(CHIP_MARK_PATHS.x2) };
   const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls });
   /**
@@ -197,7 +200,13 @@ function run(spec: ProviderSpec): void {
           post({ k: 'delivery', rid, key, ok: false, error: ATTACH_WORDS.page });
           return;
         }
-        void adapter.send(m.text, key, files.filter((f) => f !== undefined)).then((r) => {
+        const ready = files.filter((f) => f !== undefined);
+        // A busy chat (the AI replying, text in the message box): held a few seconds, else `chat_busy` and the app sends it again.
+        void holds.deliver(m.task ?? key, key, {
+          send: () => adapter.send(m.text, key, ready),
+          isFree: () => adapter.isFree(),
+          held: (on) => post({ k: 'held', key, on }),
+        }).then((r) => {
           typing.delete(key);
           const result: SendOutcome = r.ok ? { ok: true } : { ok: false, error: r.error };
           // Only results that may have typed are final; the others may be retried.
@@ -217,6 +226,12 @@ function run(spec: ProviderSpec): void {
         break;
       case 'chip':
         chip.show(m.word);
+        break;
+      case 'activity':
+        chip.activity(m.a);
+        break;
+      case 'send_typed':
+        adapter.sendTyped();
         break;
     }
   }

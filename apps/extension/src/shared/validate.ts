@@ -15,6 +15,9 @@ import {
   ALLOWING_MODES,
   APPROVAL_MODES,
   CARD_STATUSES,
+  ACTIVITY_CHARS,
+  ENGINE_ACTIVITY_KINDS,
+  PROGRESS_MESSAGE_CHARS,
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
   CHAT_TITLE_CHARS,
@@ -86,6 +89,7 @@ import {
   type ExtensionMessage,
   type FolderContents,
   type UndoFailure,
+  type TaskStateMsg,
 } from './protocol.ts';
 import { isB64Value, isTagValue } from './auth.ts';
 
@@ -260,6 +264,16 @@ function card(v: unknown, path: string): Card {
   if (has(o, 'allowed_by_mode')) c.allowed_by_mode = oneOf(o, 'allowed_by_mode', path, ALLOWING_MODES);
   // The engine checks only the upper limit (crates/galamay-protocol/src/wire.rs, Card::check); an empty one names nothing and is not shown.
   if (has(o, 'skipped_after')) c.skipped_after = chars(o, 'skipped_after', path, 0, CALL_ID_CHARS);
+  if (has(o, 'started_at')) c.started_at = int(o, 'started_at', path, 0);
+  if (has(o, 'ends_at')) c.ends_at = int(o, 'ends_at', path, 0);
+  if (has(o, 'progress')) {
+    const at = `${path}.progress`;
+    const pr = obj(o['progress'], at);
+    const progress: Card['progress'] = { done: int(pr, 'done', at, 0) };
+    if (has(pr, 'total')) progress.total = int(pr, 'total', at, 0);
+    if (has(pr, 'message')) progress.message = chars(pr, 'message', at, 0, PROGRESS_MESSAGE_CHARS);
+    c.progress = progress;
+  }
   if (has(o, 'paths')) {
     const at = `${path}.paths`;
     c.paths = arr(o, 'paths', path, 0, CARD_PATHS_MAX).map((s, i) => {
@@ -512,7 +526,13 @@ function buildEngine(o: Obj): EngineMessage {
     case 'task_state': {
       const reason = has(o, 'reason') ? chars(o, 'reason', p, 0, NOTE_CHARS) : undefined;
       const m = { ...base, type, tab: tab(o, p), task: task(o, p), state: oneOf(o, 'state', p, TASK_STATES) };
-      return reason === undefined ? m : { ...m, reason };
+      let activity: TaskStateMsg['activity'];
+      if (has(o, 'activity')) {
+        const at = `${p}.activity`;
+        const a = obj(o['activity'], at);
+        activity = { kind: oneOf(a, 'kind', at, ENGINE_ACTIVITY_KINDS), text: chars(a, 'text', at, 0, ACTIVITY_CHARS) };
+      }
+      return { ...m, ...(reason === undefined ? {} : { reason }), ...(activity === undefined ? {} : { activity }) };
     }
     case 'undo_report': {
       const m = {
@@ -632,7 +652,10 @@ function buildExtension(o: Obj): ExtensionMessage {
       return { ...base, type, task: task(o, p), calls, allow: bool(o, 'allow', p), remember: oneOf(o, 'remember', p, REMEMBER) };
     }
     case 'stop':
+    case 'resume':
       return { ...base, type, task: task(o, p) };
+    case 'stop_call':
+      return { ...base, type, task: task(o, p), call_id: chars(o, 'call_id', p, 1, CALL_ID_CHARS) };
     case 'undo':
       return has(o, 'step')
         ? { ...base, type, task: task(o, p), step: int(o, 'step', p, 0) }

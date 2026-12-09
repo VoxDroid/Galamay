@@ -121,3 +121,49 @@
   --st-fg: var(--gm-status-failed-fg);
   --st-bg: var(--gm-status-failed-bg);
 }
+
+/* What Galamay is doing now, after the word: "Running: fs.list, 42 s". */
+.live {
+  all: initial;
+  font: inherit;
+  font-weight: var(--gm-weight-regular);
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 48ch;
+  padding-left: var(--gm-space-2);
+  border-left: var(--gm-border-hair) solid currentColor;
+  pointer-events: none;
+}
+
+/* While a call runs: the user can wait, or send a message. Under the chip, never over the composer. */
+.note {
+  all: initial;
+  position: absolute;
+  top: calc(100% + var(--gm-space-2));
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(480px, calc(100vw - 2 * var(--gm-space-4)));
+  padding: var(--gm-space-1) var(--gm-space-3);
+  border: var(--gm-border-hair) solid var(--gm-line-strong);
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-surface);
+  color: var(--gm-text);
+  font-weight: var(--gm-weight-regular);
+  font-family: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
+  font-size: var(--gm-size-xs);
+  line-height: var(--gm-leading-xs);
+  white-space: normal;
+  text-align: center;
+  direction: ltr;
+  pointer-events: none;
+  user-select: none;
+}
+
+.live[hidden],
+.note[hidden] {
+  display: none;
+}

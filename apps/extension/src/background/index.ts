@@ -35,6 +35,7 @@ import {
   type Snapshot,
   type TaskView,
 } from '../shared/internal.ts';
+import { pageActivity, type Activity } from '../shared/activity.ts';
 import { REPLY_MAX_CHARS, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
 import {
@@ -58,6 +59,7 @@ import {
   applyUndoReport,
   canDecide,
   chipWord,
+  tabActivity,
   clearTaskError,
   decisionParts,
   durablePart,
@@ -184,6 +186,27 @@ const announced = new Map<number, [number, string, string]>();
 const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
 /** tab -> chip word last sent to it. */
 const chips = new Map<number, ChipWord>();
+/** tab -> the activity last sent to it, as JSON. */
+const activities = new Map<number, string>();
+/** tab -> send keys being typed there now. */
+const typingIn = new Map<number, Set<string>>();
+/** tab -> send keys held there until the chat is free. */
+const heldIn = new Map<number, Set<string>>();
+/** `task/card` -> when the card was first seen running. */
+const runningSince = new Map<string, number>();
+/** What Galamay is doing for the tab's chat now; the seconds of a running call tick where the line is shown. */
+function activityOf(tab: number): Activity | null {
+  if (!activeIn(tab)) return null;
+  return tabActivity(state, tab, confirmed(), { typing: (typingIn.get(tab)?.size ?? 0) > 0, held: (heldIn.get(tab)?.size ?? 0) > 0, at: Date.now() }, runningSince);
+}
+
+function markSend(map: Map<number, Set<string>>, tab: number, key: string, on: boolean): void {
+  const set = map.get(tab) ?? new Set<string>();
+  if (on) set.add(key);
+  else set.delete(key);
+  if (set.size > 0) map.set(tab, set);
+  else map.delete(tab);
+}
 /** How long the chip says `not sent` after a user's message was held back. */
 const NOT_SENT_CHIP_MS = 15_000;
 /** tab -> until when its chip says `not sent`. Not kept across a worker restart: the notice in the panel stays. */
@@ -409,8 +432,11 @@ function updateChips(): void {
   const now = Date.now();
   for (const tab of contentPorts.keys()) {
     const word = activeIn(tab) && (notSentUntil.get(tab) ?? 0) > now ? 'not sent' : chipWord(state, tab, confirmed());
-    if (chips.get(tab) === word) continue;
-    if (toTab(tab, { k: 'chip', word })) chips.set(tab, word);
+    if (chips.get(tab) !== word && toTab(tab, { k: 'chip', word })) chips.set(tab, word);
+    // Only what the page may show: nothing from the user's computer (see pageActivity).
+    const a = pageActivity(activityOf(tab));
+    const json = JSON.stringify(a);
+    if (activities.get(tab) !== json && toTab(tab, { k: 'activity', a })) activities.set(tab, json);
   }
 }
 
@@ -423,6 +449,7 @@ function snapshot(): Snapshot {
     providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: p.attach !== 'generic' && p.attach.verified ? 'verified' : 'unconfirmed' })),
     tabs: Object.values(state.tabs).map((t) => ({
       tab: t.tab,
+      activity: t.live ? activityOf(t.tab) : null,
       provider: t.provider,
       providerName: providerName(t.provider),
       state: t.state,
@@ -841,8 +868,12 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
           if (state.sendLog[key]?.status !== 'pending') return false; // settled while it waited (the page left)
           const handed =
             files.every((f, index) => toTab(tab, { k: 'file', key, index, name: f.name, mime: f.mime, b64: f.b64 })) &&
-            toTab(tab, files.length > 0 ? { k: 'send_text', rid: crypto.randomUUID(), key, text, files: files.length } : { k: 'send_text', rid: crypto.randomUUID(), key, text });
-          if (handed) return true;
+            toTab(tab, files.length > 0 ? { k: 'send_text', rid: crypto.randomUUID(), key, text, task, files: files.length } : { k: 'send_text', rid: crypto.randomUUID(), key, text, task });
+          if (handed) {
+            markSend(typingIn, tab, key, true);
+            changed();
+            return true;
+          }
           settleSend(key, false, 'tab_not_available');
           return false;
         });
@@ -912,6 +943,9 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
     if (contentPorts.get(tab) !== port) return;
     contentPorts.delete(tab);
     chips.delete(tab);
+    activities.delete(tab);
+    typingIn.delete(tab);
+    heldIn.delete(tab);
     notSentUntil.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
     pageLeft(tab);
@@ -1095,7 +1129,13 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
         log(`delivery from tab ${tab} for a send it was not given`);
         return;
       }
+      markSend(typingIn, tab, m.key, false);
+      markSend(heldIn, tab, m.key, false);
       settleSend(m.key, m.ok, m.error);
+      break;
+    case 'held':
+      if (state.sendLog[m.key]?.tab !== tab) break;
+      markSend(heldIn, tab, m.key, m.on);
       break;
     case 'instructions_delivered':
       recordDelivered(t, m.chatId, m.hash);
@@ -1261,6 +1301,23 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       // The page knows which chat it shows; it forgets the block went there and tells the background to forget it too.
       toTab(m.tab, { k: 'again' });
       return;
+    case 'send_now':
+      // The page sends Galamay's text only if it is still exactly in the message box.
+      if (activeIn(m.tab)) toTab(m.tab, { k: 'send_typed' });
+      return;
+    case 'stop_call': {
+      const t = state.tasks[m.task];
+      if (t === undefined || t.gone === true || !t.cards.some((c) => c.call_id === m.callId && c.status === 'running')) return;
+      if (link.send({ type: 'stop_call', task: m.task, call_id: m.callId }) === null) return refuse('stop_call', 'The Galamay app is not connected. The call was not stopped.');
+      return;
+    }
+    case 'continue': {
+      const t = state.tasks[m.task];
+      // Offered only for a paused task of an app that sends its activity, which takes `resume`.
+      if (t?.state !== 'paused' || t.gone === true) return;
+      if (link.send({ type: 'resume', task: m.task }) === null) return refuse('continue', 'The Galamay app is not connected. The task was not continued.');
+      return;
+    }
     case 'pacing':
       if (!PROVIDERS.some((p) => p.id === m.provider)) return;
       state.settings.pacing[m.provider] = pacingMs(m.ms);

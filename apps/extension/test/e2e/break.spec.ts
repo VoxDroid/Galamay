@@ -397,7 +397,8 @@ test.describe('break it', () => {
     await page.keyboard.insertText('my unfinished draft');
     const id = engine.send({ type: 'send_text', tab, task: 'y1', seq: 1, text: '[galamay results]\nresults' });
     const d = await engine.waitFor('delivery', (m) => m.re === id);
-    expect(d).toMatchObject({ ok: false, error: 'composer_not_empty' });
+    // A draft in the box makes the chat busy: nothing is typed, and the engine sends again later.
+    expect(d).toMatchObject({ ok: false, error: 'chat_busy' });
     await expect(page.locator('#composer')).toHaveValue('my unfinished draft');
     expect(await sent(page)).toEqual([]);
     // The user's own message goes out normally afterwards.
@@ -406,11 +407,12 @@ test.describe('break it', () => {
     // While the AI answers, a send_text is refused too, not typed over the reply. First the 2 s
     // Galamay keeps between its own messages on a site (pacing) pass, so seq 2 is not held.
     await page.waitForTimeout(2100);
-    await enqueue(page, { text: 'slow reply '.repeat(20), chunks: 20, delayMs: 100 });
+    // The reply lasts longer than the few seconds Galamay holds a send for a busy chat.
+    await enqueue(page, { text: 'slow reply '.repeat(90), chunks: 90, delayMs: 100 });
     await userSends(page, 'another');
     await expect(page.locator('#stop')).toBeVisible();
     const id2 = engine.send({ type: 'send_text', tab, task: 'y1', seq: 2, text: '[galamay results]\nlate' });
-    expect((await engine.waitFor('delivery', (m) => m.re === id2)).error).toBe('provider_busy');
+    expect((await engine.waitFor('delivery', (m) => m.re === id2)).error).toBe('chat_busy');
   });
 
   test('the link drops after the text was typed but before the engine heard back: no second typing', async ({ context, extensionId, engine }) => {

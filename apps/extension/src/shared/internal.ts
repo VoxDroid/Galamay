@@ -23,9 +23,11 @@ import {
   type ProcessEntry,
   type Remember,
   type TaskState,
+  type TaskActivity,
   type UndoFailure,
 } from './protocol.ts';
 import { isB64Value } from './auth.ts';
+import { readActivity, type Activity } from './activity.ts';
 import { isAttachFailure } from '../background/attachments.ts';
 import type { LinkStatus, PairResult } from '../background/link.ts';
 
@@ -75,6 +77,8 @@ export function notTyped(error: string | undefined): boolean {
     error === 'tab_not_available' ||
     error === 'not_recorded' ||
     error === 'not_inserted' ||
+    // Not typed: the chat was busy; the app sends it again (protocol section 9, "Delivery").
+    error === 'chat_busy' ||
     isAttachFailure(error)
   );
 }
@@ -165,6 +169,8 @@ export type ContentToBg =
   | { k: 'instructions_again'; chatId: string }
   /** The conversation's title as the page shows it now (debounced); empty means none. */
   | { k: 'title'; title: string }
+  /** A send of Galamay's waits until the chat is free (the AI replying, or text in the message box): `on`, or typing it now. */
+  | { k: 'held'; key: string; on: boolean }
   /**
    * The user's own message could not get the instruction block in front of
    * it as text (`not_inserted`), or the site made it an attachment
@@ -210,7 +216,7 @@ export type BgToContent =
   /** Highest turns used in conversations, for one the page just opened. */
   | { k: 'turns'; turns: Record<string, number> }
   /** `files`: how many `file` messages for this `key` came just before; they go into the composer first. */
-  | { k: 'send_text'; rid: string; key: string; text: string; files?: number }
+  | { k: 'send_text'; rid: string; key: string; text: string; files?: number; task?: string }
   /** One checked file of the send `key` (`index` from 0), as standard base64; sent one by one to keep each message small. */
   | { k: 'file'; key: string; index: number; name: string; mime: string; b64: string }
   | { k: 'stop_reply' }
@@ -224,7 +230,11 @@ export type BgToContent =
   /** Collapsing Galamay's own text in the chat was turned on or off. */
   | { k: 'collapse'; on: boolean }
   /** Put Galamay's instructions in front of the next message in the chat shown once more (the user asked in the side panel). */
-  | { k: 'again' };
+  | { k: 'again' }
+  /** What Galamay is doing for this chat now, for the chip's live line; null: nothing. */
+  | { k: 'activity'; a: Activity | null }
+  /** "Send now" in the side panel: Galamay's text typed but not sent goes out with the send button. */
+  | { k: 'send_typed' };
 
 // ---- side panel and pairing page -> background ------------------------------
 
@@ -251,7 +261,13 @@ export type PanelToBg =
   /** Lowers the app's approval mode (only toward manual; the background refuses anything else). */
   | { k: 'set_mode'; mode: ApprovalMode }
   /** Sends Galamay's instructions again in front of the next message in the chat of `tab`. */
-  | { k: 'again'; tab: number };
+  | { k: 'again'; tab: number }
+  /** "Send now": the results Galamay typed but could not send in this tab go out. */
+  | { k: 'send_now'; tab: number }
+  /** "Continue" for a paused task, where the app allows it. */
+  | { k: 'continue'; task: string }
+  /** "Stop" on a running call of a server the user connected. */
+  | { k: 'stop_call'; task: string; callId: string };
 
 // ---- background -> side panel ------------------------------------------------
 
@@ -297,6 +313,8 @@ export interface TaskView {
   tab: number;
   state: TaskState | null;
   reason: string | null;
+  /** The app's own words for what the task does now (`task_state.activity`), when it sends them. */
+  activity?: TaskActivity;
   cards: Card[];
   approval: ApprovalView | null;
   undo: { pending: boolean; restored?: number; failed?: UndoFailure[]; moreFailed?: number } | null;
@@ -413,6 +431,8 @@ export interface Notice {
 
 export interface TabView {
   tab: number;
+  /** What Galamay is doing for the chat now (see activity.ts); null when no task is active. */
+  activity: Activity | null;
   provider: string;
   providerName: string;
   state: AdapterState;
@@ -637,6 +657,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
         : null;
     case 'title':
       return isStr(x['title'], 120) ? { k: 'title', title: x['title'] } : null;
+    case 'held':
+      return isStr(x['key'], MAX_KEY) && typeof x['on'] === 'boolean' ? { k: 'held', key: x['key'], on: x['on'] } : null;
     default:
       return null;
   }
@@ -691,6 +713,12 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     }
     case 'again':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'again', tab: x['tab'] } : null;
+    case 'send_now':
+      return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'send_now', tab: x['tab'] } : null;
+    case 'continue':
+      return isStr(x['task'], 64) ? { k: 'continue', task: x['task'] } : null;
+    case 'stop_call':
+      return isStr(x['task'], 64) && isStr(x['callId'], 64) && x['callId'] !== '' ? { k: 'stop_call', task: x['task'], callId: x['callId'] } : null;
     case 'set_mode':
       return typeof x['mode'] === 'string' && (APPROVAL_MODES as readonly string[]).includes(x['mode']) ? { k: 'set_mode', mode: x['mode'] as ApprovalMode } : null;
     case 'stop':
@@ -745,10 +773,12 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       return isStr(x['text']) ? { k: 'instructions', text: x['text'] } : null;
     case 'send_text':
       if (!(isStr(x['rid'], 128) && isStr(x['key'], MAX_KEY) && isStr(x['text']))) return null;
-      if (x['files'] === undefined) return { k: 'send_text', rid: x['rid'], key: x['key'], text: x['text'] };
-      return typeof x['files'] === 'number' && Number.isInteger(x['files']) && x['files'] >= 1 && x['files'] <= ATTACHMENTS_MAX
-        ? { k: 'send_text', rid: x['rid'], key: x['key'], text: x['text'], files: x['files'] }
-        : null;
+      if (x['task'] !== undefined && !isStr(x['task'], 64)) return null;
+      {
+        const send = { k: 'send_text' as const, rid: x['rid'], key: x['key'], text: x['text'], ...(typeof x['task'] === 'string' ? { task: x['task'] } : {}) };
+        if (x['files'] === undefined) return send;
+        return typeof x['files'] === 'number' && Number.isInteger(x['files']) && x['files'] >= 1 && x['files'] <= ATTACHMENTS_MAX ? { ...send, files: x['files'] } : null;
+      }
     case 'file': {
       const { key, index, name, mime, b64 } = x;
       return isStr(key, MAX_KEY) &&
@@ -778,6 +808,10 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       return typeof x['on'] === 'boolean' ? { k: 'collapse', on: x['on'] } : null;
     case 'again':
       return { k: 'again' };
+    case 'activity':
+      return x['a'] === null ? { k: 'activity', a: null } : ((a) => (a === null ? null : { k: 'activity' as const, a }))(readActivity(x['a']));
+    case 'send_typed':
+      return { k: 'send_typed' };
     default:
       return null;
   }

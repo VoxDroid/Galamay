@@ -16,10 +16,12 @@
  *  - Nothing else depends on it: the adapter reads, recognises and reports
  *    messages exactly as before, and the attribute is not one the adapter's
  *    observer watches, so setting it starts nothing.
- *  - The user's own words are never hidden. For a first message the block
- *    goes alone only where the site draws the message in separate line
+ *  - The user's own words always stay readable. For a first message the
+ *    block goes alone where the site draws the message in separate line
  *    elements (the spec's `fold.lines`) and the block ends exactly at the end
- *    of one of them; otherwise that message is left as it is.
+ *    of one of them. Otherwise the whole message is hidden and Galamay shows
+ *    the user's words after the chip, in its own element (`userWords`); Show
+ *    brings back the site's message as it was drawn.
  *  - A request block is the site's whole code box (`fold.request`, header
  *    included), collapsed only once the reply holding it is finished, so
  *    nothing flickers while the site writes, and only when its code reads as
@@ -71,6 +73,8 @@ function compact(s: string): string {
 
 const C_INSTRUCTIONS_START = compact(INSTRUCTIONS_START);
 const C_INSTRUCTIONS_END = compact(INSTRUCTIONS_END);
+/** The block's last line as a site may draw it: any white space between its words. */
+const BLOCK_END = new RegExp(INSTRUCTIONS_END.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&').replace(/ /g, '\\s+'));
 const C_RESULTS_START = compact(RESULTS_START);
 const C_RESULTS_END = compact(RESULTS_END);
 
@@ -117,6 +121,19 @@ export function blockLineEnd(lines: readonly string[]): number {
   if (last < 0) return -1;
   while (last + 1 < lines.length && compact(lines[last + 1] ?? '') === '') last++;
   return last;
+}
+
+/**
+ * The user's own words after the instruction block, from the message's text
+ * as read; null when there are none or the block's end is not found. For a
+ * site that draws a message without line elements: the whole message is
+ * hidden and these words are shown after the chip, in Galamay's own element.
+ */
+export function userWords(text: string): string | null {
+  const m = BLOCK_END.exec(text);
+  if (m === null) return null;
+  const rest = text.slice(m.index + m[0].length).replace(/^\s*\n/, '').trimEnd();
+  return rest.trim() === '' ? null : rest;
 }
 
 /**
@@ -226,6 +243,8 @@ interface Folded {
   host: HTMLElement;
   word: HTMLElement;
   button: HTMLButtonElement;
+  /** The user's words shown after the chip while the whole message is hidden (a site without line elements). */
+  rest: HTMLElement | null;
 }
 
 interface Plain {
@@ -439,12 +458,17 @@ export class Fold {
     if (text.trim() === '') return; // not filled in yet
     const kind = classify(text);
     let lines: Element[] | null = null;
-    if (kind === 'instructions_first') lines = this.blockLines(body, text);
-    if (kind === null || (kind === 'instructions_first' && lines === null)) {
+    let rest: string | null = null;
+    if (kind === 'instructions_first') {
+      lines = this.blockLines(body, text);
+      // No line elements that hold just the block: the whole message is hidden and the user's words shown by Galamay.
+      if (lines === null) rest = userWords(text);
+    }
+    if (kind === null || (kind === 'instructions_first' && lines === null && rest === null)) {
       this.states.set(el, { kind: 'none', body, cls: kind, at: since });
       return;
     }
-    const f = this.make(el, body, kind === 'results' ? 'results' : 'instructions', lines, kind === 'results' ? resultsLabel(this.sent.get(el) ?? this.withBreaks(el)) : INSTRUCTIONS_LABEL);
+    const f = this.make(el, body, kind === 'results' ? 'results' : 'instructions', lines, kind === 'results' ? resultsLabel(this.sent.get(el) ?? this.withBreaks(el)) : INSTRUCTIONS_LABEL, rest);
     this.states.set(el, f);
     this.live.add(f);
     this.place(f);
@@ -467,7 +491,7 @@ export class Fold {
     return end < 0 ? null : lines.slice(0, end + 1);
   }
 
-  private make(el: Element, body: Element, kind: Folded['kind'], lines: Element[] | null, words: string): Folded {
+  private make(el: Element, body: Element, kind: Folded['kind'], lines: Element[] | null, words: string, restText: string | null = null): Folded {
     const doc = this.doc;
     const host = doc.createElement(FOLD_TAG);
     const root = host.attachShadow({ mode: 'closed' });
@@ -492,7 +516,9 @@ export class Fold {
     button.className = 'toggle';
     chip.append(this.markUrls ? markImage(doc, this.markUrls) : this.glyph(), word, button);
     root.append(chip);
-    const f: Folded = { kind, el, body, lines, open: false, placed: false, gaveUp: false, reapplied: 0, windowStart: 0, host, word, button };
+    const rest = restText === null ? null : this.restEl(body, restText);
+    if (rest !== null) root.append(rest);
+    const f: Folded = { kind, el, body, lines, open: false, placed: false, gaveUp: false, reapplied: 0, windowStart: 0, host, word, button, rest };
     this.label(f);
     button.addEventListener('click', (e) => {
       e.preventDefault();
@@ -529,7 +555,25 @@ export class Fold {
     return t.includes('\n') ? t : null;
   }
 
+  /** The user's words in the message's own look (the host resets every inherited style). */
+  private restEl(body: Element, text: string): HTMLElement {
+    const rest = this.doc.createElement('div');
+    rest.className = 'rest';
+    rest.textContent = text;
+    try {
+      const cs = this.win.getComputedStyle(body);
+      for (const prop of ['color', 'font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing']) {
+        const v = cs.getPropertyValue(prop);
+        if (v !== '') rest.style.setProperty(prop, v);
+      }
+    } catch {
+      // The defaults of the sheet stand.
+    }
+    return rest;
+  }
+
   private label(f: Folded): void {
+    if (f.rest !== null) f.rest.hidden = f.open;
     f.button.textContent = f.open ? 'Hide' : 'Show';
     f.button.setAttribute('aria-expanded', f.open ? 'true' : 'false');
     f.button.setAttribute('aria-label', `${f.open ? 'Hide' : 'Show'} ${f.word.textContent}`);

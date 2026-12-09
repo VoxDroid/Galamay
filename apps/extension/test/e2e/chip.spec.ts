@@ -18,8 +18,13 @@ interface CdpNode {
 }
 
 interface Chip {
-  /** Every piece of text inside the closed shadow root. */
+  /** The chip's word. */
   text: string;
+  /** Every piece of text inside the closed shadow root. */
+  all: string;
+  /** The live line after the word, and the slim line under the chip. */
+  live: string;
+  note: string;
   hostId: number;
   labelId: number;
 }
@@ -29,16 +34,23 @@ function findChip(node: CdpNode): Chip | null {
     if (root.shadowRootType !== 'closed') continue;
     let label: CdpNode | null = null;
     const texts: string[] = [];
-    const walk = (n: CdpNode): void => {
-      if (n.nodeType === 3) texts.push(n.nodeValue ?? '');
+    const byClass: Record<string, string> = {};
+    const walk = (n: CdpNode, within: string): void => {
+      if (n.nodeType === 3) {
+        texts.push(n.nodeValue ?? '');
+        byClass[within] = (byClass[within] ?? '') + (n.nodeValue ?? '');
+      }
       const attrs = n.attributes ?? [];
       const cls = attrs.indexOf('class');
-      if (cls >= 0 && attrs[cls + 1] === 'chip') label = n;
-      for (const c of n.children ?? []) walk(c);
+      const own = cls >= 0 ? (attrs[cls + 1] ?? within) : within;
+      if (own === 'chip') label = n;
+      for (const c of n.children ?? []) walk(c, own);
     };
-    walk(root);
+    walk(root, '');
     const found = label as CdpNode | null;
-    if (found) return { text: texts.join(''), hostId: node.nodeId, labelId: found.nodeId };
+    if (found) {
+      return { text: byClass['word'] ?? '', all: texts.join(''), live: byClass['live'] ?? '', note: byClass['note'] ?? '', hostId: node.nodeId, labelId: found.nodeId };
+    }
   }
   for (const c of node.children ?? []) {
     const r = findChip(c);
@@ -86,6 +98,55 @@ test.describe('status chip', () => {
     await expect.poll(() => chipText(page)).toBe('paused');
     await page.reload();
     await expect.poll(() => chipText(page)).toBe('paused');
+  });
+
+  test('a live line while a task is active, on the page and in the side panel; nothing of the computer reaches the page', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page, tab } = await openChat(context, engine);
+    const panel = await openPanel(context, extensionId, tab);
+    const live = async (): Promise<string | null> => (await readChip(page))?.live ?? null;
+    const SECRET = 'C:/Users/me/Documents/taxes-2026.pdf';
+    engine.send({ type: 'task_state', tab, task: 'a1', state: 'running' });
+    await expect.poll(live).toBe('Waiting for the AI');
+    await expect(panel.getByTestId('activity-text')).toHaveText('Waiting for the AI');
+    engine.send({
+      type: 'cards',
+      tab,
+      task: 'a1',
+      cards: [{ id: 'a1:1:c1', call_id: 'c1', tool: 'fs.read', summary: `Read ${SECRET}`, status: 'running', reversible: false, started_at: Date.now() - 5000, progress: { done: 3, total: 10 } }],
+    });
+    // The page: the tool and the counts, ticking; the panel: the whole summary.
+    await expect.poll(live).toMatch(/^Running: fs\.read, 3 of 10, \d+ s$/);
+    const first = await live();
+    await expect.poll(live, { timeout: 3000 }).not.toBe(first);
+    expect((await readChip(page))?.note).toBe('Galamay is still working on this. You can wait, or send a message: the results will follow it.');
+    expect((await readChip(page))?.all).not.toContain('taxes');
+    await expect(panel.getByTestId('activity-text')).toContainText(`Running: Read ${SECRET}`);
+    await expect(panel.getByTestId('activity-note')).toBeVisible();
+    // Typing into the chat is never in its way: the chip and the line let clicks through.
+    await page.locator('#composer').click();
+    await page.keyboard.type('my own words');
+    await expect(page.locator('#composer')).toHaveValue('my own words');
+    // Results typed but not sent: the words say so, and Send now is offered.
+    engine.send({
+      type: 'task_state',
+      tab,
+      task: 'a1',
+      state: 'paused',
+      reason: 'Galamay could not type its message into the chat (not_sent). Check the chat, then send a message to let the task go on.',
+    });
+    await expect.poll(live).toBe('Paused: Galamay typed the results but could not send them. They are still in the message box.');
+    await expect(panel.getByTestId('send-now')).toBeVisible();
+    await expect(panel.getByTestId('continue')).toHaveCount(0);
+    // A pause the app explains: its words in the panel, a fixed line on the page, and Continue sends `resume`.
+    engine.send({ type: 'task_state', tab, task: 'a1', state: 'paused', reason: `Could not read ${SECRET}.`, activity: { kind: 'paused', text: `Could not read ${SECRET}. Press Continue.` } });
+    await expect(panel.getByTestId('activity-text')).toHaveText(`Paused: Could not read ${SECRET}. Press Continue.`);
+    await expect.poll(live).toBe('Paused: the Galamay side panel says why.');
+    await panel.getByTestId('continue').click();
+    await engine.waitFor('resume', (m) => m.task === 'a1');
+    engine.send({ type: 'task_state', tab, task: 'a1', state: 'done' });
+    await expect.poll(live).toBe('');
+    await expect(panel.getByTestId('activity')).toHaveCount(0);
   });
 
   test('says off while Galamay is switched off, whatever the task does, and follows the task again once on', async ({ context, extensionId, engine }) => {

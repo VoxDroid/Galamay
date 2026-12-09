@@ -106,6 +106,9 @@ export type SendResult = { ok: true } | { ok: false; error: string };
 const USER_INTENT_MS = 15_000;
 /** How long text Galamay typed but could not see sent is still recognised as its own when it goes out later. */
 const OWN_KEEP_MS = 30 * 60_000;
+/** A press of the send button the page did not act on is repeated after this long, up to `SEND_PRESSES` presses. */
+const SEND_REPRESS_MS = 2500;
+const SEND_PRESSES = 3;
 /** Message ids remembered as seen, per page. */
 const SEEN_IDS_MAX = 5000;
 /** How long a new user message that matched nothing is looked at again when its text changes (see `watchLate`). */
@@ -1064,7 +1067,49 @@ export class ChatAdapter {
       return { ok: false, error: 'send_button_unavailable' };
     }
     btn.click();
-    return (await this.waitFor(() => own.sent, 10_000)) ? { ok: true } : notSent();
+    return (await this.pressUntilSent(own)) ? { ok: true } : notSent();
+  }
+
+  /**
+   * Waits up to 10 s for `own` to be seen sent after its send button was
+   * pressed. A page can take the press without sending (seen on Gemini: the
+   * text stayed in the composer with the send button on): while the composer
+   * still reads exactly that text, no reply is being written and the button is
+   * on, the button is pressed again, at most `SEND_PRESSES` times in all. Text
+   * that went out empties the composer, so a press never sends twice.
+   */
+  private async pressUntilSent(own: OwnText): Promise<boolean> {
+    const end = Date.now() + 10_000;
+    for (let press = 1; ; press++) {
+      const wait = Math.min(SEND_REPRESS_MS, end - Date.now());
+      if (await this.waitFor(() => own.sent, Math.max(0, wait))) return true;
+      if (Date.now() >= end) return own.sent;
+      const btn = this.sendEl();
+      if (press >= SEND_PRESSES || !this.composerHolds(own.text) || this.generating() || !this.enabled(btn)) {
+        return this.waitFor(() => own.sent, Math.max(0, end - Date.now()));
+      }
+      btn.click();
+    }
+  }
+
+  /** The chat is free for a message of Galamay's: no reply being written, nothing in the message box, nothing being typed. */
+  isFree(): boolean {
+    return this.on && this.typing === 0 && this.state() === 'ready' && this.composerEmpty() && !this.attachmentShown() && this.filesShown() === 0;
+  }
+
+  /**
+   * "Send now" from the side panel: Galamay's own text that was typed but not
+   * seen sent, still exactly in the composer, is sent with the send button.
+   * False when the composer holds anything else, or nothing of Galamay's.
+   */
+  sendTyped(): boolean {
+    if (!this.on || this.typing > 0 || this.generating()) return false;
+    const now = Date.now();
+    const own = this.ownTexts.filter((o) => !o.sent && o.until >= now).at(-1);
+    const btn = this.sendEl();
+    if (own === undefined || !this.composerHolds(own.text) || !this.enabled(btn)) return false;
+    btn.click();
+    return true;
   }
 
   /** Remembers text Galamay typed; old entries that were never seen sent are let go. */

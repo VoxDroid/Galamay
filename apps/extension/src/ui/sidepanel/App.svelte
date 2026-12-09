@@ -15,6 +15,7 @@
   import InfoView from '../components/InfoView.svelte';
   import Switches from '../components/Switches.svelte';
   import TaskPanel from '../components/TaskPanel.svelte';
+  import ActivityLine from '../components/ActivityLine.svelte';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
 
@@ -233,9 +234,28 @@
         <p class="sm muted">Supported: {snapshot.providers.map((p) => p.name).join(', ')}.</p>
       </div>
     {:else}
+      {#if tabInfo.activity}
+        {@const tab = tabInfo.tab}
+        {@const taskId = task?.task ?? null}
+        <ActivityLine
+          activity={tabInfo.activity}
+          sendNow={() => bg?.post({ k: 'send_now', tab })}
+          resume={() => {
+            if (taskId !== null) bg?.post({ k: 'continue', task: taskId });
+          }}
+        />
+      {/if}
       {#if task}
         {#key withPathStyle(snapshot.pathStyle)}
-          <TaskPanel {task} {connected} session={snapshot.session} {decide} {stop} undo={() => undo(task.task)} />
+          <TaskPanel
+            {task}
+            {connected}
+            session={snapshot.session}
+            {decide}
+            {stop}
+            undo={() => undo(task.task)}
+            stopCall={(callId: string) => bg?.post({ k: 'stop_call', task: task.task, callId })}
+          />
           <EarlierTasks tasks={earlier} {connected} {undo} />
         {/key}
       {:else}

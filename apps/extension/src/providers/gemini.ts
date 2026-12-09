@@ -44,6 +44,8 @@ export const geminiProvider: ProviderSpec = {
   origins: ['https://gemini.google.com'],
   paths: '^/(?:u/\\d+/)?app(?:/|$)',
   chatIdPattern: '^/(?:u/\\d+/)?app/([0-9a-f]{16})(?:[/?#]|$)',
+  // Recorded live on 2026-12-09: the page title is "<conversation> - Google Gemini", or "Google Gemini" alone.
+  titleNames: ['Google Gemini'],
   composer: {
     selector: 'rich-textarea div.ql-editor[contenteditable="true"]',
     kind: 'contenteditable',

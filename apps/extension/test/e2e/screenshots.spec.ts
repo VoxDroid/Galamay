@@ -410,7 +410,8 @@ test.describe('screenshots', () => {
         ['paused', 'paused'],
       ] as const) {
         engine.send({ type: 'task_state', tab, task: `chip-${pageTheme}`, state });
-        await expect.poll(() => chipWord(page)).toBe(word);
+        // The chip's word comes first; the line saying what Galamay is doing follows it in the same closed root.
+        await expect.poll(async () => (await chipWord(page))?.startsWith(word) ?? false).toBe(true);
         for (const colorScheme of SCHEMES) {
           await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
           await page.evaluate(() => document.fonts.ready.then(() => undefined));

@@ -57,7 +57,7 @@ export const t3ChatProvider: ProviderSpec = {
   messageId: 'data-message-id',
   // One paragraph with <br> and no line break characters: read as an editor's text.
   userText: { selector: `${USER} > form > .prose`, breaks: true },
-  // No line elements are used, so a first message is never collapsed.
+  // No line elements are used, so a first message is hidden whole and Galamay shows the user's words after the chip.
   fold: { body: `${USER} > form > .prose`, request: CODE },
   assistantContent: REPLY,
   replyIgnore: 'button, .sr-only',

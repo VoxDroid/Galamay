@@ -52,6 +52,7 @@ import {
 } from '../shared/internal.ts';
 import { CHAT_ID_PATTERN, EXCHANGE_TYPES, PATH_STYLES } from '../shared/protocol.ts';
 import { hashText } from '../shared/hash.ts';
+import { deriveActivity, type Activity } from '../shared/activity.ts';
 
 export interface TabRecord {
   tab: number;
@@ -600,6 +601,8 @@ export function applyTaskState(s: PersistedState, m: TaskStateMsg, now: number, 
   const t = taskRecord(s, m.task, m.tab, now, session);
   t.state = m.state;
   t.reason = m.reason ?? null;
+  if (m.activity !== undefined) t.activity = m.activity;
+  else delete t.activity;
   // The task moved on (or the app restated it after reconnecting): the app's last answer
   // about it is over. "The request changed" stays only while its request is still open.
   if (!(m.state === 'waiting_approval' && t.errorCode === 'preview_mismatch')) clearTaskError(t);
@@ -682,6 +685,42 @@ export function badgeText(n: number): string {
   return n <= 0 ? '' : n > 99 ? '99+' : String(n);
 }
 
+/** The tab's newest task, unless it is gone or not confirmed by the app in this session. */
+export function latestTask(s: PersistedState, tab: number, session: string | null = null): TaskView | null {
+  const latest = Object.values(s.tasks).filter((t) => t.tab === tab).sort(newerFirst)[0] ?? null;
+  return !latest || latest.gone || unconfirmed(latest, session) ? null : latest;
+}
+
+/**
+ * What Galamay is doing for the tab's chat now (see activity.ts). `typing`
+ * and `held`: Galamay is typing a message there, or holding one until the
+ * chat is free. `runningSince` keeps when each running card was first seen
+ * (`task/card` -> ms since 1970); entries of cards no longer running go.
+ */
+export function tabActivity(
+  s: PersistedState,
+  tab: number,
+  session: string | null,
+  now: { typing: boolean; held: boolean; at: number },
+  runningSince: Map<string, number>,
+): Activity | null {
+  const t = latestTask(s, tab, session);
+  if (t === null) return null;
+  const since = new Map<string, number>();
+  for (const c of t.cards) {
+    const key = `${t.task}/${c.id}`;
+    if (c.status !== 'running') {
+      runningSince.delete(key);
+      continue;
+    }
+    const at = runningSince.get(key) ?? now.at;
+    runningSince.set(key, at);
+    since.set(c.id, at);
+  }
+  // Plug-in point: the engine's activity value and per-call progress, once the app sends them, go in `engine`.
+  return deriveActivity({ state: t.state, reason: t.reason, cards: t.cards, runningSince: since, typing: now.typing, held: now.held, engine: t.activity });
+}
+
 export function chipWord(s: PersistedState, tab: number, session: string | null = null): ChipWord {
   const page = s.tabs[String(tab)];
   if (page !== undefined) {
@@ -689,8 +728,8 @@ export function chipWord(s: PersistedState, tab: number, session: string | null 
     if (mode === 'off') return 'off';
     if (mode === 'ask' && page.inUse !== true) return 'not in use';
   }
-  const latest = Object.values(s.tasks).filter((t) => t.tab === tab).sort(newerFirst)[0] ?? null;
-  if (!latest || latest.gone || unconfirmed(latest, session)) return 'idle';
+  const latest = latestTask(s, tab, session);
+  if (latest === null) return 'idle';
   switch (latest.state) {
     case 'running':
       return 'working';

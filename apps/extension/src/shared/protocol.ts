@@ -130,7 +130,29 @@ export interface Card {
    * CALL_ID_CHARS characters.
    */
   skipped_after?: string;
+  /** While running: when the call started, and when it will be stopped at the latest (ms since 1970). */
+  started_at?: number;
+  ends_at?: number;
+  /** While running: how far the call is, as its server reports it. */
+  progress?: CardProgress;
 }
+
+export interface CardProgress {
+  done: number;
+  total?: number;
+  /** At most PROGRESS_MESSAGE_CHARS characters. */
+  message?: string;
+}
+export const PROGRESS_MESSAGE_CHARS = 200;
+
+/** What a task is doing now, in the app's own words (at most ACTIVITY_CHARS characters). */
+export const ENGINE_ACTIVITY_KINDS = ['planning', 'waiting_approval', 'running', 'typing_results', 'waiting_for_chat', 'waiting_for_ai', 'paused', 'ended'] as const;
+export type EngineActivityKind = (typeof ENGINE_ACTIVITY_KINDS)[number];
+export interface TaskActivity {
+  kind: EngineActivityKind;
+  text: string;
+}
+export const ACTIVITY_CHARS = 300;
 
 /**
  * Section 3, "Frame size": the limits of what the engine sends, in
@@ -430,6 +452,15 @@ export interface DecisionMsg extends Base<'decision'> {
 export interface StopMsg extends Base<'stop'> {
   task: string;
 }
+/** Continue: lets a paused task go on. */
+export interface ResumeMsg extends Base<'resume'> {
+  task: string;
+}
+/** Stops one running call of a task. */
+export interface StopCallMsg extends Base<'stop_call'> {
+  task: string;
+  call_id: string;
+}
 export interface UndoMsg extends Base<'undo'> {
   task: string;
   step?: number;
@@ -460,6 +491,8 @@ export type ExtensionMessage =
   | DeliveryMsg
   | DecisionMsg
   | StopMsg
+  | ResumeMsg
+  | StopCallMsg
   | UndoMsg
   | PingMsg
   | SetModeMsg
@@ -528,6 +561,7 @@ export interface TaskStateMsg extends Base<'task_state'> {
   task: string;
   state: TaskState;
   reason?: string;
+  activity?: TaskActivity;
 }
 /**
  * Ends what the engine sends right after `welcome` (section 3, "After

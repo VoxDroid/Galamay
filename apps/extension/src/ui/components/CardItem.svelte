@@ -19,7 +19,18 @@
    * paths its summary and notes name with the system's separators.
    * `cards`: the task's cards, to name the call a skipped card was skipped after.
    */
-  let { card, paths = [], cards = [] }: { card: Card; paths?: readonly string[]; cards?: readonly Card[] } = $props();
+  let {
+    card,
+    paths = [],
+    cards = [],
+    stopCall,
+  }: {
+    card: Card;
+    paths?: readonly string[];
+    cards?: readonly Card[];
+    /** Stops this call while it runs (a tool of a server the user connected); absent: no Stop. */
+    stopCall?: (() => void) | undefined;
+  } = $props();
 
   const named = $derived(card.paths !== undefined && card.paths.length > 0 ? card.paths : paths);
   const look = $derived(CARD_LOOK[card.status]);
@@ -40,6 +51,9 @@
     <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
     <span class="spacer"></span>
     <Chip {look} testid="card-status" />
+    {#if stopCall && card.status === 'running' && card.tool.startsWith('mcp.')}
+      <button type="button" class="btn btn-outline" data-testid="stop-call" onclick={stopCall}>Stop</button>
+    {/if}
   </header>
 
   <p class="sm summary"><SafeText value={nativePathsIn(card.summary, named)} max={400} testid="card-summary" /></p>

@@ -106,7 +106,7 @@ describe('status chip', () => {
 
   it('lets every click through: each rule that resets with `all: initial` turns pointer events off again', () => {
     const rules = chipStyles().replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{[^{}]*all: initial[^{}]*\}/g) ?? [];
-    expect(rules.map((r) => r.trim().split(/\s*\{/)[0])).toEqual([':host', '.chip', '.mark', '.glyph', '.word']);
+    expect(rules.map((r) => r.trim().split(/\s*\{/)[0])).toEqual([':host', '.chip', '.mark', '.glyph', '.word', '.live', '.note']);
     for (const rule of rules) expect(rule).toMatch(/pointer-events: none/);
     // The glyph and the word take the status colour back after the reset.
     for (const part of ['.glyph', '.word']) expect(rules.find((r) => r.trim().startsWith(`${part} {`))).toMatch(/color: inherit/);

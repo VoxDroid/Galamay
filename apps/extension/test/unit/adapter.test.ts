@@ -405,6 +405,62 @@ describe('send and reply', () => {
     await expect(res).resolves.toEqual({ ok: false, error: 'not_sent' });
   });
 
+  it('presses send again when the page took the first press without sending (seen on Gemini)', async () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    // The first press does nothing: the text stays in the composer with the button on.
+    const send = $('#send');
+    let ignored = 0;
+    send.addEventListener(
+      'click',
+      (e) => {
+        if (ignored === 0) {
+          ignored++;
+          e.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
+    const res = a.send('[galamay results]\nr1');
+    await flush();
+    expect(composerEl().value).toBe('[galamay results]\nr1');
+    await vi.advanceTimersByTimeAsync(2500);
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(ignored).toBe(1);
+    expect(composerEl().value).toBe('');
+  });
+
+  it('send now: the results left in the composer after not_sent go out with one press', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    const send = $('#send');
+    let presses = 0;
+    let dead = true;
+    send.addEventListener(
+      'click',
+      (e) => {
+        presses++;
+        if (dead) e.stopImmediatePropagation();
+      },
+      true,
+    );
+    const res = a.send('[galamay results]\nr3');
+    await flush();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(res).resolves.toEqual({ ok: false, error: 'not_sent' });
+    // Three presses in all, then it stopped; the text is still there for the user.
+    expect(presses).toBe(3);
+    expect(composerEl().value).toBe('[galamay results]\nr3');
+    dead = false;
+    expect(a.sendTyped()).toBe(true);
+    await flush();
+    expect(composerEl().value).toBe('');
+    expect(r.expects).toEqual([1]);
+    // Nothing of Galamay's is left: nothing to send.
+    expect(a.sendTyped()).toBe(false);
+  });
+
   it('does not send when the composer changed between typing and sending', async () => {
     const { a } = makeAdapter();
     adapter = a;

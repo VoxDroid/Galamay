@@ -50,7 +50,7 @@ export const grokProvider: ProviderSpec = {
   assistantMessage: 'div[id^="response-"]:not([data-user-message-row])',
   messageId: 'id',
   userText: { selector: '[data-bubble-text]' },
-  // One text with real line breaks (recorded): no line elements, so a first message is never collapsed.
+  // One text with real line breaks (recorded): no line elements, so a first message is hidden whole and Galamay shows the user's words after the chip.
   // The request: the whole code card with its label and copy button (recorded).
   fold: { body: '[data-bubble-text]', request: '[data-markdown-code]' },
   assistantContent: '[data-response-markdown]',

@@ -61,6 +61,9 @@ describe('the conversation title', () => {
     expect(titleFrom('Rename the photos | Le Chat', ['Mistral Le Chat', 'Le Chat'])).toBe('Rename the photos');
     expect(titleFrom('Plan the trip – Google AI Studio', ['Google AI Studio'])).toBe('Plan the trip');
     expect(titleFrom('ChatGPT', ['ChatGPT'])).toBe('');
+    // Gemini, as seen live: its title ends with "Google Gemini", not with the site's short name.
+    expect(titleFrom('Rename the photos - Google Gemini', ['Gemini', 'Google Gemini'])).toBe('Rename the photos');
+    expect(titleFrom('Google Gemini', ['Gemini', 'Google Gemini'])).toBe('');
     expect(titleFrom('  ', ['ChatGPT'])).toBe('');
     // A dash inside the title itself stays.
     expect(titleFrom('Fix the build - step 2', ['ChatGPT'])).toBe('Fix the build - step 2');

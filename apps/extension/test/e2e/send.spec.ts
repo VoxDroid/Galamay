@@ -137,7 +137,7 @@ test.describe('send_text by (task, seq)', () => {
     await page.locator('#composer').click();
     await page.keyboard.insertText('draft');
     const text = '[galamay results]\nretry me';
-    expect(await deliver(engine, { tab, task: 'q7', seq: 1, text })).toMatchObject({ ok: false, error: 'composer_not_empty' });
+    expect(await deliver(engine, { tab, task: 'q7', seq: 1, text })).toMatchObject({ ok: false, error: 'chat_busy' });
     await page.locator('#composer').fill('');
     expect(await deliver(engine, { tab, task: 'q7', seq: 1, text })).toMatchObject({ ok: true });
     expect(await count(page, text)).toBe(1);

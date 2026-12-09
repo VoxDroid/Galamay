@@ -53,7 +53,7 @@ export const chatGptProvider: ProviderSpec = {
   messageList: '[data-virtualized-turn]',
   userMessage: '[data-user-message-bubble]',
   userText: { selector: 'div[dir="auto"]' },
-  // One text with its line breaks (recorded): no line elements, so a first message is never collapsed.
+  // One text with its line breaks (recorded): no line elements, so a first message is hidden whole and Galamay shows the user's words after the chip.
   // The request: the whole `[data-code-block]` box with its header and controls (recorded).
   fold: { body: 'div[dir="auto"]', request: '[data-code-block]' },
   assistantMessage: '[data-chatgpt-assistant-response]',

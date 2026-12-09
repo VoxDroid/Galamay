@@ -39,6 +39,8 @@ interface FoldChip {
   word: string;
   button: string;
   expanded: string | null;
+  /** The user's words Galamay shows after the chip, where the whole message is hidden. */
+  rest?: string;
   /** The mark at the chip's start: the src, alt, width and height of its image. */
   mark: { src: string | null; alt: string | null; width: string | null; height: string | null } | null;
 }
@@ -74,7 +76,8 @@ async function chips(page: Page): Promise<FoldChip[]> {
         const button = shadow ? find(shadow, (x) => x.nodeName === 'BUTTON') : null;
         const img = shadow ? find(shadow, (x) => x.nodeName === 'IMG') : null;
         const mark = img ? { src: attr(img, 'src'), alt: attr(img, 'alt'), width: attr(img, 'width'), height: attr(img, 'height') } : null;
-        if (word && button) out.push({ word: textOf(word), button: textOf(button), expanded: attr(button, 'aria-expanded'), mark });
+        const rest = shadow ? find(shadow, (x) => attr(x, 'class') === 'rest') : null;
+        if (word && button) out.push({ word: textOf(word), button: textOf(button), expanded: attr(button, 'aria-expanded'), mark, ...(rest ? { rest: textOf(rest) } : {}) });
       }
       for (const c of [...(n.shadowRoots ?? []), ...(n.children ?? [])]) walk(c);
     };
@@ -203,7 +206,7 @@ ${galamayBlock(calls)}`;
     await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'Galamay: 1 result, fs.list ok']);
   });
 
-  test('one text per message: a results message is collapsed, a first message is left whole', async ({ context, extensionId, engine }) => {
+  test('one text per message: a results message is collapsed; a first message is hidden whole and the words of the user are shown after the chip', async ({ context, extensionId, engine }) => {
     engine.autoInstructions = INSTRUCTIONS;
     await pair(context, extensionId, engine);
     const { page, tab } = await openChat(context, engine);
@@ -212,9 +215,11 @@ ${galamayBlock(calls)}`;
     await deliver(engine, tab, 'f2', RESULTS);
     const msgs = page.locator('.msg[data-role="user"] .msg-text');
     await expect(msgs.nth(1)).toHaveAttribute('data-galamay-fold', 'closed');
-    await expect(msgs.nth(0)).not.toHaveAttribute('data-galamay-fold', /.*/);
-    await expect(msgs.nth(0)).toContainText('List my downloads');
-    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay: 1 result, fs.list ok']);
+    await expect(msgs.nth(0)).toHaveAttribute('data-galamay-fold', 'closed');
+    await expect.poll(async () => (await chips(page)).map((c) => [c.word, c.rest ?? null])).toEqual([
+      ['Galamay instructions', 'List my downloads'],
+      ['Galamay: 1 result, fs.list ok', null],
+    ]);
   });
 
   test('the setting in the side panel, and Galamay switched off, show everything whole at once', async ({ context, extensionId, engine }) => {

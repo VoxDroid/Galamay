@@ -54,7 +54,7 @@ export const openRouterProvider: ProviderSpec = {
   assistantMessage: '[data-testid="assistant-message"]',
   // The text keeps its line breaks: the page puts a line break character after each <br>.
   userText: { selector: '[data-message-bubble="user"] [data-message-collapse-region="true"]' },
-  // One text: no line elements, so a first message is never collapsed.
+  // One text: no line elements, so a first message is hidden whole and Galamay shows the user's words after the chip.
   fold: { body: '[data-message-bubble="user"] [data-message-collapse-region="true"]', request: '[class~="group/codeblock"]' },
   assistantContent: '[data-message-bubble="assistant"]',
   replyDone: '[data-testid="generation-cost-line"]',

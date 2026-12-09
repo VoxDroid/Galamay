@@ -107,3 +107,20 @@
   --st-fg: var(--gm-status-waiting-fg);
   --st-bg: var(--gm-status-waiting-bg);
 }
+
+/* The user's words after the instruction block, where the site's message is hidden whole. */
+.rest {
+  all: initial;
+  display: block;
+  margin-top: var(--gm-space-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: inherit;
+  font-family: system-ui, sans-serif;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.rest[hidden] {
+  display: none;
+}

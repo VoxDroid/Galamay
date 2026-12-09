@@ -304,6 +304,12 @@ function chipOf(msg: Element, spec: ProviderSpec): { host: Element; word: string
   return { host, word: root.querySelector('.word')?.textContent ?? '', button };
 }
 
+/** Galamay's copy of the user's words after the chip, where the whole message is hidden. */
+function restOf(msg: Element): HTMLElement | null {
+  const host = msg.querySelector(FOLD_TAG);
+  return host ? (roots.get(host)?.querySelector<HTMLElement>('.rest') ?? null) : null;
+}
+
 function bodyOf(msg: Element, spec: ProviderSpec): Element {
   const sel = spec.fold?.body ?? '';
   const b = msg.matches(sel) ? msg : msg.querySelector(sel);
@@ -369,14 +375,22 @@ describe.each(SITES)('$name', (site) => {
     const body = bodyOf(msg, site.spec);
     start(site.spec);
     const chip = chipOf(msg, site.spec);
-    expect(body.hasAttribute(FOLD_ATTR)).toBe(false);
+    expect(chip?.word).toBe(INSTRUCTIONS_LABEL);
     const hidden = Array.from(body.querySelectorAll(`[${FOLD_LINE_ATTR}="closed"]`));
     if (!site.lines) {
-      // One text with no line elements: the block cannot go alone, so nothing is collapsed.
-      expect(chip).toBeNull();
+      // One text with no line elements (Grok, ChatGPT, ...): the whole message is hidden, and Galamay shows the
+      // user's words after the chip in its own element, never in the site's.
       expect(hidden).toEqual([]);
+      expect(body.getAttribute(FOLD_ATTR)).toBe('closed');
+      const rest = restOf(msg);
+      expect(rest?.hidden).toBe(false);
+      expect(rest?.textContent.replace(/\s+/g, ' ')).toBe('Sort my downloads by type, please');
+      chip?.button.click();
+      expect(body.getAttribute(FOLD_ATTR)).toBe('open');
+      expect(rest?.hidden).toBe(true);
       return;
     }
+    expect(body.hasAttribute(FOLD_ATTR)).toBe(false);
     expect(chip?.word).toBe(INSTRUCTIONS_LABEL);
     const hiddenText = hidden.map((l) => l.textContent).join('');
     expect(hiddenText.replace(/\s+/g, '')).not.toContain('Sortmydownloads');
@@ -395,9 +409,10 @@ describe.each(SITES)('$name', (site) => {
     const msg = site.draw(`${BLOCK} and my own words`);
     const body = bodyOf(msg, site.spec);
     start(site.spec);
-    expect(chipOf(msg, site.spec)).toBeNull();
-    expect(body.hasAttribute(FOLD_ATTR)).toBe(false);
     expect(body.querySelectorAll(`[${FOLD_LINE_ATTR}]`)).toHaveLength(0);
+    // The whole message is hidden instead, and the user's words are shown by Galamay after the chip.
+    expect(body.getAttribute(FOLD_ATTR)).toBe('closed');
+    expect(restOf(msg)?.textContent.trim()).toBe('and my own words');
   });
 
   it('leaves the user\'s own messages alone, even ones that quote a marker', () => {

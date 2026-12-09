@@ -67,7 +67,7 @@ export const deepSeekProvider: ProviderSpec = {
   userMessage: `${ITEM}:has(.ds-collapsible-text)`,
   assistantMessage: `${ITEM}:not(:has(.ds-collapsible-text))`,
   userText: { selector: '.ds-collapsible-text > div > span' },
-  // One text with real line breaks: no line elements, so a first message is never collapsed.
+  // One text with real line breaks: no line elements, so a first message is hidden whole and Galamay shows the user's words after the chip.
   fold: { body: '.ds-collapsible-text', request: '.md-code-block' },
   assistantContent: '.ds-markdown',
   replyDone: '[aria-label="Read aloud"]',

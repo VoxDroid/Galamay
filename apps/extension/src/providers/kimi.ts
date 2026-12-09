@@ -55,7 +55,7 @@ export const kimiProvider: ProviderSpec = {
   userMessage: '.segment.segment-user',
   assistantMessage: '.segment.segment-assistant',
   userText: { selector: '.user-content__text' },
-  // One text with real line breaks: no line elements, so a first message is never collapsed.
+  // One text with real line breaks: no line elements, so a first message is hidden whole and Galamay shows the user's words after the chip.
   fold: { body: '.user-content__text', request: '.segment-code' },
   assistantContent: '.toolcall-rollup__tail .markdown-container > .markdown',
   replyIgnore: '.toolcall-flow, .segment-code-header, button',
