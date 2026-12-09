@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  checks:
+    name: Checks (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.30.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+
+      # The desktop crate embeds the built web files, so they come first.
+      - name: Build the desktop web files
+        working-directory: apps/desktop
+        run: pnpm build:web
+
+      - name: Rust format
+        run: cargo fmt --all -- --check
+
+      - name: Rust lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --workspace
+
+      - name: Extension typecheck
+        working-directory: apps/extension
+        run: pnpm typecheck
+
+      - name: Extension lint
+        working-directory: apps/extension
+        run: pnpm lint
+
+      - name: Extension tests
+        working-directory: apps/extension
+        run: pnpm test
+
+      - name: Extension production build
+        working-directory: apps/extension
+        run: pnpm build
+
+      - name: Desktop typecheck
+        working-directory: apps/desktop
+        run: pnpm typecheck
+
+      - name: Desktop lint
+        working-directory: apps/desktop
+        run: pnpm lint
+
+      - name: Desktop tests
+        working-directory: apps/desktop
+        run: pnpm test
+
+      - name: No emoji
+        working-directory: apps/desktop
+        run: pnpm check:emoji
