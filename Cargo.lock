@@ -1264,6 +1264,7 @@ dependencies = [
  "file-id",
  "galamay-protocol",
  "proptest",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

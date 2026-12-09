@@ -58,6 +58,8 @@ const LEFTOVER_GRACE: Duration = Duration::from_secs(2);
 /// The excerpt of a command's output in its `proc.run` result.
 const EXCERPT_HEAD: usize = 2_000;
 const EXCERPT_TAIL: usize = 5_000;
+/// Most characters of output on a command's card, from its end.
+const CARD_TAIL_CHARS: usize = 3_000;
 /// Most characters of the lines one `proc.read` returns.
 const READ_CHARS_NEW: usize = 6_000;
 const READ_CHARS: usize = 7_000;
@@ -1689,6 +1691,61 @@ impl Procs {
         ));
         body.push_str(&text);
         (p.succeeded(), cut_body(body))
+    }
+
+    /// The detail of the card of the command started from `card_id`: how
+    /// it ended (or that it runs on), then the last lines of its output.
+    pub(crate) fn card_text(&self, card_id: &str) -> Option<String> {
+        let st = self.lock();
+        let p = st
+            .procs
+            .values()
+            .rev()
+            .find(|p| !card_id.is_empty() && p.card_id == card_id)?;
+        let secs = p.ran(Instant::now()).as_secs();
+        let mut text = if let Some(why) = &p.could_not_start {
+            format!("Could not start: {why}")
+        } else if p.ended.is_none() {
+            format!("Running in the background as {}.", p.id)
+        } else {
+            match p.stop_by {
+                Some(StopBy::User) => format!("Stopped by you after {secs} s."),
+                Some(StopBy::Limit) => format!("Stopped at its time limit after {secs} s."),
+                Some(StopBy::Ai) => format!("Stopped by the AI after {secs} s."),
+                Some(StopBy::WaitLimit) => {
+                    format!("Stopped at the end of its wait after {secs} s.")
+                }
+                Some(StopBy::TooMuch) => {
+                    format!("Stopped for too much output after {secs} s.")
+                }
+                Some(StopBy::Galamay) => format!("Ended when Galamay stopped, after {secs} s."),
+                Some(StopBy::TaskEnded) => {
+                    format!("Stopped because its task ended, after {secs} s.")
+                }
+                None => match p.exit_code {
+                    Some(c) => format!("Exit code {c} after {secs} s."),
+                    None => format!("Ended after {secs} s."),
+                },
+            }
+        };
+        let mut last: Vec<&str> = Vec::new();
+        let mut used = 0usize;
+        for e in p.out.tail.iter().rev() {
+            let k = e.text.chars().count() + 1;
+            if used + k > CARD_TAIL_CHARS {
+                break;
+            }
+            used += k;
+            last.push(&e.text);
+        }
+        if !last.is_empty() {
+            text.push('\n');
+            for l in last.iter().rev() {
+                text.push('\n');
+                text.push_str(l);
+            }
+        }
+        Some(text)
     }
 
     fn timer_lines(&self, p: &Proc, now: Instant, home: Option<&Path>) -> String {

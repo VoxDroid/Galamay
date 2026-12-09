@@ -12,8 +12,10 @@ pub const TOOLS: &[&str] = &[
     "fs.find",
     "fs.search",
     "fs.mkdir",
+    "fs.tree",
     "fs.write",
     "fs.edit",
+    "fs.replace",
     "fs.copy",
     "fs.move",
     "fs.delete",
@@ -126,11 +128,17 @@ pub const PREVIEW_PATH_CHARS: usize = 512;
 /// one loses its middle, replaced by a note saying how much was left out.
 pub const PREVIEW_TEXT_CHARS: usize = 2_048;
 /// Most characters of text in one [`crate::Planned`]: its summary, reason,
-/// effect (one per call: operation name and up to two paths) and folder
+/// effects (one per call with an operation name and up to two paths, or one
+/// `overwrite` with one path per file of a several-file change) and folder
 /// sample together. The call id and tool name are not counted; they are
 /// returned exactly as they were received.
-pub const PLANNED_TEXT_MAX: usize =
-    2 * PREVIEW_TEXT_CHARS + 16 + 2 * PREVIEW_PATH_CHARS + CONTENTS_SAMPLE * PREVIEW_PATH_CHARS;
+pub const PLANNED_TEXT_MAX: usize = 2 * PREVIEW_TEXT_CHARS
+    + galamay_protocol::wire::MAX_PREVIEW_EFFECTS * (16 + PREVIEW_PATH_CHARS)
+    + CONTENTS_SAMPLE * PREVIEW_PATH_CHARS;
+const _: () = assert!(
+    galamay_protocol::wire::MAX_PREVIEW_EFFECTS * (16 + PREVIEW_PATH_CHARS)
+        >= 16 + 2 * PREVIEW_PATH_CHARS
+);
 /// Default `max_bytes` for `fs.read`.
 pub const READ_DEFAULT: u64 = 6_000;
 /// Largest `max_bytes` for `fs.read` (a result body holds at most 8,000
@@ -144,6 +152,15 @@ pub const READ_LINES_DEFAULT: u64 = 400;
 pub const READ_LINES_MAX: u64 = 2_000;
 /// Most edits in one `fs.edit`.
 pub const EDITS_MAX: usize = 20;
+/// Most files one `fs.replace` or several-file `fs.edit` changes: one
+/// `overwrite` effect each (section 3, `MAX_PREVIEW_EFFECTS`).
+pub const REWRITE_FILES_MAX: usize = galamay_protocol::wire::MAX_PREVIEW_EFFECTS;
+/// Longest `old` or `new` of `fs.replace`, in bytes.
+pub const REPLACE_TEXT_MAX: usize = 100_000;
+/// Default `depth` of `fs.tree`.
+pub const TREE_DEPTH_DEFAULT: u64 = 3;
+/// Largest `depth` of `fs.tree`.
+pub const TREE_DEPTH_MAX: u64 = 8;
 /// Default `depth` for `fs.find` and `fs.search`.
 pub const FIND_DEPTH_DEFAULT: u64 = 8;
 /// Largest `depth` for `fs.find` and `fs.search`.
@@ -198,8 +215,28 @@ pub(crate) enum ToolCall {
         text: String,
         pattern: Option<String>,
         ignore_case: bool,
+        regex: bool,
         depth: u64,
         offset: u64,
+    },
+    Tree {
+        path: String,
+        depth: u64,
+        all: bool,
+        offset: u64,
+    },
+    Replace {
+        path: String,
+        old: String,
+        new: String,
+        regex: bool,
+        ignore_case: bool,
+        pattern: Option<String>,
+        depth: u64,
+    },
+    EditMany {
+        /// Each file and its edits, in the order given.
+        files: Vec<FileEdits>,
     },
     Mkdir {
         path: String,
@@ -337,9 +374,27 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
         "fs.read" => &["path", "offset", "max_bytes", "line", "lines"],
         "fs.find" => &["path", "pattern", "depth", "offset", "all"],
-        "fs.search" => &["path", "text", "pattern", "ignore_case", "depth", "offset"],
+        "fs.search" => &[
+            "path",
+            "text",
+            "pattern",
+            "ignore_case",
+            "regex",
+            "depth",
+            "offset",
+        ],
+        "fs.tree" => &["path", "depth", "all", "offset"],
         "fs.write" => &["path", "content", "overwrite", "append"],
-        "fs.edit" => &["path", "edits"],
+        "fs.edit" => &["path", "edits", "files"],
+        "fs.replace" => &[
+            "path",
+            "old",
+            "new",
+            "regex",
+            "ignore_case",
+            "pattern",
+            "depth",
+        ],
         "fs.copy" | "fs.move" => &["from", "to"],
         "proc.run" => &[
             "program",
@@ -426,14 +481,56 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
             all: a.opt_bool("all", false)?,
         },
-        "fs.search" => ToolCall::Search {
+        "fs.search" => {
+            let text = a.text("text", FIND_TEXT_MAX)?;
+            let ignore_case = a.opt_bool("ignore_case", false)?;
+            let regex = a.opt_bool("regex", false)?;
+            if regex {
+                build_regex(&text, ignore_case, "fs.search")?;
+            }
+            ToolCall::Search {
+                path: a.string("path")?.to_string(),
+                text,
+                pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
+                ignore_case,
+                regex,
+                depth: a.opt_uint("depth", FIND_DEPTH_DEFAULT, 1, FIND_DEPTH_MAX)?,
+                offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+            }
+        }
+        "fs.tree" => ToolCall::Tree {
             path: a.string("path")?.to_string(),
-            text: a.text("text", FIND_TEXT_MAX)?,
-            pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
-            ignore_case: a.opt_bool("ignore_case", false)?,
-            depth: a.opt_uint("depth", FIND_DEPTH_DEFAULT, 1, FIND_DEPTH_MAX)?,
+            depth: a.opt_uint("depth", TREE_DEPTH_DEFAULT, 1, TREE_DEPTH_MAX)?,
+            all: a.opt_bool("all", false)?,
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
         },
+        "fs.replace" => {
+            let old = a.string("old")?.to_string();
+            let new = a.string("new")?.to_string();
+            if old.is_empty() {
+                return Err("The old text of fs.replace is empty; it must be text to find.".into());
+            }
+            if old.len() > REPLACE_TEXT_MAX || new.len() > REPLACE_TEXT_MAX {
+                return Err(format!(
+                    "old and new of fs.replace may be at most {} bytes each.",
+                    thousands(REPLACE_TEXT_MAX as u64)
+                ));
+            }
+            let ignore_case = a.opt_bool("ignore_case", false)?;
+            let regex = a.opt_bool("regex", false)?;
+            if regex {
+                build_regex(&old, ignore_case, "fs.replace")?;
+            }
+            ToolCall::Replace {
+                path: a.string("path")?.to_string(),
+                old,
+                new,
+                regex,
+                ignore_case,
+                pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
+                depth: a.opt_uint("depth", FIND_DEPTH_DEFAULT, 1, FIND_DEPTH_MAX)?,
+            }
+        }
         "fs.mkdir" => ToolCall::Mkdir {
             path: a.string("path")?.to_string(),
         },
@@ -464,10 +561,23 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
         },
         "proc.read" | "proc.stop" | "proc.list" => ToolCall::Proc(proc_args(tool, &a)?),
-        "fs.edit" => ToolCall::Edit {
-            path: a.string("path")?.to_string(),
-            edits: parse_edits(a.get("edits"))?,
-        },
+        "fs.edit" => {
+            match (a.get("files"), a.get("path"), a.get("edits")) {
+                (Some(files), None, None) => ToolCall::EditMany {
+                    files: parse_file_edits(files)?,
+                },
+                (None, Some(_), _) => ToolCall::Edit {
+                    path: a.string("path")?.to_string(),
+                    edits: parse_edits(a.get("edits"))?,
+                },
+                (Some(_), _, _) => {
+                    return Err("fs.edit takes path and edits for one file, or files for several, not both.".into());
+                }
+                (None, None, _) => {
+                    return Err("fs.edit needs path and edits, or files.".into());
+                }
+            }
+        }
         "fs.copy" => ToolCall::Copy {
             from: a.string("from")?.to_string(),
             to: a.string("to")?.to_string(),
@@ -716,6 +826,74 @@ fn proc_args(tool: &str, a: &Args<'_>) -> Result<ProcCall, String> {
             })
         }
     }
+}
+
+/// A regular expression of `fs.search` or `fs.replace`: Rust syntax, `^`
+/// and `$` at line ends, bounded in size so it always runs in linear time.
+pub(crate) fn build_regex(
+    text: &str,
+    ignore_case: bool,
+    tool: &str,
+) -> Result<regex::Regex, String> {
+    regex::RegexBuilder::new(text)
+        .case_insensitive(ignore_case)
+        .multi_line(true)
+        .crlf(true)
+        .size_limit(1 << 20)
+        .dfa_size_limit(1 << 20)
+        .build()
+        .map_err(|e| {
+            let why = e.to_string();
+            let first = why.lines().last().unwrap_or("").trim();
+            format!(
+                "The regular expression of {tool} is not valid ({}). Use Rust regex syntax, or leave regex out to search for plain text.",
+                quote(first, 200)
+            )
+        })
+}
+
+/// One file of a several-file `fs.edit`: its path and its edits.
+pub(crate) type FileEdits = (String, Vec<(String, String)>);
+
+/// The `files` of a several-file `fs.edit`: 1 to [`REWRITE_FILES_MAX`]
+/// objects `{path, edits}`, no path twice.
+fn parse_file_edits(v: &Value) -> Result<Vec<FileEdits>, String> {
+    let shape = format!(
+        "Argument `files` of fs.edit must be a list of 1 to {REWRITE_FILES_MAX} objects, each {{\"path\": path, \"edits\": [...]}}."
+    );
+    let Value::Array(items) = v else {
+        return Err(shape);
+    };
+    if items.is_empty() || items.len() > REWRITE_FILES_MAX {
+        return Err(shape);
+    }
+    let mut out: Vec<FileEdits> = Vec::new();
+    let mut size = 0usize;
+    for item in items {
+        let Value::Object(m) = item else {
+            return Err(shape);
+        };
+        let (Some(Value::String(path)), Some(edits), 2) = (m.get("path"), m.get("edits"), m.len())
+        else {
+            return Err(shape);
+        };
+        if out.iter().any(|(p, _)| p == path) {
+            return Err(format!(
+                "{} is listed twice in files of fs.edit; put all its edits in one entry.",
+                quote(path, 200)
+            ));
+        }
+        let edits = parse_edits(Some(edits))?;
+        size += edits.iter().map(|(o, n)| o.len() + n.len()).sum::<usize>();
+        out.push((path.clone(), edits));
+    }
+    if size > WRITE_MAX {
+        return Err(format!(
+            "The edits for fs.edit are too large (at most {} bytes in all are accepted).",
+            thousands(WRITE_MAX as u64)
+        ));
+    }
+    Ok(out)
 }
 
 /// The `edits` of `fs.edit`: 1 to [`EDITS_MAX`] objects with exactly the

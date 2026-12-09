@@ -50,6 +50,11 @@ pub(crate) enum OpRecord {
         old_mtime_ns: Option<i64>,
         new_hash: String,
         temp: String,
+        /// For the second and later files of one call that changes several
+        /// (`fs.replace`, `fs.edit` with `files`): the step of its first
+        /// file, so undoing that step undoes the whole call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part_of: Option<u32>,
     },
     /// A copied file; `hash` is set once the copy is verified.
     Copy {
@@ -105,6 +110,14 @@ pub(crate) enum OpRecord {
 }
 
 impl OpRecord {
+    /// The step whose undo also undoes this one (see `Overwrite::part_of`).
+    pub(crate) fn part_of(&self) -> Option<u32> {
+        match self {
+            OpRecord::Overwrite { part_of, .. } => *part_of,
+            _ => None,
+        }
+    }
+
     /// The paths involved, for history views.
     pub fn paths(&self) -> Vec<&str> {
         match self {

@@ -367,6 +367,95 @@ pub(crate) fn op_find(
     ))
 }
 
+/// `fs.tree` (section 6): the folder `root` as an indented tree, a page
+/// at a time from `offset`. Folders end with `/`, files show their size.
+pub(crate) fn op_tree(
+    data_dir: &Path,
+    root: &Path,
+    w: &Walk<'_>,
+    offset: u64,
+) -> Result<String, String> {
+    let shown = display(root);
+    match fs::metadata(root) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "{shown} is a file, not a folder. Use fs.stat for one file."
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "Could not look in {shown}: {}.",
+                crate::text::io_text(&e)
+            ));
+        }
+    }
+    let mut total: u64 = 0;
+    let mut lines: Vec<String> = Vec::new();
+    let report = walk(root, data_dir, w, |f| {
+        if total >= offset && lines.len() < MAX_PAGE_LINES {
+            let rel = f.rel.trim_end_matches('/');
+            let level = rel.matches('/').count();
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            let what = if f.is_link {
+                " (link)".to_string()
+            } else if f.is_dir {
+                "/".to_string()
+            } else {
+                match fs::symlink_metadata(&f.path) {
+                    Ok(m) => format!(" ({})", crate::text::bytes(m.len())),
+                    Err(_) => String::new(),
+                }
+            };
+            lines.push(format!(
+                "{}{}{what}",
+                "  ".repeat(level),
+                cut_shown_end(name, PATH_CHARS).0
+            ));
+        }
+        total += 1;
+        true
+    });
+    let notes = report.notes();
+    if total == 0 {
+        let mut out = format!("{shown} is empty.");
+        for n in &notes {
+            out.push('\n');
+            out.push_str(n);
+        }
+        return Ok(out);
+    }
+    if offset >= total {
+        return Err(format!(
+            "Offset {offset} is past the end: the tree has {} entries, so offsets go from 0 to {}.",
+            thousands(total),
+            total - 1
+        ));
+    }
+    let big = total.saturating_add(1);
+    let head_for = |count: u64, at: u64| {
+        format!(
+            "{shown}: {} entries, at most {} levels down, in listing order. This page shows {} of them, from offset {at}.",
+            thousands(total),
+            w.depth,
+            thousands(count)
+        )
+    };
+    let tail_for = |next: u64| {
+        format!("There are more: call fs.tree with \"offset\": {next} to see the next ones.")
+    };
+    let room = page_room(&head_for(big, big), &tail_for(big), &notes);
+    let (page, n) = fill_page(&lines, room);
+    let next = offset + n as u64;
+    let tail = (next < total).then(|| tail_for(next));
+    Ok(join_page(
+        &head_for(n as u64, offset),
+        &page,
+        &notes,
+        tail.as_deref(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

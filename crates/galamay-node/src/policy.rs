@@ -71,8 +71,20 @@ pub(crate) enum Action {
         text: String,
         pattern: Option<String>,
         ignore_case: bool,
+        regex: bool,
         depth: u64,
         offset: u64,
+    },
+    Tree {
+        path: PathBuf,
+        depth: u64,
+        all: bool,
+        offset: u64,
+    },
+    /// Replaces the whole text of several existing files (`fs.replace`,
+    /// `fs.edit` with `files`): each path with its new content.
+    Rewrite {
+        files: Vec<(PathBuf, String)>,
     },
     Mkdir {
         path: PathBuf,
@@ -182,11 +194,14 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::ReadLines { .. }
         | ToolCall::Find { .. }
         | ToolCall::Search { .. }
+        | ToolCall::Tree { .. }
         | ToolCall::Proc(_)
         | ToolCall::ToolsList { .. } => Kind::Read,
         ToolCall::Run(_) => Kind::Run,
         ToolCall::Delete { .. } => Kind::Delete,
-        ToolCall::Edit { .. } => Kind::Overwrite,
+        ToolCall::Edit { .. } | ToolCall::EditMany { .. } | ToolCall::Replace { .. } => {
+            Kind::Overwrite
+        }
         ToolCall::Write {
             overwrite, append, ..
         } if *overwrite || *append => Kind::Overwrite,
@@ -207,6 +222,53 @@ fn rough_summary(req: &Request) -> String {
     match path {
         Some(p) => format!("{} {}", crate::text::quote(&req.tool, 32), p),
         None => crate::text::quote(&req.tool, 32),
+    }
+}
+
+/// The paths of a several-file change, as a summary lists them.
+fn shown_list(files: &[(PathBuf, String)]) -> String {
+    files
+        .iter()
+        .map(|(p, _)| display(p))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What `fs.replace` found: each file it changes with its new text, how
+/// many replacements in all, and how many files it could not look at.
+struct ReplaceFound {
+    files: Vec<(PathBuf, String)>,
+    count: u64,
+    skipped: u64,
+}
+
+/// Most files one `fs.replace` reads to find what it changes.
+const REPLACE_FILES_READ_MAX: u64 = 20_000;
+/// Most bytes one `fs.replace` reads to find what it changes.
+const REPLACE_BYTES_READ_MAX: u64 = 256 * 1024 * 1024;
+
+/// The text of `old` replaced in `text`, with the number of replacements.
+fn replace_in(text: &str, re: Option<&regex::Regex>, old: &str, new: &str) -> (String, u64) {
+    match re {
+        Some(re) => {
+            let n = re.find_iter(text).count() as u64;
+            if n == 0 {
+                return (text.to_string(), 0);
+            }
+            (re.replace_all(text, new).into_owned(), n)
+        }
+        None => {
+            let (old, new) = if crate::content::all_crlf(text) {
+                (crate::content::to_crlf(old), crate::content::to_crlf(new))
+            } else {
+                (old.to_string(), new.to_string())
+            };
+            let n = text.matches(old.as_str()).count() as u64;
+            if n == 0 {
+                return (text.to_string(), 0);
+            }
+            (text.replace(old.as_str(), &new), n)
+        }
     }
 }
 
@@ -587,14 +649,20 @@ impl Inner {
                 text,
                 pattern,
                 ignore_case,
+                regex,
                 depth,
                 offset,
             } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
                 let p = c.res.path;
                 let summary = format!(
-                    "Search {} for {}",
+                    "Search {} for {}{}",
                     display(&p),
+                    if *regex {
+                        "the regular expression "
+                    } else {
+                        ""
+                    },
                     crate::text::quote(text, 64)
                 );
                 let eff = vec![effect("read", Some(&p), None)];
@@ -605,9 +673,160 @@ impl Inner {
                         text: text.clone(),
                         pattern: pattern.clone(),
                         ignore_case: *ignore_case,
+                        regex: *regex,
                         depth: *depth,
                         offset: *offset,
                     },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Tree {
+                path,
+                depth,
+                all,
+                offset,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Show the tree of {}", display(&p));
+                let eff = vec![effect("list", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::Tree {
+                        path: p,
+                        depth: *depth,
+                        all: *all,
+                        offset: *offset,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::EditMany { files } => {
+                let mut out: Vec<(PathBuf, String)> = Vec::new();
+                for (path, edits) in files {
+                    let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                    refuse_link(&c, "edit").map_err(|e| (rough(), e))?;
+                    let p = c.res.path;
+                    if out.iter().any(|(q, _)| *q == p) {
+                        return Err((
+                            rough(),
+                            format!(
+                                "{} is listed twice in files of fs.edit; put all its edits in one entry.",
+                                display(&p)
+                            ),
+                        ));
+                    }
+                    let old = read_text(&p).map_err(|e| (rough(), e))?;
+                    let new = crate::content::apply_edits(&old, edits)
+                        .map_err(|e| (rough(), format!("In {}: {e}", display(&p))))?;
+                    if new == old {
+                        return Err((
+                            rough(),
+                            format!(
+                                "The edits for {} change nothing: each new text equals its old text.",
+                                display(&p)
+                            ),
+                        ));
+                    }
+                    if new.len() > tools::WRITE_MAX {
+                        return Err((
+                            rough(),
+                            format!(
+                                "{} would grow past {} bytes, the most Galamay writes.",
+                                display(&p),
+                                thousands(tools::WRITE_MAX as u64)
+                            ),
+                        ));
+                    }
+                    out.push((p, new));
+                }
+                let summary = format!("Edit {} files: {}", out.len(), shown_list(&out));
+                let eff = out
+                    .iter()
+                    .map(|(p, _)| effect("overwrite", None, Some(p)))
+                    .collect();
+                (
+                    Kind::Overwrite,
+                    Action::Rewrite { files: out },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Replace {
+                path,
+                old,
+                new,
+                regex,
+                ignore_case,
+                pattern,
+                depth,
+            } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "change").map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let what = format!(
+                    "{}{} with {}{}",
+                    if *regex {
+                        "the regular expression "
+                    } else {
+                        ""
+                    },
+                    crate::text::quote(old, 64),
+                    crate::text::quote(new, 64),
+                    if *ignore_case {
+                        ", letter case ignored"
+                    } else {
+                        ""
+                    }
+                );
+                let rough_r = format!("Replace {what} in {}", display(&p));
+                let found = self
+                    .replace_plan(
+                        &p,
+                        old,
+                        new,
+                        *regex,
+                        *ignore_case,
+                        pattern.as_deref(),
+                        *depth,
+                    )
+                    .map_err(|e| (rough_r.clone(), e))?;
+                let mut summary = format!(
+                    "Replace {what} in {}: {} {} in {} {}",
+                    display(&p),
+                    thousands(found.count),
+                    if found.count == 1 {
+                        "replacement"
+                    } else {
+                        "replacements"
+                    },
+                    found.files.len(),
+                    if found.files.len() == 1 {
+                        "file"
+                    } else {
+                        "files"
+                    }
+                );
+                if found.files.len() > 1 || found.files.first().is_some_and(|(f, _)| *f != p) {
+                    summary.push_str(&format!(" ({})", shown_list(&found.files)));
+                }
+                if found.skipped > 0 {
+                    summary.push_str(&format!(
+                        ". {} files were not looked at: larger than {}, binary, or not UTF-8 text",
+                        thousands(found.skipped),
+                        crate::text::bytes(tools::WRITE_MAX as u64)
+                    ));
+                }
+                let eff = found
+                    .files
+                    .iter()
+                    .map(|(f, _)| effect("overwrite", None, Some(f)))
+                    .collect();
+                (
+                    Kind::Overwrite,
+                    Action::Rewrite { files: found.files },
                     summary,
                     eff,
                 )
@@ -878,6 +1097,21 @@ impl Inner {
             } else {
                 crate::content::new_file(content)
             }),
+            (Action::Rewrite { files }, Verdict::NeedsApproval) => {
+                let olds: Result<Vec<String>, String> =
+                    files.iter().map(|(p, _)| read_text(p)).collect();
+                Some(match olds {
+                    Ok(olds) => {
+                        let sides: Vec<(String, &str, &str)> = files
+                            .iter()
+                            .zip(&olds)
+                            .map(|((p, new), old)| (display(p), old.as_str(), new.as_str()))
+                            .collect();
+                        crate::content::diff_files(&sides)
+                    }
+                    Err(_) => crate::content::summary(),
+                })
+            }
             _ => None,
         };
         let mut summary = summary;
@@ -975,6 +1209,166 @@ impl Inner {
 
     /// Rules for moving or deleting something as a whole: not a granted
     /// folder, nothing granted or protected inside it.
+    /// Finds what `fs.replace` changes below `root` (or in the file
+    /// `root`): every file must pass the same rules as a path the AI names,
+    /// and the search must be complete, or nothing is planned.
+    #[allow(clippy::too_many_arguments)]
+    fn replace_plan(
+        &self,
+        root: &Path,
+        old: &str,
+        new: &str,
+        regex: bool,
+        ignore_case: bool,
+        pattern: Option<&str>,
+        depth: u64,
+    ) -> Result<ReplaceFound, String> {
+        let shown = display(root);
+        let re = if regex {
+            Some(tools::build_regex(old, ignore_case, "fs.replace")?)
+        } else if ignore_case {
+            Some(tools::build_regex(&regex::escape(old), true, "fs.replace")?)
+        } else {
+            None
+        };
+        // A plain text taken literally: no `$` group references.
+        let new_text = if !regex && ignore_case {
+            new.replace('$', "$$")
+        } else {
+            new.to_string()
+        };
+        let mut found = ReplaceFound {
+            files: Vec::new(),
+            count: 0,
+            skipped: 0,
+        };
+        let meta = fs::metadata(root)
+            .map_err(|e| format!("Could not look at {shown}: {}.", crate::text::io_text(&e)))?;
+        let grow = |found: &mut ReplaceFound, p: &Path, text: &str| -> Result<(), String> {
+            let (changed, n) = replace_in(text, re.as_ref(), old, &new_text);
+            if n == 0 || changed == text {
+                return Ok(());
+            }
+            if changed.len() > tools::WRITE_MAX {
+                return Err(format!(
+                    "{} would grow past {} bytes, the most Galamay writes.",
+                    display(p),
+                    thousands(tools::WRITE_MAX as u64)
+                ));
+            }
+            if found.files.len() >= tools::REWRITE_FILES_MAX {
+                return Err(format!(
+                    "This would change more than {} files. fs.replace changes at most {} files in one call: narrow path or pattern, or make several calls.",
+                    tools::REWRITE_FILES_MAX,
+                    tools::REWRITE_FILES_MAX
+                ));
+            }
+            found.count += n;
+            found.files.push((p.to_path_buf(), changed));
+            Ok(())
+        };
+        if meta.is_file() {
+            let text = read_text(root)?;
+            grow(&mut found, root, &text)?;
+        } else {
+            let mut failure: Option<String> = None;
+            let (mut files_read, mut bytes_read) = (0u64, 0u64);
+            let report = crate::find::walk(
+                root,
+                &self.data_dir,
+                &crate::find::Walk {
+                    pattern,
+                    depth,
+                    all: false,
+                },
+                |f| {
+                    if f.is_dir || f.is_link || !f.matches {
+                        return true;
+                    }
+                    if files_read >= REPLACE_FILES_READ_MAX || bytes_read >= REPLACE_BYTES_READ_MAX
+                    {
+                        failure = Some(format!(
+                            "fs.replace stopped after reading {} files or {}, before it could be sure what it would change, so it changes nothing. Narrow path or pattern.",
+                            thousands(REPLACE_FILES_READ_MAX),
+                            crate::text::bytes(REPLACE_BYTES_READ_MAX)
+                        ));
+                        return false;
+                    }
+                    let data = match fs::symlink_metadata(&f.path) {
+                        Ok(m) if m.is_file() && m.len() <= tools::WRITE_MAX as u64 => {
+                            fs::read(&f.path).ok()
+                        }
+                        _ => None,
+                    };
+                    let Some(data) = data else {
+                        found.skipped += 1;
+                        return true;
+                    };
+                    files_read += 1;
+                    bytes_read += data.len() as u64;
+                    let text = match String::from_utf8(data) {
+                        Ok(t) if !t.as_bytes()[..t.len().min(8 * 1024)].contains(&0) => t,
+                        _ => {
+                            found.skipped += 1;
+                            return true;
+                        }
+                    };
+                    let before = found.files.len();
+                    if let Err(e) = grow(&mut found, &f.path, &text) {
+                        failure = Some(e);
+                        return false;
+                    }
+                    if found.files.len() > before {
+                        // The file must pass every rule a named path does.
+                        let input = f.path.to_string_lossy();
+                        let checked = self
+                            .check_path(&input, true)
+                            .and_then(|c| refuse_link(&c, "change").map(|()| c));
+                        match checked {
+                            Ok(c) if c.res.path == f.path => {}
+                            Ok(_) => {
+                                failure = Some(format!(
+                                    "Galamay could not check {} by its name, so fs.replace changes nothing. Change it with fs.edit.",
+                                    display(&f.path)
+                                ));
+                                return false;
+                            }
+                            Err(e) => {
+                                failure = Some(e);
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                },
+            );
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            if report.stopped {
+                return Err(format!(
+                    "{shown} holds more than {} entries, so fs.replace could not be sure what it would change and changes nothing. Narrow path or pattern.",
+                    thousands(crate::find::WALK_LIMIT as u64)
+                ));
+            }
+        }
+        if found.files.is_empty() {
+            return Err(format!(
+                "Nothing in {shown} matches, so there is nothing to replace{}.",
+                if found.skipped > 0 {
+                    format!(
+                        " ({} files were not looked at: larger than {}, binary, or not UTF-8 text)",
+                        thousands(found.skipped),
+                        crate::text::bytes(tools::WRITE_MAX as u64)
+                    )
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        Ok(found)
+    }
+
     fn check_subtree(&self, root: &Path) -> Result<(), String> {
         let shown = display(root);
         if is_within(&self.data_dir, root) {
@@ -1375,6 +1769,7 @@ pub(crate) fn changed_entries(a: &Action) -> Vec<PathBuf> {
             replace: true,
             ..
         } => vec![path.clone()],
+        Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
         Action::Move { from, .. } => vec![from.clone()],
         Action::Delete { path } => vec![path.clone()],
         // The program must still be the file the preview showed.
@@ -1388,6 +1783,7 @@ pub(crate) fn changed_entries(a: &Action) -> Vec<PathBuf> {
 pub(crate) fn made_entries(a: &Action) -> Vec<PathBuf> {
     match a {
         Action::Write { path, .. } => vec![path.clone()],
+        Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
         Action::Mkdir { path, create } => {
             let mut v = create.clone();
             v.push(path.clone());
@@ -1490,6 +1886,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         | Action::ReadLines { path, .. }
         | Action::Find { path, .. }
         | Action::Search { path, .. }
+        | Action::Tree { path, .. }
         | Action::Mkdir { path, .. }
         | Action::Write { path, .. }
         | Action::Delete { path } => vec![path.clone()],
@@ -1497,6 +1894,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
             vec![from.clone(), to.clone()]
         }
         Action::Run { cwd, .. } => vec![cwd.clone()],
+        Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
         Action::Proc | Action::External { .. } | Action::ToolsList { .. } => Vec::new(),
     }
 }

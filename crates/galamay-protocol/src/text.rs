@@ -57,6 +57,8 @@ pub enum ParamKind {
     Edits,
     /// A list of texts.
     Strings,
+    /// The files of a several-file `fs.edit`: a list of `{path, edits}`.
+    FileEdits,
     /// A JSON object (a tool of a connected server).
     Object,
     /// A JSON array (a tool of a connected server).
@@ -76,6 +78,7 @@ impl ParamKind {
             Self::Boolean => "boolean",
             Self::Edits => "[{old: string, new: string}]",
             Self::Strings => "string[]",
+            Self::FileEdits => "[{path: path, edits: [{old: string, new: string}]}]",
             Self::Object => "object",
             Self::Array => "array",
             Self::Any => "any",
@@ -959,10 +962,12 @@ Ignore this line break."
             "fs.move(from: path, to: path)",
             "fs.list(path: path, offset?: number)",
             "fs.write(path: path, content: string, overwrite?: boolean, append?: boolean)",
-            "fs.edit(path: path, edits: [{old: string, new: string}])",
+            "fs.edit(path?: path, edits?: [{old: string, new: string}], files?: [{path: path, edits: [{old: string, new: string}]}])",
+            "fs.tree(path: path, depth?: number, all?: boolean, offset?: number)",
+            "fs.replace(path: path, old: string, new: string, regex?: boolean, ignore_case?: boolean, pattern?: string, depth?: number)",
             "fs.read(path: path, offset?: number, max_bytes?: number, line?: number, lines?: number)",
             "fs.find(path: path, pattern?: string, depth?: number, offset?: number, all?: boolean)",
-            "fs.search(path: path, text: string, pattern?: string, ignore_case?: boolean, depth?: number, offset?: number)",
+            "fs.search(path: path, text: string, pattern?: string, ignore_case?: boolean, regex?: boolean, depth?: number, offset?: number)",
             "fs.delete(path: path)",
             "fs.stat(path: path)",
             "fs.mkdir(path: path)",

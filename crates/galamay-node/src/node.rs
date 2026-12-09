@@ -1568,9 +1568,15 @@ fn builds_on(
     changed: &HashSet<PathBuf>,
 ) -> Option<String> {
     let builds = r.tool == "fs.edit"
+        || r.tool == "fs.replace"
         || (r.tool == "fs.write" && r.args.get("append") == Some(&serde_json::Value::Bool(true)));
-    let Some(policy::Action::Write { path, .. }) = action else {
-        return None;
+    let path = match action {
+        Some(policy::Action::Write { path, .. }) => path,
+        Some(policy::Action::Rewrite { files }) => files
+            .iter()
+            .map(|(p, _)| p)
+            .find(|p| changed.contains(*p))?,
+        _ => return None,
     };
     if !builds || !changed.contains(path) {
         return None;

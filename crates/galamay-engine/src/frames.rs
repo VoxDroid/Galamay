@@ -34,7 +34,7 @@ pub(crate) const BUDGET: usize = MAX_FRAME_BYTES - ENVELOPE_BYTES;
 /// Most bytes of one `CallPreview` outside its call id, tool and texts:
 /// field names, punctuation, `risk`, `reversible`, `preview`, the effects'
 /// structure, the folder counts and the quotes of the sample entries.
-const PREVIEW_FIXED_BYTES: usize = 1_024;
+const PREVIEW_FIXED_BYTES: usize = 1_280;
 
 /// Most bytes of one `content` line outside its text: `{"op":"same",`, two
 /// line numbers of up to 20 digits with their names, `"text":""` and the
@@ -93,7 +93,7 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_RAW_CHARS);
 const _: () = assert!(MAX_CARD_BYTES == 86_920);
 const _: () = assert!(MAX_COMMAND_BYTES == 104_900);
-const _: () = assert!(MAX_PREVIEW_BYTES == 198_756);
+const _: () = assert!(MAX_PREVIEW_BYTES == 208_612);
 
 // The engine's limits are the receiver's (section 3, "Limits are strict on
 // receipt"), so nothing it sends can be refused for its size.

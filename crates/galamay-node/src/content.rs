@@ -110,12 +110,56 @@ pub(crate) fn summary() -> ContentPreview {
 /// The changed lines between `old` and `new`, with [`CONTEXT`] unchanged
 /// lines around each change and gaps between them.
 pub(crate) fn diff(old: &str, new: &str) -> ContentPreview {
+    let mut b = Builder::new();
+    match diff_into(&mut b, old, new) {
+        Some((added, removed)) => ContentPreview {
+            kind: ContentKind::Diff,
+            lines: b.lines,
+            added,
+            removed,
+            complete: b.complete,
+        },
+        None => summary(),
+    }
+}
+
+/// The changes of several files, each after a gap line that names it
+/// (section 3: `fs.replace` and `fs.edit` with `files`). `None` when one
+/// of them is too large to compare line by line.
+pub(crate) fn diff_files(files: &[(String, &str, &str)]) -> ContentPreview {
+    let mut b = Builder::new();
+    let (mut added, mut removed) = (0u64, 0u64);
+    for (shown, old, new) in files {
+        if b.complete {
+            b.push(LineOp::Gap, None, None, &format!("File {shown}"));
+        }
+        // A full builder takes no more lines but the counts still add up.
+        let Some((a, r)) = diff_into(&mut b, old, new) else {
+            return summary();
+        };
+        added += a;
+        removed += r;
+    }
+    ContentPreview {
+        kind: ContentKind::Diff,
+        lines: b.lines,
+        added,
+        removed,
+        complete: b.complete,
+    }
+}
+
+/// Adds the changed lines between `old` and `new` to `b`, with
+/// [`CONTEXT`] unchanged lines around each change and gaps between them,
+/// and returns how many lines were added and removed; `None` when either
+/// side is too large to compare line by line.
+fn diff_into(b: &mut Builder, old: &str, new: &str) -> Option<(u64, u64)> {
     if old.len() > DIFF_MAX_BYTES
         || new.len() > DIFF_MAX_BYTES
         || count_lines(old) > DIFF_MAX_LINES
         || count_lines(new) > DIFF_MAX_LINES
     {
-        return summary();
+        return None;
     }
     let d = TextDiff::configure()
         .algorithm(Algorithm::Myers)
@@ -129,7 +173,6 @@ pub(crate) fn diff(old: &str, new: &str) -> ContentPreview {
             ChangeTag::Equal => {}
         }
     }
-    let mut b = Builder::new();
     let mut shown_to = 0usize;
     'groups: for group in d.grouped_ops(CONTEXT) {
         let Some(first) = group.first() else {
@@ -160,23 +203,17 @@ pub(crate) fn diff(old: &str, new: &str) -> ContentPreview {
     if b.complete && shown_to < old_total && (added + removed) > 0 {
         b.gap(old_total - shown_to);
     }
-    ContentPreview {
-        kind: ContentKind::Diff,
-        lines: b.lines,
-        added,
-        removed,
-        complete: b.complete,
-    }
+    Some((added, removed))
 }
 
 /// Whether every line break of `text` is CRLF (and it has at least one).
-fn all_crlf(text: &str) -> bool {
+pub(crate) fn all_crlf(text: &str) -> bool {
     let lf = text.matches('\n').count();
     lf > 0 && text.matches("\r\n").count() == lf
 }
 
 /// `s` with its line breaks written as CRLF.
-fn to_crlf(s: &str) -> String {
+pub(crate) fn to_crlf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 

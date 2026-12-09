@@ -1838,8 +1838,20 @@ impl Core {
             }
         }
         c.outcome = Some(outcome.clone());
+        // A command's card says how it ended, then its last output.
+        let ending = (outcome.tool == "proc.run")
+            .then(|| self.procs.card_text(&id))
+            .flatten();
         if let Some(card) = task.card_mut(&id) {
             mapping::apply_outcome(card, &outcome);
+            if let Some(t) = ending {
+                let kind = if outcome.status == Status::Error {
+                    DetailKind::Error
+                } else {
+                    DetailKind::Text
+                };
+                card.detail = mapping::text_detail(kind, &t);
+            }
         }
         self.send_cards(task_id, &[id]);
     }

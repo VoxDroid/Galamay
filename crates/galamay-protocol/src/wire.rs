@@ -892,14 +892,14 @@ pub struct CardDetail {
     pub items: Option<Vec<String>>,
 }
 
-/// Most entries of [`Card::paths`]. A plan has one effect (section 7 item
-/// 14), so the engine sends at most two; the bound leaves room without
-/// changing the frame arithmetic of section 3.
+/// Most entries of [`Card::paths`]: a plan has at most
+/// [`MAX_PREVIEW_EFFECTS`] effects of one path each, or one effect of two.
 pub const MAX_CARD_PATHS: usize = 8;
 
-/// Most effects of one [`CallPreview`]: the node makes one per call
-/// (section 7 item 14).
-pub const MAX_PREVIEW_EFFECTS: usize = 1;
+/// Most effects of one [`CallPreview`]: one per call (section 7 item 14),
+/// or one `overwrite` per file for a call that changes several files
+/// (`fs.replace`, `fs.edit` with `files`).
+pub const MAX_PREVIEW_EFFECTS: usize = 5;
 
 /// Most entries of [`CardDetail::items`].
 pub const MAX_DETAIL_ITEMS: usize = 20;

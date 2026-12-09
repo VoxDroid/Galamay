@@ -79,7 +79,11 @@ impl Inner {
         let rows = self.db.task_rows(task)?;
         let mut targets: Vec<Row> = match step {
             Some(n) => {
-                let found: Vec<Row> = rows.into_iter().filter(|r| r.step == n).collect();
+                // A call that changed several files is undone as one step.
+                let found: Vec<Row> = rows
+                    .into_iter()
+                    .filter(|r| r.step == n || r.record.part_of() == Some(n))
+                    .collect();
                 if found.is_empty() {
                     return Err(NodeError::Invalid(format!(
                         "Task `{}` has no step {n}.",

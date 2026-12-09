@@ -132,6 +132,8 @@ const MATCH_CHARS: usize = 300;
 /// The state of one `fs.search`.
 struct Search {
     want: Vec<char>,
+    /// With `regex`: the expression, used instead of `want`.
+    re: Option<regex::Regex>,
     ignore_case: bool,
     offset: u64,
     total: u64,
@@ -180,6 +182,18 @@ impl Search {
         let rel = find::rel_line(rel);
         for (i, line) in text.split('\n').enumerate() {
             let line = line.strip_suffix('\r').unwrap_or(line);
+            if let Some(re) = &self.re {
+                let Some(m) = re.find(line) else {
+                    continue;
+                };
+                if self.total >= self.offset && self.lines.len() < find::MAX_PAGE_LINES {
+                    let at = line[..m.start()].chars().count();
+                    self.lines
+                        .push(format!("{rel}:{}| {}", i + 1, snippet(line, at)));
+                }
+                self.total += 1;
+                continue;
+            }
             let chars: Vec<char> = if self.ignore_case {
                 crate::paths::fold(line).chars().collect()
             } else {
@@ -347,6 +361,7 @@ impl Inner {
                 text,
                 pattern,
                 ignore_case,
+                regex,
                 depth,
                 offset,
             } => self
@@ -355,6 +370,7 @@ impl Inner {
                     &path,
                     &text,
                     ignore_case,
+                    regex,
                     &find::Walk {
                         pattern: pattern.as_deref(),
                         depth,
@@ -373,7 +389,25 @@ impl Inner {
                 path,
                 content,
                 replace: true,
-            } => self.op_overwrite(task, r, summary, &path, &content),
+            } => self.op_overwrite(task, r, summary, &path, &content, None),
+            Action::Rewrite { files } => self.op_rewrite(task, r, summary, &files),
+            Action::Tree {
+                path,
+                depth,
+                all,
+                offset,
+            } => find::op_tree(
+                &self.data_dir,
+                &path,
+                &find::Walk {
+                    pattern: None,
+                    depth,
+                    all,
+                },
+                offset,
+            )
+            .map(|b| (b, None))
+            .map_err(Fail::new),
             Action::Copy { from, to } => self.op_copy(task, r, summary, &from, &to),
             Action::Move {
                 from,
@@ -708,15 +742,22 @@ impl Inner {
 
     /// `fs.search` (section 6): the lines that contain `text` in one file,
     /// or in the files below a folder, a page at a time from `offset`.
+    #[allow(clippy::too_many_arguments)]
     fn op_search(
         &self,
         task: &str,
         root: &Path,
         text: &str,
         ignore_case: bool,
+        regex: bool,
         w: &find::Walk<'_>,
         offset: u64,
     ) -> Result<String, Fail> {
+        let re = if regex {
+            Some(crate::tools::build_regex(text, ignore_case, "fs.search").map_err(Fail::new)?)
+        } else {
+            None
+        };
         let shown = display(root);
         let meta = fs::metadata(root)
             .map_err(|e| Fail::new(format!("Could not search {shown}: {}.", io_text(&e))))?;
@@ -727,6 +768,7 @@ impl Inner {
         };
         let mut s = Search {
             want,
+            re,
             ignore_case,
             offset,
             total: 0,
@@ -764,7 +806,8 @@ impl Inner {
             ));
         }
         let what = format!(
-            "\"{}\"{}{}",
+            "{}\"{}\"{}{}",
+            if regex { "the regular expression " } else { "" },
             quote(text, 64),
             if ignore_case {
                 ", letter case ignored"
@@ -1175,6 +1218,7 @@ impl Inner {
         summary: &str,
         path: &Path,
         content: &str,
+        part_of: Option<u32>,
     ) -> OpResult {
         let shown = display(path);
         let parent = parent_of(path)?;
@@ -1216,6 +1260,7 @@ impl Inner {
                 .and_then(|n| i64::try_from(n).ok()),
             new_hash: hash_bytes(data),
             temp: s(&temp),
+            part_of,
         };
         let (id, step) = self.begin(task, r, summary, &rec, None)?;
         if let Err(e) = write_new(&temp, data) {
@@ -1261,6 +1306,63 @@ impl Inner {
                 bytes(data.len() as u64)
             ),
         )
+    }
+
+    /// `fs.replace` and `fs.edit` with `files`: replaces each file in turn,
+    /// one journal row each, the later rows part of the first row's step so
+    /// one undo reverses them all. If one fails, those already replaced are
+    /// put back at once.
+    fn op_rewrite(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        files: &[(PathBuf, String)],
+    ) -> OpResult {
+        let mut first: Option<u32> = None;
+        let mut total = 0u64;
+        for (i, (path, content)) in files.iter().enumerate() {
+            let part = format!(
+                "{} (file {} of {}: {})",
+                summary,
+                i + 1,
+                files.len(),
+                display(path)
+            );
+            match self.op_overwrite(task, r, &part, path, content, first) {
+                Ok((_, step)) => {
+                    if first.is_none() {
+                        first = step;
+                    }
+                    total += content.len() as u64;
+                }
+                Err(e) => {
+                    let Some(n) = first.filter(|_| i > 0) else {
+                        return Err(e);
+                    };
+                    let back = match self.undo(task, Some(n)) {
+                        Ok(rep) if rep.restored as usize == i => format!(
+                            " The {i} files changed before it were put back as they were, so nothing was changed."
+                        ),
+                        Ok(_) | Err(_) => format!(
+                            " The {i} files changed before it could not all be put back; they may stay changed. Undo step {n} to try again."
+                        ),
+                    };
+                    return Err(Fail {
+                        body: format!("{}{back}", e.body),
+                        step: Some(n),
+                    });
+                }
+            }
+        }
+        Ok((
+            format!(
+                "Replaced the content of {} files ({} in all). The old content is saved; one undo of this step restores them all.",
+                files.len(),
+                bytes(total)
+            ),
+            first,
+        ))
     }
 
     fn op_copy(

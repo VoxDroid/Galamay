@@ -167,7 +167,7 @@ fn command_tool(
 }
 
 fn make_builtin() -> Vec<ToolDef> {
-    use ParamKind::{Boolean, Edits, Number, Path, String as Text, Strings};
+    use ParamKind::{Boolean, Edits, FileEdits, Number, Path, String as Text, Strings};
     use ToolKind::{Change, Control, Read, Run};
     let req = ParamSpec::required;
     let opt = ParamSpec::optional;
@@ -221,10 +221,23 @@ fn make_builtin() -> Vec<ToolDef> {
                 req("text", Text),
                 opt("pattern", Text),
                 opt("ignore_case", Boolean),
+                opt("regex", Boolean),
                 opt("depth", Number),
                 opt("offset", Number),
             ],
-            "Finds the lines that contain text (plain text, not a pattern) in one file, or in the files below a folder whose name matches pattern. Each match is shown as path:line| text, a page at a time. Files larger than 4 MiB or not UTF-8 text are not searched, and it does not look inside .git and node_modules.",
+            "Finds the lines that contain text in one file, or in the files below a folder whose name matches pattern. text is plain text; with regex: true it is a regular expression (Rust syntax, matched within one line, ^ and $ at line ends). Each match is shown as path:line| text, a page at a time. Files larger than 4 MiB or not UTF-8 text are not searched, and it does not look inside .git and node_modules.",
+        ),
+        builtin(
+            "fs.tree",
+            Read,
+            false,
+            vec![
+                req("path", Path),
+                opt("depth", Number),
+                opt("all", Boolean),
+                opt("offset", Number),
+            ],
+            "Shows a folder as an indented tree, depth levels down (default 3, at most 8): folders end with /, files show their size. It does not look inside .git and node_modules unless all is true. A page at a time; the last line gives the offset to ask for next.",
         ),
         builtin(
             "fs.mkdir",
@@ -249,8 +262,27 @@ fn make_builtin() -> Vec<ToolDef> {
             "fs.edit",
             Change,
             false,
-            vec![req("path", Path), req("edits", Edits)],
-            "Changes parts of an existing text file: each old text, copied exactly from the file without line numbers, is replaced by its new text. Each old must be found exactly once in the file as it is now, and all edits apply together; if one fails, nothing changes. In a file with CRLF line breaks, line breaks in old and new mean CRLF. At most 20 edits.",
+            vec![
+                opt("path", Path),
+                opt("edits", Edits),
+                opt("files", FileEdits),
+            ],
+            "Changes parts of an existing text file: each old text, copied exactly from the file without line numbers, is replaced by its new text. Each old must be found exactly once in the file as it is now, and all edits apply together; if one fails, nothing changes. In a file with CRLF line breaks, line breaks in old and new mean CRLF. At most 20 edits. Give path and edits for one file, or files (at most 5) to change several files with one approval and one undo.",
+        ),
+        builtin(
+            "fs.replace",
+            Change,
+            false,
+            vec![
+                req("path", Path),
+                req("old", Text),
+                req("new", Text),
+                opt("regex", Boolean),
+                opt("ignore_case", Boolean),
+                opt("pattern", Text),
+                opt("depth", Number),
+            ],
+            "Replaces every occurrence of old with new in one file, or in the text files below a folder whose name matches pattern (walked as fs.search walks). With regex: true, old is a regular expression and new may use $1 or ${name} for its groups ($$ for a dollar). It may change at most 5 files in one call, with one approval and one undo; narrow path or pattern if more would change.",
         ),
         builtin(
             "fs.copy",

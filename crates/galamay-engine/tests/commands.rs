@@ -74,6 +74,11 @@ async fn a_command_asks_every_time_and_cannot_be_allowed_for_the_task() {
     c.decide(&task, &["r"], true, "task").await;
     c.error("bad_message").await;
     c.decide(&task, &["r"], true, "once").await;
+    // The card says how the command ended, then its last output.
+    let card = c.card("r", "done").await;
+    let detail = card["detail"]["text"].as_str().unwrap();
+    assert!(detail.starts_with("Exit code 0 after "), "{detail}");
+    assert!(detail.contains("\n\nhi"), "{detail}");
     let st = c.send_text(1).await;
     let text = st["text"].as_str().unwrap();
     assert_eq!(status_of(text, "r"), "ok", "{text}");
