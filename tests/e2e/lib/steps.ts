@@ -19,6 +19,7 @@ export const HOLD_MS = 700;
  * sometimes confirmed nothing.
  */
 export async function press(button: Locator): Promise<void> {
+  await readChanges(button.page());
   await expect(button).toBeEnabled({ timeout: 20_000 });
   const hold = (await button.getAttribute('data-hold')) === 'true';
   if (!hold) {
@@ -44,6 +45,25 @@ export async function press(button: Locator): Promise<void> {
   }
 }
 
+/**
+ * Reads an open request as a person does before answering: brings the end of
+ * each call's list of changes (the text it writes included) on screen in
+ * turn, so the side panel unlocks its buttons 700 ms later. Does nothing when
+ * no request is shown or nothing is locked.
+ */
+export async function readChanges(panel: Page): Promise<void> {
+  if ((await panel.getByTestId('approval-call').count()) === 0) return;
+  await panel.evaluate(async () => {
+    const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    for (const end of Array.from(document.querySelectorAll('[data-testid="approval-call"] .end'))) {
+      end.scrollIntoView({ block: 'center' });
+      await frame();
+    }
+  });
+  await expect(panel.getByTestId('locked-hint')).toHaveCount(0, { timeout: 10_000 });
+  await expect(panel.getByTestId('locked-hint-all')).toHaveCount(0, { timeout: 10_000 });
+}
+
 /** Waits for the approval box, picks "for this task" if asked, and allows every open call. */
 export async function allowAll(panel: Page, remember: 'once' | 'task' = 'once'): Promise<void> {
   const box = panel.getByTestId('approval');
@@ -55,6 +75,14 @@ export async function allowAll(panel: Page, remember: 'once' | 'task' = 'once'):
   if ((await all.count()) > 0) await press(all);
   else await press(box.getByTestId('allow-call').first());
   await expect(panel.getByTestId('approval')).toHaveCount(0, { timeout: 20_000 });
+}
+
+/** "Undo this task", then "Undo" in the question the panel asks first (an undo cannot itself be undone). */
+export async function undoTask(panel: Page): Promise<void> {
+  await panel.getByTestId('undo').click();
+  const yes = panel.getByTestId('undo-confirm-yes');
+  await expect(yes).toBeVisible();
+  await yes.click();
 }
 
 export async function denyAll(panel: Page): Promise<void> {

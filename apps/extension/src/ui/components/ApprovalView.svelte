@@ -29,6 +29,7 @@
   import { effectPaths, nativePathsIn, proseParts } from '../lib/visible.ts';
   import Chip from './Chip.svelte';
   import FolderContents from './FolderContents.svelte';
+  import FileContent from './FileContent.svelte';
   import Glyph from './Glyph.svelte';
   import HoldButton from './HoldButton.svelte';
   import PathText from './PathText.svelte';
@@ -155,12 +156,16 @@
                     <PathText value={effect.path} testid="effect-path" copy="Copy the path" />
                   {/if}
                   {#if holds && call.contents}<FolderContents contents={call.contents} />{/if}
+                  {#if call.content && i === 0}<FileContent content={call.content} />{/if}
                 </li>
               {:else}
                 <li class="muted sm">The app did not list the paths for this request.</li>
               {/each}
               {#if call.contents && contentsAt(call) < 0}
                 <li class="effect"><FolderContents contents={call.contents} /></li>
+              {/if}
+              {#if call.content && call.effects.length === 0}
+                <li class="effect"><FileContent content={call.content} /></li>
               {/if}
             </ul>
           </div>

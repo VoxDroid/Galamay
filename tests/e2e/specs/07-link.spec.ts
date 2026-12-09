@@ -1326,7 +1326,8 @@ test('after pairing, the extension stores only its version 3 link key and the en
   expect(rec).toEqual({ version: 3, origin: `chrome-extension://${g.extensionId}`, link_key: local['galamay.pairing'].link_key });
   // The session works from that key alone.
   const ws = await openSession(g.engine.port, `chrome-extension://${g.extensionId}`, Buffer.from(rec.link_key, 'hex'));
-  // Right after welcome the engine sends its view of the tasks; it has none yet.
+  // Right after welcome the engine names the approval mode, then its view of the tasks; it has none yet.
+  expect(await ws.next()).toMatchObject({ v: 3, type: 'mode', mode: expect.stringMatching(/^(manual|accept_edits|auto|bypass)$/) });
   expect(await ws.next()).toMatchObject({ v: 3, type: 'synced', tasks: 0 });
   ws.close();
   await g.waitConnected(60_000);

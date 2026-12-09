@@ -17,8 +17,9 @@ import { ALERT_LOOK, bytesText, cardStatusText, diffLines, linkStatusText, notic
 import Alert from '../../src/ui/components/Alert.svelte';
 import { GLYPHS } from '../../src/generated/glyphs.ts';
 import FolderContents from '../../src/ui/components/FolderContents.svelte';
+import FileContent from '../../src/ui/components/FileContent.svelte';
 import { PATH_SHOWN_WHOLE, setPathStyle } from '../../src/ui/lib/visible.ts';
-import type { CallPreview } from '../../src/shared/protocol.ts';
+import type { CallPreview, FileContent as FileContentData } from '../../src/shared/protocol.ts';
 import { decisionParts } from '../../src/background/state.ts';
 
 const EVIL = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
@@ -337,6 +338,72 @@ describe('panel text helpers', () => {
       expect(s.startsWith('Pairing not confirmed yet.')).toBe(true);
       expect(s).not.toContain('paired Galamay app');
     }
+  });
+});
+
+describe('the text a call writes, in an approval', () => {
+  const text = (html: string): string => html.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  const diff: FileContentData = {
+    kind: 'diff',
+    lines: [
+      { op: 'gap', text: '11 unchanged lines' },
+      { op: 'same', old: 12, new: 12, text: '[server]' },
+      { op: 'del', old: 13, text: 'port = 8080' },
+      { op: 'add', new: 13, text: 'port = 8081' },
+    ],
+    added: 1,
+    removed: 1,
+    complete: true,
+  };
+
+  it('marks added and removed lines by a sign and a word, not only colour, and shows the gap', () => {
+    const { body } = render(FileContent, { props: { content: diff } });
+    expect(text(body)).toContain('What it changes in the file: 1 line added, 1 line removed.');
+    expect(body.match(/data-testid="content-line"/g)).toHaveLength(4);
+    expect(body).toMatch(/data-op="del"[^>]*>(?:(?!<\/li>)[\s\S])*aria-hidden="true">-<\/span>/);
+    expect(text(body)).toContain('Removed: port = 8080');
+    expect(body).toMatch(/data-op="add"[^>]*>(?:(?!<\/li>)[\s\S])*aria-hidden="true">\+<\/span>/);
+    expect(text(body)).toContain('Added: port = 8081');
+    expect(text(body)).toContain('11 unchanged lines');
+    expect(body).not.toContain('content-incomplete');
+  });
+
+  it('says when not all of it is shown, and that a summary is not shown line by line', () => {
+    expect(text(render(FileContent, { props: { content: { ...diff, complete: false } } }).body)).toContain('Not all of it is shown');
+    const summary = render(FileContent, { props: { content: { kind: 'summary', lines: [], added: 30_000, removed: 2, complete: false } } }).body;
+    expect(summary).toContain('data-testid="content-summary"');
+    expect(summary).not.toContain('content-line');
+  });
+
+  it('shows hostile text as plain text', () => {
+    const { body } = render(FileContent, { props: { content: { kind: 'new', lines: [{ op: 'add', new: 1, text: HOSTILE }], added: 1, removed: 0, complete: true } } });
+    escapedOnly(body, true);
+    expect(text(body)).toContain('What it writes: 1 line in the new file.');
+  });
+
+  it('sits under the effect, above the end that must be read before the buttons unlock', () => {
+    const call: CallPreview = {
+      call_id: 'c3',
+      tool: 'fs.edit',
+      summary: 'Edit config.toml',
+      risk: 'overwrite',
+      reversible: true,
+      reason: 'r',
+      effects: [{ op: 'overwrite', path: '/home/u/config.toml' }],
+      preview: 'P'.repeat(43),
+      content: diff,
+    };
+    const noop = (): void => undefined;
+    const { body } = render(TaskPanel, {
+      props: {
+        task: { task: 't', tab: 1, state: 'waiting_approval', reason: null, cards: [], approval: { calls: [call], sent: {} }, undo: null, error: null, updatedAt: 0 },
+        connected: true,
+        decide: noop,
+        stop: noop,
+        undo: noop,
+      },
+    });
+    expect(body).toMatch(/data-op="overwrite"[\s\S]*data-testid="effect-path"[\s\S]*data-testid="approval-content"[\s\S]*class="end"[\s\S]*data-testid="allow-call"/);
   });
 });
 

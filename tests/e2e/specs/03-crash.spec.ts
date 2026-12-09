@@ -12,7 +12,7 @@ import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { test, expect, mock, userSends, reply, parseResults, avoidForeignEngines, type Harness } from '../lib/harness.ts';
 import { snapshot, diff, fwd, noise, type Snapshot } from '../lib/files.ts';
-import { allowAll, press, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
+import { readChanges, allowAll, press, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
 import { pairAs, wsOpen, openSession, WsServer, LABELS, b64, unb64, nonce, proof, type Ws } from '../lib/link.ts';
 import type { Json } from '../lib/galamayd.ts';
 
@@ -379,6 +379,7 @@ test('the service worker is stopped while an approval waits and again mid-batch:
   await stopServiceWorker(g);
   await g.waitConnected();
   await expect(panel.getByTestId('approval')).toBeVisible();
+  await readChanges(panel);
   await expect(panel.getByTestId('allow-all')).toBeEnabled({ timeout: 30_000 });
   await press(panel.getByTestId('allow-all'));
   await stopServiceWorker(g);

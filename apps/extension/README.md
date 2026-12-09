@@ -256,6 +256,11 @@ call can be decided in either (`docs/protocol.md` section 9, "Approval").
   will change has been on screen and 700 ms more have passed, as in the
   desktop app, so the next request appearing where the last one was cannot
   be clicked through. "Allow all" and "Deny all" wait for every call shown.
+  A call that writes or edits a text file shows the text under its effect:
+  the new file's lines, or the changed lines with a few around them, added
+  and removed lines marked with `+` and `-` (and a word for screen readers),
+  and a plain "Not all of it is shown" when the app left lines out. That
+  text is part of what must be on screen before the buttons unlock.
 - **"Also allow for this task"** is offered only when every call shown
   creates something and none moves a whole folder (a move whose request
   lists the folder's contents); moving a folder needs a press and hold, as

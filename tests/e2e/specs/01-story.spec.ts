@@ -8,7 +8,7 @@ import path from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { test, expect, mock, userSends, reply, parseResults } from '../lib/harness.ts';
 import { makeDownloads, snapshot, diff, fwd, sha256 } from '../lib/files.ts';
-import { allowAll, taskOf, waitState, statuses } from '../lib/steps.ts';
+import { allowAll, undoTask, taskOf, waitState, statuses } from '../lib/steps.ts';
 
 const CATEGORY: Record<string, string> = {
   '.png': 'Images',
@@ -47,8 +47,15 @@ test('organize a downloads folder of 300 real files, then undo it all from the s
   };
   const folders = [...new Set(top.map(target))].sort();
   const moves = top.map((name) => ({ name, to: `${target(name)}/${name}` }));
+  // Moving a whole folder asks every time (protocol section 7 item 7), so the AI moves the files
+  // first, in batches of 50, and the folders in a last batch of their own.
+  const isFolder = (name: string): boolean => made.files.some((f) => f.rel.startsWith(`${name}/`));
+  const fileMoves = moves.filter((m) => !isFolder(m.name));
+  const folderMoves = moves.filter((m) => isFolder(m.name));
+  expect(folderMoves.map((m) => m.name).sort()).toEqual(['CaseTest', 'old project']);
   const moveBatches: Array<typeof moves> = [];
-  for (let i = 0; i < moves.length; i += 50) moveBatches.push(moves.slice(i, i + 50));
+  for (let i = 0; i < fileMoves.length; i += 50) moveBatches.push(fileMoves.slice(i, i + 50));
+  moveBatches.push(folderMoves);
   expect(moveBatches.length).toBeGreaterThanOrEqual(6);
 
   // The second listing asks for the exact offset the first page names, as a
@@ -89,8 +96,10 @@ test('organize a downloads folder of 300 real files, then undo it all from the s
   const task = await taskOf(g, tab);
   // Listing needs no approval; the folders do. "For this task" covers the other mkdirs.
   await allowAll(panel, 'task');
-  // The first batch of moves asks again (another tool); later batches run on the remembered approval.
+  // The first batch of moves asks again (another tool); later batches of file moves run on the
+  // remembered approval. The folders' batch asks once more: a folder move is never remembered.
   await allowAll(panel, 'task');
+  await allowAll(panel);
   await waitState(g, task, 'done', 180_000);
   // The extension's own record has the end at once; the side panel should
   // show it within the usual 15 seconds. (Checked softly, so undo below
@@ -102,8 +111,8 @@ test('organize a downloads folder of 300 real files, then undo it all from the s
   await expect(panel.getByTestId('task-state')).toHaveText('Done', { timeout: 120_000 });
   test.info().annotations.push({ type: 'side panel delay', description: `extension state after ${extLag} ms, side panel after ${Date.now() - doneAt} ms, ${await panel.getByTestId('card').count()} cards shown` });
 
-  // Only two approvals were asked for.
-  expect(g.engine.events((e) => e.event === 'approval_pending' && e.task === task).length).toBe(2);
+  // Only three approvals were asked for: the folders, the first file moves, the folder moves.
+  expect(g.engine.events((e) => e.event === 'approval_pending' && e.task === task).length).toBe(3);
 
   // Every result went back into the chat, all ok.
   const results = await mock.results(page);
@@ -139,7 +148,7 @@ test('organize a downloads folder of 300 real files, then undo it all from the s
   }
 
   // Undo the whole task from the side panel.
-  await panel.getByTestId('undo').click();
+  await undoTask(panel);
   await expect(panel.getByTestId('undo-restored')).toBeVisible({ timeout: 120_000 });
   const report = await g.engine.waitEvent((e) => e.event === 'undo_report' && e.task === task, { timeoutMs: 120_000 });
   expect(report.failed).toEqual([]);

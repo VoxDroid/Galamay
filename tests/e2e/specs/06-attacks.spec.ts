@@ -14,7 +14,7 @@ import { existsSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { test, expect, mock, userSends, reply, parseResults, MOCK_URL, type Harness } from '../lib/harness.ts';
 import { snapshot, diff, fwd, noise } from '../lib/files.ts';
-import { allowAll, denyAll, press, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
+import { readChanges, allowAll, denyAll, press, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
 
 /** Allows every approval that shows up until the task ends. */
 async function approveUntilDone(g: Harness, panel: Page, task: string, timeoutMs = 60_000): Promise<void> {
@@ -133,6 +133,8 @@ test('frantic clicking: allow and deny clicked many times fast decide each call 
   await userSends(page, 'rename them');
   const task = await taskOf(g, tab);
   await expect(panel.getByTestId('allow-all')).toBeVisible();
+  // The buttons unlock once the request has been read (to the end of each call's changes).
+  await readChanges(panel);
   await panel.evaluate(() => {
     const q = (id: string): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>(`[data-testid="${id}"]`)];
     for (let i = 0; i < 25; i++) {
@@ -149,8 +151,11 @@ test('frantic clicking: allow and deny clicked many times fast decide each call 
   expect((await journal(g, task)).filter((e) => e.status === 'done')).toHaveLength(3);
 
   await expect(panel.getByTestId('undo')).toBeVisible();
-  await panel.evaluate(() => {
+  // Undo asks first; both "Undo this task" and the question's "Undo" are clicked many times fast.
+  await panel.evaluate(async () => {
     for (let i = 0; i < 25; i++) document.querySelector<HTMLButtonElement>('[data-testid="undo"]')?.click();
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    for (let i = 0; i < 25; i++) document.querySelector<HTMLButtonElement>('[data-testid="undo-confirm-yes"]')?.click();
   });
   await expect(panel.getByTestId('undo-restored')).toBeVisible();
   await sleep(2000);

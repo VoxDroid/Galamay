@@ -18,7 +18,7 @@ import { appendFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/pro
 import type { Page } from '@playwright/test';
 import { test, expect, mock, userSends, reply, parseResults, type Harness } from '../lib/harness.ts';
 import { snapshot, diff, fwd } from '../lib/files.ts';
-import { allowAll, denyAll, press, taskOf, waitState, journal, statuses, sleep, LIST_WALKER, listPages, pageNames } from '../lib/steps.ts';
+import { readChanges, allowAll, undoTask, denyAll, press, taskOf, waitState, journal, statuses, sleep, LIST_WALKER, listPages, pageNames } from '../lib/steps.ts';
 import type { Json } from '../lib/galamayd.ts';
 
 /** The source of a page-side script for `mock.enqueueFn`, from a real function. */
@@ -167,7 +167,7 @@ test('an approval of 50 large previews arrives in parts; calls decided across pa
   for (let i = 1; i <= 50; i++) want[`d${i}`] = i < 25 ? 'ok' : i === 25 ? 'denied' : 'skipped';
   expect(statuses(res)).toEqual(want);
   for (const [i, t] of b.targets.entries()) expect(existsSync(t), `folder ${i + 1}`).toBe(i >= 24);
-  await b.panel.getByTestId('undo').click();
+  await undoTask(b.panel);
   await expect(b.panel.getByTestId('undo-restored')).toHaveText('Restored 24 changes.', { timeout: 60_000 });
   expect(diff(b.before, await snapshot(b.root))).toEqual([]);
 });
@@ -249,6 +249,7 @@ test('calls answered in the Galamay app leave the side panel: it offers only wha
   expect((await g.engine.decide(task, ['w2'], true)).ok).toBe(true);
   await expect(callBox(panel, 'w2')).toHaveCount(0, { timeout: 30_000 });
   await expect(panel.getByTestId('approval-call')).toHaveCount(1);
+  await readChanges(panel);
   await expect(callBox(panel, 'w3').getByTestId('allow-call')).toBeEnabled();
   await expect(panel.getByTestId('allow-all')).toHaveCount(0);
   await noCodes('after the app allowed two calls');
@@ -260,7 +261,7 @@ test('calls answered in the Galamay app leave the side panel: it offers only wha
   for (const i of [1, 2, 3]) expect(await readFile(path.join(dir, `new${i}.txt`), 'utf8')).toBe(`file ${i}`);
   await expect(panel.getByTestId('approval')).toHaveCount(0);
   await noCodes('after the task ended');
-  await panel.getByTestId('undo').click();
+  await undoTask(panel);
   await expect(panel.getByTestId('undo-restored')).toHaveText('Restored 3 changes.', { timeout: 30_000 });
   expect(diff(before, await snapshot(dir))).toEqual([]);
   await noCodes('after undo');
@@ -719,7 +720,7 @@ test('undo with more failures than the side panel lists: 100 are listed and the 
   expect(names).toHaveLength(150);
   // The user edits every one of them.
   for (const n of names) await appendFile(path.join(dir, n), ' and the user');
-  await panel.getByTestId('undo').click();
+  await undoTask(panel);
   const report = await g.engine.waitEvent((e) => e.event === 'undo_report' && e.task === task, { timeoutMs: 120_000 });
   expect(report.restored).toBe(0);
   expect(report.failed).toHaveLength(150);
@@ -856,4 +857,53 @@ test('text in the composer that only looks like the instruction block does not s
   await userSends(page, 'and again');
   await expect.poll(async () => (await mock.sent(page)).length, { timeout: 30_000 }).toBe(2);
   expect((await mock.sent(page))[1]).toBe('and again');
+});
+
+test('only when I ask: a chat is left alone until it is chosen; then the block goes in front once, and an edit shows its changed lines before it is allowed', async ({ g }) => {
+  const dir = await g.folder('asked');
+  await writeFile(path.join(dir, 'config.toml'), '[server]\nport = 8080\nhost = "localhost"\n');
+  await g.grant(dir);
+  const d = fwd(dir);
+  const { page, tab } = await g.openChat();
+  const panel = await g.panel(tab);
+  // The user switches to "Only when I ask", as a fresh install starts.
+  await panel.getByTestId('mode-ask').check();
+  await expect(panel.getByTestId('switches')).toHaveAttribute('data-mode', 'ask');
+  await expect(panel.getByTestId('use-chat')).toBeVisible();
+
+  // Not chosen: the message goes as typed, and the engine hears nothing of it.
+  await mock.enqueue(page, 'Hello.');
+  const before = g.engine.events((e) => e.event === 'task').length;
+  await userSends(page, 'just chatting');
+  await expect.poll(async () => (await mock.messages(page)).filter((m) => m.role === 'assistant' && m.status === 'done').length, { timeout: 30_000 }).toBe(1);
+  expect((await mock.sent(page))[0]).toBe('just chatting');
+  await sleep(500);
+  expect(g.engine.events((e) => e.event === 'task').length).toBe(before);
+
+  // Chosen: the next message carries the instruction block, once, and the AI's edit is offered with its lines.
+  await g.useChat(panel);
+  await mock.enqueue(
+    page,
+    reply([{ id: 'e1', tool: 'fs.edit', args: { path: `${d}/config.toml`, edits: [{ old: 'port = 8080', new: 'port = 8081' }] } }]),
+    'Changed the port.',
+  );
+  await userSends(page, 'Use port 8081.');
+  const sent = await mock.sent(page);
+  expect(sent[1]!.startsWith('[galamay instructions]')).toBe(true);
+  expect(sent[1]!.endsWith('Use port 8081.')).toBe(true);
+  const task = await taskOf(g, tab);
+  const call = panel.locator('[data-call-id="e1"]');
+  const content = call.getByTestId('approval-content');
+  await expect(content).toHaveAttribute('data-kind', 'diff');
+  await expect(content).toHaveAttribute('data-complete', 'true');
+  await expect(content.getByTestId('content-counts')).toHaveText('1 line added, 1 line removed.');
+  await expect(content.locator('[data-op="del"]')).toContainText('port = 8080');
+  await expect(content.locator('[data-op="add"]')).toContainText('port = 8081');
+  // Marked by more than colour: a sign and a word for screen readers.
+  await expect(content.locator('[data-op="del"] .sign')).toHaveText('-');
+  await expect(content.locator('[data-op="add"]')).toContainText('Added:');
+  await allowAll(panel);
+  await waitState(g, task, 'done');
+  expect(await readFile(path.join(dir, 'config.toml'), 'utf8')).toBe('[server]\nport = 8081\nhost = "localhost"\n');
+  expect((await mock.sent(page)).filter((t) => t.includes('[galamay instructions]'))).toHaveLength(1);
 });

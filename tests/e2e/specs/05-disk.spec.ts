@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { test, expect, mock, userSends, reply, parseResults } from '../lib/harness.ts';
 import { snapshot, diff, fwd, setReadOnly, isReadOnly } from '../lib/files.ts';
-import { allowAll, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
+import { allowAll, undoTask, taskOf, waitState, journal, statuses, sleep } from '../lib/steps.ts';
 
 test('the user edits files by hand between the change and undo: undo keeps the edits and says so', async ({ g }) => {
   const dir = await g.folder('edits');
@@ -43,7 +43,7 @@ test('the user edits files by hand between the change and undo: undo keeps the e
   await writeFile(path.join(dir, 'notes.txt'), 'the user edited the AI notes\n');
   const userView = await snapshot(dir);
 
-  await panel.getByTestId('undo').click();
+  await undoTask(panel);
   const report = await g.engine.waitEvent((e) => e.event === 'undo_report' && e.task === task);
   const failedPaths = report.failed.map((f: { path: string }) => f.path);
   // The edited files are reported, with a reason, and left exactly as the user left them.

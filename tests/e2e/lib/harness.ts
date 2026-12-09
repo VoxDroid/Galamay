@@ -183,8 +183,14 @@ export class Harness {
     return tab === undefined ? b : `${b}?tab=${tab}`;
   }
 
-  /** Pairs through the extension's pairing page with a code from the real engine. */
-  async pair(): Promise<void> {
+  /**
+   * Pairs through the extension's pairing page with a code from the real
+   * engine, then sets how Galamay works in the side panel as a user would. A
+   * fresh install works only in the chats the user chooses ("Only when I
+   * ask"); most flows set "Every chat" so each chat page is used at once, and
+   * the flows that pass `'ask'` choose their chat with `useChat`.
+   */
+  async pair(mode: 'every' | 'ask' | 'off' = 'every'): Promise<void> {
     const code = await this.engine.pairingCode();
     const page = await this.ctx.newPage();
     await page.goto(this.pageUrl('pair'));
@@ -192,7 +198,17 @@ export class Harness {
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true', { timeout: 20_000 });
     await this.waitConnected();
+    await page.goto(this.pageUrl('sidepanel'));
+    const radio = page.getByTestId(`mode-${mode}`);
+    await radio.check();
+    await expect(page.getByTestId('switches')).toHaveAttribute('data-mode', mode);
     await page.close();
+  }
+
+  /** "Use Galamay in this chat" in the side panel of the tab, as a user chooses a chat under "Only when I ask". */
+  async useChat(panel: Page): Promise<void> {
+    await panel.getByTestId('use-chat').click();
+    await expect(panel.getByTestId('in-use')).toBeVisible();
   }
 
   async waitConnected(timeoutMs = 30_000): Promise<void> {

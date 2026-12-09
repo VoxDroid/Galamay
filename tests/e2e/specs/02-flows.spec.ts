@@ -9,7 +9,7 @@ import { mkdir, readFile, readdir, writeFile, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { test, expect, mock, userSends, reply, block, parseResults } from '../lib/harness.ts';
 import { snapshot, diff, fwd, sha256 } from '../lib/files.ts';
-import { allowAll, press, taskOf, waitState, statuses, sleep, LIST_WALKER, listPages, pageNames } from '../lib/steps.ts';
+import { allowAll, undoTask, press, taskOf, waitState, statuses, sleep, LIST_WALKER, listPages, pageNames } from '../lib/steps.ts';
 
 /** The engine's reason for pausing after two unreadable replies (crates/galamay-engine, core.rs). */
 const PAUSE_REASON =
@@ -230,7 +230,7 @@ test('delete goes to the trash and undo restores it; overwrite keeps the old con
   const blobs = await snapshot(path.join(g.dataDir, 'blobs'));
   expect([...blobs.values()].map((e) => e.sha)).toContain(before.get('notes.txt')!.sha);
 
-  await panel.getByTestId('undo').click();
+  await undoTask(panel);
   await expect(panel.getByTestId('undo-restored')).toHaveText('Restored 4 changes.', { timeout: 30_000 });
   expect(diff(before, await snapshot(dir))).toEqual([]);
 });
@@ -367,7 +367,7 @@ test('two chat tabs at once keep separate tasks, approvals, results and undo', a
   expect((await mock.results(b.page)).join('')).toContain('b-moved.txt');
   expect((await mock.results(b.page)).join('')).not.toContain('a-moved.txt');
   // Undo A only.
-  await panelA.getByTestId('undo').click();
+  await undoTask(panelA);
   await expect(panelA.getByTestId('undo-restored')).toHaveText('Restored 1 change.');
   expect(diff(beforeA, await snapshot(dirA))).toEqual([]);
   expect(existsSync(path.join(dirB, 'b-moved.txt'))).toBe(true);

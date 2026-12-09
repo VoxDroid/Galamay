@@ -197,6 +197,38 @@ export interface FolderContents {
 /** Section 3: at most this many entries in `contents.sample`. */
 export const SAMPLE_MAX = 20;
 
+/**
+ * The text a call writes to a file (`fs.write` and `fs.edit`, section 3):
+ * `new` (every line is `add`), `diff` (the changed lines with up to 3
+ * unchanged lines around each change, a `gap` line for each longer unchanged
+ * run) or `summary` (no lines; the call's summary says why). `added` and
+ * `removed` count the whole change; `complete` is false when lines were left
+ * out or a line was cut. Texts are already escaped: shown as plain text.
+ */
+export const CONTENT_KINDS = ['new', 'diff', 'summary'] as const;
+export type ContentKind = (typeof CONTENT_KINDS)[number];
+export const CONTENT_OPS = ['same', 'add', 'del', 'gap'] as const;
+export type ContentOp = (typeof CONTENT_OPS)[number];
+export interface ContentLine {
+  op: ContentOp;
+  /** Its number in the file as it is now; absent for `add` and `gap`. */
+  old?: number;
+  /** Its number in the file as it will be; absent for `del` and `gap`. */
+  new?: number;
+  text: string;
+}
+export interface FileContent {
+  kind: ContentKind;
+  lines: ContentLine[];
+  added: number;
+  removed: number;
+  complete: boolean;
+}
+/** Section 3: at most this many `content` lines, of at most this many characters each, and this many together. */
+export const CONTENT_LINES_MAX = 200;
+export const CONTENT_LINE_CHARS = 300;
+export const CONTENT_TEXT_CHARS = 12_000;
+
 export interface CallPreview {
   call_id: string;
   tool: string;
@@ -208,6 +240,7 @@ export interface CallPreview {
   /** Names exactly what this preview shows; sent back unchanged in `decision`. */
   preview: string;
   contents?: FolderContents;
+  content?: FileContent;
 }
 
 export interface UndoFailure {

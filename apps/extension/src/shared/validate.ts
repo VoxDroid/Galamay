@@ -17,6 +17,11 @@ import {
   CARD_STATUSES,
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
+  CONTENT_KINDS,
+  CONTENT_LINE_CHARS,
+  CONTENT_LINES_MAX,
+  CONTENT_OPS,
+  CONTENT_TEXT_CHARS,
   DETAIL_CHARS,
   DETAIL_ITEM_CHARS,
   DETAIL_ITEMS_MAX,
@@ -45,6 +50,8 @@ import {
   type Card,
   type CardDetail,
   type CallPreview,
+  type ContentLine,
+  type FileContent,
   type Effect,
   type EffectOp,
   type TwoPathOp,
@@ -265,6 +272,23 @@ function contents(v: unknown, path: string): FolderContents {
   };
 }
 
+function fileContent(v: unknown, path: string): FileContent {
+  const o = obj(v, path);
+  const kind = oneOf(o, 'kind', path, CONTENT_KINDS);
+  let total = 0;
+  const lines = arr(o, 'lines', path, 0, CONTENT_LINES_MAX).map((l, i): ContentLine => {
+    const at = `${path}.lines[${i}]`;
+    const lo = obj(l, at);
+    const line: ContentLine = { op: oneOf(lo, 'op', at, CONTENT_OPS), text: chars(lo, 'text', at, 0, CONTENT_LINE_CHARS) };
+    if (has(lo, 'old')) line.old = int(lo, 'old', at, 1);
+    if (has(lo, 'new')) line.new = int(lo, 'new', at, 1);
+    total += charCount(line.text);
+    return line;
+  });
+  if (total > CONTENT_TEXT_CHARS) fail(`${path}.lines`, `texts must have at most ${CONTENT_TEXT_CHARS} characters together`);
+  return { kind, lines, added: int(o, 'added', path, 0), removed: int(o, 'removed', path, 0), complete: bool(o, 'complete', path) };
+}
+
 function callPreview(v: unknown, path: string): CallPreview {
   const o = obj(v, path);
   const c: CallPreview = {
@@ -278,6 +302,7 @@ function callPreview(v: unknown, path: string): CallPreview {
     preview: b64(o, 'preview', path),
   };
   if (has(o, 'contents')) c.contents = contents(o['contents'], `${path}.contents`);
+  if (has(o, 'content')) c.content = fileContent(o['content'], `${path}.content`);
   // Section 3 and section 7 item 14: the texts of one preview together.
   let text = charCount(c.summary) + charCount(c.reason);
   for (const e of c.effects) {
