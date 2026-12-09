@@ -156,7 +156,7 @@ async fn reading_a_file_taints_the_task_so_writes_need_approval_again() {
 }
 
 #[tokio::test]
-async fn a_denied_call_is_denied_and_the_calls_after_it_are_skipped() {
+async fn a_denied_call_is_denied_and_the_changes_after_it_are_skipped() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;
     let mut c = env.ready(1).await;
@@ -165,26 +165,30 @@ async fn a_denied_call_is_denied_and_the_calls_after_it_are_skipped() {
         1,
         json!([
             {"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
-            {"id": "c2", "tool": "fs.list", "args": {"path": env.dir()}}
+            {"id": "c2", "tool": "fs.list", "args": {"path": env.dir()}},
+            {"id": "c3", "tool": "fs.mkdir", "args": {"path": env.at("B")}}
         ]),
     )
     .await;
     let ap = c.approval(1).await;
     assert_eq!(
         ap["calls"].as_array().unwrap().len(),
-        1,
-        "only c1 needs approval"
+        2,
+        "c1 and c3 need approval"
     );
     let task = task_of(&ap);
     c.decide(&task, &["c1"], false, "once").await;
+    c.decide(&task, &["c3"], true, "once").await;
     c.card("c1", "denied").await;
-    let skipped = c.card("c2", "skipped").await;
+    let skipped = c.card("c3", "skipped").await;
     assert!(skipped["detail"]["text"].as_str().unwrap().contains("c1"));
+    assert_eq!(skipped["skipped_after"], "c1", "{skipped}");
     let st = c.send_text(1).await;
     let text = text_of(&st);
     assert_eq!(status_of(&text, "c1"), "denied");
-    assert_eq!(status_of(&text, "c2"), "skipped");
-    assert!(!env.path("A").exists());
+    assert_eq!(status_of(&text, "c2"), "ok", "a read after it still runs");
+    assert_eq!(status_of(&text, "c3"), "skipped");
+    assert!(!env.path("A").exists() && !env.path("B").exists());
     env.stop().await;
 }
 
@@ -632,25 +636,39 @@ async fn a_call_blocked_at_planning_stays_blocked_when_the_batch_runs() {
         json!([
             {"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
             {"id": "c2", "tool": "fs.list", "args": {"path": other_dir}},
-            {"id": "c3", "tool": "fs.mkdir", "args": {"path": env.at("B")}}
+            {"id": "c3", "tool": "fs.mkdir", "args": {"path": format!("{other_dir}/X")}},
+            {"id": "c4", "tool": "fs.mkdir", "args": {"path": env.at("B")}}
         ]),
     )
     .await;
     let ap = c.approval(1).await;
     let task = task_of(&ap);
-    assert_eq!(ap["calls"].as_array().unwrap().len(), 1, "{ap}");
+    // The blocked read c2 holds nothing back; the blocked change c3 holds
+    // back the change after it.
+    let offered: Vec<&str> = ap["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["call_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(offered, ["c1"], "{ap}");
     c.card("c2", "blocked").await;
     env.engine()
-        .add_scope(&other_dir, Access::Read)
+        .add_scope(&other_dir, Access::ReadWrite)
         .await
         .unwrap();
     c.decide(&task, &["c1"], true, "once").await;
+    let skipped = c.card("c4", "skipped").await;
+    assert_eq!(skipped["skipped_after"], "c3", "{skipped}");
     let st = c.send_text(1).await;
     let text = text_of(&st);
     assert_eq!(status_of(&text, "c1"), "ok", "{text}");
     assert_eq!(status_of(&text, "c2"), "blocked", "{text}");
     assert!(!result_of(&text, "c2").contains("secret.txt"), "{text}");
-    assert_eq!(status_of(&text, "c3"), "skipped", "{text}");
+    assert_eq!(status_of(&text, "c3"), "blocked", "{text}");
+    assert_eq!(status_of(&text, "c4"), "skipped", "{text}");
+    assert!(result_of(&text, "c4").contains("call c3"), "{text}");
+    assert!(!other.path().join("X").exists());
     assert!(!env.path("B").exists());
     env.stop().await;
 }
@@ -937,7 +955,67 @@ async fn task_goal_and_state_survive_a_restart() {
 }
 
 #[tokio::test]
-async fn a_call_outside_every_scope_is_blocked_and_later_calls_skipped() {
+async fn a_change_outside_every_scope_is_blocked_and_later_changes_skipped() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let outside = tempfile::tempdir().unwrap();
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "c1", "tool": "fs.mkdir", "args": {"path": format!("{}/X", fwd(outside.path()))}},
+            {"id": "c2", "tool": "fs.mkdir", "args": {"path": env.at("A")}},
+            {"id": "c3", "tool": "fs.list", "args": {"path": env.dir()}}
+        ]),
+    )
+    .await;
+    let planned = c
+        .expect("the planned cards", |v| {
+            v["type"] == "cards"
+                && v["cards"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|x| x["call_id"] == "c1" && x["status"] == "blocked")
+        })
+        .await;
+    let of = |id: &str| {
+        planned["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["call_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(of("c1")["detail"]["text"].as_str().is_some());
+    let waiting = of("c2");
+    assert_eq!(waiting["status"], "waiting", "{waiting}");
+    assert!(
+        waiting["detail"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("call c1"),
+        "{waiting}"
+    );
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    assert_eq!(status_of(&text, "c1"), "blocked");
+    assert_eq!(status_of(&text, "c2"), "skipped");
+    assert_eq!(status_of(&text, "c3"), "ok", "a read after it still runs");
+    assert!(
+        !c.inbox.iter().any(|v| v["type"] == "approval"),
+        "a change after a blocked change is not offered"
+    );
+    assert!(!env.path("A").exists());
+    env.stop().await;
+}
+
+/// Section 9: a read that fails or is blocked holds nothing back; the calls
+/// after it are offered and run.
+#[tokio::test]
+async fn a_blocked_or_failed_read_holds_nothing_back() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;
     let outside = tempfile::tempdir().unwrap();
@@ -947,21 +1025,24 @@ async fn a_call_outside_every_scope_is_blocked_and_later_calls_skipped() {
         1,
         json!([
             {"id": "c1", "tool": "fs.list", "args": {"path": fwd(outside.path())}},
-            {"id": "c2", "tool": "fs.mkdir", "args": {"path": env.at("A")}}
+            {"id": "c2", "tool": "fs.read", "args": {"path": env.at("missing.txt")}},
+            {"id": "c3", "tool": "fs.stat", "args": {"path": env.at("missing.txt")}},
+            {"id": "c4", "tool": "fs.mkdir", "args": {"path": env.at("A")}}
         ]),
     )
     .await;
-    let card = c.card("c1", "blocked").await;
-    assert!(card["detail"]["text"].as_str().is_some());
+    let ap = c.approval(1).await;
+    let task = task_of(&ap);
+    assert_eq!(ap["calls"][0]["call_id"], "c4", "{ap}");
+    c.decide(&task, &["c4"], true, "once").await;
     let st = c.send_text(1).await;
     let text = text_of(&st);
-    assert_eq!(status_of(&text, "c1"), "blocked");
-    assert_eq!(status_of(&text, "c2"), "skipped");
-    assert!(
-        !c.inbox.iter().any(|v| v["type"] == "approval"),
-        "a call after a blocked one is not offered"
-    );
-    assert!(!env.path("A").exists());
+    assert_eq!(status_of(&text, "c1"), "blocked", "{text}");
+    assert_eq!(status_of(&text, "c2"), "error", "{text}");
+    assert_eq!(status_of(&text, "c3"), "ok", "{text}");
+    assert!(result_of(&text, "c3").contains("exists: no"), "{text}");
+    assert_eq!(status_of(&text, "c4"), "ok", "{text}");
+    assert!(env.path("A").is_dir());
     env.stop().await;
 }
 
@@ -1815,5 +1896,72 @@ async fn a_folder_that_would_make_the_instruction_block_too_long_is_not_granted(
         "the refused folder is not kept"
     );
     assert!(granted > 300);
+    env.stop().await;
+}
+
+/// Item 17: text for the AI writes the home folder as `~`: the folder list
+/// and the result bodies Galamay writes, but never the content a file read
+/// returns. Cards and the journal keep full paths. The setting turns it off.
+#[tokio::test]
+async fn the_home_folder_is_written_as_tilde_for_the_ai_only() {
+    let root_parent = tempfile::tempdir().unwrap();
+    let home = root_parent.path().to_path_buf();
+    let opts = NodeOptions {
+        home: Some(home.clone()),
+        ..NodeOptions::default()
+    };
+    let mut env = Env::with(opts, Limits::default()).await;
+    // The granted folder inside that home.
+    let granted = home.join("Work");
+    std::fs::create_dir(&granted).unwrap();
+    let full = fwd(&granted);
+    std::fs::write(granted.join("a.txt"), format!("see {full}/b.txt")).unwrap();
+    let mut c = env.ready(1).await;
+    env.engine()
+        .add_scope(&full, Access::ReadWrite)
+        .await
+        .unwrap();
+    let ins = text_of(&c.expect_type("instructions").await);
+    assert!(ins.contains("\"~/Work\" (read and write)"), "{ins}");
+    assert!(!ins.contains(&full), "{ins}");
+
+    let read = json!([
+        {"id": "r", "tool": "fs.read", "args": {"path": format!("{full}/a.txt")}},
+        {"id": "s", "tool": "fs.stat", "args": {"path": "~/Work/missing.txt"}},
+    ]);
+    c.calls(1, 1, read.clone()).await;
+    let st = c.send_text(1).await;
+    let text = text_of(&st);
+    let r = result_of(&text, "r");
+    assert!(r.contains("\n~/Work/a.txt has"), "{r}");
+    assert!(
+        r.contains(&format!("see {full}/b.txt")),
+        "the file's content is kept: {r}"
+    );
+    assert!(
+        result_of(&text, "s").contains("\n~/Work/missing.txt\nexists: no"),
+        "{text}"
+    );
+    // The card shows the result with the full path.
+    let card = c.card("s", "done").await;
+    assert!(card.to_string().contains(&full), "{card}");
+    c.deliver(&st).await;
+
+    // Off: every path in full.
+    drop(c);
+    env.home_as_tilde = false;
+    env.restart().await;
+    let mut c = env.session().await;
+    let ins = text_of(&c.chat_ready(2).await);
+    assert!(ins.contains(&full), "{ins}");
+    c.calls(2, 1, read).await;
+    let text = text_of(&c.send_text(2).await);
+    assert!(
+        result_of(&text, "r").contains(&format!(
+            "
+{full}/a.txt has"
+        )),
+        "{text}"
+    );
     env.stop().await;
 }

@@ -82,7 +82,7 @@ fn every_message_type_has_a_fixture() {
         .map(|t| (*t).to_owned())
         .collect();
     assert_eq!(have, want);
-    assert_eq!(want.len(), 28);
+    assert_eq!(want.len(), 30);
 }
 
 #[test]
@@ -142,6 +142,15 @@ fn optional_fields_appear_in_fixtures() {
     assert!(turn_used.get("cause").is_none());
     assert!(read("approval")["calls"][1]["contents"].is_object());
     assert!(read("cards")["cards"][0]["paths"].is_array());
+    assert_eq!(read("cards")["cards"][3]["allowed_by_mode"], "accept_edits");
+    assert!(read("cards")["cards"][0].get("allowed_by_mode").is_none());
+    assert_eq!(read("cards")["cards"][2]["skipped_after"], "c1");
+    assert!(read("cards")["cards"][0].get("skipped_after").is_none());
+    assert!(read("mode")["re"].is_string());
+    assert!(read("mode.changed").get("re").is_none());
+    let refused = read("error.mode_refused");
+    assert_eq!(refused["code"], "mode_refused");
+    assert!(refused["re"].is_string());
     let oversize = read("assistant_done.oversize");
     assert!(oversize["oversize"].is_object());
     assert!(oversize.get("text").is_none());

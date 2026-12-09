@@ -104,6 +104,11 @@ pub struct EngineConfig {
     pub node_options: NodeOptions,
     /// The version reported in `welcome`.
     pub app_version: String,
+    /// Write the user's home folder as `~` in text for the AI: the
+    /// instruction block and result bodies (PRIVACY.md). Approvals, History
+    /// and every local record keep full paths. On by default; the home
+    /// folder is [`NodeOptions::home`].
+    pub home_as_tilde: bool,
 }
 
 impl EngineConfig {
@@ -118,6 +123,7 @@ impl EngineConfig {
             limits: Limits::default(),
             node_options: NodeOptions::default(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            home_as_tilde: true,
         }
     }
 }

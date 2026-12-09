@@ -115,6 +115,25 @@ pub struct Planned {
     /// (section 7 item 12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<FolderContents>,
+    /// Whether the task counts as tainted for this call (section 7 item 8):
+    /// it had read file content before the batch, or an `fs.read` allowed
+    /// earlier in the same batch will have. The verdict already takes it
+    /// into account; it is given so that the engine's approval mode can
+    /// tell a tainted call from a clean one.
+    #[serde(default)]
+    pub tainted: bool,
+    /// Whether the call moves a whole folder (section 7 item 7). Such a call
+    /// needs approval every time, like a delete, and is never allowed for
+    /// the rest of the task; the engine's approval mode treats it as a
+    /// delete.
+    #[serde(default)]
+    pub moves_folder: bool,
+    /// When the call creates or replaces something in an auto-run place
+    /// (section 7, "Approval modes"): the name that makes it one, such as
+    /// `.git` or `conftest.py`. The approval modes ask for such a call in a
+    /// task that has read file content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_run: Option<String>,
 }
 
 /// What is inside a folder, for the approval preview. Entries are counted
@@ -163,6 +182,10 @@ pub struct Approval {
     pub allow: bool,
     /// Once or for the task.
     pub remember: Remember,
+    /// The approval mode that made this decision, when the user did not
+    /// (such as `accept_edits`); recorded in the journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 impl Approval {
@@ -172,6 +195,15 @@ impl Approval {
             call_id: call_id.into(),
             allow: true,
             remember: Remember::Once,
+            mode: None,
+        }
+    }
+
+    /// Approves one call once on behalf of the approval mode `mode`.
+    pub fn by_mode(call_id: impl Into<String>, mode: impl Into<String>) -> Self {
+        Self {
+            mode: Some(mode.into()),
+            ..Self::allow_once(call_id)
         }
     }
 
@@ -181,6 +213,7 @@ impl Approval {
             call_id: call_id.into(),
             allow: true,
             remember: Remember::Task,
+            mode: None,
         }
     }
 
@@ -190,6 +223,7 @@ impl Approval {
             call_id: call_id.into(),
             allow: false,
             remember: Remember::Once,
+            mode: None,
         }
     }
 }
@@ -206,7 +240,8 @@ pub enum Status {
     Denied,
     /// A rule said no.
     Blocked,
-    /// Not run because an earlier call in the batch did not succeed.
+    /// Not run because an earlier change in the batch did not succeed;
+    /// [`Outcome::skipped_after`] names it.
     Skipped,
 }
 
@@ -236,6 +271,10 @@ pub struct Outcome {
     pub body: String,
     /// The journal step, when the call changed something.
     pub step: Option<u32>,
+    /// For a `skipped` call: the id of the earlier call of the batch that
+    /// did not succeed and caused it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_after: Option<String>,
 }
 
 /// Access granted to a folder.
@@ -246,6 +285,71 @@ pub enum Access {
     Read,
     /// Read and write.
     ReadWrite,
+}
+
+/// What removing a folder grant changes (section 7 item 2): what it would
+/// change, before ([`crate::Node::scope_removal`]), or what is true now,
+/// after ([`crate::Node::remove_scope_report`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeRemoval {
+    /// One entry per grant the path names; empty when it names none.
+    pub changes: Vec<RemovalChange>,
+    /// The same in plain words, for the user: one sentence or a few. Paths
+    /// in it are shortened like every message's (section 7 item 14); the
+    /// fields above keep them whole.
+    pub message: String,
+}
+
+/// One grant's part of a [`ScopeRemoval`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RemovalChange {
+    /// The grant is removed (or was).
+    Removed {
+        /// The path the grant was listed under.
+        listed: String,
+        /// The grant's access.
+        access: Access,
+        /// Where its folder is, when it was found.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        /// What Galamay may do in that folder without this grant.
+        after: AccessAfter,
+    },
+    /// The listed name was out of date: only the list is corrected (or
+    /// was), and the folder keeps its grant where it is now.
+    Relisted {
+        /// The out-of-date path the grant was listed under.
+        listed: String,
+        /// Where its folder is now, as it will be listed.
+        now: String,
+        /// The grant's access, unchanged.
+        access: Access,
+    },
+}
+
+/// What Galamay may do in a folder once a grant on it is removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "access", rename_all = "snake_case")]
+pub enum AccessAfter {
+    /// No other grant covers it: Galamay can no longer read or change it.
+    None,
+    /// It is inside `through`, granted read only: Galamay can still read it.
+    Read {
+        /// The outer granted folder that decides.
+        through: String,
+    },
+    /// It is inside `through`, granted read and write: Galamay can still
+    /// read and change it.
+    ReadWrite {
+        /// The outer granted folder that decides.
+        through: String,
+    },
+    /// Galamay could not tell, and says why.
+    Unknown {
+        /// Why, in plain words.
+        why: String,
+    },
 }
 
 impl Access {
@@ -354,10 +458,56 @@ pub struct JournalEntry {
     pub paths: Vec<String>,
     /// Why it failed, or a note from recovery or undo.
     pub note: Option<String>,
+    /// Who let the change run; `None` for a row written before this was
+    /// recorded.
+    #[serde(default)]
+    pub allowed_by: Option<AllowedBy>,
     /// Seconds since 1970.
     pub created_at: i64,
     /// Seconds since 1970.
     pub updated_at: i64,
+}
+
+/// Who let a change run, as the journal records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum AllowedBy {
+    /// The user allowed this call, once.
+    User,
+    /// The user allowed this call and its tool for the rest of the task.
+    UserForTask,
+    /// No one was asked: the user had allowed the tool for the task earlier.
+    Remembered,
+    /// No one was asked: the approval mode allowed it.
+    Mode {
+        /// The mode, such as `accept_edits`.
+        mode: String,
+    },
+}
+
+impl AllowedBy {
+    /// The text kept in the journal.
+    pub(crate) fn to_db(&self) -> String {
+        match self {
+            AllowedBy::User => "user".into(),
+            AllowedBy::UserForTask => "user_for_task".into(),
+            AllowedBy::Remembered => "remembered".into(),
+            AllowedBy::Mode { mode } => format!("mode:{mode}"),
+        }
+    }
+
+    /// Reads the journal's text; anything unknown is `None`, so a row
+    /// written by a newer Galamay still reads.
+    pub(crate) fn from_db(s: &str) -> Option<AllowedBy> {
+        match s {
+            "user" => Some(AllowedBy::User),
+            "user_for_task" => Some(AllowedBy::UserForTask),
+            "remembered" => Some(AllowedBy::Remembered),
+            _ => s
+                .strip_prefix("mode:")
+                .map(|m| AllowedBy::Mode { mode: m.into() }),
+        }
+    }
 }
 
 /// A task as the journal knows it.
@@ -437,4 +587,6 @@ pub enum Checkpoint {
     UndoPending,
     /// An undo's change is made; the row is about to be set to `undone`.
     UndoApplied,
+    /// A batch is planned; its plans are about to be returned.
+    Planned,
 }

@@ -81,6 +81,9 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             summary,
             effects: Vec::new(),
             contents: None,
+            tainted: false,
+            moves_folder: false,
+            auto_run: None,
         },
         action: None,
     }
@@ -394,7 +397,18 @@ impl Inner {
             }
         };
 
-        let (verdict, reason) = decide(kind, &req.tool, state, tainted);
+        // A source that is not there now is not a folder; if one appears
+        // before the call runs, the plan made then asks again.
+        let moves_folder = matches!(&action, Action::Move { from, .. }
+            if fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()));
+        let auto_run = self.auto_run_of(&action);
+        let (verdict, mut reason) = decide(kind, &req.tool, state, tainted, moves_folder);
+        if let (Some(name), true, Verdict::NeedsApproval) = (&auto_run, tainted, verdict) {
+            reason = format!(
+                "{reason} It goes into {}, a place where programs run or load files by themselves, so it asks in every approval mode except Bypass.",
+                crate::text::quote(name, 64)
+            );
+        }
         Ok(PlanResult {
             planned: Planned {
                 call_id: req.id.clone(),
@@ -406,6 +420,9 @@ impl Inner {
                 summary,
                 effects,
                 contents: None,
+                tainted,
+                moves_folder,
+                auto_run,
             },
             action: Some(action),
         })
@@ -574,7 +591,13 @@ impl Inner {
 }
 
 /// Section 7 items 6 to 8.
-fn decide(kind: Kind, tool: &str, state: &TaskState, tainted: bool) -> (Verdict, String) {
+fn decide(
+    kind: Kind,
+    tool: &str,
+    state: &TaskState,
+    tainted: bool,
+    moves_folder: bool,
+) -> (Verdict, String) {
     match kind {
         Kind::Read => (
             Verdict::Allowed,
@@ -589,6 +612,10 @@ fn decide(kind: Kind, tool: &str, state: &TaskState, tainted: bool) -> (Verdict,
             Verdict::NeedsApproval,
             "Replacing an existing file needs your approval every time. The old content is saved first, and undo restores it."
                 .into(),
+        ),
+        Kind::Write if moves_folder => (
+            Verdict::NeedsApproval,
+            "Moving a whole folder needs your approval every time. Undo moves it back.".into(),
         ),
         Kind::Write => {
             let remembered = state.remembered.iter().any(|t| t == tool);
@@ -694,6 +721,150 @@ impl Stamp {
             }
         }
     }
+}
+impl Inner {
+    /// The first name that makes a place the call creates or replaces an
+    /// auto-run place ([`auto_run_place`]), judged inside the granted folder
+    /// that decides for it, so where that folder itself lives does not
+    /// count.
+    fn auto_run_of(&self, a: &Action) -> Option<String> {
+        made_entries(a).into_iter().find_map(|p| {
+            let rel = match self.scope_of(&p) {
+                Ok(Some((_, at))) => p.strip_prefix(&at).ok().map(Path::to_path_buf),
+                _ => None,
+            };
+            match rel {
+                Some(rel) => auto_run_place(&rel),
+                // Not under a grant it can be judged in: only the name.
+                None => p.file_name().and_then(|n| auto_run_place(Path::new(n))),
+            }
+        })
+    }
+}
+
+/// File names that build tools, test runners, interpreters, shells and
+/// editors run or load by themselves when they work in a folder, compared
+/// without regard to letter case.
+const AUTO_RUN_NAMES: &[&str] = &[
+    "conftest.py",
+    "sitecustomize.py",
+    "usercustomize.py",
+    "setup.py",
+    "setup.cfg",
+    "pyproject.toml",
+    "tox.ini",
+    "noxfile.py",
+    "pytest.ini",
+    "package.json",
+    "makefile",
+    "gnumakefile",
+    "cmakelists.txt",
+    "directory.build.props",
+    "directory.build.targets",
+    "directory.packages.props",
+    "pom.xml",
+    "cargo.toml",
+    "build.rs",
+    "gemfile",
+    "rakefile",
+    "dockerfile",
+    "containerfile",
+    "compose.yml",
+    "compose.yaml",
+    "justfile",
+    "taskfile.yml",
+    "taskfile.yaml",
+    "procfile",
+    "vagrantfile",
+    "flake.nix",
+    "default.nix",
+    "shell.nix",
+    "meson.build",
+    "build.bazel",
+    "workspace",
+    "module.bazel",
+    "desktop.ini",
+    "autorun.inf",
+];
+
+/// File name beginnings that tools load by themselves: `build.gradle`,
+/// `settings.gradle` (with `.kts`), `docker-compose*.yml`.
+const AUTO_RUN_PREFIXES: &[&str] = &["build.gradle", "settings.gradle", "docker-compose"];
+
+/// Endings of files that run when opened, or that projects and build tools
+/// load: scripts and programs, shortcuts, registry files, project files,
+/// and `*.config.js` style tool configuration.
+const AUTO_RUN_ENDINGS: &[&str] = &[
+    ".ps1",
+    ".psm1",
+    ".psd1",
+    ".bat",
+    ".cmd",
+    ".vbs",
+    ".vbe",
+    ".wsf",
+    ".wsh",
+    ".hta",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".command",
+    ".exe",
+    ".dll",
+    ".so",
+    ".dylib",
+    ".msi",
+    ".scr",
+    ".com",
+    ".pif",
+    ".cpl",
+    ".lnk",
+    ".url",
+    ".reg",
+    ".desktop",
+    ".jar",
+    ".appimage",
+    ".csproj",
+    ".vbproj",
+    ".fsproj",
+    ".vcxproj",
+    ".sln",
+    ".props",
+    ".targets",
+    ".config",
+    ".config.js",
+    ".config.ts",
+    ".config.mjs",
+    ".config.cjs",
+    ".config.mts",
+    ".config.cts",
+];
+
+/// Section 7, "Approval modes": whether `rel`, a path inside a granted
+/// folder, is an auto-run place, a place where programs run or load files
+/// by themselves (git hooks, editor tasks, test and build configuration,
+/// scripts and programs). Returns the name that makes it one: any part of
+/// the path that starts with a dot (`.git`, `.github`, `.vscode`, `.env`),
+/// or a file name, beginning or ending of the lists above, without regard
+/// to letter case. A guard, not a guarantee: an ordinary source file can
+/// be run later too.
+pub fn auto_run_place(rel: &Path) -> Option<String> {
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if let Some(dot) = parts.iter().find(|p| p.starts_with('.') && p.len() > 1) {
+        return Some(dot.clone());
+    }
+    let name = parts.last()?;
+    let lower = name.to_lowercase();
+    let hit = AUTO_RUN_NAMES.contains(&lower.as_str())
+        || AUTO_RUN_PREFIXES.iter().any(|p| lower.starts_with(p))
+        || AUTO_RUN_ENDINGS.iter().any(|e| lower.ends_with(e));
+    hit.then(|| name.clone())
 }
 
 /// The existing entries a call changes: the file an overwrite replaces, the
@@ -853,4 +1024,54 @@ pub(crate) fn bound_text(p: &mut Planned) {
     use crate::tools::PREVIEW_TEXT_CHARS;
     p.summary = crate::text::cut_middle(&p.summary, PREVIEW_TEXT_CHARS);
     p.reason = crate::text::cut_middle(&p.reason, PREVIEW_TEXT_CHARS);
+}
+
+#[cfg(test)]
+mod auto_run_tests {
+    use super::auto_run_place;
+    use std::path::Path;
+
+    fn at(p: &str) -> Option<String> {
+        auto_run_place(Path::new(p))
+    }
+
+    #[test]
+    fn auto_run_places_are_named_by_what_makes_them_one() {
+        for (p, why) in [
+            (".git/hooks/pre-commit", ".git"),
+            ("src/.vscode/tasks.json", ".vscode"),
+            (".github/workflows/ci.yml", ".github"),
+            (".env", ".env"),
+            ("tests/conftest.py", "conftest.py"),
+            ("CONFTEST.PY", "CONFTEST.PY"),
+            ("Directory.Build.props", "Directory.Build.props"),
+            ("app/App.csproj", "App.csproj"),
+            ("vite.config.ts", "vite.config.ts"),
+            ("build.gradle.kts", "build.gradle.kts"),
+            ("docker-compose.override.yml", "docker-compose.override.yml"),
+            ("Makefile", "Makefile"),
+            ("tools/run.PS1", "run.PS1"),
+            ("setup.sh", "setup.sh"),
+            ("Start.lnk", "Start.lnk"),
+            ("package.json", "package.json"),
+        ] {
+            assert_eq!(at(p).as_deref(), Some(why), "{p}");
+        }
+    }
+
+    #[test]
+    fn ordinary_files_and_folders_are_not_auto_run_places() {
+        for p in [
+            "notes.txt",
+            "src/main.rs",
+            "src/app.js",
+            "docs/report.pdf",
+            "photos/2024/a.jpg",
+            "package.json.bak",
+            "my.makefile.txt",
+            "",
+        ] {
+            assert_eq!(at(p), None, "{p}");
+        }
+    }
 }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use galamay_engine::{
-    Access, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, Remember,
+    Access, ApprovalMode, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, Remember,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -18,7 +18,7 @@ use tokio::sync::{broadcast, mpsc};
 /// Longest command line accepted on stdin, in bytes.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 
-const USAGE: &str = "usage: galamayd --data <folder> [--port <port>]";
+const USAGE: &str = "usage: galamayd --data <folder> [--port <port>] [--full-home-paths]";
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -33,6 +33,10 @@ enum Cmd {
         access: AccessArg,
     },
     RemoveScope {
+        path: String,
+    },
+    /// What removing a grant would change; changes nothing.
+    ScopeRemoval {
         path: String,
     },
     Tasks,
@@ -61,6 +65,17 @@ enum Cmd {
     StopTask {
         task: String,
     },
+    /// The approval mode in force.
+    Mode,
+    /// Sets the approval mode: `manual`, `accept_edits`, `auto` or `bypass`.
+    SetMode {
+        mode: ApprovalMode,
+    },
+    /// How many waiting calls a raise to `mode` would let run; changes
+    /// nothing.
+    WouldRunWithoutAsking {
+        mode: ApprovalMode,
+    },
     Shutdown,
 }
 
@@ -74,11 +89,14 @@ enum AccessArg {
 struct Args {
     data: PathBuf,
     port: Option<u16>,
+    /// Show the AI the home folder in full instead of as `~`.
+    full_home_paths: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut data = None;
     let mut port = None;
+    let mut full_home_paths = false;
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
@@ -93,6 +111,7 @@ fn parse_args() -> Result<Args, String> {
                     .ok_or("--port needs a number from 0 to 65535")?;
                 port = Some(n);
             }
+            Some("--full-home-paths") => full_home_paths = true,
             Some("--help" | "-h") => return Err(USAGE.to_owned()),
             _ => return Err(format!("unknown argument {}\n{USAGE}", a.to_string_lossy())),
         }
@@ -100,6 +119,7 @@ fn parse_args() -> Result<Args, String> {
     Ok(Args {
         data: data.ok_or_else(|| format!("--data is required\n{USAGE}"))?,
         port,
+        full_home_paths,
     })
 }
 
@@ -148,6 +168,7 @@ async fn run(args: Args) -> ExitCode {
     let (print, printer_task) = printer();
     let mut cfg = EngineConfig::new(&args.data);
     cfg.port = args.port;
+    cfg.home_as_tilde = !args.full_home_paths;
     let engine = match Engine::start(cfg).await {
         Ok(e) => e,
         Err(e) => {
@@ -316,7 +337,8 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
             };
             engine.add_scope(&path, access).await.map(|s| to_json(&s))
         }
-        Cmd::RemoveScope { path } => engine.remove_scope(&path).await.map(Value::Bool),
+        Cmd::RemoveScope { path } => engine.remove_scope_report(&path).await.map(|r| to_json(&r)),
+        Cmd::ScopeRemoval { path } => engine.scope_removal(&path).await.map(|r| to_json(&r)),
         Cmd::Tasks => engine.tasks().await.map(|t| to_json(&t)),
         Cmd::LiveTasks => engine.live_tasks().await.map(|t| to_json(&t)),
         Cmd::Journal { task } => engine.journal(&task).await.map(|j| to_json(&j)),
@@ -338,6 +360,11 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
             )),
         },
         Cmd::StopTask { task } => engine.stop_task(&task).await.map(|()| Value::Null),
+        Cmd::Mode => engine.mode().await.map(|m| to_json(&m)),
+        Cmd::SetMode { mode } => engine.set_mode(mode).await.map(|m| to_json(&m)),
+        Cmd::WouldRunWithoutAsking { mode } => {
+            engine.would_run_without_asking(mode).await.map(|n| to_json(&n))
+        }
         Cmd::Shutdown => Ok(Value::Null),
     };
     match result {

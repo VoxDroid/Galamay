@@ -29,10 +29,21 @@
     {
       "id": "t1:3:c3",
       "call_id": "c3",
-      "tool": "fs.stat",
-      "summary": "Check report.pdf",
+      "tool": "fs.delete",
+      "summary": "Delete report.pdf (move it to Galamay's trash)",
       "status": "skipped",
-      "reversible": false
+      "reversible": true,
+      "skipped_after": "c1"
+    },
+    {
+      "id": "t1:4:c1",
+      "call_id": "c1",
+      "tool": "fs.write",
+      "summary": "Create C:/Users/me/Documents/notes.md (12 bytes)",
+      "status": "done",
+      "reversible": true,
+      "paths": ["C:/Users/me/Documents/notes.md"],
+      "allowed_by_mode": "accept_edits"
     }
   ]
 }

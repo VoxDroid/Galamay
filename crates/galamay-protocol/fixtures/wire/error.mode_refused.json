@@ -1,0 +1,1 @@
+{ "v": 3, "type": "error", "id": "e22", "re": "x21", "code": "mode_refused", "message": "Only the Galamay app can raise the approval mode; the extension can only lower it toward Manual. The mode is still Accept edits." }

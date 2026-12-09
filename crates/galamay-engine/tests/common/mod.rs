@@ -78,6 +78,8 @@ pub struct Env {
     pub token: Option<[u8; 32]>,
     pub node_options: NodeOptions,
     pub limits: Limits,
+    /// [`EngineConfig::home_as_tilde`] for the next restart.
+    pub home_as_tilde: bool,
 }
 
 pub fn config(
@@ -123,6 +125,7 @@ impl Env {
             token: None,
             node_options,
             limits,
+            home_as_tilde: true,
         }
     }
 
@@ -165,14 +168,14 @@ impl Env {
         if let Some(e) = self.engine.take() {
             e.stop().await;
         }
-        let engine = Engine::start(config(
+        let mut cfg = config(
             self.data.path(),
             self.clock.clone(),
             self.node_options.clone(),
             self.limits.clone(),
-        ))
-        .await
-        .unwrap();
+        );
+        cfg.home_as_tilde = self.home_as_tilde;
+        let engine = Engine::start(cfg).await.unwrap();
         self.events = engine.subscribe();
         self.engine = Some(engine);
     }
@@ -519,6 +522,30 @@ impl Client {
         }
     }
 
+    /// Where in the buffer the first message matching `pred` is, reading
+    /// until one comes; nothing is taken out, so the order of arrival can
+    /// be compared.
+    pub async fn position(&mut self, pred: impl Fn(&Value) -> bool) -> usize {
+        if let Some(i) = self.inbox.iter().position(&pred) {
+            return i;
+        }
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match self.read(left).await {
+                Some(Next::Msg(v)) => {
+                    let hit = pred(&v);
+                    self.inbox.push_back(v);
+                    if hit {
+                        return self.inbox.len() - 1;
+                    }
+                }
+                Some(Next::Closed(c)) => panic!("closed ({c:?}); got {:#?}", self.inbox),
+                None => panic!("nothing matching came; got {:#?}", self.inbox),
+            }
+        }
+    }
+
     pub async fn expect_type(&mut self, t: &str) -> Value {
         self.expect(t, |v| v["type"] == t).await
     }
@@ -724,9 +751,30 @@ impl Client {
     /// What the engine sent right after `welcome`, in order, up to `synced`
     /// (section 3, "After welcome"); and the `synced` message. Call right
     /// after [`Client::hello`].
+    /// The `mode` that comes first is checked and left out; see
+    /// [`Client::after_welcome_with_mode`].
     pub async fn after_welcome(&mut self) -> (Vec<Value>, Value) {
+        let (_, before, synced) = self.after_welcome_with_mode().await;
+        (before, synced)
+    }
+
+    /// As [`Client::after_welcome`], with the `mode` message that comes
+    /// first, before any task.
+    pub async fn after_welcome_with_mode(&mut self) -> (Value, Vec<Value>, Value) {
         let synced = self.expect_type("synced").await;
-        (self.inbox.drain(..).collect(), synced)
+        let mut before: Vec<Value> = self.inbox.drain(..).collect();
+        assert!(
+            !before.is_empty() && before[0]["type"] == "mode",
+            "the mode does not come first: {before:#?}"
+        );
+        let mode = before.remove(0);
+        assert!(before.iter().all(|m| m["type"] != "mode"), "{before:#?}");
+        (mode, before, synced)
+    }
+
+    /// Asks for the approval mode `mode` with `set_mode`. Returns the id.
+    pub async fn set_mode(&mut self, mode: &str) -> String {
+        self.send(json!({"type": "set_mode", "mode": mode})).await
     }
 
     pub async fn close(mut self) {

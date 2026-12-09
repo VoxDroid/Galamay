@@ -36,12 +36,16 @@ engine.stop().await;                         // releases the data folder
 | `recovery()` | What the node's recovery found at start. |
 | `start_warnings()` | Warnings from the start: a damaged pairing record, a pairing record from an earlier version (the extension must pair again), a damaged task record, lines of the record of handled replies that could not be read, or that record not readable or writable at all (then no reply from the AI is acted on in this run). |
 | `subscribe()` | A new receiver of `EngineEvent`s. Events emitted before the call are not delivered. |
-| `status()` | Port, whether the extension is connected (and its version), the paired origin, whether a code is active, the number of open tasks. |
+| `status()` | Port, whether the extension is connected (and its version), the paired origin, whether a code is active, the number of open tasks, the path style and the approval mode. |
+| `mode()` / `set_mode(mode)` | The approval mode (`ApprovalMode`: `Manual`, `AcceptEdits`, `Auto`, `Bypass`; `docs/protocol.md` section 7, "Approval modes") / sets it, returning the mode in force. The app may set any mode. A raise applies at once to calls waiting for approval; a lowering takes back what the mode decided in batches that have not started running and offers those calls again (the user's own decisions stay). `bypass` is never kept across a restart, and a change by the extension never raises the mode a restart starts in. A raise that cannot be saved is refused (`EngineError::Refused`); a lowering is set anyway, with a warning. Emits `ModeChanged` and sends `mode` to the extension when the mode changes. |
+| `would_run_without_asking(mode)` | How many calls waiting for approval now a raise to `mode` would let run, counted with the same rule the raise uses; 0 at or below the mode in force. Changes nothing; the count can be out of date by the time the user confirms, and the raise decides from what it finds then. |
 | `start_pairing()` / `cancel_pairing()` | Opens a new code (voiding any earlier one) / voids it. |
 | `unpair()` | Forgets the paired extension and closes every connection. |
-| `scopes()`, `add_scope(path, access)`, `remove_scope(path)` | Granted folders. A change sends the instruction block again to every chat tab. A folder that would make the block longer than 100,000 characters is not granted (`EngineError::Refused`; earlier grants are unchanged). |
+| `scopes()`, `add_scope(path, access)`, `remove_scope(path)` | Granted folders. A change sends the instruction block again to every chat tab. A folder that would make the block longer than 100,000 characters is not granted (`EngineError::Refused`; earlier grants are unchanged). `remove_scope` returns whether anything was granted there. |
+| `scope_removal(path)` | What removing that grant would change, for the user to confirm first; changes nothing. A `ScopeRemoval`: `changes`, each `removed` (`listed`, `access`, `folder` when found, `after`: `none`, `read`/`read_write` with `through`, or `unknown` with `why`) or `relisted` (`listed`, `now`, `access`), and a plain `message`. Warns when removing a read-only grant inside a read and write one makes the folder writable (`docs/protocol.md` section 7 item 2). |
+| `remove_scope_report(path)` | Removes like `remove_scope` and returns a `ScopeRemoval` saying what is true now, read from the grants as the removal left them. |
 | `tasks()` | `TaskSummary` for every task, newest first: id, goal, latest state and reason, tab, start and update times (milliseconds), and the journal's `TaskInfo` when the journal has the task. Goal and state come from the task record and survive a restart. |
-| `journal(task)` | The task's journal entries. |
+| `journal(task)` | The task's journal entries; each says who let it run in `allowed_by` (`user`, `user_for_task`, `remembered`, or `mode` with the mode; absent for rows from before this was recorded). |
 | `live_tasks()` | Tasks that are not ended, with state, goal and step count. |
 | `pending_approvals()` | Calls waiting for a decision, per task; each `CallPreview` carries its `preview` token and, for a folder, its `contents`. |
 | `decide(task, calls, allow, remember)` | Approves or denies calls, exactly like the extension's `decision`. `calls` are `DecidedCall { call_id, preview }`; a preview that is not the one of the call now waiting gives `EngineError::PreviewMismatch` and decides nothing; a call decided already (here or in the extension) gives `EngineError::Refused` and decides nothing. When calls are left undecided, the extension gets an `approval` with only those calls and `ApprovalPending` is emitted with the same calls; the same happens after a `decision` from the extension. |
@@ -68,7 +72,7 @@ use, so the desktop app needs no direct dependency on `galamay-node` or
 `FolderContents` as `NodeFolderContents`, and `Bytes32`, `CallPreview`,
 `Card`, `CardDetail`, `CardStatus`, `DecidedCall`, `DetailKind`, `Effect`,
 `EffectOp`, `FolderContents`, `PathStyle`, `Remember`, `Risk`, `TabId`,
-`TaskState`.
+`TaskState`, `ApprovalMode`.
 
 **Files in the data folder.** `pairing.json` (`"version": 3`, for wire
 version 3) holds the paired origin and the link key `K` that pairing derived
@@ -88,11 +92,19 @@ compacted at start, and during a run once it grew by more than
 100,000 lines, to the newest 100,000 keys (`MAX_KEPT_CALLS`). A write that
 fails part way is cut back off, so the file stays as it was; if that fails
 too, nothing more is written and no further reply is acted on in that run.
+`engine-mode.json` (`MODE_FILE`) holds the approval mode the engine starts
+in: `{"version": 1, "mode": "auto"}`, written to a temporary file of a name
+no other write uses and renamed, and read through one handle with a bounded
+read. Choosing `bypass` writes `manual`; a change by the extension is kept as
+the lower of its mode and the record already kept. A missing record starts
+the engine in `manual`; an unusable one (unreadable, not a file, too large,
+damaged, another version, or naming `bypass`) does too, with a start
+warning, until a mode is chosen in the app, which rewrites it.
 
 ## galamayd
 
 ```
-galamayd --data <folder> [--port <port>]
+galamayd --data <folder> [--port <port>] [--full-home-paths]
 ```
 
 Without `--port` it tries 47615 to 47624. Bad arguments exit with code 2; a
@@ -128,6 +140,7 @@ Then the engine's events, as they happen:
 | `undo_report` | `task`, `restored`, `failed` |
 | `reply_ignored` | `tab`, `turn`, `reason` |
 | `reply_too_large` | `tab`, `turn`, `chars`, `limit` (UTF-16 code units; the reply was not read, the AI was told, and it counts as a format error) |
+| `mode_changed` | `mode`, `previous`, `by`: `app` or `extension` (the extension can only lower it) |
 | `warning` | `message` |
 
 ### Commands
@@ -138,13 +151,17 @@ are refused.
 
 | Command | Fields | Result |
 | --- | --- | --- |
-| `status` | | `{port, connected, ext_version?, paired_origin?, pairing_open, open_tasks, path_style}`; `path_style` is `"windows"` or `"posix"`, the value sent in `welcome` |
+| `status` | | `{port, connected, ext_version?, paired_origin?, pairing_open, open_tasks, path_style, mode}`; `path_style` is `"windows"` or `"posix"`, the value sent in `welcome`; `mode` is the approval mode |
+| `mode` | | the approval mode: `"manual"`, `"accept_edits"`, `"auto"` or `"bypass"` |
+| `set_mode` | `mode`: one of those four | the mode now in force; fails, and changes nothing, for a raise that cannot be saved |
+| `would_run_without_asking` | `mode` | how many waiting calls a raise to `mode` would let run; changes nothing |
 | `pair` | | answered with `{"event":"pairing_code","code":"123456","expires_in_secs":120}` instead of a reply |
 | `cancel_pairing` | | `true` if a code was open (an expired one ends as `expired`) |
 | `unpair` | | `true` if an extension was paired |
 | `scopes` | | `[{path, access, added_at}]` |
 | `add_scope` | `path`, `access`: `"read"` or `"read_write"` | the new scope |
-| `remove_scope` | `path` | `true` if it was granted |
+| `scope_removal` | `path` | what removing that grant would change, as `scope_removal(path)` above; changes nothing |
+| `remove_scope` | `path` | what is true after removing it, as `remove_scope_report(path)` above (`changes` is empty when nothing was granted there) |
 | `tasks` | | `[{id, goal, state?, reason?, tab?, started_at, updated_at?, journal?}]`, newest first; times in milliseconds; `journal` is the journal's `{id, created_at, tainted, remembered, steps, done, undone}` |
 | `live_tasks` | | `[{task, tab, state, reason?, goal, steps}]` |
 | `journal` | `task` | the task's journal entries |
@@ -185,6 +202,30 @@ Example session:
 Most of these are now written into `docs/protocol.md`; the engine's own
 details are noted.
 
+- **Approval modes.** The mode is read when a batch is planned: each call
+  that needs approval and that the mode allows (by its preview's `risk` and
+  the plan's `tainted`) is decided as allowed, once, before the approval is
+  sent, and its card gets `allowed_by_mode` and the detail "Allowed without
+  asking: the approval mode is …". Moving a whole folder counts as a delete,
+  and in `accept_edits` and `auto` a tainted task's change into an auto-run
+  place (a path with a part starting with a dot, build and test
+  configuration, scripts and programs; `galamay_node::auto_run_place`) asks. It then runs through the node's usual
+  checks for an approved call (previewed request, stamps), so a mode never
+  lets anything run that an approval by the user would not. A raise decides,
+  in the same way, the waiting calls it allows, then sends the cards and
+  either the remaining `approval` or `task_state` `running`. The extension's
+  `set_mode` above the mode in force gets `mode_refused`. The mode is the
+  first message after `welcome`. A lowering takes back the mode's decisions
+  in batches not yet running: `mode`, then `cards` with those calls at
+  `needs_approval` without `allowed_by_mode`, then `approval` with them.
+- **Batch order.** After a change that does not succeed, the changes after
+  it are `skipped`, with `skipped_after` on their cards; reads always run.
+  A user message before a batch starts running cancels it in every mode.
+- **Home folder as `~`.** The instruction block and result bodies write the
+  user's home folder as `~`; the content `fs.read` returns is never
+  rewritten, and cards, approvals and the journal keep full paths.
+  `EngineConfig::home_as_tilde` (default `true`) or `--full-home-paths`
+  turns it off.
 - **Second connection.** A newer authenticated session replaces the older
   one, which is closed with code 1000 ("replaced by a newer session").
 - **Connections.** At most 16 at once. At the limit the oldest idle

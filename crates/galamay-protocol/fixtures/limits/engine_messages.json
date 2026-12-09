@@ -76,6 +76,26 @@
     { "name": "undo_report with 101 failures", "base": "undo_report", "edits": [{ "at": ["failed"], "copies": 101 }], "valid": false },
     { "name": "undo failure path over 512 characters", "base": "undo_report", "edits": [{ "at": ["failed", 0, "path"], "fill": "x", "chars": 513 }], "valid": false },
     { "name": "undo failure reason over 500 characters", "base": "undo_report", "edits": [{ "at": ["failed", 0, "reason"], "fill": "x", "chars": 501 }], "valid": false },
-    { "name": "undo_report with more_failed 0", "base": "undo_report", "edits": [{ "at": ["more_failed"], "value": 0 }], "valid": false }
+    { "name": "undo_report with more_failed 0", "base": "undo_report", "edits": [{ "at": ["more_failed"], "value": 0 }], "valid": false },
+
+    { "name": "card allowed by mode accept_edits", "base": "cards", "edits": [{ "at": ["cards", 0, "allowed_by_mode"], "value": "accept_edits" }], "valid": true },
+    { "name": "card allowed by mode auto", "base": "cards", "edits": [{ "at": ["cards", 0, "allowed_by_mode"], "value": "auto" }], "valid": true },
+    { "name": "card allowed by mode bypass", "base": "cards", "edits": [{ "at": ["cards", 0, "allowed_by_mode"], "value": "bypass" }], "valid": true },
+    { "name": "card allowed by mode manual", "base": "cards", "edits": [{ "at": ["cards", 0, "allowed_by_mode"], "value": "manual" }], "valid": false },
+    { "name": "card allowed by an unknown mode", "base": "cards", "edits": [{ "at": ["cards", 0, "allowed_by_mode"], "value": "everything" }], "valid": false },
+    { "name": "card allowed_by_mode that is not a string", "base": "cards", "edits": [{ "at": ["cards", 0, "allowed_by_mode"], "value": true }], "valid": false },
+    { "name": "card skipped after a call id of 32 characters", "base": "cards", "edits": [{ "at": ["cards", 2, "skipped_after"], "value": "" }, { "at": ["cards", 2, "skipped_after"], "fill": "c", "chars": 32 }], "valid": true },
+    { "name": "card skipped after an empty call id", "base": "cards", "edits": [{ "at": ["cards", 2, "skipped_after"], "value": "" }], "valid": true },
+    { "name": "card skipped after a call id over 32 characters", "base": "cards", "edits": [{ "at": ["cards", 2, "skipped_after"], "value": "" }, { "at": ["cards", 2, "skipped_after"], "fill": "c", "chars": 33 }], "valid": false },
+    { "name": "card skipped_after that is not a string", "base": "cards", "edits": [{ "at": ["cards", 2, "skipped_after"], "value": 2 }], "valid": false },
+    { "name": "card without skipped_after", "base": "cards", "edits": [{ "at": ["cards", 2, "skipped_after"], "remove": true }], "valid": true },
+    { "name": "mode manual", "base": "mode", "edits": [{ "at": ["mode"], "value": "manual" }], "valid": true },
+    { "name": "mode accept_edits", "base": "mode", "edits": [{ "at": ["mode"], "value": "accept_edits" }], "valid": true },
+    { "name": "mode auto", "base": "mode", "edits": [{ "at": ["mode"], "value": "auto" }], "valid": true },
+    { "name": "mode bypass", "base": "mode", "edits": [{ "at": ["mode"], "value": "bypass" }], "valid": true },
+    { "name": "mode unknown", "base": "mode", "edits": [{ "at": ["mode"], "value": "everything" }], "valid": false },
+    { "name": "mode in another case", "base": "mode", "edits": [{ "at": ["mode"], "value": "Auto" }], "valid": false },
+    { "name": "mode missing", "base": "mode", "edits": [{ "at": ["mode"], "remove": true }], "valid": false },
+    { "name": "mode without re", "base": "mode", "edits": [{ "at": ["re"], "remove": true }], "valid": true }
   ]
 }

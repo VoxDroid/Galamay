@@ -6,7 +6,7 @@
 //! [`crate::Engine`] always give the current state.
 
 use galamay_node::{RecoveryReport, UndoFailure};
-use galamay_protocol::wire::{CallPreview, Card, TabId, TaskState};
+use galamay_protocol::wire::{ApprovalMode, CallPreview, Card, TabId, TaskState};
 use serde::Serialize;
 
 /// Something the UI may want to show. Serialized with an `event` tag, as
@@ -127,11 +127,32 @@ pub enum EngineEvent {
         /// The limit.
         limit: u64,
     },
+    /// The approval mode changed (section 7, "Approval modes"). The mode
+    /// in force is also in [`crate::EngineStatus`] and
+    /// [`crate::Engine::mode`].
+    ModeChanged {
+        /// The mode now in force.
+        mode: ApprovalMode,
+        /// The mode before.
+        previous: ApprovalMode,
+        /// Who changed it.
+        by: ModeSource,
+    },
     /// Something the user should know that is not an error of a request.
     Warning {
         /// Plain-language text.
         message: String,
     },
+}
+
+/// Who changed the approval mode (`by` of [`EngineEvent::ModeChanged`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeSource {
+    /// The desktop app, through [`crate::Engine::set_mode`] (or `galamayd`).
+    App,
+    /// The extension, with `set_mode`; it can only lower the mode.
+    Extension,
 }
 
 /// Why a pairing code ended (`cause` of [`EngineEvent::PairingClosed`]).

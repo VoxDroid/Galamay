@@ -18,6 +18,15 @@ provider's own privacy terms apply to it. It is:
   includes folder listings (names, sizes and times), the content of files
   the AI asked to read, and error messages that name paths.
 
+In this text your home folder is written as `~`: `C:\Users\you\Documents`
+goes out as `~/Documents`, so the provider is not told your account name
+through the paths. This covers the folder list and every path Galamay writes
+in a result. It does not change the content of a file the AI reads: a path
+written inside a file goes out as it is. Approvals, History and the records
+on your computer keep full paths. The engine has a setting to send full paths
+instead (`home_as_tilde` in the engine's configuration, `--full-home-paths`
+for `galamayd`); it is on by default.
+
 Galamay reads and sends only what the AI asks for, and only inside the
 folders you granted, with keys, credentials and browser profiles blocked (see
 [SECURITY.md](SECURITY.md)). Still, grant only folders whose contents you
@@ -37,13 +46,26 @@ the desktop app (or the folder given with `--data-dir=` or
 | --- | --- | --- |
 | The paired extension's origin and the link key | `pairing.json` in the data folder | So the extension and the engine recognise each other |
 | Each task's id, tab, goal (the start of your message, at most 500 characters), state, reason and times, for the 1,000 most recently changed tasks | `engine-tasks.jsonl` in the data folder | The task history, also after a restart |
-| A journal of every change: paths, file hashes and what was done | `journal.db` in the data folder | Undo and recovery after a crash |
+| A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
 | Files and folders that Galamay deleted | `trash` in the data folder | Undo of a delete |
-| What closing the desktop app's window does: ask, keep running in the tray, or quit | `desktop-prefs.json` in the data folder | The desktop app's own setting, changed in its Settings |
+| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
+| The approval mode (Manual, Accept edits or Auto; Bypass is never kept) | `engine-mode.json` in the data folder | So Galamay starts in the mode you chose, changed in the desktop app's Settings |
+| When you turn on "Start Galamay when you sign in to Windows": the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |
-| The side panel's switches: whether Galamay is on, the chat sites (by name) it is off on, and whether Galamay's text is collapsed in the chat | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
+| The side panel's settings: where Galamay works (every chat, only when you ask, or off), the chat sites (by name) it is off on, and whether Galamay's text is collapsed in the chat | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
+| The chats you chose with "Use Galamay in this chat", as the chat site's id for each chat (at most 500) | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |
 | The side panel's tasks, cards and approvals | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |
+
+The desktop app's **Copy** buttons put the text you chose (a pairing code, a
+path, a reason) on the Windows clipboard, where any program can read it until
+something else is copied. Galamay never reads the clipboard, never clears it
+and never logs what it copied.
+
+While its window is closed, the desktop app can show a Windows notification
+that says how many changes wait for your answer. It names no file or folder.
+Windows keeps it in its notification centre until you dismiss it; Settings
+turns it off.
 
 Version 1 never empties the trash or the store of old file content. They grow
 with every delete and overwrite until you remove them by hand.

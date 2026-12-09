@@ -351,6 +351,10 @@ pub enum ErrorCode {
     /// were already accepted (regenerated or edited) names one of those call
     /// ids. Nothing of it was acted on.
     TurnUsed,
+    /// Answers `set_mode`: the extension asked for a mode above the current
+    /// one. Only the desktop app can raise the approval mode; the mode was
+    /// not changed.
+    ModeRefused,
     /// The engine is busy.
     Busy,
     /// An internal error.
@@ -373,6 +377,7 @@ impl ErrorCode {
             Self::PreviewMismatch => "preview_mismatch",
             Self::NotWaiting => "not_waiting",
             Self::TurnUsed => "turn_used",
+            Self::ModeRefused => "mode_refused",
             Self::Busy => "busy",
             Self::Internal => "internal",
         }
@@ -503,6 +508,77 @@ pub enum Remember {
     Task,
 }
 
+/// The engine's approval mode (section 7, "Approval modes"): which calls
+/// that need approval run without asking. The modes are ordered from the
+/// strictest to the most permissive, and each allows everything the one
+/// before it allows.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Every call that needs approval asks. The default.
+    #[default]
+    Manual,
+    /// Calls that create something run without asking; a file is replaced
+    /// without asking only while the task has not read file content;
+    /// deleting asks.
+    AcceptEdits,
+    /// Creating and replacing run without asking; deleting runs without
+    /// asking only while the task has not read file content.
+    Auto,
+    /// Nothing asks. Never kept across a restart of the engine.
+    Bypass,
+}
+
+impl ApprovalMode {
+    /// Every mode, strictest first.
+    pub const ALL: [ApprovalMode; 4] = [
+        ApprovalMode::Manual,
+        ApprovalMode::AcceptEdits,
+        ApprovalMode::Auto,
+        ApprovalMode::Bypass,
+    ];
+
+    /// The mode as it appears on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::AcceptEdits => "accept_edits",
+            Self::Auto => "auto",
+            Self::Bypass => "bypass",
+        }
+    }
+
+    /// The mode's name for people: "Manual", "Accept edits", "Auto",
+    /// "Bypass".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::AcceptEdits => "Accept edits",
+            Self::Auto => "Auto",
+            Self::Bypass => "Bypass",
+        }
+    }
+
+    /// Whether a call that needs approval, of this `risk`, runs without
+    /// asking in this mode (section 7, "Approval modes"). `tainted` is
+    /// whether the task has read file content (section 7 item 8). Only
+    /// calls that need approval are asked about; a blocked call stays
+    /// blocked in every mode.
+    pub fn allows(self, risk: Risk, tainted: bool) -> bool {
+        match (self, risk) {
+            (Self::Manual, _) => false,
+            (Self::AcceptEdits, Risk::Write) => true,
+            (Self::AcceptEdits, Risk::Overwrite) => !tainted,
+            (Self::AcceptEdits, Risk::Delete) => false,
+            (Self::Auto, Risk::Write | Risk::Overwrite) => true,
+            (Self::Auto, Risk::Delete) => !tainted,
+            (Self::Bypass, _) => true,
+        }
+    }
+}
+
 /// State of a task (section 3, `TaskState`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -629,6 +705,14 @@ pub struct Card {
     /// The exact text exchanged with the AI for this call, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// The approval mode that let this call run without asking, when it
+    /// did (section 7, "Approval modes"). Never `manual`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_by_mode: Option<ApprovalMode>,
+    /// For a `skipped` card: the `call_id` of the earlier call of the same
+    /// batch that did not succeed, which is why this one did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_after: Option<String>,
 }
 
 impl Card {
@@ -646,6 +730,16 @@ impl Card {
         within("a card `summary`", &self.summary, MAX_SUMMARY_CHARS)?;
         if let Some(raw) = &self.raw {
             within("a card `raw`", raw, MAX_RAW_CHARS)?;
+        }
+        if let Some(id) = &self.skipped_after {
+            within(
+                "a card `skipped_after`",
+                id,
+                crate::parse::MAX_CALL_ID_CHARS,
+            )?;
+        }
+        if self.allowed_by_mode == Some(ApprovalMode::Manual) {
+            return Err("a card's `allowed_by_mode` is `manual`, which allows nothing".into());
         }
         if let Some(paths) = &self.paths {
             if paths.len() > MAX_CARD_PATHS {
@@ -1014,6 +1108,13 @@ pub enum ExtensionMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<u64>,
     },
+    /// Change the approval mode. The extension may only lower it toward
+    /// `manual` (or ask for the mode it is in); a higher mode is refused
+    /// with `mode_refused`. Answer: `mode`.
+    SetMode {
+        /// The mode asked for.
+        mode: ApprovalMode,
+    },
     /// Keepalive.
     Ping {},
 }
@@ -1152,6 +1253,16 @@ pub enum EngineMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         more_failed: Option<u64>,
     },
+    /// The approval mode (section 7, "Approval modes"): sent right after
+    /// `welcome` before `synced`, on every change, and as the answer to
+    /// `set_mode`.
+    Mode {
+        /// The `set_mode` this answers, when it answers one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        re: Option<MessageId>,
+        /// The mode now in force.
+        mode: ApprovalMode,
+    },
     /// Answers `ping`.
     Pong {
         /// The `ping` this answers.
@@ -1207,6 +1318,7 @@ impl WireMessage for ExtensionMessage {
         "decision",
         "stop",
         "undo",
+        "set_mode",
         "ping",
     ];
 
@@ -1225,6 +1337,7 @@ impl WireMessage for ExtensionMessage {
             Self::Decision { .. } => "decision",
             Self::Stop { .. } => "stop",
             Self::Undo { .. } => "undo",
+            Self::SetMode { .. } => "set_mode",
             Self::Ping {} => "ping",
         }
     }
@@ -1254,6 +1367,7 @@ impl WireMessage for EngineMessage {
         "approval",
         "task_state",
         "undo_report",
+        "mode",
         "pong",
         "error",
     ];
@@ -1272,6 +1386,7 @@ impl WireMessage for EngineMessage {
             Self::Approval { .. } => "approval",
             Self::TaskState { .. } => "task_state",
             Self::UndoReport { .. } => "undo_report",
+            Self::Mode { .. } => "mode",
             Self::Pong { .. } => "pong",
             Self::Error { .. } => "error",
         }
@@ -2609,6 +2724,7 @@ mod tests {
             ErrorCode::PreviewMismatch,
             ErrorCode::NotWaiting,
             ErrorCode::TurnUsed,
+            ErrorCode::ModeRefused,
             ErrorCode::Busy,
             ErrorCode::Internal,
         ];
@@ -2637,6 +2753,7 @@ mod tests {
                 "preview_mismatch",
                 "not_waiting",
                 "turn_used",
+                "mode_refused",
                 "busy",
                 "internal"
             ]
@@ -2644,6 +2761,81 @@ mod tests {
         for c in all {
             assert_eq!(serde_json::to_value(c).unwrap(), json!(c.as_str()));
         }
+    }
+
+    /// Section 7, "Approval modes": every cell of mode x risk x tainted.
+    #[test]
+    fn the_approval_mode_table() {
+        use ApprovalMode::{AcceptEdits, Auto, Bypass, Manual};
+        use Risk::{Delete, Overwrite, Write};
+        // (mode, risk, clean, tainted): whether it runs without asking.
+        let table = [
+            (Manual, Write, false, false),
+            (Manual, Overwrite, false, false),
+            (Manual, Delete, false, false),
+            (AcceptEdits, Write, true, true),
+            (AcceptEdits, Overwrite, true, false),
+            (AcceptEdits, Delete, false, false),
+            (Auto, Write, true, true),
+            (Auto, Overwrite, true, true),
+            (Auto, Delete, true, false),
+            (Bypass, Write, true, true),
+            (Bypass, Overwrite, true, true),
+            (Bypass, Delete, true, true),
+        ];
+        for (mode, risk, clean, tainted) in table {
+            assert_eq!(mode.allows(risk, false), clean, "{mode:?} {risk:?} clean");
+            assert_eq!(
+                mode.allows(risk, true),
+                tainted,
+                "{mode:?} {risk:?} tainted"
+            );
+        }
+    }
+
+    #[test]
+    fn each_mode_allows_everything_the_stricter_ones_allow() {
+        for pair in ApprovalMode::ALL.windows(2) {
+            let (lower, higher) = (pair[0], pair[1]);
+            assert!(lower < higher);
+            for risk in [Risk::Write, Risk::Overwrite, Risk::Delete] {
+                for tainted in [false, true] {
+                    assert!(
+                        !lower.allows(risk, tainted) || higher.allows(risk, tainted),
+                        "{lower:?} allows {risk:?} (tainted {tainted}) but {higher:?} does not"
+                    );
+                }
+            }
+        }
+        // A taint never allows more.
+        for mode in ApprovalMode::ALL {
+            for risk in [Risk::Write, Risk::Overwrite, Risk::Delete] {
+                assert!(!mode.allows(risk, true) || mode.allows(risk, false));
+            }
+        }
+    }
+
+    #[test]
+    fn approval_modes_are_the_spec_strings() {
+        let names: Vec<Value> = ApprovalMode::ALL
+            .iter()
+            .map(|m| serde_json::to_value(m).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                json!("manual"),
+                json!("accept_edits"),
+                json!("auto"),
+                json!("bypass")
+            ]
+        );
+        for m in ApprovalMode::ALL {
+            assert_eq!(serde_json::to_value(m).unwrap(), json!(m.as_str()));
+        }
+        assert_eq!(ApprovalMode::default(), ApprovalMode::Manual);
+        assert!(serde_json::from_value::<ApprovalMode>(json!("everything")).is_err());
+        assert!(serde_json::from_value::<ApprovalMode>(json!("Manual")).is_err());
     }
 
     #[test]

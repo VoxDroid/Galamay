@@ -1,6 +1,7 @@
 //! State shared by the link server, the connection tasks and the core.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -280,6 +281,9 @@ pub(crate) struct Shared {
     conns: Mutex<ConnTable>,
     tasks: Mutex<TaskStore>,
     next_id: AtomicU64,
+    /// The home folder to write as `~` in text for the AI, or `None` to
+    /// write every path in full ([`crate::EngineConfig::home_as_tilde`]).
+    pub ai_home: Option<PathBuf>,
 }
 
 /// Locks a mutex, recovering the data if a thread panicked while holding
@@ -310,7 +314,14 @@ impl Shared {
             conns: Mutex::new(ConnTable::default()),
             tasks: Mutex::new(tasks),
             next_id: AtomicU64::new(1),
+            ai_home: None,
         }
+    }
+
+    /// Sets [`Shared::ai_home`].
+    pub(crate) fn with_ai_home(mut self, home: Option<PathBuf>) -> Self {
+        self.ai_home = home;
+        self
     }
 
     pub(crate) fn task_store(&self) -> MutexGuard<'_, TaskStore> {

@@ -341,7 +341,8 @@ fn review_cross_volume_delete_drops_folder_attributes_and_streams() {
 // ---------------------------------------------------------------------------
 // Finding 7: the preview stamp records only "a folder" for a folder. An
 // approved delete of an empty folder runs on a different, full folder that
-// earlier (remembered) calls of the same batch moved into its place.
+// earlier calls of the same batch moved into its place. (Those moves were
+// once remembered and ran unasked; folder moves now ask every time.)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -381,14 +382,29 @@ fn review_folder_swapped_in_after_preview_is_deleted_under_the_old_approval() {
         req("c3", "fs.delete", json!({"path": e.p("junk")})),
     ];
     let plans = e.plan("t", &batch);
-    assert_eq!(plans[0].verdict, Verdict::Allowed);
-    assert_eq!(plans[1].verdict, Verdict::Allowed);
+    // Since moving a whole folder asks every time (section 7 item 7), the
+    // remembered fs.move no longer lets c1 and c2 run unasked. The swap is
+    // still possible if the user approves all three as shown, so the stamp
+    // check must still stop the delete.
+    assert_eq!(plans[0].verdict, Verdict::NeedsApproval);
+    assert_eq!(plans[1].verdict, Verdict::NeedsApproval);
     assert_eq!(plans[2].verdict, Verdict::NeedsApproval);
-    // The user approves deleting the (empty) folder `junk` they were shown.
+    // The user approves the moves and deleting the (empty) folder `junk`
+    // they were shown.
     let outs = e
         .node
-        .execute("t", &batch, &[Approval::allow_once("c3")])
+        .execute(
+            "t",
+            &batch,
+            &[
+                Approval::allow_once("c1"),
+                Approval::allow_once("c2"),
+                Approval::allow_once("c3"),
+            ],
+        )
         .unwrap();
+    assert_eq!(outs[0].status, Status::Ok, "{}", outs[0].body);
+    assert_eq!(outs[1].status, Status::Ok, "{}", outs[1].body);
     assert!(
         outs[2].status != Status::Ok,
         "the approved delete of an empty folder removed the user's Important folder: {:?}",
@@ -396,6 +412,7 @@ fn review_folder_swapped_in_after_preview_is_deleted_under_the_old_approval() {
             .map(|o| (o.status, o.body.clone()))
             .collect::<Vec<_>>()
     );
+    assert_eq!(fs::read_dir(e.sp("junk")).unwrap().count(), 3);
 }
 
 // ---------------------------------------------------------------------------

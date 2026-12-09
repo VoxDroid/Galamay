@@ -1,11 +1,12 @@
 //! The [`Engine`] handle: the plain Rust API for the desktop app.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, UndoReport};
+use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
 use galamay_protocol::text::{FolderAccess, GrantedFolder, ToolSpec, instruction_block};
-use galamay_protocol::wire::{DecidedCall, PathStyle, Remember};
+use galamay_protocol::wire::{ApprovalMode, DecidedCall, PathStyle, Remember};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
 use tokio::net::TcpListener;
@@ -18,6 +19,7 @@ use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
+use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
 use crate::shared::{KILL_UNPAIRED, Shared};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
@@ -55,12 +57,16 @@ impl std::fmt::Debug for Engine {
     }
 }
 
-/// The instruction block for the granted folders (section 5).
-pub(crate) fn instructions_for(scopes: &[Scope]) -> String {
+/// The instruction block for the granted folders (section 5), with the
+/// home folder written as `~` when `home` is given.
+pub(crate) fn instructions_for(scopes: &[Scope], home: Option<&Path>) -> String {
     let folders: Vec<GrantedFolder> = scopes
         .iter()
         .map(|s| GrantedFolder {
-            path: s.path.clone(),
+            path: match home {
+                Some(h) => galamay_node::home_as_tilde(&s.path, h),
+                None => s.path.clone(),
+            },
             access: match s.access {
                 Access::Read => FolderAccess::ReadOnly,
                 Access::ReadWrite => FolderAccess::ReadWrite,
@@ -112,11 +118,16 @@ impl Engine {
         let node = Arc::new(node);
         let n = node.clone();
         let scopes = blocking(move || n.scopes()).await??;
-        let instructions = instructions_for(&scopes);
+        let ai_home = cfg
+            .home_as_tilde
+            .then(|| cfg.node_options.home.clone())
+            .flatten();
+        let instructions = instructions_for(&scopes, ai_home.as_deref());
 
         let (pairing, warning) = Pairing::load(&dir);
         let (task_store, task_warnings) = TaskStore::open(&dir);
         let (call_store, call_warnings) = CallStore::open(&dir);
+        let (mode_store, mode, mode_warning) = ModeStore::open(&dir);
         let listener = bind(cfg.port).await?;
         let port = listener
             .local_addr()
@@ -124,15 +135,18 @@ impl Engine {
             .port();
 
         let (events, _) = broadcast::channel(1024);
-        let shared = Arc::new(Shared::new(
-            cfg.clock.clone(),
-            cfg.limits.clone(),
-            port,
-            cfg.app_version.clone(),
-            pairing,
-            task_store,
-            events,
-        ));
+        let shared = Arc::new(
+            Shared::new(
+                cfg.clock.clone(),
+                cfg.limits.clone(),
+                port,
+                cfg.app_version.clone(),
+                pairing,
+                task_store,
+                events,
+            )
+            .with_ai_home(ai_home),
+        );
         let (core_tx, core_rx) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
 
@@ -144,6 +158,7 @@ impl Engine {
                 cfg.tick,
                 instructions,
                 call_store,
+                (mode_store, mode),
             )
             .run(),
         );
@@ -165,6 +180,7 @@ impl Engine {
             .into_iter()
             .chain(task_warnings)
             .chain(call_warnings)
+            .chain(mode_warning)
             .collect();
         for message in &warnings {
             shared.emit(EngineEvent::Warning {
@@ -277,7 +293,7 @@ impl Engine {
 
     async fn scopes_changed(&self) -> Result<(), EngineError> {
         let scopes = self.scopes().await?;
-        let instructions = instructions_for(&scopes);
+        let instructions = instructions_for(&scopes, self.shared.ai_home.as_deref());
         self.core_tx
             .send(CoreMsg::Api(Api::ScopesChanged { instructions }))
             .await
@@ -295,7 +311,11 @@ impl Engine {
         let p = path.to_owned();
         let scope = blocking(move || n.add_scope(&p, access)).await??;
         let after = self.scopes().await?;
-        if instructions_for(&after).chars().count() > MAX_INSTRUCTIONS_CHARS {
+        if instructions_for(&after, self.shared.ai_home.as_deref())
+            .chars()
+            .count()
+            > MAX_INSTRUCTIONS_CHARS
+        {
             // Put the grants back as they were.
             let n = self.node.clone();
             let earlier = before
@@ -318,15 +338,39 @@ impl Engine {
         Ok(scope)
     }
 
-    /// Removes a granted folder. Returns whether it was granted.
+    /// Removes a granted folder. Returns whether it was granted. See
+    /// [`Engine::remove_scope_report`] for what is true afterwards.
     pub async fn remove_scope(&self, path: &str) -> Result<bool, EngineError> {
+        Ok(!self.remove_scope_report(path).await?.changes.is_empty())
+    }
+
+    /// What removing the grant named by `path` would change, for the user
+    /// to confirm first (section 7 item 2): for each grant concerned,
+    /// whether it would be removed or only listed where its folder is now,
+    /// and what Galamay could still do in that folder through another grant
+    /// (`after`: none, read through, read and write through, or unknown and
+    /// why). `message` says it in plain words, including the warning that
+    /// removing a read-only grant inside a read and write one makes the
+    /// folder writable. Changes nothing; things can change before the user
+    /// confirms, so [`Engine::remove_scope_report`] says what really
+    /// happened.
+    pub async fn scope_removal(&self, path: &str) -> Result<ScopeRemoval, EngineError> {
         let n = self.node.clone();
         let p = path.to_owned();
-        let removed = blocking(move || n.remove_scope(&p)).await??;
-        if removed {
+        Ok(blocking(move || n.scope_removal(&p)).await??)
+    }
+
+    /// Removes the grant named by `path`, like [`Engine::remove_scope`], and
+    /// reports what is true now, read from the grants as the removal left
+    /// them. The instruction block is sent again when anything changed.
+    pub async fn remove_scope_report(&self, path: &str) -> Result<ScopeRemoval, EngineError> {
+        let n = self.node.clone();
+        let p = path.to_owned();
+        let report = blocking(move || n.remove_scope_report(&p)).await??;
+        if !report.changes.is_empty() {
             self.scopes_changed().await?;
         }
-        Ok(removed)
+        Ok(report)
     }
 
     /// Every task the engine's task record or the node's journal knows,
@@ -391,6 +435,39 @@ impl Engine {
             reply,
         })
         .await?
+    }
+
+    /// The approval mode in force (section 7, "Approval modes").
+    pub async fn mode(&self) -> Result<ApprovalMode, EngineError> {
+        self.ask(|reply| Api::Mode { reply }).await
+    }
+
+    /// Sets the approval mode; the desktop app may set any mode. Returns
+    /// the mode now in force. The extension is sent `mode` and
+    /// [`EngineEvent::ModeChanged`] is emitted when it changes.
+    ///
+    /// A higher mode applies at once to calls waiting for approval: each one
+    /// it allows is decided as allowed, as if the user had allowed it, and
+    /// runs with every check of an approved call. A lower mode revokes
+    /// nothing already allowed. `manual`, `accept_edits` and `auto` are kept
+    /// across a restart; `bypass` never is, so the engine starts in `manual`
+    /// after it. A higher mode that cannot be saved is not set
+    /// ([`EngineError::Refused`]); a lower one is set anyway, with a
+    /// warning.
+    pub async fn set_mode(&self, mode: ApprovalMode) -> Result<ApprovalMode, EngineError> {
+        self.ask(|reply| Api::SetMode { mode, reply }).await?
+    }
+
+    /// How many calls waiting for approval right now would run without
+    /// asking if the mode were raised to `mode`: exactly the calls
+    /// [`Engine::set_mode`] would decide, counted with the same rule. For a
+    /// confirmation such as "3 waiting calls will run without asking".
+    /// Changes nothing. The count can be out of date by the time the user
+    /// confirms (a call may be decided, or a new approval may open); the
+    /// raise itself decides from the state it finds, so nothing depends on
+    /// this number. 0 for `mode` at or below the mode in force.
+    pub async fn would_run_without_asking(&self, mode: ApprovalMode) -> Result<usize, EngineError> {
+        self.ask(|reply| Api::WouldRun { mode, reply }).await
     }
 
     /// Stops a task, like the extension's stop button.

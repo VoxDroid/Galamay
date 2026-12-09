@@ -34,7 +34,9 @@ mod hash;
 mod node;
 mod ops;
 mod paths;
+pub use paths::{home_as_tilde, result_body_for_ai};
 mod policy;
+pub use policy::auto_run_place;
 mod recovery;
 mod text;
 mod tools;
@@ -42,15 +44,15 @@ mod types;
 mod undo;
 
 pub use error::NodeError;
-pub use node::{CheckpointHook, MAX_CALLS, Node, NodeOptions};
+pub use node::{CheckpointHook, MAX_CALLS, Node, NodeOptions, skipped_outcome};
 pub use tools::{
     CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS, PREVIEW_TEXT_CHARS,
-    READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS, TOOLS, WRITE_MAX,
+    READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS, TOOLS, WRITE_MAX, reads_only,
 };
 pub use types::{
-    Access, Approval, Checkpoint, Effect, FolderContents, JournalEntry, Kind, Outcome, Planned,
-    RecoveredStep, RecoveryReport, Remember, Request, Scope, Status, StepStatus, TaskInfo,
-    UndoFailure, UndoReport, Verdict,
+    Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, FolderContents, JournalEntry,
+    Kind, Outcome, Planned, RecoveredStep, RecoveryReport, Remember, RemovalChange, Request, Scope,
+    ScopeRemoval, Status, StepStatus, TaskInfo, UndoFailure, UndoReport, Verdict,
 };
 
 /// Prefix of the temporary names Galamay creates next to user files while it

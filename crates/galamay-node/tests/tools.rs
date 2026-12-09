@@ -85,14 +85,34 @@ fn stat_reports_type_size_time_and_read_only() {
     let e = Env::new();
     fs::write(e.sp("a.txt"), "hello").unwrap();
     let o = e.ok1("t", "fs.stat", json!({"path": e.p("a.txt")}));
+    assert!(
+        o.body.contains(
+            "
+exists: yes
+"
+        ),
+        "{}",
+        o.body
+    );
     assert!(o.body.contains("type: file"));
     assert!(o.body.contains("size: 5 bytes"));
     assert!(o.body.contains("read-only: no"));
     let o = e.ok1("t", "fs.stat", json!({"path": e.p("")}));
     assert!(o.body.contains("type: folder"));
-    let o = e.run1("t", "fs.stat", json!({"path": e.p("nope")}));
-    assert_eq!(o.status, Status::Error);
-    assert!(o.body.ends_with("does not exist."));
+}
+
+/// Asking whether something exists is not a failure: `fs.stat` on a
+/// missing path is `ok` and says `exists: no`, in a folder that exists or
+/// not.
+#[test]
+fn stat_of_a_missing_path_is_ok_and_says_it_does_not_exist() {
+    let e = Env::new();
+    for rel in ["nope", "no/such/folder/x.txt"] {
+        let o = e.run1("t", "fs.stat", json!({"path": e.p(rel)}));
+        assert_eq!(o.status, Status::Ok, "{}", o.body);
+        assert_eq!(o.body.lines().nth(1), Some("exists: no"), "{}", o.body);
+        assert_eq!(o.body.lines().count(), 2, "{}", o.body);
+    }
 }
 
 /// The content part of an fs.read body (everything after the header line).

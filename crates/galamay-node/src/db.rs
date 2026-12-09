@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::NodeError;
 use crate::text::now_secs;
-use crate::types::{Access, StepStatus, TaskInfo};
+use crate::types::{Access, AllowedBy, StepStatus, TaskInfo};
 
 const SCHEMA_VERSION: i64 = 2;
 
@@ -102,6 +102,18 @@ pub(crate) enum Progress {
     Aside { aside: String, temp: Option<String> },
 }
 
+/// A journal row about to be written as `pending`.
+pub(crate) struct NewRow<'a> {
+    pub task: &'a str,
+    pub call_id: &'a str,
+    pub tool: &'a str,
+    pub summary: &'a str,
+    pub record: &'a OpRecord,
+    pub progress: Option<&'a Progress>,
+    /// Who let the change run.
+    pub allowed_by: Option<&'a AllowedBy>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
     pub id: i64,
@@ -114,6 +126,7 @@ pub(crate) struct Row {
     pub record: OpRecord,
     pub progress: Option<Progress>,
     pub note: Option<String>,
+    pub allowed_by: Option<AllowedBy>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -231,6 +244,17 @@ impl Db {
             PRAGMA user_version = 2;
             COMMIT;",
         )?;
+        // Who let each change run. A column added to format 2: rows from
+        // before have none, and an older Galamay reading the journal
+        // ignores it, so the format number stays.
+        let has_allowed_by: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('journal') WHERE name = 'allowed_by'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_allowed_by == 0 {
+            conn.execute_batch("ALTER TABLE journal ADD COLUMN allowed_by TEXT;")?;
+        }
         Ok(Db { conn })
     }
 
@@ -396,15 +420,17 @@ impl Db {
     }
 
     /// Commits a `pending` row (durable on return) and returns its id and step.
-    pub fn insert_pending(
-        &mut self,
-        task: &str,
-        call_id: &str,
-        tool: &str,
-        summary: &str,
-        record: &OpRecord,
-        progress: Option<&Progress>,
-    ) -> Result<(i64, u32), NodeError> {
+    pub fn insert_pending(&mut self, row: NewRow<'_>) -> Result<(i64, u32), NodeError> {
+        let NewRow {
+            task,
+            call_id,
+            tool,
+            summary,
+            record,
+            progress,
+            allowed_by,
+        } = row;
+        let by = allowed_by.map(AllowedBy::to_db);
         let data = serde_json::to_string(record)?;
         let prog = progress.map(serde_json::to_string).transpose()?;
         let now = now_secs();
@@ -420,9 +446,9 @@ impl Db {
         )?;
         tx.execute(
             "INSERT INTO journal(task, step, call_id, tool, status, summary, data, progress,
-                                 note, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, NULL, ?8, ?8)",
-            params![task, step, call_id, tool, summary, data, prog, now],
+                                 note, created_at, updated_at, allowed_by)
+             VALUES(?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, NULL, ?8, ?8, ?9)",
+            params![task, step, call_id, tool, summary, data, prog, now, by],
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
@@ -456,7 +482,7 @@ impl Db {
     fn rows(&self, where_sql: &str, arg: &str) -> Result<Vec<Row>, NodeError> {
         let sql = format!(
             "SELECT id, task, step, call_id, tool, status, summary, data, progress, note,
-                    created_at, updated_at
+                    created_at, updated_at, allowed_by
              FROM journal WHERE {where_sql} ORDER BY task, step"
         );
         let mut st = self.conn.prepare(&sql)?;
@@ -474,11 +500,12 @@ impl Db {
                 r.get::<_, Option<String>>(9)?,
                 r.get::<_, i64>(10)?,
                 r.get::<_, i64>(11)?,
+                r.get::<_, Option<String>>(12)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in raw {
-            let (id, task, step, call_id, tool, status, summary, data, prog, note, c, u) = row?;
+            let (id, task, step, call_id, tool, status, summary, data, prog, note, c, u, by) = row?;
             let status = StepStatus::from_db(&status)
                 .ok_or_else(|| NodeError::Database(format!("unknown step status `{status}`")))?;
             let record: OpRecord = serde_json::from_str(&data)?;
@@ -497,6 +524,7 @@ impl Db {
                 record,
                 progress,
                 note,
+                allowed_by: by.as_deref().and_then(AllowedBy::from_db),
                 created_at: c,
                 updated_at: u,
             });
@@ -547,5 +575,99 @@ impl Db {
             });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A journal written before `allowed_by` existed opens, gains the
+    /// column, and its rows read with no `allowed_by`.
+    #[test]
+    fn a_journal_from_before_allowed_by_still_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("journal.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE journal(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task TEXT NOT NULL,
+                    step INTEGER NOT NULL,
+                    call_id TEXT NOT NULL,
+                    tool TEXT NOT NULL,
+                    status TEXT NOT NULL
+                        CHECK(status IN ('pending','done','failed','undoing','undone')),
+                    summary TEXT NOT NULL,
+                    data TEXT NOT NULL,
+                    progress TEXT,
+                    note TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(task, step));
+                PRAGMA user_version = 2;",
+            )
+            .unwrap();
+            let rec = serde_json::to_string(&OpRecord::Mkdir {
+                path: "C:/x/A".into(),
+                created: vec!["C:/x/A".into()],
+            })
+            .unwrap();
+            c.execute(
+                "INSERT INTO journal(task, step, call_id, tool, status, summary, data,
+                                     created_at, updated_at)
+                 VALUES('t', 1, 'c1', 'fs.mkdir', 'done', 'Create folder A', ?1, 1, 1)",
+                params![rec],
+            )
+            .unwrap();
+        }
+        let mut db = Db::open(&path, "the journal").unwrap();
+        let rows = db.task_rows("t").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].allowed_by, None);
+        let rec = OpRecord::Mkdir {
+            path: "C:/x/B".into(),
+            created: vec!["C:/x/B".into()],
+        };
+        let by = AllowedBy::Mode {
+            mode: "accept_edits".into(),
+        };
+        db.insert_pending(NewRow {
+            task: "t",
+            call_id: "c2",
+            tool: "fs.mkdir",
+            summary: "Create folder B",
+            record: &rec,
+            progress: None,
+            allowed_by: Some(&by),
+        })
+        .unwrap();
+        drop(db);
+        // Opening again adds nothing twice.
+        let db = Db::open(&path, "the journal").unwrap();
+        let rows = db.task_rows("t").unwrap();
+        assert_eq!(
+            rows[1].allowed_by,
+            Some(AllowedBy::Mode {
+                mode: "accept_edits".into()
+            })
+        );
+    }
+
+    #[test]
+    fn who_allowed_reads_back_and_unknown_text_reads_as_none() {
+        for by in [
+            AllowedBy::User,
+            AllowedBy::UserForTask,
+            AllowedBy::Remembered,
+            AllowedBy::Mode {
+                mode: "auto".into(),
+            },
+        ] {
+            assert_eq!(AllowedBy::from_db(&by.to_db()), Some(by));
+        }
+        assert_eq!(AllowedBy::from_db("someone new"), None);
     }
 }

@@ -54,13 +54,13 @@ const CARD_FIXED_BYTES: usize = 640;
 pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
     + BYTES_PER_CHAR
         * (MAX_CARD_ID_CHARS
-            + MAX_CALL_ID_CHARS
+            + 2 * MAX_CALL_ID_CHARS
             + MAX_TOOL_CHARS
             + MAX_SUMMARY_CHARS
             + MAX_CARD_PATHS * MAX_CARD_PATH_CHARS
             + MAX_DETAIL_CHARS
             + MAX_RAW_CHARS);
-const _: () = assert!(MAX_CARD_BYTES == 86_728);
+const _: () = assert!(MAX_CARD_BYTES == 86_920);
 const _: () = assert!(MAX_PREVIEW_BYTES == 93_856);
 
 // The engine's limits are the receiver's (section 3, "Limits are strict on
@@ -384,6 +384,8 @@ mod tests {
                 ]),
             }),
             raw: Some(String::new()),
+            allowed_by_mode: Some(galamay_protocol::wire::ApprovalMode::AcceptEdits),
+            skipped_after: Some(String::new()),
         };
         let c = serde_json::to_vec(&card).unwrap();
         assert!(c.len() <= CARD_FIXED_BYTES, "{}", c.len());
@@ -482,6 +484,9 @@ mod tests {
                 more: u64::MAX,
                 complete: true,
             }),
+            tainted: false,
+            moves_folder: false,
+            auto_run: None,
         }
     }
 
@@ -548,6 +553,8 @@ mod tests {
                     items: None,
                 }),
                 raw: Some(rep(c, MAX_RAW_CHARS)),
+                allowed_by_mode: Some(galamay_protocol::wire::ApprovalMode::AcceptEdits),
+                skipped_after: Some(rep(c, MAX_CALL_ID_CHARS)),
             };
             let len = serde_json::to_vec(&card).unwrap().len();
             assert!(len <= MAX_CARD_BYTES, "{len}");
@@ -631,9 +638,10 @@ mod tests {
                     &Outcome {
                         call_id: call.id.as_str().to_owned(),
                         tool: call.tool.clone(),
-                        status: Status::Error,
+                        status: Status::Skipped,
                         body: rep(c, 100_000),
                         step: None,
+                        skipped_after: Some(rep(c, MAX_CALL_ID_CHARS)),
                     },
                 );
                 let plan = worst_plan(i, c);
@@ -669,9 +677,10 @@ mod tests {
                     status: Status::Ok,
                     body: rep(c, 50_000),
                     step: None,
+                    skipped_after: None,
                 })
                 .collect();
-            let text = mapping::results_text(&outcomes);
+            let text = mapping::results_text(&outcomes, None);
             assert!(text.chars().count() <= MAX_MESSAGE_CHARS);
             let send = M::SendText {
                 tab: i64::MIN,

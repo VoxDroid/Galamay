@@ -13,8 +13,9 @@ use crate::paths::{self, display, display_full, is_within};
 use crate::policy::{self, PlanResult};
 use crate::tools;
 use crate::types::{
-    Access, Approval, Checkpoint, JournalEntry, Kind, Outcome, Planned, RecoveryReport, Remember,
-    Request, Scope, Status, TaskInfo, UndoReport, Verdict,
+    Access, AccessAfter, AllowedBy, Approval, Checkpoint, JournalEntry, Kind, Outcome, Planned,
+    RecoveryReport, Remember, RemovalChange, Request, Scope, ScopeRemoval, Status, TaskInfo,
+    UndoReport, Verdict,
 };
 
 /// Most calls in one batch (section 4).
@@ -93,6 +94,8 @@ pub(crate) struct Inner {
     /// the entries the call changes were at that moment.
     pub previews: HashMap<String, HashMap<String, Preview>>,
     pub opts: NodeOptions,
+    /// Who let the call now running go ahead, for its journal row.
+    pub allowing: Option<AllowedBy>,
 }
 
 /// What `plan` showed for one call (section 7 item 12).
@@ -145,6 +148,36 @@ pub(crate) enum RemovalStep {
 
 /// How many entries the search for a moved granted folder looks at, in all.
 const FIND_LIMIT: usize = 100_000;
+
+/// What an outer grant of `access` at `at` leaves Galamay in a folder.
+fn after_of(access: Access, at: &Path) -> AccessAfter {
+    let through = display_full(at);
+    match access {
+        Access::Read => AccessAfter::Read { through },
+        Access::ReadWrite => AccessAfter::ReadWrite { through },
+    }
+}
+
+/// A [`ScopeRemoval`] from its parts, with the sentence for a path that
+/// names no grant.
+fn removal_report(path: &str, parts: Vec<(RemovalChange, String)>, done: bool) -> ScopeRemoval {
+    if parts.is_empty() {
+        let shown = display(Path::new(path));
+        return ScopeRemoval {
+            changes: Vec::new(),
+            message: if done {
+                format!("{shown} was not a granted folder, so nothing changed.")
+            } else {
+                format!("{shown} is not a granted folder; removing it changes nothing.")
+            },
+        };
+    }
+    let (changes, sentences): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+    ScopeRemoval {
+        changes,
+        message: sentences.join(" "),
+    }
+}
 
 fn access_word(a: Access) -> &'static str {
     match a {
@@ -223,6 +256,7 @@ impl Node {
             renamed: RefCell::new(Vec::new()),
             previews: HashMap::new(),
             opts,
+            allowing: None,
         };
         inner.load_scopes()?;
         let report = inner.recover()?;
@@ -318,9 +352,34 @@ impl Node {
     /// listed under exactly that name is meant: if its folder can still be
     /// found inside the granted folders under another name, only the list is
     /// corrected (the folder keeps its grant, now listed where it is);
-    /// otherwise the grant is removed. Call [`Node::scope_removal_notice`]
-    /// first to show the user what removing it would change.
+    /// otherwise the grant is removed. Call [`Node::scope_removal`] first
+    /// to show the user what removing it would change, and use
+    /// [`Node::remove_scope_report`] to learn what is true afterwards.
     pub fn remove_scope(&self, path: &str) -> Result<bool, NodeError> {
+        Ok(!self.remove_scope_report(path)?.changes.is_empty())
+    }
+
+    /// What [`Node::remove_scope`] would change for `path`, for the user to
+    /// read before confirming (section 7 item 2): for each grant the path
+    /// names, whether it would be removed or only listed where its folder
+    /// is now, and what Galamay could still do in that folder through
+    /// another grant. Notably, removing a read-only grant inside a read and
+    /// write one makes the folder writable, and this says so. Changes
+    /// nothing.
+    pub fn scope_removal(&self, path: &str) -> Result<ScopeRemoval, NodeError> {
+        let inner = self.lock()?;
+        let steps = inner.plan_scope_removal(path)?;
+        let parts: Vec<(RemovalChange, String)> = steps
+            .iter()
+            .map(|s| inner.removal_change(s, false))
+            .collect();
+        Ok(removal_report(path, parts, false))
+    }
+
+    /// Removes a grant as [`Node::remove_scope`] does, and reports what is
+    /// true now: what Galamay may still do in each folder concerned, read
+    /// from the grants as they are after the removal.
+    pub fn remove_scope_report(&self, path: &str) -> Result<ScopeRemoval, NodeError> {
         let mut inner = self.lock()?;
         let steps = inner.plan_scope_removal(path)?;
         for step in &steps {
@@ -336,7 +395,12 @@ impl Node {
             }
         }
         inner.load_scopes()?;
-        Ok(!steps.is_empty())
+        let parts: Vec<(RemovalChange, String)> = steps
+            .iter()
+            .map(|s| inner.removal_change(s, true))
+            .collect();
+        inner.apply_scope_renames()?;
+        Ok(removal_report(path, parts, true))
     }
 
     /// What [`Node::remove_scope`] would change for `path`, in plain words,
@@ -397,6 +461,7 @@ impl Node {
                 planned: mut p,
                 action,
             } = inner.plan_one(r, &state, tainted);
+            p.tainted = tainted;
             if r.tool == "fs.read" && p.verdict == Verdict::Allowed {
                 tainted = true;
             }
@@ -426,6 +491,7 @@ impl Node {
         }
         inner.previews.insert(task.to_string(), previews);
         inner.apply_scope_renames()?;
+        inner.cp(Checkpoint::Planned);
         Ok(out)
     }
 
@@ -435,8 +501,9 @@ impl Node {
     /// `blocked`. A call the user denied is `denied` whatever its verdict
     /// now, and a call that was offered for approval runs only with its own
     /// allow (section 7 item 12). `remember: task` is kept only for a call
-    /// that creates something (section 7 item 7). After a call that does not
-    /// succeed, the rest are `skipped`.
+    /// that creates something (section 7 item 7). After a change that does
+    /// not succeed, the changes after it are `skipped`; reads still run, and
+    /// a read that fails stops nothing (section 9).
     pub fn execute(
         &self,
         task: &str,
@@ -453,16 +520,12 @@ impl Node {
         let previews = inner.previews.get(task).cloned().unwrap_or_default();
         let mut written: HashSet<PathBuf> = HashSet::new();
         let mut seen: HashSet<&str> = HashSet::new();
-        let mut stop: Option<String> = None;
+        let mut stop: Option<&str> = None;
         let mut out = Vec::with_capacity(requests.len());
         for r in requests {
-            if let Some(failed) = &stop {
-                out.push(outcome(
-                    r,
-                    Status::Skipped,
-                    format!("Not run, because call {failed} did not succeed."),
-                    None,
-                ));
+            let change = !tools::reads_only(&r.tool);
+            if let (Some(failed), true) = (stop, change) {
+                out.push(skipped_outcome(r, failed));
                 continue;
             }
             let o = if seen.insert(r.id.as_str()) {
@@ -470,8 +533,8 @@ impl Node {
             } else {
                 outcome(r, Status::Blocked, duplicate_reason(&r.id), None)
             };
-            if o.status != Status::Ok {
-                stop = Some(crate::text::quote(&r.id, 32));
+            if o.status != Status::Ok && change && stop.is_none() {
+                stop = Some(&r.id);
             }
             out.push(o);
         }
@@ -514,6 +577,7 @@ impl Node {
                     .map(|p| display(Path::new(p)))
                     .collect(),
                 note: r.note,
+                allowed_by: r.allowed_by,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
             })
@@ -552,9 +616,29 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         summary: crate::text::quote(&r.tool, 32),
         effects: Vec::new(),
         contents: None,
+        tainted: false,
+        moves_folder: false,
+        auto_run: None,
     };
     policy::bound_text(&mut p);
     p
+}
+
+/// The result of a change not run because `failed`, an earlier change of
+/// its batch, did not succeed (section 9).
+pub fn skipped_outcome(r: &Request, failed: &str) -> Outcome {
+    Outcome {
+        skipped_after: Some(failed.to_owned()),
+        ..outcome(
+            r,
+            Status::Skipped,
+            format!(
+                "Not run, because call {} did not succeed.",
+                crate::text::quote(failed, 32)
+            ),
+            None,
+        )
+    }
 }
 
 pub(crate) fn outcome(r: &Request, status: Status, body: String, step: Option<u32>) -> Outcome {
@@ -564,6 +648,7 @@ pub(crate) fn outcome(r: &Request, status: Status, body: String, step: Option<u3
         status,
         body,
         step,
+        skipped_after: None,
     }
 }
 
@@ -762,6 +847,159 @@ impl Inner {
         }
     }
 
+    /// What Galamay may do in `place` under the grants as they are now.
+    fn access_now(&self, place: &Path) -> (AccessAfter, Option<(Access, PathBuf)>) {
+        match self.scope_of(place) {
+            Ok(None) => (AccessAfter::None, None),
+            Ok(Some((i, at))) => {
+                let access = self.scopes[i].access;
+                (after_of(access, &at), Some((access, at)))
+            }
+            Err(why) => (AccessAfter::Unknown { why: why.clone() }, None),
+        }
+    }
+
+    /// One grant's part of a removal report, and its sentence. `done`: the
+    /// removal happened, and the grants are as it left them.
+    fn removal_change(&self, step: &RemovalStep, done: bool) -> (RemovalChange, String) {
+        match step {
+            RemovalStep::Relist { grant, now } => {
+                let (old, new) = (display(&grant.root), display(now));
+                let word = access_word(grant.access);
+                let sentence = if done {
+                    format!(
+                        "{old} was out of date: the folder granted under that name ({word}) is at {new}. Only the list was corrected; {new} keeps its grant. To take the grant off that folder, remove {new}."
+                    )
+                } else {
+                    format!(
+                        "{old} is out of date: the folder granted under that name ({word}) is now at {new}. Removing it under the old name only updates the list; {new} keeps its grant."
+                    )
+                };
+                (
+                    RemovalChange::Relisted {
+                        listed: display_full(&grant.root),
+                        now: display_full(now),
+                        access: grant.access,
+                    },
+                    sentence,
+                )
+            }
+            RemovalStep::Delete {
+                grant,
+                now: Some(place),
+            } => {
+                let (after, outer) = if done {
+                    self.access_now(place)
+                } else {
+                    match self.grant_without(place, grant.key) {
+                        Ok(None) => (AccessAfter::None, None),
+                        Ok(Some((access, at))) => (after_of(access, &at), Some((access, at))),
+                        Err(e) => (
+                            AccessAfter::Unknown {
+                                why: self.unchecked(place, &e),
+                            },
+                            None,
+                        ),
+                    }
+                };
+                let f = display(place);
+                let sentence = match (&outer, &after) {
+                    (None, AccessAfter::Unknown { why }) => {
+                        if done {
+                            format!(
+                                "The grant on {f} was removed. Galamay could not tell what it may still do there: {why}"
+                            )
+                        } else {
+                            format!(
+                                "The grant on {f} will be removed. Galamay could not tell what it could still do there: {why}"
+                            )
+                        }
+                    }
+                    (None, _) => {
+                        if done {
+                            format!("Galamay can no longer read or change {f}.")
+                        } else {
+                            format!("Galamay will no longer be able to read or change {f}.")
+                        }
+                    }
+                    (Some((Access::Read, at)), _) => {
+                        let t = display(at);
+                        if done {
+                            format!(
+                                "Galamay can still read {f}, because it is inside {t}, which is granted read only."
+                            )
+                        } else {
+                            format!(
+                                "Galamay will still be able to read {f}, because it is inside {t}, which is granted read only."
+                            )
+                        }
+                    }
+                    (Some((Access::ReadWrite, at)), _) => {
+                        let t = display(at);
+                        match (grant.access, done) {
+                            (Access::Read, true) => format!(
+                                "{f} is now writable: it is inside {t}, which Galamay may read and change, and the read-only grant that kept it from being changed is gone."
+                            ),
+                            (Access::Read, false) => format!(
+                                "Removing this read-only grant would make {f} writable, because it is inside {t}, which Galamay may read and change."
+                            ),
+                            (Access::ReadWrite, true) => format!(
+                                "Galamay can still read and change {f}, because it is inside {t}, which is granted read and write."
+                            ),
+                            (Access::ReadWrite, false) => format!(
+                                "Galamay will still be able to read and change {f}, because it is inside {t}, which is granted read and write."
+                            ),
+                        }
+                    }
+                };
+                (
+                    RemovalChange::Removed {
+                        listed: display_full(&grant.root),
+                        access: grant.access,
+                        folder: Some(display_full(place)),
+                        after,
+                    },
+                    sentence,
+                )
+            }
+            RemovalStep::Delete { grant, now: None } => {
+                let others = self.scopes.iter().any(|s| s.key != grant.key);
+                let last = display(&grant.root);
+                let (after, sentence) = if others {
+                    let why = format!(
+                        "Galamay could not find the folder this grant was for ({last} when last seen). If it still exists inside another granted folder, Galamay may still use it through that grant."
+                    );
+                    let sentence = if done {
+                        format!("The grant listed as {last} was removed. {why}")
+                    } else {
+                        format!("The grant listed as {last} will be removed. {why}")
+                    };
+                    (AccessAfter::Unknown { why }, sentence)
+                } else {
+                    let sentence = if done {
+                        format!(
+                            "The grant listed as {last} was removed; Galamay has no other granted folder, so it can no longer use that folder."
+                        )
+                    } else {
+                        format!(
+                            "The grant listed as {last} will be removed; Galamay has no other granted folder, so it will no longer be able to use that folder."
+                        )
+                    };
+                    (AccessAfter::None, sentence)
+                };
+                (
+                    RemovalChange::Removed {
+                        listed: display_full(&grant.root),
+                        access: grant.access,
+                        folder: None,
+                        after,
+                    },
+                    sentence,
+                )
+            }
+        }
+    }
+
     fn removal_note(&self, step: &RemovalStep) -> Option<String> {
         match step {
             RemovalStep::Delete {
@@ -955,7 +1193,7 @@ impl Inner {
         changes.extend(policy::made_entries(&action));
         let o = match planned.verdict {
             Verdict::Blocked => outcome(r, Status::Blocked, planned.reason, None),
-            Verdict::Allowed => self.run(task, r, &planned, action),
+            Verdict::Allowed => self.run(task, r, &planned, action, AllowedBy::Remembered),
             Verdict::NeedsApproval => {
                 let Some(a) = allowed else {
                     return outcome(
@@ -999,14 +1237,23 @@ impl Inner {
                     }
                 }
                 // Only a call that creates something is remembered for the
-                // task (section 7 item 7): deletes and overwrites ask every
-                // time, and their tool must not stand for new-file writes.
-                if a.remember == Remember::Task && planned.kind == Some(Kind::Write) {
+                // task (section 7 item 7): deletes, overwrites and moves of
+                // a folder ask every time, and their tool must not stand for
+                // the calls that may be remembered.
+                if a.remember == Remember::Task
+                    && planned.kind == Some(Kind::Write)
+                    && !planned.moves_folder
+                {
                     if let Err(e) = self.db.remember(task, &r.tool) {
                         return outcome(r, Status::Error, format!("Nothing was run: {e}"), None);
                     }
                 }
-                self.run(task, r, &planned, action)
+                let by = match (&a.mode, a.remember) {
+                    (Some(mode), _) => AllowedBy::Mode { mode: mode.clone() },
+                    (None, Remember::Task) => AllowedBy::UserForTask,
+                    (None, Remember::Once) => AllowedBy::User,
+                };
+                self.run(task, r, &planned, action, by)
             }
         };
         if o.status == Status::Ok {

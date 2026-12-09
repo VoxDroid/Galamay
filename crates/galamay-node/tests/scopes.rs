@@ -499,3 +499,131 @@ fn removing_a_grant_by_its_out_of_date_name_keeps_the_moved_folder_read_only() {
     assert!(e.node.remove_scope(&e.p("other/Ro moved")).unwrap());
     assert_eq!(listed(&e).len(), 1);
 }
+
+/// Section 7 item 2: before a grant is removed the user is told what would
+/// change, and afterwards what is true, read from the grants as they are.
+#[test]
+fn removing_a_grant_says_what_galamay_may_still_do_there() {
+    use galamay_node::{AccessAfter, RemovalChange};
+    let e = Env::new();
+    fs::create_dir(e.sp("Inner")).unwrap();
+    e.node.add_scope(&e.p("Inner"), Access::Read).unwrap();
+    let before = listed(&e);
+
+    // A read-only grant inside a read and write one: removing it makes the
+    // folder writable, and both the preview and the report say so.
+    let preview = e.node.scope_removal(&e.p("Inner")).unwrap();
+    assert_eq!(listed(&e), before, "the preview changed the grants");
+    let RemovalChange::Removed {
+        access,
+        after,
+        folder,
+        ..
+    } = &preview.changes[0]
+    else {
+        panic!("{preview:?}");
+    };
+    assert_eq!(*access, Access::Read);
+    assert_eq!(folder.as_deref(), Some(e.p("Inner").as_str()));
+    assert_eq!(*after, AccessAfter::ReadWrite { through: e.p("") });
+    assert!(
+        preview
+            .message
+            .starts_with("Removing this read-only grant would make"),
+        "{}",
+        preview.message
+    );
+    assert!(write_status(&e, "t1", &e.p("Inner/a.txt")) == Status::Blocked);
+    let done = e.node.remove_scope_report(&e.p("Inner")).unwrap();
+    assert_eq!(done.changes, preview.changes);
+    assert!(done.message.contains("is now writable"), "{}", done.message);
+    // What the report says is what the rules now do.
+    let p = e.plan(
+        "t2",
+        &[req(
+            "c1",
+            "fs.write",
+            json!({"path": e.p("Inner/a.txt"), "content": "x"}),
+        )],
+    );
+    assert_eq!(p[0].verdict, galamay_node::Verdict::NeedsApproval);
+
+    // A read and write grant inside a read-only one stays readable.
+    fs::create_dir(e.sp("Inner/Deep")).unwrap();
+    e.node.add_scope(&e.p("Inner"), Access::Read).unwrap();
+    e.node
+        .add_scope(&e.p("Inner/Deep"), Access::ReadWrite)
+        .unwrap();
+    let done = e.node.remove_scope_report(&e.p("Inner/Deep")).unwrap();
+    let RemovalChange::Removed { after, .. } = &done.changes[0] else {
+        panic!("{done:?}");
+    };
+    assert_eq!(
+        *after,
+        AccessAfter::Read {
+            through: e.p("Inner")
+        }
+    );
+    assert!(
+        done.message.starts_with("Galamay can still read"),
+        "{}",
+        done.message
+    );
+
+    // The outermost grant: nothing is left there.
+    e.node.remove_scope(&e.p("Inner")).unwrap();
+    let preview = e.node.scope_removal(&e.p("")).unwrap();
+    let RemovalChange::Removed { after, .. } = &preview.changes[0] else {
+        panic!("{preview:?}");
+    };
+    assert_eq!(*after, AccessAfter::None);
+    assert!(
+        preview.message.contains("will no longer be able"),
+        "{}",
+        preview.message
+    );
+    let done = e.node.remove_scope_report(&e.p("")).unwrap();
+    assert!(
+        done.message.starts_with("Galamay can no longer"),
+        "{}",
+        done.message
+    );
+
+    // A path that names no grant changes nothing, and says so.
+    let none = e.node.scope_removal(&e.o("x")).unwrap();
+    assert!(none.changes.is_empty());
+    assert!(none.message.contains("changes nothing"), "{}", none.message);
+    let none = e.node.remove_scope_report(&e.o("x")).unwrap();
+    assert!(none.message.contains("nothing changed"), "{}", none.message);
+}
+
+/// A folder moved away under its grant: removing it by the old name only
+/// corrects the list, and both texts say where the folder is.
+#[test]
+fn removing_a_grant_by_an_out_of_date_name_says_only_the_list_changes() {
+    use galamay_node::RemovalChange;
+    let e = Env::new();
+    fs::create_dir(e.sp("Old")).unwrap();
+    e.node.add_scope(&e.p("Old"), Access::Read).unwrap();
+    fs::rename(e.sp("Old"), e.sp("New")).unwrap();
+    let preview = e.node.scope_removal(&e.p("Old")).unwrap();
+    let RemovalChange::Relisted {
+        listed: was,
+        now,
+        access,
+    } = &preview.changes[0]
+    else {
+        panic!("{preview:?}");
+    };
+    assert_eq!(
+        (was.as_str(), now.as_str(), *access),
+        (e.p("Old").as_str(), e.p("New").as_str(), Access::Read)
+    );
+    let done = e.node.remove_scope_report(&e.p("Old")).unwrap();
+    assert!(
+        done.message.contains("Only the list was corrected"),
+        "{}",
+        done.message
+    );
+    assert!(listed(&e).contains(&(e.p("New"), Access::Read)));
+}

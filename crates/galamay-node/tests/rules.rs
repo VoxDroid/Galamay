@@ -352,6 +352,29 @@ fn rule8_a_read_earlier_in_the_batch_taints_the_plan_of_later_calls() {
     assert!(!e.sp("b").exists());
 }
 
+/// The engine's approval mode reads each plan's taint (section 7,
+/// "Approval modes"): it counts reads planned earlier in the batch, and a
+/// task tainted before the batch taints every call of it.
+#[test]
+fn rule8_each_plan_says_whether_its_call_is_tainted() {
+    let e = Env::new();
+    fs::write(e.sp("n.txt"), "x").unwrap();
+    let batch = [
+        req("c1", "fs.mkdir", json!({"path": e.p("a")})),
+        read("c2", &e.p("n.txt")),
+        req("c3", "fs.mkdir", json!({"path": e.p("b")})),
+    ];
+    let p = e.plan("t", &batch);
+    let taint: Vec<bool> = p.iter().map(|p| p.tainted).collect();
+    assert_eq!(taint, [false, false, true]);
+    e.run("t", &[read("c1", &e.p("n.txt"))]);
+    let p = e.plan("t", &[req("c1", "fs.mkdir", json!({"path": e.p("a")}))]);
+    assert!(p[0].tainted);
+    // Another task is not tainted by this one.
+    let p = e.plan("u", &[req("c1", "fs.mkdir", json!({"path": e.p("a")}))]);
+    assert!(!p[0].tainted);
+}
+
 #[test]
 fn rule8_invalid_utf8_does_not_taint() {
     let e = Env::new();
@@ -536,18 +559,79 @@ fn remember_for_the_task_is_not_taken_from_a_delete_or_an_overwrite() {
     assert!(t.remembered.is_empty(), "{:?}", t.remembered);
 }
 
+/// Section 9: a read that fails stops nothing; the calls after it run.
 #[test]
-fn execute_skips_the_rest_after_a_failure() {
+fn execute_a_failed_read_skips_nothing() {
     let e = Env::new();
+    fs::write(e.sp("b.txt"), "b").unwrap();
     let calls = [
-        req("c1", "fs.stat", json!({"path": e.p("a")})),
-        req("c2", "fs.stat", json!({"path": e.p("")})),
-        req("c3", "fs.list", json!({"path": e.p("")})),
+        req("c1", "fs.read", json!({"path": e.p("missing.txt")})),
+        req("c2", "fs.list", json!({"path": e.o("")})),
+        req("c3", "fs.stat", json!({"path": e.p("")})),
+        req("c4", "fs.mkdir", json!({"path": e.p("New")})),
     ];
     let o = e.run("t", &calls);
-    assert_eq!(o[0].status, Status::Error);
-    assert_eq!(o[1].status, Status::Skipped);
-    assert_eq!(o[2].status, Status::Skipped);
+    let st: Vec<Status> = o.iter().map(|o| o.status).collect();
+    assert_eq!(
+        st,
+        [Status::Error, Status::Blocked, Status::Ok, Status::Ok],
+        "{o:?}"
+    );
+    assert!(e.sp("New").is_dir());
+    assert!(o.iter().all(|o| o.skipped_after.is_none()));
+}
+
+/// Section 9: a change that does not succeed (failed, blocked or denied)
+/// skips the changes after it, and each skipped result names it; reads
+/// after it still run.
+#[test]
+fn execute_a_failed_change_skips_only_the_changes_after_it() {
+    for (first, approvals) in [
+        // Fails: its parent folder does not exist.
+        (
+            json!({"path": "no/such/folder/x.txt", "content": "x"}),
+            vec![],
+        ),
+        // Blocked: outside every granted folder.
+        (json!({"path": "OUTSIDE", "content": "x"}), vec![]),
+        // Denied: needs approval and has none.
+        (json!({"path": "a.txt", "content": "x"}), vec!["deny"]),
+    ] {
+        let e = Env::new();
+        let mut args = first.clone();
+        let path = first["path"].as_str().unwrap();
+        args["path"] = json!(if path == "OUTSIDE" {
+            e.o("x.txt")
+        } else {
+            e.p(path)
+        });
+        let calls = [
+            req("c1", "fs.write", args),
+            req("c2", "fs.mkdir", json!({"path": e.p("A")})),
+            req("c3", "fs.stat", json!({"path": e.p("")})),
+            req(
+                "c4",
+                "fs.write",
+                json!({"path": e.p("b.txt"), "content": "b"}),
+            ),
+        ];
+        e.plan("t", &calls);
+        let mut allow: Vec<Approval> = ["c2", "c4"].into_iter().map(Approval::allow_once).collect();
+        if approvals.is_empty() {
+            allow.push(Approval::allow_once("c1"));
+        }
+        let o = e.node.execute("t", &calls, &allow).unwrap();
+        assert_ne!(o[0].status, Status::Ok, "{first}: {}", o[0].body);
+        assert_eq!(o[1].status, Status::Skipped, "{first}");
+        assert_eq!(o[2].status, Status::Ok, "{first}: the read after it ran");
+        assert_eq!(o[3].status, Status::Skipped, "{first}");
+        for i in [1, 3] {
+            assert_eq!(o[i].skipped_after.as_deref(), Some("c1"), "{first}");
+            assert_eq!(o[i].body, "Not run, because call c1 did not succeed.");
+        }
+        assert_eq!(o[2].skipped_after, None);
+        assert!(!e.sp("A").exists() && !e.sp("b.txt").exists());
+    }
 }
 
 #[test]
@@ -1022,5 +1106,140 @@ fn rule11_direction_marks_are_refused_in_new_names_and_shown_as_escapes() {
         !o.body.contains(joined) && o.body.contains("a\\u{200D}b.txt"),
         "{}",
         o.body
+    );
+}
+
+/// Section 7 item 7: moving a whole folder asks every time. Remembering
+/// `fs.move` for a file never lets a folder move run unasked, and allowing
+/// a folder move for the task remembers nothing.
+#[test]
+fn rule7_moving_a_folder_asks_every_time_whatever_was_remembered() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    fs::write(e.sp("b.txt"), "b").unwrap();
+    fs::create_dir(e.sp("Photos")).unwrap();
+    fs::write(e.sp("Photos/1.jpg"), "x").unwrap();
+    let file_move = [req(
+        "c1",
+        "fs.move",
+        json!({"from": e.p("a.txt"), "to": e.p("a2.txt")}),
+    )];
+    let p = e.plan("t", &file_move);
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+    assert!(!p[0].moves_folder);
+    let o = e
+        .node
+        .execute("t", &file_move, &[Approval::allow_for_task("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Ok);
+    // A file move is now remembered; a folder move is not.
+    let p = e.plan(
+        "t",
+        &[req(
+            "c1",
+            "fs.move",
+            json!({"from": e.p("b.txt"), "to": e.p("b2.txt")}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::Allowed);
+    let folder_move = [req(
+        "c1",
+        "fs.move",
+        json!({"from": e.p("Photos"), "to": e.p("Pictures")}),
+    )];
+    let p = e.plan("t", &folder_move);
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval, "{}", p[0].reason);
+    assert!(p[0].moves_folder);
+    assert!(p[0].reason.contains("every time"), "{}", p[0].reason);
+    let o = e.node.execute("t", &folder_move, &[]).unwrap();
+    assert_eq!(o[0].status, Status::Denied);
+    assert!(e.sp("Photos").is_dir());
+
+    // In a new task: allowing a folder move "for the task" runs it once and
+    // remembers nothing, not even for file moves.
+    let p = e.plan("u", &folder_move);
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+    let o = e
+        .node
+        .execute("u", &folder_move, &[Approval::allow_for_task("c1")])
+        .unwrap();
+    assert_eq!(o[0].status, Status::Ok);
+    assert!(e.sp("Pictures/1.jpg").is_file());
+    let p = e.plan(
+        "u",
+        &[req(
+            "c1",
+            "fs.move",
+            json!({"from": e.p("b.txt"), "to": e.p("b3.txt")}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+}
+
+/// The journal says who let each change run, and still says it after the
+/// node is opened again.
+#[test]
+fn the_journal_records_who_allowed_each_change() {
+    use galamay_node::AllowedBy;
+    let e = Env::new();
+    let calls = [
+        req("c1", "fs.mkdir", json!({"path": e.p("A")})),
+        req("c2", "fs.mkdir", json!({"path": e.p("B")})),
+        req(
+            "c3",
+            "fs.write",
+            json!({"path": e.p("c.txt"), "content": "x"}),
+        ),
+    ];
+    e.plan("t", &calls);
+    let o = e
+        .node
+        .execute(
+            "t",
+            &calls,
+            &[
+                Approval::allow_once("c1"),
+                Approval::by_mode("c2", "accept_edits"),
+                Approval::allow_for_task("c3"),
+            ],
+        )
+        .unwrap();
+    assert!(o.iter().all(|o| o.status == Status::Ok), "{o:?}");
+    // Next step: fs.write is remembered, so it runs without asking.
+    let o = e.run1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("d.txt"), "content": "x"}),
+    );
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    let want = [
+        Some(AllowedBy::User),
+        Some(AllowedBy::Mode {
+            mode: "accept_edits".into(),
+        }),
+        Some(AllowedBy::UserForTask),
+        Some(AllowedBy::Remembered),
+    ];
+    let by: Vec<_> = e
+        .node
+        .journal("t")
+        .unwrap()
+        .into_iter()
+        .map(|j| j.allowed_by)
+        .collect();
+    assert_eq!(by, want);
+    let (e, _) = e.reopen();
+    let after: Vec<_> = e
+        .node
+        .journal("t")
+        .unwrap()
+        .into_iter()
+        .map(|j| j.allowed_by)
+        .collect();
+    assert_eq!(after, want);
+    let json = serde_json::to_value(&e.node.journal("t").unwrap()[1]).unwrap();
+    assert_eq!(
+        json["allowed_by"],
+        json!({"by": "mode", "mode": "accept_edits"})
     );
 }

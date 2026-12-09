@@ -1250,3 +1250,161 @@ mod tests {
         );
     }
 }
+
+/// Section 5 and PRIVACY.md: `text` for the AI with the user's home folder
+/// written as `~`. A path is rewritten only where it starts at the start of
+/// the text, after a space or an opening quote or bracket, and where the
+/// home folder ends there or goes on with `/`, so `C:/Users/ann2` is left
+/// alone when the home folder is `C:/Users/ann`. Letter case is ignored on
+/// Windows and macOS, whose file names ignore it by default. A home folder
+/// that is the root of a drive is never rewritten.
+pub fn home_as_tilde(text: &str, home: &Path) -> String {
+    let shown = display_full(home);
+    let shown = shown.trim_end_matches('/');
+    let home: Vec<char> = shown.chars().collect();
+    if !shown.contains('/') || home.len() < 3 {
+        return text.to_owned();
+    }
+    let same = |a: char, b: char| {
+        if cfg!(any(windows, target_os = "macos")) {
+            a == b || a.to_lowercase().eq(b.to_lowercase())
+        } else {
+            a == b
+        }
+    };
+    let opens = |c: char| c.is_whitespace() || "\"'`([{<".contains(c);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let starts_here = i == 0 || opens(chars[i - 1]);
+        let matches = starts_here
+            && chars.len() - i >= home.len()
+            && chars[i..i + home.len()]
+                .iter()
+                .zip(&home)
+                .all(|(a, b)| same(*a, *b));
+        if matches {
+            let rest = &chars[i + home.len()..];
+            let ends = match rest {
+                [] => true,
+                [c, ..] if *c == '/' || c.is_whitespace() || "\"'`)]}>".contains(*c) => true,
+                [c] if ".,;:!?".contains(*c) => true,
+                [c, d, ..]
+                    if ".,;:!?".contains(*c) && (d.is_whitespace() || "\"'`)]}>".contains(*d)) =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            if ends {
+                out.push('~');
+                i += home.len();
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A result body for the AI with the home folder written as `~`
+/// ([`home_as_tilde`]). The content an `fs.read` returns is the user's
+/// data and is never changed: only its first line, written by Galamay, is.
+pub fn result_body_for_ai(tool: &str, ok: bool, body: &str, home: &Path) -> String {
+    if tool == "fs.read" && ok {
+        if let Some((head, content)) = body.split_once('\n') {
+            return format!("{}\n{content}", home_as_tilde(head, home));
+        }
+    }
+    home_as_tilde(body, home)
+}
+
+#[cfg(test)]
+mod tilde_tests {
+    use super::{home_as_tilde, result_body_for_ai};
+    use std::path::Path;
+
+    #[cfg(windows)]
+    const HOME: &str = r"C:\Users\Ann";
+    #[cfg(windows)]
+    const H: &str = "C:/Users/Ann";
+    #[cfg(not(windows))]
+    const HOME: &str = "/home/ann";
+    #[cfg(not(windows))]
+    const H: &str = "/home/ann";
+
+    fn t(text: &str) -> String {
+        home_as_tilde(text, Path::new(HOME))
+    }
+
+    #[test]
+    fn the_home_folder_and_paths_inside_it_become_tilde() {
+        assert_eq!(t(H), "~");
+        assert_eq!(t(&format!("{H}/a.txt")), "~/a.txt");
+        assert_eq!(
+            t(&format!("Moved {H}/a.txt to {H}/b/c.txt.")),
+            "Moved ~/a.txt to ~/b/c.txt."
+        );
+        assert_eq!(t(&format!("\"{H}/x\" (read only)")), "\"~/x\" (read only)");
+        assert_eq!(t(&format!("{H}.")), "~.");
+        assert_eq!(t(&format!("({H}/x)")), "(~/x)");
+    }
+
+    #[test]
+    fn other_paths_stay_as_they_are() {
+        for text in [
+            format!("{H}2/a.txt"),
+            format!("{H}.old/a.txt"),
+            format!("{H}x"),
+            format!("D:/backup{H}/a.txt"),
+            format!("x{H}/a"),
+            "C:/Windows/notepad.exe".to_owned(),
+            "/etc/hosts".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(t(&text), text);
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn letter_case_is_ignored_where_file_names_ignore_it() {
+        assert_eq!(t(&format!("{}/a.txt", H.to_uppercase())), "~/a.txt");
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn letter_case_counts_where_file_names_differ_by_it() {
+        assert_eq!(t("/HOME/ANN/a.txt"), "/HOME/ANN/a.txt");
+    }
+
+    #[test]
+    fn a_home_at_the_root_of_a_drive_is_never_rewritten() {
+        #[cfg(windows)]
+        let root = r"C:\";
+        #[cfg(not(windows))]
+        let root = "/";
+        let text = if cfg!(windows) { "C:/a.txt" } else { "/a.txt" };
+        assert_eq!(home_as_tilde(text, Path::new(root)), text);
+    }
+
+    #[test]
+    fn the_content_of_a_read_is_never_changed() {
+        let body = format!("{H}/a.txt has 20 bytes in total.\nsee {H}/b.txt\n{H}");
+        let out = result_body_for_ai("fs.read", true, &body, Path::new(HOME));
+        assert_eq!(
+            out,
+            format!("~/a.txt has 20 bytes in total.\nsee {H}/b.txt\n{H}")
+        );
+        // A failed read is Galamay's own text.
+        let out = result_body_for_ai(
+            "fs.read",
+            false,
+            &format!("{H}/a is a folder."),
+            Path::new(HOME),
+        );
+        assert_eq!(out, "~/a is a folder.");
+    }
+}

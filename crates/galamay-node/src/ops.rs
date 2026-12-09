@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::db::{OpRecord, Progress};
+use crate::db::{NewRow, OpRecord, Progress};
 use crate::durable::{
     self, copy_file_verified, copy_tree_verified, place_dir_no_clobber, place_file_no_clobber,
     remove_file_forced, remove_temp, remove_tree_checked, rename_retry, sync_dir, sync_parent,
@@ -18,7 +18,7 @@ use crate::paths::{display, display_full, entry_order, is_within};
 use crate::policy::Action;
 use crate::text::{bytes, cut_shown_end, io_text, nanos, shown_os, thousands, utc};
 use crate::tools::RESULT_BODY_CHARS;
-use crate::types::{Checkpoint, Outcome, Planned, Request, Status, StepStatus};
+use crate::types::{AllowedBy, Checkpoint, Outcome, Planned, Request, Status, StepStatus};
 
 /// How often a cross-volume copy is made before giving up, when the original
 /// keeps changing while it is being copied.
@@ -185,6 +185,20 @@ impl Inner {
     /// Runs a call whose verdict allows it. Never panics; every failure is an
     /// outcome with plain text.
     pub(crate) fn run(
+        &mut self,
+        task: &str,
+        r: &Request,
+        planned: &Planned,
+        action: Action,
+        by: AllowedBy,
+    ) -> Outcome {
+        self.allowing = Some(by);
+        let o = self.run_allowed(task, r, planned, action);
+        self.allowing = None;
+        o
+    }
+
+    fn run_allowed(
         &mut self,
         task: &str,
         r: &Request,
@@ -421,7 +435,15 @@ impl Inner {
     ) -> Result<(i64, u32), Fail> {
         let res = self
             .db
-            .insert_pending(task, &r.id, &r.tool, summary, rec, progress)
+            .insert_pending(NewRow {
+                task,
+                call_id: &r.id,
+                tool: &r.tool,
+                summary,
+                record: rec,
+                progress,
+                allowed_by: self.allowing.as_ref(),
+            })
             .map_err(|e| {
                 Fail::new(format!(
                     "Galamay could not record this change in its journal, so it did not make it. {e}"
@@ -1212,22 +1234,29 @@ pub(crate) fn utf8_page(
     }
 }
 
+/// Details of one entry. A missing entry is an answer, not a failure:
+/// `exists: no` (section 6).
 fn op_stat(path: &Path) -> Result<String, Fail> {
     let shown = display(path);
-    let m = fs::metadata(path).map_err(|e| {
-        Fail::new(if e.kind() == io::ErrorKind::NotFound {
-            format!("{shown} does not exist.")
-        } else {
-            format!("Could not get details of {shown}: {}.", io_text(&e))
-        })
-    })?;
+    let m = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(format!("{shown}\nexists: no"));
+        }
+        Err(e) => {
+            return Err(Fail::new(format!(
+                "Could not get details of {shown}: {}.",
+                io_text(&e)
+            )));
+        }
+    };
     let size = if m.is_file() {
         bytes(m.len())
     } else {
         "-".into()
     };
     Ok(format!(
-        "{shown}\ntype: {}\nsize: {size}\nmodified: {}\nread-only: {}",
+        "{shown}\nexists: yes\ntype: {}\nsize: {size}\nmodified: {}\nread-only: {}",
         kind_word(&m),
         utc(m.modified().ok()),
         if m.permissions().readonly() {

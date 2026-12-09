@@ -23,7 +23,9 @@ its node runs the file tools inside the granted folders, asking you first
 where the rules say so and journaling every change, and the extension types
 the results back into the chat as the next message.
 
-The project is early. No real chat site works with it yet; see "State" below.
+The project is early. It supports ten chat sites; five of them were run by
+hand on the live site once, and DeepSeek, Mistral Le Chat, Kimi, OpenRouter
+and T3 Chat not yet. See "State" below.
 
 ## How the parts fit
 
@@ -88,7 +90,21 @@ Chat sites:
   unconfirmed. See [docs/providers.md](docs/providers.md) for what
   is supported, the known limits, the sites' terms and a list for checking a
   site by hand.
-- Mistral, Qwen, Kimi and T3 Chat are recorded and follow.
+- **DeepSeek**, recorded by hand on 2026-12-09 and added the same day, with
+  fixtures and unit tests; its browser tests are written but not run yet,
+  and Galamay has not been run on the live site. The side panel says while
+  DeepSeek's own web search is on.
+- **Mistral Le Chat**, the same: recorded on 2026-12-09, fixtures and unit
+  tests, browser tests written but not run, not run on the live site.
+- **Kimi** (`www.kimi.ai`), the same.
+- **Qwen** was recorded and is left out: its code blocks are redrawn as an
+  editor that shows only part of a long line, so a request could not be read
+  in full (see `docs/providers.md`).
+- **OpenRouter** (`openrouter.ai/chat`), the same. Messages there are billed
+  per token at the price of the room's model; with the free model used for
+  the recording, each reply cost $0.
+- **T3 Chat** (`t3.chat`), the same.
+- Perplexity is recorded and follows.
 
 What does not exist yet:
 - **Windows only.** It has been built and tested on Windows and nowhere else.

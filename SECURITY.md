@@ -57,8 +57,9 @@ the short version.
   established libraries, but it has not been independently audited.
 - **Tight app permissions.** The desktop app's webview has a strict Content
   Security Policy, and the extension asks only for the `storage`, `sidePanel`
-  and `alarms` permissions, plus access to the chat sites it supports (the
-  production build supports none yet, so it asks for no site access).
+  and `alarms` permissions, plus access to the chat sites it supports (in the
+  production build: Google AI Studio, Gemini, ChatGPT, Grok, claude.ai,
+  DeepSeek, Mistral Le Chat, Kimi, OpenRouter and T3 Chat, and no other site).
 
 What Galamay does not protect against is listed in the protocol's
 ["Known limits"](docs/protocol.md#known-limits) (the link and pairing) and

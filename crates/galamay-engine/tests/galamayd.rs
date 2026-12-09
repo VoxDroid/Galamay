@@ -259,15 +259,86 @@ async fn galamayd_drives_a_whole_task_over_stdin_and_stdout() {
     // Unpair closes the session.
     assert_eq!(d.ok(json!({"cmd": "unpair"})).await, true);
     assert_eq!(c.closed_with().await, Some(1008));
+    let preview = d.ok(json!({"cmd": "scope_removal", "path": dir})).await;
+    assert_eq!(preview["changes"][0]["kind"], "removed", "{preview}");
     assert_eq!(
-        d.ok(json!({"cmd": "remove_scope", "path": dir})).await,
-        true
+        preview["changes"][0]["after"]["access"], "none",
+        "{preview}"
+    );
+    assert_eq!(
+        d.ok(json!({"cmd": "scopes"}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let removed = d.ok(json!({"cmd": "remove_scope", "path": dir})).await;
+    assert_eq!(removed["changes"][0]["kind"], "removed", "{removed}");
+    assert!(
+        removed["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Galamay can no longer"),
+        "{removed}"
+    );
+    assert_eq!(
+        d.ok(json!({"cmd": "scopes"}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
     );
 
     d.cmd(json!({"cmd": "shutdown"}));
     d.reply("shutdown").await;
     d.event("stopped").await;
     assert_eq!(d.exit_code().await, Some(0));
+}
+
+/// The approval mode over stdin and stdout: read it, set it, see the
+/// change as an event, and what a restart keeps.
+#[tokio::test]
+async fn galamayd_reads_and_sets_the_approval_mode() {
+    let data = tempfile::tempdir().unwrap();
+    let mut d = Daemon::start(data.path());
+    d.event("listening").await;
+    assert_eq!(d.ok(json!({"cmd": "mode"})).await, "manual");
+    assert_eq!(d.ok(json!({"cmd": "status"})).await["mode"], "manual");
+    assert_eq!(
+        d.ok(json!({"cmd": "would_run_without_asking", "mode": "bypass"}))
+            .await,
+        0
+    );
+    assert_eq!(
+        d.ok(json!({"cmd": "set_mode", "mode": "auto"})).await,
+        "auto"
+    );
+    let ev = d.event("mode_changed").await;
+    assert_eq!(
+        (&ev["mode"], &ev["previous"], &ev["by"]),
+        (&json!("auto"), &json!("manual"), &json!("app"))
+    );
+    assert_eq!(d.ok(json!({"cmd": "status"})).await["mode"], "auto");
+    d.cmd(json!({"cmd": "set_mode", "mode": "everything"}));
+    assert_eq!(d.reply("set_mode").await["ok"], false);
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+    assert_eq!(d.exit_code().await, Some(0));
+
+    let mut d = Daemon::start(data.path());
+    d.event("listening").await;
+    assert_eq!(d.ok(json!({"cmd": "mode"})).await, "auto");
+    d.ok(json!({"cmd": "set_mode", "mode": "bypass"})).await;
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+    assert_eq!(d.exit_code().await, Some(0));
+
+    let mut d = Daemon::start(data.path());
+    d.event("listening").await;
+    assert_eq!(d.ok(json!({"cmd": "mode"})).await, "manual");
+    drop(d);
 }
 
 #[tokio::test]

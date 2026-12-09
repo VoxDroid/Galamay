@@ -16,7 +16,7 @@
 //!   keeps goals and states across a restart, and the record of accepted
 //!   calls that keeps a call from running twice across a restart.
 //! - The **API** ([`Engine`]): start and stop, pairing, scopes, tasks and
-//!   journal, undo, approvals and a stream of [`EngineEvent`]s for the
+//!   journal, undo, approvals, the approval mode and a stream of [`EngineEvent`]s for the
 //!   desktop app. The `galamayd` binary exposes the same API as
 //!   newline-delimited JSON on stdin and stdout.
 //!
@@ -33,6 +33,7 @@ mod events;
 mod frames;
 pub mod link;
 mod mapping;
+mod modestore;
 mod pairing;
 mod secure;
 mod shared;
@@ -50,7 +51,8 @@ pub use core::{
 };
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
-pub use events::{EngineEvent, PairingClosedCause};
+pub use events::{EngineEvent, ModeSource, PairingClosedCause};
+pub use modestore::MODE_FILE;
 #[allow(deprecated)]
 pub use pairing::PAIRING_MAX_WRONG;
 pub use pairing::{PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS, PAIRING_PENDING_TTL};
@@ -59,15 +61,15 @@ pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].
 pub use galamay_node::{
-    Access, Checkpoint, CheckpointHook, FolderContents as NodeFolderContents, JournalEntry,
-    NodeError, NodeOptions, RecoveredStep, RecoveryReport, Scope, StepStatus, TaskInfo,
-    UndoFailure, UndoReport,
+    Access, AccessAfter, Checkpoint, CheckpointHook, FolderContents as NodeFolderContents,
+    JournalEntry, NodeError, NodeOptions, RecoveredStep, RecoveryReport, RemovalChange, Scope,
+    ScopeRemoval, StepStatus, TaskInfo, UndoFailure, UndoReport,
 };
 /// Re-exports of the wire types that appear in the API: approvals and their
-/// decisions, cards and task states.
+/// decisions, the approval mode, cards and task states.
 pub use galamay_protocol::wire::{
-    Bytes32, CallPreview, Card, CardDetail, CardStatus, DecidedCall, DetailKind, Effect, EffectOp,
-    FolderContents, PathStyle, Remember, Risk, TabId, TaskState,
+    ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, DecidedCall, DetailKind,
+    Effect, EffectOp, FolderContents, PathStyle, Remember, Risk, TabId, TaskState,
 };
 
 // The node sizes every result body to the length at which section 5 cuts a

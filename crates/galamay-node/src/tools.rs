@@ -16,6 +16,14 @@ pub const TOOLS: &[&str] = &[
     "fs.delete",
 ];
 
+/// Whether `tool` only reads: `fs.list`, `fs.stat` or `fs.read`. A read
+/// that fails does not stop the calls after it in its batch; any other call
+/// that does not succeed, a change or an unknown tool, stops the changes
+/// after it (section 9).
+pub fn reads_only(tool: &str) -> bool {
+    matches!(tool, "fs.list" | "fs.stat" | "fs.read")
+}
+
 /// The old fixed number of entries per `fs.list` page. Pages are now as
 /// long as fits in [`RESULT_BODY_CHARS`]; this is no longer used and is kept
 /// only so code that names it still builds.

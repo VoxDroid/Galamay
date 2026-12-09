@@ -19,14 +19,14 @@ use std::time::Duration;
 
 use galamay_node::{
     Approval, JournalEntry, Node, NodeError, Outcome, Planned, Remember as NodeRemember, Request,
-    Status, StepStatus, UndoReport, Verdict,
+    Status, StepStatus, UndoReport, Verdict, reads_only, skipped_outcome,
 };
 use galamay_protocol::parse::{Call, ParseOutcome, parse_reply};
 use galamay_protocol::text::{format_error_message, reply_too_large_message};
 use galamay_protocol::wire::{
-    AdapterState, CallPreview, Card, CardStatus, DecidedCall, DetailKind, EngineMessage, Envelope,
-    ErrorCode, ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk,
-    TabId, TaskState, WireMessage as _, utf16_len,
+    AdapterState, ApprovalMode, CallPreview, Card, CardStatus, DecidedCall, DetailKind,
+    EngineMessage, Envelope, ErrorCode, ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize,
+    PathStyle, Remember, Risk, TabId, TaskState, WireMessage as _, utf16_len,
 };
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -37,9 +37,10 @@ use crate::config::{
     DELIVERY_TIMEOUT, MAX_FORMAT_ERRORS, MAX_GOAL_CHARS, MAX_STEPS, TAB_RETURN_TIMEOUT,
 };
 use crate::error::EngineError;
-use crate::events::EngineEvent;
+use crate::events::{EngineEvent, ModeSource};
 use crate::frames;
 use crate::mapping::{self, clip};
+use crate::modestore::ModeStore;
 use crate::secure::{new_task_id, sha256};
 use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
 
@@ -113,6 +114,8 @@ pub struct EngineStatus {
     pub open_tasks: usize,
     /// How this system writes paths, as in `welcome.path_style`.
     pub path_style: PathStyle,
+    /// The approval mode in force (section 7, "Approval modes").
+    pub mode: ApprovalMode,
 }
 
 /// How to answer an undo.
@@ -149,6 +152,17 @@ pub(crate) enum Api {
     },
     Status {
         reply: oneshot::Sender<EngineStatus>,
+    },
+    Mode {
+        reply: oneshot::Sender<ApprovalMode>,
+    },
+    SetMode {
+        mode: ApprovalMode,
+        reply: oneshot::Sender<Result<ApprovalMode, EngineError>>,
+    },
+    WouldRun {
+        mode: ApprovalMode,
+        reply: oneshot::Sender<usize>,
     },
     CloseAll {
         why: Kill,
@@ -260,6 +274,9 @@ struct BatchCall {
     refused: Option<String>,
     offered: bool,
     decision: Option<(bool, Remember)>,
+    /// The approval mode that made the decision, when the user did not; a
+    /// lowering takes it back while the batch has not started running.
+    by_mode: Option<ApprovalMode>,
     outcome: Option<Outcome>,
 }
 
@@ -354,6 +371,10 @@ pub(crate) struct Core {
     /// Section 4, "Running a call at most once": every reply handled and
     /// every call accepted, kept on disk across restarts.
     calls: CallStore,
+    /// The approval mode in force (section 7, "Approval modes").
+    mode: ApprovalMode,
+    /// Where the mode is kept across a restart.
+    modes: ModeStore,
 }
 
 impl Core {
@@ -364,6 +385,7 @@ impl Core {
         tick: Duration,
         instructions: String,
         calls: CallStore,
+        (modes, mode): (ModeStore, ApprovalMode),
     ) -> Self {
         let (job_tx, job_rx) = mpsc::unbounded_channel();
         Self {
@@ -382,6 +404,8 @@ impl Core {
             send_ids: HashMap::new(),
             instructions,
             calls,
+            mode,
+            modes,
         }
     }
 
@@ -1129,6 +1153,7 @@ impl Core {
                 preview: None,
                 refused: None,
                 offered: false,
+                by_mode: None,
                 decision: None,
                 outcome: None,
             });
@@ -1165,6 +1190,7 @@ impl Core {
     }
 
     fn on_planned(&mut self, task_id: &str, no: u64, result: Result<Vec<Planned>, String>) {
+        let mode = self.mode;
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -1192,17 +1218,24 @@ impl Core {
                 return;
             }
         };
-        let mut blocked_before = false;
+        // The first change blocked at planning: the changes after it are
+        // not offered and will be skipped; reads are not held back.
+        let mut blocked_before: Option<String> = None;
         let mut card_ids = Vec::new();
         let mut any_offered = false;
         let user_spoke = batch.user_spoke;
         for (c, p) in batch.calls.iter_mut().zip(plans) {
             let mut card_update: Option<(CardStatus, Option<String>)> = None;
-            if blocked_before {
+            let mut by_mode = false;
+            let change = !reads_only(&c.call.tool);
+            if let (Some(first), true) = (&blocked_before, change) {
                 if p.verdict == Verdict::NeedsApproval {
                     card_update = Some((
                         CardStatus::Waiting,
-                        Some("Not offered for approval: an earlier call in this batch is blocked, so this call will be skipped.".to_owned()),
+                        Some(format!(
+                            "Not offered for approval: call {} earlier in this batch is blocked, so this change will be skipped.",
+                            clip(first, 64)
+                        )),
                     ));
                 }
             } else {
@@ -1212,19 +1245,33 @@ impl Core {
                     // time the batch runs; the calls after it are skipped.
                     Verdict::Blocked => {
                         c.refused = Some(p.reason.clone());
-                        blocked_before = true;
+                        if change && blocked_before.is_none() {
+                            blocked_before = Some(c.call.id.as_str().to_owned());
+                        }
                     }
                     Verdict::NeedsApproval => match mapping::preview(&p, &c.card_id) {
                         Some(pv) => {
+                            // Section 7, "Approval modes": a call the mode
+                            // allows is decided as allowed, once, as if the
+                            // user had allowed it; it runs with every check
+                            // of an approved call.
+                            by_mode = mode_allows(mode, &pv, &p);
                             c.preview = Some(pv);
                             c.offered = true;
-                            any_offered = true;
+                            if by_mode {
+                                c.decision = Some((true, Remember::Once));
+                                c.by_mode = Some(mode);
+                            } else {
+                                any_offered = true;
+                            }
                         }
                         None => {
                             let why = "Galamay could not show this call for approval as it would run, so it was not run.".to_owned();
                             card_update = Some((CardStatus::Blocked, Some(why.clone())));
                             c.refused = Some(why);
-                            blocked_before = true;
+                            if blocked_before.is_none() {
+                                blocked_before = Some(c.call.id.as_str().to_owned());
+                            }
                         }
                     },
                     Verdict::Allowed => {}
@@ -1238,6 +1285,9 @@ impl Core {
                 task.cards.iter_mut().find(|x| x.id == card_id),
             ) {
                 mapping::apply_plan(card, plan);
+                if by_mode {
+                    mapping::allow_by_mode(card, mode);
+                }
                 if let Some((status, why)) = card_update {
                     card.status = status;
                     let kind = if status == CardStatus::Blocked {
@@ -1250,7 +1300,10 @@ impl Core {
             }
         }
         self.send_cards(task_id, &card_ids);
-        if any_offered && user_spoke {
+        // The user spoke before the batch started running (section 9, "The
+        // user speaks"): nothing of it runs, whatever the approval mode
+        // decided or left to ask.
+        if user_spoke {
             self.cancel_for_user(task_id);
             return;
         }
@@ -1283,6 +1336,7 @@ impl Core {
                 status: Status::Error,
                 body: body.clone(),
                 step: None,
+                skipped_after: None,
             };
             if let Some(card) = task.card_mut(&c.card_id) {
                 mapping::apply_outcome(card, &o);
@@ -1291,7 +1345,8 @@ impl Core {
             outcomes.push(o);
         }
         self.send_cards(task_id, &ids);
-        self.queue_send(task_id, mapping::results_text(&outcomes));
+        let text = mapping::results_text(&outcomes, self.shared.ai_home.as_deref());
+        self.queue_send(task_id, text);
     }
 
     /// The user spoke while calls waited for approval: nothing from the
@@ -1300,7 +1355,7 @@ impl Core {
         self.mark_not_run(
             task_id,
             CardStatus::Denied,
-            "Not run: your message in the chat cancelled this approval.",
+            "Not run: your message in the chat came before these calls ran, so they were cancelled.",
         );
         if let Some(t) = self.tasks.get_mut(task_id) {
             t.batch = None;
@@ -1363,7 +1418,7 @@ impl Core {
                 .find(|c| c.call.id.as_str() == d.call_id && c.offered && c.decision.is_none());
             let Some(open) = open else {
                 return Err(Undecided::not_waiting(format!(
-                    "Call `{}` is no longer waiting for a decision; nothing was decided.",
+                    "Call `{}` is no longer waiting for a decision (it was answered already, in the Galamay app or by the approval mode); nothing was decided.",
                     quoted(&d.call_id, 40)
                 )));
             };
@@ -1371,7 +1426,9 @@ impl Core {
             if offered.map(|p| p.preview) != Some(d.preview) && mismatch.is_none() {
                 mismatch = Some(d.call_id.clone());
             }
-            if offered.is_some_and(|p| p.risk != Risk::Write) && not_creating.is_none() {
+            let asks_every_time = offered.is_some_and(|p| p.risk != Risk::Write)
+                || open.plan.as_ref().is_some_and(|p| p.moves_folder);
+            if asks_every_time && not_creating.is_none() {
                 not_creating = Some(d.call_id.clone());
             }
         }
@@ -1388,7 +1445,7 @@ impl Core {
         let remember = if allow { remember } else { Remember::Once };
         if let (Remember::Task, Some(call_id)) = (remember, not_creating) {
             return Err(Undecided::bad(format!(
-                "Call `{}` deletes or replaces something, which needs an answer every time, so it cannot be allowed for the rest of the task; nothing was decided.",
+                "Call `{}` deletes or replaces something, or moves a whole folder, which needs an answer every time, so it cannot be allowed for the rest of the task; nothing was decided.",
                 quoted(&call_id, 40)
             )));
         }
@@ -1399,10 +1456,6 @@ impl Core {
                 ids.push(c.card_id.clone());
             }
         }
-        let all_decided = batch
-            .calls
-            .iter()
-            .all(|c| !c.offered || c.decision.is_some());
         for id in &ids {
             if let Some(card) = task.card_mut(id) {
                 if allow {
@@ -1414,7 +1467,20 @@ impl Core {
                 }
             }
         }
-        self.send_cards(task_id, &ids);
+        self.after_decisions(task_id, &ids);
+        Ok(())
+    }
+
+    /// After calls of an open approval were decided: their cards go out,
+    /// then either the batch runs (every call decided) or both surfaces
+    /// learn which calls still wait (section 9, "Approval").
+    fn after_decisions(&mut self, task_id: &str, ids: &[String]) {
+        let all_decided = self
+            .tasks
+            .get(task_id)
+            .and_then(|t| t.batch.as_ref())
+            .is_some_and(|b| b.calls.iter().all(|c| !c.offered || c.decision.is_some()));
+        self.send_cards(task_id, ids);
         if all_decided {
             self.set_state(task_id, TaskState::Running, None);
             self.start_run(task_id);
@@ -1422,7 +1488,195 @@ impl Core {
             // Whichever surface decided, the other learns what is left.
             self.send_approval(task_id);
         }
+    }
+
+    /// Changes the approval mode (section 7, "Approval modes"). `re` is the
+    /// extension's `set_mode` being answered, if any. Who may change it to
+    /// what is checked by the caller.
+    ///
+    /// The change is one message to the core, as a decision is, so each
+    /// call is decided by exactly one of them, whichever came first: a
+    /// raise decides as allowed only the calls still waiting, and a call it
+    /// decided can no longer be decided by the user (`not_waiting`). A
+    /// lowering takes back the mode's own decisions in batches that have not
+    /// started running ([`Core::take_back_by_mode`]); the user's decisions
+    /// and calls already running stay as they are.
+    fn set_mode(
+        &mut self,
+        mode: ApprovalMode,
+        by: ModeSource,
+        re: Option<&MessageId>,
+    ) -> Result<(), EngineError> {
+        let previous = self.mode;
+        let by_app = by == ModeSource::App;
+        if mode == previous {
+            // Nothing changes, but a record that does not say what this
+            // choice keeps (one that was unusable at start, say) is written
+            // now, so its warning does not come back at every start.
+            if let Err(why) = self.modes.store(mode, by_app) {
+                self.shared.emit(EngineEvent::Warning {
+                    message: format!(
+                        "The approval mode is {}, but it could not be saved ({why}). After a restart Galamay starts in Manual.",
+                        mode.label()
+                    ),
+                });
+            }
+            if let Some(re) = re {
+                let _ = self.send(EngineMessage::Mode {
+                    re: Some(re.clone()),
+                    mode,
+                });
+            }
+            return Ok(());
+        }
+        let mut note = None;
+        if let Err(why) = self.modes.store(mode, by_app) {
+            if mode > previous {
+                return Err(EngineError::Refused(format!(
+                    "The approval mode could not be saved ({why}), so it was not changed; it is still {}.",
+                    previous.label()
+                )));
+            }
+            // A lower mode only asks more, so it takes effect anyway; a
+            // restart must not come back in the higher mode.
+            note = Some(match self.modes.forget() {
+                Ok(()) => format!(
+                    "The approval mode is now {}, but it could not be saved ({why}). After a restart Galamay starts in Manual.",
+                    mode.label()
+                ),
+                Err(e) => format!(
+                    "The approval mode is now {}, but it could not be saved ({why}), and the old record could not be removed ({e}). After a restart Galamay may start in {}; check the mode then.",
+                    mode.label(),
+                    self.modes
+                        .on_restart()
+                        .map_or("another mode", ApprovalMode::label)
+                ),
+            });
+        }
+        self.mode = mode;
+        self.shared
+            .emit(EngineEvent::ModeChanged { mode, previous, by });
+        if let Some(message) = note {
+            self.shared.emit(EngineEvent::Warning { message });
+        }
+        let _ = self.send(EngineMessage::Mode {
+            re: re.cloned(),
+            mode,
+        });
+        if mode > previous {
+            self.allow_waiting_by_mode();
+        } else {
+            self.take_back_by_mode();
+        }
         Ok(())
+    }
+
+    /// After the mode was lowered: in each batch still waiting for
+    /// approval, a call the old mode decided is decided again under the new
+    /// one. One the new mode still allows stays allowed and its card names
+    /// the new mode; any other is offered again: its card goes back to
+    /// `needs_approval` without `allowed_by_mode`, then the approval is sent
+    /// again with it (section 7, "Approval modes"). A batch that started
+    /// running is not touched.
+    fn take_back_by_mode(&mut self) {
+        let mode = self.mode;
+        for task_id in self.approving_tasks() {
+            let Some(task) = self.tasks.get_mut(&task_id) else {
+                continue;
+            };
+            let Some(batch) = task.batch.as_mut() else {
+                continue;
+            };
+            let mut back = Vec::new();
+            let mut kept = Vec::new();
+            for c in batch.calls.iter_mut().filter(|c| c.by_mode.is_some()) {
+                let still = match (&c.preview, &c.plan) {
+                    (Some(pv), Some(p)) => mode_allows(mode, pv, p),
+                    _ => false,
+                };
+                if still {
+                    c.by_mode = Some(mode);
+                    kept.push(c.card_id.clone());
+                } else {
+                    c.decision = None;
+                    c.by_mode = None;
+                    if let Some(p) = &c.plan {
+                        back.push((c.card_id.clone(), p.clone()));
+                    }
+                }
+            }
+            for id in &kept {
+                if let Some(card) = task.card_mut(id) {
+                    mapping::allow_by_mode(card, mode);
+                }
+            }
+            for (id, plan) in &back {
+                if let Some(card) = task.card_mut(id) {
+                    mapping::apply_plan(card, plan);
+                    card.allowed_by_mode = None;
+                }
+            }
+            let ids: Vec<String> = back.iter().map(|(id, _)| id.clone()).chain(kept).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            self.send_cards(&task_id, &ids);
+            if !back.is_empty() {
+                self.send_approval(&task_id);
+            }
+        }
+    }
+
+    /// The tasks with an approval open, in id order.
+    fn approving_tasks(&self) -> Vec<String> {
+        let mut waiting: Vec<String> = self
+            .tasks
+            .values()
+            .filter(|t| !t.ended() && t.phase == Phase::Approving)
+            .map(|t| t.id.clone())
+            .collect();
+        waiting.sort();
+        waiting
+    }
+
+    /// How many calls waiting for approval now `mode` would let run without
+    /// asking: what a raise to it would decide. Changes nothing; the answer
+    /// can be out of date a moment later, and nothing relies on it.
+    fn would_run(&self, mode: ApprovalMode) -> usize {
+        self.approving_tasks()
+            .iter()
+            .filter_map(|id| self.tasks.get(id)?.batch.as_ref())
+            .map(|b| b.calls.iter().filter(|c| mode_decides(mode, c)).count())
+            .sum()
+    }
+
+    /// After the mode was raised: each call still waiting that the new mode
+    /// allows is decided as allowed, once, as if the user had allowed it.
+    fn allow_waiting_by_mode(&mut self) {
+        let mode = self.mode;
+        for task_id in self.approving_tasks() {
+            let Some(task) = self.tasks.get_mut(&task_id) else {
+                continue;
+            };
+            let Some(batch) = task.batch.as_mut() else {
+                continue;
+            };
+            let mut ids = Vec::new();
+            for c in batch.calls.iter_mut().filter(|c| mode_decides(mode, c)) {
+                c.decision = Some((true, Remember::Once));
+                c.by_mode = Some(mode);
+                ids.push(c.card_id.clone());
+            }
+            if ids.is_empty() {
+                continue;
+            }
+            for id in &ids {
+                if let Some(card) = task.card_mut(id) {
+                    mapping::allow_by_mode(card, mode);
+                }
+            }
+            self.after_decisions(&task_id, &ids);
+        }
     }
 
     fn start_run(&mut self, task_id: &str) {
@@ -1455,6 +1709,7 @@ impl Core {
                         Remember::Once => NodeRemember::Once,
                         Remember::Task => NodeRemember::Task,
                     },
+                    mode: c.by_mode.map(|m| m.as_str().to_owned()),
                 })
             })
             .collect();
@@ -1561,7 +1816,8 @@ impl Core {
         if task.steps >= MAX_STEPS {
             task.pause_after_send = Some(STEP_LIMIT_REASON.to_owned());
         }
-        self.queue_send(task_id, mapping::results_text(&outcomes));
+        let text = mapping::results_text(&outcomes, self.shared.ai_home.as_deref());
+        self.queue_send(task_id, text);
     }
 
     fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String) {
@@ -1682,7 +1938,11 @@ impl Core {
             listed.push((id, tab, state, reason));
         }
         let count = listed.len() as u64;
-        let mut out = Vec::new();
+        // The mode first, so the approvals that follow are read with it.
+        let mut out = vec![EngineMessage::Mode {
+            re: None,
+            mode: self.mode,
+        }];
         for (id, tab, state, reason) in listed {
             out.push(EngineMessage::TaskState {
                 tab,
@@ -1993,6 +2253,20 @@ impl Core {
                 };
                 self.start_undo(task, step, UndoReply::Wire(re));
             }
+            ExtensionMessage::SetMode { mode } => {
+                // The extension may only lower the mode (section 7,
+                // "Approval modes"); asking for the mode in force is
+                // answered with it.
+                if mode > self.mode {
+                    let message = format!(
+                        "Only the Galamay app can raise the approval mode; the extension can only lower it toward Manual. The mode is still {}.",
+                        self.mode.label()
+                    );
+                    self.reply_error(&re, ErrorCode::ModeRefused, message);
+                } else if let Err(e) = self.set_mode(mode, ModeSource::Extension, Some(&re)) {
+                    self.reply_error(&re, ErrorCode::Internal, e.to_string());
+                }
+            }
             // Answered by the connection itself.
             ExtensionMessage::Pair { .. }
             | ExtensionMessage::PairShare { .. }
@@ -2080,7 +2354,18 @@ impl Core {
                     pairing_open,
                     open_tasks: self.tasks.values().filter(|t| !t.ended()).count(),
                     path_style: PathStyle::native(),
+                    mode: self.mode,
                 });
+            }
+            Api::Mode { reply } => {
+                let _ = reply.send(self.mode);
+            }
+            Api::WouldRun { mode, reply } => {
+                let _ = reply.send(self.would_run(mode));
+            }
+            Api::SetMode { mode, reply } => {
+                let r = self.set_mode(mode, ModeSource::App, None);
+                let _ = reply.send(r.map(|()| self.mode));
             }
             Api::CloseAll { why, reply } => {
                 self.shared.conns().kill_all(why);
@@ -2149,6 +2434,36 @@ impl Core {
             self.send_failed(&id, "no delivery answer within 30 seconds");
         }
     }
+}
+
+/// Whether raising the mode to `mode` decides `c` as allowed: a call offered
+/// for approval, not decided and not refused, whose preview's risk and
+/// plan's taint the mode allows. The raise and [`Core::would_run`] both use
+/// it, so the count the app shows is what a raise does.
+fn mode_decides(mode: ApprovalMode, c: &BatchCall) -> bool {
+    if !c.offered || c.decision.is_some() || c.refused.is_some() {
+        return false;
+    }
+    match (&c.preview, &c.plan) {
+        (Some(pv), Some(p)) => mode_allows(mode, pv, p),
+        _ => false,
+    }
+}
+
+/// Whether `mode` lets a call that needs approval go ahead without asking
+/// (section 7, "Approval modes"): by its preview's risk and its plan's
+/// taint, where moving a whole folder counts as a delete, and where, in a
+/// tainted task, only Bypass lets a change into an auto-run place go ahead.
+fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> bool {
+    if plan.tainted && plan.auto_run.is_some() && mode != ApprovalMode::Bypass {
+        return false;
+    }
+    let risk = if plan.moves_folder {
+        Risk::Delete
+    } else {
+        preview.risk
+    };
+    mode.allows(risk, plan.tainted)
 }
 
 fn request_of(call: &Call) -> Request {
@@ -2260,13 +2575,15 @@ fn error_outcome(req: &Request, body: String) -> Outcome {
         status: Status::Error,
         body,
         step: None,
+        skipped_after: None,
     }
 }
 
 /// Runs a batch on a blocking thread, one group of calls at a time (see
 /// [`run_groups`]). Before each group the stop flag is checked: a stop lets
 /// the running call finish and starts no further call. After a call that did
-/// not succeed, the rest are skipped (section 9).
+/// not succeed, the changes after it are skipped and the reads still run
+/// (section 9).
 #[allow(clippy::too_many_arguments)]
 fn run_batch(
     node: &Node,
@@ -2278,6 +2595,8 @@ fn run_batch(
     stop: &AtomicBool,
     tx: &mpsc::UnboundedSender<JobMsg>,
 ) {
+    // The first change of the batch that did not succeed: the changes after
+    // it are skipped; reads still run (section 9).
     let mut failed: Option<String> = None;
     let finish = |index: usize, outcome: Outcome| {
         let _ = tx.send(JobMsg::CallFinished {
@@ -2294,67 +2613,78 @@ fn run_batch(
         let Some((first, _)) = items.get(group.start) else {
             return;
         };
-        if let Some(id) = &failed {
-            for index in group.clone() {
-                let Some((req, _)) = items.get(index) else {
-                    continue;
-                };
-                finish(
-                    index,
-                    Outcome {
-                        call_id: req.id.clone(),
-                        tool: req.tool.clone(),
-                        status: Status::Skipped,
-                        body: format!("Not run, because call {id} did not succeed."),
-                        step: None,
-                    },
-                );
+        if let Some(why) = &items[group.start].1 {
+            let change = !reads_only(&first.tool);
+            match (&failed, change) {
+                (Some(id), true) => finish(group.start, skipped_outcome(first, id)),
+                _ => {
+                    if change {
+                        failed = Some(first.id.clone());
+                    }
+                    finish(
+                        group.start,
+                        Outcome {
+                            call_id: first.id.clone(),
+                            tool: first.tool.clone(),
+                            status: Status::Blocked,
+                            body: why.clone(),
+                            step: None,
+                            skipped_after: None,
+                        },
+                    );
+                }
             }
             continue;
         }
-        if let Some(why) = &items[group.start].1 {
-            failed = Some(first.id.clone());
-            finish(
-                group.start,
-                Outcome {
-                    call_id: first.id.clone(),
-                    tool: first.tool.clone(),
-                    status: Status::Blocked,
-                    body: why.clone(),
-                    step: None,
-                },
-            );
-            continue;
-        }
-        let requests: Vec<Request> = items[group.clone()]
-            .iter()
-            .map(|(r, _)| r.clone())
+        // After a failed change, only the reads of a group run.
+        let runs: Vec<usize> = group
+            .clone()
+            .filter(|&i| failed.is_none() || items.get(i).is_some_and(|(r, _)| reads_only(&r.tool)))
             .collect();
-        for index in group.clone() {
+        let requests: Vec<Request> = runs
+            .iter()
+            .filter_map(|&i| items.get(i).map(|(r, _)| r.clone()))
+            .collect();
+        for &index in &runs {
             let _ = tx.send(JobMsg::CallStarted {
                 task: task.to_owned(),
                 batch: no,
                 index,
             });
         }
-        let outcomes: Vec<Outcome> = match node.execute(task, &requests, approvals) {
-            Ok(v) if v.len() == requests.len() => v,
-            Ok(_) => requests
-                .iter()
-                .map(|r| {
-                    error_outcome(
-                        r,
-                        "Nothing was run: the node gave no result for this call.".into(),
-                    )
-                })
-                .collect(),
-            Err(e) => requests
-                .iter()
-                .map(|r| error_outcome(r, format!("Nothing was run: {e}")))
-                .collect(),
+        let outcomes: Vec<Outcome> = if requests.is_empty() {
+            Vec::new()
+        } else {
+            match node.execute(task, &requests, approvals) {
+                Ok(v) if v.len() == requests.len() => v,
+                Ok(_) => requests
+                    .iter()
+                    .map(|r| {
+                        error_outcome(
+                            r,
+                            "Nothing was run: the node gave no result for this call.".into(),
+                        )
+                    })
+                    .collect(),
+                Err(e) => requests
+                    .iter()
+                    .map(|r| error_outcome(r, format!("Nothing was run: {e}")))
+                    .collect(),
+            }
         };
-        for (index, outcome) in group.clone().zip(outcomes) {
-            if outcome.status != Status::Ok && failed.is_none() {
+        let mut ran = runs.iter().copied().zip(outcomes).peekable();
+        for index in group.clone() {
+            let Some((req, _)) = items.get(index) else {
+                continue;
+            };
+            let outcome = match ran.next_if(|(i, _)| *i == index) {
+                Some((_, o)) => o,
+                None => match &failed {
+                    Some(id) => skipped_outcome(req, id),
+                    None => error_outcome(req, "Nothing was run.".into()),
+                },
+            };
+            if outcome.status != Status::Ok && !reads_only(&outcome.tool) && failed.is_none() {
                 failed = Some(outcome.call_id.clone());
             }
             finish(index, outcome);
@@ -2385,6 +2715,9 @@ mod tests {
                 })
                 .collect(),
             contents: None,
+            tainted: false,
+            moves_folder: false,
+            auto_run: None,
         }
     }
 

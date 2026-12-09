@@ -8,7 +8,7 @@ use galamay_protocol::auth;
 use galamay_protocol::parse::Call;
 use galamay_protocol::text::{ResultStatus, ToolResult, results_message};
 use galamay_protocol::wire::{
-    Bytes32, CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp,
+    ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp,
     FolderContents, MAX_CARD_PATH_CHARS, MAX_CARD_PATHS, Risk,
 };
 
@@ -201,6 +201,8 @@ pub(crate) fn new_card(id: String, call: &Call) -> Card {
         paths: None,
         detail: None,
         raw: Some(raw(call)),
+        allowed_by_mode: None,
+        skipped_after: None,
     }
 }
 
@@ -238,9 +240,25 @@ pub(crate) fn apply_plan(card: &mut Card, p: &Planned) {
     };
 }
 
+/// Marks a card whose call the approval mode allowed without asking
+/// (section 7, "Approval modes"). The card keeps `allowed_by_mode` whatever
+/// happens to the call later.
+pub(crate) fn allow_by_mode(card: &mut Card, mode: ApprovalMode) {
+    card.status = CardStatus::Waiting;
+    card.detail = text_detail(
+        DetailKind::Text,
+        &format!(
+            "Allowed without asking: the approval mode is {}.",
+            mode.label()
+        ),
+    );
+    card.allowed_by_mode = Some(mode);
+}
+
 /// Updates a card with a call's outcome.
 pub(crate) fn apply_outcome(card: &mut Card, o: &Outcome) {
     card.status = outcome_status(o.status);
+    card.skipped_after = o.skipped_after.clone();
     let kind = if o.status == Status::Ok {
         DetailKind::Text
     } else {
@@ -250,14 +268,28 @@ pub(crate) fn apply_outcome(card: &mut Card, o: &Outcome) {
 }
 
 /// The results message of section 5 for a batch.
-pub(crate) fn results_text(outcomes: &[Outcome]) -> String {
+/// `home`: the home folder to write as `~` in the bodies, if any.
+pub(crate) fn results_text(outcomes: &[Outcome], home: Option<&std::path::Path>) -> String {
+    let bodies: Vec<std::borrow::Cow<'_, str>> = outcomes
+        .iter()
+        .map(|o| match home {
+            Some(h) => std::borrow::Cow::Owned(galamay_node::result_body_for_ai(
+                &o.tool,
+                o.status == Status::Ok,
+                &o.body,
+                h,
+            )),
+            None => std::borrow::Cow::Borrowed(o.body.as_str()),
+        })
+        .collect();
     let blocks: Vec<ToolResult<'_>> = outcomes
         .iter()
-        .map(|o| ToolResult {
+        .zip(&bodies)
+        .map(|(o, body)| ToolResult {
             id: &o.call_id,
             tool: &o.tool,
             status: result_status(o.status),
-            body: &o.body,
+            body,
             more_hint: None,
         })
         .collect();
@@ -280,6 +312,9 @@ mod tests {
             summary: "Move a to b".into(),
             effects,
             contents: None,
+            tainted: false,
+            moves_folder: false,
+            auto_run: None,
         }
     }
 
@@ -520,6 +555,7 @@ mod tests {
                 status: Status::Error,
                 body: "e".repeat(100_000),
                 step: None,
+                skipped_after: None,
             },
         );
         let d = card.detail.unwrap();
