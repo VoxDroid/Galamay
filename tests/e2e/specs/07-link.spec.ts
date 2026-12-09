@@ -41,7 +41,8 @@ async function engineKey(h: Harness): Promise<Buffer> {
   return Buffer.from(rec.link_key as string, 'hex');
 }
 
-const HELLO_KEYS = ['ext_version', 'id', 'nonce', 'type', 'v'];
+// `client` names the browser, its major version and the platform: nothing a program on this computer cannot see.
+const HELLO_KEYS = ['client', 'ext_version', 'id', 'nonce', 'type', 'v'];
 
 /** What the extension tells the user (section 2, "If no port pairs" and "Why pairing is closed"). */
 const WORDS = {
@@ -419,7 +420,7 @@ for (const version of [1, 2] as const) {
     const key = await h.extLinkKey();
     expect(key).toMatch(/^[0-9a-f]{64}$/);
     const rec = await h.enginePairing();
-    expect(Object.keys(rec).sort()).toEqual(['link_key', 'origin', 'version']);
+    expect(Object.keys(rec).sort()).toEqual(['details', 'link_key', 'origin', 'version']);
     expect(rec).toMatchObject({ version: 3, origin, link_key: key });
     expect((await h.extLocal())['galamay.pairing']).toEqual({ version: 3, link_key: key });
     const stored = JSON.stringify(await h.extLocal()) + (await readFile(path.join(h.dataDir, 'pairing.json'), 'utf8'));
@@ -707,7 +708,7 @@ test('a program posing as the engine on an earlier port gets one guess at the co
   expect(r).toMatchObject({ ok: true });
   await h.waitConnected();
   const key = (await h.extLinkKey())!;
-  expect((await h.enginePairing())).toEqual({ version: 3, origin, link_key: key });
+  expect((await h.enginePairing())).toEqual({ version: 3, origin, link_key: key, details: expect.any(Object) });
   expect((await h.extLocal())['galamay.pairing']).toEqual({ version: 3, link_key: key });
   // The program ran one exchange with the extension, to the tag, and no further.
   expect(fake.exchanges).toHaveLength(1);
@@ -781,7 +782,7 @@ for (const relayOrigin of ['the extension origin', 'another origin'] as const) {
     expect(relayed.generator.equals(new Cpace('engine', { code, origin: upOrigin, port: high!, ne, ng }).generator)).toBe(false);
     // The pairing is the extension's own, made directly with the engine.
     const key = (await h.extLinkKey())!;
-    expect(await h.enginePairing()).toEqual({ version: 3, origin, link_key: key });
+    expect(await h.enginePairing()).toEqual({ version: 3, origin, link_key: key, details: expect.any(Object) });
     expect(h.engine.events((e) => e.event === 'paired', since).map((e) => e.origin)).toEqual([origin]);
     await expect.poll(() => closedCauses(h, since), { timeout: 5_000 }).toEqual(['paired']);
   });
@@ -1278,7 +1279,7 @@ test('a flood that keeps the extension from the real engine while a program wait
   if (last.ok) {
     // Paired with the real engine; whatever the program got is useless.
     const key = (await h.extLinkKey())!;
-    expect(await h.enginePairing()).toEqual({ version: 3, origin, link_key: key });
+    expect(await h.enginePairing()).toEqual({ version: 3, origin, link_key: key, details: expect.any(Object) });
     for (const x of fake.exchanges) expect(x.keys!.linkKey.toString('hex')).not.toBe(key);
     for (const x of fake.exchanges) expect(await sessionWith(real!, origin, x.keys!.linkKey)).toEqual({ engineProofRight: false, answer: 'error unauthorized' });
     expect(closedCauses(h, since)).toEqual([...tries.slice(1).map(() => 'replaced'), 'paired']);
@@ -1311,7 +1312,7 @@ test('a flood that keeps the extension from the real engine while a program wait
     expect(await pairTry(page, await h.engine.pairingCode())).toMatchObject({ ok: true });
     await h.waitConnected();
     const key = (await h.extLinkKey())!;
-    expect(await h.enginePairing()).toEqual({ version: 3, origin, link_key: key });
+    expect(await h.enginePairing()).toEqual({ version: 3, origin, link_key: key, details: expect.any(Object) });
     for (const x of fake.exchanges) expect(x.keys!.linkKey.toString('hex')).not.toBe(key);
   }
 });
@@ -1323,11 +1324,16 @@ test('after pairing, the extension stores only its version 3 link key and the en
   expect(Object.keys(local).filter((k) => /token/i.test(k))).toEqual([]);
   expect(local['galamay.pairing']).toEqual({ version: 3, link_key: expect.stringMatching(/^[0-9a-f]{64}$/) });
   const rec = await g.enginePairing();
-  expect(rec).toEqual({ version: 3, origin: `chrome-extension://${g.extensionId}`, link_key: local['galamay.pairing'].link_key });
+  // Beside the key and the origin the engine keeps what the pairing screen shows: the browser's name and
+  // version, the extension's version, when it was paired and when it last connected. No other secret.
+  expect(Object.keys(rec).sort()).toEqual(['details', 'link_key', 'origin', 'version']);
+  expect(rec).toMatchObject({ version: 3, origin: `chrome-extension://${g.extensionId}`, link_key: local['galamay.pairing'].link_key });
+  expect(JSON.stringify(rec.details)).not.toContain(rec.link_key);
   // The session works from that key alone.
   const ws = await openSession(g.engine.port, `chrome-extension://${g.extensionId}`, Buffer.from(rec.link_key, 'hex'));
   // Right after welcome the engine names the approval mode, then its view of the tasks; it has none yet.
   expect(await ws.next()).toMatchObject({ v: 3, type: 'mode', mode: expect.stringMatching(/^(manual|accept_edits|auto|bypass)$/) });
+  expect(await ws.next()).toMatchObject({ v: 3, type: 'settings' });
   expect(await ws.next()).toMatchObject({ v: 3, type: 'synced', tasks: 0 });
   ws.close();
   await g.waitConnected(60_000);

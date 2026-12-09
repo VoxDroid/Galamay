@@ -25,7 +25,7 @@ test.describe('pairing', () => {
     expect(confirm.confirm).toMatch(/^[A-Za-z0-9_-]{86}$/);
     expect(engine.pairLog).toEqual(['share: taken', 'confirm: right']);
     const hello = await engine.waitFor('hello');
-    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
+    expect(Object.keys(hello).sort()).toEqual(['client', 'ext_version', 'id', 'nonce', 'type', 'v']);
     expect(hello.ext_version).toBe('0.1.0');
     await engine.waitSession();
     // The session exchange on the same connection confirmed the pending key: the code ended as paired.
