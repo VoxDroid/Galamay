@@ -1,0 +1,166 @@
+# Roadmap
+
+The single list of what is being built, what comes next and what waits. It is updated whenever an item
+starts, lands or changes place.
+
+Status words: `now` (being built), `next` (ordered, not started), `later` (agreed, no order yet),
+`optional` (may never ship in the main app), `done`.
+
+Order of work: A, B, then C to I in the order written, J, K. Items inside a group are in build order.
+
+## A. Fixes from live use
+
+| Item | Status |
+| --- | --- |
+| Gemini: results are typed but not sent | now |
+| Grok: the first message of a new chat is not collapsed | now |
+| A message sent while a call runs pauses the task | now |
+| Live line on the page, the chip and the side panel; a paused task says why | now |
+| Stop one long call without ending the task | now |
+| Progress reported by tool servers is shown | now |
+| Tool servers and commands start without a console window | now |
+| Site name and chat title in Status, Approvals, History and Processes; History filter by site | now |
+| Pairing screen: the browser, its version, pairing and connection times, a name given by the user | now |
+| The AI's task list shown per chat | now |
+| Tool servers: one-choice buttons, clearer message when the program is not a full path | now |
+| Processes: "stops in" wording for a running time limit | now |
+
+## B. To confirm on real sites
+
+| Item | Status |
+| --- | --- |
+| A command, a background server, stop and time limit | next |
+| Blender through a tool server: a render and an image result | next |
+| Attachments on each supported site | next |
+| Chat title trimming on Claude, Mistral and AI Studio | next |
+| Two chats on two sites at once | next |
+
+## C. File tools
+
+| Item | Status |
+| --- | --- |
+| Guard: refuse an edit when the file changed since the AI read it | next |
+| Guard: two chats changing the same file | next |
+| Read images and PDFs | next |
+| The AI attaches a file to the chat | next |
+| Long results as an attached file (setting, off by default) | next |
+| Folder notes shown at the start of a new chat | next |
+| Edit by unified diff patch | later |
+| Watch a file or folder for changes | later |
+| Notebook editing | later |
+
+## D. Commands and processes
+
+| Item | Status |
+| --- | --- |
+| Auto mode allow-list by program and arguments | next |
+| Restart a process | next |
+| Command risk classes: safe, caution, dangerous | next |
+| List and stop by port | next |
+| Input typed into a running process | later |
+| Terminal sessions that keep their state | later |
+| Shell choice | later |
+
+## E. Control and safety
+
+| Item | Status |
+| --- | --- |
+| Browser details sent only after the connection is proven | next |
+| Secret masking in results | next |
+| Per-site result size | next |
+| Access level per chat: read only, read and write, full | next |
+| Plan mode | next |
+| Tool picker per chat | later |
+| Lockout after repeated wrong pairing codes | later |
+
+## F. Other tools
+
+| Item | Status |
+| --- | --- |
+| Web fetch and HTTP requests, local addresses guarded | next |
+| Web search | later |
+| Screenshot of the screen or a window | later |
+| System information | later |
+| SQLite read-only queries | later |
+| Clipboard read and write, asks every time | later |
+| Batch script tool | later |
+| User-defined script tools, locked until approved | later |
+| Code intelligence (symbol navigation) | later |
+| Attach open tabs or a page capture to the chat | later |
+| Scheduled runs | later |
+| Browser automation and DevTools (own switch, off by default) | later |
+| Desktop control with screen reading (own switch, off by default) | later |
+
+## G. Tool servers
+
+| Item | Status |
+| --- | --- |
+| Allow, ask or block per server | next |
+| Resources and prompts | later |
+| SSE transport | later |
+| OAuth sign-in to remote servers | later |
+| WebSocket transport | later |
+| Galamay's tools offered as a tool server to other clients | later |
+
+## H. Working style
+
+| Item | Status |
+| --- | --- |
+| Project instruction files | next |
+| Skills | next |
+| Editable instructions and a prompt library | later |
+| Slash shortcuts | later |
+| Resume a task; hand a long chat off to a new one | later |
+| Modes or personas | later |
+| Hooks: the user's own script before or after a tool | later |
+| Git worktree per task | later |
+| A second chat given part of the work | later |
+| Model switch awareness | later |
+
+## I. Sites and reach
+
+| Item | Status |
+| --- | --- |
+| Firefox build | next |
+| Site-change detection and a health check | next |
+| Reliable work in a background tab | next |
+| Qwen, Z.ai, Perplexity | later |
+| Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
+| Add or fix a site without a new release | later |
+| Public compatibility table | later |
+| Other languages | later |
+
+## J. Unattended work
+
+| Item | Status |
+| --- | --- |
+| "Tell the AI" button on a running process | later |
+| Updates while the user is away: off by default, switched on only in the app, capped, never in Bypass | later |
+
+## K. Polish and release
+
+| Item | Status |
+| --- | --- |
+| Protocol document brought up to date with the newest fields | next |
+| Licence review of third-party libraries | later |
+| Installer and a first-run self-check | later |
+| Version check from release tags, then a signed updater | later |
+| Comparison document checked and published | later |
+| CI on every push, when the repository is public | later |
+| macOS and Linux builds | later |
+| `npx` install route | later |
+| Chrome Web Store and Firefox add-on listing, code signing (the only items with a fee) | later |
+
+## Optional, outside the main app
+
+| Item | Status |
+| --- | --- |
+| Remote access from a phone or a hosted chat. It would open the computer to the internet, which the main app never does. If built, it is a separate module the user installs on purpose. | optional |
+
+## Done
+
+Approval modes; folder grants, journal and undo; file tools (list, read, find, search, tree, count, hash,
+edit, write, append, replace, diff, restore, copy, move, delete, zip, unzip); commands and background
+processes with logs, time limits and a Processes screen; tool servers over stdio and streamable HTTP with
+per-tool switches; git status, diff, log and commit; task lists; folder notes; content shown in approvals;
+attachments from results; About and Help; pacing per site; ten supported sites.
