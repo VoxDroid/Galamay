@@ -1230,6 +1230,7 @@ name = "galamay-node"
 version = "0.1.0"
 dependencies = [
  "file-id",
+ "galamay-protocol",
  "proptest",
  "rusqlite",
  "serde",

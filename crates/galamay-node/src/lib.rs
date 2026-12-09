@@ -30,6 +30,7 @@
 mod db;
 mod durable;
 mod error;
+mod find;
 mod hash;
 mod node;
 mod ops;

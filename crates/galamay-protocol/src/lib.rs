@@ -19,6 +19,7 @@
 pub mod auth;
 pub mod parse;
 pub mod text;
+pub mod tools;
 pub mod wire;
 
 pub use parse::{Call, CallBatch, CallId, Malformed, ParseOutcome, parse_reply};

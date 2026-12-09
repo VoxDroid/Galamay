@@ -9,6 +9,8 @@ pub const TOOLS: &[&str] = &[
     "fs.list",
     "fs.stat",
     "fs.read",
+    "fs.find",
+    "fs.search",
     "fs.mkdir",
     "fs.write",
     "fs.copy",
@@ -16,12 +18,18 @@ pub const TOOLS: &[&str] = &[
     "fs.delete",
 ];
 
-/// Whether `tool` only reads: `fs.list`, `fs.stat` or `fs.read`. A read
-/// that fails does not stop the calls after it in its batch; any other call
-/// that does not succeed, a change or an unknown tool, stops the changes
-/// after it (section 9).
+/// Whether `tool` only reads, by the tool registry
+/// ([`galamay_protocol::tools`]). A read that fails does not stop the calls
+/// after it in its batch; any other call that does not succeed, a change or
+/// an unknown tool, stops the changes after it (section 9).
 pub fn reads_only(tool: &str) -> bool {
-    matches!(tool, "fs.list" | "fs.stat" | "fs.read")
+    galamay_protocol::tools::reads_only(tool)
+}
+
+/// Whether an allowed call of `tool` can bring content to the AI, so the
+/// calls after it in a batch are planned as tainted (section 7 item 8).
+pub(crate) fn taints(tool: &str) -> bool {
+    galamay_protocol::tools::tool_def(tool).is_some_and(|d| d.taints)
 }
 
 /// The old fixed number of entries per `fs.list` page. Pages are now as
@@ -58,6 +66,17 @@ pub const READ_DEFAULT: u64 = 6_000;
 pub const READ_MAX: u64 = 6_000;
 /// Largest `offset` accepted for `fs.read`.
 const OFFSET_MAX: u64 = i64::MAX as u64;
+/// Default `lines` for `fs.read` by lines.
+pub const READ_LINES_DEFAULT: u64 = 400;
+/// Largest `lines` for `fs.read` by lines.
+pub const READ_LINES_MAX: u64 = 2_000;
+/// Default `depth` for `fs.find` and `fs.search`.
+pub const FIND_DEPTH_DEFAULT: u64 = 8;
+/// Largest `depth` for `fs.find` and `fs.search`.
+pub const FIND_DEPTH_MAX: u64 = 32;
+/// Longest `pattern` of `fs.find` and `fs.search`, and longest `text` of
+/// `fs.search`, in characters.
+pub const FIND_TEXT_MAX: usize = 200;
 /// Largest `content` for `fs.write`, in bytes.
 pub const WRITE_MAX: usize = 10 * 1024 * 1024;
 /// The answer to an `fs.list` call that still passes `page`. Pages counted
@@ -80,6 +99,27 @@ pub(crate) enum ToolCall {
         path: String,
         offset: u64,
         max_bytes: u64,
+    },
+    ReadLines {
+        path: String,
+        /// The first line to return, from 1.
+        line: u64,
+        lines: u64,
+    },
+    Find {
+        path: String,
+        pattern: Option<String>,
+        depth: u64,
+        offset: u64,
+        all: bool,
+    },
+    Search {
+        path: String,
+        text: String,
+        pattern: Option<String>,
+        ignore_case: bool,
+        depth: u64,
+        offset: u64,
     },
     Mkdir {
         path: String,
@@ -137,6 +177,32 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// Optional text of 1 to `max` characters with no control characters.
+    fn opt_text(&self, key: &str, max: usize) -> Result<Option<String>, String> {
+        match self.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(_)) => self.text(key, max).map(Some),
+            Some(v) => Err(format!(
+                "Argument `{key}` of {} must be text, but it is {}.",
+                self.tool,
+                type_name(v)
+            )),
+        }
+    }
+
+    /// Text of 1 to `max` characters with no control characters.
+    fn text(&self, key: &str, max: usize) -> Result<String, String> {
+        let s = self.string(key)?;
+        let n = s.chars().count();
+        if n == 0 || n > max || s.chars().any(char::is_control) {
+            return Err(format!(
+                "Argument `{key}` of {} must be 1 to {max} characters on one line.",
+                self.tool
+            ));
+        }
+        Ok(s.to_string())
+    }
+
     fn opt_bool(&self, key: &str, default: bool) -> Result<bool, String> {
         match self.get(key) {
             None | Some(Value::Null) => Ok(default),
@@ -183,7 +249,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let allowed: &[&str] = match tool {
         "fs.list" => &["path", "offset"],
         "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
-        "fs.read" => &["path", "offset", "max_bytes"],
+        "fs.read" => &["path", "offset", "max_bytes", "line", "lines"],
+        "fs.find" => &["path", "pattern", "depth", "offset", "all"],
+        "fs.search" => &["path", "text", "pattern", "ignore_case", "depth", "offset"],
         "fs.write" => &["path", "content", "overwrite"],
         "fs.copy" | "fs.move" => &["from", "to"],
         _ => {
@@ -226,10 +294,35 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "fs.stat" => ToolCall::Stat {
             path: a.string("path")?.to_string(),
         },
+        "fs.read" if a.get("line").is_some() || a.get("lines").is_some() => {
+            if a.get("offset").is_some() || a.get("max_bytes").is_some() {
+                return Err("fs.read reads either by bytes (offset, max_bytes) or by lines (line, lines), not both in one call.".into());
+            }
+            ToolCall::ReadLines {
+                path: a.string("path")?.to_string(),
+                line: a.opt_uint("line", 1, 1, OFFSET_MAX)?,
+                lines: a.opt_uint("lines", READ_LINES_DEFAULT, 1, READ_LINES_MAX)?,
+            }
+        }
         "fs.read" => ToolCall::Read {
             path: a.string("path")?.to_string(),
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
             max_bytes: a.opt_uint("max_bytes", READ_DEFAULT, 1, READ_MAX)?,
+        },
+        "fs.find" => ToolCall::Find {
+            path: a.string("path")?.to_string(),
+            pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
+            depth: a.opt_uint("depth", FIND_DEPTH_DEFAULT, 1, FIND_DEPTH_MAX)?,
+            offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+            all: a.opt_bool("all", false)?,
+        },
+        "fs.search" => ToolCall::Search {
+            path: a.string("path")?.to_string(),
+            text: a.text("text", FIND_TEXT_MAX)?,
+            pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
+            ignore_case: a.opt_bool("ignore_case", false)?,
+            depth: a.opt_uint("depth", FIND_DEPTH_DEFAULT, 1, FIND_DEPTH_MAX)?,
+            offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
         },
         "fs.mkdir" => ToolCall::Mkdir {
             path: a.string("path")?.to_string(),

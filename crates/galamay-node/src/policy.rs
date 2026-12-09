@@ -34,6 +34,26 @@ pub(crate) enum Action {
         offset: u64,
         max_bytes: u64,
     },
+    ReadLines {
+        path: PathBuf,
+        line: u64,
+        lines: u64,
+    },
+    Find {
+        path: PathBuf,
+        pattern: Option<String>,
+        depth: u64,
+        offset: u64,
+        all: bool,
+    },
+    Search {
+        path: PathBuf,
+        text: String,
+        pattern: Option<String>,
+        ignore_case: bool,
+        depth: u64,
+        offset: u64,
+    },
     Mkdir {
         path: PathBuf,
         create: Vec<PathBuf>,
@@ -133,7 +153,12 @@ fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect {
 
 fn kind_of(call: &ToolCall) -> Kind {
     match call {
-        ToolCall::List { .. } | ToolCall::Stat { .. } | ToolCall::Read { .. } => Kind::Read,
+        ToolCall::List { .. }
+        | ToolCall::Stat { .. }
+        | ToolCall::Read { .. }
+        | ToolCall::ReadLines { .. }
+        | ToolCall::Find { .. }
+        | ToolCall::Search { .. } => Kind::Read,
         ToolCall::Delete { .. } => Kind::Delete,
         _ => Kind::Write,
     }
@@ -233,6 +258,83 @@ impl Inner {
                         path: p,
                         offset: *offset,
                         max_bytes: *max_bytes,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::ReadLines { path, line, lines } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Read {} from line {}", display(&p), thousands(*line));
+                let eff = vec![effect("read", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::ReadLines {
+                        path: p,
+                        line: *line,
+                        lines: *lines,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Find {
+                path,
+                pattern,
+                depth,
+                offset,
+                all,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = match pattern {
+                    Some(pat) => format!(
+                        "Find names matching {} in {}",
+                        crate::text::quote(pat, 64),
+                        display(&p)
+                    ),
+                    None => format!("Find everything in {}", display(&p)),
+                };
+                let eff = vec![effect("list", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::Find {
+                        path: p,
+                        pattern: pattern.clone(),
+                        depth: *depth,
+                        offset: *offset,
+                        all: *all,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Search {
+                path,
+                text,
+                pattern,
+                ignore_case,
+                depth,
+                offset,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!(
+                    "Search {} for {}",
+                    display(&p),
+                    crate::text::quote(text, 64)
+                );
+                let eff = vec![effect("read", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::Search {
+                        path: p,
+                        text: text.clone(),
+                        pattern: pattern.clone(),
+                        ignore_case: *ignore_case,
+                        depth: *depth,
+                        offset: *offset,
                     },
                     summary,
                     eff,
@@ -987,6 +1089,9 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         Action::List { path, .. }
         | Action::Stat { path }
         | Action::Read { path, .. }
+        | Action::ReadLines { path, .. }
+        | Action::Find { path, .. }
+        | Action::Search { path, .. }
         | Action::Mkdir { path, .. }
         | Action::Write { path, .. }
         | Action::Delete { path } => vec![path.clone()],

@@ -462,7 +462,7 @@ impl Node {
                 action,
             } = inner.plan_one(r, &state, tainted);
             p.tainted = tainted;
-            if r.tool == "fs.read" && p.verdict == Verdict::Allowed {
+            if tools::taints(&r.tool) && p.verdict == Verdict::Allowed {
                 tainted = true;
             }
             if let (Some(action), true) = (action, p.verdict != Verdict::Blocked) {

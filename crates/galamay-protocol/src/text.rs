@@ -130,66 +130,11 @@ impl ToolSpec {
         format!("{}({})", one_line(&self.name), params.join(", "))
     }
 
-    /// The eight tools of section 6, version 1.
+    /// The built-in tools of section 6 that every instruction block lists,
+    /// in order ([`crate::tools::builtin_tools`] with
+    /// [`crate::tools::ShownWhen::Always`]).
     pub fn v1_tools() -> Vec<ToolSpec> {
-        use ParamKind::{Boolean, Number, Path, String as Text};
-        let tool = |name: &str, params: Vec<ParamSpec>, description: &str| ToolSpec {
-            name: name.to_owned(),
-            params,
-            description: description.to_owned(),
-        };
-        let req = ParamSpec::required;
-        let opt = ParamSpec::optional;
-        vec![
-            tool(
-                "fs.list",
-                vec![req("path", Path), opt("offset", Number)],
-                "Lists a folder: type, size, modified time and name of each entry, sorted by name. Each result holds as many entries as fit; when more follow, its last line gives the exact offset to ask for next (offsets count from 0). Leave offset out to start at the beginning.",
-            ),
-            tool(
-                "fs.stat",
-                vec![req("path", Path)],
-                "Whether one entry exists, and its type, size, modified time and whether it is read-only. A missing entry is ok, with exists: no.",
-            ),
-            tool(
-                "fs.read",
-                vec![
-                    req("path", Path),
-                    opt("offset", Number),
-                    opt("max_bytes", Number),
-                ],
-                "Reads part of a text file as UTF-8, starting at byte offset (default 0). max_bytes defaults to 6000 and is at most 6000. The result gives the file's total size, the byte range returned and, if more remains, the offset to ask for next. A file that is not valid UTF-8 returns its metadata and an error.",
-            ),
-            tool(
-                "fs.mkdir",
-                vec![req("path", Path)],
-                "Creates a folder, and missing parents inside the granted folder.",
-            ),
-            tool(
-                "fs.write",
-                vec![
-                    req("path", Path),
-                    req("content", Text),
-                    opt("overwrite", Boolean),
-                ],
-                "Writes a text file. Its folder must exist. Fails if the file exists, unless overwrite is true.",
-            ),
-            tool(
-                "fs.copy",
-                vec![req("from", Path), req("to", Path)],
-                "Copies one file. Fails if to exists. Folders cannot be copied: a call whose from is a folder is refused.",
-            ),
-            tool(
-                "fs.move",
-                vec![req("from", Path), req("to", Path)],
-                "Moves or renames a file or folder. Fails if to exists.",
-            ),
-            tool(
-                "fs.delete",
-                vec![req("path", Path)],
-                "Moves a file or folder into Galamay's trash, where the user can restore it.",
-            ),
-        ]
+        crate::tools::shown_tools(false)
     }
 }
 
@@ -782,7 +727,9 @@ mod tests {
             "fs.move(from: path, to: path)",
             "fs.list(path: path, offset?: number)",
             "fs.write(path: path, content: string, overwrite?: boolean)",
-            "fs.read(path: path, offset?: number, max_bytes?: number)",
+            "fs.read(path: path, offset?: number, max_bytes?: number, line?: number, lines?: number)",
+            "fs.find(path: path, pattern?: string, depth?: number, offset?: number, all?: boolean)",
+            "fs.search(path: path, text: string, pattern?: string, ignore_case?: boolean, depth?: number, offset?: number)",
             "fs.delete(path: path)",
             "fs.stat(path: path)",
             "fs.mkdir(path: path)",
@@ -1066,11 +1013,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             read.signature(),
-            "fs.read(path: path, offset?: number, max_bytes?: number)"
+            "fs.read(path: path, offset?: number, max_bytes?: number, line?: number, lines?: number)"
         );
         assert!(
             read.description
-                .contains("defaults to 6000 and is at most 6000")
+                .contains("at most max_bytes (default and most 6000)")
         );
         assert!(read.description.contains("offset to ask for next"));
         let text = instruction_block(&ToolSpec::v1_tools(), &[]);

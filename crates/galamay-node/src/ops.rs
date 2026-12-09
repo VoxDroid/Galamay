@@ -12,11 +12,12 @@ use crate::durable::{
     remove_file_forced, remove_temp, remove_tree_checked, rename_retry, sync_dir, sync_parent,
     temp_in, write_new,
 };
+use crate::find;
 use crate::hash::{self, hash_bytes, hash_file};
 use crate::node::{Inner, outcome};
 use crate::paths::{display, display_full, entry_order, is_within};
 use crate::policy::Action;
-use crate::text::{bytes, cut_shown_end, io_text, nanos, shown_os, thousands, utc};
+use crate::text::{bytes, cut_shown_end, io_text, nanos, quote, shown_os, thousands, utc};
 use crate::tools::RESULT_BODY_CHARS;
 use crate::types::{AllowedBy, Checkpoint, Outcome, Planned, Request, Status, StepStatus};
 
@@ -110,6 +111,110 @@ const LIST_CUT_NOTE: &str = "A name that ends in … was cut: it is longer than 
 /// Length in characters (Unicode scalar values), as section 5 counts.
 fn chars(s: &str) -> usize {
     s.chars().count()
+}
+
+/// Largest file `fs.read` reads by lines (it counts lines from the start).
+const READ_LINES_FILE_MAX: u64 = 64 * 1024 * 1024;
+/// Most characters of numbered lines in one `fs.read` by lines, leaving room
+/// in the result body for its first line and notes.
+const READ_LINES_CHARS: usize = 6_800;
+/// Longest line `fs.read` by lines shows whole, in characters.
+const LINE_CHARS: usize = 2_000;
+/// Largest file `fs.search` reads.
+const SEARCH_FILE_MAX: u64 = 4 * 1024 * 1024;
+/// Most files one `fs.search` reads.
+const SEARCH_FILES_MAX: u64 = 20_000;
+/// Most bytes one `fs.search` reads in all.
+const SEARCH_BYTES_MAX: u64 = 256 * 1024 * 1024;
+/// Most characters of a matching line shown, around the match.
+const MATCH_CHARS: usize = 300;
+
+/// The state of one `fs.search`.
+struct Search {
+    want: Vec<char>,
+    ignore_case: bool,
+    offset: u64,
+    total: u64,
+    /// The result lines from `offset` on, at most a page's worth.
+    lines: Vec<String>,
+    files: u64,
+    not_searched: u64,
+    read: u64,
+    stopped: bool,
+}
+
+impl Search {
+    /// Searches one file; `rel` is how its path is shown.
+    fn file(&mut self, path: &Path, rel: &str) {
+        if self.files >= SEARCH_FILES_MAX || self.read >= SEARCH_BYTES_MAX {
+            self.stopped = true;
+            return;
+        }
+        let data = match fs::metadata(path) {
+            Ok(m) if m.is_file() && m.len() <= SEARCH_FILE_MAX => {
+                let mut v = Vec::new();
+                match File::open(path).and_then(|f| f.take(SEARCH_FILE_MAX).read_to_end(&mut v)) {
+                    Ok(_) => v,
+                    Err(_) => {
+                        self.not_searched += 1;
+                        return;
+                    }
+                }
+            }
+            _ => {
+                self.not_searched += 1;
+                return;
+            }
+        };
+        self.read += data.len() as u64;
+        let head = &data[..data.len().min(8 * 1024)];
+        let Ok(text) = std::str::from_utf8(&data) else {
+            self.not_searched += 1;
+            return;
+        };
+        if head.contains(&0) {
+            self.not_searched += 1;
+            return;
+        }
+        self.files += 1;
+        let rel = find::rel_line(rel);
+        for (i, line) in text.split('\n').enumerate() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let chars: Vec<char> = if self.ignore_case {
+                crate::paths::fold(line).chars().collect()
+            } else {
+                line.chars().collect()
+            };
+            let Some(at) = chars
+                .windows(self.want.len())
+                .position(|w| w == self.want.as_slice())
+            else {
+                continue;
+            };
+            if self.total >= self.offset && self.lines.len() < find::MAX_PAGE_LINES {
+                self.lines
+                    .push(format!("{rel}:{}| {}", i + 1, snippet(line, at)));
+            }
+            self.total += 1;
+        }
+    }
+}
+
+/// A matching line, cut to [`MATCH_CHARS`] characters around the match at
+/// character `at`.
+fn snippet(line: &str, at: usize) -> String {
+    let n = line.chars().count();
+    if n <= MATCH_CHARS {
+        return line.to_string();
+    }
+    let start = at.saturating_sub(MATCH_CHARS / 3).min(n - MATCH_CHARS);
+    let end = start + MATCH_CHARS;
+    let mid: String = line.chars().skip(start).take(MATCH_CHARS).collect();
+    format!(
+        "{}{mid}{}",
+        if start > 0 { "…" } else { "" },
+        if end < n { "…" } else { "" }
+    )
 }
 
 /// One entry of a listing, in the listing's order (section 6), which
@@ -215,6 +320,48 @@ impl Inner {
                 max_bytes,
             } => self
                 .op_read(task, &path, offset, max_bytes)
+                .map(|b| (b, None)),
+            Action::ReadLines { path, line, lines } => self
+                .op_read_lines(task, &path, line, lines)
+                .map(|b| (b, None)),
+            Action::Find {
+                path,
+                pattern,
+                depth,
+                offset,
+                all,
+            } => find::op_find(
+                &self.data_dir,
+                &path,
+                &find::Walk {
+                    pattern: pattern.as_deref(),
+                    depth,
+                    all,
+                },
+                offset,
+            )
+            .map(|b| (b, None))
+            .map_err(Fail::new),
+            Action::Search {
+                path,
+                text,
+                pattern,
+                ignore_case,
+                depth,
+                offset,
+            } => self
+                .op_search(
+                    task,
+                    &path,
+                    &text,
+                    ignore_case,
+                    &find::Walk {
+                        pattern: pattern.as_deref(),
+                        depth,
+                        all: false,
+                    },
+                    offset,
+                )
                 .map(|b| (b, None)),
             Action::Mkdir { path, create } => self.op_mkdir(task, r, summary, &path, &create),
             Action::Write {
@@ -421,6 +568,238 @@ impl Inner {
             )
         };
         Ok(format!("{header}\n{text}"))
+    }
+
+    /// Records that content goes to the AI (section 7 item 8) before it
+    /// leaves; a failure here returns nothing.
+    fn taint_for(&self, task: &str, shown: &str) -> Result<(), Fail> {
+        self.db.set_tainted(task).map_err(|e| {
+            Fail::new(format!(
+                "The content of {shown} was not returned because Galamay could not record that it was read: {e}"
+            ))
+        })
+    }
+
+    /// `fs.read` by lines (section 6): from line `line` (counted from 1), at
+    /// most `lines` lines, each shown as its number, `|` and a space, then
+    /// the line. Only the returned lines must be valid UTF-8.
+    fn op_read_lines(
+        &self,
+        task: &str,
+        path: &Path,
+        line: u64,
+        lines: u64,
+    ) -> Result<String, Fail> {
+        let shown = display(path);
+        let fail_io = |e: io::Error| Fail::new(format!("Could not read {shown}: {}.", io_text(&e)));
+        let meta = fs::metadata(path).map_err(fail_io)?;
+        if meta.is_dir() {
+            return Err(Fail::new(format!(
+                "{shown} is a folder. Use fs.list to see what is in it."
+            )));
+        }
+        if !meta.is_file() {
+            return Err(Fail::new(format!("{shown} is not a regular file.")));
+        }
+        if meta.len() > READ_LINES_FILE_MAX {
+            return Err(Fail::new(format!(
+                "{shown} has {}, more than fs.read reads by lines ({}). Read it by bytes with offset instead.",
+                bytes(meta.len()),
+                bytes(READ_LINES_FILE_MAX)
+            )));
+        }
+        let mut data = Vec::new();
+        File::open(path)
+            .and_then(|f| f.take(READ_LINES_FILE_MAX + 1).read_to_end(&mut data))
+            .map_err(fail_io)?;
+        let size = data.len() as u64;
+        if data.is_empty() {
+            return Ok(format!("{shown} is empty (0 bytes)."));
+        }
+        let total =
+            data.split(|b| *b == b'\n').count() as u64 - u64::from(data.last() == Some(&b'\n'));
+        if line > total {
+            return Err(Fail::new(format!(
+                "Line {line} is past the end: {shown} has {} lines.",
+                thousands(total)
+            )));
+        }
+        let mut out = String::new();
+        let mut notes: Vec<String> = Vec::new();
+        let mut used = 0usize;
+        let mut last = line - 1;
+        let mut start = 0usize;
+        for (i, raw) in data.split(|b| *b == b'\n').enumerate() {
+            let n = i as u64 + 1;
+            let here = start;
+            start += raw.len() + 1;
+            if n < line {
+                continue;
+            }
+            if n > total || n >= line + lines {
+                break;
+            }
+            let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+            let text = std::str::from_utf8(raw).map_err(|_| {
+                Fail::new(format!(
+                    "{shown} is not a UTF-8 text file (line {n} is not valid UTF-8), so its content is not shown. It is a file of {}, modified {}.",
+                    bytes(size),
+                    utc(meta.modified().ok())
+                ))
+            })?;
+            let (text, cut_at) = match text.char_indices().nth(LINE_CHARS) {
+                Some((b, _)) => (&text[..b], Some(here + b)),
+                None => (text, None),
+            };
+            let numbered = format!("{n}| {text}\n");
+            let len = chars(&numbered);
+            if last >= line && used + len > READ_LINES_CHARS {
+                break;
+            }
+            used += len;
+            out.push_str(&numbered);
+            last = n;
+            if let Some(at) = cut_at {
+                notes.push(format!(
+                    "Line {n} was cut after {} characters; read the rest with fs.read \"offset\": {at}.",
+                    thousands(LINE_CHARS as u64)
+                ));
+            }
+        }
+        self.taint_for(task, &shown)?;
+        let header = if last < total {
+            format!(
+                "{shown} has {} lines ({}). This is lines {line} to {last}. More remains: call fs.read with \"line\": {}.",
+                thousands(total),
+                bytes(size),
+                last + 1
+            )
+        } else {
+            format!(
+                "{shown} has {} lines ({}). This is lines {line} to {last}, the end of the file.",
+                thousands(total),
+                bytes(size)
+            )
+        };
+        let mut body = format!("{header}\n{out}");
+        for n in &notes {
+            body.push_str(n);
+            body.push('\n');
+        }
+        let body = body.trim_end_matches('\n').to_string();
+        debug_assert!(chars(&body) <= RESULT_BODY_CHARS);
+        Ok(body)
+    }
+
+    /// `fs.search` (section 6): the lines that contain `text` in one file,
+    /// or in the files below a folder, a page at a time from `offset`.
+    fn op_search(
+        &self,
+        task: &str,
+        root: &Path,
+        text: &str,
+        ignore_case: bool,
+        w: &find::Walk<'_>,
+        offset: u64,
+    ) -> Result<String, Fail> {
+        let shown = display(root);
+        let meta = fs::metadata(root)
+            .map_err(|e| Fail::new(format!("Could not search {shown}: {}.", io_text(&e))))?;
+        let want: Vec<char> = if ignore_case {
+            crate::paths::fold(text).chars().collect()
+        } else {
+            text.chars().collect()
+        };
+        let mut s = Search {
+            want,
+            ignore_case,
+            offset,
+            total: 0,
+            lines: Vec::new(),
+            files: 0,
+            not_searched: 0,
+            read: 0,
+            stopped: false,
+        };
+        let mut notes = if meta.is_dir() {
+            let report = find::walk(root, &self.data_dir, w, |f| {
+                if f.is_dir || f.is_link || !f.matches {
+                    return true;
+                }
+                s.file(&f.path, &f.rel);
+                !s.stopped
+            });
+            report.notes()
+        } else {
+            let name = root.file_name().map(shown_os).unwrap_or_default();
+            s.file(root, &name);
+            Vec::new()
+        };
+        if s.not_searched > 0 {
+            notes.push(format!(
+                "{} files were not searched: larger than 4 MiB, binary, or not UTF-8 text.",
+                thousands(s.not_searched)
+            ));
+        }
+        if s.stopped {
+            notes.push(format!(
+                "The search stopped after reading {} files or {}, so some matches may be missing. Search a smaller folder.",
+                thousands(SEARCH_FILES_MAX),
+                bytes(SEARCH_BYTES_MAX)
+            ));
+        }
+        let what = format!(
+            "\"{}\"{}{}",
+            quote(text, 64),
+            if ignore_case {
+                ", letter case ignored"
+            } else {
+                ""
+            },
+            match w.pattern {
+                Some(p) => format!(", in files named \"{}\"", quote(p, 64)),
+                None => String::new(),
+            }
+        );
+        let searched = format!("Searched {} files.", thousands(s.files));
+        if s.total == 0 {
+            let mut out = format!("No lines in {shown} contain {what}. {searched}");
+            for n in &notes {
+                out.push('\n');
+                out.push_str(n);
+            }
+            return Ok(out);
+        }
+        if offset >= s.total {
+            return Err(Fail::new(format!(
+                "Offset {offset} is past the end: {} matching lines were found, so offsets go from 0 to {}.",
+                thousands(s.total),
+                s.total - 1
+            )));
+        }
+        let total = s.total;
+        let head_for = |count: u64, at: u64| {
+            format!(
+                "{shown}: {} matching lines for {what}. {searched} This page shows {} of them, from offset {at}.",
+                thousands(total),
+                thousands(count)
+            )
+        };
+        let tail_for = |next: u64| {
+            format!("There are more: call fs.search with \"offset\": {next} to see the next ones.")
+        };
+        let big = total.saturating_add(1);
+        let room = find::page_room(&head_for(big, big), &tail_for(big), &notes);
+        let (page, n) = find::fill_page(&s.lines, room);
+        self.taint_for(task, &shown)?;
+        let next = offset + n as u64;
+        let tail = (next < total).then(|| tail_for(next));
+        Ok(find::join_page(
+            &head_for(n as u64, offset),
+            &page,
+            &notes,
+            tail.as_deref(),
+        ))
     }
 
     // ---- the journal skeleton ---------------------------------------------
