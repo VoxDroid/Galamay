@@ -13,6 +13,7 @@
  * on; collapsing) are kept there too. The chats the user chose are kept for
  * the browser session only, with the rest of the session part.
  */
+import { pacingMs } from './pacing.ts';
 import type {
   AdapterState,
   ApprovalMsg,
@@ -21,6 +22,7 @@ import type {
   DecidedCall,
   Outgoing,
   PathStyle,
+  ProcessEntry,
   Remember,
   CardsMsg,
   TaskStateMsg,
@@ -71,6 +73,8 @@ export interface TabRecord {
   reported: Record<string, number>;
   /** Galamay is used in the conversation the page shows (the page says so; see `Mode`). */
   inUse?: boolean;
+  /** The app's newest `processes` for a chat this tab showed, with when it came. */
+  processes?: { chat: string; list: ProcessEntry[]; at: number };
 }
 
 /**
@@ -191,12 +195,15 @@ export function sessionPart(s: PersistedState): SessionPart {
 export function reviveSettings(raw: unknown): Settings {
   const s = defaultSettings();
   if (typeof raw !== 'object' || raw === null) return s;
-  const { mode, on, offSites, collapse } = raw as Record<string, unknown>;
+  const { mode, on, offSites, collapse, pacing } = raw as Record<string, unknown>;
   if (typeof mode === 'string' && (MODES as readonly string[]).includes(mode)) s.mode = mode as Settings['mode'];
   else if (typeof on === 'boolean') s.mode = on ? 'every' : 'off';
   if (typeof collapse === 'boolean') s.collapse = collapse;
   if (Array.isArray(offSites)) {
     s.offSites = [...new Set(offSites.filter((p): p is string => typeof p === 'string' && p !== '' && p.length <= 64))].slice(0, 64);
+  }
+  if (typeof pacing === 'object' && pacing !== null) {
+    for (const [p, ms] of Object.entries(pacing).slice(0, 64)) if (p !== '' && p.length <= 64 && typeof ms === 'number') s.pacing[p] = pacingMs(ms);
   }
   return s;
 }

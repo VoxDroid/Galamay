@@ -11,6 +11,8 @@
   import EarlierTasks from '../components/EarlierTasks.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
   import Mark from '../components/Mark.svelte';
+  import ProcessesStrip from '../components/ProcessesStrip.svelte';
+  import InfoView from '../components/InfoView.svelte';
   import Switches from '../components/Switches.svelte';
   import TaskPanel from '../components/TaskPanel.svelte';
 
@@ -32,6 +34,8 @@
   let notice = $state<{ text: string; note: boolean; at: string } | null>(null);
   let bg: BackgroundLink | null = null;
 
+  /** About or Help, shown in place of the panel's content until Back. */
+  let info = $state<'about' | 'help' | null>(null);
   const tabInfo = $derived(snapshot?.tabs.find((t) => t.tab === activeTab) ?? null);
   /** The tab's tasks, newest first: the newest is shown, a few before it are listed under "Earlier in this tab". */
   // The background sends each tab's latest task, then its earlier ones (src/background/state.ts, panelTasks).
@@ -123,6 +127,10 @@
     bg?.post({ k: 'set_mode', mode });
   }
 
+  function setPacing(ms: number, provider: string): void {
+    bg?.post({ k: 'pacing', provider, ms });
+  }
+
   function setCollapse(on: boolean): void {
     bg?.post({ k: 'collapse', on });
   }
@@ -142,9 +150,13 @@
     {#if snapshot === null || !linkNeedsPairing(snapshot.link)}
       <button type="button" class="text-btn sm" data-testid="open-pairing" onclick={openPairing}>Pairing</button>
     {/if}
+    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>Help</button>
+    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>About</button>
   </header>
 
-  {#if snapshot === null}
+  {#if info !== null}
+    <InfoView view={info} onback={() => (info = null)} />
+  {:else if snapshot === null}
     <p class="sm muted">Loading.</p>
   {:else}
     {#if tabInfo}
@@ -172,6 +184,7 @@
       onuse={use}
       oncollapse={setCollapse}
       onagain={again}
+      onpacing={setPacing}
     />
     {/key}
     <ApprovalModeRow
@@ -226,6 +239,7 @@
       {:else}
         <p class="sm muted" data-testid="no-task">No task in this tab yet. Ask the AI for something that needs your files.</p>
       {/if}
+      {#if tabInfo.processes}<ProcessesStrip processes={tabInfo.processes} />{/if}
     {/if}
   {/if}
 </main>

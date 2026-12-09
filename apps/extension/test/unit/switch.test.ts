@@ -52,11 +52,11 @@ const tab = (n: number, provider: string, inUse = false): TabRecord => ({
   inUse,
 });
 
-const settings = (mode: Mode, offSites: string[] = [], collapse = true): Settings => ({ mode, offSites, collapse });
+const settings = (mode: Mode, offSites: string[] = [], collapse = true): Settings => ({ mode, offSites, collapse, pacing: {} });
 
 describe('the setting', () => {
   it('is "Only when I ask" by default, for a new install', () => {
-    expect(defaultSettings()).toEqual({ mode: 'ask', offSites: [], collapse: true });
+    expect(defaultSettings()).toEqual({ mode: 'ask', offSites: [], collapse: true, pacing: {} });
     expect(emptyState().settings).toEqual(defaultSettings());
     expect(activeOn(defaultSettings(), 'mock', false)).toBe(false);
     expect(activeOn(defaultSettings(), 'mock', true)).toBe(true);
@@ -96,6 +96,8 @@ describe('the setting', () => {
   it('keeps only well-formed parts of what was stored', () => {
     expect(reviveSettings({ mode: 'sometimes', on: 'no', offSites: 'grok' })).toEqual(defaultSettings());
     expect(reviveSettings({ mode: 'every', offSites: ['grok', 'grok', '', 5, 'x'.repeat(65)], collapse: true })).toEqual(settings('every', ['grok']));
+    // The shortest time between Galamay's messages, per site: kept to 0 to 60 s, anything else left out.
+    expect(reviveSettings({ mode: 'ask', pacing: { grok: 5000, chatgpt: 90_000, gemini: -3, claude: 'x', '': 1000 } }).pacing).toEqual({ grok: 5000, chatgpt: 60_000, gemini: 0 });
     expect(reviveSettings(null)).toEqual(defaultSettings());
     expect(reviveSettings({ collapse: 'no' }).collapse).toBe(true);
   });

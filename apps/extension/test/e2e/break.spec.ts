@@ -403,7 +403,9 @@ test.describe('break it', () => {
     // The user's own message goes out normally afterwards.
     await page.keyboard.press('Enter');
     expect((await engine.waitFor('user_message')).text).toBe('my unfinished draft');
-    // While the AI answers, a send_text is refused too, not typed over the reply.
+    // While the AI answers, a send_text is refused too, not typed over the reply. First the 2 s
+    // Galamay keeps between its own messages on a site (pacing) pass, so seq 2 is not held.
+    await page.waitForTimeout(2100);
     await enqueue(page, { text: 'slow reply '.repeat(20), chunks: 20, delayMs: 100 });
     await userSends(page, 'another');
     await expect(page.locator('#stop')).toBeVisible();

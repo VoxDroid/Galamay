@@ -10,6 +10,10 @@
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
   import Mark from '../components/Mark.svelte';
   import Pieces from '../components/Pieces.svelte';
+  import InfoView from '../components/InfoView.svelte';
+
+  /** About or Help, shown in place of the pairing form until Back. */
+  let info = $state<'about' | 'help' | null>(null);
 
   let snapshot = $state<Snapshot | null>(null);
   let code = $state('');
@@ -62,8 +66,14 @@
   <header class="top">
     <Mark size={32} />
     <span class="display d1">Galamay</span>
+    <span class="spacer"></span>
+    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>Help</button>
+    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>About</button>
   </header>
 
+  {#if info !== null}
+    <InfoView view={info} onback={() => (info = null)} />
+  {:else}
   <h1 class="display d2">Pair with the Galamay app</h1>
 
   {#if snapshot}
@@ -129,6 +139,7 @@
   {#if snapshot && snapshot.providers.length === 0}
     <p class="sm muted" data-testid="no-providers">This build of Galamay supports no chat site.</p>
   {/if}
+  {/if}
 </main>
 
 <style>
@@ -143,6 +154,10 @@
     display: flex;
     align-items: center;
     gap: var(--gm-space-3);
+  }
+
+  .spacer {
+    flex: 1;
   }
 
   .step {

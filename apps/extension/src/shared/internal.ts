@@ -16,6 +16,7 @@ import {
   type Card,
   type DecidedCall,
   type PathStyle,
+  type ProcessEntry,
   type Remember,
   type TaskState,
   type UndoFailure,
@@ -234,6 +235,8 @@ export type PanelToBg =
   | { k: 'use'; tab: number; on: boolean }
   /** Turns collapsing Galamay's own text in the chat on or off. */
   | { k: 'collapse'; on: boolean }
+  /** Sets the shortest time between Galamay's messages on one site (`provider`), 0 to 60,000 ms. */
+  | { k: 'pacing'; provider: string; ms: number }
   /** Lowers the app's approval mode (only toward manual; the background refuses anything else). */
   | { k: 'set_mode'; mode: ApprovalMode }
   /** Sends Galamay's instructions again in front of the next message in the chat of `tab`. */
@@ -409,6 +412,12 @@ export interface TabView {
   notes: PageNote[];
   /** Galamay is used in the conversation the page shows (mode `ask`: the user chose it). */
   inUse: boolean;
+  /**
+   * The processes the AI started in the chat the tab shows, as the app last
+   * named them, and when that was (`at`, this computer's clock), so a running
+   * one's time goes on locally. Display only.
+   */
+  processes: { list: ProcessEntry[]; at: number } | null;
 }
 
 /**
@@ -430,10 +439,12 @@ export interface Settings {
   offSites: string[];
   /** Galamay's own text in the chat (the instruction block, results) is shown as a one-line chip with Show (the default). */
   collapse: boolean;
+  /** Shortest time between Galamay's messages, in ms, by provider id; a site not named here has 2 s. */
+  pacing: Record<string, number>;
 }
 
 export function defaultSettings(): Settings {
-  return { mode: 'ask', offSites: [], collapse: true };
+  return { mode: 'ask', offSites: [], collapse: true, pacing: {} };
 }
 
 /** How Galamay works on pages of `provider` with these settings: off on a site switched off, whatever the mode. */
@@ -649,6 +660,13 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
         : null;
     case 'collapse':
       return typeof x['on'] === 'boolean' ? { k: 'collapse', on: x['on'] } : null;
+    case 'pacing': {
+      const provider = x['provider'];
+      const ms = x['ms'];
+      return typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 && ms <= 60_000 && isStr(provider, MAX_PROVIDER) && provider !== ''
+        ? { k: 'pacing', provider, ms }
+        : null;
+    }
     case 'again':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'again', tab: x['tab'] } : null;
     case 'set_mode':

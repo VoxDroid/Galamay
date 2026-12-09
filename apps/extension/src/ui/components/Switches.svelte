@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PACING_DEFAULT_MS } from '../../background/pacing.ts';
   // The block at the top of the side panel: how Galamay works in this
   // browser (every chat, only the chats the user chooses, or off), on or off
   // on the site of the tab shown, using it in the chat shown, and whether
@@ -19,6 +20,7 @@
     onuse,
     oncollapse,
     onagain,
+    onpacing,
   }: {
     settings: Settings;
     /** The supported site of the tab shown, if any. */
@@ -33,7 +35,16 @@
     oncollapse: (on: boolean) => void;
     /** Puts Galamay's instructions in front of the next message in this chat once more. */
     onagain: () => void;
+    /** Sets the shortest time between Galamay's messages on the site shown, in ms. */
+    onpacing?: (ms: number, provider: string) => void;
   } = $props();
+
+  const pacingSecs = $derived(site === null ? 0 : (settings.pacing[site.id] ?? PACING_DEFAULT_MS) / 1000);
+  function setPacing(raw: string, provider: string): void {
+    const secs = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(secs)) return;
+    onpacing?.(Math.min(60, Math.max(0, secs)) * 1000, provider);
+  }
 
   const MODE_WORDS: ReadonlyArray<{ mode: Mode; words: string }> = [
     { mode: 'every', words: 'Every chat' },
@@ -89,6 +100,22 @@
     </label>
     {#if !siteOn}
       <p class="sm muted" data-testid="site-off-note">Galamay leaves {site.name} alone and works on the other chat sites.</p>
+    {:else if onpacing}
+      <div class="pacing">
+        <label class="sm"
+          >Shortest time between Galamay's messages on {site.name}
+          <input
+            type="number"
+            min="0"
+            max="60"
+            step="0.5"
+            value={pacingSecs}
+            data-testid="pacing"
+            onchange={(e) => setPacing(e.currentTarget.value, site.id)}
+          /> s</label
+        >
+        <p class="sm muted">Chat sites can slow down or stop answers that arrive too quickly; your own messages are never held.</p>
+      </div>
     {/if}
   {/if}
   {#if asking && chat !== null}
@@ -195,5 +222,15 @@
     display: grid;
     gap: var(--gm-space-2);
     justify-items: start;
+  }
+
+  .pacing {
+    display: grid;
+    gap: var(--gm-space-1);
+  }
+
+  .pacing input {
+    width: 5em;
+    margin-left: var(--gm-space-1);
   }
 </style>

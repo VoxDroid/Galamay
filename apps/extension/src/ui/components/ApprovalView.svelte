@@ -30,6 +30,7 @@
   import Chip from './Chip.svelte';
   import FolderContents from './FolderContents.svelte';
   import FileContent from './FileContent.svelte';
+  import CommandView from './CommandView.svelte';
   import Glyph from './Glyph.svelte';
   import HoldButton from './HoldButton.svelte';
   import PathText from './PathText.svelte';
@@ -139,6 +140,10 @@
         <div class="prompt raised">
           <p class="lg question"><SafeText value={nativePathsIn(call.summary, effectPaths(call.effects))} max={400} testid="approval-summary" /></p>
 
+          {#if call.command}
+            {@const at = call.effects.find((e) => e.op === 'run')}
+            <CommandView command={call.command} folder={at && 'path' in at ? at.path : null} />
+          {:else}
           <div class="change">
             <p class="strong sm">
               What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}
@@ -169,6 +174,7 @@
               {/if}
             </ul>
           </div>
+          {/if}
 
           <dl class="facts sm">
             <div>

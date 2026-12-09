@@ -58,7 +58,8 @@ export type CardStatus = (typeof CARD_STATUSES)[number];
 export const DETAIL_KINDS = ['text', 'list', 'diff', 'error'] as const;
 export type DetailKind = (typeof DETAIL_KINDS)[number];
 
-export const RISKS = ['write', 'delete', 'overwrite'] as const;
+/** `run` is a command (`proc.run`, section 6, "Commands"): it always comes with the preview's `command`. */
+export const RISKS = ['write', 'delete', 'overwrite', 'run'] as const;
 export type Risk = (typeof RISKS)[number];
 
 /** Section 3: the form of a `chat` value. */
@@ -169,7 +170,7 @@ export const UNDO_FAILURES_MAX = 100;
 export const UNDO_PATH_CHARS = 512;
 export const UNDO_REASON_CHARS = 500;
 
-export const EFFECT_OPS = ['list', 'stat', 'read', 'mkdir', 'write', 'overwrite', 'copy', 'move', 'delete'] as const;
+export const EFFECT_OPS = ['list', 'stat', 'read', 'mkdir', 'write', 'overwrite', 'copy', 'move', 'delete', 'run'] as const;
 export type EffectOp = (typeof EFFECT_OPS)[number];
 /** The operations that take a source and a target; every other one takes one path. */
 export const TWO_PATH_OPS = ['copy', 'move'] as const;
@@ -229,6 +230,43 @@ export const CONTENT_LINES_MAX = 200;
 export const CONTENT_LINE_CHARS = 300;
 export const CONTENT_TEXT_CHARS = 12_000;
 
+/**
+ * The command a `proc.run` call will start (section 3): the program Galamay
+ * resolved, the arguments exactly as the AI gave them, the command line
+ * Windows passes to the program, whether it starts in the background, how
+ * long Galamay waits for it, what happens to a foreground command when that
+ * wait is over, and the time limit of a background one. Shown in full.
+ */
+export const AT_LIMIT = ['background', 'stop'] as const;
+export type AtLimit = (typeof AT_LIMIT)[number];
+export interface CommandPreview {
+  program: string;
+  args: string[];
+  line: string;
+  background: boolean;
+  wait_secs: number;
+  at_limit: AtLimit;
+  limit_secs?: number;
+}
+export const COMMAND_PROGRAM_CHARS = 1024;
+export const COMMAND_LINE_CHARS = 8191;
+export const COMMAND_ARGS_MAX = 100;
+export const COMMAND_ARGS_CHARS = 8191;
+
+/** One process the AI started in a chat (section 3, `processes`). Shown as text only. */
+export interface ProcessEntry {
+  id: string;
+  command: string;
+  running: boolean;
+  state: string;
+  started_at: number;
+  running_ms: number;
+}
+export const PROCESSES_MAX = 16;
+export const PROCESS_ID_CHARS = 16;
+export const PROCESS_COMMAND_CHARS = 256;
+export const PROCESS_STATE_CHARS = 200;
+
 export interface CallPreview {
   call_id: string;
   tool: string;
@@ -241,6 +279,8 @@ export interface CallPreview {
   preview: string;
   contents?: FolderContents;
   content?: FileContent;
+  /** Present exactly when `risk` is `run`, never with `content`. */
+  command?: CommandPreview;
 }
 
 export interface UndoFailure {
@@ -432,6 +472,12 @@ export interface UndoReportMsg extends Base<'undo_report'> {
   /** How many more steps could not be restored and are not listed; absent when none. */
   more_failed?: number;
 }
+/** The processes of a chat, newest first, running ones first; the newest message replaces what is shown. */
+export interface ProcessesMsg extends Base<'processes'> {
+  tab: number;
+  chat: string;
+  list: ProcessEntry[];
+}
 /** The approval mode in force: first after `welcome`, on every change, and with `re` as the answer to `set_mode`. */
 export interface ModeMsg extends Base<'mode'> {
   re?: string;
@@ -461,6 +507,7 @@ export type EngineMessage =
   | SyncedMsg
   | UndoReportMsg
   | ModeMsg
+  | ProcessesMsg
   | PongMsg
   | ErrorMsg;
 

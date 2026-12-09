@@ -217,6 +217,15 @@ export function plural(n: number, one: string, many: string): string {
 }
 
 /** A size: exact bytes, with a rounded figure in KB, MB or GB from 1 KB up (1 KB = 1,024 bytes). */
+/** A time span in milliseconds, in whole seconds, minutes and hours: "8 s", "3 min 12 s", "2 h 5 min". */
+export function durationText(ms: number): string {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min ${s % 60} s`;
+  return `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
 export function bytesText(n: number): string {
   const exact = plural(n, 'byte', 'bytes');
   const units = ['KB', 'MB', 'GB', 'TB'];
@@ -306,6 +315,10 @@ const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {
   'fs.copy': { words: 'Copy a file', glyph: 'copy' },
   'fs.move': { words: 'Move or rename', glyph: 'move' },
   'fs.delete': { words: 'Delete', glyph: 'delete' },
+  'proc.run': { words: 'Run a command', glyph: 'running' },
+  'proc.read': { words: "Read a command's output", glyph: 'read' },
+  'proc.stop': { words: 'Stop a command', glyph: 'deny' },
+  'proc.list': { words: 'List the commands', glyph: 'list' },
 };
 
 /** What an effect does, as a short phrase that comes before its path. */
@@ -319,6 +332,7 @@ export const OP_WORDS: Record<EffectOp, string> = {
   copy: 'Copy',
   move: 'Move',
   delete: "Move to Galamay's trash",
+  run: 'Run a command in',
 };
 
 /** What a call risks, in words. */
@@ -326,6 +340,7 @@ export const RISK_WORDS: Record<Risk, string> = {
   write: 'Creates or moves files',
   overwrite: "Replaces a file's content",
   delete: "Deletes (moves to Galamay's trash)",
+  run: 'Runs a command (Galamay cannot undo it)',
 };
 
 /** Deletes and overwrites need a deliberate press and hold. */
@@ -352,6 +367,7 @@ export function canRememberForTask(calls: readonly CallPreview[]): boolean {
 export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';
   if (p.risk === 'overwrite') return 'Replace file';
+  if (p.risk === 'run') return 'Run command';
   switch (p.tool) {
     case 'fs.mkdir':
       return 'Create folder';

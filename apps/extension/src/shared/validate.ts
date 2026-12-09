@@ -17,6 +17,15 @@ import {
   CARD_STATUSES,
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
+  AT_LIMIT,
+  COMMAND_ARGS_CHARS,
+  COMMAND_ARGS_MAX,
+  COMMAND_LINE_CHARS,
+  COMMAND_PROGRAM_CHARS,
+  PROCESSES_MAX,
+  PROCESS_COMMAND_CHARS,
+  PROCESS_ID_CHARS,
+  PROCESS_STATE_CHARS,
   CONTENT_KINDS,
   CONTENT_LINE_CHARS,
   CONTENT_LINES_MAX,
@@ -50,6 +59,8 @@ import {
   type Card,
   type CardDetail,
   type CallPreview,
+  type CommandPreview,
+  type ProcessEntry,
   type ContentLine,
   type FileContent,
   type Effect,
@@ -289,6 +300,39 @@ function fileContent(v: unknown, path: string): FileContent {
   return { kind, lines, added: int(o, 'added', path, 0), removed: int(o, 'removed', path, 0), complete: bool(o, 'complete', path) };
 }
 
+function command(v: unknown, path: string): CommandPreview {
+  const o = obj(v, path);
+  let together = 0;
+  const args = arr(o, 'args', path, 0, COMMAND_ARGS_MAX).map((a, i) => {
+    if (typeof a !== 'string') fail(`${path}.args[${i}]`, 'must be a string');
+    together += charCount(a);
+    return a;
+  });
+  if (together > COMMAND_ARGS_CHARS) fail(`${path}.args`, `must have at most ${COMMAND_ARGS_CHARS} characters together`);
+  const c: CommandPreview = {
+    program: chars(o, 'program', path, 1, COMMAND_PROGRAM_CHARS),
+    args,
+    line: chars(o, 'line', path, 1, COMMAND_LINE_CHARS),
+    background: bool(o, 'background', path),
+    wait_secs: int(o, 'wait_secs', path, 0),
+    at_limit: oneOf(o, 'at_limit', path, AT_LIMIT),
+  };
+  if (has(o, 'limit_secs')) c.limit_secs = int(o, 'limit_secs', path, 0);
+  return c;
+}
+
+function processEntry(v: unknown, path: string): ProcessEntry {
+  const o = obj(v, path);
+  return {
+    id: chars(o, 'id', path, 1, PROCESS_ID_CHARS),
+    command: chars(o, 'command', path, 0, PROCESS_COMMAND_CHARS),
+    running: bool(o, 'running', path),
+    state: chars(o, 'state', path, 0, PROCESS_STATE_CHARS),
+    started_at: int(o, 'started_at', path, 0),
+    running_ms: int(o, 'running_ms', path, 0),
+  };
+}
+
 function callPreview(v: unknown, path: string): CallPreview {
   const o = obj(v, path);
   const c: CallPreview = {
@@ -303,6 +347,10 @@ function callPreview(v: unknown, path: string): CallPreview {
   };
   if (has(o, 'contents')) c.contents = contents(o['contents'], `${path}.contents`);
   if (has(o, 'content')) c.content = fileContent(o['content'], `${path}.content`);
+  if (has(o, 'command')) c.command = command(o['command'], `${path}.command`);
+  // Section 3: `command` exactly when the risk is `run`, and never with `content`.
+  if ((c.risk === 'run') !== (c.command !== undefined)) fail(`${path}.command`, 'must be present exactly when the risk is run');
+  if (c.command && c.content) fail(`${path}.content`, 'must not come with a command');
   // Section 3 and section 7 item 14: the texts of one preview together.
   let text = charCount(c.summary) + charCount(c.reason);
   for (const e of c.effects) {
@@ -410,6 +458,14 @@ function buildEngine(o: Obj): EngineMessage {
       // `more_failed` is absent when every failed step is listed, so it is never 0.
       return has(o, 'more_failed') ? { ...m, more_failed: int(o, 'more_failed', p, 1) } : m;
     }
+    case 'processes':
+      return {
+        ...base,
+        type,
+        tab: tab(o, p),
+        chat: chat(o, p),
+        list: arr(o, 'list', p, 0, PROCESSES_MAX).map((e, i) => processEntry(e, `$.list[${i}]`)),
+      };
     case 'pong':
       return { ...base, type, re: requireRe(re) };
     case 'error': {
@@ -585,6 +641,7 @@ const ENGINE_TYPES = new Set([
   'synced',
   'undo_report',
   'mode',
+  'processes',
   'pong',
   'error',
 ]);

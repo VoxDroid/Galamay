@@ -6,6 +6,7 @@
  * port that connects is checked: content scripts only from provider origins
  * in a top frame, panels only from the extension's own pages.
  */
+import { Pacer, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
 import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
 import {
@@ -393,6 +394,8 @@ function snapshot(): Snapshot {
       problems: t.live ? (t.problems ?? []) : [],
       notes: t.live ? (t.notes ?? []) : [],
       inUse: t.live && t.inUse === true,
+      // Only the processes of the chat the tab shows now.
+      processes: t.live && t.processes !== undefined && t.processes.chat === t.chat ? { list: t.processes.list, at: t.processes.at } : null,
     })),
     tasks: panelTasks(state.tasks),
     lastError,
@@ -610,6 +613,12 @@ function onEngine(m: EngineMessage): void {
         modeNote = null;
       }
       break;
+    case 'processes': {
+      // Display only: the newest list for a chat replaces what the tab showed for it.
+      const t = state.tabs[String(m.tab)];
+      if (t) t.processes = { chat: m.chat, list: m.list, at: Date.now() };
+      break;
+    }
     case 'undo_report':
       applyUndoReport(state, m, now);
       requests.delete(m.re);
@@ -711,6 +720,9 @@ function settleSend(key: string, ok: boolean, error?: string): void {
   });
 }
 
+/** Holds Galamay's messages so each site gets the shortest time between them the user set. */
+const pacer = new Pacer((site) => pacingMs(state.settings.pacing[site]));
+
 function onSendText(engineId: string, tab: number, task: string, seq: number, text: string): void {
   const gen = link.sessionGeneration;
   if (!text.startsWith(GALAMAY_MARKER)) {
@@ -756,7 +768,13 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
       notRecorded(key, tab);
       return;
     }
-    if (!toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text })) settleSend(key, false, 'tab_not_available');
+    // Galamay's messages on one site keep the gap the user set (Settings); the user's own are never held.
+    pacer.run(state.tabs[String(tab)]?.provider ?? '', () => {
+      if (state.sendLog[key]?.status !== 'pending') return false; // settled while it waited (the page left)
+      if (toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text })) return true;
+      settleSend(key, false, 'tab_not_available');
+      return false;
+    });
   });
 }
 
@@ -1160,6 +1178,12 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
     case 'again':
       // The page knows which chat it shows; it forgets the block went there and tells the background to forget it too.
       toTab(m.tab, { k: 'again' });
+      return;
+    case 'pacing':
+      if (!PROVIDERS.some((p) => p.id === m.provider)) return;
+      state.settings.pacing[m.provider] = pacingMs(m.ms);
+      void storeDurable();
+      changed();
       return;
     case 'collapse':
       state.settings.collapse = m.on;

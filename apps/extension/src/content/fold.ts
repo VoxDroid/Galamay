@@ -56,9 +56,9 @@ const SETTLE_MS = 5000;
 const LABEL_MAX = 60;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const STATUSES = ['ok', 'error', 'denied', 'blocked', 'skipped'] as const;
+const STATUSES = ['ok', 'error', 'denied', 'blocked', 'skipped', 'running'] as const;
 /** A result header line (protocol section 5); headers inside a body are escaped and never match. */
-const HEADER = /^\[result id=(?:[A-Za-z0-9._-]{1,64}|-) tool=([A-Za-z0-9._-]{1,64}|-) status=(ok|error|denied|blocked|skipped)\]$/;
+const HEADER = /^\[result id=(?:[A-Za-z0-9._-]{1,64}|-) tool=([A-Za-z0-9._-]{1,64}|-) status=(ok|error|denied|blocked|skipped|running)\]$/;
 
 export function foldStyles(): string {
   return `${tokens.replace(/:root\b/g, '.chip')}\n${foldCss}`;

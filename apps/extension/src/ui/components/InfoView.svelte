@@ -1,0 +1,135 @@
+<script lang="ts">
+  // About and Help, shown in place of the page's own content in the side
+  // panel and on the pairing page. About names the extension, its version
+  // (from the manifest), who develops it, its licence and where its privacy
+  // text is. Help says in short plain sections how Galamay is used. Nothing
+  // here makes a network request; links open only when the user follows one.
+  import { APPROVAL_MODES } from '../../shared/protocol.ts';
+  import { MODE_WORDS } from '../../shared/approval-modes.ts';
+
+  let { view, onback }: { view: 'about' | 'help'; onback: () => void } = $props();
+
+  const REPO = 'https://github.com/VoxDroid/Galamay';
+  const version = ((): string => {
+    try {
+      return chrome.runtime.getManifest().version;
+    } catch {
+      return 'unknown';
+    }
+  })();
+
+  const CHIPS: ReadonlyArray<[string, string]> = [
+    ['idle', 'Galamay is on in this chat and nothing is going on.'],
+    ['working', 'The AI is answering, or Galamay is typing results.'],
+    ['needs approval', 'A change waits for your answer in the side panel or the Galamay app.'],
+    ['paused', 'The task waits for something on the chat page, such as a check or a limit.'],
+    ['not sent', 'Galamay could not put a message in the chat; the side panel says why.'],
+    ['off', 'Galamay is switched off for this site or everywhere.'],
+    ['not in use', 'Galamay works only in chats you choose, and this one is not chosen.'],
+  ];
+</script>
+
+<section class="info" data-testid={`info-${view}`} aria-labelledby="info-title">
+  <p><button type="button" class="text-btn sm" data-testid="info-back" onclick={onback}>Back</button></p>
+
+  {#if view === 'about'}
+    <h2 id="info-title" class="display d3">About Galamay</h2>
+    <dl class="facts sm">
+      <div>
+        <dt class="muted">Version</dt>
+        <dd data-testid="about-version">{version}</dd>
+      </div>
+      <div>
+        <dt class="muted">Developed by</dt>
+        <dd>VoxDroid, <a href={REPO} target="_blank" rel="noopener noreferrer" data-testid="about-repo">github.com/VoxDroid/Galamay</a></dd>
+      </div>
+      <div>
+        <dt class="muted">Licence</dt>
+        <dd>MIT or Apache-2.0, at your choice</dd>
+      </div>
+      <div>
+        <dt class="muted">Privacy</dt>
+        <dd><a href={`${REPO}/blob/main/PRIVACY.md`} target="_blank" rel="noopener noreferrer" data-testid="about-privacy">What Galamay keeps and sends</a></dd>
+      </div>
+    </dl>
+    <p class="sm muted">Galamay checks for nothing online. A version check comes later, when the repository is public.</p>
+  {:else}
+    <h2 id="info-title" class="display d3">Help</h2>
+
+    <h3 class="strong">Pairing</h3>
+    <p class="sm">
+      The extension works together with the Galamay app on this computer. Open Pairing, then type the six-digit code the app shows. Pair again
+      after you reinstall either one.
+    </p>
+
+    <h3 class="strong">Where Galamay works</h3>
+    <ul class="sm">
+      <li><span class="strong">Every chat:</span> Galamay works in every chat of the supported sites.</li>
+      <li><span class="strong">Only when I ask:</span> Galamay works only in a chat you choose with "Use Galamay in this chat". This is how it starts.</li>
+      <li><span class="strong">Off:</span> Galamay leaves every chat page alone. The link to the app stays.</li>
+    </ul>
+    <p class="sm">Each site can also be switched off on its own.</p>
+
+    <h3 class="strong">The chip on the chat page</h3>
+    <ul class="sm">
+      {#each CHIPS as [word, means] (word)}
+        <li><span class="strong">{word}:</span> {means}</li>
+      {/each}
+    </ul>
+
+    <h3 class="strong">Approval modes</h3>
+    <ul class="sm">
+      {#each APPROVAL_MODES as mode (mode)}
+        <li><span class="strong">{MODE_WORDS[mode].name}:</span> {MODE_WORDS[mode].line}</li>
+      {/each}
+    </ul>
+    <p class="sm">The mode is chosen in the Galamay app. The side panel can only lower it.</p>
+
+    <h3 class="strong">When a chat site changed</h3>
+    <p class="sm">
+      Chat sites change their pages. When Galamay says it cannot read a chat page, or that a version of the page is not supported yet, it
+      does nothing there until it is updated. Your chat goes on as usual. Please report it, with the site's name, at
+      <a href={`${REPO}/issues`} target="_blank" rel="noopener noreferrer" data-testid="help-issues">github.com/VoxDroid/Galamay/issues</a>.
+    </p>
+
+    <h3 class="strong">History and Undo</h3>
+    <p class="sm">
+      "Undo this task" in the side panel puts back what a task changed in your files, after asking first. Earlier tasks of the tab are under
+      "Earlier in this tab". Everything Galamay did is in History in the Galamay app, which can undo it too. Commands cannot be undone.
+    </p>
+  {/if}
+</section>
+
+<style>
+  .info {
+    display: grid;
+    gap: var(--gm-space-3);
+    min-width: 0;
+  }
+
+  .info h3 {
+    margin: var(--gm-space-2) 0 0;
+    font-size: var(--gm-size-md);
+  }
+
+  .info ul {
+    display: grid;
+    gap: var(--gm-space-1);
+    margin: 0;
+    padding-left: var(--gm-space-5);
+  }
+
+  .info p {
+    margin: 0;
+  }
+
+  .facts {
+    display: grid;
+    gap: var(--gm-space-2);
+    margin: 0;
+  }
+
+  .facts dd {
+    margin: 0;
+  }
+</style>

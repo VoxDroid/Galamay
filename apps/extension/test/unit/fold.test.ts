@@ -512,6 +512,26 @@ describe('what a message is', () => {
     expect(classify(RESULTS.replace('a.png', '~/Downloads/a.png\n~/Documents'))).toBe('results');
   });
 
+  it('a results message with the local time, a processes section and a running command is still read as one', () => {
+    const msg = [
+      '[galamay results]',
+      'Data notice line.',
+      'Local time: 2026-12-09 14:03:27 (UTC+01:00)',
+      '[processes]',
+      'p3 npm run dev: running, for 312 s; 18 new lines since your last read (proc.read p3)',
+      '[/processes]',
+      '[result id=r1 tool=proc.run status=running]',
+      'p3 started.',
+      '[/result]',
+      '[result id=r2 tool=fs.read status=skipped]',
+      'Skipped.',
+      '[/result]',
+      '[/galamay results]',
+    ].join('\n');
+    expect(classify(msg)).toBe('results');
+    expect(resultsLabel(msg)).toBe('Galamay: 2 results, proc.run running, fs.read skipped');
+  });
+
   it('the lines that hold the block end exactly at its last line, with the blank lines after it', () => {
     const lines = FIRST.split('\n');
     const end = blockLineEnd(lines);
