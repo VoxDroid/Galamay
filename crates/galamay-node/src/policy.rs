@@ -104,6 +104,7 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             tainted: false,
             moves_folder: false,
             auto_run: None,
+            content: None,
         },
         action: None,
     }
@@ -160,6 +161,10 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::Find { .. }
         | ToolCall::Search { .. } => Kind::Read,
         ToolCall::Delete { .. } => Kind::Delete,
+        ToolCall::Edit { .. } => Kind::Overwrite,
+        ToolCall::Write {
+            overwrite, append, ..
+        } if *overwrite || *append => Kind::Overwrite,
         _ => Kind::Write,
     }
 }
@@ -178,6 +183,33 @@ fn rough_summary(req: &Request) -> String {
         Some(p) => format!("{} {}", crate::text::quote(&req.tool, 32), p),
         None => crate::text::quote(&req.tool, 32),
     }
+}
+
+/// The whole text of an existing file for `fs.edit` and `fs.write` with
+/// `append`: at most [`tools::WRITE_MAX`] bytes of valid UTF-8.
+fn read_text(p: &Path) -> Result<String, String> {
+    let shown = display(p);
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.is_file() => {
+            if m.len() > tools::WRITE_MAX as u64 {
+                return Err(format!(
+                    "{shown} is larger than {} bytes, the most Galamay edits.",
+                    thousands(tools::WRITE_MAX as u64)
+                ));
+            }
+        }
+        Ok(_) => return Err(format!("{shown} is not a file.")),
+        Err(_) => {
+            return Err(format!(
+                "{shown} does not exist. Use fs.write to create it."
+            ));
+        }
+    }
+    let data = fs::read(p)
+        .map_err(|e| format!("Could not read {shown}: {}.", crate::text::io_text(&e)))?;
+    String::from_utf8(data).map_err(|_| {
+        format!("{shown} is not a UTF-8 text file, so Galamay does not edit or add to it.")
+    })
 }
 
 impl Inner {
@@ -369,7 +401,91 @@ impl Inner {
             ToolCall::Write {
                 path,
                 content,
+                append: true,
+                ..
+            } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "write to").map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!(
+                    "Add {} to the end of {}",
+                    bytes(content.len() as u64),
+                    display(&p)
+                );
+                let old = read_text(&p).map_err(|e| (summary.clone(), e))?;
+                let new = format!("{old}{content}");
+                if new.len() > tools::WRITE_MAX {
+                    return Err((
+                        summary,
+                        format!(
+                            "{} would grow past {} bytes, the most fs.write writes.",
+                            display(&p),
+                            thousands(tools::WRITE_MAX as u64)
+                        ),
+                    ));
+                }
+                let eff = vec![effect("overwrite", None, Some(&p))];
+                (
+                    Kind::Overwrite,
+                    Action::Write {
+                        path: p,
+                        content: new,
+                        replace: true,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Edit { path, edits } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "edit").map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!(
+                    "Edit {}: {} {}",
+                    display(&p),
+                    edits.len(),
+                    if edits.len() == 1 {
+                        "change"
+                    } else {
+                        "changes"
+                    }
+                );
+                let old = read_text(&p).map_err(|e| (summary.clone(), e))?;
+                let new =
+                    crate::content::apply_edits(&old, edits).map_err(|e| (summary.clone(), e))?;
+                if new == old {
+                    return Err((
+                        summary,
+                        "These edits change nothing: each new text equals its old text.".into(),
+                    ));
+                }
+                if new.len() > tools::WRITE_MAX {
+                    return Err((
+                        summary,
+                        format!(
+                            "{} would grow past {} bytes, the most fs.write writes.",
+                            display(&p),
+                            thousands(tools::WRITE_MAX as u64)
+                        ),
+                    ));
+                }
+                let eff = vec![effect("overwrite", None, Some(&p))];
+                (
+                    Kind::Overwrite,
+                    Action::Write {
+                        path: p,
+                        content: new,
+                        replace: true,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Write {
+                path,
+                content,
                 overwrite,
+                ..
             } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
                 refuse_link(&c, "write to").map_err(|e| (rough(), e))?;
@@ -505,6 +621,32 @@ impl Inner {
             if fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()));
         let auto_run = self.auto_run_of(&action);
         let (verdict, mut reason) = decide(kind, &req.tool, state, tainted, moves_folder);
+        // What the approval shows of the text the call writes.
+        let content = match (&action, verdict) {
+            (
+                Action::Write {
+                    path,
+                    content,
+                    replace,
+                },
+                Verdict::NeedsApproval,
+            ) => Some(if *replace {
+                match read_text(path) {
+                    Ok(old) => crate::content::diff(&old, content),
+                    Err(_) => crate::content::summary(),
+                }
+            } else {
+                crate::content::new_file(content)
+            }),
+            _ => None,
+        };
+        let mut summary = summary;
+        if content
+            .as_ref()
+            .is_some_and(|c| c.kind == galamay_protocol::wire::ContentKind::Summary)
+        {
+            summary.push_str(". The change is too large, or the file is not text, so it is not shown line by line");
+        }
         if let (Some(name), true, Verdict::NeedsApproval) = (&auto_run, tainted, verdict) {
             reason = format!(
                 "{reason} It goes into {}, a place where programs run or load files by themselves, so it asks in every approval mode except Bypass.",
@@ -525,6 +667,7 @@ impl Inner {
                 tainted,
                 moves_folder,
                 auto_run,
+                content,
             },
             action: Some(action),
         })

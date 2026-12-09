@@ -130,6 +130,7 @@ pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
         effects,
         preview: Bytes32::new([0; 32]),
         contents: p.contents.as_ref().map(contents),
+        content: p.content.clone(),
     };
     // Within the limits every approval frame is sized from (section 3,
     // "Frame size"); a preview beyond them is not offered.
@@ -315,6 +316,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             auto_run: None,
+            content: None,
         }
     }
 

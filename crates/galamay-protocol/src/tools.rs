@@ -131,7 +131,7 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
 }
 
 fn make_builtin() -> Vec<ToolDef> {
-    use ParamKind::{Boolean, Number, Path, String as Text};
+    use ParamKind::{Boolean, Edits, Number, Path, String as Text};
     use ToolKind::{Change, Read};
     let req = ParamSpec::required;
     let opt = ParamSpec::optional;
@@ -205,8 +205,16 @@ fn make_builtin() -> Vec<ToolDef> {
                 req("path", Path),
                 req("content", Text),
                 opt("overwrite", Boolean),
+                opt("append", Boolean),
             ],
-            "Writes a text file. Its folder must exist. Fails if the file exists, unless overwrite is true.",
+            "Writes a text file. Its folder must exist. Fails if the file exists, unless overwrite is true. With append true it adds content to the end of an existing text file instead, with no line break of its own.",
+        ),
+        builtin(
+            "fs.edit",
+            Change,
+            false,
+            vec![req("path", Path), req("edits", Edits)],
+            "Changes parts of an existing text file: each old text, copied exactly from the file without line numbers, is replaced by its new text. Each old must be found exactly once in the file as it is now, and all edits apply together; if one fails, nothing changes. In a file with CRLF line breaks, line breaks in old and new mean CRLF. At most 20 edits.",
         ),
         builtin(
             "fs.copy",
@@ -249,6 +257,7 @@ mod tests {
         for change in [
             "fs.mkdir",
             "fs.write",
+            "fs.edit",
             "fs.copy",
             "fs.move",
             "fs.delete",

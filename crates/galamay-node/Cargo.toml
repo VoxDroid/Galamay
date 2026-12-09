@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 galamay-protocol = { path = "../galamay-protocol" }
 file-id = "0.2.3"
+similar = "2"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"

@@ -134,6 +134,12 @@ pub struct Planned {
     /// task that has read file content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_run: Option<String>,
+    /// What the call writes, for an approval of a call that writes or edits
+    /// a text file: the start of a new file or the changed lines (section 3,
+    /// `CallPreview`, `content`). `None` for every other call, and for a
+    /// call that needs no approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<galamay_protocol::wire::ContentPreview>,
 }
 
 /// What is inside a folder, for the approval preview. Entries are counted

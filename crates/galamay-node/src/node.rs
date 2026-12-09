@@ -452,20 +452,23 @@ impl Node {
         let mut seen: HashSet<&str> = HashSet::new();
         let mut out = Vec::with_capacity(requests.len());
         let mut previews: HashMap<String, Preview> = HashMap::new();
+        let mut changed: HashSet<PathBuf> = HashSet::new();
         for r in requests {
             if !seen.insert(r.id.as_str()) {
                 out.push(blocked_plan(r, duplicate_reason(&r.id)));
                 continue;
             }
-            let PlanResult {
-                planned: mut p,
-                action,
-            } = inner.plan_one(r, &state, tainted);
+            let PlanResult { planned: p, action } = inner.plan_one(r, &state, tainted);
+            let (mut p, action) = match builds_on(r, action.as_ref(), &changed) {
+                Some(why) => (blocked_plan(r, why), None),
+                None => (p, action),
+            };
             p.tainted = tainted;
             if tools::taints(&r.tool) && p.verdict == Verdict::Allowed {
                 tainted = true;
             }
             if let (Some(action), true) = (action, p.verdict != Verdict::Blocked) {
+                changed.extend(policy::changed_entries(&action));
                 // One walk gives the stamp of a folder and what the approval
                 // shows of it.
                 let (stamps, contents) = policy::stamps_and_contents(&action);
@@ -619,6 +622,7 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         tainted: false,
         moves_folder: false,
         auto_run: None,
+        content: None,
     };
     policy::bound_text(&mut p);
     p
@@ -1162,6 +1166,9 @@ impl Inner {
             }
         };
         let PlanResult { planned, action } = self.plan_one(r, &state, state.tainted);
+        if let Some(why) = builds_on(r, action.as_ref(), written) {
+            return outcome(r, Status::Blocked, why, None);
+        }
         let Some(action) = action else {
             return outcome(r, Status::Blocked, planned.reason, None);
         };
@@ -1261,6 +1268,29 @@ impl Inner {
         }
         o
     }
+}
+
+/// Why an `fs.edit` or an `fs.write` with `append` is blocked when an
+/// earlier call of the same batch changes its file: its approval shows the
+/// change against the file as it is before the batch, so it must come in a
+/// later batch, against the file as it then is.
+fn builds_on(
+    r: &Request,
+    action: Option<&policy::Action>,
+    changed: &HashSet<PathBuf>,
+) -> Option<String> {
+    let builds = r.tool == "fs.edit"
+        || (r.tool == "fs.write" && r.args.get("append") == Some(&serde_json::Value::Bool(true)));
+    let Some(policy::Action::Write { path, .. }) = action else {
+        return None;
+    };
+    if !builds || !changed.contains(path) {
+        return None;
+    }
+    Some(format!(
+        "An earlier call in this message changes {}. Change it again in your next message, once you have the result, so the approval shows the file as it will be.",
+        crate::paths::display(path)
+    ))
 }
 
 #[cfg(test)]

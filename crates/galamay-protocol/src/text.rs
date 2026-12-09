@@ -53,6 +53,8 @@ pub enum ParamKind {
     Number,
     /// `true` or `false`.
     Boolean,
+    /// The edits of `fs.edit`: a list of `{old, new}` objects.
+    Edits,
 }
 
 impl ParamKind {
@@ -63,6 +65,7 @@ impl ParamKind {
             Self::String => "string",
             Self::Number => "number",
             Self::Boolean => "boolean",
+            Self::Edits => "[{old: string, new: string}]",
         }
     }
 }
@@ -726,7 +729,8 @@ mod tests {
         for sig in [
             "fs.move(from: path, to: path)",
             "fs.list(path: path, offset?: number)",
-            "fs.write(path: path, content: string, overwrite?: boolean)",
+            "fs.write(path: path, content: string, overwrite?: boolean, append?: boolean)",
+            "fs.edit(path: path, edits: [{old: string, new: string}])",
             "fs.read(path: path, offset?: number, max_bytes?: number, line?: number, lines?: number)",
             "fs.find(path: path, pattern?: string, depth?: number, offset?: number, all?: boolean)",
             "fs.search(path: path, text: string, pattern?: string, ignore_case?: boolean, depth?: number, offset?: number)",

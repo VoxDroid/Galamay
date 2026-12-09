@@ -36,9 +36,21 @@ pub(crate) const BUDGET: usize = MAX_FRAME_BYTES - ENVELOPE_BYTES;
 /// structure, the folder counts and the quotes of the sample entries.
 const PREVIEW_FIXED_BYTES: usize = 1_024;
 
+/// Most bytes of one `content` line outside its text: `{"op":"same",`, two
+/// line numbers of up to 20 digits with their names, `"text":""` and the
+/// braces and comma.
+const CONTENT_LINE_FIXED_BYTES: usize = 80;
+
+/// Most bytes of a preview's `content` (section 3): the field names, kind,
+/// counts and `complete`, each line's fixed part, and every line's text.
+const MAX_CONTENT_BYTES: usize = 128
+    + galamay_protocol::wire::MAX_CONTENT_LINES * CONTENT_LINE_FIXED_BYTES
+    + BYTES_PER_CHAR * galamay_protocol::wire::MAX_CONTENT_CHARS;
+
 /// Most bytes of one `CallPreview` as JSON.
-pub(crate) const MAX_PREVIEW_BYTES: usize =
-    PREVIEW_FIXED_BYTES + BYTES_PER_CHAR * (PLANNED_TEXT_MAX + MAX_CALL_ID_CHARS + MAX_TOOL_CHARS);
+pub(crate) const MAX_PREVIEW_BYTES: usize = PREVIEW_FIXED_BYTES
+    + BYTES_PER_CHAR * (PLANNED_TEXT_MAX + MAX_CALL_ID_CHARS + MAX_TOOL_CHARS)
+    + MAX_CONTENT_BYTES;
 
 /// Longest card id: `<task>:<step>:<call id>`, with a task id of at most 64
 /// characters (the engine's own are 17) and a step of at most 10 digits.
@@ -61,7 +73,7 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_DETAIL_CHARS
             + MAX_RAW_CHARS);
 const _: () = assert!(MAX_CARD_BYTES == 86_920);
-const _: () = assert!(MAX_PREVIEW_BYTES == 93_856);
+const _: () = assert!(MAX_PREVIEW_BYTES == 181_984);
 
 // The engine's limits are the receiver's (section 3, "Limits are strict on
 // receipt"), so nothing it sends can be refused for its size.
@@ -106,7 +118,7 @@ const _: () = assert!(BYTES_PER_CHAR * MAX_NOTE_CHARS <= BUDGET);
 
 /// Fewest previews that always fit one `approval` (section 3 states it).
 pub(crate) const MIN_PREVIEWS_PER_MESSAGE: usize = BUDGET / (MAX_PREVIEW_BYTES + 1);
-const _: () = assert!(MIN_PREVIEWS_PER_MESSAGE >= 11);
+const _: () = assert!(MIN_PREVIEWS_PER_MESSAGE >= 5);
 
 /// Cuts `s` to at most `max` characters, keeping its start and end around
 /// an ellipsis, so a long path still shows its file name.
@@ -360,6 +372,34 @@ mod tests {
                 more: u64::MAX,
                 complete: false,
             }),
+            content: None,
+        }
+    }
+
+    /// The largest `content` a preview may carry: every line with both line
+    /// numbers at their largest, and every character of the texts written
+    /// as `c` (six bytes for a control character).
+    fn worst_content(c: char) -> galamay_protocol::wire::ContentPreview {
+        use galamay_protocol::wire as w;
+        let full = w::MAX_CONTENT_CHARS / w::MAX_CONTENT_LINE_CHARS;
+        let lines = (0..w::MAX_CONTENT_LINES)
+            .map(|i| w::ContentLine {
+                op: w::LineOp::Same,
+                old: Some(u64::MAX),
+                new: Some(u64::MAX),
+                text: if i < full {
+                    rep(c, w::MAX_CONTENT_LINE_CHARS)
+                } else {
+                    String::new()
+                },
+            })
+            .collect();
+        w::ContentPreview {
+            kind: w::ContentKind::Summary,
+            lines,
+            added: u64::MAX,
+            removed: u64::MAX,
+            complete: false,
         }
     }
 
@@ -367,6 +407,14 @@ mod tests {
     fn the_fixed_parts_are_within_their_bounds() {
         let p = serde_json::to_vec(&empty_preview()).unwrap();
         assert!(p.len() <= PREVIEW_FIXED_BYTES, "{}", p.len());
+        for c in [SIX, FOUR] {
+            let content = serde_json::to_vec(&worst_content(c)).unwrap();
+            assert!(
+                content.len() + ",\"content\":".len() <= MAX_CONTENT_BYTES,
+                "{}",
+                content.len()
+            );
+        }
         let card = Card {
             id: String::new(),
             call_id: String::new(),
@@ -487,6 +535,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             auto_run: None,
+            content: Some(worst_content(c)),
         }
     }
 

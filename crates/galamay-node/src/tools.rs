@@ -13,6 +13,7 @@ pub const TOOLS: &[&str] = &[
     "fs.search",
     "fs.mkdir",
     "fs.write",
+    "fs.edit",
     "fs.copy",
     "fs.move",
     "fs.delete",
@@ -70,6 +71,8 @@ const OFFSET_MAX: u64 = i64::MAX as u64;
 pub const READ_LINES_DEFAULT: u64 = 400;
 /// Largest `lines` for `fs.read` by lines.
 pub const READ_LINES_MAX: u64 = 2_000;
+/// Most edits in one `fs.edit`.
+pub const EDITS_MAX: usize = 20;
 /// Default `depth` for `fs.find` and `fs.search`.
 pub const FIND_DEPTH_DEFAULT: u64 = 8;
 /// Largest `depth` for `fs.find` and `fs.search`.
@@ -128,6 +131,12 @@ pub(crate) enum ToolCall {
         path: String,
         content: String,
         overwrite: bool,
+        append: bool,
+    },
+    Edit {
+        path: String,
+        /// Each `(old, new)` pair, in the order given.
+        edits: Vec<(String, String)>,
     },
     Copy {
         from: String,
@@ -252,7 +261,8 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "fs.read" => &["path", "offset", "max_bytes", "line", "lines"],
         "fs.find" => &["path", "pattern", "depth", "offset", "all"],
         "fs.search" => &["path", "text", "pattern", "ignore_case", "depth", "offset"],
-        "fs.write" => &["path", "content", "overwrite"],
+        "fs.write" => &["path", "content", "overwrite", "append"],
+        "fs.edit" => &["path", "edits"],
         "fs.copy" | "fs.move" => &["from", "to"],
         _ => {
             return Err(format!(
@@ -336,12 +346,22 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
                     thousands(WRITE_MAX as u64)
                 ));
             }
+            let overwrite = a.opt_bool("overwrite", false)?;
+            let append = a.opt_bool("append", false)?;
+            if overwrite && append {
+                return Err("fs.write takes overwrite or append, not both: overwrite replaces the file, append adds to its end.".into());
+            }
             ToolCall::Write {
                 path: a.string("path")?.to_string(),
                 content: content.to_string(),
-                overwrite: a.opt_bool("overwrite", false)?,
+                overwrite,
+                append,
             }
         }
+        "fs.edit" => ToolCall::Edit {
+            path: a.string("path")?.to_string(),
+            edits: parse_edits(a.get("edits"))?,
+        },
         "fs.copy" => ToolCall::Copy {
             from: a.string("from")?.to_string(),
             to: a.string("to")?.to_string(),
@@ -354,6 +374,53 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             path: a.string("path")?.to_string(),
         },
     })
+}
+
+/// The `edits` of `fs.edit`: 1 to [`EDITS_MAX`] objects with exactly the
+/// text fields `old` (not empty) and `new`.
+fn parse_edits(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
+    const SHAPE: &str = "Argument `edits` of fs.edit must be a list of 1 to 20 objects, each {\"old\": text, \"new\": text}.";
+    let Some(Value::Array(items)) = v else {
+        return Err(SHAPE.into());
+    };
+    if items.is_empty() || items.len() > EDITS_MAX {
+        return Err(SHAPE.into());
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut size = 0usize;
+    for (i, item) in items.iter().enumerate() {
+        let Value::Object(m) = item else {
+            return Err(SHAPE.into());
+        };
+        if m.len() != 2 {
+            return Err(format!(
+                "Edit {} of fs.edit must have exactly the fields old and new.",
+                i + 1
+            ));
+        }
+        let (Some(Value::String(old)), Some(Value::String(new))) = (m.get("old"), m.get("new"))
+        else {
+            return Err(format!(
+                "Edit {} of fs.edit must have the text fields old and new.",
+                i + 1
+            ));
+        };
+        if old.is_empty() {
+            return Err(format!(
+                "The old text of edit {} of fs.edit is empty; it must be text found in the file.",
+                i + 1
+            ));
+        }
+        size += old.len() + new.len();
+        out.push((old.clone(), new.clone()));
+    }
+    if size > WRITE_MAX {
+        return Err(format!(
+            "The edits for fs.edit are too large (at most {} bytes in all are accepted).",
+            thousands(WRITE_MAX as u64)
+        ));
+    }
+    Ok(out)
 }
 
 /// Checks a call id: 1 to 32 characters from `A-Z a-z 0-9 _ -` (section 4).
@@ -476,7 +543,8 @@ mod tests {
             ToolCall::Write {
                 path: "/x".into(),
                 content: String::new(),
-                overwrite: false
+                overwrite: false,
+                append: false,
             }
         );
     }

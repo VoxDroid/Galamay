@@ -34,6 +34,29 @@
         "more": 215,
         "complete": true
       }
+    },
+    {
+      "call_id": "c3",
+      "tool": "fs.edit",
+      "summary": "Edit C:/Users/me/Projects/site/config.toml: 1 change",
+      "risk": "overwrite",
+      "reversible": true,
+      "reason": "Changing a file that already exists needs your approval.",
+      "effects": [{ "op": "overwrite", "path": "C:/Users/me/Projects/site/config.toml" }],
+      "preview": "4OHi4-Tl5ufo6err7O3u7_Dx8vP09fb3-Pn6-_z9_v8",
+      "content": {
+        "kind": "diff",
+        "lines": [
+          { "op": "gap", "text": "… 11 unchanged lines …" },
+          { "op": "same", "old": 12, "new": 12, "text": "[server]" },
+          { "op": "del", "old": 13, "text": "port = 8080" },
+          { "op": "add", "new": 13, "text": "port = 8081" },
+          { "op": "same", "old": 14, "new": 14, "text": "host = \"localhost\"" }
+        ],
+        "added": 1,
+        "removed": 1,
+        "complete": true
+      }
     }
   ]
 }

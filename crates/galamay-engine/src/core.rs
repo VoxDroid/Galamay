@@ -2718,6 +2718,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             auto_run: None,
+            content: None,
         }
     }
 

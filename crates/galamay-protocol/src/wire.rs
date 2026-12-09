@@ -261,6 +261,15 @@ pub const MAX_SAMPLE_ENTRIES: usize = 20;
 /// Longest entry of a call preview's `contents.sample`, in characters.
 pub const MAX_SAMPLE_ENTRY_CHARS: usize = 512;
 
+/// Most lines in a call preview's `content` (section 3, `CallPreview`).
+pub const MAX_CONTENT_LINES: usize = 200;
+
+/// Longest `text` of one `content` line, in characters.
+pub const MAX_CONTENT_LINE_CHARS: usize = 300;
+
+/// Most characters of all `content` line texts together.
+pub const MAX_CONTENT_CHARS: usize = 12_000;
+
 /// Fails with `what` when `text` has more than `max` characters (Unicode
 /// scalar values, as section 3 counts them).
 fn within(what: &str, text: &str, max: usize) -> Result<(), String> {
@@ -307,6 +316,66 @@ pub struct FolderContents {
     pub more: u64,
     /// False when the count stopped early; the numbers are then lower
     /// bounds.
+    pub complete: bool,
+}
+
+/// What a call preview shows of the text a call writes (section 3,
+/// `CallPreview`, `content`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentKind {
+    /// The start of a new file.
+    New,
+    /// The changed lines of a file, with context.
+    Diff,
+    /// No lines: the change is described in the summary only.
+    Summary,
+}
+
+/// What one `content` line is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineOp {
+    /// Unchanged, shown as context.
+    Same,
+    /// Added.
+    Add,
+    /// Removed.
+    Del,
+    /// Unchanged lines left out; `text` says how many.
+    Gap,
+}
+
+/// One line of a call preview's `content`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentLine {
+    /// What the line is.
+    pub op: LineOp,
+    /// Its number in the file as it is now; absent for an added line and a
+    /// gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<u64>,
+    /// Its number in the file as it will be; absent for a removed line and
+    /// a gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<u64>,
+    /// The line, escaped and cut as section 3 says.
+    pub text: String,
+}
+
+/// What a call preview shows of the text a call writes: the start of a new
+/// file, or the changed lines of a file (section 3, `CallPreview`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentPreview {
+    /// What `lines` holds.
+    pub kind: ContentKind,
+    /// The lines, in order.
+    pub lines: Vec<ContentLine>,
+    /// Lines added, in the whole change.
+    pub added: u64,
+    /// Lines removed, in the whole change.
+    pub removed: u64,
+    /// False when lines were left out of `lines` or cut.
     pub complete: bool,
 }
 
@@ -913,6 +982,9 @@ pub struct CallPreview {
     /// What the folder holds, for a call that deletes, moves or copies one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<FolderContents>,
+    /// What the call writes, for a call that writes or edits a text file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<ContentPreview>,
 }
 
 impl CallPreview {
@@ -946,6 +1018,23 @@ impl CallPreview {
             }
             for s in &c.sample {
                 within("a folder sample entry", s, MAX_SAMPLE_ENTRY_CHARS)?;
+            }
+        }
+        if let Some(c) = &self.content {
+            if c.lines.len() > MAX_CONTENT_LINES {
+                return Err(format!(
+                    "a content preview has more than {MAX_CONTENT_LINES} lines"
+                ));
+            }
+            let mut total = 0usize;
+            for l in &c.lines {
+                within("a content line", &l.text, MAX_CONTENT_LINE_CHARS)?;
+                total += l.text.chars().count();
+            }
+            if total > MAX_CONTENT_CHARS {
+                return Err(format!(
+                    "the lines of a content preview have more than {MAX_CONTENT_CHARS} characters together"
+                ));
             }
         }
         Ok(())
