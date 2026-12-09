@@ -24,9 +24,10 @@ use galamay_node::{
 use galamay_protocol::parse::{Call, ParseOutcome, parse_reply};
 use galamay_protocol::text::{format_error_message, reply_too_large_message};
 use galamay_protocol::wire::{
-    AdapterState, ApprovalMode, CallPreview, Card, CardStatus, ChatLabel, DecidedCall, DetailKind,
-    EngineMessage, Envelope, ErrorCode, ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize,
-    PathStyle, Remember, Risk, TabId, TaskState, WireMessage as _, utf16_len,
+    Activity, ActivityKind, AdapterState, ApprovalMode, CallPreview, Card, CardProgress,
+    CardStatus, ChatLabel, DecidedCall, DetailKind, EngineMessage, Envelope, ErrorCode,
+    ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk, TabId,
+    TaskState, WireMessage as _, utf16_len,
 };
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -85,6 +86,8 @@ pub struct LiveTask {
     pub steps: u32,
     /// The chat it came from: site and title.
     pub chat: ChatLabel,
+    /// What Galamay is doing for it now.
+    pub activity: Activity,
 }
 
 /// Calls of one task waiting for the user's decision.
@@ -145,6 +148,15 @@ pub(crate) enum Api {
         task: String,
         reply: oneshot::Sender<Result<(), EngineError>>,
     },
+    Resume {
+        task: String,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
+    StopCall {
+        task: String,
+        call_id: String,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
     Undo {
         task: String,
         step: Option<u32>,
@@ -159,6 +171,10 @@ pub(crate) enum Api {
     },
     LiveTasks {
         reply: oneshot::Sender<Vec<LiveTask>>,
+    },
+    TaskCards {
+        task: String,
+        reply: oneshot::Sender<Result<Vec<Card>, EngineError>>,
     },
     Approvals {
         reply: oneshot::Sender<Vec<PendingApproval>>,
@@ -244,6 +260,15 @@ pub(crate) enum JobMsg {
         task: String,
         card_id: String,
     },
+    /// A running server call was sent (with its time limit) or reported
+    /// progress.
+    CallProgress {
+        task: String,
+        batch: u64,
+        index: usize,
+        limit_secs: Option<u64>,
+        progress: Option<CardProgress>,
+    },
 }
 
 #[derive(Debug)]
@@ -312,6 +337,8 @@ struct BatchCall {
     /// lowering takes it back while the batch has not started running.
     by_mode: Option<ApprovalMode>,
     outcome: Option<Outcome>,
+    /// The user stopped this call only (`stop_call`).
+    call_stop: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -319,12 +346,17 @@ struct Batch {
     no: u64,
     calls: Vec<BatchCall>,
     user_spoke: bool,
+    /// The user sent a message in the chat while the calls ran: the results
+    /// say they belong to the calls made before it.
+    user_spoke_running: bool,
     stop: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
 struct PendingSend {
     seq: u64,
+    /// Not sent again before this time, after the chat was not free.
+    retry_at: Option<Duration>,
     text: String,
     /// Files sent with the text (section 3, "Attachments").
     attachments: Vec<galamay_protocol::wire::Attachment>,
@@ -345,6 +377,22 @@ struct Task {
     goal: String,
     /// The chat it came from, with the title as last known.
     chat: ChatLabel,
+    /// Calls of a reply that came while a step was in progress: they run
+    /// as the next step, never alongside (section 9, "The user speaks").
+    queued: Option<Vec<Call>>,
+    /// Sentences for the AI, put at the end of the next message Galamay
+    /// types.
+    notes: Vec<String>,
+    /// Results held back while queued calls run, typed with theirs.
+    carry: Option<(String, Vec<galamay_protocol::wire::Attachment>)>,
+    /// The user spoke after the latest results were queued for typing, so
+    /// the AI's next reply is not taken as proof they arrived.
+    spoke_since_send: bool,
+    /// What Galamay is doing for it, as last reported.
+    activity: Option<Activity>,
+    /// Results that could not be typed when the task paused, with nothing
+    /// sent: Continue types them again.
+    held: Option<(String, Vec<galamay_protocol::wire::Attachment>)>,
     state: TaskState,
     reason: Option<String>,
     phase: Phase,
@@ -388,6 +436,15 @@ const PAGE_LEFT_REASON: &str = "The page reloaded or closed while Galamay was ty
 const ATTACHMENT_REASON: &str = "The chat site turned Galamay's message into an attached file instead of text, so Galamay removed it and nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.";
 const NOT_RECORDED_REASON: &str = "The Galamay extension could not record its message before typing it, so nothing was typed into the chat; the AI has not seen it. Send a message in the chat to let the task go on.";
 const NOT_INSERTED_REASON: &str = "Galamay could not put its message into the chat's message box as text, so nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.";
+/// The first line of results whose calls ran while the user sent a message.
+pub const BEFORE_USER_LINE: &str = "Results of the calls you made before the user's last message:";
+/// The line after results held back while the AI's later calls ran.
+const QUEUED_LINE: &str =
+    "The calls of your later reply, sent while these ran, ran next. Their results follow.";
+/// The `delivery` error that says the chat was not free; never counted.
+pub const CHAT_BUSY: &str = "chat_busy";
+/// Failed deliveries (other than `chat_busy`) before the task pauses.
+const MAX_SEND_FAILURES: u32 = 6;
 const NEW_CHAT_REASON: &str = "A new conversation started in this chat tab.";
 const TAB_LOST_REASON: &str = "The chat tab did not come back within 10 minutes after the connection to the extension was lost.";
 
@@ -481,10 +538,16 @@ impl Core {
                 msg = self.rx.recv() => match msg {
                     None => break None,
                     Some(CoreMsg::Shutdown { done }) => break Some(done),
-                    Some(m) => self.handle(m),
+                    Some(m) => {
+                        self.handle(m);
+                        self.report_activities();
+                    }
                 },
                 Some(job) = self.job_rx.recv() => self.on_job(job),
-                _ = interval.tick() => self.housekeeping(),
+                _ = interval.tick() => {
+                    self.housekeeping();
+                    self.report_activities();
+                }
             }
         };
         // The AI's processes stop, or are left running as the setting says,
@@ -609,11 +672,16 @@ impl Core {
             goal,
             chat,
         });
+        let activity = self.tasks.get(task_id).map(|t| self.activity_of(t));
+        if let Some(t) = self.tasks.get_mut(task_id) {
+            t.activity = activity.clone();
+        }
         let _ = self.send(EngineMessage::TaskState {
             tab,
             task: task_id.to_owned(),
             state,
             reason,
+            activity,
         });
     }
 
@@ -690,9 +758,21 @@ impl Core {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
+        let (mut text, mut attachments) = (text, attachments);
+        if let Some((before, mut files)) = task.carry.take() {
+            text = format!("{before}\n\n{text}");
+            files.append(&mut attachments);
+            attachments = files;
+        }
+        if !task.notes.is_empty() {
+            text = format!("{text}\n\n{}", task.notes.join("\n"));
+            task.notes.clear();
+        }
+        task.spoke_since_send = false;
         task.seq += 1;
         task.send = Some(PendingSend {
             seq: task.seq,
+            retry_at: None,
             text,
             attachments,
             ids: Vec::new(),
@@ -715,6 +795,9 @@ impl Core {
             return;
         };
         if send.sent_at.is_some() || self.session.is_none() {
+            return;
+        }
+        if send.retry_at.is_some_and(|at| self.now() < at) {
             return;
         }
         let tab_ok = self.tabs.get(&task.tab).is_some_and(|t| {
@@ -762,11 +845,14 @@ impl Core {
         task.phase = Phase::Idle;
         if let Some(reason) = task.pause_after_send.take() {
             self.pause(task_id, reason);
+            return;
         }
+        self.start_queued(task_id);
     }
 
     /// The latest attempt failed (`ok: false` or no answer in time).
     fn send_failed(&mut self, task_id: &str, error: &str) {
+        let now = self.now();
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -781,12 +867,27 @@ impl Core {
             _ => None,
         };
         if let Some(reason) = final_reason {
+            // Nothing was sent when the site took the text as a file, so
+            // Continue can type it again; after a page left mid-send it may
+            // have been, so it is not kept.
+            if error == PASTED_AS_ATTACHMENT {
+                task.held = Some((send.text.clone(), send.attachments.clone()));
+            }
             self.drop_send(task_id);
             self.pause(task_id, reason.to_owned());
             return;
         }
+        // The chat was not free (the AI still writing): never counted, sent
+        // again once it is (section 9, "Delivery").
+        if error == CHAT_BUSY {
+            send.sent_at = None;
+            send.latest = None;
+            send.retry_at = Some(now + Duration::from_secs(2));
+            return;
+        }
         send.failures += 1;
-        if send.failures >= 2 {
+        if send.failures >= MAX_SEND_FAILURES {
+            task.held = Some((send.text.clone(), send.attachments.clone()));
             self.drop_send(task_id);
             let reason = match error {
                 NOT_RECORDED => NOT_RECORDED_REASON.to_owned(),
@@ -800,9 +901,13 @@ impl Core {
             self.pause(task_id, reason);
             return;
         }
-        // Send the same text once more, with the same seq.
+        // Send the same text once more, with the same seq, a little later
+        // each time.
         send.sent_at = None;
         send.latest = None;
+        // The first time at once, then a little later each time.
+        let wait = (5 * u64::from(send.failures - 1)).min(30);
+        send.retry_at = (wait > 0).then(|| now + Duration::from_secs(wait));
         self.flush_send(task_id);
     }
 
@@ -941,6 +1046,12 @@ impl Core {
                 tab: tab_id,
                 goal: goal.clone(),
                 chat: chat.clone(),
+                queued: None,
+                notes: Vec::new(),
+                carry: None,
+                spoke_since_send: false,
+                activity: None,
+                held: None,
                 state: TaskState::Running,
                 reason: None,
                 phase: Phase::Idle,
@@ -973,6 +1084,7 @@ impl Core {
             task: id.clone(),
             state: TaskState::Running,
             reason: None,
+            activity: None,
         });
         Some(id)
     }
@@ -1013,6 +1125,28 @@ impl Core {
             return None;
         }
         Some(task_id)
+    }
+
+    /// The tab's open task, when a step of it is in progress (not idle,
+    /// not paused, not ended).
+    fn busy_task(&self, tab_id: TabId) -> Option<String> {
+        let id = self.tabs.get(&tab_id)?.open_task.clone()?;
+        let t = self.tasks.get(&id)?;
+        (!t.ended() && t.state != TaskState::Paused && t.phase != Phase::Idle).then_some(id)
+    }
+
+    /// Runs calls that waited for the step before them, now that the task
+    /// is idle.
+    fn start_queued(&mut self, task_id: &str) {
+        let Some(t) = self.tasks.get_mut(task_id) else {
+            return;
+        };
+        if t.ended() || t.phase != Phase::Idle || t.state == TaskState::Paused {
+            return;
+        }
+        if let Some(calls) = t.queued.take() {
+            self.start_step(task_id, calls);
+        }
     }
 
     fn on_assistant_done(
@@ -1074,15 +1208,27 @@ impl Core {
         }
         // A reply while results wait for their delivery means they reached
         // the chat: the AI answered them.
+        // Unless the user spoke since: then this reply may answer the user,
+        // and the results wait for the chat to be free.
         if let Some(task_id) = open {
-            if self
-                .tasks
-                .get(&task_id)
-                .is_some_and(|t| t.phase == Phase::Delivering)
-            {
-                self.send_delivered(&task_id);
+            match self.tasks.get_mut(&task_id) {
+                Some(t) if t.phase == Phase::Delivering && !t.spoke_since_send => {
+                    self.send_delivered(&task_id);
+                }
+                Some(t) if t.phase == Phase::Delivering => {
+                    // The chat is free now: try the held results again.
+                    if let Some(s) = t.send.as_mut() {
+                        s.retry_at = None;
+                    }
+                    self.flush_send(&task_id);
+                }
+                _ => {}
             }
         }
+        // A reply while a step of the open task is in progress answers the
+        // user's message, not the results: it never ends, pauses or
+        // refuses the task (section 9, "The user speaks").
+        let busy = self.busy_task(tab_id);
 
         let text = match reply {
             Ok(text) => text,
@@ -1100,6 +1246,9 @@ impl Core {
                 if !self.record_reply(re, tab_id, turn, &[reply_key]) {
                     return;
                 }
+                if busy.is_some() {
+                    return;
+                }
                 let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
                 if let Some(task_id) = open {
                     self.end_task(&task_id, TaskState::Done, None);
@@ -1107,6 +1256,15 @@ impl Core {
             }
             ParseOutcome::Malformed(why) => {
                 if !self.record_reply(re, tab_id, turn, &[reply_key]) {
+                    return;
+                }
+                if let Some(task_id) = busy {
+                    if let Some(t) = self.tasks.get_mut(&task_id) {
+                        t.notes.push(format!(
+                            "Your reply of turn {turn}, written while earlier calls ran, had a call block Galamay could not read, so none of it ran: {}",
+                            quoted(&why.to_string(), 300)
+                        ));
+                    }
                     return;
                 }
                 let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
@@ -1153,6 +1311,27 @@ impl Core {
                 let mut keys = calls;
                 keys.push(reply_key);
                 if !self.record_reply(re, tab_id, turn, &keys) {
+                    return;
+                }
+                if let Some(task_id) = busy {
+                    let Some(t) = self.tasks.get_mut(&task_id) else {
+                        return;
+                    };
+                    if t.queued.is_none() {
+                        t.queued = Some(batch.calls);
+                    } else {
+                        let ids: Vec<&str> = batch.calls.iter().map(|c| c.id.as_str()).collect();
+                        t.notes.push(format!(
+                            "The calls of your reply of turn {turn} ({}) did not run: another call block was already waiting to run after the calls in progress. Send them again if they are still needed.",
+                            quoted(&ids.join(", "), 300)
+                        ));
+                        self.shared.emit(EngineEvent::ReplyIgnored {
+                            tab: tab_id,
+                            turn,
+                            reason: "A call block was already waiting to run; the AI is told."
+                                .into(),
+                        });
+                    }
                     return;
                 }
                 let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
@@ -1242,6 +1421,7 @@ impl Core {
                 by_mode: None,
                 decision: None,
                 outcome: None,
+                call_stop: Arc::new(AtomicBool::new(false)),
             });
         }
         if task.cards.len() > MAX_CARDS {
@@ -1253,6 +1433,7 @@ impl Core {
             no,
             calls: batch_calls,
             user_spoke: false,
+            user_spoke_running: false,
             stop: Arc::new(AtomicBool::new(false)),
         });
         task.phase = Phase::Planning;
@@ -1453,6 +1634,7 @@ impl Core {
             t.phase = Phase::Idle;
         }
         self.set_state(task_id, TaskState::Running, None);
+        self.start_queued(task_id);
     }
 
     /// Decides calls, each named with the preview token it was offered with
@@ -1821,6 +2003,9 @@ impl Core {
             label: task.chat.clone(),
             tab: task.tab,
             cards: batch.calls.iter().map(|c| c.card_id.clone()).collect(),
+            call_stops: batch.calls.iter().map(|c| c.call_stop.clone()).collect(),
+            batch: no,
+            tx: self.job_tx.clone(),
         };
         let node = self.node.clone();
         let gate = self.gate.clone();
@@ -1853,6 +2038,7 @@ impl Core {
         if let Some(card) = task.card_mut(&id) {
             card.status = CardStatus::Running;
             card.detail = None;
+            card.started_at = Some(crate::taskstore::now_ms());
         }
         self.send_cards(task_id, &[id]);
     }
@@ -1956,14 +2142,28 @@ impl Core {
         if task.steps >= MAX_STEPS {
             task.pause_after_send = Some(STEP_LIMIT_REASON.to_owned());
         }
+        let spoke = batch.user_spoke_running;
         let preamble = self.results_preamble(task_id);
-        let text = mapping::results_text(
+        let mut text = mapping::results_text(
             &outcomes,
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
         );
+        if spoke {
+            text = format!("{BEFORE_USER_LINE}\n\n{text}");
+        }
         let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
         let attachments = self.attach.for_calls(task_id, &ids);
+        // Calls the AI sent while these ran go next; both results are
+        // typed together once they end.
+        if let Some(t) = self.tasks.get_mut(task_id) {
+            if t.queued.is_some() {
+                t.carry = Some((format!("{text}\n\n{QUEUED_LINE}"), attachments));
+                t.phase = Phase::Idle;
+                self.start_queued(task_id);
+                return;
+            }
+        }
         self.queue_send_with(task_id, text, attachments);
     }
 
@@ -1990,6 +2190,7 @@ impl Core {
             task.steps = 0;
             task.format_errors = 0;
             task.phase = Phase::Idle;
+            task.held = None;
             self.set_state(&task_id, TaskState::Running, None);
             return;
         }
@@ -2001,9 +2202,17 @@ impl Core {
                 }
             }
             // A command waiting in the foreground goes on in the background,
-            // so the step ends and the AI hears of the message.
-            Phase::Running => self.procs.to_background_task(&task_id),
-            Phase::Idle | Phase::Delivering => {}
+            // so the step ends and the AI hears of the message. Nothing
+            // else is interrupted: the results still go to the chat, saying
+            // they belong to the calls made before this message.
+            Phase::Running => {
+                if let Some(b) = task.batch.as_mut() {
+                    b.user_spoke_running = true;
+                }
+                self.procs.to_background_task(&task_id);
+            }
+            Phase::Delivering => task.spoke_since_send = true,
+            Phase::Idle => {}
         }
     }
 
@@ -2198,11 +2407,13 @@ impl Core {
             },
         ];
         for (id, tab, state, reason) in listed {
+            let activity = self.tasks.get(&id).map(|t| self.activity_of(t));
             out.push(EngineMessage::TaskState {
                 tab,
                 task: id.clone(),
                 state,
                 reason,
+                activity,
             });
             let Some(task) = self.tasks.get(&id) else {
                 continue;
@@ -2261,6 +2472,194 @@ impl Core {
                 TaskState::Stopped,
                 Some("The chat tab was closed.".into()),
             );
+        }
+    }
+
+    /// Stops one running call of a connected server: it is cancelled, the
+    /// task goes on and the AI reads in the call's result that the user
+    /// stopped it. Other calls are refused (a command has `proc.stop`).
+    fn stop_call(&mut self, task_id: &str, call_id: &str) -> Result<(), EngineError> {
+        let Some(task) = self.tasks.get(task_id) else {
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
+        };
+        let call = task
+            .batch
+            .as_ref()
+            .filter(|_| task.phase == Phase::Running)
+            .and_then(|b| b.calls.iter().find(|c| c.call.id.as_str() == call_id))
+            .filter(|c| c.outcome.is_none())
+            .filter(|c| {
+                c.call
+                    .tool
+                    .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+            });
+        let Some(c) = call else {
+            return Err(EngineError::Refused(format!(
+                "the call `{}` is not a running call of a connected server",
+                quoted(call_id, 64)
+            )));
+        };
+        c.call_stop.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Continue on a paused task: it goes on as after a user message, and
+    /// results held back are typed again.
+    fn resume_task(&mut self, task_id: &str) -> Result<(), EngineError> {
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
+        };
+        if task.ended() || task.state != TaskState::Paused {
+            return Err(EngineError::Refused("the task is not paused".into()));
+        }
+        task.steps = 0;
+        task.format_errors = 0;
+        task.phase = Phase::Idle;
+        let held = task.held.take();
+        self.set_state(task_id, TaskState::Running, None);
+        if let Some((text, files)) = held {
+            self.queue_send_with(task_id, text, files);
+        }
+        Ok(())
+    }
+
+    /// Updates a running call's card with its time limit or progress.
+    fn on_call_progress(
+        &mut self,
+        task_id: &str,
+        no: u64,
+        index: usize,
+        limit_secs: Option<u64>,
+        progress: Option<CardProgress>,
+    ) {
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return;
+        };
+        let Some(id) = task
+            .batch
+            .as_ref()
+            .filter(|b| b.no == no)
+            .and_then(|b| b.calls.get(index))
+            .filter(|c| c.outcome.is_none())
+            .map(|c| c.card_id.clone())
+        else {
+            return;
+        };
+        let Some(card) = task.card_mut(&id) else {
+            return;
+        };
+        if let Some(secs) = limit_secs {
+            let secs = i64::try_from(secs).unwrap_or(i64::MAX / 2_000);
+            card.ends_at =
+                Some(crate::taskstore::now_ms().saturating_add(secs.saturating_mul(1000)));
+        }
+        if progress.is_some() {
+            card.progress = progress;
+        }
+        self.send_cards(task_id, &[id]);
+    }
+
+    /// What Galamay is doing for `t` now, in plain words.
+    fn activity_of(&self, t: &Task) -> Activity {
+        let a = |kind, text: String| Activity { kind, text };
+        if t.ended() {
+            return a(
+                ActivityKind::Ended,
+                t.reason.clone().unwrap_or_else(|| "The task ended.".into()),
+            );
+        }
+        if t.state == TaskState::Paused {
+            let why = t.reason.clone().unwrap_or_else(|| "Paused.".into());
+            let what = if t.held.is_some() {
+                "Press Continue to type the results again, or send a message in the chat."
+            } else {
+                "Press Continue, or send a message in the chat, to let the task go on."
+            };
+            return a(ActivityKind::Paused, format!("{why} {what}"));
+        }
+        let queued = if t.queued.is_some() {
+            " Calls from the AI's later reply run after these."
+        } else {
+            ""
+        };
+        match t.phase {
+            Phase::Planning => a(ActivityKind::Planning, "Checking the AI's calls.".into()),
+            Phase::Approving => {
+                a(ActivityKind::WaitingApproval, "Waiting for your approval.".into())
+            }
+            Phase::Running => {
+                let (k, m, summary) = t.batch.as_ref().map_or((0, 0, String::new()), |b| {
+                    let m = b.calls.len();
+                    let k = b
+                        .calls
+                        .iter()
+                        .filter(|c| c.outcome.is_some())
+                        .count()
+                        .min(m.saturating_sub(1));
+                    let summary = b
+                        .calls
+                        .get(k)
+                        .and_then(|c| t.cards.iter().find(|card| card.id == c.card_id))
+                        .map(|card| card.summary.clone())
+                        .unwrap_or_default();
+                    (k + 1, m, summary)
+                });
+                a(
+                    ActivityKind::Running,
+                    format!("Running call {} of {m}: {summary}.{queued}", k.min(m)),
+                )
+            }
+            Phase::Delivering => match t.send.as_ref() {
+                Some(s) if s.sent_at.is_some() => {
+                    a(ActivityKind::TypingResults, "Typing the results into the chat.".into())
+                }
+                Some(s) if s.failures > 0 => a(
+                    ActivityKind::WaitingForChat,
+                    "The last try to type the results did not work; Galamay tries again shortly."
+                        .into(),
+                ),
+                _ => a(
+                    ActivityKind::WaitingForChat,
+                    "The results wait until the chat is free; Galamay types them as soon as the AI has finished writing."
+                        .into(),
+                ),
+            },
+            Phase::Idle => a(ActivityKind::WaitingForAi, "Waiting for the AI's reply.".into()),
+        }
+    }
+
+    /// Tells both surfaces when what Galamay does for a task changed.
+    fn report_activities(&mut self) {
+        let mut changed = Vec::new();
+        for t in self.tasks.values() {
+            if t.ended()
+                && t.activity
+                    .as_ref()
+                    .is_some_and(|a| a.kind == ActivityKind::Ended)
+            {
+                continue;
+            }
+            let now = self.activity_of(t);
+            if t.activity.as_ref() != Some(&now) {
+                changed.push((t.id.clone(), t.tab, t.state, t.reason.clone(), now));
+            }
+        }
+        for (id, tab, state, reason, activity) in changed {
+            if let Some(t) = self.tasks.get_mut(&id) {
+                t.activity = Some(activity.clone());
+            }
+            self.shared.emit(EngineEvent::Activity {
+                task: id.clone(),
+                tab,
+                activity: activity.clone(),
+            });
+            let _ = self.send(EngineMessage::TaskState {
+                tab,
+                task: id,
+                state,
+                reason,
+                activity: Some(activity),
+            });
         }
     }
 
@@ -2509,6 +2908,24 @@ impl Core {
                     self.reply_error(&re, u.code, u.error.to_string());
                 }
             }
+            ExtensionMessage::Resume { task } => {
+                if let Err(e) = self.resume_task(&task) {
+                    let code = match e {
+                        EngineError::UnknownTask(_) => ErrorCode::UnknownTask,
+                        _ => ErrorCode::NotWaiting,
+                    };
+                    self.reply_error(&re, code, e.to_string());
+                }
+            }
+            ExtensionMessage::StopCall { task, call_id } => {
+                if let Err(e) = self.stop_call(&task, &call_id) {
+                    let code = match e {
+                        EngineError::UnknownTask(_) => ErrorCode::UnknownTask,
+                        _ => ErrorCode::NotWaiting,
+                    };
+                    self.reply_error(&re, code, e.to_string());
+                }
+            }
             ExtensionMessage::Stop { task } => {
                 if let Err(e) = self.stop_task(&task) {
                     self.reply_error(&re, ErrorCode::UnknownTask, e.to_string());
@@ -2590,6 +3007,18 @@ impl Core {
                 let r = self.stop_task(&task);
                 let _ = reply.send(r);
             }
+            Api::Resume { task, reply } => {
+                let r = self.resume_task(&task);
+                let _ = reply.send(r);
+            }
+            Api::StopCall {
+                task,
+                call_id,
+                reply,
+            } => {
+                let r = self.stop_call(&task, &call_id);
+                let _ = reply.send(r);
+            }
             Api::Undo { task, step, reply } => {
                 self.start_undo(task, step, UndoReply::Api(reply));
             }
@@ -2619,6 +3048,14 @@ impl Core {
                     let _ = self.send(EngineMessage::Instructions { tab, text });
                 }
             }
+            Api::TaskCards { task, reply } => {
+                let r = self
+                    .tasks
+                    .get(&task)
+                    .map(|t| t.cards.clone())
+                    .ok_or_else(|| EngineError::UnknownTask(quoted(&task, 64)));
+                let _ = reply.send(r);
+            }
             Api::LiveTasks { reply } => {
                 let mut v: Vec<LiveTask> = self
                     .tasks
@@ -2632,6 +3069,7 @@ impl Core {
                         goal: t.goal.clone(),
                         steps: t.steps,
                         chat: t.chat.clone(),
+                        activity: self.activity_of(t),
                     })
                     .collect();
                 v.sort_by(|a, b| a.task.cmp(&b.task));
@@ -2720,7 +3158,15 @@ impl Core {
             } => self.on_undo_finished(&task, known, result, reply),
             JobMsg::ProcessesChanged { chat } => self.send_processes(&chat, false),
             JobMsg::ProcessEnded { task, card_id } => self.on_process_ended(&task, &card_id),
+            JobMsg::CallProgress {
+                task,
+                batch,
+                index,
+                limit_secs,
+                progress,
+            } => self.on_call_progress(&task, batch, index, limit_secs, progress),
         }
+        self.report_activities();
     }
 
     fn housekeeping(&mut self) {
@@ -2735,6 +3181,7 @@ impl Core {
         self.shared.report_pairing_ends();
         let mut lost = Vec::new();
         let mut late = Vec::new();
+        let mut due = Vec::new();
         for task in self.tasks.values().filter(|t| !t.ended()) {
             let tab_lost = self
                 .tabs
@@ -2745,14 +3192,31 @@ impl Core {
                 lost.push(task.id.clone());
                 continue;
             }
-            if task
-                .send
-                .as_ref()
-                .and_then(|s| s.sent_at)
-                .is_some_and(|at| now.saturating_sub(at) >= DELIVERY_TIMEOUT)
+            // While the AI writes (`busy`), the extension holds the text:
+            // waiting is not a failure.
+            let tab_busy = self
+                .tabs
+                .get(&task.tab)
+                .is_some_and(|t| t.state == AdapterState::Busy);
+            if !tab_busy
+                && task
+                    .send
+                    .as_ref()
+                    .and_then(|s| s.sent_at)
+                    .is_some_and(|at| now.saturating_sub(at) >= DELIVERY_TIMEOUT)
             {
                 late.push(task.id.clone());
             }
+            if task
+                .send
+                .as_ref()
+                .is_some_and(|s| s.sent_at.is_none() && s.retry_at.is_some_and(|at| now >= at))
+            {
+                due.push(task.id.clone());
+            }
+        }
+        for id in due {
+            self.flush_send(&id);
         }
         for id in lost {
             self.end_task(&id, TaskState::Failed, Some(TAB_LOST_REASON.into()));
@@ -3063,6 +3527,12 @@ pub(crate) struct ProcCtx {
     pub(crate) tab: TabId,
     /// The card id of each call of the batch, by index.
     pub(crate) cards: Vec<String>,
+    /// The stop of each call of the batch, by index (`stop_call`).
+    pub(crate) call_stops: Vec<Arc<AtomicBool>>,
+    /// The batch's number.
+    pub(crate) batch: u64,
+    /// For progress of running calls.
+    pub(crate) tx: mpsc::UnboundedSender<JobMsg>,
 }
 
 /// Runs one call of a connected server's tool: through the node (approval,
@@ -3093,9 +3563,25 @@ fn run_server_call(
     let Some(start) = start else {
         return outcome;
     };
+    let never = AtomicBool::new(false);
+    let call_stop = ctx.call_stops.get(index).map_or(&never, |s| s.as_ref());
+    let report = |limit_secs: Option<u64>, progress: Option<CardProgress>| {
+        let _ = ctx.tx.send(JobMsg::CallProgress {
+            task: task.to_owned(),
+            batch: ctx.batch,
+            index,
+            limit_secs,
+            progress,
+        });
+    };
+    let watch = crate::mcp::CallWatch {
+        task_stop: stop,
+        call_stop,
+        report: &report,
+    };
     let out = ctx
         .mcp
-        .call(&start.server, &start.tool, start.arguments.clone(), stop);
+        .call(&start.server, &start.tool, start.arguments.clone(), &watch);
     let note = if out.ok {
         "answered"
     } else {

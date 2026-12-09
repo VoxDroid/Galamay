@@ -32,6 +32,11 @@ const STDERR_LINES: usize = 20;
 pub(crate) enum Note {
     /// Its tool list changed.
     ListChanged,
+    /// `notifications/progress` for a request that named `token`.
+    Progress {
+        token: String,
+        progress: galamay_protocol::wire::CardProgress,
+    },
     /// The connection ended, and why.
     Closed(String),
 }
@@ -101,6 +106,37 @@ fn take_in(
     take_in_one(msg, waiting, outbox, notes);
 }
 
+/// Reads `notifications/progress`: a string or number token, a number
+/// `progress`, and optional `total` and `message`. Anything else is ignored.
+fn progress_note(params: Option<&Value>) -> Option<Note> {
+    let p = params?;
+    let token = match p.get("progressToken")? {
+        Value::String(s) if s.len() <= 64 => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let whole = |v: &Value| {
+        v.as_f64()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .map(|f| f.min(1e15) as u64)
+    };
+    let done = whole(p.get("progress")?)?;
+    let total = p.get("total").and_then(whole);
+    let message = p
+        .get("message")
+        .and_then(Value::as_str)
+        .map(|m| cut(m, galamay_protocol::wire::MAX_PROGRESS_MESSAGE_CHARS))
+        .filter(|m| !m.trim().is_empty());
+    Some(Note::Progress {
+        token,
+        progress: galamay_protocol::wire::CardProgress {
+            done,
+            total,
+            message,
+        },
+    })
+}
+
 fn take_in_one(
     msg: Value,
     waiting: &Waiting,
@@ -127,6 +163,10 @@ fn take_in_one(
         (Some(method), None) => {
             if method == "notifications/tools/list_changed" {
                 let _ = notes.send(Note::ListChanged);
+            } else if method == "notifications/progress" {
+                if let Some(n) = progress_note(m.get("params")) {
+                    let _ = notes.send(n);
+                }
             }
         }
         (None, Some(id)) => {
@@ -382,7 +422,7 @@ fn spawn(
 ) -> Result<Spawned, String> {
     use process_wrap::tokio::{CreationFlags, JobObject, KillOnDrop, TokioCommandWrap};
     use std::process::Stdio;
-    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
     let mut cmd = TokioCommandWrap::with_new(program, |c| {
         c.args(args);
@@ -403,8 +443,14 @@ fn spawn(
         c.stdout(Stdio::piped());
         c.stderr(Stdio::piped());
     });
-    cmd.wrap(CreationFlags(CREATE_NO_WINDOW));
+    // process-wrap 8 takes its wrappers out while it spawns, so `JobObject`
+    // cannot see `CreationFlags` and sets only CREATE_SUSPENDED, which
+    // dropped CREATE_NO_WINDOW: from the desktop app (no console) a console
+    // program then got a visible window. `CreationFlags` therefore comes
+    // after `JobObject` and carries CREATE_SUSPENDED itself; the job object
+    // still resumes the process once it is in the job.
     cmd.wrap(JobObject);
+    cmd.wrap(CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED));
     cmd.wrap(KillOnDrop);
     let mut child = cmd
         .spawn()

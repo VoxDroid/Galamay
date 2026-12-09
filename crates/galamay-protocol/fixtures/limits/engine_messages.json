@@ -8,6 +8,10 @@
     { "name": "instructions over 100,000 characters", "base": "instructions", "edits": [{ "at": ["text"], "fill": "x", "chars": 100001 }], "valid": false },
     { "name": "task_state reason at 2,000 characters", "base": "task_state", "edits": [{ "at": ["reason"], "fill": "x", "chars": 2000 }], "valid": true },
     { "name": "task_state reason over 2,000 characters", "base": "task_state", "edits": [{ "at": ["reason"], "fill": "x", "chars": 2001 }], "valid": false },
+    { "name": "task_state activity at 300 characters", "base": "task_state.activity", "edits": [{ "at": ["activity", "text"], "fill": "x", "chars": 300 }], "valid": true },
+    { "name": "task_state activity over 300 characters", "base": "task_state.activity", "edits": [{ "at": ["activity", "text"], "fill": "x", "chars": 301 }], "valid": false },
+    { "name": "card progress message at 200 characters", "base": "cards.progress", "edits": [{ "at": ["cards", 0, "progress", "message"], "fill": "x", "chars": 200 }], "valid": true },
+    { "name": "card progress message over 200 characters", "base": "cards.progress", "edits": [{ "at": ["cards", 0, "progress", "message"], "fill": "x", "chars": 201 }], "valid": false },
     { "name": "error message at 2,000 characters", "base": "error", "edits": [{ "at": ["message"], "fill": "x", "chars": 2000 }], "valid": true, "cause": null },
     { "name": "error message over 2,000 characters", "base": "error", "edits": [{ "at": ["message"], "fill": "x", "chars": 2001 }], "valid": false },
 

@@ -118,7 +118,7 @@ impl Inner {
     }
 
     /// Finds the program as section 7 item 15 says.
-    fn find_program(&self, program: &str, cwd: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn find_program(&self, program: &str, cwd: &Path) -> Result<PathBuf, String> {
         if program.contains(['/', '\\']) {
             let p = Path::new(program);
             let joined = if p.is_absolute() {

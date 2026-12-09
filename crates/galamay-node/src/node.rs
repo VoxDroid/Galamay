@@ -843,6 +843,22 @@ impl Node {
         self.lock()?.undo(task, step)
     }
 
+    /// Where `proc.run` would find a program given by bare name (section 7
+    /// item 15): the folders of PATH, never the working folder, a PATH
+    /// folder inside a read and write grant, or Galamay's own folder.
+    /// `None` for a name with a folder in it, or when none is found. The
+    /// path is shown without the `\\?\` prefix.
+    pub fn find_program(&self, name: &str) -> Result<Option<String>, NodeError> {
+        let name = name.trim();
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name.chars().count() > 255 {
+            return Ok(None);
+        }
+        let inner = self.lock()?;
+        // A bare name never reaches the working folder; any folder will do.
+        let found = inner.find_program(name, Path::new("C:\\"));
+        Ok(found.ok().map(|p| crate::paths::shown_path(&p)))
+    }
+
     /// Which chat `task` belongs to, for the journal rows it writes from
     /// now on (the title is the one at the time of each row). Kept for at
     /// most 1,000 tasks.

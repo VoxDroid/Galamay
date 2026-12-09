@@ -1,0 +1,9 @@
+{
+  "v": 3,
+  "type": "task_state",
+  "id": "e8",
+  "tab": 1742,
+  "task": "t1",
+  "state": "running",
+  "activity": { "kind": "running", "text": "Running call 1 of 2: Call render on blender." }
+}

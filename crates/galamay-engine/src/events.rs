@@ -101,6 +101,16 @@ pub enum EngineEvent {
         /// The chat it came from: site and title.
         chat: galamay_protocol::wire::ChatLabel,
     },
+    /// What Galamay is doing for a task changed (section 3,
+    /// `task_state.activity`).
+    Activity {
+        /// The task.
+        task: String,
+        /// Its chat tab.
+        tab: TabId,
+        /// What it is doing now.
+        activity: galamay_protocol::wire::Activity,
+    },
     /// Cards of a task were created or changed.
     Cards {
         /// The task.

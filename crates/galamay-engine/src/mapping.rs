@@ -211,6 +211,9 @@ pub(crate) fn new_card(id: String, call: &Call) -> Card {
         raw: Some(raw(call)),
         allowed_by_mode: None,
         skipped_after: None,
+        started_at: None,
+        ends_at: None,
+        progress: None,
     }
 }
 

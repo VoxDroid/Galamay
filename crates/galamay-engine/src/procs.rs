@@ -1165,7 +1165,7 @@ impl Procs {
     fn spawn(&self, n: u64, run: &RunStart, detached: bool) -> Result<u32, String> {
         use process_wrap::tokio::{CreationFlags, JobObject, KillOnDrop, TokioCommandWrap};
         use std::process::Stdio;
-        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|_| "Galamay's engine is not running.".to_string())?;
@@ -1218,8 +1218,11 @@ impl Procs {
                 cmd.command_mut().stderr(Stdio::piped());
             }
         }
-        cmd.wrap(CreationFlags(CREATE_NO_WINDOW));
+        // See the same lines in `mcp::client::spawn`: the order and
+        // CREATE_SUSPENDED keep CREATE_NO_WINDOW. A GUI program still shows
+        // its own windows; the flag only concerns a console.
         cmd.wrap(JobObject);
+        cmd.wrap(CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED));
         if !detached {
             cmd.wrap(KillOnDrop);
         }

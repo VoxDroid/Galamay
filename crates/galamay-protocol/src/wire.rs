@@ -954,6 +954,73 @@ pub struct Card {
     /// batch that did not succeed, which is why this one did not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_after: Option<String>,
+    /// When the call started running, in milliseconds since 1970; set once
+    /// it is `running`, so a UI can show how long it has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// When Galamay stops waiting for it at the latest, in milliseconds
+    /// since 1970, when the call has such a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<i64>,
+    /// The latest progress a connected server reported for the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<CardProgress>,
+}
+
+/// Most characters of [`CardProgress::message`].
+pub const MAX_PROGRESS_MESSAGE_CHARS: usize = 200;
+
+/// Progress a server reported for a running call (MCP
+/// `notifications/progress`), rounded to whole numbers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardProgress {
+    /// How far it is.
+    pub done: u64,
+    /// Out of how much, when the server says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// The server's words, at most 200 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// What Galamay is doing for a task now (section 3, `task_state.activity`),
+/// so a UI never looks stuck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    /// Reading and checking the AI's calls.
+    Planning,
+    /// Waiting for the user to approve calls.
+    WaitingApproval,
+    /// Running calls.
+    Running,
+    /// Typing the results into the chat.
+    TypingResults,
+    /// The results wait until the chat is free (the AI is still writing,
+    /// or the tab is away).
+    WaitingForChat,
+    /// Waiting for the AI's next reply.
+    WaitingForAi,
+    /// Paused; `text` says why and what the user can do.
+    Paused,
+    /// The task ended.
+    Ended,
+}
+
+/// Most characters of [`Activity::text`].
+pub const MAX_ACTIVITY_CHARS: usize = 300;
+
+/// What Galamay is doing for a task now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Activity {
+    /// The kind.
+    pub kind: ActivityKind,
+    /// In plain words, such as "Running call 2 of 3: Render the scene",
+    /// at most 300 characters.
+    pub text: String,
 }
 
 impl Card {
@@ -981,6 +1048,9 @@ impl Card {
         }
         if self.allowed_by_mode == Some(ApprovalMode::Manual) {
             return Err("a card's `allowed_by_mode` is `manual`, which allows nothing".into());
+        }
+        if let Some(m) = self.progress.as_ref().and_then(|p| p.message.as_ref()) {
+            within("a card's progress `message`", m, MAX_PROGRESS_MESSAGE_CHARS)?;
         }
         if let Some(paths) = &self.paths {
             if paths.len() > MAX_CARD_PATHS {
@@ -1517,6 +1587,21 @@ pub enum ExtensionMessage {
         /// Task id.
         task: String,
     },
+    /// The user pressed Continue on a paused task: it goes on as if the
+    /// user had sent a message, and results that could not be typed are
+    /// typed again (section 3, `resume`).
+    Resume {
+        /// Task id.
+        task: String,
+    },
+    /// The user stopped one running call (a long server-tool call); the
+    /// task goes on and the AI is told (section 3, `stop_call`).
+    StopCall {
+        /// Task id.
+        task: String,
+        /// The call, as on its card.
+        call_id: String,
+    },
     /// Undo a task, or one step of it.
     Undo {
         /// Task id.
@@ -1669,6 +1754,10 @@ pub enum EngineMessage {
         /// Why.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// What Galamay is doing for the task now. Sent again whenever it
+        /// changes, with the same `state`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<Activity>,
     },
     /// Result of `undo`.
     UndoReport {
@@ -1787,6 +1876,8 @@ impl WireMessage for ExtensionMessage {
         "delivery",
         "decision",
         "stop",
+        "stop_call",
+        "resume",
         "undo",
         "get_attachment",
         "set_mode",
@@ -1808,6 +1899,8 @@ impl WireMessage for ExtensionMessage {
             Self::Delivery { .. } => "delivery",
             Self::Decision { .. } => "decision",
             Self::Stop { .. } => "stop",
+            Self::StopCall { .. } => "stop_call",
+            Self::Resume { .. } => "resume",
             Self::Undo { .. } => "undo",
             Self::GetAttachment { .. } => "get_attachment",
             Self::SetMode { .. } => "set_mode",
@@ -1934,9 +2027,17 @@ impl WireMessage for EngineMessage {
                 }
                 Ok(())
             }
-            Self::TaskState { reason, .. } => reason.as_deref().map_or(Ok(()), |r| {
-                within("a `task_state` reason", r, MAX_NOTE_CHARS)
-            }),
+            Self::TaskState {
+                reason, activity, ..
+            } => {
+                if let Some(r) = reason {
+                    within("a `task_state` reason", r, MAX_NOTE_CHARS)?;
+                }
+                match activity {
+                    Some(a) => within("a `task_state` activity", &a.text, MAX_ACTIVITY_CHARS),
+                    None => Ok(()),
+                }
+            }
             Self::Error { message, .. } => within("an `error` message", message, MAX_NOTE_CHARS),
             Self::Approval {
                 part, parts, calls, ..
@@ -3184,6 +3285,7 @@ mod tests {
                 task: "t1".into(),
                 state: TaskState::WaitingApproval,
                 reason: None,
+                activity: None,
             },
         );
         let value: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();

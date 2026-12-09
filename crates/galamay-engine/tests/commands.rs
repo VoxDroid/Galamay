@@ -252,3 +252,39 @@ async fn a_foreground_command_past_its_wait_goes_on_in_the_background() {
     assert!(text.contains("exited with code 0"), "{text}");
     env.stop().await;
 }
+
+#[tokio::test]
+async fn find_program_searches_path_as_proc_run_does() {
+    let env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let cmd = env.engine().find_program("cmd").await.unwrap().unwrap();
+    assert!(
+        cmd.to_ascii_lowercase().ends_with("/system32/cmd.exe"),
+        "{cmd}"
+    );
+    assert!(!cmd.contains('?'), "{cmd}");
+    assert_eq!(
+        env.engine().find_program("cmd.exe").await.unwrap(),
+        Some(cmd)
+    );
+    assert_eq!(
+        env.engine()
+            .find_program("galamay-no-such-program")
+            .await
+            .unwrap(),
+        None
+    );
+    // Only bare names; never the working folder.
+    assert_eq!(
+        env.engine()
+            .find_program("C:/Windows/notepad.exe")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(env.engine().find_program("./x").await.unwrap(), None);
+    // A program in a granted folder that is not on PATH is not found.
+    env.put("here.cmd", "@echo off");
+    assert_eq!(env.engine().find_program("here").await.unwrap(), None);
+    env.stop().await;
+}

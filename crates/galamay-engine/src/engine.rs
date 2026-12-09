@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
 use galamay_protocol::text::{FolderAccess, GrantedFolder};
-use galamay_protocol::wire::{ApprovalMode, DecidedCall, PathStyle, Remember};
+use galamay_protocol::wire::{ApprovalMode, Card, DecidedCall, PathStyle, Remember};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
 use tokio::net::TcpListener;
@@ -405,6 +405,15 @@ impl Engine {
     /// longer than its limit (section 3, "Frame size") is not granted: the
     /// earlier grants stay as they were and the result is
     /// [`EngineError::Refused`].
+    /// Where a command given by bare name would be found, as `proc.run`
+    /// finds it (never in the working folder), for the app's "Find it".
+    /// `None` when it is not found or `name` has a folder in it.
+    pub async fn find_program(&self, name: &str) -> Result<Option<String>, EngineError> {
+        let n = self.node.clone();
+        let name = name.to_owned();
+        Ok(blocking(move || n.find_program(&name)).await??)
+    }
+
     pub async fn add_scope(&self, path: &str, access: Access) -> Result<Scope, EngineError> {
         let before = self.scopes().await?;
         let n = self.node.clone();
@@ -642,6 +651,16 @@ impl Engine {
         self.ask(|reply| Api::LiveTasks { reply }).await
     }
 
+    /// The current cards of a task the engine holds (open, or among the
+    /// most recently ended), oldest first: what the side panel shows, with
+    /// `started_at`, `ends_at` and `progress` of a running call, for a
+    /// window that opens or resyncs while calls run. Changes after this
+    /// come as [`EngineEvent::Cards`](crate::EngineEvent).
+    pub async fn task_cards(&self, task: &str) -> Result<Vec<Card>, EngineError> {
+        let task = task.to_owned();
+        self.ask(|reply| Api::TaskCards { task, reply }).await?
+    }
+
     /// One task's journal entries, in step order.
     pub async fn journal(&self, task: &str) -> Result<Vec<JournalEntry>, EngineError> {
         let n = self.node.clone();
@@ -728,6 +747,26 @@ impl Engine {
     pub async fn stop_task(&self, task: &str) -> Result<(), EngineError> {
         let task = task.to_owned();
         self.ask(|reply| Api::StopTask { task, reply }).await?
+    }
+
+    /// Continue on a paused task (section 3, `resume`): it goes on, and
+    /// results that could not be typed are typed again.
+    pub async fn resume_task(&self, task: &str) -> Result<(), EngineError> {
+        let task = task.to_owned();
+        self.ask(|reply| Api::Resume { task, reply }).await?
+    }
+
+    /// Stops one running call of a task (a long server-tool call, or a
+    /// command in the foreground); the task goes on, and the AI reads in
+    /// the call's result that the user stopped it.
+    pub async fn stop_call(&self, task: &str, call_id: &str) -> Result<(), EngineError> {
+        let (task, call_id) = (task.to_owned(), call_id.to_owned());
+        self.ask(|reply| Api::StopCall {
+            task,
+            call_id,
+            reply,
+        })
+        .await?
     }
 
     /// Stops the engine: closes the listener and every connection, lets a

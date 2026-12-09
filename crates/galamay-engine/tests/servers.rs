@@ -288,6 +288,133 @@ async fn a_changed_tool_list_is_read_again_and_a_stop_ends_a_slow_call() {
     env.stop().await;
 }
 
+#[tokio::test]
+async fn a_message_during_a_long_call_pauses_nothing_and_the_results_follow() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    connect(&env, true).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    c.calls(1, 1, json!([call("r", "mcp.stub.render", json!({}))]))
+        .await;
+    let running = c.card("r", "running").await;
+    assert!(running["started_at"].as_i64().unwrap() > 0, "{running}");
+    c.expect("activity", |v| {
+        v["type"] == "task_state"
+            && v["activity"]["kind"] == "running"
+            && v["activity"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Running call 1 of 1: ")
+    })
+    .await;
+    // The time limit, then the server's progress, on the card.
+    let limit = c
+        .expect("limit", |v| {
+            v["type"] == "cards" && v["cards"][0]["ends_at"].is_i64()
+        })
+        .await;
+    assert!(
+        limit["cards"][0]["ends_at"].as_i64().unwrap() > running["started_at"].as_i64().unwrap()
+    );
+    let p = c
+        .expect("progress", |v| {
+            v["type"] == "cards" && v["cards"][0]["progress"]["done"].is_u64()
+        })
+        .await;
+    assert_eq!(p["cards"][0]["progress"]["total"], 4, "{p}");
+    assert!(
+        p["cards"][0]["progress"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("frame")
+    );
+
+    // The user speaks while it renders; the AI answers the user without a
+    // call, then with a call: nothing ends or pauses, the render is not
+    // interrupted, and the later call runs next.
+    c.user(1, "Is it done yet?").await;
+    c.reply(1, 2, "Still rendering, one moment.").await;
+    c.calls(
+        1,
+        3,
+        json!([call("e", "mcp.stub.echo", json!({"text": "after"}))]),
+    )
+    .await;
+    c.calls(
+        1,
+        4,
+        json!([call("e2", "mcp.stub.echo", json!({"text": "dropped"}))]),
+    )
+    .await;
+    let st = c.send_text(1).await;
+    let text = st["text"].as_str().unwrap();
+    assert!(
+        text.contains("Results of the calls you made before the user's last message:"),
+        "{text}"
+    );
+    assert_eq!(status_of(text, "r"), "ok", "{text}");
+    assert!(result_of(text, "r").contains("rendered"), "{text}");
+    assert!(result_of(text, "e").contains("echo: after"), "{text}");
+    assert!(text.contains("(e2) did not run"), "{text}");
+    c.deliver(&st).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_user_can_stop_one_server_call_and_the_task_goes_on() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    connect(&env, true).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    c.calls(1, 1, json!([call("w", "mcp.stub.slow", json!({}))]))
+        .await;
+    let running = c.card("w", "running").await;
+    let task = running["id"]
+        .as_str()
+        .unwrap()
+        .split(':')
+        .next()
+        .unwrap()
+        .to_owned();
+    // A window that opens now reads the running card with its start time.
+    let cards = env.engine().task_cards(&task).await.unwrap();
+    let card = cards.iter().find(|c| c.call_id == "w").unwrap();
+    assert_eq!(card.status, galamay_engine::CardStatus::Running);
+    assert!(card.started_at.is_some());
+    assert_eq!(card.started_at, running["started_at"].as_i64());
+    assert!(env.engine().task_cards("t-none").await.is_err());
+    let started = std::time::Instant::now();
+    c.send(json!({"type": "stop_call", "task": task, "call_id": "nope"}))
+        .await;
+    c.error("not_waiting").await;
+    c.send(json!({"type": "stop_call", "task": "t-none", "call_id": "w"}))
+        .await;
+    c.error("unknown_task").await;
+    c.send(json!({"type": "stop_call", "task": task, "call_id": "w"}))
+        .await;
+    let st = c.send_text(1).await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let text = st["text"].as_str().unwrap();
+    assert!(
+        result_of(text, "w").contains("Stopped by the user"),
+        "{text}"
+    );
+    c.deliver(&st).await;
+    // (The stub still sleeps through the stopped call, so the next step
+    // uses a built-in tool.)
+    let st = c
+        .step(
+            1,
+            2,
+            json!([call("l", "fs.list", json!({"path": env.dir()}))]),
+        )
+        .await;
+    assert_eq!(st["task"], task.as_str());
+    env.stop().await;
+}
+
 // The stub server: a small MCP server over standard input and output with
 // tools that show how Galamay handles answers, files, server requests,
 // paging and a changing tool list.
@@ -341,7 +468,10 @@ fn run_stub() {
             }),
             "tools/list" => {
                 if msg["params"]["cursor"] == "p2" {
-                    let mut tools = vec![tool("slow", json!({}), &[], true)];
+                    let mut tools = vec![
+                        tool("slow", json!({}), &[], true),
+                        tool("render", json!({}), &[], true),
+                    ];
                     if grown {
                         tools.push(tool("extra", json!({}), &[], true));
                     }
@@ -391,6 +521,17 @@ fn run_stub() {
                     "fail" => {
                         json!({"isError": true, "content": [{"type": "text", "text": "it broke"}]})
                     }
+                    "render" => {
+                        let token = msg["params"]["_meta"]["progressToken"].clone();
+                        for (done, word) in [(1, "frame 1"), (3, "frame 3")] {
+                            send(
+                                &mut out,
+                                &json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": done, "total": 4, "message": word}}),
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(1500));
+                        }
+                        json!({"content": [{"type": "text", "text": "rendered"}]})
+                    }
                     "slow" => {
                         std::thread::sleep(std::time::Duration::from_secs(30));
                         json!({"content": [{"type": "text", "text": "late"}]})
@@ -418,4 +559,113 @@ fn run_stub() {
             &json!({"jsonrpc": "2.0", "id": id, "result": result}),
         );
     }
+}
+
+/// The visible top-level windows of the whole machine, one line each.
+fn visible_windows() -> std::collections::BTreeSet<String> {
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { \"$($_.Id) $($_.ProcessName) [$($_.MainWindowTitle)]\" }",
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Starts the user's own `uvx mcp-for-blender` through the engine's real
+/// server start, from a copy of this test program that has no console (as
+/// the desktop app has none), and compares the machine's visible windows
+/// before and while it runs. Run by hand:
+/// `cargo test -p galamay-engine --test servers -- --ignored --nocapture uvx`.
+#[test]
+#[ignore = "starts uvx mcp-for-blender from this machine; run by hand"]
+fn a_uvx_server_opens_no_visible_window() {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let Ok(out) = std::process::Command::new("where").arg("uvx").output() else {
+        return;
+    };
+    let found = String::from_utf8_lossy(&out.stdout).to_string();
+    let Some(uvx) = found
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    else {
+        eprintln!("uvx is not installed; nothing to check");
+        return;
+    };
+    let before = visible_windows();
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("tree.txt");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["uvx_inner", "--exact", "--nocapture", "--test-threads=1"])
+        .env("GALAMAY_UVX_INNER", uvx)
+        .env("GALAMAY_UVX_REPORT", &report)
+        .creation_flags(DETACHED_PROCESS)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(9));
+    let during = visible_windows();
+    let status = child.wait().unwrap();
+    let tree = std::fs::read_to_string(&report).unwrap_or_default();
+    eprintln!("process tree:\n{tree}");
+    let new: Vec<&String> = during.difference(&before).collect();
+    eprintln!("windows that appeared: {new:#?}");
+    assert!(status.success(), "{tree}");
+    assert!(tree.contains("uvx"), "the server did not start: {tree}");
+    assert!(new.is_empty(), "{new:#?}");
+}
+
+/// The console-less half of [`a_uvx_server_opens_no_visible_window`].
+#[tokio::test]
+async fn uvx_inner() {
+    use std::os::windows::process::CommandExt;
+    let Ok(uvx) = std::env::var("GALAMAY_UVX_INNER") else {
+        return;
+    };
+    let report = std::env::var("GALAMAY_UVX_REPORT").unwrap();
+    let env = Env::new().await;
+    env.engine()
+        .set_mcp_config(McpConfig {
+            servers: vec![ServerConfig {
+                name: "blender".into(),
+                enabled: true,
+                transport: Transport::Stdio {
+                    program: uvx,
+                    args: vec!["mcp-for-blender".into()],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                },
+                tools: BTreeMap::new(),
+                call_secs: 20,
+            }],
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let me = std::process::id();
+    let script = format!(
+        r#"$all = Get-CimInstance Win32_Process
+$tree = @({me}); $added = $true
+while ($added) {{ $added = $false; foreach ($p in $all) {{ if (($tree -contains $p.ParentProcessId) -and -not ($tree -contains $p.ProcessId) -and $p.ProcessId -ne $PID) {{ $tree += $p.ProcessId; $added = $true }} }} }}
+foreach ($p in $all) {{ if (($tree -contains $p.ProcessId) -and $p.ProcessId -ne {me}) {{ $g = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; "pid=$($p.ProcessId) parent=$($p.ParentProcessId) $($p.Name) window=$($g.MainWindowHandle)" }} }}"#
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: this probe shows nothing
+        .output()
+        .unwrap();
+    let state = env.engine().mcp_servers()[0].state;
+    let text = format!("{}state={state}\n", String::from_utf8_lossy(&out.stdout));
+    std::fs::write(report, text).unwrap();
+    env.stop().await;
 }

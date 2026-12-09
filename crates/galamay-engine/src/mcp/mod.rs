@@ -101,7 +101,23 @@ struct Inner {
     config: Mutex<McpConfig>,
     live: Mutex<HashMap<String, Live>>,
     changed: mpsc::UnboundedSender<()>,
+    /// The latest progress each running call's server reported, by token.
+    progress: Mutex<HashMap<String, galamay_protocol::wire::CardProgress>>,
 }
+
+/// What a running call reports back while it waits.
+pub(crate) struct CallWatch<'a> {
+    /// The task was stopped.
+    pub task_stop: &'a AtomicBool,
+    /// The user stopped this call only.
+    pub call_stop: &'a AtomicBool,
+    /// Called with the time limit in seconds when the call is sent, then
+    /// with progress at most once a second.
+    pub report: &'a dyn Fn(Option<u64>, Option<galamay_protocol::wire::CardProgress>),
+}
+
+/// Progress tokens of calls, unique for the engine's run.
+static NEXT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The connected servers.
 #[derive(Clone)]
@@ -362,6 +378,7 @@ impl Mcp {
                 config: Mutex::new(config.clone()),
                 live: Mutex::new(HashMap::new()),
                 changed,
+                progress: Mutex::new(HashMap::new()),
             }),
         };
         for s in &config.servers {
@@ -518,6 +535,13 @@ impl Mcp {
                     }
                     self.signal();
                 }
+                Note::Progress { token, progress } => {
+                    let mut map = lock(&self.inner.progress);
+                    // Only calls waiting now have their token in the map.
+                    if let Some(slot) = map.get_mut(&token) {
+                        *slot = progress;
+                    }
+                }
                 Note::Closed(why) => {
                     {
                         let mut live = lock(&self.inner.live);
@@ -622,7 +646,7 @@ impl Mcp {
         server: &str,
         tool: &str,
         arguments: Value,
-        stop: &AtomicBool,
+        watch: &CallWatch<'_>,
     ) -> CallOutput {
         let secs = self
             .config()
@@ -638,11 +662,27 @@ impl Mcp {
                 "Nothing was sent: the server {server} is not connected now."
             ));
         };
+        let token = format!(
+            "galamay-{}",
+            NEXT_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        lock(&self.inner.progress).insert(
+            token.clone(),
+            galamay_protocol::wire::CardProgress {
+                done: 0,
+                total: None,
+                message: None,
+            },
+        );
+        let _forget = ForgetToken {
+            map: &self.inner.progress,
+            token: token.clone(),
+        };
         let started = {
             let _enter = self.inner.handle.enter();
             client.start(
                 "tools/call",
-                json!({"name": tool, "arguments": arguments}),
+                json!({"name": tool, "arguments": arguments, "_meta": {"progressToken": token}}),
                 &notes,
             )
         };
@@ -656,7 +696,23 @@ impl Mcp {
             let _ = tx.send(r);
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+        (watch.report)(Some(secs), None);
+        let mut shown: Option<galamay_protocol::wire::CardProgress> = None;
+        let mut last_shown = std::time::Instant::now();
         loop {
+            if last_shown.elapsed() >= Duration::from_secs(1) {
+                let now = lock(&self.inner.progress).get(&token).cloned();
+                if now.is_some()
+                    && now != shown
+                    && now
+                        .as_ref()
+                        .is_some_and(|p| p.done > 0 || p.message.is_some())
+                {
+                    (watch.report)(None, now.clone());
+                    shown = now;
+                    last_shown = std::time::Instant::now();
+                }
+            }
             match done.recv_timeout(Duration::from_millis(100)) {
                 Ok(Ok(Ok(result))) => return result_output(server, tool, &result),
                 Ok(Ok(Err(e))) => {
@@ -669,7 +725,15 @@ impl Mcp {
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
-            if stop.load(Ordering::SeqCst) {
+            if watch.call_stop.load(Ordering::SeqCst) {
+                let _enter = self.inner.handle.enter();
+                client.cancel(id, "The user stopped this call.");
+                return CallOutput::failed(
+                    "Stopped by the user while the server worked; the task goes on. The server may have done part of the work."
+                        .into(),
+                );
+            }
+            if watch.task_stop.load(Ordering::SeqCst) {
                 let _enter = self.inner.handle.enter();
                 client.cancel(id, "The user stopped the task.");
                 return CallOutput::failed(
@@ -695,6 +759,18 @@ impl Mcp {
             l.client = None;
             l.notes = None;
         }
+    }
+}
+
+/// Takes a call's progress token out of the map when the call ends.
+struct ForgetToken<'a> {
+    map: &'a Mutex<HashMap<String, galamay_protocol::wire::CardProgress>>,
+    token: String,
+}
+
+impl Drop for ForgetToken<'_> {
+    fn drop(&mut self) {
+        lock(self.map).remove(&self.token);
     }
 }
 

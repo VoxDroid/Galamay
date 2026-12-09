@@ -79,7 +79,7 @@ pub(crate) const MAX_CARD_ID_CHARS: usize = 64 + 1 + 10 + 1 + MAX_CALL_ID_CHARS;
 /// `status`, `reversible`, the detail's kind and the quotes and commas of
 /// up to [`MAX_CARD_PATHS`] paths and of the detail's items. The detail's
 /// `text` and items share its [`MAX_DETAIL_CHARS`] characters.
-const CARD_FIXED_BYTES: usize = 640;
+const CARD_FIXED_BYTES: usize = 800;
 
 /// Most bytes of one `Card` as JSON.
 pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
@@ -90,8 +90,9 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_SUMMARY_CHARS
             + MAX_CARD_PATHS * MAX_CARD_PATH_CHARS
             + MAX_DETAIL_CHARS
-            + MAX_RAW_CHARS);
-const _: () = assert!(MAX_CARD_BYTES == 86_920);
+            + MAX_RAW_CHARS
+            + galamay_protocol::wire::MAX_PROGRESS_MESSAGE_CHARS);
+const _: () = assert!(MAX_CARD_BYTES == 88_280);
 const _: () = assert!(MAX_COMMAND_BYTES == 104_900);
 const _: () = assert!(MAX_PREVIEW_BYTES == 208_612);
 
@@ -287,11 +288,16 @@ pub(crate) fn bounded(message: EngineMessage) -> EngineMessage {
             task,
             state,
             reason,
+            activity,
         } => M::TaskState {
             tab,
             task,
             state,
             reason: reason.map(|r| clip(&r, MAX_NOTE_CHARS)),
+            activity: activity.map(|a| galamay_protocol::wire::Activity {
+                kind: a.kind,
+                text: clip(&a.text, galamay_protocol::wire::MAX_ACTIVITY_CHARS),
+            }),
         },
         M::Error {
             re,
@@ -456,6 +462,13 @@ mod tests {
             raw: Some(String::new()),
             allowed_by_mode: Some(galamay_protocol::wire::ApprovalMode::AcceptEdits),
             skipped_after: Some(String::new()),
+            started_at: Some(i64::MIN),
+            ends_at: Some(i64::MIN),
+            progress: Some(galamay_protocol::wire::CardProgress {
+                done: u64::MAX,
+                total: Some(u64::MAX),
+                message: Some(String::new()),
+            }),
         };
         let c = serde_json::to_vec(&card).unwrap();
         assert!(c.len() <= CARD_FIXED_BYTES, "{}", c.len());
@@ -497,6 +510,10 @@ mod tests {
                 task: task(),
                 state: TaskState::WaitingApproval,
                 reason: Some(String::new()),
+                activity: Some(galamay_protocol::wire::Activity {
+                    kind: galamay_protocol::wire::ActivityKind::WaitingForChat,
+                    text: String::new(),
+                }),
             },
             M::SendText {
                 tab: i64::MIN,
@@ -716,6 +733,13 @@ mod tests {
                 raw: Some(rep(c, MAX_RAW_CHARS)),
                 allowed_by_mode: Some(galamay_protocol::wire::ApprovalMode::AcceptEdits),
                 skipped_after: Some(rep(c, MAX_CALL_ID_CHARS)),
+                started_at: Some(i64::MIN),
+                ends_at: Some(i64::MIN),
+                progress: Some(galamay_protocol::wire::CardProgress {
+                    done: u64::MAX,
+                    total: Some(u64::MAX),
+                    message: Some(rep(c, galamay_protocol::wire::MAX_PROGRESS_MESSAGE_CHARS)),
+                }),
             };
             let len = serde_json::to_vec(&card).unwrap().len();
             assert!(len <= MAX_CARD_BYTES, "{len}");
@@ -876,6 +900,10 @@ mod tests {
                 task: worst_task(),
                 state: TaskState::Failed,
                 reason: Some(rep(c, 1_000_000)),
+                activity: Some(galamay_protocol::wire::Activity {
+                    kind: galamay_protocol::wire::ActivityKind::Paused,
+                    text: rep(c, 1_000_000),
+                }),
             });
             assert!(state.len() <= MAX_FRAME_BYTES);
             let error = frame(M::Error {

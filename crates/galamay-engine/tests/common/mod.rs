@@ -569,7 +569,15 @@ impl Client {
     /// Asserts that no message of type `t` arrives within [`QUIET`].
     pub async fn none_of(&mut self, t: &str) {
         let got = self.quiet(QUIET).await;
-        let bad: Vec<&Value> = got.iter().filter(|v| v["type"] == t).collect();
+        // A `task_state` that only says what Galamay is doing now, while
+        // the task runs, is no change of state.
+        let activity_only = |v: &Value| {
+            v["type"] == "task_state" && v["state"] == "running" && v["activity"].is_object()
+        };
+        let bad: Vec<&Value> = got
+            .iter()
+            .filter(|v| v["type"] == t && !activity_only(v))
+            .collect();
         assert!(bad.is_empty(), "unexpected {t}: {bad:#?}");
         self.inbox.extend(got);
     }

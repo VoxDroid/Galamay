@@ -1715,8 +1715,8 @@ async fn every_wire_fixture_passes_the_server_decode_path() {
         }
         assert!(c.closed.is_none(), "{t} closed the connection");
     }
-    assert_eq!(seen, 20);
-    assert_eq!(engine_side, 28);
+    assert_eq!(seen, 22);
+    assert_eq!(engine_side, 31);
     still_serves(&mut env).await;
     env.stop().await;
 }

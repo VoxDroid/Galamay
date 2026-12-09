@@ -1521,6 +1521,24 @@ async fn two_identical_texts_in_a_row_get_different_seqs() {
     env.stop().await;
 }
 
+/// Fails the attempt `st` (failure number `n`) and every later attempt
+/// until the sixth failure, which pauses the task. Retries after the first
+/// wait a little longer each time.
+async fn fail_until_paused(env: &Env, c: &mut Client, mut st: Value, error: &str, mut n: u32) {
+    loop {
+        c.fail_delivery(&st, error).await;
+        c.sync().await;
+        if n == 6 {
+            return;
+        }
+        env.advance(Duration::from_secs(25)).await;
+        let next = c.send_text(1).await;
+        assert_eq!(next["seq"], st["seq"]);
+        st = next;
+        n += 1;
+    }
+}
+
 #[tokio::test]
 async fn a_failed_delivery_is_sent_once_more_with_the_same_seq_then_pauses() {
     let mut env = Env::new().await;
@@ -1538,7 +1556,7 @@ async fn a_failed_delivery_is_sent_once_more_with_the_same_seq_then_pauses() {
     assert_eq!(second["seq"], first["seq"]);
     assert_eq!(second["text"], first["text"]);
     assert_ne!(second["id"], first["id"]);
-    c.fail_delivery(&second, "composer_not_found").await;
+    fail_until_paused(&env, &mut c, second, "composer_not_found", 2).await;
     let paused = c.task_state("paused").await;
     assert!(
         paused["reason"]
@@ -1571,7 +1589,7 @@ async fn a_missing_delivery_answer_counts_as_a_failure_after_thirty_seconds() {
     // An answer to the first attempt still counts.
     c.deliver(&first).await;
     c.sync().await;
-    env.advance(Duration::from_secs(31)).await;
+    env.advance(Duration::from_secs(25)).await;
     c.none_of("send_text").await;
     c.none_of("task_state").await;
     env.stop().await;
@@ -1645,7 +1663,7 @@ async fn not_inserted_and_not_recorded_are_sent_once_more_then_pause_in_plain_wo
         let second = c.send_text(1).await;
         assert_eq!(second["seq"], first["seq"], "{error}");
         assert_eq!(second["text"], first["text"], "{error}");
-        c.fail_delivery(&second, error).await;
+        fail_until_paused(&env, &mut c, second, error, 2).await;
         let paused = c.task_state("paused").await;
         let reason = paused["reason"].as_str().unwrap();
         assert!(reason.contains(words), "{error}: {reason}");
@@ -1963,5 +1981,84 @@ async fn the_home_folder_is_written_as_tilde_for_the_ai_only() {
         )),
         "{text}"
     );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_busy_chat_holds_the_results_and_a_reply_to_the_user_is_not_their_delivery() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let list = json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]);
+    c.calls(1, 1, list.clone()).await;
+    let mut st = c.send_text(1).await;
+    let task = task_of(&st);
+    // The AI still writes: the results wait, however long, and nothing
+    // pauses (it used to pause after two failures).
+    for _ in 0..10 {
+        c.fail_delivery(&st, "chat_busy").await;
+        c.sync().await;
+        c.expect("waiting for the chat", |v| {
+            v["type"] == "task_state" && v["activity"]["kind"] == "waiting_for_chat"
+        })
+        .await;
+        env.advance(Duration::from_secs(3)).await;
+        let next = c.send_text(1).await;
+        assert_eq!(next["text"], st["text"]);
+        assert_eq!(next["seq"], st["seq"]);
+        st = next;
+    }
+    c.deliver(&st).await;
+
+    // The user speaks while the results are typed, and the AI answers the
+    // user before the delivery is confirmed: that answer is not taken as
+    // the results' delivery, and it does not end the task.
+    c.calls(1, 2, list.clone()).await;
+    let st2 = c.send_text(1).await;
+    c.user(1, "Wait, one thing first.").await;
+    c.reply(1, 3, "Sure, go ahead.").await;
+    c.none_of("send_text").await;
+    c.deliver(&st2).await;
+    let st4 = c.step(1, 4, list).await;
+    assert_eq!(st4["task"], task.as_str());
+    assert!(
+        !c.quiet(Duration::from_millis(200))
+            .await
+            .iter()
+            .any(|v| v["type"] == "task_state" && v["state"] == "paused")
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn results_that_could_not_be_typed_are_typed_again_on_continue() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let list = json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]);
+    c.calls(1, 1, list).await;
+    let mut st = c.send_text(1).await;
+    let task = task_of(&st);
+    for _ in 0..5 {
+        c.fail_delivery(&st, "not_inserted").await;
+        c.sync().await;
+        env.advance(Duration::from_secs(25)).await;
+        st = c.send_text(1).await;
+    }
+    c.fail_delivery(&st, "not_inserted").await;
+    let paused = c.task_state("paused").await;
+    let what = paused["activity"]["text"].as_str().unwrap();
+    assert_eq!(paused["activity"]["kind"], "paused");
+    assert!(
+        what.contains("Press Continue to type the results again"),
+        "{what}"
+    );
+    c.send(json!({"type": "resume", "task": task})).await;
+    c.task_state("running").await;
+    let again = c.send_text(1).await;
+    assert_eq!(again["text"], st["text"]);
+    c.deliver(&again).await;
+    c.send(json!({"type": "resume", "task": task})).await;
+    c.error("not_waiting").await;
     env.stop().await;
 }

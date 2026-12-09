@@ -84,9 +84,9 @@ pub use galamay_node::{
 /// Re-exports of the wire types that appear in the API: approvals and their
 /// decisions, the approval mode, cards and task states.
 pub use galamay_protocol::wire::{
-    ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, ChatLabel, ClientInfo,
-    DecidedCall, DetailKind, Effect, EffectOp, FolderContents, PathStyle, Remember, Risk, TabId,
-    TaskState,
+    Activity, ActivityKind, ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardProgress,
+    CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect, EffectOp, FolderContents,
+    PathStyle, Remember, Risk, TabId, TaskState,
 };
 
 // The node sizes every result body to the length at which section 5 cuts a
