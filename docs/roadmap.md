@@ -10,20 +10,22 @@ Order of work: A, B, then C to I in the order written, J, K. Items inside a grou
 
 ## A. Fixes from live use
 
+Built and tested; each still needs the user's own try on the real site (see B).
+
 | Item | Status |
 | --- | --- |
-| Gemini: results are typed but not sent | now |
-| Grok: the first message of a new chat is not collapsed | now |
-| A message sent while a call runs pauses the task | now |
-| Live line on the page, the chip and the side panel; a paused task says why | now |
-| Stop one long call without ending the task | now |
-| Progress reported by tool servers is shown | now |
-| Tool servers and commands start without a console window | now |
-| Site name and chat title in Status, Approvals, History and Processes; History filter by site | now |
-| Pairing screen: the browser, its version, pairing and connection times, a name given by the user | now |
-| The AI's task list shown per chat | now |
-| Tool servers: one-choice buttons, clearer message when the program is not a full path | now |
-| Processes: "stops in" wording for a running time limit | now |
+| Gemini: results are typed but not sent | done |
+| Grok: the first message of a new chat is not collapsed | done |
+| A message sent while a call runs pauses the task | done |
+| Live line on the page, the chip and the side panel; a paused task says why | done |
+| Stop one long call without ending the task | done |
+| Progress reported by tool servers is shown | done |
+| Tool servers and commands start without a console window | done |
+| Site name and chat title in Status, Approvals, History and Processes; History filter by site | done |
+| Pairing screen: the browser, its version, pairing and connection times, a name given by the user | done |
+| The AI's task list shown per chat | done |
+| Tool servers: one-choice buttons, clearer message when the program is not a full path | done |
+| Processes: "stops in" wording for a running time limit | done |
 
 ## B. To confirm on real sites
 
@@ -34,6 +36,10 @@ Order of work: A, B, then C to I in the order written, J, K. Items inside a grou
 | Attachments on each supported site | next |
 | Chat title trimming on Claude, Mistral and AI Studio | next |
 | Two chats on two sites at once | next |
+| Gemini and AI Studio: results sent in a brand-new chat (the fix presses send again; the cause was not reproduced) | next |
+| Grok: the first message folds into the chip | next |
+| Stop one call and Continue, on a real long call | next |
+| Roblox Studio as a tool server | next |
 
 ## C. File tools
 
@@ -55,6 +61,7 @@ Order of work: A, B, then C to I in the order written, J, K. Items inside a grou
 | --- | --- |
 | Auto mode allow-list by program and arguments | next |
 | Restart a process | next |
+| Time left shown for a foreground command | next |
 | Command risk classes: safe, caution, dangerous | next |
 | List and stop by port | next |
 | Input typed into a running process | later |
