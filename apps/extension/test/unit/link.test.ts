@@ -393,6 +393,27 @@ async function settle(rounds = 40): Promise<void> {
   }
 }
 
+/**
+ * Moves the fake clock `ms` forward in steps, letting WebCrypto finish after
+ * each. One long `advanceTimersByTimeAsync` does not wait for WebCrypto, which
+ * runs in real time: an exchange started early in the jump then ends at a fake
+ * time that depends on how busy the machine is, and so do the retries after it.
+ */
+async function advance(ms: number, step = 50): Promise<void> {
+  for (let left = ms; left > 0; left -= step) {
+    await vi.advanceTimersByTimeAsync(Math.min(step, left));
+    await settle();
+  }
+}
+
+/** As `advance`, until `done` holds or `maxMs` has passed. */
+async function advanceUntil(done: () => boolean, maxMs: number, step = 50): Promise<void> {
+  for (let waited = 0; !done() && waited < maxMs; waited += step) await advance(step, step);
+}
+
+/** The longest a reconnect waits (the link's default `backoffCapMs`). */
+const BACKOFF_CAP_MS = 30_000;
+
 /** A value in the wire form of a preview. */
 const PREVIEW = encodeB64(new Uint8Array(32).map((_, i) => i));
 
@@ -1469,8 +1490,8 @@ describe('pending pairing and the two-key check (section 2)', () => {
       arrange(e);
       const r = t.link.pair(CODE);
       await settle();
-      await vi.advanceTimersByTimeAsync(10_000);
-      await settle();
+      // The earlier pairing is retried meanwhile, with a backoff that grows with every failed try.
+      await advance(10_000);
       await expect(r, name).resolves.toEqual({ ok: false, reason: 'incomplete', message: INCOMPLETE });
       expect(sentTo(t, 47615, 'prove'), name).toHaveLength(0);
       // Nothing new was ever written: the earlier key is the pairing on both sides.
@@ -1481,10 +1502,9 @@ describe('pending pairing and the two-key check (section 2)', () => {
       // Stop: the code goes to no other port.
       expect(other.attempts, name).toBe(0);
       expect(t.net.on(47616).flatMap((s) => s.sent).filter((m) => m.type !== 'hello' && m.type !== 'prove'), name).toEqual([]);
-      // And the earlier pairing is looked for again, as before.
+      // And the earlier pairing is looked for again, as before: found at the next retry, at most a full backoff away.
       e.tamper = undefined;
-      await vi.advanceTimersByTimeAsync(1000);
-      await settle();
+      await advanceUntil(() => t.link.connectedPort === 47615, BACKOFF_CAP_MS);
       expect(t.link.connectedPort, name).toBe(47615);
       t.link.dispose();
     }
