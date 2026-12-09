@@ -390,6 +390,12 @@ impl Inner {
             Action::Proc => Err(Fail::new(
                 "Nothing was run: this tool is run by Galamay's engine, not here.".into(),
             )),
+            Action::External {
+                server,
+                tool,
+                arguments,
+            } => self.op_external(task, r, summary, server, tool, arguments),
+            Action::ToolsList { server, offset } => Ok((self.tools_list(&server, offset), None)),
         };
         match result {
             Ok((body, step)) => outcome(r, Status::Ok, body, step),
@@ -861,6 +867,97 @@ impl Inner {
             allowed_by,
         });
         Ok((String::new(), Some(step)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn op_external(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        server: String,
+        tool: String,
+        arguments: serde_json::Value,
+    ) -> OpResult {
+        let shown = crate::text::cut_middle(&arguments.to_string(), 4_000);
+        let rec = OpRecord::External {
+            server: server.clone(),
+            tool: tool.clone(),
+            arguments: shown,
+            end: None,
+        };
+        let (_, step) = self.begin(task, r, summary, &rec, None)?;
+        self.db.set_tainted(task).map_err(|e| {
+            Fail::new(format!(
+                "Galamay could not record this call in its journal, so it did not send it. {e}"
+            ))
+        })?;
+        self.external_starts.push(crate::types::ExternalStart {
+            task: task.to_string(),
+            call_id: r.id.clone(),
+            step,
+            server,
+            tool,
+            arguments,
+        });
+        Ok((String::new(), Some(step)))
+    }
+
+    /// The answer of `tools.list`: the server's tools from `offset`, as many
+    /// as fit in one result.
+    fn tools_list(&self, server: &str, offset: u64) -> String {
+        let tools: Vec<&crate::types::ExternalTool> = self
+            .external
+            .iter()
+            .filter(|t| t.server == server)
+            .collect();
+        let mut out = String::new();
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let mut next = None;
+        for (i, t) in tools.iter().enumerate().skip(start) {
+            let description: String = t
+                .description
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let description = crate::text::cut_middle(description.trim(), 1_000);
+            let line = if description.is_empty() {
+                format!(
+                    "- {}
+",
+                    t.signature
+                )
+            } else {
+                format!(
+                    "- {}: {description}
+",
+                    t.signature
+                )
+            };
+            if out.len() + line.len() > crate::tools::RESULT_BODY_CHARS - 200 && !out.is_empty() {
+                next = Some(i);
+                break;
+            }
+            out.push_str(&line);
+        }
+        let shown_to = next.unwrap_or(tools.len());
+        if start >= tools.len() {
+            return format!(
+                "{} has {} tools; offset {offset} is past the end.",
+                server,
+                tools.len()
+            );
+        }
+        out.push_str(&format!(
+            "Tools {} to {} of {}.",
+            start + 1,
+            shown_to,
+            tools.len()
+        ));
+        if let Some(n) = next {
+            out.push_str(&format!(" More follow: ask again with \"offset\": {n}."));
+        }
+        out
     }
 
     fn begin(

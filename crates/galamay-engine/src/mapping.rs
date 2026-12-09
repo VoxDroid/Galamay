@@ -45,6 +45,7 @@ pub(crate) fn risk(kind: Option<Kind>) -> Option<Risk> {
         Kind::Overwrite => Some(Risk::Overwrite),
         Kind::Delete => Some(Risk::Delete),
         Kind::Run => Some(Risk::Run),
+        Kind::External => Some(Risk::External),
         Kind::Read => None,
     }
 }
@@ -64,6 +65,7 @@ pub(crate) fn effect(e: &NodeEffect) -> Option<Effect> {
         "move" => (EffectOp::Move, true),
         "delete" => (EffectOp::Delete, false),
         "run" => (EffectOp::Run, false),
+        "call" => (EffectOp::Call, false),
         _ => return None,
     };
     if two {
@@ -134,6 +136,7 @@ pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
         contents: p.contents.as_ref().map(contents),
         content: p.content.clone(),
         command: p.command.clone(),
+        external: p.external.clone(),
     };
     // Within the limits every approval frame is sized from (section 3,
     // "Frame size"); a preview beyond them is not offered.
@@ -330,6 +333,7 @@ mod tests {
             auto_run: None,
             content: None,
             command: None,
+            external: None,
         }
     }
 

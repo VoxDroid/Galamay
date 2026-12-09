@@ -92,6 +92,16 @@ pub(crate) enum OpRecord {
         #[serde(default)]
         end: Option<crate::types::RunEnd>,
     },
+    /// A call to a connected server's tool (section 8): never undone.
+    /// `arguments` is the JSON sent, cut to 4,000 characters; `end` says how
+    /// it ended, once it did.
+    External {
+        server: String,
+        tool: String,
+        arguments: String,
+        #[serde(default)]
+        end: Option<String>,
+    },
 }
 
 impl OpRecord {
@@ -104,6 +114,7 @@ impl OpRecord {
             OpRecord::Copy { from, to, .. } | OpRecord::Move { from, to, .. } => vec![from, to],
             OpRecord::Delete { path, .. } => vec![path],
             OpRecord::Run { cwd, .. } => vec![cwd],
+            OpRecord::External { .. } => Vec::new(),
         }
     }
 }

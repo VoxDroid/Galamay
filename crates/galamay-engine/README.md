@@ -58,6 +58,10 @@ engine.stop().await;                         // releases the data folder
 | `stop_process(id)`, `more_time(id, secs)`, `to_background(id)`, `set_process_limit(id, secs)` | Stop a process and all it started; give a command waiting in the foreground more time; move it to the background now (its result goes to the AI with status `running`); set or remove a time limit counted from its start. |
 | `process_settings()` / `set_process_settings(s)` | `ProcessSettings`: `on_quit` (`stop`, default, or `leave_running`, which applies to background processes started after the change), `local_time` (`while_commands_on`, default, or `off`), `log_retention` (`seven_days`, default, or `forever`) and `max_wait_secs` (60 to 3,600, default 600). Kept in `process-settings.json`. |
 | `clear_process_logs()` | "Clear now": deletes the logs of every process not running; returns how many files. |
+| `mcp_config()` / `set_mcp_config(c)` | The connected MCP servers (`docs/protocol.md` section 6, "Connected servers"): `McpConfig { servers: [ServerConfig { name, enabled, transport, tools, call_secs }] }`, where `transport` is `{"kind":"stdio","program","args","cwd","env"}` or `{"kind":"http","url","headers"}` and `tools` maps a tool's name to `{enabled, allow}`. Kept in `mcp-servers.json`; headers and environment may hold tokens. Setting it checks every rule, saves, and connects again the servers whose connection settings changed. For the desktop app only. |
+| `mcp_servers()` | `ServerStatus` of each server: `state` (`off`, `connecting`, `ready`, `failed`), `error`, the name and version the server gives, its tools (`name`, `call_name`, `description`, `signature`, `enabled`, `allow`, `read_only`, `destructive`) and the tools left out with why. `EngineEvent::ServersChanged` says when to read it again. |
+| `reconnect_mcp_server(name)` | Connects a server again ("Try again"). |
+| `attachment_settings()` / `set_attachment_settings(s)` | `AttachmentSettings`: `long_results_as_file` (default false) and `ai_attachments` (default true). Kept in `attachment-settings.json`; the extension is told in a `settings` message. |
 | `stop()` | Stops the AI's processes, or leaves background ones running as `on_quit` says; closes the listener and every connection, lets a running call finish, releases the node. |
 
 `EngineConfig` holds the data folder, the port (`None` scans 47615 to 47624,
@@ -173,6 +177,12 @@ are refused.
 | `process_settings` | | the `ProcessSettings` |
 | `set_process_settings` | `settings`: a `ProcessSettings` | the settings now in force |
 | `clear_process_logs` | | how many files were deleted |
+| `mcp_config` | | the `McpConfig` |
+| `set_mcp_config` | `config`: an `McpConfig` | `null` |
+| `mcp_servers` | | a list of `ServerStatus` |
+| `reconnect_mcp_server` | `name` | `null` |
+| `attachment_settings` | | the `AttachmentSettings` |
+| `set_attachment_settings` | `settings`: an `AttachmentSettings` | the settings now in force |
 | `would_run_without_asking` | `mode` | how many waiting calls a raise to `mode` would let run; changes nothing |
 | `pair` | | answered with `{"event":"pairing_code","code":"123456","expires_in_secs":120}` instead of a reply |
 | `cancel_pairing` | | `true` if a code was open (an expired one ends as `expired`) |

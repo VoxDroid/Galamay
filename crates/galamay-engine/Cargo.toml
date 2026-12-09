@@ -27,6 +27,12 @@ thiserror = "2.0.21"
 serde = { version = "1.0.229", features = ["derive"] }
 httparse = "1.10.1"
 jiff = "0.2.46"
+hyper = { version = "1.13", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1.5"
+base64 = "0.22"
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "8.2.2", default-features = false, features = ["tokio1", "job-object", "creation-flags", "kill-on-drop"] }

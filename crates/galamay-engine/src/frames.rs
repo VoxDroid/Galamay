@@ -394,6 +394,7 @@ mod tests {
             }),
             content: None,
             command: None,
+            external: None,
         }
     }
 
@@ -502,6 +503,7 @@ mod tests {
                 task: task(),
                 seq: u64::MAX,
                 text: String::new(),
+                attachments: Vec::new(),
             },
             M::Instructions {
                 tab: i64::MIN,
@@ -558,6 +560,51 @@ mod tests {
             auto_run: None,
             content: Some(worst_content(c)),
             command: None,
+            external: None,
+        }
+    }
+
+    /// A server call preview at every limit, every character written in
+    /// `c`'s width.
+    fn worst_external_plan(i: usize, c: char) -> Planned {
+        use galamay_protocol::wire as w;
+        Planned {
+            kind: Some(Kind::External),
+            reversible: false,
+            content: None,
+            contents: None,
+            effects: vec![galamay_node::Effect {
+                op: "call".into(),
+                from: Some(rep(c, w::MAX_EFFECT_PATH_CHARS)),
+                to: None,
+            }],
+            external: Some(w::ExternalPreview {
+                server: rep(c, w::MAX_SERVER_NAME_CHARS),
+                tool: rep(c, w::MAX_EXTERNAL_TOOL_CHARS),
+                arguments: rep(c, w::MAX_EXTERNAL_ARGUMENTS_CHARS),
+                complete: false,
+                read_only: true,
+                destructive: true,
+            }),
+            ..worst_plan(i, c)
+        }
+    }
+
+    #[test]
+    fn the_worst_external_preview_fits_its_bound() {
+        for c in [SIX, FOUR] {
+            let previews: Vec<CallPreview> = (0..MIN_PREVIEWS_PER_MESSAGE)
+                .map(|i| mapping::preview(&worst_external_plan(i, c), &worst_card_id(i)).unwrap())
+                .collect();
+            for p in &previews {
+                let len = serde_json::to_vec(p).unwrap().len();
+                assert!(len <= MAX_PREVIEW_BYTES, "{len}");
+            }
+            let messages = approval_messages(i64::MIN, &worst_task(), &previews);
+            assert_eq!(messages.len(), 1);
+            for m in messages {
+                assert!(frame(m).len() <= MAX_FRAME_BYTES);
+            }
         }
     }
 
@@ -795,11 +842,23 @@ mod tests {
                 .collect();
             let text = mapping::results_text(&outcomes, None, ("", ""));
             assert!(text.chars().count() <= MAX_MESSAGE_CHARS);
+            // With every attachment at its longest.
+            let attachments = vec![
+                galamay_protocol::wire::Attachment {
+                    id: rep('a', galamay_protocol::wire::MAX_ATTACHMENT_ID_CHARS),
+                    name: rep(c, galamay_protocol::wire::MAX_ATTACHMENT_NAME_CHARS),
+                    mime: rep(c, galamay_protocol::wire::MAX_ATTACHMENT_MIME_CHARS),
+                    bytes: u64::MAX,
+                    sha256: rep('f', 64),
+                };
+                galamay_protocol::wire::MAX_ATTACHMENTS
+            ];
             let send = M::SendText {
                 tab: i64::MIN,
                 task: worst_task(),
                 seq: u64::MAX,
                 text,
+                attachments,
             };
             assert!(frame(send).len() <= MAX_FRAME_BYTES);
             let send = M::SendText {
@@ -807,6 +866,7 @@ mod tests {
                 task: worst_task(),
                 seq: 1,
                 text: format_error_message(rep(c, 100_000)),
+                attachments: Vec::new(),
             };
             assert!(frame(send).len() <= MAX_FRAME_BYTES);
             // Notes are cut.
@@ -876,6 +936,7 @@ mod tests {
             task: "t1".into(),
             seq: 1,
             text: rep('a', MAX_FRAME_BYTES),
+            attachments: Vec::new(),
         };
         let len = encode_checked(Envelope::new(worst_id(), m)).unwrap_err();
         assert!(len > MAX_FRAME_BYTES);

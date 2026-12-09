@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use galamay_engine::{
-    Access, ApprovalMode, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent,
-    ProcessSettings, Remember,
+    Access, ApprovalMode, AttachmentSettings, DecidedCall, Engine, EngineConfig, EngineError,
+    EngineEvent, McpConfig, ProcessSettings, Remember,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -112,6 +112,18 @@ enum Cmd {
         settings: ProcessSettings,
     },
     ClearProcessLogs,
+    McpConfig,
+    SetMcpConfig {
+        config: McpConfig,
+    },
+    McpServers,
+    ReconnectMcpServer {
+        name: String,
+    },
+    AttachmentSettings,
+    SetAttachmentSettings {
+        settings: AttachmentSettings,
+    },
     Shutdown,
 }
 
@@ -420,6 +432,17 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
             .await
             .map(|s| to_json(&s)),
         Cmd::ClearProcessLogs => engine.clear_process_logs().await.map(|n| to_json(&n)),
+        Cmd::McpConfig => Ok(to_json(&engine.mcp_config())),
+        Cmd::SetMcpConfig { config } => engine.set_mcp_config(config).await.map(|()| Value::Null),
+        Cmd::McpServers => Ok(to_json(&engine.mcp_servers())),
+        Cmd::ReconnectMcpServer { name } => {
+            engine.reconnect_mcp_server(&name).map(|()| Value::Null)
+        }
+        Cmd::AttachmentSettings => Ok(to_json(&engine.attachment_settings())),
+        Cmd::SetAttachmentSettings { settings } => engine
+            .set_attachment_settings(settings)
+            .await
+            .map(|s| to_json(&s)),
         Cmd::Shutdown => Ok(Value::Null),
     };
     match result {

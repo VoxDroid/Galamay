@@ -21,7 +21,74 @@ pub const TOOLS: &[&str] = &[
     "proc.read",
     "proc.stop",
     "proc.list",
+    "tools.list",
 ];
+
+/// Largest arguments of a call to a connected server's tool, as JSON.
+pub const EXTERNAL_ARGUMENTS_MAX: usize = 200_000;
+
+/// Whether `tool` names no tool Galamay has built in.
+pub(crate) fn is_unknown_tool(tool: &str) -> bool {
+    !TOOLS.contains(&tool)
+}
+
+/// Why a call of an unknown tool is blocked, with the names closest to it.
+pub(crate) fn unknown_tool_reason(tool: &str, names: &[&str]) -> String {
+    let near = near_names(tool, names);
+    let mut out = format!("There is no tool named `{}`.", quote(tool, 64));
+    if near.is_empty() {
+        let mut all: Vec<&str> = names.to_vec();
+        all.truncate(40);
+        out.push_str(&format!(" The tools are: {}.", all.join(", ")));
+    } else {
+        out.push_str(&format!(" Did you mean {}?", near.join(" or ")));
+    }
+    out
+}
+
+/// Up to three of `names` close to `tool`: the same last part after a dot,
+/// or at most a third of the letters different.
+pub(crate) fn near_names<'a>(tool: &str, names: &[&'a str]) -> Vec<&'a str> {
+    let tool_l = tool.to_lowercase();
+    let last = |s: &str| s.rsplit('.').next().unwrap_or("").to_string();
+    let tool_last = last(&tool_l);
+    let mut scored: Vec<(usize, &str)> = names
+        .iter()
+        .filter_map(|&n| {
+            let n_l = n.to_lowercase();
+            let d = edit_distance(&tool_l, &n_l);
+            let limit = (tool_l.chars().count().max(3)) / 3;
+            if d <= limit {
+                Some((d, n))
+            } else if !tool_last.is_empty() && last(&n_l) == tool_last {
+                Some((limit + 1, n))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort();
+    scored.dedup_by(|a, b| a.1 == b.1);
+    scored.into_iter().take(3).map(|(_, n)| n).collect()
+}
+
+/// The number of one-letter changes from `a` to `b`; both are cut to 128
+/// letters first, so the cost stays small.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().take(128).collect();
+    let b: Vec<char> = b.chars().take(128).collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
 
 /// Whether `tool` only reads, by the tool registry
 /// ([`galamay_protocol::tools`]). A read that fails does not stop the calls
@@ -96,6 +163,10 @@ const LIST_PAGE_GONE: &str = "fs.list has no argument `page`. Use `offset` inste
 pub(crate) enum ToolCall {
     Run(RunArgs),
     Proc(ProcCall),
+    ToolsList {
+        server: String,
+        offset: u64,
+    },
     List {
         path: String,
         /// The entry to start at (from 0) in the listing's order.
@@ -292,6 +363,7 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         ],
         "proc.stop" => &["id"],
         "proc.list" => &[],
+        "tools.list" => &["server", "offset"],
         _ => {
             return Err(format!(
                 "There is no tool named `{}`. The tools are: {}.",
@@ -387,6 +459,10 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             }
         }
         "proc.run" => ToolCall::Run(run_args(&a)?),
+        "tools.list" => ToolCall::ToolsList {
+            server: a.string("server")?.to_string(),
+            offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+        },
         "proc.read" | "proc.stop" | "proc.list" => ToolCall::Proc(proc_args(tool, &a)?),
         "fs.edit" => ToolCall::Edit {
             path: a.string("path")?.to_string(),
@@ -716,6 +792,30 @@ pub(crate) fn check_task_id(task: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_names_suggest_the_closest_tools() {
+        let names = [
+            "fs.read",
+            "fs.write",
+            "mcp.git.create_issue",
+            "mcp.git.list_issues",
+        ];
+        assert_eq!(near_names("fs.raed", &names), ["fs.read"]);
+        assert_eq!(
+            near_names("mcp.git.create_isue", &names),
+            ["mcp.git.create_issue"]
+        );
+        assert_eq!(
+            near_names("mcp.github.list_issues", &names),
+            ["mcp.git.list_issues"]
+        );
+        assert!(near_names("zzz", &names).is_empty());
+        let r = unknown_tool_reason("fs.raed", &names);
+        assert!(r.contains("Did you mean fs.read?"), "{r}");
+        let r = unknown_tool_reason("zzz", &names);
+        assert!(r.contains("The tools are: fs.read"), "{r}");
+    }
     use serde_json::json;
 
     #[test]

@@ -22,6 +22,17 @@ pub(crate) const SUBTREE_LIMIT: usize = 100_000;
 /// A call with every path resolved to its real location, ready to run.
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
+    /// A call of a connected server's tool, for the engine to make.
+    External {
+        server: String,
+        tool: String,
+        arguments: Value,
+    },
+    /// `tools.list`: answered from the registered tools.
+    ToolsList {
+        server: String,
+        offset: u64,
+    },
     /// A command for the engine to start (section 6, "Commands").
     Run {
         program: PathBuf,
@@ -115,6 +126,7 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             auto_run: None,
             content: None,
             command: None,
+            external: None,
         },
         action: None,
     }
@@ -170,7 +182,8 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::ReadLines { .. }
         | ToolCall::Find { .. }
         | ToolCall::Search { .. }
-        | ToolCall::Proc(_) => Kind::Read,
+        | ToolCall::Proc(_)
+        | ToolCall::ToolsList { .. } => Kind::Read,
         ToolCall::Run(_) => Kind::Run,
         ToolCall::Delete { .. } => Kind::Delete,
         ToolCall::Edit { .. } => Kind::Overwrite,
@@ -237,14 +250,138 @@ impl Inner {
         if let Err(e) = tools::check_call_id(&req.id) {
             return blocked(req, None, rough_summary(req), e);
         }
+        if req
+            .tool
+            .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+        {
+            return self.plan_external(req, state);
+        }
         let call = match tools::parse_call(&req.tool, &req.args) {
             Ok(c) => c,
-            Err(e) => return blocked(req, None, rough_summary(req), e),
+            Err(e) => {
+                let e = if tools::is_unknown_tool(&req.tool) {
+                    let mut names: Vec<&str> = tools::TOOLS.to_vec();
+                    names.extend(self.external.iter().map(|t| t.name.as_str()));
+                    tools::unknown_tool_reason(&req.tool, &names)
+                } else {
+                    e
+                };
+                return blocked(req, None, rough_summary(req), e);
+            }
         };
         let kind = kind_of(&call);
         match self.plan_call(req, &call, state, tainted) {
             Ok(r) => r,
             Err((summary, reason)) => blocked(req, Some(kind), summary, reason),
+        }
+    }
+
+    /// Plans a call of a connected server's tool (section 6, "Connected
+    /// servers"): it asks in every mode but Bypass, unless the user allowed
+    /// that tool, and it can never be allowed for the task.
+    fn plan_external(&self, req: &Request, _state: &TaskState) -> PlanResult {
+        let rough = rough_summary(req);
+        let Some(t) = self.external.iter().find(|t| t.name == req.tool) else {
+            let names: Vec<&str> = self.external.iter().map(|t| t.name.as_str()).collect();
+            let mut reason = tools::unknown_tool_reason(&req.tool, &names);
+            reason.push_str(
+                " A connected server's tools are listed in the instructions, or by tools.list.",
+            );
+            return blocked(req, None, rough, reason);
+        };
+        let arguments = match &req.args {
+            Value::Null => Value::Object(serde_json::Map::new()),
+            Value::Object(_) => req.args.clone(),
+            _ => {
+                return blocked(
+                    req,
+                    Some(Kind::External),
+                    rough,
+                    format!(
+                        "The arguments of {} must be an object.",
+                        crate::text::quote(&req.tool, 64)
+                    ),
+                );
+            }
+        };
+        let pretty = serde_json::to_string_pretty(&arguments).unwrap_or_default();
+        if pretty.len() > tools::EXTERNAL_ARGUMENTS_MAX {
+            return blocked(
+                req,
+                Some(Kind::External),
+                rough,
+                format!(
+                    "The arguments are too large ({} bytes; at most {} are sent to a server).",
+                    thousands(pretty.len() as u64),
+                    thousands(tools::EXTERNAL_ARGUMENTS_MAX as u64)
+                ),
+            );
+        }
+        let max = galamay_protocol::wire::MAX_EXTERNAL_ARGUMENTS_CHARS;
+        let complete = pretty.chars().count() <= max;
+        let shown = if complete {
+            pretty
+        } else {
+            let mut s: String = pretty.chars().take(max - 60).collect();
+            s.push_str("\n… (the rest is not shown)");
+            s
+        };
+        let (verdict, reason) = if t.allow {
+            (
+                Verdict::Allowed,
+                format!(
+                    "You let {} run without asking in Galamay's settings.",
+                    crate::text::quote(&t.name, 64)
+                ),
+            )
+        } else {
+            (
+                Verdict::NeedsApproval,
+                format!(
+                    "This is a tool of {}, a server you connected. It can act outside the granted folders, and Galamay cannot undo what it does, so it needs your approval every time.",
+                    crate::text::quote(&t.server, 32)
+                ),
+            )
+        };
+        let summary = format!(
+            "Call {} on {}",
+            crate::text::quote(&t.tool, 64),
+            crate::text::quote(&t.server, 32)
+        );
+        PlanResult {
+            planned: Planned {
+                call_id: req.id.clone(),
+                tool: req.tool.clone(),
+                verdict,
+                reason,
+                kind: Some(Kind::External),
+                reversible: false,
+                summary,
+                effects: vec![Effect {
+                    op: "call".into(),
+                    from: Some(format!("{}/{}", t.server, t.tool)),
+                    to: None,
+                }],
+                contents: None,
+                tainted: true,
+                moves_folder: false,
+                auto_run: None,
+                content: None,
+                command: None,
+                external: Some(galamay_protocol::wire::ExternalPreview {
+                    server: t.server.clone(),
+                    tool: t.tool.clone(),
+                    arguments: shown,
+                    complete,
+                    read_only: t.read_only,
+                    destructive: t.destructive,
+                }),
+            },
+            action: Some(Action::External {
+                server: t.server.clone(),
+                tool: t.tool.clone(),
+                arguments,
+            }),
         }
     }
 
@@ -319,6 +456,34 @@ impl Inner {
                     crate::tools::ProcCall::List => "List your processes".to_string(),
                 };
                 (Kind::Read, Action::Proc, summary, Vec::new())
+            }
+            ToolCall::ToolsList { server, offset } => {
+                if !self.external.iter().any(|t| &t.server == server) {
+                    let mut names: Vec<&str> =
+                        self.external.iter().map(|t| t.server.as_str()).collect();
+                    names.dedup();
+                    let list = if names.is_empty() {
+                        "No server is connected now.".to_string()
+                    } else {
+                        format!("The connected servers are: {}.", names.join(", "))
+                    };
+                    return Err((
+                        rough(),
+                        format!(
+                            "No connected server is named {}. {list}",
+                            crate::text::quote(server, 32)
+                        ),
+                    ));
+                }
+                (
+                    Kind::Read,
+                    Action::ToolsList {
+                        server: server.clone(),
+                        offset: *offset,
+                    },
+                    format!("List the tools of {}", crate::text::quote(server, 32)),
+                    Vec::new(),
+                )
             }
             ToolCall::List { path, offset } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
@@ -744,6 +909,7 @@ impl Inner {
                 auto_run,
                 content,
                 command,
+                external: None,
             },
             action: Some(action),
         })
@@ -923,6 +1089,10 @@ fn decide(
         Kind::Read => (
             Verdict::Allowed,
             "Reading inside a granted folder is allowed.".into(),
+        ),
+        Kind::External => (
+            Verdict::NeedsApproval,
+            "A tool of a connected server needs your approval every time.".into(),
         ),
         Kind::Run => (
             Verdict::NeedsApproval,
@@ -1327,7 +1497,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
             vec![from.clone(), to.clone()]
         }
         Action::Run { cwd, .. } => vec![cwd.clone()],
-        Action::Proc => Vec::new(),
+        Action::Proc | Action::External { .. } | Action::ToolsList { .. } => Vec::new(),
     }
 }
 
@@ -1352,6 +1522,7 @@ pub(crate) fn matches_preview(
     preview.effects.len() == fresh.effects.len()
         && preview_paths == fresh_paths
         && preview.command == fresh.command
+        && preview.external == fresh.external
 }
 
 /// Holds a plan's text to its fixed largest size: summary and reason at most

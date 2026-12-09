@@ -103,6 +103,10 @@ pub(crate) struct Inner {
     pub allowing: Option<AllowedBy>,
     /// Commands journaled by the `execute` now running, for the engine.
     pub run_starts: Vec<crate::types::RunStart>,
+    /// The tools of connected servers the engine registered.
+    pub external: Vec<crate::types::ExternalTool>,
+    /// Server calls journaled in the current `execute`, for the engine.
+    pub external_starts: Vec<crate::types::ExternalStart>,
 }
 
 /// What `plan` showed for one call (section 7 item 12).
@@ -265,6 +269,8 @@ impl Node {
             opts,
             allowing: None,
             run_starts: Vec::new(),
+            external: Vec::new(),
+            external_starts: Vec::new(),
             elevated: true,
         };
         inner.load_scopes()?;
@@ -552,6 +558,70 @@ impl Node {
         Ok((o, start))
     }
 
+    /// Runs a call of a connected server's tool up to the point where the
+    /// engine sends it: approval, the check against its preview and the
+    /// journal row. The row stays `pending` until [`Node::external_ended`].
+    pub fn execute_external(
+        &self,
+        task: &str,
+        request: &Request,
+        approvals: &[Approval],
+    ) -> Result<(Outcome, Option<crate::types::ExternalStart>), NodeError> {
+        if !request
+            .tool
+            .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+        {
+            return Err(NodeError::Invalid(
+                "execute_external runs tools of connected servers only".into(),
+            ));
+        }
+        let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
+        let start = self.lock()?.external_starts.pop();
+        let o = out
+            .pop()
+            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
+        Ok((o, start))
+    }
+
+    /// Records how a server call ended: `ok`, or failed with `note`.
+    pub fn external_ended(
+        &self,
+        task: &str,
+        step: u32,
+        ok: bool,
+        note: &str,
+    ) -> Result<(), NodeError> {
+        let inner = self.lock()?;
+        let row = inner
+            .db
+            .task_rows(task)?
+            .into_iter()
+            .find(|r| r.step == step && matches!(r.record, crate::db::OpRecord::External { .. }))
+            .ok_or_else(|| NodeError::Invalid(format!("no server call at step {step}")))?;
+        let mut rec = row.record.clone();
+        let note = crate::text::cut_middle(note, 500);
+        if let crate::db::OpRecord::External { end, .. } = &mut rec {
+            *end = Some(note.clone());
+        }
+        let status = if ok {
+            StepStatus::Done
+        } else {
+            StepStatus::Failed
+        };
+        inner.db.update(row.id, status, &rec, None, Some(&note))
+    }
+
+    /// Registers the tools of the connected servers (section 6, "Connected
+    /// servers"), replacing the earlier list. A call of a tool not listed
+    /// is blocked.
+    pub fn set_external_tools(
+        &self,
+        tools: Vec<crate::types::ExternalTool>,
+    ) -> Result<(), NodeError> {
+        self.lock()?.external = tools;
+        Ok(())
+    }
+
     fn execute_inner(
         &self,
         task: &str,
@@ -561,6 +631,7 @@ impl Node {
     ) -> Result<Vec<Outcome>, NodeError> {
         let mut inner = self.lock()?;
         inner.run_starts.clear();
+        inner.external_starts.clear();
         if let Some(reason) = batch_problem(task, requests) {
             return Ok(requests
                 .iter()
@@ -578,7 +649,13 @@ impl Node {
                 out.push(skipped_outcome(r, failed));
                 continue;
             }
-            let o = if r.tool.starts_with("proc.") && !(engine_run && r.tool == "proc.run") {
+            let by_engine_only = (r.tool.starts_with("proc.")
+                && !(engine_run && r.tool == "proc.run"))
+                || (r
+                    .tool
+                    .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+                    && !engine_run);
+            let o = if by_engine_only {
                 outcome(
                     r,
                     Status::Blocked,
@@ -821,6 +898,7 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         auto_run: None,
         content: None,
         command: None,
+        external: None,
     };
     policy::bound_text(&mut p);
     p

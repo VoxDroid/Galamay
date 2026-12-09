@@ -183,6 +183,10 @@ impl Inner {
                 rec,
                 "Galamay stopped before this command started, so it did not run.",
             ),
+            OpRecord::External { .. } => failed(
+                rec,
+                "Galamay stopped before the server answered, so whether the call ran is not known.",
+            ),
             OpRecord::Mkdir { path, created } => {
                 let present: Vec<String> = created
                     .iter()
@@ -348,6 +352,7 @@ impl Inner {
             "Undo was interrupted after it had reversed this step; it counts as undone.";
         match &row.record {
             OpRecord::Run { .. } => done("A command is never undone."),
+            OpRecord::External { .. } => done("A server call is never undone."),
             OpRecord::Mkdir { created, .. } => {
                 if created.iter().any(|d| exists(Path::new(d))) {
                     done(

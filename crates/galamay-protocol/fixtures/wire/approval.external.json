@@ -1,0 +1,27 @@
+{
+  "v": 3,
+  "type": "approval",
+  "id": "e11",
+  "tab": 1742,
+  "task": "t1",
+  "calls": [
+    {
+      "call_id": "c1",
+      "tool": "mcp.github.create_issue",
+      "summary": "Call \"create_issue\" on \"github\"",
+      "risk": "external",
+      "reversible": false,
+      "reason": "This is a tool of \"github\", a server you connected. It can act outside the granted folders, and Galamay cannot undo what it does, so it needs your approval every time.",
+      "effects": [{ "op": "call", "path": "github/create_issue" }],
+      "preview": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "external": {
+        "server": "github",
+        "tool": "create_issue",
+        "arguments": "{\n  \"repo\": \"me/site\",\n  \"title\": \"Broken link on the home page\"\n}",
+        "complete": true,
+        "read_only": false,
+        "destructive": false
+      }
+    }
+  ]
+}

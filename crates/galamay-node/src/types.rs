@@ -51,6 +51,9 @@ pub enum Kind {
     Delete,
     /// Runs a command: not fenced by the granted folders, never undone.
     Run,
+    /// Calls a tool of a connected server: not fenced by the granted
+    /// folders and never undone.
+    External,
 }
 
 impl Kind {
@@ -62,6 +65,7 @@ impl Kind {
             Kind::Overwrite => "overwrite",
             Kind::Delete => "delete",
             Kind::Run => "run",
+            Kind::External => "external",
         }
     }
 
@@ -71,7 +75,7 @@ impl Kind {
             Kind::Read => 0,
             Kind::Write => 1,
             Kind::Overwrite | Kind::Delete => 2,
-            Kind::Run => 3,
+            Kind::Run | Kind::External => 3,
         }
     }
 }
@@ -147,6 +151,9 @@ pub struct Planned {
     /// The command a `proc.run` call runs, as its approval shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<galamay_protocol::wire::CommandPreview>,
+    /// The server call, for a call of a connected server's tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<galamay_protocol::wire::ExternalPreview>,
 }
 
 /// What is inside a folder, for the approval preview. Entries are counted
@@ -610,6 +617,47 @@ pub enum Checkpoint {
     UndoApplied,
     /// A batch is planned; its plans are about to be returned.
     Planned,
+}
+
+/// A tool of a connected server (section 6, "Connected servers"), as the
+/// engine registers it with [`crate::Node::set_external_tools`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalTool {
+    /// The name the AI calls: `mcp.<server>.<tool>`.
+    pub name: String,
+    /// The server's name.
+    pub server: String,
+    /// The tool's name, as the server gives it.
+    pub tool: String,
+    /// Its compact signature, as `tools.list` shows it.
+    pub signature: String,
+    /// Its description, as the server wrote it.
+    pub description: String,
+    /// The user lets it run without asking.
+    pub allow: bool,
+    /// The server says it only reads.
+    pub read_only: bool,
+    /// The server says it may destroy something.
+    pub destructive: bool,
+}
+
+/// A call to a server's tool that the node approved and journaled, for the
+/// engine to make. The row stays `pending` until
+/// [`crate::Node::external_ended`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalStart {
+    /// The task.
+    pub task: String,
+    /// The call id.
+    pub call_id: String,
+    /// The journal step.
+    pub step: u32,
+    /// The server's name.
+    pub server: String,
+    /// The tool's name, as the server gives it.
+    pub tool: String,
+    /// The arguments, a JSON object.
+    pub arguments: serde_json::Value,
 }
 
 /// A command the node approved and journaled, for the engine to start

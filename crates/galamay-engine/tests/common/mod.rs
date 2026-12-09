@@ -769,6 +769,12 @@ impl Client {
         );
         let mode = before.remove(0);
         assert!(before.iter().all(|m| m["type"] != "mode"), "{before:#?}");
+        // The attachment settings follow the mode.
+        assert!(
+            !before.is_empty() && before[0]["type"] == "settings",
+            "the settings do not follow the mode: {before:#?}"
+        );
+        before.remove(0);
         (mode, before, synced)
     }
 

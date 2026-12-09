@@ -271,6 +271,82 @@ pub const MAX_COMMAND_ARGS: usize = 100;
 /// together are at most this long too.
 pub const MAX_COMMAND_LINE_CHARS: usize = 8_191;
 
+/// Longest server name (section 6, "Connected servers").
+pub const MAX_SERVER_NAME_CHARS: usize = 24;
+/// Longest server tool name in an `external` preview.
+pub const MAX_EXTERNAL_TOOL_CHARS: usize = 128;
+/// Longest `arguments` text of an `external` preview.
+pub const MAX_EXTERNAL_ARGUMENTS_CHARS: usize = 12_000;
+
+/// Most attachments of one `send_text`.
+pub const MAX_ATTACHMENTS: usize = 8;
+/// Largest attachment, in bytes.
+pub const MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
+/// Bytes in one `attachment_part`, before base64.
+pub const ATTACHMENT_PART_BYTES: usize = 384 * 1024;
+/// Longest attachment id.
+pub const MAX_ATTACHMENT_ID_CHARS: usize = 16;
+/// Longest attachment file name.
+pub const MAX_ATTACHMENT_NAME_CHARS: usize = 128;
+/// Longest attachment media type.
+pub const MAX_ATTACHMENT_MIME_CHARS: usize = 100;
+
+/// A file sent with a `send_text` (section 3, "Attachments").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// Its id within the task: 1 to 16 of `a-z 0-9 -`.
+    pub id: String,
+    /// The file name to give it, without folders.
+    pub name: String,
+    /// Its media type, such as `image/png`.
+    pub mime: String,
+    /// Its size in bytes, at most [`MAX_ATTACHMENT_BYTES`].
+    pub bytes: u64,
+    /// SHA-256 of its bytes, 64 lowercase hex digits. The extension checks
+    /// it before attaching.
+    pub sha256: String,
+}
+
+impl Attachment {
+    /// The limits of section 3, "Attachments".
+    pub fn check(&self) -> Result<(), String> {
+        let id_ok = !self.id.is_empty()
+            && self.id.len() <= MAX_ATTACHMENT_ID_CHARS
+            && self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !id_ok {
+            return Err("an attachment id must be 1 to 16 of a-z 0-9 -".into());
+        }
+        within("an attachment name", &self.name, MAX_ATTACHMENT_NAME_CHARS)?;
+        let name_ok = !self.name.trim().is_empty()
+            && !self.name.chars().any(|c| {
+                c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            });
+        if !name_ok {
+            return Err("an attachment name must be a plain file name".into());
+        }
+        within(
+            "an attachment media type",
+            &self.mime,
+            MAX_ATTACHMENT_MIME_CHARS,
+        )?;
+        if self.bytes > MAX_ATTACHMENT_BYTES {
+            return Err("an attachment is larger than the limit".into());
+        }
+        let hash_ok = self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !hash_ok {
+            return Err("an attachment `sha256` must be 64 lowercase hex digits".into());
+        }
+        Ok(())
+    }
+}
+
 /// Most entries in a `processes` message.
 pub const MAX_PROCESS_ENTRIES: usize = 16;
 
@@ -370,6 +446,25 @@ pub struct CommandPreview {
     /// When it is stopped at the latest, in seconds after it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_secs: Option<u64>,
+}
+
+/// The call an `external` call preview makes (section 3, `CallPreview`,
+/// `external`). Texts are escaped as section 7 item 11 says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPreview {
+    /// The server's name, as the user set it in the desktop app.
+    pub server: String,
+    /// The tool's name, as the server gives it.
+    pub tool: String,
+    /// The arguments as pretty JSON, cut with a note when longer than the
+    /// limit.
+    pub arguments: String,
+    /// Whether `arguments` holds every argument.
+    pub complete: bool,
+    /// What the server says of the tool (its hints; a server can be wrong).
+    pub read_only: bool,
+    /// The server says the tool may destroy something.
+    pub destructive: bool,
 }
 
 /// One process in a `processes` message (section 3).
@@ -480,6 +575,9 @@ pub enum ErrorCode {
     UnknownTab,
     /// The `task` is not known.
     UnknownTask,
+    /// Answers `get_attachment`: the engine no longer holds that file, or
+    /// never did, or the offset is past its end.
+    UnknownAttachment,
     /// A decided call's `preview` differs from the one it was offered with.
     PreviewMismatch,
     /// Answers `decision`: a named call is no longer waiting for a decision
@@ -513,6 +611,7 @@ impl ErrorCode {
             Self::BadCode => "bad_code",
             Self::UnknownTab => "unknown_tab",
             Self::UnknownTask => "unknown_task",
+            Self::UnknownAttachment => "unknown_attachment",
             Self::PreviewMismatch => "preview_mismatch",
             Self::NotWaiting => "not_waiting",
             Self::TurnUsed => "turn_used",
@@ -715,7 +814,7 @@ impl ApprovalMode {
             (Self::Auto, Risk::Delete) => !tainted,
             // Commands ask in every mode but Bypass (section 7, "Approval
             // modes").
-            (Self::AcceptEdits | Self::Auto, Risk::Run) => false,
+            (Self::AcceptEdits | Self::Auto, Risk::Run | Risk::External) => false,
             (Self::Bypass, _) => true,
         }
     }
@@ -936,6 +1035,9 @@ pub enum Risk {
     /// Runs a command, which Galamay cannot undo and which is not limited
     /// to the granted folders.
     Run,
+    /// Calls a tool of a server the user connected (MCP), which can act
+    /// outside the granted folders and which Galamay cannot undo.
+    External,
 }
 
 /// Operation of an effect (section 3, `CallPreview.effects[].op`). A closed
@@ -963,6 +1065,8 @@ pub enum EffectOp {
     Delete,
     /// Run a command; `path` is its working folder.
     Run,
+    /// Call a tool of a connected server; `path` is `<server>/<tool>`.
+    Call,
 }
 
 /// One effect of a call (section 3, `CallPreview.effects[]`).
@@ -1066,6 +1170,9 @@ pub struct CallPreview {
     /// The command, for a call whose risk is `run`, and only then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandPreview>,
+    /// The server call, for a call whose risk is `external`, and only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalPreview>,
 }
 
 impl CallPreview {
@@ -1106,6 +1213,21 @@ impl CallPreview {
         }
         if self.command.is_some() && self.content.is_some() {
             return Err("a call preview never has both `command` and `content`".into());
+        }
+        if self.external.is_some() != (self.risk == Risk::External) {
+            return Err("a call preview has `external` exactly when its risk is `external`".into());
+        }
+        if self.external.is_some() && (self.content.is_some() || self.contents.is_some()) {
+            return Err("a call preview with `external` has no `content` or `contents`".into());
+        }
+        if let Some(x) = &self.external {
+            within("an external `server`", &x.server, MAX_SERVER_NAME_CHARS)?;
+            within("an external `tool`", &x.tool, MAX_EXTERNAL_TOOL_CHARS)?;
+            within(
+                "an external `arguments`",
+                &x.arguments,
+                MAX_EXTERNAL_ARGUMENTS_CHARS,
+            )?;
         }
         if let Some(c) = &self.command {
             within("a command `program`", &c.program, MAX_COMMAND_PROGRAM_CHARS)?;
@@ -1299,6 +1421,17 @@ pub enum ExtensionMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<u64>,
     },
+    /// Asks for one part of a file named in a `send_text` (section 3,
+    /// "Attachments"). Answer: `attachment_part`, or `error` with
+    /// `unknown_attachment`.
+    GetAttachment {
+        /// Task id.
+        task: String,
+        /// The attachment's id.
+        attachment: String,
+        /// The first byte wanted; a multiple of [`ATTACHMENT_PART_BYTES`].
+        offset: u64,
+    },
     /// Change the approval mode. The extension may only lower it toward
     /// `manual` (or ask for the mode it is in); a higher mode is refused
     /// with `mode_refused`. Answer: `mode`.
@@ -1389,6 +1522,11 @@ pub enum EngineMessage {
         /// The text. Must start with a `[galamay` marker, or the extension
         /// refuses it.
         text: String,
+        /// Files to attach to the same message (section 3, "Attachments"),
+        /// fetched with `get_attachment`. The extension attaches every one
+        /// or sends nothing.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     /// Create or update cards.
     Cards {
@@ -1453,6 +1591,30 @@ pub enum EngineMessage {
         re: Option<MessageId>,
         /// The mode now in force.
         mode: ApprovalMode,
+    },
+    /// Answers `get_attachment`: at most [`ATTACHMENT_PART_BYTES`] bytes
+    /// of the file from `offset`, in standard base64 with padding.
+    AttachmentPart {
+        /// The `get_attachment` this answers.
+        re: MessageId,
+        /// Task id.
+        task: String,
+        /// The attachment's id.
+        attachment: String,
+        /// Where these bytes start.
+        offset: u64,
+        /// The bytes, in base64.
+        data: String,
+        /// Whether these are the last bytes of the file.
+        last: bool,
+    },
+    /// The user's attachment settings (section 3, "Attachments"): sent
+    /// right after `welcome` before `synced`, and on every change.
+    Settings {
+        /// "Send long results as an attached text file". Off by default.
+        long_results_as_file: bool,
+        /// "Let the AI attach files to the chat". On by default.
+        ai_attachments: bool,
     },
     /// Answers `ping`.
     Pong {
@@ -1521,6 +1683,7 @@ impl WireMessage for ExtensionMessage {
         "decision",
         "stop",
         "undo",
+        "get_attachment",
         "set_mode",
         "ping",
     ];
@@ -1540,6 +1703,7 @@ impl WireMessage for ExtensionMessage {
             Self::Decision { .. } => "decision",
             Self::Stop { .. } => "stop",
             Self::Undo { .. } => "undo",
+            Self::GetAttachment { .. } => "get_attachment",
             Self::SetMode { .. } => "set_mode",
             Self::Ping {} => "ping",
         }
@@ -1573,6 +1737,8 @@ impl WireMessage for EngineMessage {
         "mode",
         "pong",
         "processes",
+        "attachment_part",
+        "settings",
         "error",
     ];
 
@@ -1593,6 +1759,8 @@ impl WireMessage for EngineMessage {
             Self::Mode { .. } => "mode",
             Self::Pong { .. } => "pong",
             Self::Processes { .. } => "processes",
+            Self::AttachmentPart { .. } => "attachment_part",
+            Self::Settings { .. } => "settings",
             Self::Error { .. } => "error",
         }
     }
@@ -1612,7 +1780,26 @@ impl WireMessage for EngineMessage {
             Self::Instructions { text, .. } => {
                 within("`instructions` text", text, MAX_INSTRUCTIONS_CHARS)
             }
-            Self::SendText { text, .. } => within("`send_text` text", text, MAX_SEND_TEXT_CHARS),
+            Self::SendText {
+                text, attachments, ..
+            } => {
+                within("`send_text` text", text, MAX_SEND_TEXT_CHARS)?;
+                if attachments.len() > MAX_ATTACHMENTS {
+                    return Err(format!(
+                        "`send_text` names more than {MAX_ATTACHMENTS} attachments"
+                    ));
+                }
+                attachments.iter().try_for_each(Attachment::check)
+            }
+            Self::AttachmentPart {
+                attachment, data, ..
+            } => {
+                within("an attachment id", attachment, MAX_ATTACHMENT_ID_CHARS)?;
+                if data.len() > ATTACHMENT_PART_BYTES.div_ceil(3) * 4 {
+                    return Err("an `attachment_part` holds more than one part".into());
+                }
+                Ok(())
+            }
             Self::TaskState { reason, .. } => reason.as_deref().map_or(Ok(()), |r| {
                 within("a `task_state` reason", r, MAX_NOTE_CHARS)
             }),
@@ -2345,6 +2532,7 @@ mod tests {
                 task: "t1".into(),
                 seq: 3,
                 text: "[galamay results]".into(),
+                attachments: Vec::new(),
             }
         );
         let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();
@@ -2942,6 +3130,7 @@ mod tests {
             ErrorCode::UnknownTab,
             ErrorCode::UnknownTask,
             ErrorCode::PreviewMismatch,
+            ErrorCode::UnknownAttachment,
             ErrorCode::NotWaiting,
             ErrorCode::TurnUsed,
             ErrorCode::ModeRefused,
@@ -2971,6 +3160,7 @@ mod tests {
                 "unknown_tab",
                 "unknown_task",
                 "preview_mismatch",
+                "unknown_attachment",
                 "not_waiting",
                 "turn_used",
                 "mode_refused",

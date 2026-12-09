@@ -51,6 +51,20 @@ the short version.
   the granted folders and Galamay cannot undo what it does: approve it as
   you would run it yourself (protocol
   [section 6, "Commands"](docs/protocol.md#commands)).
+- **Servers only you connect.** MCP servers are added in the desktop app
+  only; nothing the AI or a web page sends can add, change or switch one on.
+  Each call of a server's tool asks every time (Bypass mode aside) unless you
+  allowed that tool, can never be allowed for the rest of a task, always
+  marks the task as having read outside content, and cannot be undone. The
+  approval shows the server, the tool and the exact arguments. Tool
+  descriptions and results come from the server and are given to the AI as
+  data, under a line that says so; a server's own claims about a tool (read
+  only, not destructive) are shown as its claims and change no rule. Program
+  servers run in a Windows job object and end with Galamay; network servers
+  must use https unless they are on this computer. Requests from a server
+  (sampling, elicitation and the rest) are refused. Connect only servers you
+  would let act for you (protocol
+  [section 6, "Connected servers"](docs/protocol.md#connected-servers)).
 - **Undo.** Every change is journaled before it is made, deleted files go to
   Galamay's own trash, and overwritten content is kept, so a task or a single
   step can be undone (protocol

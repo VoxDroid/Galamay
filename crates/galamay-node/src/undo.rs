@@ -115,6 +115,18 @@ impl Inner {
                 });
                 continue;
             }
+            if let OpRecord::External { server, tool, .. } = &row.record {
+                report.failed.push(UndoFailure {
+                    step: row.step,
+                    path: String::new(),
+                    reason: format!(
+                        "A call to a connected server cannot be undone: {} on {}. Galamay puts back its own changes around it, not what the server did.",
+                        crate::text::quote(tool, 64),
+                        crate::text::quote(server, 32)
+                    ),
+                });
+                continue;
+            }
             if let OpRecord::Run { line, cwd, .. } = &row.record {
                 report.failed.push(UndoFailure {
                     step: row.step,
@@ -171,6 +183,10 @@ impl Inner {
     fn undo_row(&mut self, row: &Row) -> Result<(), Refusal> {
         match &row.record {
             OpRecord::Run { cwd, .. } => Err(refuse(Path::new(cwd), "a command cannot be undone")),
+            OpRecord::External { server, .. } => Err(refuse(
+                Path::new(server),
+                "a call to a connected server cannot be undone",
+            )),
             OpRecord::Mkdir { created, .. } => self.undo_mkdir(row, created),
             OpRecord::WriteNew { path, hash, .. } => self.undo_created(row, Path::new(path), hash),
             OpRecord::Copy { to, hash, .. } => match hash {

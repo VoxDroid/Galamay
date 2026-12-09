@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
-use galamay_protocol::text::{FolderAccess, GrantedFolder, instruction_block};
+use galamay_protocol::text::{FolderAccess, GrantedFolder};
 use galamay_protocol::wire::{ApprovalMode, DecidedCall, PathStyle, Remember};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
@@ -13,12 +13,15 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::attach::{AttachStore, AttachmentSettings};
 use crate::callstore::CallStore;
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
+use crate::mcp::config::McpConfig;
+use crate::mcp::{Mcp, ServerStatus};
 use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
 use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
@@ -49,6 +52,10 @@ pub struct Engine {
     recovery: RecoveryReport,
     warnings: Vec<String>,
     procs: Procs,
+    mcp: Mcp,
+    servers: JoinHandle<()>,
+    dir: std::path::PathBuf,
+    attach_settings: std::sync::Mutex<AttachmentSettings>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -61,7 +68,11 @@ impl std::fmt::Debug for Engine {
 
 /// The instruction block for the granted folders (section 5), with the
 /// home folder written as `~` when `home` is given.
-pub(crate) fn instructions_for(scopes: &[Scope], home: Option<&Path>) -> String {
+pub(crate) fn instructions_for(
+    scopes: &[Scope],
+    home: Option<&Path>,
+    servers: &[galamay_protocol::text::ServerCatalogue],
+) -> String {
     let folders: Vec<GrantedFolder> = scopes
         .iter()
         .map(|s| GrantedFolder {
@@ -77,7 +88,11 @@ pub(crate) fn instructions_for(scopes: &[Scope], home: Option<&Path>) -> String 
         })
         .collect();
     let commands_on = folders.iter().any(|f| f.commands);
-    instruction_block(&galamay_protocol::tools::shown_tools(commands_on), &folders)
+    galamay_protocol::text::instruction_block_with(
+        &galamay_protocol::tools::shown_tools_for(commands_on, !servers.is_empty()),
+        &folders,
+        servers,
+    )
 }
 
 /// Whether commands are on for some granted read and write folder.
@@ -133,7 +148,10 @@ impl Engine {
             .home_as_tilde
             .then(|| cfg.node_options.home.clone())
             .flatten();
-        let instructions = instructions_for(&scopes, ai_home.as_deref());
+        let (changed_tx, mut changed_rx) = mpsc::unbounded_channel();
+        let (mcp, mcp_warning) = Mcp::open(&dir, &cfg.app_version, changed_tx);
+        let attach_settings = AttachmentSettings::load(&dir);
+        let instructions = instructions_for(&scopes, ai_home.as_deref(), &mcp.catalogue());
 
         let (pairing, warning) = Pairing::load(&dir);
         let (task_store, task_warnings) = TaskStore::open(&dir);
@@ -176,9 +194,40 @@ impl Engine {
                 call_store,
                 (mode_store, mode),
                 (procs.clone(), commands_on(&scopes)),
+                (mcp.clone(), AttachStore::default(), attach_settings),
             )
             .run(),
         );
+        // A change in the servers' tools: the node learns the new list, and
+        // the instruction block is sent again when its text changed.
+        let servers = {
+            let (node, mcp, shared, core_tx) =
+                (node.clone(), mcp.clone(), shared.clone(), core_tx.clone());
+            tokio::spawn(async move {
+                while changed_rx.recv().await.is_some() {
+                    while changed_rx.try_recv().is_ok() {}
+                    let tools = mcp.external_tools();
+                    let n = node.clone();
+                    let scopes = blocking(move || {
+                        n.set_external_tools(tools)?;
+                        n.scopes()
+                    })
+                    .await;
+                    let Ok(Ok(scopes)) = scopes else {
+                        continue;
+                    };
+                    let instructions =
+                        instructions_for(&scopes, shared.ai_home.as_deref(), &mcp.catalogue());
+                    let _ = core_tx
+                        .send(CoreMsg::Api(Api::ScopesChanged {
+                            instructions,
+                            commands_on: commands_on(&scopes),
+                        }))
+                        .await;
+                    shared.emit(EngineEvent::ServersChanged {});
+                }
+            })
+        };
         let accept = tokio::spawn(link::accept_loop(
             shared.clone(),
             listener,
@@ -199,6 +248,7 @@ impl Engine {
             .chain(call_warnings)
             .chain(mode_warning)
             .chain(procs_warning)
+            .chain(mcp_warning)
             .collect();
         for message in &warnings {
             shared.emit(EngineEvent::Warning {
@@ -216,6 +266,10 @@ impl Engine {
             recovery,
             warnings,
             procs,
+            mcp,
+            servers,
+            dir,
+            attach_settings: std::sync::Mutex::new(attach_settings),
         })
     }
 
@@ -312,7 +366,11 @@ impl Engine {
 
     async fn scopes_changed(&self) -> Result<(), EngineError> {
         let scopes = self.scopes().await?;
-        let instructions = instructions_for(&scopes, self.shared.ai_home.as_deref());
+        let instructions = instructions_for(
+            &scopes,
+            self.shared.ai_home.as_deref(),
+            &self.mcp.catalogue(),
+        );
         self.core_tx
             .send(CoreMsg::Api(Api::ScopesChanged {
                 instructions,
@@ -333,9 +391,13 @@ impl Engine {
         let p = path.to_owned();
         let scope = blocking(move || n.add_scope(&p, access)).await??;
         let after = self.scopes().await?;
-        if instructions_for(&after, self.shared.ai_home.as_deref())
-            .chars()
-            .count()
+        if instructions_for(
+            &after,
+            self.shared.ai_home.as_deref(),
+            &self.mcp.catalogue(),
+        )
+        .chars()
+        .count()
             > MAX_INSTRUCTIONS_CHARS
         {
             // Put the grants back as they were.
@@ -430,6 +492,60 @@ impl Engine {
         blocking(move || p.set_limit(&id, secs))
             .await?
             .map_err(EngineError::Refused)
+    }
+
+    /// The connected servers as the user set them (section 6, "Connected
+    /// servers"). Their headers and environment may hold tokens.
+    pub fn mcp_config(&self) -> McpConfig {
+        self.mcp.config()
+    }
+
+    /// Replaces the connected servers and saves them. Only the desktop app
+    /// calls this; nothing from the link can.
+    pub async fn set_mcp_config(&self, config: McpConfig) -> Result<(), EngineError> {
+        let m = self.mcp.clone();
+        let handle = tokio::runtime::Handle::current();
+        blocking(move || {
+            let _enter = handle.enter();
+            m.set_config(config)
+        })
+        .await?
+        .map_err(EngineError::Refused)
+    }
+
+    /// How each connected server is doing, with its tools.
+    pub fn mcp_servers(&self) -> Vec<ServerStatus> {
+        self.mcp.statuses()
+    }
+
+    /// Connects a server again.
+    pub fn reconnect_mcp_server(&self, name: &str) -> Result<(), EngineError> {
+        self.mcp.reconnect(name).map_err(EngineError::Refused)
+    }
+
+    /// The attachment settings (section 3, "Attachments").
+    pub fn attachment_settings(&self) -> AttachmentSettings {
+        *self
+            .attach_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Changes the attachment settings; the extension is told at once.
+    pub async fn set_attachment_settings(
+        &self,
+        settings: AttachmentSettings,
+    ) -> Result<AttachmentSettings, EngineError> {
+        settings.save(&self.dir).map_err(EngineError::Io)?;
+        *self
+            .attach_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
+        self.core_tx
+            .send(CoreMsg::Api(Api::SetAttachmentSettings { settings }))
+            .await
+            .map_err(|_| EngineError::Stopped)?;
+        Ok(settings)
     }
 
     /// The process settings.
@@ -598,6 +714,8 @@ impl Engine {
     /// running call finish, starts no further call, and releases the node's
     /// data folder before returning.
     pub async fn stop(self) {
+        self.servers.abort();
+        self.mcp.shutdown();
         let _ = self.shutdown.send(true);
         let _ = self.accept.await;
         let _ = self.reaper.await;

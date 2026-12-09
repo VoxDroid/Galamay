@@ -8,7 +8,8 @@ engine's ports on `127.0.0.1`.
 
 ## What leaves your computer
 
-One thing: the text the extension types into the chat on your behalf. That
+To the chat site: the text the extension types into the chat on your behalf,
+and the files attached to it (below). That
 text goes to the AI provider, like anything you type there yourself, and the
 provider's own privacy terms apply to it. It is:
 
@@ -35,6 +36,21 @@ Galamay reads and sends only what the AI asks for, and only inside the
 folders you granted, with keys, credentials and browser profiles blocked (see
 [SECURITY.md](SECURITY.md)). Still, grant only folders whose contents you
 are willing to share with the provider.
+
+**Files attached to the chat.** When a server you connected returns an image
+or another file from a call, the extension attaches it to the results
+message, so it goes to the provider too. You can switch this off in the
+desktop app ("Let the AI attach files to the chat"); the results then only
+name the file. Attachments may count against the site's upload limits.
+
+**Servers you connect.** When you connect an MCP server in the desktop app,
+Galamay sends it the arguments of each call of its tools that you approve (or
+that you let run without asking), and what the server returns goes to the
+provider in the results. A program server runs on your computer with your
+rights; a server reached over the network receives the calls, and the headers
+you set for it (often a token), over https. What such a server does with what
+it receives is up to it and its own terms. Galamay sends a server nothing
+else: not your files, not your chats, not your other servers' calls.
 
 Commands are different: a command you approve runs with your rights and is
 not limited to the granted folders. It can read any file you can and send
@@ -64,6 +80,10 @@ the desktop app (or the folder given with `--data-dir=` or
 | When you turn on "Start Galamay when you sign in to Windows": the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
 | For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |
 | Everything each command wrote (its output), with the command line and folder at the top | `processes` in the data folder, one log per process | So you and the AI can read the output; deleted 7 days after it was last written (or kept until you clear it, as you choose in the desktop app), at most 2 GiB and 500 files in all, and "Clear now" deletes the logs of every process not running |
+| The servers you connected: each one's name, how to reach it (a program with its arguments and environment variables, or an address with headers), which of its tools are on and which run without asking. Environment variables and headers often hold tokens; they are stored as you typed them | `mcp-servers.json` in the data folder | So Galamay can connect them again after a restart; changed only in the desktop app |
+| For each call of a server's tool: the server, the tool, its arguments (at most 4,000 characters) and how it ended | `journal.db` in the data folder | History |
+| The attachment settings: whether long results go as an attached text file, and whether the AI may attach files | `attachment-settings.json` in the data folder | Your settings, changed in the desktop app |
+| Files a server returned, waiting for the extension to attach them | the engine's memory only, at most 64 MiB, oldest dropped first | Attaching them to the results message; gone when Galamay quits |
 | The process settings: what happens to background processes when Galamay quits, whether results carry the local time, how long logs are kept, and the longest wait of a command | `process-settings.json` in the data folder | Your settings, changed in the desktop app |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |
 | The side panel's settings: where Galamay works (every chat, only when you ask, or off), the chat sites (by name) it is off on, and whether Galamay's text is collapsed in the chat | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |

@@ -42,6 +42,9 @@ pub enum EngineEvent {
         /// What happened, in plain words.
         what: String,
     },
+    /// A connected server changed: it connected, failed, or its tools
+    /// changed. Read the new state with `Engine::mcp_servers`.
+    ServersChanged {},
     /// The link server listens on this port.
     Listening {
         /// The port.

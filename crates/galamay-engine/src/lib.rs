@@ -23,6 +23,7 @@
 //! Every time rule reads an injectable [`Clock`], so tests can move time
 //! forward instead of waiting.
 
+mod attach;
 mod callstore;
 mod clock;
 mod config;
@@ -33,6 +34,7 @@ mod events;
 mod frames;
 pub mod link;
 mod mapping;
+pub mod mcp;
 mod modestore;
 mod pairing;
 mod procs;
@@ -40,6 +42,7 @@ mod secure;
 mod shared;
 mod taskstore;
 
+pub use attach::{ATTACHMENT_SETTINGS_FILE, AttachmentSettings};
 pub use callstore::{CALLS_FILE, MAX_KEPT_CALLS};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use config::{
@@ -53,6 +56,8 @@ pub use core::{
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
 pub use events::{EngineEvent, ModeSource, PairingClosedCause};
+pub use mcp::config::{MCP_SERVERS_FILE, McpConfig, ServerConfig, ToolSetting, Transport};
+pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
 #[allow(deprecated)]
 pub use pairing::PAIRING_MAX_WRONG;

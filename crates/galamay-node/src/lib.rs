@@ -54,10 +54,10 @@ pub use tools::{
     WAIT_MAX, WRITE_MAX, parse_proc_call, reads_only,
 };
 pub use types::{
-    Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, FolderContents, JournalEntry,
-    Kind, OpenRun, Outcome, Planned, RecoveredStep, RecoveryReport, Remember, RemovalChange,
-    Request, RunEnd, RunStart, Scope, ScopeRemoval, Status, StepStatus, TaskInfo, UndoFailure,
-    UndoReport, Verdict,
+    Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, ExternalStart, ExternalTool,
+    FolderContents, JournalEntry, Kind, OpenRun, Outcome, Planned, RecoveredStep, RecoveryReport,
+    Remember, RemovalChange, Request, RunEnd, RunStart, Scope, ScopeRemoval, Status, StepStatus,
+    TaskInfo, UndoFailure, UndoReport, Verdict,
 };
 
 /// Prefix of the temporary names Galamay creates next to user files while it

@@ -45,6 +45,9 @@ pub enum ShownWhen {
     Always,
     /// Only while commands are switched on for some granted folder.
     CommandsOn,
+    /// Only while some connected server offers tools (section 6,
+    /// "Connected servers").
+    ServersOn,
 }
 
 /// One tool in the registry.
@@ -125,10 +128,28 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
         .filter(|d| match d.shown_when {
             ShownWhen::Always => true,
             ShownWhen::CommandsOn => commands_on,
+            ShownWhen::ServersOn => false,
         })
         .map(|d| d.spec.clone())
         .collect()
 }
+
+/// The tools the instruction block lists, also `tools.list` when
+/// `servers_on`: some connected server offers tools.
+pub fn shown_tools_for(commands_on: bool, servers_on: bool) -> Vec<ToolSpec> {
+    builtin_tools()
+        .iter()
+        .filter(|d| match d.shown_when {
+            ShownWhen::Always => true,
+            ShownWhen::CommandsOn => commands_on,
+            ShownWhen::ServersOn => servers_on,
+        })
+        .map(|d| d.spec.clone())
+        .collect()
+}
+
+/// The prefix of every tool of a connected server: `mcp.<server>.<tool>`.
+pub const SERVER_TOOL_PREFIX: &str = "mcp.";
 
 /// A command tool (section 6, "Commands"): listed only while commands are
 /// on for some folder, and never undoable.
@@ -298,6 +319,17 @@ fn make_builtin() -> Vec<ToolDef> {
             vec![],
             "Your processes in this chat: state, how long they have run, time since their last output.",
         ),
+        {
+            let mut d = builtin(
+                "tools.list",
+                Read,
+                false,
+                vec![req("server", Text), opt("offset", Number)],
+                "The tools of one connected server, with their arguments and descriptions. Each result holds as many as fit; its last line gives the offset to ask for next.",
+            );
+            d.shown_when = ShownWhen::ServersOn;
+            d
+        },
     ]
 }
 
@@ -351,14 +383,19 @@ mod tests {
         );
         assert_eq!(
             shown_tools(false).len(),
+            builtin_tools().len() - commands.len() - 1
+        );
+        assert_eq!(
+            shown_tools_for(false, true).len(),
             builtin_tools().len() - commands.len()
         );
-        assert_eq!(shown_tools(true).len(), builtin_tools().len());
+        assert_eq!(shown_tools(true).len(), builtin_tools().len() - 1);
+        assert_eq!(shown_tools_for(true, true).len(), builtin_tools().len());
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
             assert_eq!(
                 d.undoable,
-                d.shown_when == ShownWhen::Always,
+                d.shown_when != ShownWhen::CommandsOn,
                 "{}",
                 d.name()
             );

@@ -146,6 +146,9 @@ pub(crate) enum Api {
         instructions: String,
         commands_on: bool,
     },
+    SetAttachmentSettings {
+        settings: crate::attach::AttachmentSettings,
+    },
     LiveTasks {
         reply: oneshot::Sender<Vec<LiveTask>>,
     },
@@ -298,6 +301,8 @@ struct Batch {
 struct PendingSend {
     seq: u64,
     text: String,
+    /// Files sent with the text (section 3, "Attachments").
+    attachments: Vec<galamay_protocol::wire::Attachment>,
     /// Ids of every attempt, for matching `delivery`.
     ids: Vec<String>,
     /// The id of the latest attempt; failures of older attempts do not
@@ -387,6 +392,9 @@ pub(crate) struct Core {
     commands_on: bool,
     /// When process logs were last swept.
     last_sweep: std::time::Instant,
+    mcp: crate::mcp::Mcp,
+    attach: crate::attach::AttachStore,
+    attach_settings: crate::attach::AttachmentSettings,
 }
 
 impl Core {
@@ -400,6 +408,11 @@ impl Core {
         calls: CallStore,
         (modes, mode): (ModeStore, ApprovalMode),
         (procs, commands_on): (Procs, bool),
+        (mcp, attach, attach_settings): (
+            crate::mcp::Mcp,
+            crate::attach::AttachStore,
+            crate::attach::AttachmentSettings,
+        ),
     ) -> Self {
         let (job_tx, job_rx) = mpsc::unbounded_channel();
         procs.set_job_tx(job_tx.clone());
@@ -424,6 +437,9 @@ impl Core {
             procs,
             commands_on,
             last_sweep: std::time::Instant::now(),
+            mcp,
+            attach,
+            attach_settings,
         }
     }
 
@@ -629,6 +645,15 @@ impl Core {
     // Delivery of text into the chat
 
     fn queue_send(&mut self, task_id: &str, text: String) {
+        self.queue_send_with(task_id, text, Vec::new());
+    }
+
+    fn queue_send_with(
+        &mut self,
+        task_id: &str,
+        text: String,
+        attachments: Vec<galamay_protocol::wire::Attachment>,
+    ) {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -636,6 +661,7 @@ impl Core {
         task.send = Some(PendingSend {
             seq: task.seq,
             text,
+            attachments,
             ids: Vec::new(),
             latest: None,
             sent_at: None,
@@ -669,6 +695,7 @@ impl Core {
             task: task_id.to_owned(),
             seq: send.seq,
             text: send.text.clone(),
+            attachments: send.attachments.clone(),
         };
         let Some(id) = self.send(msg) else {
             return;
@@ -1472,7 +1499,7 @@ impl Core {
         let remember = if allow { remember } else { Remember::Once };
         if let (Remember::Task, Some(call_id)) = (remember, not_creating) {
             return Err(Undecided::bad(format!(
-                "Call `{}` deletes or replaces something, runs a command or moves a whole folder, which needs an answer every time, so it cannot be allowed for the rest of the task; nothing was decided.",
+                "Call `{}` deletes or replaces something, runs a command, calls a tool of a connected server or moves a whole folder, which needs an answer every time, so it cannot be allowed for the rest of the task; nothing was decided.",
                 quoted(&call_id, 40)
             )));
         }
@@ -1742,6 +1769,9 @@ impl Core {
             .collect();
         let ctx = ProcCtx {
             procs: self.procs.clone(),
+            mcp: self.mcp.clone(),
+            attach: self.attach.clone(),
+            ai_attachments: self.attach_settings.ai_attachments,
             chat: self
                 .tabs
                 .get(&task.tab)
@@ -1836,6 +1866,7 @@ impl Core {
         let Some(batch) = task.batch.take() else {
             return;
         };
+        let cards: Vec<String> = batch.calls.iter().map(|c| c.card_id.clone()).collect();
         let outcomes: Vec<Outcome> = batch
             .calls
             .iter()
@@ -1856,7 +1887,9 @@ impl Core {
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
         );
-        self.queue_send(task_id, text);
+        let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
+        let attachments = self.attach.for_calls(task_id, &ids);
+        self.queue_send_with(task_id, text, attachments);
     }
 
     fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String) {
@@ -2026,10 +2059,16 @@ impl Core {
         }
         let count = listed.len() as u64;
         // The mode first, so the approvals that follow are read with it.
-        let mut out = vec![EngineMessage::Mode {
-            re: None,
-            mode: self.mode,
-        }];
+        let mut out = vec![
+            EngineMessage::Mode {
+                re: None,
+                mode: self.mode,
+            },
+            EngineMessage::Settings {
+                long_results_as_file: self.attach_settings.long_results_as_file,
+                ai_attachments: self.attach_settings.ai_attachments,
+            },
+        ];
         for (id, tab, state, reason) in listed {
             out.push(EngineMessage::TaskState {
                 tab,
@@ -2344,6 +2383,27 @@ impl Core {
                 };
                 self.start_undo(task, step, UndoReply::Wire(re));
             }
+            ExtensionMessage::GetAttachment {
+                task,
+                attachment,
+                offset,
+            } => match self.attach.part(&task, &attachment, offset) {
+                Some((data, last)) => {
+                    let _ = self.send(EngineMessage::AttachmentPart {
+                        re: re.clone(),
+                        task,
+                        attachment,
+                        offset,
+                        data,
+                        last,
+                    });
+                }
+                None => self.reply_error(
+                    &re,
+                    ErrorCode::UnknownAttachment,
+                    "Galamay no longer holds that file, or the offset is not the start of a part.",
+                ),
+            },
             ExtensionMessage::SetMode { mode } => {
                 // The extension may only lower the mode (section 7,
                 // "Approval modes"); asking for the mode in force is
@@ -2386,6 +2446,15 @@ impl Core {
             }
             Api::Undo { task, step, reply } => {
                 self.start_undo(task, step, UndoReply::Api(reply));
+            }
+            Api::SetAttachmentSettings { settings } => {
+                self.attach_settings = settings;
+                if self.session.is_some() {
+                    let _ = self.send(EngineMessage::Settings {
+                        long_results_as_file: settings.long_results_as_file,
+                        ai_attachments: settings.ai_attachments,
+                    });
+                }
             }
             Api::ScopesChanged {
                 instructions,
@@ -2759,8 +2828,21 @@ fn run_batch(
             [r] if r.tool.starts_with("proc.") => Some(r),
             _ => None,
         };
+        let server_call = match requests.as_slice() {
+            [r] if r
+                .tool
+                .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX) =>
+            {
+                Some(r)
+            }
+            _ => None,
+        };
         let outcomes: Vec<Outcome> = if requests.is_empty() {
             Vec::new()
+        } else if let Some(r) = server_call {
+            vec![run_server_call(
+                node, gate, ctx, task, runs[0], r, approvals, stop,
+            )]
         } else if let Some(r) = proc_call {
             vec![run_proc_call(
                 node, gate, ctx, task, runs[0], r, approvals, stop,
@@ -2812,10 +2894,85 @@ fn run_batch(
 /// calls come from.
 pub(crate) struct ProcCtx {
     pub(crate) procs: Procs,
+    pub(crate) mcp: crate::mcp::Mcp,
+    pub(crate) attach: crate::attach::AttachStore,
+    /// "Let the AI attach files to the chat".
+    pub(crate) ai_attachments: bool,
     pub(crate) chat: String,
     pub(crate) tab: TabId,
     /// The card id of each call of the batch, by index.
     pub(crate) cards: Vec<String>,
+}
+
+/// Runs one call of a connected server's tool: through the node (approval,
+/// journal, taint), then sends it without the gate and waits for the
+/// answer. Files in the answer are attached when the user lets the AI
+/// attach files.
+#[allow(clippy::too_many_arguments)]
+fn run_server_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Outcome {
+    let started = {
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        node.execute_external(task, req, approvals)
+    };
+    let (outcome, start) = match started {
+        Ok(v) => v,
+        Err(e) => return error_outcome(req, format!("Nothing was sent: {e}")),
+    };
+    let Some(start) = start else {
+        return outcome;
+    };
+    let out = ctx
+        .mcp
+        .call(&start.server, &start.tool, start.arguments.clone(), stop);
+    let note = if out.ok {
+        "answered"
+    } else {
+        out.text.as_str()
+    };
+    let _ = node.external_ended(task, start.step, out.ok, note);
+    let mut body = out.text;
+    let card = ctx.cards.get(index).cloned().unwrap_or_default();
+    for f in out.files {
+        let what = format!(
+            "{}, {}",
+            f.mime,
+            crate::attach::size_words(f.bytes.len() as u64)
+        );
+        if !ctx.ai_attachments {
+            body.push_str(&format!(
+                "\nThe server also returned a file ({what}). It was not attached: the user switched off attachments in Galamay."
+            ));
+            continue;
+        }
+        match ctx.attach.add(task, &card, f) {
+            Ok(a) => body.push_str(&format!(
+                "\nThe server also returned a file ({what}); it is attached to this message as {}.",
+                a.name
+            )),
+            Err(why) => body.push_str(&format!(
+                "\nThe server also returned a file ({what}). It was not attached: {why}."
+            )),
+        }
+    }
+    Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status: if out.ok { Status::Ok } else { Status::Error },
+        body,
+        step: outcome.step,
+        skipped_after: None,
+    }
 }
 
 /// Runs one `proc.*` call: `proc.run` through the node (journal, approval
@@ -2955,6 +3112,7 @@ mod tests {
             auto_run: None,
             content: None,
             command: None,
+            external: None,
         }
     }
 
