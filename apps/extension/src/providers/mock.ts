@@ -16,15 +16,8 @@ export const mockProvider: ProviderSpec = {
   origins: [MOCK_CHAT_ORIGIN],
   chatIdPattern: '^/c/([A-Za-z0-9_-]+)',
   composer: { selector: '#composer', kind: 'textarea' },
-  attach: {
-    via: ['input', 'drop'],
-    input: '#file-input',
-    added: '#attachments .file',
-    refused: '#attach-refused',
-    remove: '#attachments .file .remove',
-    waitMs: 3000,
-    verified: true,
-  },
+  // The generic chain: the mock chat takes files by one of three ways (window.mockChat.attachMode).
+  attach: 'generic',
   sendButton: '#send',
   stopButton: '#stop',
   messageList: '#messages',

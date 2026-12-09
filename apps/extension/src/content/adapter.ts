@@ -32,6 +32,10 @@
  * finished first, so nothing half-typed stays in the composer.
  */
 import { ATTACH_WORDS } from '../background/attachments.ts';
+import { ATTACH_TIMES, WAY_WORDS, attachGeneric, type AttachTimes } from './attach.ts';
+
+/** How long a send waits for the send button while its files upload. */
+const UPLOAD_WAIT_MS = 60_000;
 import { ATTACHMENTS_MAX } from '../shared/protocol.ts';
 import type { AdapterState } from '../shared/protocol.ts';
 import { specRegExp, type Insertion, type ProviderSpec } from '../providers/spec.ts';
@@ -92,6 +96,8 @@ export interface AdapterOptions {
   isTrusted?: (e: Event) => boolean;
   /** The extension URLs of the Galamay mark the collapse chips show. */
   markUrls?: MarkUrls | undefined;
+  /** Tests only: shorter waits for the generic attach chain. */
+  attachTimes?: AttachTimes;
 }
 
 export type SendResult = { ok: true } | { ok: false; error: string };
@@ -265,6 +271,7 @@ export class ChatAdapter {
 
   constructor(spec: ProviderSpec, win: Window & typeof globalThis, hooks: AdapterHooks = {}, opts: AdapterOptions = {}) {
     this.trusted = opts.isTrusted ?? ((e) => e.isTrusted);
+    this.attachTimes = opts.attachTimes ?? ATTACH_TIMES;
     this.spec = spec;
     this.win = win;
     this.doc = win.document;
@@ -901,53 +908,84 @@ export class ChatAdapter {
   /** Files the site shows as taken into the composer (`attach.added`). */
   private filesShown(): number {
     const a = this.spec.attach;
-    return a === 'unsupported' ? 0 : this.all(a.added).filter((el) => this.visible(el)).length;
+    return a === 'generic' ? 0 : this.all(a.added).filter((el) => this.visible(el)).length;
   }
 
   /**
-   * Puts `files` into the composer by the ways the site's `attach` lists,
-   * and waits until the site shows every one as taken. Returns null when it
-   * did, or the words for why not; whatever a failed way added is taken out
-   * again, so nothing goes out with a later message.
+   * Puts `files` into the composer: the site's recorded way first, if it has
+   * one, then the generic chain (src/content/attach.ts). Returns null when
+   * every file was taken, or the words for why not; whatever a failed way
+   * added is taken out again, so nothing goes out with a later message.
    */
   private async attachFiles(composer: Element, files: readonly File[]): Promise<string | null> {
     const a = this.spec.attach;
-    if (a === 'unsupported') return ATTACH_WORDS.unsupported(this.spec.name);
-    if (typeof this.win.DataTransfer !== 'function') return ATTACH_WORDS.page;
-    const refusedShown = (): boolean => a.refused !== undefined && this.all(a.refused).some((el) => this.visible(el));
-    for (const way of a.via) {
-      const before = this.filesShown();
-      // A refusal still shown from an earlier attempt is not this one's; a file not taken in time still fails.
-      const stale = refusedShown();
-      const refused = (): boolean => !stale && refusedShown();
-      const dt = new this.win.DataTransfer();
-      for (const f of files) dt.items.add(f);
-      if (way === 'input') {
-        const input = a.input === undefined ? null : this.one(a.input);
-        if (!(input instanceof this.win.HTMLInputElement) || input.type !== 'file') continue;
-        input.files = dt.files;
-        input.dispatchEvent(new this.win.Event('input', { bubbles: true }));
-        input.dispatchEvent(new this.win.Event('change', { bubbles: true }));
-      } else if (way === 'paste') {
-        composer.dispatchEvent(new this.win.ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
-      } else {
-        for (const type of ['dragenter', 'dragover', 'drop']) {
-          composer.dispatchEvent(new this.win.DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+    this.attachedRemove = null;
+    const tried: string[] = [];
+    if (a !== 'generic' && typeof this.win.DataTransfer === 'function') {
+      const refusedShown = (): boolean => a.refused !== undefined && this.all(a.refused).some((el) => this.visible(el));
+      for (const way of a.via) {
+        const before = this.filesShown();
+        // A refusal still shown from an earlier attempt is not this one's; a file not taken in time still fails.
+        const stale = refusedShown();
+        const refused = (): boolean => !stale && refusedShown();
+        const dt = new this.win.DataTransfer();
+        for (const f of files) dt.items.add(f);
+        if (way === 'input') {
+          const input = a.input === undefined ? null : this.one(a.input);
+          if (!(input instanceof this.win.HTMLInputElement) || input.type !== 'file') continue;
+          input.files = dt.files;
+          input.dispatchEvent(new this.win.Event('input', { bubbles: true }));
+          input.dispatchEvent(new this.win.Event('change', { bubbles: true }));
+        } else if (way === 'paste') {
+          composer.dispatchEvent(new this.win.ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        } else {
+          for (const type of ['dragenter', 'dragover', 'drop']) {
+            composer.dispatchEvent(new this.win.DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+          }
         }
+        tried.push(`the recorded ${WAY_WORDS[way]}`);
+        const taken = await this.waitFor(() => refused() || this.filesShown() >= before + files.length, a.waitMs ?? 15_000);
+        if (taken && !refused()) {
+          this.attachedRemove = () => this.removeFiles();
+          return null;
+        }
+        const wasRefused = refused();
+        await this.removeFiles();
+        if (wasRefused) return ATTACH_WORDS.refused(this.spec.name, 'the site showed its refusal');
       }
-      const taken = await this.waitFor(() => refused() || this.filesShown() >= before + files.length, a.waitMs ?? 15_000);
-      if (taken && !refused()) return null;
-      const wasRefused = refused();
-      await this.removeFiles();
-      if (wasRefused) return ATTACH_WORDS.refused(this.spec.name);
     }
-    return ATTACH_WORDS.refused(this.spec.name);
+    // The generic chain: the site's file input, a paste, a drop, each once.
+    const out = await attachGeneric(
+      {
+        win: this.win,
+        composer: () => this.one(this.spec.composer.selector),
+        readComposer: () => {
+          const el = this.one(this.spec.composer.selector);
+          return el === null ? '' : this.readComposer(el);
+        },
+        clearComposer: () => this.clearComposer(),
+        visible: (el) => this.visible(el),
+      },
+      files,
+      this.attachTimes,
+    );
+    if (out.ok) {
+      this.attachedRemove = out.remove;
+      return null;
+    }
+    if (out.refusal !== null) return ATTACH_WORDS.refused(this.spec.name, out.refusal);
+    return ATTACH_WORDS.notTaken(this.spec.name, [...tried, ...out.tried.map((w) => WAY_WORDS[w])]);
   }
 
-  /** Takes every file out of the composer again with the site's own remove control. */
+  private readonly attachTimes: AttachTimes;
+
+  /** Takes out again the files this send attached, by the way they went in. */
+  private attachedRemove: (() => Promise<void>) | null = null;
+
+  /** Takes every file out of the composer again with the site's recorded remove control. */
   private async removeFiles(): Promise<void> {
     const a = this.spec.attach;
-    if (a === 'unsupported' || a.remove === undefined) return;
+    if (a === 'generic' || a.remove === undefined) return;
     for (const btn of this.all(a.remove).slice(0, 2 * ATTACHMENTS_MAX)) {
       if (btn instanceof this.win.HTMLElement) btn.click();
     }
@@ -972,14 +1010,15 @@ export class ChatAdapter {
       if (why !== null) return { ok: false, error: why };
       // From here on the files' own cards are expected; only more of them mean the text became one.
       this.attachBase = this.attachmentCount();
-      const r = await this.typeOwn(composer, text, key);
-      if (!r.ok) await this.removeFiles();
+      const r = await this.typeOwn(composer, text, key, true);
+      if (!r.ok) await this.attachedRemove?.();
+      this.attachedRemove = null;
       return r;
     }
     return this.typeOwn(composer, text, key);
   }
 
-  private async typeOwn(composer: Element, text: string, key: string | null): Promise<SendResult> {
+  private async typeOwn(composer: Element, text: string, key: string | null, withFiles = false): Promise<SendResult> {
 
     // From here on the text is Galamay's own, whichever way it goes out.
     const own: OwnText = { key, text, sent: false, until: Number.POSITIVE_INFINITY };
@@ -1003,7 +1042,8 @@ export class ChatAdapter {
       forget();
       return { ok: false, error: written === 'attachment' ? 'pasted_as_attachment' : 'not_inserted' };
     }
-    const canSend = await this.waitFor(() => isSent() || this.enabled(this.sendEl()), 3000);
+    // With files, the send button may stay off while they upload.
+    const canSend = await this.waitFor(() => isSent() || this.enabled(this.sendEl()), withFiles ? UPLOAD_WAIT_MS : 3000);
     // Sent meanwhile (the user pressed Enter on it): that is this send, and it went out once.
     if (isSent()) return { ok: true };
     const now = this.one(this.spec.composer.selector);

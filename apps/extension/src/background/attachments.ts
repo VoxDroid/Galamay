@@ -26,23 +26,23 @@ export interface ReadyFile {
 /** Why the files could not be made ready, in words the app shows as they are. */
 export class AttachError extends Error {}
 
+/** Every failure over files ends with these words, so it is known as one wherever it is read. */
+const NOTHING = ' Nothing was attached or sent.';
+
 export const ATTACH_WORDS = {
-  fetch: 'A file to attach could not be fetched from the Galamay app, so nothing was sent.',
-  mismatch: 'A file to attach did not match the size or checksum the Galamay app named, so nothing was sent.',
-  unsupported: (site: string): string => `Galamay cannot attach files on ${site} yet, so nothing was sent.`,
-  refused: (site: string): string => `${site} did not take a file Galamay attached, so nothing was sent.`,
-  page: 'The files could not be handed to the chat page, so nothing was sent.',
+  fetch: `A file to attach could not be fetched from the Galamay app.${NOTHING}`,
+  mismatch: `A file to attach did not match the size or checksum the Galamay app named.${NOTHING}`,
+  page: `The files could not be handed to the chat page.${NOTHING}`,
+  /** No way put every file in; `tried` names the ways, in order. */
+  notTaken: (site: string, tried: readonly string[]): string =>
+    tried.length === 0 ? `${site} offered no way to attach a file.${NOTHING}` : `${site} did not take a file Galamay attached (tried: ${tried.join(', ')}).${NOTHING}`,
+  /** The site said no, in its own words. */
+  refused: (site: string, said: string): string => `${site} refused a file Galamay attached: "${said}".${NOTHING}`,
 } as const;
 
 /** A send failed over its files: nothing was typed, so the app's one retry may try again. */
 export function isAttachFailure(error: string): boolean {
-  return (
-    error === ATTACH_WORDS.fetch ||
-    error === ATTACH_WORDS.mismatch ||
-    error === ATTACH_WORDS.page ||
-    /^Galamay cannot attach files on .{1,64} yet, so nothing was sent\.$/.test(error) ||
-    /^.{1,64} did not take a file Galamay attached, so nothing was sent\.$/.test(error)
-  );
+  return error.endsWith(NOTHING);
 }
 
 function decode(b64: string): Uint8Array {

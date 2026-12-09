@@ -50,8 +50,8 @@ export const mistralProvider: ProviderSpec = {
     attachment: '[data-composer-editor] button.pasted-text-node',
   },
   // The empty submit button before the editor has no icon.
-  // Unsupported: no recording shows an upload control or a taken file (only a pasted-text chip).
-  attach: 'unsupported',
+  // Generic: no recording shows an upload control or a taken file (only a pasted-text chip).
+  attach: 'generic',
   sendButton: `${FORM} button[type="submit"]:has(svg)`,
   stopButton: `${FORM} button[aria-label="Stop generation"]`,
   messageList: 'main:has([data-message-author-role])',

@@ -230,13 +230,11 @@ export function durationText(ms: number): string {
  * What the app's attachment settings mean on the site shown, or null when
  * they do not matter there (the app does not let the AI attach files).
  */
-export function filesNoteText(app: AppSettings | null, site: { name: string; attach?: 'unsupported' | 'unverified' | 'verified' } | null): string | null {
+export function filesNoteText(app: AppSettings | null, site: { name: string; attach?: 'unconfirmed' | 'verified' } | null): string | null {
   if (app === null || site === null || !app.aiAttachments) return null;
   const long = app.longResultsAsFile ? ' Long results go as an attached text file too.' : '';
-  if (site.attach === 'unsupported' || site.attach === undefined) {
-    return `The Galamay app lets the AI attach files, but Galamay cannot attach files on ${site.name} yet: a message with files is not sent.`;
-  }
-  return `Files a connected server returns are attached to Galamay's messages on ${site.name}. They may count against the site's upload limits.${long}`;
+  const unconfirmed = site.attach === 'verified' ? '' : ` Attaching files on ${site.name} has not been confirmed yet.`;
+  return `Files a connected server returns are attached to Galamay's messages on ${site.name}. They may count against the site's upload limits.${long}${unconfirmed}`;
 }
 
 export function bytesText(n: number): string {

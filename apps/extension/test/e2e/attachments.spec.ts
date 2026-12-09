@@ -13,7 +13,11 @@ type MockChat = {
   sentFiles(): Array<Array<{ name: string; mime: string; bytes: number; sha256: string }>>;
   composerFiles(): unknown[];
   refuseFiles(on: boolean): void;
+  attachMode(mode: 'input' | 'paste' | 'drop' | 'paste-name'): void;
 };
+const attachMode = (page: Page, mode: 'input' | 'paste' | 'drop' | 'paste-name'): Promise<void> =>
+  page.evaluate((m) => (window as unknown as { mockChat: MockChat }).mockChat.attachMode(m), mode);
+const SITE = 'Mock chat (test build only)';
 const refuseFiles = (page: Page, on: boolean): Promise<void> => page.evaluate((v) => (window as unknown as { mockChat: MockChat }).mockChat.refuseFiles(v), on);
 const composerFiles = (page: Page): Promise<unknown[]> => page.evaluate(() => (window as unknown as { mockChat: MockChat }).mockChat.composerFiles());
 const sent = (page: Page): Promise<string[]> => page.evaluate(() => (window as unknown as { mockChat: MockChat }).mockChat.sent());
@@ -59,7 +63,7 @@ test.describe('attachments', () => {
 
     await refuseFiles(page, true);
     id = engine.send({ type: 'send_text', tab, task: 't2', seq: 3, text: RESULTS, attachments: [file] });
-    expect(await engine.waitFor('delivery', (m) => m.re === id, 20_000)).toMatchObject({ ok: false, error: ATTACH_WORDS.refused('Mock chat (test build only)') });
+    expect(await engine.waitFor('delivery', (m) => m.re === id, 20_000)).toMatchObject({ ok: false, error: ATTACH_WORDS.refused(SITE, 'shot.png is too large to upload.') });
 
     expect(await sent(page)).toEqual([]);
     expect(await composerFiles(page)).toEqual([]);
@@ -72,12 +76,41 @@ test.describe('attachments', () => {
     expect(await sent(page)).toEqual([RESULTS]);
   });
 
+  // The generic chain, one page mode at a time: each way is tried once, in order, and the first taken ends it.
+  for (const mode of ['input', 'paste', 'drop'] as const) {
+    test(`the generic chain attaches by ${mode} when that is the way the page takes files`, async ({ context, extensionId, engine }) => {
+      await pair(context, extensionId, engine);
+      const { page, tab } = await openChat(context, engine);
+      await attachMode(page, mode);
+      const file = engine.holdFile(`g-${mode}`, 'a1', 'report.txt', 'text/plain', bytes(3000, 5));
+      const id = engine.send({ type: 'send_text', tab, task: `g-${mode}`, seq: 1, text: RESULTS, attachments: [file] });
+      expect(await engine.waitFor('delivery', (m) => m.re === id, 30_000)).toMatchObject({ ok: true });
+      expect(await sent(page)).toEqual([RESULTS]);
+      expect(((await sentFiles(page))[0] ?? []).map((f) => [f.name, f.sha256])).toEqual([['report.txt', file.sha256]]);
+    });
+  }
+
+  test('a page that types the file name instead of taking the file: nothing is sent, nothing is left typed', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page, tab } = await openChat(context, engine);
+    await attachMode(page, 'paste-name');
+    const file = engine.holdFile('g-name', 'a1', 'report.txt', 'text/plain', bytes(100, 9));
+    const id = engine.send({ type: 'send_text', tab, task: 'g-name', seq: 1, text: RESULTS, attachments: [file] });
+    expect(await engine.waitFor('delivery', (m) => m.re === id, 30_000)).toMatchObject({
+      ok: false,
+      error: ATTACH_WORDS.notTaken(SITE, ['the file input', 'paste', 'drop']),
+    });
+    expect(await sent(page)).toEqual([]);
+    await expect(page.locator('#composer')).toHaveValue('');
+    expect(await composerFiles(page)).toEqual([]);
+  });
+
   test("the panel says what the app's attachment settings mean on this site", async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
     const { tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
     await expect(panel.getByTestId('files-note')).toHaveText(
-      "Files a connected server returns are attached to Galamay's messages on Mock chat (test build only). They may count against the site's upload limits.",
+      "Files a connected server returns are attached to Galamay's messages on Mock chat (test build only). They may count against the site's upload limits. Attaching files on Mock chat (test build only) has not been confirmed yet.",
     );
     engine.send({ type: 'settings', long_results_as_file: false, ai_attachments: false });
     await expect(panel.getByTestId('files-note')).toHaveCount(0);
@@ -169,6 +202,6 @@ test.describe('connected servers', () => {
     });
     await expect(panel.getByTestId('content-lines')).toHaveCount(1);
     await expect(panel.getByTestId('content-file')).toHaveText(['File /home/me/site/a.ts', 'File /home/me/site/b.ts']);
-    await expect(panel.getByTestId('allow-call')).toContainText('Change files');
+    await expect(panel.getByTestId('allow-call')).toContainText('Hold to change files');
   });
 });

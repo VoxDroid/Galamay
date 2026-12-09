@@ -40,10 +40,11 @@ export interface ProviderSpec {
   chatIdPattern?: string;
   composer: ComposerSpec;
   /**
-   * How files are attached to a message (protocol section 3, "Attachments"),
-   * or `unsupported`: a `send_text` with files is then answered at once and
-   * nothing is typed. Filled only where a recording shows how the site takes
-   * a file and how a taken file looks.
+   * How files are attached to a message (protocol section 3, "Attachments"):
+   * a recorded way, filled only where a recording shows how the site takes a
+   * file and how a taken file looks, tried first; or `generic`. Either way
+   * the generic chain (src/content/attach.ts) is tried when the recorded way
+   * did not work, so no site is refused before it is tried.
    */
   attach: AttachSpec;
   sendButton: string;
@@ -236,10 +237,11 @@ export interface ProviderSpec {
  * turned a file down. When a way fails, what it added is taken out again
  * with `remove` before the next is tried; when none works, nothing is sent.
  * `verified` says whether the way was checked on the live site, or only
- * read from recordings.
+ * read from recordings. When it fails without the site refusing a file, the
+ * generic chain is tried next.
  */
 export type AttachSpec =
-  | 'unsupported'
+  | 'generic'
   | {
       via: Array<'input' | 'paste' | 'drop'>;
       input?: string;

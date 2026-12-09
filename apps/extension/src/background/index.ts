@@ -420,7 +420,7 @@ function snapshot(): Snapshot {
     link: linkStatus,
     settings: state.settings,
     build: BUILD_KIND,
-    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: p.attach === 'unsupported' ? 'unsupported' : p.attach.verified ? 'verified' : 'unverified' })),
+    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: p.attach !== 'generic' && p.attach.verified ? 'verified' : 'unconfirmed' })),
     tabs: Object.values(state.tabs).map((t) => ({
       tab: t.tab,
       provider: t.provider,
@@ -811,14 +811,6 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
       if (link.sessionGeneration === gen) reply(engineId, ok, error);
     });
     return;
-  }
-  if (known === undefined && attachments.length > 0) {
-    // A site that cannot take files: answered at once, nothing typed, nothing recorded.
-    const spec = PROVIDERS.find((p) => p.id === state.tabs[String(tab)]?.provider);
-    if (spec && spec.attach === 'unsupported') {
-      reply(engineId, false, ATTACH_WORDS.unsupported(spec.name));
-      return;
-    }
   }
   const list = waiting.get(key) ?? [];
   list.push({ engineId, gen });

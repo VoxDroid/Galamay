@@ -140,10 +140,21 @@ describe('fetching and checking files', () => {
   });
 
   it('a failure over files typed nothing, so the app may send it once more', () => {
-    for (const words of [ATTACH_WORDS.fetch, ATTACH_WORDS.mismatch, ATTACH_WORDS.page, ATTACH_WORDS.unsupported('ChatGPT'), ATTACH_WORDS.refused('Claude')]) {
+    const all = [
+      ATTACH_WORDS.fetch,
+      ATTACH_WORDS.mismatch,
+      ATTACH_WORDS.page,
+      ATTACH_WORDS.notTaken('ChatGPT', ['the file input', 'paste', 'drop']),
+      ATTACH_WORDS.notTaken('ChatGPT', []),
+      ATTACH_WORDS.refused('T3 Chat', 'Attaching files is a subscriber-only feature'),
+    ];
+    for (const words of all) {
       expect(isAttachFailure(words)).toBe(true);
       expect(notTyped(words)).toBe(true);
     }
+    expect(ATTACH_WORDS.notTaken('ChatGPT', ['the file input', 'paste', 'drop'])).toBe(
+      'ChatGPT did not take a file Galamay attached (tried: the file input, paste, drop). Nothing was attached or sent.',
+    );
     expect(notTyped('not_sent')).toBe(false);
   });
 });
@@ -159,26 +170,26 @@ describe('files handed to the page', () => {
 });
 
 describe('which sites take files', () => {
-  it('every site says; only sites whose recordings show how a file is taken are filled, and none of those is verified yet', () => {
-    const filled = PROVIDERS.filter((p) => p.attach !== 'unsupported').map((p) => p.id);
-    expect(filled.sort()).toEqual(['claudeai', 'openrouter']);
+  it('no site is refused before it is tried: recorded ways where recordings show them, the generic chain everywhere else', () => {
+    const recorded = PROVIDERS.filter((p) => p.attach !== 'generic').map((p) => p.id);
+    expect(recorded.sort()).toEqual(['claudeai', 'openrouter']);
     for (const p of PROVIDERS) {
-      if (p.attach === 'unsupported') continue;
+      if (p.attach === 'generic') continue;
       expect(p.attach.verified).toBe(false);
       expect(p.attach.via.length).toBeGreaterThan(0);
       expect(p.attach.added).not.toBe('');
     }
-    expect(mockProvider.attach).toMatchObject({ via: ['input', 'drop'], verified: true });
+    expect(mockProvider.attach).toBe('generic');
   });
 
-  it('the panel says what the app settings mean on the site shown', () => {
+  it('the panel says what the app settings mean on the site shown, and when attaching there is not confirmed', () => {
     const app = { longResultsAsFile: false, aiAttachments: true };
-    expect(filesNoteText(null, { name: 'Claude', attach: 'unverified' })).toBeNull();
-    expect(filesNoteText({ ...app, aiAttachments: false }, { name: 'Claude', attach: 'unverified' })).toBeNull();
-    expect(filesNoteText(app, { name: 'ChatGPT', attach: 'unsupported' })).toBe(
-      'The Galamay app lets the AI attach files, but Galamay cannot attach files on ChatGPT yet: a message with files is not sent.',
+    expect(filesNoteText(null, { name: 'Claude', attach: 'unconfirmed' })).toBeNull();
+    expect(filesNoteText({ ...app, aiAttachments: false }, { name: 'Claude', attach: 'unconfirmed' })).toBeNull();
+    expect(filesNoteText(app, { name: 'ChatGPT', attach: 'unconfirmed' })).toBe(
+      "Files a connected server returns are attached to Galamay's messages on ChatGPT. They may count against the site's upload limits. Attaching files on ChatGPT has not been confirmed yet.",
     );
-    expect(filesNoteText(app, { name: 'Claude', attach: 'unverified' })).toBe(
+    expect(filesNoteText(app, { name: 'Claude', attach: 'verified' })).toBe(
       "Files a connected server returns are attached to Galamay's messages on Claude. They may count against the site's upload limits.",
     );
     expect(filesNoteText({ ...app, longResultsAsFile: true }, { name: 'Claude', attach: 'verified' })).toContain('Long results go as an attached text file too.');

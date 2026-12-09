@@ -477,8 +477,8 @@ export interface Snapshot {
   link: LinkStatus;
   settings: Settings;
   build: 'production' | 'development';
-  /** `attach`: whether Galamay can attach files on the site, and whether that was checked on the live site. */
-  providers: Array<{ id: string; name: string; attach?: 'unsupported' | 'unverified' | 'verified' }>;
+  /** `attach`: whether attaching files on the site was confirmed on the live site, or only tried by a recorded or generic way. */
+  providers: Array<{ id: string; name: string; attach?: 'unconfirmed' | 'verified' }>;
   tabs: TabView[];
   tasks: TaskView[];
   /** The last error the app reported that was not tied to a task. */
