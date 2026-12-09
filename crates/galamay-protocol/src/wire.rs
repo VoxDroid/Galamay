@@ -1297,6 +1297,90 @@ fn chat_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, 
     }
 }
 
+/// Most characters of `chat_ready.provider`: 1 to 32 of `a-z 0-9 -`.
+pub const MAX_PROVIDER_CHARS: usize = 32;
+/// Most characters of `chat_ready.provider_name`.
+pub const MAX_PROVIDER_NAME_CHARS: usize = 64;
+/// Most characters of a chat's title (`chat_ready.title`, `chat_title`).
+pub const MAX_CHAT_TITLE_CHARS: usize = 120;
+/// Most characters of `hello.client.browser`.
+pub const MAX_CLIENT_BROWSER_CHARS: usize = 32;
+/// Most characters of `hello.client.browser_version` and
+/// `hello.client.platform`.
+pub const MAX_CLIENT_FIELD_CHARS: usize = 16;
+
+/// The browser the extension runs in (section 3, `hello.client`). Shown to
+/// the user with the pairing; never used to decide anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientInfo {
+    /// The browser's name, such as `Chrome`, `Edge` or `Brave`.
+    pub browser: String,
+    /// The browser's major version, such as `131`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_version: Option<String>,
+    /// The system, such as `Windows`, `macOS` or `Linux`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+}
+
+/// Which chat something belongs to, as people read it: the chat's id, the
+/// site it is on and its title, from `chat_ready` and `chat_title`. Kept
+/// with tasks, approvals, journal rows, processes and task lists so the
+/// desktop app can say "ChatGPT, <title>" rather than a tab number.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatLabel {
+    /// The chat's id (`chat_ready.chat`).
+    pub chat: String,
+    /// The provider's id (`chat_ready.provider`), such as `chatgpt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// The provider's name (`chat_ready.provider_name`), such as `ChatGPT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_name: Option<String>,
+    /// The chat's title when this was recorded, if the page showed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// A short text for people: 1 to `max` characters, not blank, no control
+/// characters.
+fn label_text(what: &str, text: &str, max: usize) -> Result<(), String> {
+    if text.trim().is_empty() || text.chars().count() > max || text.chars().any(char::is_control) {
+        Err(format!(
+            "{what} must be 1 to {max} characters without control characters"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// A chat's title: at most 120 characters, no control characters (empty
+/// means none).
+fn title_text(text: &str) -> Result<(), String> {
+    if text.chars().count() > MAX_CHAT_TITLE_CHARS || text.chars().any(char::is_control) {
+        Err(format!(
+            "a chat title must be at most {MAX_CHAT_TITLE_CHARS} characters without control characters"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+impl ClientInfo {
+    /// The section 3 limits.
+    pub fn check(&self) -> Result<(), String> {
+        label_text("`client.browser`", &self.browser, MAX_CLIENT_BROWSER_CHARS)?;
+        if let Some(v) = &self.browser_version {
+            label_text("`client.browser_version`", v, MAX_CLIENT_FIELD_CHARS)?;
+        }
+        if let Some(p) = &self.platform {
+            label_text("`client.platform`", p, MAX_CLIENT_FIELD_CHARS)?;
+        }
+        Ok(())
+    }
+}
+
 /// Messages from the extension to the engine (section 3, "Extension to
 /// engine"). Tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1324,6 +1408,9 @@ pub enum ExtensionMessage {
         nonce: Bytes32,
         /// The extension's version.
         ext_version: String,
+        /// The browser it runs in, when the extension says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<ClientInfo>,
     },
     /// The extension's proof of the link key, right after a `challenge` whose
     /// proof it has checked.
@@ -1336,7 +1423,7 @@ pub enum ExtensionMessage {
     ChatReady {
         /// Tab id.
         tab: TabId,
-        /// Provider name.
+        /// The provider's id, such as `chatgpt`: 1 to 32 of `a-z 0-9 -`.
         provider: String,
         /// Names the conversation: 1 to 64 characters from
         /// `A-Z a-z 0-9 _ -`; anything else is `bad_message`.
@@ -1344,6 +1431,23 @@ pub enum ExtensionMessage {
         chat: String,
         /// Adapter state.
         state: AdapterState,
+        /// The provider's name as people know it, such as `ChatGPT`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_name: Option<String>,
+        /// The conversation's title as the page shows it; may change
+        /// (`chat_title`). Empty or absent means none yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// The title of a chat changed (section 3, `chat_title`).
+    ChatTitle {
+        /// Tab id.
+        tab: TabId,
+        /// The conversation, as in `chat_ready`.
+        #[serde(deserialize_with = "chat_id")]
+        chat: String,
+        /// The new title; empty means none.
+        title: String,
     },
     /// The tab closed or left the provider.
     ChatClosed {
@@ -1676,6 +1780,7 @@ impl WireMessage for ExtensionMessage {
         "hello",
         "prove",
         "chat_ready",
+        "chat_title",
         "chat_closed",
         "user_message",
         "assistant_done",
@@ -1696,6 +1801,7 @@ impl WireMessage for ExtensionMessage {
             Self::Hello { .. } => "hello",
             Self::Prove { .. } => "prove",
             Self::ChatReady { .. } => "chat_ready",
+            Self::ChatTitle { .. } => "chat_title",
             Self::ChatClosed { .. } => "chat_closed",
             Self::UserMessage { .. } => "user_message",
             Self::AssistantDone { .. } => "assistant_done",
@@ -1715,6 +1821,34 @@ impl WireMessage for ExtensionMessage {
                 (Some(_), None) | (None, Some(_)) => Ok(()),
                 _ => Err("`assistant_done` must carry exactly one of `text` and `oversize`".into()),
             },
+            Self::Hello {
+                client: Some(c), ..
+            } => c.check(),
+            Self::ChatReady {
+                provider,
+                provider_name,
+                title,
+                ..
+            } => {
+                let id_ok = !provider.is_empty()
+                    && provider.len() <= MAX_PROVIDER_CHARS
+                    && provider
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                if !id_ok {
+                    return Err(format!(
+                        "`provider` must be 1 to {MAX_PROVIDER_CHARS} of a-z 0-9 -"
+                    ));
+                }
+                if let Some(n) = provider_name {
+                    label_text("`provider_name`", n, MAX_PROVIDER_NAME_CHARS)?;
+                }
+                match title {
+                    Some(t) => title_text(t),
+                    None => Ok(()),
+                }
+            }
+            Self::ChatTitle { title, .. } => title_text(title),
             _ => Ok(()),
         }
     }

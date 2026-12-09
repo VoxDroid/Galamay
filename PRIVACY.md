@@ -71,6 +71,8 @@ the desktop app (or the folder given with `--data-dir=` or
 | What | Where | Why |
 | --- | --- | --- |
 | The paired extension's origin and the link key | `pairing.json` in the data folder | So the extension and the engine recognise each other |
+| About the paired browser: its name, major version and system as the extension reports them, the extension's version, when it paired, when it last connected, and the name you give the pairing | `pairing.json` in the data folder, with the pairing; removed when you unpair | So the app can show which browser is paired |
+| Which chat a task, change, process or task list came from: the site's id and name and the chat's title as the page shows it | With the task (`engine-tasks.jsonl`), in the journal (`journal.db`) and in `todos.json`, as long as those keep the task | So the app can say "ChatGPT, <title>" rather than a tab number |
 | Each task's id, tab, goal (the start of your message, at most 500 characters), state, reason and times, for the 1,000 most recently changed tasks | `engine-tasks.jsonl` in the data folder | The task history, also after a restart |
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
@@ -83,6 +85,7 @@ the desktop app (or the folder given with `--data-dir=` or
 | The servers you connected: each one's name, how to reach it (a program with its arguments and environment variables, or an address with headers), which of its tools are on and which run without asking. Environment variables and headers often hold tokens; they are stored as you typed them | `mcp-servers.json` in the data folder | So Galamay can connect them again after a restart; changed only in the desktop app |
 | For each call of a server's tool: the server, the tool, its arguments (at most 4,000 characters) and how it ended | `journal.db` in the data folder | History |
 | The AI's task list of each chat (`todo.write`): its items and their status, for the 200 chats written most recently | `todos.json` in the data folder | So the AI can read its list again later in the same chat |
+| Notes for a granted folder (`notes.write`, each change approved by the user): text of at most 6,000 bytes per folder | `notes/<hash of the folder's path>.md` in the data folder, until the user deletes them; changes are in the journal and can be undone | So facts about a folder carry over to later chats about it |
 | The attachment settings: whether long results go as an attached text file, and whether the AI may attach files | `attachment-settings.json` in the data folder | Your settings, changed in the desktop app |
 | Files a server returned, waiting for the extension to attach them | the engine's memory only, at most 64 MiB, oldest dropped first | Attaching them to the results message; gone when Galamay quits |
 | The process settings: what happens to background processes when Galamay quits, whether results carry the local time, how long logs are kept, and the longest wait of a command | `process-settings.json` in the data folder | Your settings, changed in the desktop app |

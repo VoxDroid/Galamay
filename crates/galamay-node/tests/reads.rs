@@ -152,3 +152,56 @@ fn count_and_hash_show_no_content() {
     );
     assert!(!p[0].tainted);
 }
+
+#[test]
+fn notes_are_kept_per_granted_folder_and_always_ask() {
+    let e = Env::new();
+    fs::create_dir_all(e.sp("sub")).unwrap();
+    let o = e.ok1("t", "notes.read", json!({"path": e.p("sub")}));
+    assert!(o.body.starts_with("No notes are kept for"), "{}", o.body);
+    let p = e.plan(
+        "t",
+        &[req(
+            "n",
+            "notes.write",
+            json!({"path": e.p(""), "content": "Use tabs."}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::NeedsApproval);
+    assert!(p[0].always_asks);
+    e.ok1(
+        "t",
+        "notes.write",
+        json!({"path": e.p(""), "content": "Use tabs."}),
+    );
+    let o = e.ok1(
+        "t",
+        "notes.write",
+        json!({"path": e.p("sub"), "content": "Never touch old/.", "append": true}),
+    );
+    let step = o.step;
+    // Any path inside the folder reaches the same notes.
+    let o = e.ok1("t", "notes.read", json!({"path": e.p("sub")}));
+    assert!(
+        o.body.ends_with(":\nUse tabs.\nNever touch old/."),
+        "{}",
+        o.body
+    );
+    // Undo puts the earlier notes back.
+    e.node.undo("t", step).unwrap();
+    let o = e.ok1("t", "notes.read", json!({"path": e.p("")}));
+    assert!(o.body.ends_with(":\nUse tabs."), "{}", o.body);
+    let big = "x".repeat(6_001);
+    let p = e.plan(
+        "t",
+        &[req(
+            "n",
+            "notes.write",
+            json!({"path": e.p(""), "content": big}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    // Outside the granted folders there are no notes.
+    let p = e.plan("t", &[req("n", "notes.read", json!({"path": e.o("x")}))]);
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+}

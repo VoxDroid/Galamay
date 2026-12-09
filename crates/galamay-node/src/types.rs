@@ -495,6 +495,10 @@ pub struct JournalEntry {
     /// recorded.
     #[serde(default)]
     pub allowed_by: Option<AllowedBy>,
+    /// The chat the change came from, with its title at the time; `None`
+    /// for a row written before this was recorded.
+    #[serde(default)]
+    pub chat: Option<galamay_protocol::wire::ChatLabel>,
     /// Seconds since 1970.
     pub created_at: i64,
     /// Seconds since 1970.

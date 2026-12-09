@@ -328,6 +328,12 @@ impl Engine {
         self.ask(|reply| Api::Status { reply }).await
     }
 
+    /// Every chat's task list (`todo.write`), with the chat's site and
+    /// title, the most recently written first.
+    pub async fn todo_lists(&self) -> Result<Vec<crate::todo::TodoList>, EngineError> {
+        self.ask(|reply| Api::TodoLists { reply }).await
+    }
+
     /// Starts pairing (section 2): a new six-digit code valid for 120
     /// seconds and one use. Any earlier code is void: its `pairing_closed`
     /// event (cause `replaced`) comes before this code's `pairing_opened`.
@@ -364,6 +370,12 @@ impl Engine {
             self.shared.emit(EngineEvent::Unpaired);
         }
         Ok(was)
+    }
+
+    /// Gives the pairing a name the user chose (at most 40 characters), or
+    /// takes it away with `None`. Returns whether there is a pairing.
+    pub fn rename_pairing(&self, name: Option<&str>) -> Result<bool, EngineError> {
+        self.shared.pairing().rename(name)
     }
 
     /// The granted folders.

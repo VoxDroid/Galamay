@@ -212,6 +212,34 @@ impl Inner {
         Ok(out)
     }
 
+    /// `notes.read`: the notes kept for the granted folder `scope`.
+    pub(super) fn op_notes_read(
+        &self,
+        task: &str,
+        file: &Path,
+        scope: &Path,
+    ) -> Result<String, Fail> {
+        let shown = display(scope);
+        let text = match fs::read(file) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                return Err(Fail::new(format!(
+                    "Could not read the notes for {shown}: {}.",
+                    io_text(&e)
+                )));
+            }
+        };
+        if text.trim().is_empty() {
+            return Ok(format!(
+                "No notes are kept for {shown} yet. notes.write adds them, with the user's approval."
+            ));
+        }
+        self.taint_for(task, &format!("the notes for {shown}"))?;
+        let text: String = text.chars().take(crate::tools::NOTES_MAX).collect();
+        Ok(format!("The notes kept for {shown}:\n{text}"))
+    }
+
     /// `fs.hash`: the SHA-256 or SHA-512 of a file, in hex.
     pub(super) fn op_hash(&self, path: &Path, sha512: bool) -> Result<String, Fail> {
         let shown = display(path);

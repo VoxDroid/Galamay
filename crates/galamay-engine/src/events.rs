@@ -98,6 +98,8 @@ pub enum EngineEvent {
         reason: Option<String>,
         /// The user's request that started it.
         goal: String,
+        /// The chat it came from: site and title.
+        chat: galamay_protocol::wire::ChatLabel,
     },
     /// Cards of a task were created or changed.
     Cards {
@@ -119,6 +121,8 @@ pub enum EngineEvent {
         tab: TabId,
         /// The calls still waiting for a decision.
         calls: Vec<CallPreview>,
+        /// The chat it came from: site and title.
+        chat: galamay_protocol::wire::ChatLabel,
     },
     /// The task no longer waits for approval (decided, cancelled by the
     /// user's message, or ended).

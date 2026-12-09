@@ -195,6 +195,9 @@ impl Inner {
                 Path::new(repo),
                 "Galamay cannot undo a commit; while it is the latest, git reset --soft HEAD~1 in the repository takes it back and keeps its changes",
             )),
+            OpRecord::Extract {
+                path, fingerprint, ..
+            } => self.undo_extract(row, Path::new(path), fingerprint.as_deref()),
             OpRecord::Mkdir { created, .. } => self.undo_mkdir(row, created),
             OpRecord::WriteNew { path, hash, .. } => self.undo_created(row, Path::new(path), hash),
             OpRecord::Copy { to, hash, .. } => match hash {
@@ -260,6 +263,56 @@ impl Inner {
             }
             sync_parent(&d);
         }
+        self.cp(Checkpoint::UndoApplied);
+        self.mark(row, StepStatus::Undone, None)
+    }
+
+    /// Reverses `fs.unzip`: removes the folder it made, if nothing in it
+    /// changed since (same names, sizes and modified times).
+    fn undo_extract(&mut self, row: &Row, p: &Path, print: Option<&str>) -> Result<(), Refusal> {
+        if !location(p).map_err(|e| refuse(p, e))? {
+            return Err(refuse(
+                p,
+                "it no longer exists, so there was nothing to undo",
+            ));
+        }
+        let same = |d: &Path| {
+            print.is_some() && crate::hash::fingerprint(d, true).ok().as_deref() == print
+        };
+        if !same(p) {
+            return Err(refuse(
+                p,
+                "files in it were changed, added or removed after Galamay extracted them, so it was kept",
+            ));
+        }
+        let parent = p
+            .parent()
+            .ok_or_else(|| refuse(p, "it has no parent folder"))?;
+        let aside = temp_in(parent);
+        self.mark(
+            row,
+            StepStatus::Undoing,
+            Some(&Progress::Aside {
+                aside: aside.to_string_lossy().into_owned(),
+                temp: None,
+            }),
+        )?;
+        self.cp(Checkpoint::UndoPending);
+        if let Err(e) = rename_retry(p, &aside) {
+            return Err(refuse(
+                p,
+                format!("it could not be removed ({})", io_text(&e)),
+            ));
+        }
+        if !same(&aside) {
+            let _ = fs::rename(&aside, p);
+            return Err(refuse(
+                p,
+                "it changed while Galamay was undoing, so it was kept",
+            ));
+        }
+        let _ = crate::durable::remove_tree(&aside);
+        sync_parent(p);
         self.cp(Checkpoint::UndoApplied);
         self.mark(row, StepStatus::Undone, None)
     }

@@ -411,6 +411,38 @@ fn make_builtin() -> Vec<ToolDef> {
             d.undoable = false;
             d
         },
+        builtin(
+            "fs.zip",
+            Change,
+            false,
+            vec![req("paths", Paths), req("to", Path)],
+            "Makes the new zip archive to (it must not exist) from paths (1 to 4 files or folders; folders with everything in them, links left out). At most 10000 entries and 1 GiB before compression.",
+        ),
+        builtin(
+            "fs.unzip",
+            Change,
+            false,
+            vec![req("path", Path), req("to", Path)],
+            "Extracts the zip archive path into the new folder to (it must not exist). Refuses archives with links, encryption, names that reach outside the folder or are protected, more than 10000 entries or more than 1 GiB.",
+        ),
+        builtin(
+            "notes.read",
+            Read,
+            true,
+            vec![req("path", Path)],
+            "The notes kept for the granted folder that holds path: facts about that folder meant for every chat that works in it.",
+        ),
+        builtin(
+            "notes.write",
+            Change,
+            false,
+            vec![
+                req("path", Path),
+                req("content", Text),
+                opt("append", Boolean),
+            ],
+            "Replaces the notes kept for the granted folder that holds path with content (at most 6000 bytes), or adds content to their end with append: true. Asks the user every time.",
+        ),
         command_tool(
             "proc.run",
             Run,
@@ -513,6 +545,7 @@ mod tests {
                 "fs.diff",
                 "git.diff",
                 "git.log",
+                "notes.read",
                 "proc.run",
                 "proc.read"
             ]

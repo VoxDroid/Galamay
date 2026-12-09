@@ -143,6 +143,9 @@ pub struct ProcessInfo {
     pub id: String,
     /// The chat it belongs to.
     pub chat: String,
+    /// That chat as people read it: site and title when it started.
+    /// Default (only `chat`, here empty) for a process of an earlier run.
+    pub chat_label: galamay_protocol::wire::ChatLabel,
     /// The tab that started it.
     pub tab: Option<TabId>,
     /// The task that started it.
@@ -687,6 +690,7 @@ struct Proc {
     n: u64,
     id: String,
     chat: String,
+    label: galamay_protocol::wire::ChatLabel,
     tab: TabId,
     task: String,
     step: u32,
@@ -859,6 +863,7 @@ fn ms(d: Duration) -> u64 {
 #[derive(Debug, Clone)]
 pub(crate) struct RunContext {
     pub chat: String,
+    pub label: galamay_protocol::wire::ChatLabel,
     pub tab: TabId,
     pub card_id: String,
 }
@@ -1065,6 +1070,7 @@ impl Procs {
                     n,
                     id: id.clone(),
                     chat: ctx.chat.clone(),
+                    label: ctx.label.clone(),
                     tab: ctx.tab,
                     task: run.task.clone(),
                     step: run.step,
@@ -2295,6 +2301,7 @@ impl Procs {
         ProcessInfo {
             id: p.id.clone(),
             chat: p.chat.clone(),
+            chat_label: p.label.clone(),
             tab: Some(p.tab),
             task: p.task.clone(),
             step: p.step,
@@ -2339,6 +2346,7 @@ impl Procs {
             v.push(ProcessInfo {
                 id: String::new(),
                 chat: String::new(),
+                chat_label: galamay_protocol::wire::ChatLabel::default(),
                 tab: None,
                 task: o.task.clone(),
                 step: o.step,

@@ -187,6 +187,30 @@ impl Inner {
                 rec,
                 "Galamay stopped before the server answered, so whether the call ran is not known.",
             ),
+            OpRecord::Extract {
+                path,
+                temp,
+                fingerprint,
+            } => {
+                let t = Path::new(temp);
+                if exists(t) {
+                    let _ = crate::durable::remove_tree(t);
+                    failed(
+                        rec,
+                        "Interrupted before the archive was extracted. Nothing was left behind.",
+                    )
+                } else if fingerprint.is_some() && exists(Path::new(path)) {
+                    done(
+                        rec,
+                        "Interrupted after the archive was extracted; the step counts as done.",
+                    )
+                } else {
+                    failed(
+                        rec,
+                        "Interrupted before the archive was extracted. Nothing was left behind.",
+                    )
+                }
+            }
             OpRecord::GitCommit { .. } => failed(
                 rec,
                 "Galamay stopped while git was committing, so whether the commit was made is not known; git.log shows it.",
@@ -358,6 +382,18 @@ impl Inner {
             OpRecord::Run { .. } => done("A command is never undone."),
             OpRecord::External { .. } => done("A server call is never undone."),
             OpRecord::GitCommit { .. } => done("A commit is never undone by Galamay."),
+            OpRecord::Extract { path, .. } => match &row.progress {
+                Some(Progress::Aside { aside, .. }) if exists(Path::new(aside)) => {
+                    if exists(Path::new(path)) {
+                        done(KEPT)
+                    } else {
+                        let _ = crate::durable::remove_tree(Path::new(aside));
+                        undone(FINISHED)
+                    }
+                }
+                _ if exists(Path::new(path)) => done(KEPT),
+                _ => undone(FINISHED),
+            },
             OpRecord::Mkdir { created, .. } => {
                 if created.iter().any(|d| exists(Path::new(d))) {
                     done(

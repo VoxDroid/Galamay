@@ -24,7 +24,7 @@ use galamay_node::{
 use galamay_protocol::parse::{Call, ParseOutcome, parse_reply};
 use galamay_protocol::text::{format_error_message, reply_too_large_message};
 use galamay_protocol::wire::{
-    AdapterState, ApprovalMode, CallPreview, Card, CardStatus, DecidedCall, DetailKind,
+    AdapterState, ApprovalMode, CallPreview, Card, CardStatus, ChatLabel, DecidedCall, DetailKind,
     EngineMessage, Envelope, ErrorCode, ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize,
     PathStyle, Remember, Risk, TabId, TaskState, WireMessage as _, utf16_len,
 };
@@ -83,6 +83,8 @@ pub struct LiveTask {
     pub goal: String,
     /// Steps since the start or the last resume.
     pub steps: u32,
+    /// The chat it came from: site and title.
+    pub chat: ChatLabel,
 }
 
 /// Calls of one task waiting for the user's decision.
@@ -94,6 +96,8 @@ pub struct PendingApproval {
     pub tab: TabId,
     /// The calls not decided yet.
     pub calls: Vec<CallPreview>,
+    /// The chat it came from: site and title.
+    pub chat: ChatLabel,
 }
 
 /// The engine's state, as the UI sees it.
@@ -109,6 +113,10 @@ pub struct EngineStatus {
     /// The paired extension's origin, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paired_origin: Option<String>,
+    /// What is known of the paired extension: its name, browser, version,
+    /// when it paired and when it last connected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<crate::pairing::PairingDetails>,
     /// Whether a pairing code is active.
     pub pairing_open: bool,
     /// Tasks that are not ended.
@@ -157,6 +165,9 @@ pub(crate) enum Api {
     },
     Status {
         reply: oneshot::Sender<EngineStatus>,
+    },
+    TodoLists {
+        reply: oneshot::Sender<Vec<crate::todo::TodoList>>,
     },
     Mode {
         reply: oneshot::Sender<ApprovalMode>,
@@ -245,6 +256,11 @@ struct Tab {
     lost_since: Option<Duration>,
     /// The conversation shown in the tab (`chat` of `chat_ready`).
     chat: String,
+    /// The provider's id and name, and the chat's title, as the extension
+    /// last said.
+    site: Option<String>,
+    site_name: Option<String>,
+    title: Option<String>,
     last_user_message: Option<String>,
     open_task: Option<String>,
     touched: Duration,
@@ -255,6 +271,9 @@ impl Tab {
         Self {
             state,
             chat,
+            site: None,
+            site_name: None,
+            title: None,
             present: false,
             closed: false,
             lost_since: None,
@@ -324,6 +343,8 @@ struct Task {
     id: String,
     tab: TabId,
     goal: String,
+    /// The chat it came from, with the title as last known.
+    chat: ChatLabel,
     state: TaskState,
     reason: Option<String>,
     phase: Phase,
@@ -573,8 +594,8 @@ impl Core {
         }
         task.state = state;
         task.reason = reason.clone();
-        let (tab, goal) = (task.tab, task.goal.clone());
-        self.record_task(task_id, tab, &goal, state, reason.as_deref());
+        let (tab, goal, chat) = (task.tab, task.goal.clone(), task.chat.clone());
+        self.record_task(task_id, tab, &goal, state, reason.as_deref(), Some(&chat));
         if was == TaskState::WaitingApproval && state != TaskState::WaitingApproval {
             self.shared.emit(EngineEvent::ApprovalClosed {
                 task: task_id.to_owned(),
@@ -586,6 +607,7 @@ impl Core {
             state,
             reason: reason.clone(),
             goal,
+            chat,
         });
         let _ = self.send(EngineMessage::TaskState {
             tab,
@@ -604,11 +626,12 @@ impl Core {
         goal: &str,
         state: TaskState,
         reason: Option<&str>,
+        chat: Option<&ChatLabel>,
     ) {
         let warning = self
             .shared
             .task_store()
-            .record(task_id, tab, goal, state, reason);
+            .record(task_id, tab, goal, state, reason, chat);
         if let Some(message) = warning {
             self.shared.emit(EngineEvent::Warning { message });
         }
@@ -640,6 +663,7 @@ impl Core {
             task: task_id.to_owned(),
             tab,
             calls: calls.clone(),
+            chat: task.chat.clone(),
         });
         // One message, or numbered parts sent one right after another when
         // the calls do not fit one frame (section 3, "Frame size").
@@ -908,12 +932,15 @@ impl Core {
             .and_then(|t| t.last_user_message.as_deref())
             .map(|m| clip_plain(m, MAX_GOAL_CHARS))
             .unwrap_or_default();
+        let chat = self.label_of(tab_id);
+        let _ = self.node.set_task_chat(&id, chat.clone());
         self.tasks.insert(
             id.clone(),
             Task {
                 id: id.clone(),
                 tab: tab_id,
                 goal: goal.clone(),
+                chat: chat.clone(),
                 state: TaskState::Running,
                 reason: None,
                 phase: Phase::Idle,
@@ -932,13 +959,14 @@ impl Core {
         if let Some(t) = self.tabs.get_mut(&tab_id) {
             t.open_task = Some(id.clone());
         }
-        self.record_task(&id, tab_id, &goal, TaskState::Running, None);
+        self.record_task(&id, tab_id, &goal, TaskState::Running, None, Some(&chat));
         self.shared.emit(EngineEvent::Task {
             task: id.clone(),
             tab: tab_id,
             state: TaskState::Running,
             reason: None,
             goal,
+            chat,
         });
         let _ = self.send(EngineMessage::TaskState {
             tab: tab_id,
@@ -1790,6 +1818,7 @@ impl Core {
                 .get(&task.tab)
                 .map(|t| t.chat.clone())
                 .unwrap_or_default(),
+            label: task.chat.clone(),
             tab: task.tab,
             cards: batch.calls.iter().map(|c| c.card_id.clone()).collect(),
         };
@@ -2011,6 +2040,59 @@ impl Core {
             self.flush_send(task_id);
         }
         self.evict_tabs();
+    }
+
+    /// Which chat the tab shows, as people read it.
+    fn label_of(&self, tab: TabId) -> ChatLabel {
+        match self.tabs.get(&tab) {
+            Some(t) => ChatLabel {
+                chat: t.chat.clone(),
+                site: t.site.clone(),
+                site_name: t.site_name.clone(),
+                title: t.title.clone(),
+            },
+            None => ChatLabel::default(),
+        }
+    }
+
+    /// Records the tab's site and title from `chat_ready` or `chat_title`,
+    /// and carries them to its open task and the task's later journal rows.
+    fn set_chat_label(
+        &mut self,
+        tab_id: TabId,
+        site: Option<String>,
+        site_name: Option<String>,
+        title: Option<String>,
+    ) {
+        let Some(tab) = self.tabs.get_mut(&tab_id) else {
+            return;
+        };
+        tab.site = site;
+        tab.site_name = site_name;
+        tab.title = title.filter(|t| !t.trim().is_empty());
+        let label = self.label_of(tab_id);
+        let Some(task_id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone()) else {
+            return;
+        };
+        let Some(task) = self.tasks.get_mut(&task_id) else {
+            return;
+        };
+        if task.chat == label {
+            return;
+        }
+        task.chat = label.clone();
+        let _ = self.node.set_task_chat(&task_id, label.clone());
+        let (tab, goal, state, reason) =
+            (task.tab, task.goal.clone(), task.state, task.reason.clone());
+        self.record_task(&task_id, tab, &goal, state, reason.as_deref(), Some(&label));
+        self.shared.emit(EngineEvent::Task {
+            task: task_id,
+            tab,
+            state,
+            reason,
+            goal,
+            chat: label,
+        });
     }
 
     /// What every results message starts with: the local time, when the
@@ -2372,8 +2454,26 @@ impl Core {
         let re = env.id;
         match env.message {
             ExtensionMessage::ChatReady {
-                tab, chat, state, ..
-            } => self.on_chat_ready(tab, chat, state),
+                tab,
+                chat,
+                state,
+                provider,
+                provider_name,
+                title,
+            } => {
+                self.on_chat_ready(tab, chat, state);
+                self.set_chat_label(tab, Some(provider), provider_name, title);
+            }
+            ExtensionMessage::ChatTitle { tab, chat, title } => {
+                if self.tabs.get(&tab).is_some_and(|t| t.chat == chat) {
+                    let (site, name) = self
+                        .tabs
+                        .get(&tab)
+                        .map(|t| (t.site.clone(), t.site_name.clone()))
+                        .unwrap_or_default();
+                    self.set_chat_label(tab, site, name, Some(title));
+                }
+            }
             ExtensionMessage::ChatClosed { tab } => self.on_chat_closed(&re, tab),
             ExtensionMessage::UserMessage { tab, text } => self.on_user_message(&re, tab, text),
             ExtensionMessage::AssistantDone {
@@ -2531,6 +2631,7 @@ impl Core {
                         reason: t.reason.clone(),
                         goal: t.goal.clone(),
                         steps: t.steps,
+                        chat: t.chat.clone(),
                     })
                     .collect();
                 v.sort_by(|a, b| a.task.cmp(&b.task));
@@ -2545,22 +2646,31 @@ impl Core {
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),
+                        chat: t.chat.clone(),
                     })
                     .collect();
                 v.sort_by(|a, b| a.task.cmp(&b.task));
                 let _ = reply.send(v);
             }
+            Api::TodoLists { reply } => {
+                let _ = reply.send(self.todos.lists());
+            }
             Api::Status { reply } => {
                 let now = self.now();
-                let (paired_origin, pairing_open) = {
+                let (paired_origin, pairing_open, pairing) = {
                     let p = self.shared.pairing();
-                    (p.paired_origin().map(str::to_owned), p.is_open(now))
+                    (
+                        p.paired_origin().map(str::to_owned),
+                        p.is_open(now),
+                        p.details(),
+                    )
                 };
                 let _ = reply.send(EngineStatus {
                     port: self.shared.port,
                     connected: self.session.is_some(),
                     ext_version: self.session.as_ref().map(|s| s.ext_version.clone()),
                     paired_origin,
+                    pairing,
                     pairing_open,
                     open_tasks: self.tasks.values().filter(|t| !t.ended()).count(),
                     path_style: PathStyle::native(),
@@ -2948,6 +3058,8 @@ pub(crate) struct ProcCtx {
     /// "Let the AI attach files to the chat".
     pub(crate) ai_attachments: bool,
     pub(crate) chat: String,
+    /// The chat as people read it, for processes and the task list.
+    pub(crate) label: ChatLabel,
     pub(crate) tab: TabId,
     /// The card id of each call of the batch, by index.
     pub(crate) cards: Vec<String>,
@@ -3062,6 +3174,7 @@ fn run_proc_call(
         };
         let rc = RunContext {
             chat: ctx.chat.clone(),
+            label: ctx.label.clone(),
             tab: ctx.tab,
             card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
         };
@@ -3102,7 +3215,11 @@ fn run_proc_call(
     };
     match call {
         ProcCall::List => done(Status::Ok, ctx.procs.ai_list(&ctx.chat, None), None),
-        ProcCall::TodoWrite { items } => done(Status::Ok, ctx.todos.write(&ctx.chat, items), None),
+        ProcCall::TodoWrite { items } => done(
+            Status::Ok,
+            ctx.todos.write(&ctx.chat, &ctx.label, items),
+            None,
+        ),
         ProcCall::TodoRead => done(Status::Ok, ctx.todos.read(&ctx.chat), None),
         ProcCall::Stop { id } => match ctx.procs.ai_stop(&id, &ctx.chat, None) {
             Ok(body) => done(Status::Ok, body, None),

@@ -27,6 +27,10 @@ pub const TOOLS: &[&str] = &[
     "git.diff",
     "git.log",
     "git.commit",
+    "fs.zip",
+    "fs.unzip",
+    "notes.read",
+    "notes.write",
     "todo.write",
     "todo.read",
     "proc.run",
@@ -160,6 +164,11 @@ const OFFSET_MAX: u64 = i64::MAX as u64;
 pub const READ_LINES_DEFAULT: u64 = 400;
 /// Largest `lines` for `fs.read` by lines.
 pub const READ_LINES_MAX: u64 = 2_000;
+/// Most files and folders one `fs.zip` names; with the archive itself they
+/// fill the five effects of a preview.
+pub const ZIP_SOURCES_MAX: usize = 4;
+/// Most bytes of the notes kept for one granted folder.
+pub const NOTES_MAX: usize = 6_000;
 /// Most files of one `fs.read` with `paths`.
 pub const READ_PATHS_MAX: usize = 5;
 /// Default `max_bytes` of `fs.read` with `hex`.
@@ -222,6 +231,22 @@ pub(crate) enum ToolCall {
     ReadMany {
         paths: Vec<String>,
         max_bytes: u64,
+    },
+    NotesRead {
+        path: String,
+    },
+    Zip {
+        paths: Vec<String>,
+        to: String,
+    },
+    Unzip {
+        path: String,
+        to: String,
+    },
+    NotesWrite {
+        path: String,
+        content: String,
+        append: bool,
     },
     ReadTail {
         path: String,
@@ -465,6 +490,10 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "git.diff" => &["path", "staged", "commit", "offset"],
         "git.log" => &["path", "count", "offset"],
         "git.commit" => &["paths", "message"],
+        "fs.zip" => &["paths", "to"],
+        "fs.unzip" => &["path", "to"],
+        "notes.read" => &["path"],
+        "notes.write" => &["path", "content", "append"],
         "todo.write" => &["items"],
         "todo.read" => &[],
         "proc.run" => &[
@@ -672,6 +701,43 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "fs.mkdir" => ToolCall::Mkdir {
             path: a.string("path")?.to_string(),
         },
+        "fs.zip" => ToolCall::Zip {
+            paths: match a.get("paths") {
+                Some(Value::Array(v)) if (1..=ZIP_SOURCES_MAX).contains(&v.len()) => v
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_string))
+                    .collect::<Option<Vec<String>>>(),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                format!(
+                    "Argument `paths` of fs.zip must be a list of 1 to {ZIP_SOURCES_MAX} paths."
+                )
+            })?,
+            to: a.string("to")?.to_string(),
+        },
+        "fs.unzip" => ToolCall::Unzip {
+            path: a.string("path")?.to_string(),
+            to: a.string("to")?.to_string(),
+        },
+        "notes.read" => ToolCall::NotesRead {
+            path: a.string("path")?.to_string(),
+        },
+        "notes.write" => {
+            let content = a.string("content")?;
+            if content.len() > NOTES_MAX {
+                return Err(format!(
+                    "Notes hold at most {} bytes; this content has {}.",
+                    thousands(NOTES_MAX as u64),
+                    thousands(content.len() as u64)
+                ));
+            }
+            ToolCall::NotesWrite {
+                path: a.string("path")?.to_string(),
+                content: content.to_string(),
+                append: a.opt_bool("append", false)?,
+            }
+        }
         "fs.write" => {
             let content = a.string("content")?;
             if content.len() > WRITE_MAX {

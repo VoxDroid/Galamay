@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use galamay_protocol::wire::ChatLabel;
 use serde::{Deserialize, Serialize};
 
 /// The file the lists are kept in.
@@ -15,6 +16,27 @@ const CHATS_MAX: usize = 200;
 struct Saved {
     /// Each chat with its items (text, status), the latest written last.
     chats: Vec<(String, Vec<(String, String)>)>,
+    /// Each chat as people read it (site and title), when last written.
+    #[serde(default)]
+    labels: std::collections::HashMap<String, ChatLabel>,
+}
+
+/// One chat's task list, as the desktop app shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TodoList {
+    /// The chat, with its site and title when the list was last written.
+    pub chat: ChatLabel,
+    /// The items: text and status (`todo`, `doing` or `done`).
+    pub items: Vec<TodoItem>,
+}
+
+/// One item of a task list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TodoItem {
+    /// What to do.
+    pub text: String,
+    /// `todo`, `doing` or `done`.
+    pub status: String,
 }
 
 /// The lists, shared by the engine's jobs.
@@ -49,15 +71,24 @@ impl Todos {
     }
 
     /// Replaces the list of `chat` and returns it as text.
-    pub(crate) fn write(&self, chat: &str, items: Vec<(String, String)>) -> String {
+    pub(crate) fn write(
+        &self,
+        chat: &str,
+        label: &ChatLabel,
+        items: Vec<(String, String)>,
+    ) -> String {
         let mut g = self
             .saved
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         g.chats.retain(|(c, _)| c != chat);
         g.chats.push((chat.to_string(), items.clone()));
+        g.labels.insert(chat.to_string(), label.clone());
         let extra = g.chats.len().saturating_sub(CHATS_MAX);
         g.chats.drain(..extra);
+        let kept: std::collections::HashSet<String> =
+            g.chats.iter().map(|(c, _)| c.clone()).collect();
+        g.labels.retain(|c, _| kept.contains(c));
         if let Some(f) = &self.file {
             if let Ok(data) = serde_json::to_vec(&*g) {
                 let tmp = f.with_extension("json.tmp");
@@ -67,6 +98,31 @@ impl Todos {
             }
         }
         format!("The task list now reads:\n{}", shown(&items))
+    }
+
+    /// Every chat's list, the one written most recently first.
+    pub(crate) fn lists(&self) -> Vec<TodoList> {
+        let g = self
+            .saved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.chats
+            .iter()
+            .rev()
+            .map(|(c, items)| TodoList {
+                chat: g.labels.get(c).cloned().unwrap_or_else(|| ChatLabel {
+                    chat: c.clone(),
+                    ..ChatLabel::default()
+                }),
+                items: items
+                    .iter()
+                    .map(|(text, status)| TodoItem {
+                        text: text.clone(),
+                        status: status.clone(),
+                    })
+                    .collect(),
+            })
+            .collect()
     }
 
     /// The list of `chat` as text.
@@ -109,8 +165,14 @@ mod tests {
     fn lists_are_kept_per_chat_and_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let t = Todos::open(dir.path());
+        let label = ChatLabel {
+            chat: "a".into(),
+            site_name: Some("ChatGPT".into()),
+            ..ChatLabel::default()
+        };
         let text = t.write(
             "a",
+            &label,
             vec![
                 ("Read the code".into(), "done".into()),
                 ("Fix the bug".into(), "doing".into()),

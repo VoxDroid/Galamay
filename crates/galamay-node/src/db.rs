@@ -97,6 +97,14 @@ pub(crate) enum OpRecord {
         #[serde(default)]
         end: Option<crate::types::RunEnd>,
     },
+    /// An extracted archive (`fs.unzip`): the new folder `path`, built in
+    /// `temp` and renamed into place; `fingerprint` of the folder as built,
+    /// set just before the rename.
+    Extract {
+        path: String,
+        temp: String,
+        fingerprint: Option<String>,
+    },
     /// A `git.commit` (section 6, "Git"): never undone by Galamay.
     /// `commit` is the new commit's id, once it is made.
     GitCommit {
@@ -132,7 +140,7 @@ impl OpRecord {
             | OpRecord::WriteNew { path, .. }
             | OpRecord::Overwrite { path, .. } => vec![path],
             OpRecord::Copy { from, to, .. } | OpRecord::Move { from, to, .. } => vec![from, to],
-            OpRecord::Delete { path, .. } => vec![path],
+            OpRecord::Delete { path, .. } | OpRecord::Extract { path, .. } => vec![path],
             OpRecord::Run { cwd, .. } => vec![cwd],
             OpRecord::External { .. } => Vec::new(),
             OpRecord::GitCommit { repo, .. } => vec![repo],
@@ -165,6 +173,8 @@ pub(crate) struct NewRow<'a> {
     pub progress: Option<&'a Progress>,
     /// Who let the change run.
     pub allowed_by: Option<&'a AllowedBy>,
+    /// The chat it came from.
+    pub chat: Option<&'a galamay_protocol::wire::ChatLabel>,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +190,7 @@ pub(crate) struct Row {
     pub progress: Option<Progress>,
     pub note: Option<String>,
     pub allowed_by: Option<AllowedBy>,
+    pub chat: Option<galamay_protocol::wire::ChatLabel>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -320,6 +331,15 @@ impl Db {
         )?;
         if has_allowed_by == 0 {
             conn.execute_batch("ALTER TABLE journal ADD COLUMN allowed_by TEXT;")?;
+        }
+        // The chat each change came from, added the same way.
+        let has_chat: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('journal') WHERE name = 'chat'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_chat == 0 {
+            conn.execute_batch("ALTER TABLE journal ADD COLUMN chat TEXT;")?;
         }
         Ok(Db { conn })
     }
@@ -517,8 +537,10 @@ impl Db {
             record,
             progress,
             allowed_by,
+            chat,
         } = row;
         let by = allowed_by.map(AllowedBy::to_db);
+        let chat = chat.map(serde_json::to_string).transpose()?;
         let data = serde_json::to_string(record)?;
         let prog = progress.map(serde_json::to_string).transpose()?;
         let now = now_secs();
@@ -534,9 +556,11 @@ impl Db {
         )?;
         tx.execute(
             "INSERT INTO journal(task, step, call_id, tool, status, summary, data, progress,
-                                 note, created_at, updated_at, allowed_by)
-             VALUES(?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, NULL, ?8, ?8, ?9)",
-            params![task, step, call_id, tool, summary, data, prog, now, by],
+                                 note, created_at, updated_at, allowed_by, chat)
+             VALUES(?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, NULL, ?8, ?8, ?9, ?10)",
+            params![
+                task, step, call_id, tool, summary, data, prog, now, by, chat
+            ],
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
@@ -570,7 +594,7 @@ impl Db {
     fn rows(&self, where_sql: &str, arg: &str) -> Result<Vec<Row>, NodeError> {
         let sql = format!(
             "SELECT id, task, step, call_id, tool, status, summary, data, progress, note,
-                    created_at, updated_at, allowed_by
+                    created_at, updated_at, allowed_by, chat
              FROM journal WHERE {where_sql} ORDER BY task, step"
         );
         let mut st = self.conn.prepare(&sql)?;
@@ -589,11 +613,13 @@ impl Db {
                 r.get::<_, i64>(10)?,
                 r.get::<_, i64>(11)?,
                 r.get::<_, Option<String>>(12)?,
+                r.get::<_, Option<String>>(13)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in raw {
-            let (id, task, step, call_id, tool, status, summary, data, prog, note, c, u, by) = row?;
+            let (id, task, step, call_id, tool, status, summary, data, prog, note, c, u, by, chat) =
+                row?;
             let status = StepStatus::from_db(&status)
                 .ok_or_else(|| NodeError::Database(format!("unknown step status `{status}`")))?;
             let record: OpRecord = serde_json::from_str(&data)?;
@@ -613,6 +639,7 @@ impl Db {
                 progress,
                 note,
                 allowed_by: by.as_deref().and_then(AllowedBy::from_db),
+                chat: chat.as_deref().and_then(|c| serde_json::from_str(c).ok()),
                 created_at: c,
                 updated_at: u,
             });
@@ -715,6 +742,7 @@ mod tests {
         let rows = db.task_rows("t").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].allowed_by, None);
+        assert_eq!(rows[0].chat, None);
         let rec = OpRecord::Mkdir {
             path: "C:/x/B".into(),
             created: vec!["C:/x/B".into()],
@@ -730,6 +758,12 @@ mod tests {
             record: &rec,
             progress: None,
             allowed_by: Some(&by),
+            chat: Some(&galamay_protocol::wire::ChatLabel {
+                chat: "k1".into(),
+                site: Some("chatgpt".into()),
+                site_name: Some("ChatGPT".into()),
+                title: Some("Photos".into()),
+            }),
         })
         .unwrap();
         drop(db);
@@ -742,6 +776,9 @@ mod tests {
                 mode: "accept_edits".into()
             })
         );
+        let chat = rows[1].chat.as_ref().unwrap();
+        assert_eq!(chat.site_name.as_deref(), Some("ChatGPT"));
+        assert_eq!(chat.title.as_deref(), Some("Photos"));
     }
 
     #[test]

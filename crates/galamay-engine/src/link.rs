@@ -352,6 +352,7 @@ enum Stage {
     HelloChallenged {
         ex: Exchange,
         ext_version: String,
+        client: Option<galamay_protocol::wire::ClientInfo>,
         pending: bool,
     },
     /// `welcome` sent: the session is open.
@@ -572,18 +573,24 @@ impl Conn {
             (Stage::PairShared { serial, keys }, ExtensionMessage::PairConfirm { confirm }) => {
                 self.on_pair_confirm(id, serial, &keys, confirm.bytes())
             }
-            (Stage::Fresh, ExtensionMessage::Hello { nonce, ext_version }) if !self.hello_used => {
-                self.on_hello(id, *nonce.bytes(), &ext_version)
-            }
+            (
+                Stage::Fresh,
+                ExtensionMessage::Hello {
+                    nonce,
+                    ext_version,
+                    client,
+                },
+            ) if !self.hello_used => self.on_hello(id, *nonce.bytes(), &ext_version, client),
             (
                 Stage::HelloChallenged {
                     ex,
                     ext_version,
+                    client,
                     pending,
                 },
                 ExtensionMessage::Prove { proof },
             ) => {
-                self.on_prove(id, &ex, proof.bytes(), &ext_version, pending)
+                self.on_prove(id, &ex, proof.bytes(), &ext_version, client, pending)
                     .await
             }
             (Stage::Authed, m) => {
@@ -816,7 +823,13 @@ impl Conn {
     /// `hello`: answer with the engine's nonce and its proof of `K`, or
     /// `not_paired`. A connection whose pending pairing is gone by now is
     /// told how its code ended.
-    fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str) -> Flow {
+    fn on_hello(
+        &mut self,
+        id: MessageId,
+        ne: [u8; 32],
+        ext_version: &str,
+        client: Option<galamay_protocol::wire::ClientInfo>,
+    ) -> Flow {
         self.hello_used = true;
         if let Some(why) = self.pending_gone() {
             let _ = self.closed(id, why);
@@ -866,6 +879,7 @@ impl Conn {
         self.stage = Stage::HelloChallenged {
             ex,
             ext_version: clip(ext_version, 64),
+            client,
             pending,
         };
         self.set_phase(Phase::Exchange { since: now });
@@ -885,6 +899,7 @@ impl Conn {
         ex: &Exchange,
         proof: &[u8; 32],
         ext_version: &str,
+        client: Option<galamay_protocol::wire::ClientInfo>,
         pending: bool,
     ) -> Flow {
         // A pending pairing gone by now is told how its code ended.
@@ -943,6 +958,12 @@ impl Conn {
         }
         self.stage = Stage::Authed;
         self.set_phase(Phase::Authed);
+        // Shown with the pairing; a record that cannot be written keeps the
+        // pairing as it was.
+        let _ = self
+            .shared
+            .pairing()
+            .note_session(client, ext_version, crate::taskstore::now_ms());
         if !self.send(EngineMessage::Welcome {
             re: id,
             app_version: self.shared.app_version.clone(),

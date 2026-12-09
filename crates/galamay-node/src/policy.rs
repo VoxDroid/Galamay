@@ -70,6 +70,18 @@ pub(crate) enum Action {
         paths: Vec<PathBuf>,
         max_bytes: u64,
     },
+    NotesRead {
+        file: PathBuf,
+        scope: PathBuf,
+    },
+    Zip {
+        sources: Vec<PathBuf>,
+        to: PathBuf,
+    },
+    Unzip {
+        zip: PathBuf,
+        to: PathBuf,
+    },
     ReadTail {
         path: PathBuf,
         lines: u64,
@@ -258,6 +270,7 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::Search { .. }
         | ToolCall::Tree { .. }
         | ToolCall::ReadMany { .. }
+        | ToolCall::NotesRead { .. }
         | ToolCall::ReadTail { .. }
         | ToolCall::ReadHex { .. }
         | ToolCall::Count { .. }
@@ -800,6 +813,126 @@ impl Inner {
                     Action::ReadMany {
                         paths: ps,
                         max_bytes: *max_bytes,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Zip { paths, to } => {
+                let mut sources: Vec<PathBuf> = Vec::new();
+                for p in paths {
+                    let c = self.check_path(p, false).map_err(|e| (rough(), e))?;
+                    sources.push(c.res.path);
+                }
+                let t = self.check_path(to, true).map_err(|e| (rough(), e))?;
+                refuse_link(&t, "write").map_err(|e| (rough(), e))?;
+                refuse_hidden_new_names(&t).map_err(|e| (rough(), e))?;
+                let to = t.res.path;
+                let summary = format!(
+                    "Make the zip archive {} from {}",
+                    display(&to),
+                    sources
+                        .iter()
+                        .map(|p| display(p))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                if !to
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+                {
+                    return Err((summary, "The archive's name must end with .zip.".into()));
+                }
+                if sources.iter().any(|s| is_within(&to, s)) {
+                    return Err((
+                        summary,
+                        "The archive cannot go inside a folder it is made from.".into(),
+                    ));
+                }
+                let mut eff: Vec<Effect> = sources
+                    .iter()
+                    .map(|p| effect("read", Some(p), None))
+                    .collect();
+                eff.push(effect("write", None, Some(&to)));
+                (Kind::Write, Action::Zip { sources, to }, summary, eff)
+            }
+            ToolCall::Unzip { path, to } => {
+                let z = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let t = self.check_path(to, true).map_err(|e| (rough(), e))?;
+                refuse_link(&t, "extract into").map_err(|e| (rough(), e))?;
+                refuse_hidden_new_names(&t).map_err(|e| (rough(), e))?;
+                let (zip, to) = (z.res.path, t.res.path);
+                let summary = format!(
+                    "Extract the zip archive {} into the new folder {}",
+                    display(&zip),
+                    display(&to)
+                );
+                let eff = vec![
+                    effect("read", Some(&zip), None),
+                    effect("mkdir", None, Some(&to)),
+                ];
+                (Kind::Write, Action::Unzip { zip, to }, summary, eff)
+            }
+            ToolCall::NotesRead { path } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let scope = c.scope_root;
+                let file = self.notes_file(&scope);
+                let summary = format!("Read the notes kept for {}", display(&scope));
+                let eff = vec![effect("read", Some(&file), None)];
+                (Kind::Read, Action::NotesRead { file, scope }, summary, eff)
+            }
+            ToolCall::NotesWrite {
+                path,
+                content,
+                append,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let scope = c.scope_root;
+                let file = self.notes_file(&scope);
+                let exists = fs::symlink_metadata(&file).is_ok();
+                let summary = format!(
+                    "{} the notes kept for {}",
+                    if *append { "Add to" } else { "Replace" },
+                    display(&scope)
+                );
+                let old = if exists {
+                    read_text(&file).map_err(|e| (summary.clone(), e))?
+                } else {
+                    String::new()
+                };
+                let new = if *append {
+                    let sep = if old.is_empty() || old.ends_with('\n') {
+                        ""
+                    } else {
+                        "\n"
+                    };
+                    format!("{old}{sep}{content}")
+                } else {
+                    content.clone()
+                };
+                if new.len() > tools::NOTES_MAX {
+                    return Err((
+                        summary,
+                        format!(
+                            "The notes would grow to {} bytes, and they hold at most {}. Replace them with a shorter text instead.",
+                            thousands(new.len() as u64),
+                            thousands(tools::NOTES_MAX as u64)
+                        ),
+                    ));
+                }
+                let (kind, op) = if exists {
+                    (Kind::Overwrite, "overwrite")
+                } else {
+                    (Kind::Write, "write")
+                };
+                let eff = vec![effect(op, None, Some(&file))];
+                (
+                    kind,
+                    Action::Write {
+                        path: file,
+                        content: new,
+                        replace: exists,
                     },
                     summary,
                     eff,
@@ -1358,6 +1491,10 @@ impl Inner {
             if fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()));
         let auto_run = self.auto_run_of(&action);
         let (mut verdict, mut reason) = decide(kind, &req.tool, state, tainted, moves_folder);
+        if req.tool == "notes.write" {
+            verdict = Verdict::NeedsApproval;
+            reason = "Notes go into every later chat about this folder, so a change to them needs your approval every time, in every approval mode but Bypass.".into();
+        }
         if req.tool == "git.commit" {
             verdict = Verdict::NeedsApproval;
             reason = "A commit needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
@@ -1422,7 +1559,7 @@ impl Inner {
                 contents: None,
                 tainted,
                 moves_folder,
-                always_asks: req.tool == "git.commit",
+                always_asks: req.tool == "git.commit" || req.tool == "notes.write",
                 auto_run,
                 content,
                 command,
@@ -1478,6 +1615,15 @@ impl Inner {
             res,
             scope_root,
         })
+    }
+
+    /// Where the notes of the granted folder `scope` are kept: in the data
+    /// folder, named after a hash of the folder's path.
+    pub(crate) fn notes_file(&self, scope: &Path) -> PathBuf {
+        let key = crate::hash::hash_bytes(paths::display_full(scope).to_lowercase().as_bytes());
+        self.data_dir
+            .join("notes")
+            .join(format!("{}.md", &key[..16]))
     }
 
     fn scope_list(&self) -> String {
@@ -2242,7 +2388,10 @@ pub(crate) fn made_entries(a: &Action) -> Vec<PathBuf> {
             v.push(path.clone());
             v
         }
-        Action::Copy { to, .. } | Action::Move { to, .. } => vec![to.clone()],
+        Action::Copy { to, .. }
+        | Action::Move { to, .. }
+        | Action::Zip { to, .. }
+        | Action::Unzip { to, .. } => vec![to.clone()],
         _ => Vec::new(),
     }
 }
@@ -2341,6 +2490,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         | Action::Search { path, .. }
         | Action::Tree { path, .. }
         | Action::ReadTail { path, .. }
+        | Action::NotesRead { file: path, .. }
         | Action::ReadHex { path, .. }
         | Action::Count { path, .. }
         | Action::Hash { path, .. }
@@ -2352,6 +2502,12 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         }
         Action::Run { cwd, .. } => vec![cwd.clone()],
         Action::ReadMany { paths, .. } => paths.clone(),
+        Action::Zip { sources, to } => {
+            let mut v = sources.clone();
+            v.push(to.clone());
+            v
+        }
+        Action::Unzip { zip, to } => vec![zip.clone(), to.clone()],
         Action::Diff { path, other, .. } => {
             let mut v = vec![path.clone()];
             v.extend(other.clone());

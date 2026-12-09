@@ -39,6 +39,7 @@ impl Fail {
 
 type OpResult = Result<(String, Option<u32>), Fail>;
 
+mod archive;
 mod gitops;
 mod reads;
 
@@ -396,6 +397,11 @@ impl Inner {
             Action::Rewrite { files } => self.op_rewrite(task, r, summary, &files),
             Action::ReadMany { paths, max_bytes } => {
                 Ok((self.op_read_many(task, &paths, max_bytes), None))
+            }
+            Action::Zip { sources, to } => self.op_zip(task, r, summary, &sources, &to),
+            Action::Unzip { zip, to } => self.op_unzip(task, r, summary, &zip, &to),
+            Action::NotesRead { file, scope } => {
+                self.op_notes_read(task, &file, &scope).map(|b| (b, None))
             }
             Action::ReadTail { path, lines } => {
                 self.op_read_tail(task, &path, lines).map(|b| (b, None))
@@ -1052,6 +1058,12 @@ impl Inner {
         rec: &OpRecord,
         progress: Option<&Progress>,
     ) -> Result<(i64, u32), Fail> {
+        let chat = self
+            .chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(task)
+            .cloned();
         let res = self
             .db
             .insert_pending(NewRow {
@@ -1062,6 +1074,7 @@ impl Inner {
                 record: rec,
                 progress,
                 allowed_by: self.allowing.as_ref(),
+                chat: chat.as_ref(),
             })
             .map_err(|e| {
                 Fail::new(format!(

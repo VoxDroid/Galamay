@@ -82,6 +82,49 @@ pub(crate) const OLD_RECORD_WARNING: &str = "The extension was paired with an ea
 struct Record {
     origin: String,
     link_key: [u8; 32],
+    details: Details,
+}
+
+/// Most characters of the name the user gives a pairing.
+pub const PAIRING_NAME_MAX_CHARS: usize = 40;
+
+/// What is shown about the paired extension, kept with the pairing record
+/// in the data folder. Never used to decide anything.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingDetails {
+    /// The paired extension's origin.
+    #[serde(default)]
+    pub origin: String,
+    /// The name the user gave this pairing, at most 40 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The browser, as the extension last said in `hello`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<galamay_protocol::wire::ClientInfo>,
+    /// The extension's version at its last session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext_version: Option<String>,
+    /// When it paired, in milliseconds since 1970; 0 for a pairing made
+    /// before this was recorded.
+    #[serde(default)]
+    pub paired_at: i64,
+    /// When its last session opened, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_connected_at: Option<i64>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Details {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client: Option<galamay_protocol::wire::ClientInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ext_version: Option<String>,
+    #[serde(default)]
+    paired_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_connected_at: Option<i64>,
 }
 
 impl std::fmt::Debug for Record {
@@ -98,6 +141,9 @@ struct RecordFile {
     version: u32,
     origin: String,
     link_key: String,
+    /// Added to version 3; a record without it reads with none.
+    #[serde(default)]
+    details: Details,
 }
 
 #[derive(Deserialize)]
@@ -555,6 +601,10 @@ impl Pairing {
             record: Record {
                 origin: origin.to_owned(),
                 link_key,
+                details: Details {
+                    paired_at: crate::taskstore::now_ms(),
+                    ..Details::default()
+                },
             },
             until: now.saturating_add(PAIRING_PENDING_TTL),
         });
@@ -723,6 +773,57 @@ impl Pairing {
         self.record.as_ref().map(|r| r.origin.as_str())
     }
 
+    /// What is shown about the pairing, if there is one.
+    pub(crate) fn details(&self) -> Option<PairingDetails> {
+        self.record.as_ref().map(|r| PairingDetails {
+            origin: r.origin.clone(),
+            name: r.details.name.clone(),
+            client: r.details.client.clone(),
+            ext_version: r.details.ext_version.clone(),
+            paired_at: r.details.paired_at,
+            last_connected_at: r.details.last_connected_at,
+        })
+    }
+
+    /// A session opened: records the browser it named and the time.
+    pub(crate) fn note_session(
+        &mut self,
+        client: Option<galamay_protocol::wire::ClientInfo>,
+        ext_version: &str,
+        at_ms: i64,
+    ) -> Result<(), EngineError> {
+        let Some(r) = self.record.as_mut() else {
+            return Ok(());
+        };
+        if client.is_some() {
+            r.details.client = client;
+        }
+        r.details.ext_version = Some(ext_version.chars().take(64).collect());
+        r.details.last_connected_at = Some(at_ms);
+        let r = r.clone();
+        write_record(&self.path, &r)
+    }
+
+    /// Gives the pairing a name, or takes it away with `None` or blank
+    /// text. Returns whether there is a pairing.
+    pub(crate) fn rename(&mut self, name: Option<&str>) -> Result<bool, EngineError> {
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        if let Some(n) = name {
+            if n.chars().count() > PAIRING_NAME_MAX_CHARS || n.chars().any(char::is_control) {
+                return Err(EngineError::Refused(format!(
+                    "a pairing's name is at most {PAIRING_NAME_MAX_CHARS} characters without control characters"
+                )));
+            }
+        }
+        let Some(r) = self.record.as_mut() else {
+            return Ok(false);
+        };
+        r.details.name = name.map(str::to_owned);
+        let r = r.clone();
+        write_record(&self.path, &r)?;
+        Ok(true)
+    }
+
     /// Forgets the pairing. Returns whether there was one.
     pub(crate) fn unpair(&mut self) -> Result<bool, EngineError> {
         let was = self.record.take().is_some();
@@ -757,6 +858,7 @@ fn parse_record(bytes: &[u8]) -> Loaded {
         Some(link_key) => Loaded::Record(Record {
             origin: f.origin,
             link_key,
+            details: f.details,
         }),
         None => Loaded::Damaged,
     }
@@ -773,6 +875,7 @@ fn write_record(path: &Path, record: &Record) -> Result<(), EngineError> {
         version: RECORD_VERSION,
         origin: record.origin.clone(),
         link_key: hex(&record.link_key),
+        details: record.details.clone(),
     })
     .map_err(|e| EngineError::Io(format!("the pairing record could not be encoded: {e}")))?;
     let tmp = path.with_extension("json.tmp");
@@ -1155,7 +1258,10 @@ mod tests {
         assert_eq!(value["version"], 3);
         assert_eq!(value["origin"], ORIGIN);
         assert_eq!(value["link_key"], hex(&key));
-        assert_eq!(value.as_object().unwrap().len(), 3);
+        // Besides those, only what is shown about the pairing.
+        assert_eq!(value.as_object().unwrap().len(), 4);
+        assert!(value["details"]["paired_at"].as_i64().unwrap() > 0);
+        assert!(value["details"].get("name").is_none());
         // The record survives a reload.
         let (again, w) = Pairing::load(d.path());
         assert!(w.is_none());

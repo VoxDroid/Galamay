@@ -63,12 +63,16 @@ pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
 #[allow(deprecated)]
 pub use pairing::PAIRING_MAX_WRONG;
-pub use pairing::{PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS, PAIRING_PENDING_TTL};
+pub use pairing::{
+    PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS, PAIRING_NAME_MAX_CHARS,
+    PAIRING_PENDING_TTL, PairingDetails,
+};
 pub use procs::{
     DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
+pub use todo::{TodoItem, TodoList};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].
@@ -80,8 +84,9 @@ pub use galamay_node::{
 /// Re-exports of the wire types that appear in the API: approvals and their
 /// decisions, the approval mode, cards and task states.
 pub use galamay_protocol::wire::{
-    ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, DecidedCall, DetailKind,
-    Effect, EffectOp, FolderContents, PathStyle, Remember, Risk, TabId, TaskState,
+    ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, ChatLabel, ClientInfo,
+    DecidedCall, DetailKind, Effect, EffectOp, FolderContents, PathStyle, Remember, Risk, TabId,
+    TaskState,
 };
 
 // The node sizes every result body to the length at which section 5 cuts a

@@ -53,6 +53,9 @@ pub struct TaskRecord {
     pub started_at: i64,
     /// When the state was recorded, in milliseconds since 1970.
     pub at: i64,
+    /// The chat it came from, with the title when last recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<galamay_protocol::wire::ChatLabel>,
 }
 
 impl TaskRecord {
@@ -83,6 +86,9 @@ pub struct TaskSummary {
     /// The chat tab, when the task record has the task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab: Option<TabId>,
+    /// The chat it came from (site and title), when the task record knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<galamay_protocol::wire::ChatLabel>,
     /// When the task started, in milliseconds since 1970.
     pub started_at: i64,
     /// When the state was last recorded, in milliseconds since 1970.
@@ -108,6 +114,7 @@ pub(crate) fn summaries(
                 state: Some(r.state),
                 reason: r.reason,
                 tab: Some(r.tab),
+                chat: r.chat,
                 started_at: r.started_at,
                 updated_at: Some(r.at),
                 journal: None,
@@ -127,6 +134,7 @@ pub(crate) fn summaries(
                         state: None,
                         reason: None,
                         tab: None,
+                        chat: None,
                         started_at: created_ms,
                         updated_at: None,
                         journal: Some(info),
@@ -249,9 +257,13 @@ impl TaskStore {
         goal: &str,
         state: TaskState,
         reason: Option<&str>,
+        chat: Option<&galamay_protocol::wire::ChatLabel>,
     ) -> Option<String> {
         let at = now_ms();
         let started_at = self.records.get(task).map_or(at, |r| r.started_at);
+        let chat = chat
+            .cloned()
+            .or_else(|| self.records.get(task).and_then(|r| r.chat.clone()));
         let r = TaskRecord {
             task: task.to_owned(),
             tab,
@@ -260,6 +272,7 @@ impl TaskStore {
             reason: reason.map(str::to_owned),
             started_at,
             at,
+            chat,
         };
         let line = serde_json::to_vec(&r).ok();
         self.records.insert(task.to_owned(), r);
@@ -316,6 +329,7 @@ impl TaskStore {
                 &r.goal,
                 TaskState::Stopped,
                 Some(CLOSED_REASON),
+                None,
             );
         }
         if let Some(f) = self.file.as_mut() {
@@ -340,12 +354,12 @@ mod tests {
         let (mut s, w) = TaskStore::open(d.path());
         assert!(w.is_empty());
         assert!(
-            s.record("t1", 1, "sort", TaskState::Running, None)
+            s.record("t1", 1, "sort", TaskState::Running, None, None)
                 .is_none()
         );
-        s.record("t1", 1, "sort", TaskState::Done, None);
-        s.record("t2", 2, "clean", TaskState::Running, None);
-        s.record("t2", 2, "clean", TaskState::WaitingApproval, None);
+        s.record("t1", 1, "sort", TaskState::Done, None, None);
+        s.record("t2", 2, "clean", TaskState::Running, None, None);
+        s.record("t2", 2, "clean", TaskState::WaitingApproval, None, None);
         drop(s);
         let (s, w) = TaskStore::open(d.path());
         assert!(w.is_empty());
@@ -367,7 +381,7 @@ mod tests {
     fn an_orderly_stop_records_open_tasks_as_stopped() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, _) = TaskStore::open(d.path());
-        s.record("t1", 1, "g", TaskState::Paused, Some("why"));
+        s.record("t1", 1, "g", TaskState::Paused, Some("why"), None);
         s.close_open();
         drop(s);
         let (s, _) = TaskStore::open(d.path());
@@ -387,6 +401,7 @@ mod tests {
             reason: None,
             started_at: 1,
             at: 2,
+            chat: None,
         })
         .unwrap();
         fs::write(
@@ -412,6 +427,7 @@ mod tests {
                 reason: None,
                 started_at: i as i64,
                 at: i as i64,
+                chat: None,
             };
             body.push_str(&serde_json::to_string(&r).unwrap());
             body.push('\n');

@@ -106,6 +106,9 @@ pub(crate) struct Inner {
     pub opts: NodeOptions,
     /// Who let the call now running go ahead, for its journal row.
     pub allowing: Option<AllowedBy>,
+    /// The chat of each task, as the engine last told it, for its journal
+    /// rows.
+    pub chats: ChatMap,
     /// Commands journaled by the `execute` now running, for the engine.
     pub run_starts: Vec<crate::types::RunStart>,
     /// The tools of connected servers the engine registered.
@@ -217,7 +220,13 @@ impl Inner {
 /// can be shared between threads.
 pub struct Node {
     inner: Mutex<Inner>,
+    /// The chat of each task, shared with `Inner` and locked only briefly,
+    /// so the engine can set it while a long change holds the node.
+    chats: ChatMap,
 }
+
+/// The chat of each task, as the engine last told it.
+pub(crate) type ChatMap = std::sync::Arc<Mutex<HashMap<String, galamay_protocol::wire::ChatLabel>>>;
 
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -257,7 +266,7 @@ impl Node {
         }
         let trash = data.join("trash");
         let blobs = data.join("blobs");
-        for d in [&trash, &blobs] {
+        for d in [&trash, &blobs, &data.join("notes")] {
             fs::create_dir_all(d).map_err(|e| data_err(d, &e))?;
         }
         let db = Db::open(&data.join("journal.db"), &display(&data))?;
@@ -273,6 +282,7 @@ impl Node {
             previews: HashMap::new(),
             opts,
             allowing: None,
+            chats: ChatMap::default(),
             run_starts: Vec::new(),
             external: Vec::new(),
             external_starts: Vec::new(),
@@ -282,6 +292,7 @@ impl Node {
         let report = inner.recover()?;
         Ok((
             Node {
+                chats: inner.chats.clone(),
                 inner: Mutex::new(inner),
             },
             report,
@@ -832,6 +843,25 @@ impl Node {
         self.lock()?.undo(task, step)
     }
 
+    /// Which chat `task` belongs to, for the journal rows it writes from
+    /// now on (the title is the one at the time of each row). Kept for at
+    /// most 1,000 tasks.
+    pub fn set_task_chat(
+        &self,
+        task: &str,
+        chat: galamay_protocol::wire::ChatLabel,
+    ) -> Result<(), NodeError> {
+        let mut chats = self
+            .chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if chats.len() >= 1_000 && !chats.contains_key(task) {
+            chats.clear();
+        }
+        chats.insert(task.to_string(), chat);
+        Ok(())
+    }
+
     /// Every task the journal knows, newest first.
     pub fn tasks(&self) -> Result<Vec<TaskInfo>, NodeError> {
         self.lock()?.db.tasks()
@@ -861,6 +891,7 @@ impl Node {
                     .collect(),
                 note: r.note,
                 allowed_by: r.allowed_by,
+                chat: r.chat,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
             })
