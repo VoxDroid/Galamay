@@ -178,6 +178,11 @@ test.describe('a long task', () => {
       engine.send({ type: 'cards', tab, task, cards: [card(task, i, 'done')] });
       if (i % 500 === 0) {
         await expect(panel.getByTestId('card').last()).toHaveAttribute('data-card-id', `${task}:${i}:c${i}`, { timeout: 30_000 });
+        // The panel is told every 100 ms, the state is saved every 250 ms: measure once the save has this step.
+        const id = `${task}:${i}:c${i}`;
+        await expect
+          .poll(() => sw.evaluate(async (want) => JSON.stringify(await chrome.storage.session.get(null)).includes(`"${want}"`), id), { timeout: 10_000 })
+          .toBe(true);
         const storedBytes = await sw.evaluate(() => chrome.storage.session.getBytesInUse(null));
         sizes.push({
           steps: i,

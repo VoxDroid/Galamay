@@ -5,12 +5,14 @@
   // characters, and only past that cut in the middle so both the start and
   // the file name stay in view. The whole path stays in the document; "Show
   // all" puts the middle back on screen, wrapped. One rule for every path,
-  // with no length chosen where it is used.
+  // with no length chosen where it is used. With `copy` (the button's name
+  // for screen readers), a Copy button copies the whole path as shown whole.
+  import CopyButton from './CopyButton.svelte';
   import Pieces from './Pieces.svelte';
-  import { PATH_SHOWN_WHOLE, charCount, displayPath } from '../lib/visible.ts';
+  import { PATH_SHOWN_WHOLE, charCount, displayPath, displayPathText } from '../lib/visible.ts';
   import { plural } from '../lib/text.ts';
 
-  let { value, testid }: { value: string; testid?: string | undefined } = $props();
+  let { value, testid, copy }: { value: string; testid?: string | undefined; copy?: string | undefined } = $props();
 
   let whole = $state(false);
   const shown = $derived(displayPath(value, PATH_SHOWN_WHOLE));
@@ -29,6 +31,7 @@
       {whole ? 'Show less' : `Show all ${plural(charCount(value), 'character', 'characters')}`}
     </button>
   {/if}
+  {#if copy}<CopyButton text={displayPathText(value)} what={copy} testid={testid ? `${testid}-copy` : undefined} />{/if}
 </span>
 
 <style>

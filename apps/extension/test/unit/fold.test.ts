@@ -29,7 +29,7 @@ import { mockProvider } from '../../src/providers/mock.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
 import { UUID, flush, load, start, stop } from './provider-fixtures.ts';
 
-/** An instruction block as the app writes one (crates/galamay-protocol/src/text.rs): a code fence, lists, blank lines. */
+/** An instruction block as the app writes one (crates/galamay-protocol/src/text.rs): a code fence, lists, blank lines, the home folder as ~. */
 const BLOCK = [
   '[galamay instructions]',
   "Galamay is connected to this chat. It runs tools on the user's computer for you: you ask for tool calls in your reply, Galamay runs them, and the results come back as the next message. The user approves every change and can undo it.",
@@ -37,7 +37,7 @@ const BLOCK = [
   'To call tools, write one code block tagged galamay that holds one JSON object, like this:',
   '',
   '```galamay',
-  '{"calls":[{"id":"c1","tool":"fs.list","args":{"path":"C:/Users/me/Downloads"}}]}',
+  '{"calls":[{"id":"c1","tool":"fs.list","args":{"path":"~/Downloads"}}]}',
   '```',
   '',
   '- "calls" holds 1 to 50 calls. They run in order.',
@@ -47,7 +47,7 @@ const BLOCK = [
   '- fs.list(path: path): List a folder.',
   '',
   'Folders you may use:',
-  '- "C:/Users/me/Downloads" (read and write)',
+  '- "~/Downloads" (read and write)',
   'Paths outside these folders are blocked.',
   '',
   'Rules:',
@@ -508,6 +508,8 @@ describe('what a message is', () => {
     expect(classify('[galamay instructions] never closed')).toBeNull();
     // White space is the site's: lines drawn without breaks read the same.
     expect(classify(RESULTS.replace(/\n/g, ''))).toBe('results');
+    // Result bodies write the home folder as ~; nothing in the reading depends on a path.
+    expect(classify(RESULTS.replace('a.png', '~/Downloads/a.png\n~/Documents'))).toBe('results');
   });
 
   it('the lines that hold the block end exactly at its last line, with the blank lines after it', () => {

@@ -4,12 +4,18 @@
  * for the log, never for the user. The app's own `message` is not shown
  * either; the words say what was asked and what came of it.
  */
+import { MODE_WORDS } from './approval-modes.ts';
+import type { ApprovalMode } from './protocol.ts';
 
 /** The requests of a task that the app can answer with an error. */
 export type TaskRequest = 'decision' | 'stop' | 'undo';
 
-/** `not_waiting`: the answer came too late, most often because the app decided first. Not a failure. */
-export const NOT_WAITING_WORDS = 'This was already answered, perhaps in the Galamay app. Nothing was changed.';
+/**
+ * `not_waiting`: the answer came too late, because the call was decided
+ * first, in the Galamay app or by its approval mode. Not a failure. The call
+ * may run (the mode allowed it), so it does not say that nothing changed.
+ */
+export const NOT_WAITING_WORDS = 'This was already answered, in the Galamay app or by its approval mode. Your answer changed nothing.';
 
 /** `preview_mismatch`: the request changed after the user saw it. */
 export const PREVIEW_CHANGED_WORDS = 'The request changed after you saw it, so nothing was approved or denied. Read it again and answer.';
@@ -39,6 +45,24 @@ export function sendBlockedWords(reason: 'not_inserted' | 'pasted_as_attachment'
 
 /** Added when an answer went to the app in two parts and the app refused only this part. */
 export const PART_REFUSED_WORDS = 'This is about the changes that ask again. Your answer to the others was sent.';
+
+
+/**
+ * The words for an error that answers a change of the approval mode asked
+ * in the side panel. `mode_refused`: the mode asked for is above the one in
+ * force (it was raised in the app meanwhile); nothing changed.
+ */
+export function modeErrorWords(code: string, inForce: ApprovalMode | null): string {
+  const still = inForce === null ? 'The mode did not change.' : `The mode is still ${MODE_WORDS[inForce].name}.`;
+  switch (code) {
+    case 'mode_refused':
+      return `Only the Galamay app can turn on a mode that asks less. ${still}`;
+    case 'busy':
+      return `The Galamay app was busy and did not change the approval mode. ${still} Try again in a moment.`;
+    default:
+      return `The Galamay app could not change the approval mode. ${still}`;
+  }
+}
 
 /** The words for an error that answers `what` of a task. */
 export function taskErrorWords(what: TaskRequest, code: string): string {

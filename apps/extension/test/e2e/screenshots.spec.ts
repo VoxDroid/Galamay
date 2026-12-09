@@ -11,7 +11,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CDPSession, Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, pageUrl, userSends, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, pageUrl, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL, readChanges } from './fixtures.ts';
 import { RUN_ROOT } from '../run-root.ts';
 
 const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'screenshots');
@@ -242,6 +242,7 @@ test.describe('screenshots', () => {
     await shoot(panel, '13-panel-done');
 
     await panel.getByTestId('undo').click();
+    await panel.getByTestId('undo-confirm-yes').click();
     const undo = await engine.waitFor('undo');
     await expect(panel.getByTestId('undo-report')).toBeVisible();
     await shoot(panel, '14-panel-undoing');
@@ -365,6 +366,7 @@ test.describe('screenshots', () => {
     engine.send({ type: 'approval', tab, task: 'f1', calls: [{ call_id: 'c5', tool: 'fs.write', summary: `Create ${R}/Documents/plan.txt`, risk: 'write', reversible: true, reason: 'Creating files needs your approval until you allow it for this task.', effects: [{ op: 'write', path: `${R}/Documents/plan.txt` }] }] });
     await expect(panel.getByTestId('approval-call')).toHaveCount(1);
     engine.changePreview('f1', 'c5');
+    await readChanges(panel);
     await panel.getByTestId('allow-call').click();
     await expect(panel.getByTestId('task-error')).toHaveAttribute('data-code', 'preview_mismatch');
     engine.send({ type: 'approval', tab, task: 'f1', calls: [{ call_id: 'c5', tool: 'fs.write', summary: `Create ${R}/Documents/plan-2026.txt`, risk: 'write', reversible: true, reason: 'Creating files needs your approval until you allow it for this task.', effects: [{ op: 'write', path: `${R}/Documents/plan-2026.txt` }] }] });
@@ -423,7 +425,7 @@ test.describe('screenshots', () => {
     }
   });
 
-  test('Galamay\'s text collapsed in the chat, on a light and a dark chat page', async ({ context, extensionId, engine }) => {
+  test('Galamay\'s text and the AI\'s request collapsed in the chat, with the Galamay mark, on a light and a dark chat page', async ({ context, extensionId, engine }) => {
     engine.autoInstructions = INSTRUCTIONS;
     await pair(context, extensionId, engine);
     const results = [
@@ -439,13 +441,17 @@ test.describe('screenshots', () => {
     for (const pageTheme of ['light', 'dark'] as const) {
       const { page, tab } = await openChat(context, engine, `${MOCK_URL}?lines=1${pageTheme === 'dark' ? '&page=dark' : ''}`);
       await page.setViewportSize({ width: 900, height: 560 });
-      await page.evaluate((r) => (window as unknown as Mock).mockChat.enqueue(r), { text: 'I will list the folder first.', chunks: 1 });
+      const request = galamayBlock([{ id: 'c1', tool: 'fs.list', args: { path: 'C:/Users/me/Downloads' } }]);
+      await page.evaluate((r) => (window as unknown as Mock).mockChat.enqueue(r), { text: `I will list the folder first.\n\n${request}`, chunks: 1 });
       await userSends(page, 'Sort the photos in my Downloads folder');
       await engine.waitFor('assistant_done', (m) => m.tab === tab);
       const id = engine.send({ type: 'send_text', tab, task: `fold-${pageTheme}`, seq: 1, text: results });
       await engine.waitFor('delivery', (m) => m.re === id);
       const log = page.locator('#messages');
-      await expect(log.locator('[data-galamay-fold="closed"]')).toHaveCount(1);
+      // The results message and the request block in the reply.
+      await expect(log.locator('[data-galamay-fold="closed"]')).toHaveCount(2);
+      // The mark is a fixed box, so nothing moves when it loads; this only lets it show in the picture.
+      await page.waitForTimeout(300);
       for (const colorScheme of SCHEMES) {
         await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
         await page.evaluate(() => document.fonts.ready.then(() => undefined));

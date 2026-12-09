@@ -1,72 +1,139 @@
 <script lang="ts">
-  // The switches at the top of the side panel: Galamay on or off in this
-  // browser, on or off on the site of the tab shown, and whether Galamay's
-  // own text in the chat is collapsed into a chip. Kept by the
-  // background with the send records, so they outlive a browser restart, and
-  // applied at once to every open chat page.
-  import type { Settings, TaskView } from '../../shared/internal.ts';
+  // The block at the top of the side panel: how Galamay works in this
+  // browser (every chat, only the chats the user chooses, or off), on or off
+  // on the site of the tab shown, using it in the chat shown, and whether
+  // Galamay's own text in the chat is collapsed into a chip. The settings are
+  // kept by the background with the send records, so they outlive a browser
+  // restart, and applied at once to every open chat page.
+  // The app's approval mode follows this block (ApprovalModeRow.svelte).
+  import type { Mode, Settings, TaskView } from '../../shared/internal.ts';
   import Alert from './Alert.svelte';
 
   let {
     settings,
     site,
+    chat,
     task,
+    onmode,
     onswitch,
+    onuse,
     oncollapse,
+    onagain,
   }: {
     settings: Settings;
     /** The supported site of the tab shown, if any. */
     site: { id: string; name: string } | null;
+    /** The chat page of the tab shown, when it is one Galamay can work in, and whether Galamay is used in it. */
+    chat: { inUse: boolean } | null;
     /** The latest task of the tab shown. */
     task: TaskView | null;
-    onswitch: (on: boolean, provider?: string) => void;
+    onmode: (mode: Mode) => void;
+    onswitch: (on: boolean, provider: string) => void;
+    onuse: (on: boolean) => void;
     oncollapse: (on: boolean) => void;
+    /** Puts Galamay's instructions in front of the next message in this chat once more. */
+    onagain: () => void;
   } = $props();
 
+  const MODE_WORDS: ReadonlyArray<{ mode: Mode; words: string }> = [
+    { mode: 'every', words: 'Every chat' },
+    { mode: 'ask', words: 'Only when I ask' },
+    { mode: 'off', words: 'Off' },
+  ];
+
   const siteOn = $derived(site === null || !settings.offSites.includes(site.id));
-  const here = $derived(settings.on && siteOn);
+  const asking = $derived(settings.mode === 'ask' && siteOn);
+  const here = $derived(siteOn && (settings.mode === 'every' || (settings.mode === 'ask' && chat?.inUse === true)));
   /** A task of this tab that still waits for something from the chat page. */
   const held = $derived(task !== null && task.gone !== true && (task.state === 'running' || task.state === 'waiting_approval' || task.state === 'paused'));
+  /** "Send Galamay's instructions again" was pressed for the chat shown. */
+  let againAsked = $state(false);
+  $effect(() => {
+    // Galamay no longer works here: the note was about something else. (Another tab shown makes a new block.)
+    if (chat === null || !here) againAsked = false;
+  });
 </script>
 
-<section class="switches" data-testid="switches" data-on={settings.on} aria-label="Galamay on or off">
-  <label class="switch">
-    <input
-      type="checkbox"
-      role="switch"
-      checked={settings.on}
-      data-testid="switch-on"
-      onchange={(e) => onswitch(e.currentTarget.checked)}
-    />
-    <span class="strong">{settings.on ? 'Galamay is on' : 'Galamay is off'}</span>
-  </label>
-  {#if !settings.on}
+<section class="switches" data-testid="switches" data-mode={settings.mode} aria-label="How Galamay works">
+  <fieldset class="modes">
+    <legend class="strong">Galamay works in</legend>
+    <div class="options">
+      {#each MODE_WORDS as m (m.mode)}
+        <label class="option" class:chosen={settings.mode === m.mode}>
+          <input
+            type="radio"
+            name="galamay-mode"
+            value={m.mode}
+            checked={settings.mode === m.mode}
+            data-testid="mode-{m.mode}"
+            onchange={() => onmode(m.mode)}
+          />
+          <span>{m.words}</span>
+        </label>
+      {/each}
+    </div>
+  </fieldset>
+  {#if settings.mode === 'off'}
     <p class="sm muted" data-testid="off-note">
       Galamay leaves every chat page alone: nothing is added to your messages, nothing is typed and nothing is read. The link to the app stays.
     </p>
-  {:else if site !== null}
+  {:else if settings.mode === 'ask'}
+    <p class="sm muted" data-testid="ask-note">
+      Galamay works only in the chats you choose here. In any other chat nothing is added to your messages, nothing is typed and nothing is read.
+    </p>
+  {/if}
+  {#if settings.mode !== 'off' && site !== null}
     <label class="switch sm">
-      <input
-        type="checkbox"
-        role="switch"
-        checked={siteOn}
-        data-testid="switch-site"
-        onchange={(e) => onswitch(e.currentTarget.checked, site.id)}
-      />
+      <input type="checkbox" role="switch" checked={siteOn} data-testid="switch-site" onchange={(e) => onswitch(e.currentTarget.checked, site.id)} />
       <span>On {site.name}</span>
     </label>
     {#if !siteOn}
-      <p class="sm muted" data-testid="off-note">Galamay leaves {site.name} alone and works on the other chat sites.</p>
+      <p class="sm muted" data-testid="site-off-note">Galamay leaves {site.name} alone and works on the other chat sites.</p>
     {/if}
   {/if}
-  {#if settings.on}
+  {#if asking && chat !== null}
+    {#if chat.inUse}
+      <div class="use" data-testid="in-use">
+        <p class="sm"><span class="strong">Galamay is used in this chat.</span></p>
+        <button type="button" class="btn btn-outline" data-testid="stop-chat" onclick={() => onuse(false)}>Stop using Galamay in this chat</button>
+      </div>
+    {:else}
+      <div class="use" data-testid="not-in-use">
+        <button type="button" class="btn btn-accent" data-testid="use-chat" onclick={() => onuse(true)}>Use Galamay in this chat</button>
+        <p class="sm muted">Galamay's instructions go in front of your next message here, once.</p>
+      </div>
+    {/if}
+  {/if}
+  {#if here && chat !== null}
+    <div class="again">
+      <button
+        type="button"
+        class="text-btn sm"
+        data-testid="instructions-again"
+        onclick={() => {
+          onagain();
+          againAsked = true;
+        }}>Send Galamay's instructions again</button
+      >
+      {#if againAsked}
+        <p class="sm muted" data-testid="instructions-again-note" role="status">
+          Galamay's instructions go in front of your next message in this chat, once more. Use this when the AI seems to have lost them.
+        </p>
+      {/if}
+    </div>
+  {/if}
+  {#if settings.mode !== 'off'}
     <label class="switch sm">
       <input type="checkbox" checked={settings.collapse} data-testid="switch-collapse" onchange={(e) => oncollapse(e.currentTarget.checked)} />
-      <span>Collapse Galamay's text in the chat (instructions and results show as one line with Show)</span>
+      <span>Collapse Galamay's text in the chat (instructions, results and the AI's requests show as one line with Show)</span>
     </label>
   {/if}
   {#if !here && held}
-    <Alert kind="note" text="Galamay is switched off in the browser. Switch it on to let the task go on." testid="switched-off-task" />
+    {#if settings.mode === 'ask' && siteOn}
+      <Alert kind="note" text="Galamay is not in use in this chat. Choose Use Galamay in this chat to let the task go on." testid="switched-off-task" />
+    {:else}
+      <Alert kind="note" text="Galamay is switched off in the browser. Switch it on to let the task go on." testid="switched-off-task" />
+    {/if}
   {/if}
 </section>
 
@@ -76,10 +143,57 @@
     gap: var(--gm-space-2);
   }
 
+  .again {
+    display: grid;
+    gap: var(--gm-space-1);
+    justify-items: start;
+  }
+
+  .modes {
+    display: grid;
+    gap: var(--gm-space-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .modes legend {
+    padding: 0;
+    margin-bottom: var(--gm-space-2);
+  }
+
+  .options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-2);
+  }
+
+  .option {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gm-space-2);
+    padding: var(--gm-space-1) var(--gm-space-3);
+    border: var(--gm-border-hair) solid var(--gm-line);
+    border-radius: var(--gm-radius-md);
+    cursor: pointer;
+  }
+
+  .option.chosen {
+    border-color: var(--gm-keyline);
+    background: var(--gm-surface);
+  }
+
   .switch {
     display: flex;
     align-items: flex-start;
     gap: var(--gm-space-3);
     cursor: pointer;
+  }
+
+  .use {
+    display: grid;
+    gap: var(--gm-space-2);
+    justify-items: start;
   }
 </style>

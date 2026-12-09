@@ -1,0 +1,74 @@
+/**
+ * Mistral Le Chat (https://chat.mistral.ai), from the page as recorded on
+ * 2026-12-09 (a free account, one new chat, four messages, and a third look
+ * at the new-chat page). The site was renamed and reworked shortly before
+ * ("Vibe", with "Work" and "Code"): what no recording showed is marked
+ * "unconfirmed" here and in docs/providers.md.
+ *
+ * - The chat now lives under `/work`: `/chat` redirects there, and a chat's
+ *   address is `/work/<uuid>` about 0.7 s after the first send. Older
+ *   `/chat/<uuid>` links were not opened and are left off.
+ * - The composer is a ProseMirror editor inside `[data-composer-editor]`.
+ *   Sent user messages are ProseMirror elements too (read-only), so the
+ *   composer is always found through that wrapper. The browser's text
+ *   insertion takes 12,000 characters as text; a paste of 1,000 characters
+ *   or more becomes a pasted-text pill, so a paste is tried only up to the
+ *   500 characters seen to stay text. Enter sends.
+ * - The send button is the last submit button of the form (an empty one
+ *   sits before the editor); it is disabled with an empty composer. While a
+ *   reply is written, "Stop generation" takes its place.
+ * - Each turn is `[data-message-author-role]` with `data-message-id`; a new
+ *   reply's id starts with "assistant" for about a second, which is not its
+ *   real id. A reply may start with a collapsed reasoning section; only the
+ *   answer part (`[data-message-part-type="answer"]`) is read.
+ * - A reply has no finished marker of its own: it ends when Stop is gone and
+ *   the answer has not changed for 1 s. The last words can land just as Stop
+ *   goes; the "Was this helpful?" strip that comes and goes after it is
+ *   outside the answer.
+ * - A code block keeps its tag in its header ("text" for none); the code is
+ *   `pre > code`, one line element per line.
+ * - The Knowledge opt-in banner above the composer is not a state and is
+ *   never clicked. Signed-out, bot-check and limit pages were not seen.
+ * - Labels are in English where no other mark exists (Stop generation).
+ */
+import type { ProviderSpec } from './spec.ts';
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const FORM = 'form:has([data-composer-editor])';
+
+export const mistralProvider: ProviderSpec = {
+  id: 'mistral',
+  name: 'Mistral Le Chat',
+  matches: ['https://chat.mistral.ai/*'],
+  origins: ['https://chat.mistral.ai'],
+  paths: `^/work(?:/${UUID})?/?$`,
+  chatIdPattern: `^/work/(${UUID})(?:[/?#]|$)`,
+  composer: {
+    selector: '[data-composer-editor] .ProseMirror[contenteditable="true"]',
+    kind: 'contenteditable',
+    insert: [{ via: 'execCommand' }, { via: 'paste', maxChars: 500 }],
+    attachment: '[data-composer-editor] button.pasted-text-node',
+  },
+  // The empty submit button before the editor has no icon.
+  sendButton: `${FORM} button[type="submit"]:has(svg)`,
+  stopButton: `${FORM} button[aria-label="Stop generation"]`,
+  messageList: 'main:has([data-message-author-role])',
+  userMessage: 'div[data-message-author-role="user"]',
+  assistantMessage: 'div[data-message-author-role="assistant"]',
+  messageId: 'data-message-id',
+  messageIdTemporary: '^assistant',
+  // One p per line, as typed (a blank line is an empty p).
+  userText: { selector: '.ProseMirror[contenteditable="false"]', lines: 'p' },
+  fold: { body: '.ProseMirror[contenteditable="false"]', lines: 'p', request: '.markdown-fenced-code-root' },
+  assistantContent: '[data-message-part-type="answer"]',
+  replyIgnore: 'button, [role="img"], [data-message-part-type="reasoning"]',
+  codeBlock: {
+    block: '[data-testid="code-block"]',
+    code: 'pre > code',
+    language: [{ text: '.inline-flex > span', strip: '^text$' }],
+  },
+  states: {},
+  extract: 'markdown',
+  settleMs: 1000,
+  stallMs: 90_000,
+};

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL, readChanges } from './fixtures.ts';
 import type { FakeEngine } from './fake-engine.ts';
 
 type Mock = {
@@ -85,6 +85,7 @@ test.describe('the full loop', () => {
     const box = panel.getByTestId('approval');
     await expect(box).toBeVisible();
     await expect(box.getByTestId('approval-call')).toHaveCount(2);
+    await readChanges(panel);
     await expect(box.getByTestId('approval-effect').first()).toContainText('C:/Users/me/Downloads/a.png');
     const move = box.getByTestId('approval-effect').first();
     await expect(move).toHaveAttribute('data-op', 'move');
@@ -128,6 +129,7 @@ test.describe('the full loop', () => {
     const panel = await openPanel(context, extensionId, tab);
     engine.send({ type: 'task_state', tab, task: 't9', state: 'waiting_approval' });
     approval(engine, tab, 't9');
+    await readChanges(panel);
     // The batch holds a delete: a click is not enough, the button must be held.
     const all = panel.getByTestId('allow-all');
     await expect(all).toHaveAttribute('data-hold', 'true');
@@ -291,7 +293,17 @@ test.describe('the full loop', () => {
     const panel = await openPanel(context, extensionId, tab);
     engine.send({ type: 'cards', tab, task: 't4', cards: [{ id: 'u1', call_id: 'c1', tool: 'fs.move', summary: 'Move 3 files', status: 'done', reversible: true }] });
     engine.send({ type: 'task_state', tab, task: 't4', state: 'done' });
+    const before = engine.mark();
     await panel.getByTestId('undo').click();
+    // An undo cannot be undone: the panel asks first, with Cancel taking the focus.
+    await expect(panel.getByTestId('undo-confirm')).toContainText('Undo the change this task made?');
+    await expect(panel.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await panel.keyboard.press('Escape');
+    await expect(panel.getByTestId('undo-confirm')).toHaveCount(0);
+    await panel.waitForTimeout(300);
+    expect(engine.received.slice(before).filter((m) => m.type === 'undo')).toEqual([]);
+    await panel.getByTestId('undo').click();
+    await panel.getByTestId('undo-confirm-yes').click();
     const undo = await engine.waitFor('undo');
     expect(undo).toMatchObject({ task: 't4' });
     expect(undo.step).toBeUndefined();

@@ -11,7 +11,7 @@
  * ever sent for a request of an earlier session.
  */
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, readChanges } from './fixtures.ts';
 import { FakeEngine, previewOf } from './fake-engine.ts';
 import { GONE_WORDS } from '../../src/shared/internal.ts';
 
@@ -58,6 +58,7 @@ async function waitingTask(engine: FakeEngine, panel: Page, tab: number, task: s
   engine.send({ type: 'approval', tab, task, calls: calls.slice(0, 2), part: 1, parts: 2 });
   engine.send({ type: 'approval', tab, task, calls: calls.slice(2), part: 2, parts: 2 });
   await expect(panel.getByTestId('approval-call')).toHaveCount(3);
+  await readChanges(panel);
   await panel.getByTestId('allow-call').first().click();
   const d = await engine.waitFor('decision', (m) => m.task === task);
   expect(d.calls).toEqual([{ call_id: 'c1', preview: previewOf(task, calls[0] ?? {}) }]);
@@ -236,5 +237,57 @@ test.describe('after the app reconnects', () => {
     await expect(panel.getByTestId('approval')).toHaveCount(0);
     await panel.waitForTimeout(500);
     await expect(panel.getByTestId('task-error')).toHaveCount(0);
+  });
+});
+
+/** Scrolls the panel as a person does, with the wheel, until no call says "Read what will change first". */
+async function scrollToRead(panel: Page): Promise<void> {
+  await panel.mouse.move(180, 120);
+  for (let i = 0; i < 60 && (await panel.getByTestId('locked-hint').count()) + (await panel.getByTestId('locked-hint-all').count()) > 0; i++) {
+    await panel.mouse.wheel(0, 120);
+    await panel.waitForTimeout(150);
+  }
+  await expect(panel.getByTestId('locked-hint')).toHaveCount(0, { timeout: 3_000 });
+}
+
+test.describe('the lock never leaves a request unanswerable', () => {
+  test('a short panel opened after the request came, a request in parts, and the same request sent again after a reconnect', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { tab } = await openChat(context, engine);
+    const calls = ['a', 'b', 'c', 'd', 'e', 'f'].map((n, i) => call(`c${i + 1}`, `${n}.txt`));
+    engine.send({ type: 'task_state', tab, task: 'k1', state: 'waiting_approval' });
+    engine.send({ type: 'approval', tab, task: 'k1', calls: calls.slice(0, 4), part: 1, parts: 2 });
+    // The panel is opened after the request came, and is short: the calls' ends are below it.
+    const panel = await openPanel(context, extensionId, tab);
+    await panel.setViewportSize({ width: 360, height: 300 });
+    await expect(panel.getByTestId('approval-call')).toHaveCount(4);
+    await expect(panel.getByTestId('locked-hint').first()).toBeAttached();
+    await scrollToRead(panel);
+    await expect(panel.getByTestId('allow-call').first()).toBeEnabled();
+
+    // The rest of the request comes: only the new calls are locked, until they are read too.
+    engine.send({ type: 'approval', tab, task: 'k1', calls: calls.slice(4), part: 2, parts: 2 });
+    await expect(panel.getByTestId('approval-call')).toHaveCount(6);
+    await expect(panel.locator('[data-call-id="c5"]').getByTestId('locked-hint')).toBeAttached();
+    await expect(panel.locator('[data-call-id="c1"]').getByTestId('allow-call')).toBeEnabled();
+    await panel.evaluate(() => window.scrollTo(0, 0));
+    await scrollToRead(panel);
+
+    // The connection is lost and comes back; the app sends the same request again, with the same previews.
+    await engine.stop();
+    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'disconnected');
+    const before = engine.mark();
+    await engine.start();
+    await engine.waitSession(before);
+    await expect(panel.getByTestId('approval')).toHaveAttribute('data-checking', 'false');
+    await expect(panel.getByTestId('approval-call')).toHaveCount(6);
+    await panel.evaluate(() => window.scrollTo(0, 0));
+    await scrollToRead(panel);
+    const all = panel.getByTestId('allow-all');
+    await all.scrollIntoViewIfNeeded();
+    await expect(all).toBeEnabled();
+    await all.click();
+    const d = await engine.waitFor('decision', () => true, 10_000, before);
+    expect(d.calls.map((c) => c.call_id)).toEqual(['c1', 'c2', 'c3', 'c4', 'c5', 'c6']);
   });
 });

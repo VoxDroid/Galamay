@@ -963,26 +963,28 @@ describe('after welcome, until synced (section 3)', () => {
     t.link.dispose();
   });
 
-  it('takes only task states, cards and approvals before synced, and one synced per session', async () => {
+  it('takes only the mode, task states, cards and approvals before synced, and one synced per session', async () => {
     const t = setup();
     t.net.engine(47615, { key: t.key, sync: false });
     void t.link.ensureConnected();
     await settle();
     const s = t.net.current();
     if (!s) throw new Error('no socket');
+    // The mode is the first message after welcome (section 3, "After welcome").
+    t.net.reply(s, { type: 'mode', mode: 'auto' });
     t.net.reply(s, { type: 'task_state', tab: 1, task: 't', state: 'waiting_approval' });
     t.net.reply(s, { type: 'cards', tab: 1, task: 't', cards: [] });
     t.net.reply(s, { type: 'send_text', tab: 1, task: 't', seq: 1, text: '[galamay results]\nearly' });
     t.net.reply(s, { type: 'instructions', tab: 1, text: '[galamay instructions]\nearly' });
     t.net.reply(s, { type: 'error', code: 'internal', message: 'early' });
-    expect(t.messages.map((m) => m.type)).toEqual(['task_state', 'cards']);
+    expect(t.messages.map((m) => m.type)).toEqual(['mode', 'task_state', 'cards']);
     expect(t.invalid).toEqual(['send_text before synced', 'instructions before synced', 'error before synced']);
     t.net.reply(s, { type: 'synced', tasks: 1 });
     t.net.reply(s, { type: 'synced', tasks: 1 });
     t.net.reply(s, { type: 'instructions', tab: 1, text: '[galamay instructions]\nnow' });
     expect(t.syncs).toEqual([1]);
     expect(t.invalid.at(-1)).toBe('a second synced in one session');
-    expect(t.messages.map((m) => m.type)).toEqual(['task_state', 'cards', 'instructions']);
+    expect(t.messages.map((m) => m.type)).toEqual(['mode', 'task_state', 'cards', 'instructions']);
     expect(t.link.isReady).toBe(true);
     t.link.dispose();
   });

@@ -77,7 +77,8 @@ export const aiStudioProvider: ProviderSpec = {
   // The sent text drawn as markdown: paragraphs, lists and code boxes are the children of the
   // chunk's root node (recorded for a plain message; the block's code fence was seen live drawn
   // as a code box). A sent block or results message was not recorded.
-  fold: { body: '.turn-content ms-prompt-chunk', lines: ':scope ms-cmark-node.user-chunk > *' },
+  // The request: the whole `ms-code-block` with its expansion header (recorded).
+  fold: { body: '.turn-content ms-prompt-chunk', lines: ':scope ms-cmark-node.user-chunk > *', request: 'ms-code-block' },
   ownTextMatch: 'letters',
   assistantContent: '.turn-content',
   replyDone: '.has-response-feedback',

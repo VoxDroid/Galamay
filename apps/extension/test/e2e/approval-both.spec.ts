@@ -6,7 +6,7 @@
  * is told as a plain note that goes once the task moves on.
  */
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, readChanges } from './fixtures.ts';
 import type { FakeEngine } from './fake-engine.ts';
 import { NOT_WAITING_WORDS } from '../../src/shared/app-error-words.ts';
 
@@ -28,6 +28,7 @@ async function waiting(engine: FakeEngine, panel: Page, tab: number, task: strin
   engine.send({ type: 'approval', tab, task, calls: CALLS });
   await expect(panel.getByTestId('approval-call')).toHaveCount(3);
   await expect(panel.getByTestId('allow-all')).toHaveText(/Allow all 3 changes/);
+  await readChanges(panel);
 }
 
 const offered = (panel: Page): Promise<string[]> =>

@@ -1,8 +1,9 @@
 /*
- * The one-line chip that stands for Galamay's own text in a chat message
- * (the instruction block, or a results message) while it is collapsed. The
- * status chip's look: glyph, then words, the waiting palette, 20 px high,
- * with a Show or Hide control after the words. It sits in a closed shadow
+ * The one-line chip that stands for Galamay's text in a chat message (the
+ * instruction block, a results message, or a request block in a reply)
+ * while it is collapsed. The status chip's look: the Galamay mark, then the
+ * words, the waiting palette, 20 px high, with a Show or Hide control after
+ * the words. It sits in a closed shadow
  * root in the message; the tokens are scoped to `.chip`, so page styles
  * cannot change them and nothing here reaches the page. It never grows
  * wider than the message: the words are cut with an ellipsis first.
@@ -49,6 +50,16 @@
   text-transform: none;
   direction: ltr;
   vertical-align: middle;
+}
+
+/* The Galamay mark (the app icon): a fixed 16 px box, so nothing moves when it loads. */
+.mark {
+  all: initial;
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
 }
 
 .glyph {

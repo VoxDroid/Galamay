@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Galamay test fixture: T3 Chat (t3.chat), a reply being written (P1).
+     Built 2026-12-09 from the page structure recorded on that day in a signed-in browser (free plan).
+     Only the elements Galamay reads keep the recorded names and attributes; the outer layout is
+     reduced, and styling classes are left out. Sanitized: no account name, address, avatar, account
+     index or conversation id. Every id is made up. Icon paths are left out.
+     "Cancel message" takes the place of the submit button while the reply is written.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>T3 Chat</title></head><body>
+<nav><div>T3 Chat</div></nav>
+<main>
+<div id="chat-scroll-container"><div role="log" aria-label="Chat messages"><h1 class="sr-only">Chat messages</h1>
+<div data-message-id="aaaaaaaa-0000-4000-8000-000000000001" data-testid="aaaaaaaa-0000-4000-8000-000000000001" class="flex justify-end"><div role="article" aria-label="Your message" aria-busy="false"><h2 class="sr-only">Your message</h2><form><div class="prose"><p>Reply with exactly this and nothing else, as a code block tagged galamay:<br>{"calls":[{"id":"c1","tool":"fs.list","args":{"path":"C:/Users/me/Downloads"}}]}</p></div><div></div></form><div><span type="button" data-state="closed"><button type="button" aria-label="Retry message" data-action="retry"><div><svg></svg><span class="sr-only">Retry</span></div></button></span><button type="button" aria-label="Edit message" data-state="closed"><svg></svg></button><button type="button" aria-label="Copy message" data-state="closed"><div><svg></svg></div></button></div></div></div>
+<div data-message-id="aaaaaaaa-0000-4000-8000-000000000002" data-testid="aaaaaaaa-0000-4000-8000-000000000002" class="flex justify-start"><div><h2 class="sr-only">Assistant reply</h2><div role="article" aria-label="Assistant message" class="prose"><p>Here</p></div></div></div>
+</div></div>
+<form id="chat-input-form"><div></div><div><textarea name="input" id="chat-input" aria-label="Message input" aria-describedby="chat-input-description" placeholder="Type your message here..." data-draft-key="draft_message:11111111-2222-4333-8444-555555555555"></textarea><div id="chat-input-description" class="sr-only">Press Enter to send, Shift + Enter for new line</div></div><div><div aria-label="Message actions"><div><button type="button" aria-label="Cancel message"><svg></svg></button></div></div><div><div><button type="button" aria-label="Web search not available on free plan" data-state="closed"><svg></svg><span>Search</span></button></div><div><button type="button" aria-label="Attaching files is a subscriber-only feature" data-state="closed"><svg></svg><span>Attach</span></button></div></div></div></form>
+</main>
+</body></html>

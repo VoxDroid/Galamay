@@ -6,9 +6,9 @@ const WHATS: TaskRequest[] = ['decision', 'stop', 'undo'];
 const CODES = [...ERROR_CODES, 'a_code_this_version_does_not_know'];
 
 describe('what the user is told when the app answers with an error', () => {
-  it('a late answer to a request is a plain note that nothing was changed', () => {
+  it('a late answer to a request is a plain note that the answer changed nothing (the app or its approval mode decided first)', () => {
     expect(taskErrorWords('decision', 'not_waiting')).toBe(NOT_WAITING_WORDS);
-    expect(NOT_WAITING_WORDS).toBe('This was already answered, perhaps in the Galamay app. Nothing was changed.');
+    expect(NOT_WAITING_WORDS).toBe('This was already answered, in the Galamay app or by its approval mode. Your answer changed nothing.');
   });
 
   it('never shows an error code or the app\'s own message, for any code and any request', () => {

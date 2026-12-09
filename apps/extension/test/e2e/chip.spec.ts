@@ -4,7 +4,7 @@
  * DevTools protocol, which sees closed shadow roots.
  */
 import type { CDPSession, Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, setMode } from './fixtures.ts';
 
 interface CdpNode {
   nodeId: number;
@@ -94,15 +94,29 @@ test.describe('status chip', () => {
     engine.send({ type: 'task_state', tab, task: 'k3', state: 'running' });
     await expect.poll(() => chipText(page)).toBe('working');
     const panel = await openPanel(context, extensionId, tab);
-    await panel.getByTestId('switch-on').click();
+    await setMode(panel, 'off');
     await expect.poll(() => chipText(page)).toBe('off');
     engine.send({ type: 'task_state', tab, task: 'k3', state: 'paused' });
     await page.waitForTimeout(300);
     expect(await chipText(page)).toBe('off');
     await page.reload();
     await expect.poll(() => chipText(page)).toBe('off');
-    await panel.getByTestId('switch-on').click();
+    await setMode(panel, 'every');
     await expect.poll(() => chipText(page)).toBe('paused');
+  });
+
+  test('says "not in use" in a chat Galamay is not used in, and follows the task once the chat is chosen', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine, 'ask');
+    const { page, tab } = await openChat(context, engine);
+    await expect.poll(() => chipText(page)).toBe('not in use');
+    engine.send({ type: 'task_state', tab, task: 'k4', state: 'running' });
+    await page.waitForTimeout(300);
+    expect(await chipText(page)).toBe('not in use');
+    const panel = await openPanel(context, extensionId, tab);
+    await panel.getByTestId('use-chat').click();
+    await expect.poll(() => chipText(page)).toBe('working');
+    await panel.getByTestId('stop-chat').click();
+    await expect.poll(() => chipText(page)).toBe('not in use');
   });
 
   test('page scripts cannot open it and no local content reaches the page', async ({ context, extensionId, engine }) => {

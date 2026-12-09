@@ -5,7 +5,7 @@
  * the app's separators.
  */
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, pageUrl, userSends, stopServiceWorker } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, pageUrl, userSends, stopServiceWorker, readChanges } from './fixtures.ts';
 import { REPLY_MAX_CHARS } from '../../src/shared/protocol.ts';
 
 type Mock = { mockChat: { enqueue(r: Record<string, unknown>): void } };
@@ -75,6 +75,7 @@ test.describe('link version 2', () => {
     const panel = await openPanel(context, extensionId, tab);
     engine.send({ type: 'task_state', tab, task: 'm1', state: 'waiting_approval' });
     engine.send({ type: 'approval', tab, task: 'm1', calls: [write('c1', '/home/me/a.txt')] });
+    await readChanges(panel);
     await expect(panel.getByTestId('allow-call')).toBeEnabled();
     const shown = await panel.getByTestId('effect-path').textContent();
     // The app plans again; its new request has not reached the panel yet.
@@ -93,6 +94,9 @@ test.describe('link version 2', () => {
     engine.send({ type: 'approval', tab, task: 'm1', calls: [write('c1', '/home/me/b.txt')] });
     await expect(panel.getByTestId('effect-path')).toHaveText('/home/me/b.txt');
     await expect(error).toBeVisible();
+    // What it will change is new: it is read before it can be answered.
+    await expect(panel.getByTestId('locked-hint')).toBeVisible();
+    await readChanges(panel);
     const again = engine.mark();
     await panel.getByTestId('allow-call').click();
     const d = await engine.waitFor('decision', () => true, 10_000, again);
@@ -117,6 +121,7 @@ test.describe('link version 2', () => {
     // One call can be answered before the rest arrive. The app sends every part at once, so its
     // new offer would come after the last part; this test holds it back to see the moment between.
     engine.followDecisions = false;
+    await readChanges(panel);
     await panel.locator('[data-call-id="c1"]').getByTestId('allow-call').click();
     await engine.waitFor('decision', (m) => m.calls[0]?.call_id === 'c1');
     // Shown as sent, not as decided, while the app has not said what came of it.
@@ -127,6 +132,7 @@ test.describe('link version 2', () => {
     await expect(panel.getByTestId('allow-all')).toHaveText(/Allow all 3 changes/);
     // Every part is in: the app answers decisions again as it does.
     engine.followDecisions = true;
+    await readChanges(panel);
     const before = engine.mark();
     await panel.getByTestId('allow-all').click();
     const d = await engine.waitFor('decision', () => true, 10_000, before);
@@ -162,6 +168,7 @@ test.describe('link version 2', () => {
     const panel = await openPanel(context, extensionId, tab);
     engine.send({ type: 'task_state', tab, task: 'w1', state: 'waiting_approval' });
     engine.send({ type: 'approval', tab, task: 'w1', calls: [write('c1', 'C:/Users/Public/Documents/notes.txt')] });
+    await readChanges(panel);
     await expect(panel.getByTestId('effect-path')).toHaveText('C:\\Users\\Public\\Documents\\notes.txt');
     await panel.getByTestId('allow-call').click();
     // The answer carries the preview unchanged: the fake app accepts it.

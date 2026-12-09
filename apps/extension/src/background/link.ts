@@ -224,7 +224,7 @@ export const OUTBOX_MAX_BYTES = 3_000_000;
 export const HELD_UNTIL_SYNCED: readonly string[] = Object.freeze(['decision', 'stop', 'undo']);
 
 /** Section 3, "After welcome": what the engine may send between `welcome` and `synced` (`pong` aside). */
-const BEFORE_SYNCED: readonly string[] = Object.freeze(['task_state', 'cards', 'approval', 'synced']);
+const BEFORE_SYNCED: readonly string[] = Object.freeze(['mode', 'task_state', 'cards', 'approval', 'synced']);
 
 /** How long the engine has after `welcome` to send `synced`. It names at most a few hundred messages' worth of tasks over a local socket. */
 export const SYNC_TIMEOUT_MS = 15_000;
@@ -1156,7 +1156,7 @@ export class LinkClient {
       this.synced = true;
       this.clearSyncTimer();
     } else if (!this.synced && !BEFORE_SYNCED.includes(m.type)) {
-      // Section 3, "After welcome": before `synced` the engine sends only task states, cards and approvals.
+      // Section 3, "After welcome": before `synced` the engine sends only the mode, task states, cards and approvals.
       this.events.invalid?.(`${m.type} before synced`);
       return;
     }

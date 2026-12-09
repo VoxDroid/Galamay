@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BrowserContext, CDPSession, Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, userSends, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, setMode, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
 import type { FakeEngine } from './fake-engine.ts';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'providers');
@@ -39,6 +39,8 @@ interface FoldChip {
   word: string;
   button: string;
   expanded: string | null;
+  /** The mark at the chip's start: the src, alt, width and height of its image. */
+  mark: { src: string | null; alt: string | null; width: string | null; height: string | null } | null;
 }
 
 function attr(n: CdpNode, name: string): string | null {
@@ -70,7 +72,9 @@ async function chips(page: Page): Promise<FoldChip[]> {
         const shadow = n.shadowRoots?.[0];
         const word = shadow ? find(shadow, (x) => attr(x, 'class') === 'word') : null;
         const button = shadow ? find(shadow, (x) => x.nodeName === 'BUTTON') : null;
-        if (word && button) out.push({ word: textOf(word), button: textOf(button), expanded: attr(button, 'aria-expanded') });
+        const img = shadow ? find(shadow, (x) => x.nodeName === 'IMG') : null;
+        const mark = img ? { src: attr(img, 'src'), alt: attr(img, 'alt'), width: attr(img, 'width'), height: attr(img, 'height') } : null;
+        if (word && button) out.push({ word: textOf(word), button: textOf(button), expanded: attr(button, 'aria-expanded'), mark });
       }
       for (const c of [...(n.shadowRoots ?? []), ...(n.children ?? [])]) walk(c);
     };
@@ -129,6 +133,40 @@ async function deliver(engine: FakeEngine, tab: number, task: string, text: stri
 }
 
 test.describe('the mock chat', () => {
+  test("the AI's request block is collapsed once the reply is finished; the prose stays; the reply reads the same", async ({ context, extensionId, engine }) => {
+    engine.autoInstructions = INSTRUCTIONS;
+    await pair(context, extensionId, engine);
+    const { page, tab } = await openChat(context, engine);
+    const calls = [
+      { id: 'c1', tool: 'fs.read', args: { path: 'C:/Users/me/a.txt' } },
+      { id: 'c2', tool: 'fs.write', args: { path: 'C:/Users/me/b.txt', content: 'x' } },
+    ];
+    const text = `I will read one file and write another.
+
+${galamayBlock(calls)}`;
+    await page.evaluate((r) => (window as unknown as { mockChat: { enqueue(r: unknown): void } }).mockChat.enqueue(r), { text, chunks: 6, delayMs: 150 });
+    await userSends(page, 'Copy a to b');
+    const reply = page.locator('.msg[data-role="assistant"]').last();
+    // While it is written: shown as the page draws it, never collapsed.
+    await expect(reply.locator('pre')).toBeVisible();
+    expect((await chips(page)).some((c) => c.word.startsWith('Galamay request'))).toBe(false);
+    const done = await engine.waitFor('assistant_done', (m) => m.tab === tab);
+    expect(done.text).toBe(text);
+    const box = reply.locator('pre');
+    await expect(box).toHaveAttribute('data-galamay-fold', 'closed');
+    await expect(box).toBeHidden();
+    await expect(reply.getByText('I will read one file and write another.')).toBeVisible();
+    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toContain('Galamay request: 2 calls (fs.read, fs.write)');
+    const all = await chips(page);
+    const index = all.findIndex((c) => c.word.startsWith('Galamay request'));
+    expect(all[index]?.mark).toMatchObject({ alt: '', width: '16', height: '16' });
+    expect(all[index]?.mark?.src).toMatch(/^chrome-extension:\/\/[a-z0-9-]+\/icons\/galamay-16\.png$/);
+    await clickChip(page, index);
+    await expect(box).toBeVisible();
+    await pressChip(page, index);
+    await expect(box).toBeHidden();
+  });
+
   test('one element per line: the block alone is collapsed, the user\'s words stay; a results message is collapsed whole', async ({ context, extensionId, engine }) => {
     engine.autoInstructions = INSTRUCTIONS;
     await pair(context, extensionId, engine);
@@ -194,10 +232,10 @@ test.describe('the mock chat', () => {
     await expect.poll(() => chips(page)).toEqual([]);
     await collapse.click();
     await expect(results).toHaveAttribute('data-galamay-fold', 'closed');
-    await panel.getByTestId('switch-on').click();
+    await setMode(panel, 'off');
     await expect(results).not.toHaveAttribute('data-galamay-fold', /.*/);
     await expect.poll(() => chips(page)).toEqual([]);
-    await panel.getByTestId('switch-on').click();
+    await setMode(panel, 'every');
     await expect(results).toHaveAttribute('data-galamay-fold', 'closed');
   });
 });

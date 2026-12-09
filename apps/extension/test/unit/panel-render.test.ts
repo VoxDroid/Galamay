@@ -224,10 +224,11 @@ describe('approval buttons', () => {
     }
   });
 
-  it('offers "for the rest of this task" only while a change that creates something is open, and says what it covers', () => {
-    const withWrite = html('delete'); // a delete and a write
-    expect(withWrite).toContain('data-testid="remember-task"');
-    expect(withWrite).toContain('for changes that create a file or folder');
+  it('offers "Also allow for this task" only when every change shown creates something, and says what it covers', () => {
+    expect(html('delete')).not.toContain('data-testid="remember-task"'); // a delete and a write
+    const writes = html('write');
+    expect(writes).toContain('data-testid="remember-task"');
+    expect(writes).toContain('Also allow for this task: later calls of the same tool that create a new file or folder');
     const only = (risk: 'overwrite' | 'delete'): string =>
       render(TaskPanel, {
         props: {
@@ -592,5 +593,32 @@ describe('notices', () => {
 
   it('show the message as text', () => {
     noMarkup(render(Alert, { props: { kind: 'app_error', text: EVIL } }).body);
+  });
+});
+describe('Copy', () => {
+  it('a path given a Copy name has a Copy button that names what it copies', () => {
+    const body = render(PathText, { props: { value: 'C:/Users/me/a.txt', testid: 'effect-path', copy: 'Copy the path' } }).body;
+    expect(body).toMatch(/<button[^>]*class="text-btn sm[^"]*"[^>]*aria-label="Copy the path"[^>]*data-testid="effect-path-copy"[^>]*>Copy<\/button>/);
+    expect(render(PathText, { props: { value: 'C:/Users/me/a.txt' } }).body).not.toContain('>Copy<');
+  });
+
+  it('an urgent notice has a Copy button; a plain note has none', () => {
+    for (const kind of ['not_done', 'app_error', 'not_passed', 'not_read'] as const) {
+      expect(render(Alert, { props: { kind, text: 'It failed', testid: 'x' } }).body).toContain('data-testid="x-copy"');
+    }
+    for (const kind of ['note', 'shortened'] as const) {
+      expect(render(Alert, { props: { kind, text: 'Fine', testid: 'x' } }).body).not.toContain('>Copy<');
+    }
+  });
+
+  it('copies the text as shown, hidden characters as their escapes, and says when the browser refused', async () => {
+    const { copyText } = await import('../../src/ui/lib/clipboard.ts');
+    const { displayPathText } = await import('../../src/ui/lib/visible.ts');
+    const written: string[] = [];
+    expect(await copyText(displayPathText('C:/a\u202eb.txt'), { writeText: (t) => (written.push(t), Promise.resolve()) })).toBe(true);
+    expect(written[0]).not.toContain('\u202e');
+    expect(written[0]).toContain('a');
+    expect(await copyText('x', { writeText: () => Promise.reject(new Error('denied')) })).toBe(false);
+    expect(await copyText('x', undefined)).toBe(false);
   });
 });

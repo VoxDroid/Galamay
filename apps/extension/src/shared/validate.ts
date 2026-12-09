@@ -12,6 +12,8 @@ import {
   CARD_ID_CHARS,
   CARD_PATH_CHARS,
   CARD_PATHS_MAX,
+  ALLOWING_MODES,
+  APPROVAL_MODES,
   CARD_STATUSES,
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
@@ -214,6 +216,10 @@ function card(v: unknown, path: string): Card {
   };
   if (has(o, 'detail')) c.detail = detail(o['detail'], `${path}.detail`);
   if (has(o, 'raw')) c.raw = chars(o, 'raw', path, 0, DETAIL_CHARS);
+  // Section 3: never `manual`; any other value makes the message invalid.
+  if (has(o, 'allowed_by_mode')) c.allowed_by_mode = oneOf(o, 'allowed_by_mode', path, ALLOWING_MODES);
+  // The engine checks only the upper limit (crates/galamay-protocol/src/wire.rs, Card::check); an empty one names nothing and is not shown.
+  if (has(o, 'skipped_after')) c.skipped_after = chars(o, 'skipped_after', path, 0, CALL_ID_CHARS);
   if (has(o, 'paths')) {
     const at = `${path}.paths`;
     c.paths = arr(o, 'paths', path, 0, CARD_PATHS_MAX).map((s, i) => {
@@ -390,6 +396,8 @@ function buildEngine(o: Obj): EngineMessage {
     }
     case 'synced':
       return { ...base, type, tasks: int(o, 'tasks', p, 0) };
+    case 'mode':
+      return { ...base, type, mode: oneOf(o, 'mode', p, APPROVAL_MODES) };
     default:
       fail('$.type', `unknown engine message type ${JSON.stringify(type.slice(0, 64))}`);
   }
@@ -454,6 +462,8 @@ function buildExtension(o: Obj): ExtensionMessage {
         : { ...base, type, task: task(o, p) };
     case 'ping':
       return { ...base, type };
+    case 'set_mode':
+      return { ...base, type, mode: oneOf(o, 'mode', p, APPROVAL_MODES) };
     default:
       fail('$.type', `unknown extension message type ${JSON.stringify(type.slice(0, 64))}`);
   }
@@ -549,6 +559,7 @@ const ENGINE_TYPES = new Set([
   'task_state',
   'synced',
   'undo_report',
+  'mode',
   'pong',
   'error',
 ]);

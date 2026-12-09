@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { LinkStatus } from '../../background/link.ts';
-  import { linkStatusText } from '../lib/text.ts';
+  import { linkNeedsPairing, linkStatusText } from '../lib/text.ts';
   import { proseParts } from '../lib/visible.ts';
   import Glyph from './Glyph.svelte';
   import Pieces from './Pieces.svelte';
@@ -11,12 +11,7 @@
     onRetry,
   }: { status: LinkStatus; onPair?: () => void; onRetry?: () => void } = $props();
 
-  const needsPairing = $derived(
-    status.kind === 'not_paired' ||
-      status.kind === 'old_pairing' ||
-      status.kind === 'pairing_failed' ||
-      ((status.kind === 'app_not_found' || status.kind === 'disconnected') && status.found === 'other_app'),
-  );
+  const needsPairing = $derived(linkNeedsPairing(status));
   const canRetry = $derived(status.kind === 'app_not_found' || status.kind === 'disconnected');
   const connected = $derived(status.kind === 'connected');
   const found = $derived(status.kind === 'app_not_found' || status.kind === 'disconnected' ? status.found : undefined);

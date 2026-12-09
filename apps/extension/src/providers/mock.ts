@@ -27,7 +27,8 @@ export const mockProvider: ProviderSpec = {
   replyCutOff: '.continue, [data-stopped]',
   replyIgnore: '.msg-actions',
   // A sent message is one text in `.msg-text`; with `?lines=1` the page draws it one `.msg-line` per line.
-  fold: { body: '.msg-text', lines: ':scope > .msg-line' },
+  // A reply's code block is a bare `pre` (with `code.language-<tag>`).
+  fold: { body: '.msg-text', lines: ':scope > .msg-line', request: 'pre' },
   newChatButton: '#new-chat',
   states: {
     signedOut: '#signin-required',

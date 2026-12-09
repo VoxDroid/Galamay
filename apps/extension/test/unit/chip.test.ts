@@ -23,8 +23,8 @@ afterEach(() => {
 });
 
 describe('status chip', () => {
-  it('knows exactly five words', () => {
-    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off']);
+  it('knows exactly seven words', () => {
+    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use']);
     for (const w of CHIP_WORDS) expect(isChipWord(w)).toBe(true);
     for (const w of ['', 'Idle', 'done', 'C:/Users/me/secret.txt', 42, null, undefined, { toString: () => 'idle' }]) {
       expect(isChipWord(w)).toBe(false);
@@ -49,6 +49,22 @@ describe('status chip', () => {
     expect(roots).toHaveLength(1);
     expect(roots[0]?.mode).toBe('closed');
     expect(roots[0]?.querySelector('.chip')?.textContent).toBe('needs approval');
+    chip.dispose();
+  });
+
+  it('starts with the Galamay mark from the extension: a fixed 16 px box, empty alt text, inside the closed root', () => {
+    const roots = captureRoots();
+    const chip = new StatusChip(window, { markUrls: { x1: 'chrome-extension://x/icons/galamay-16.png', x2: 'chrome-extension://x/icons/galamay-32.png' } });
+    chip.show('idle');
+    const mark = roots[0]?.querySelector('.chip')?.firstElementChild;
+    expect(mark?.tagName).toBe('IMG');
+    expect(mark?.getAttribute('alt')).toBe('');
+    expect(mark?.getAttribute('aria-hidden')).toBe('true');
+    expect([mark?.getAttribute('width'), mark?.getAttribute('height')]).toEqual(['16', '16']);
+    expect(mark?.getAttribute('src')).toBe('chrome-extension://x/icons/galamay-16.png');
+    expect(mark?.getAttribute('srcset')).toBe('chrome-extension://x/icons/galamay-16.png 1x, chrome-extension://x/icons/galamay-32.png 2x');
+    expect(roots[0]?.querySelector('.chip')?.textContent).toBe('idle');
+    expect(document.querySelectorAll('img')).toHaveLength(0);
     chip.dispose();
   });
 
@@ -86,6 +102,14 @@ describe('status chip', () => {
     expect(css).toMatch(/:host\s*\{[^}]*all: initial !important/);
     // The word is set in the chip's own font family, which only the chip registers.
     expect(css).toContain(`'${CHIP_FONT_FAMILY}'`);
+  });
+
+  it('lets every click through: each rule that resets with `all: initial` turns pointer events off again', () => {
+    const rules = chipStyles().replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{[^{}]*all: initial[^{}]*\}/g) ?? [];
+    expect(rules.map((r) => r.trim().split(/\s*\{/)[0])).toEqual([':host', '.chip', '.mark', '.glyph', '.word']);
+    for (const rule of rules) expect(rule).toMatch(/pointer-events: none/);
+    // The glyph and the word take the status colour back after the reset.
+    for (const part of ['.glyph', '.word']) expect(rules.find((r) => r.trim().startsWith(`${part} {`))).toMatch(/color: inherit/);
   });
 
   it('draws the glyph and the word of each state, with its palette', () => {
@@ -133,5 +157,45 @@ describe('status chip', () => {
 
   it('loads only the font the manifest exposes', () => {
     expect(CHIP_FONT_PATH).toMatch(/^fonts\/atkinson-hyperlegible-next\/[A-Za-z-]+\.woff2$/);
+  });
+});
+
+describe('the Galamay mark in chat pages', () => {
+  /** The chunk types of a PNG, in order. */
+  const chunks = (png: Buffer): string[] => {
+    const out: string[] = [];
+    for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) out.push(png.toString('latin1', at + 4, at + 8));
+    return out;
+  };
+
+  it('the 16 and 32 px icons the chips load carry only what draws them: no text, time, EXIF, offset or resolution', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { CHIP_MARK_PATHS } = await import('../../src/shared/assets.ts');
+    const { PNG_KEPT_CHUNKS } = await import('../../scripts/sync-assets.ts');
+    for (const file of [CHIP_MARK_PATHS.x1, CHIP_MARK_PATHS.x2]) {
+      const png = readFileSync(join(import.meta.dirname, '../../src/generated/public', file));
+      const types = chunks(png);
+      expect(types[0]).toBe('IHDR');
+      expect(types.at(-1)).toBe('IEND');
+      for (const t of types) expect(PNG_KEPT_CHUNKS).toContain(t);
+      for (const t of ['tEXt', 'iTXt', 'zTXt', 'tIME', 'eXIf', 'oFFs', 'pHYs']) expect(types).not.toContain(t);
+    }
+  });
+
+  it('dropping chunks keeps the image itself byte for byte', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { pngDrawingOnly } = await import('../../scripts/sync-assets.ts');
+    const source = readFileSync(join(import.meta.dirname, '../../../../design/icon/out/galamay-16.png'));
+    const kept = pngDrawingOnly(source);
+    const idat = (png: Buffer): Buffer => {
+      for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
+        if (png.toString('latin1', at + 4, at + 8) === 'IDAT') return png.subarray(at, at + 12 + png.readUInt32BE(at));
+      }
+      throw new Error('no IDAT');
+    };
+    expect(idat(kept).equals(idat(source))).toBe(true);
+    expect(() => pngDrawingOnly(Buffer.from('not a png'))).toThrow();
   });
 });

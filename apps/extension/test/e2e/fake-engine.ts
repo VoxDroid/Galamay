@@ -146,6 +146,28 @@ export interface KnownTask {
 
 const OPEN_STATES = ['running', 'waiting_approval', 'paused'];
 
+const MODE_ORDER = ['manual', 'accept_edits', 'auto', 'bypass'] as const;
+/** The engine's words on the cards of a batch a user message cancelled (section 9, "The user speaks"). */
+export const USER_SPOKE = 'Not run: your message in the chat came before these calls ran, so they were cancelled.';
+type ModeName = (typeof MODE_ORDER)[number];
+
+/** A card without `allowed_by_mode`. */
+function withoutMode(card: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(card).filter(([k]) => k !== 'allowed_by_mode'));
+}
+
+/**
+ * A call the approval mode let through in a batch that waits for the user's
+ * answer on other calls: its card, the preview it was planned with, and the
+ * lowest mode that lets it through (the test decides, as the engine would
+ * from its risk and the task's taint).
+ */
+export interface ByModeCall {
+  card: Record<string, unknown> & { call_id: string };
+  preview: Record<string, unknown> & { call_id: string };
+  allowedFrom: Exclude<ModeName, 'manual'>;
+}
+
 export class FakeEngine {
   /**
    * The origin of the extension under test, set by the fixtures before any
@@ -195,6 +217,14 @@ export class FakeEngine {
    * itself (with `restate()` or by hand) or leave it out.
    */
   syncMode: 'auto' | 'manual' = 'auto';
+  /**
+   * The approval mode (section 7, "Approval modes"): sent first after each
+   * `welcome`. The extension may only lower it; `setModeInApp` sets any mode,
+   * as the desktop app does.
+   */
+  approvalMode: 'manual' | 'accept_edits' | 'auto' | 'bypass' = 'manual';
+  /** Calls the mode let through while their batch waits, by task (see `ByModeCall`); a lowering decides them again. */
+  readonly byMode = new Map<string, ByModeCall[]>();
   /** The tasks this engine holds, in the order it first spoke of them. */
   readonly tasks = new Map<string, KnownTask>();
 
@@ -411,6 +441,57 @@ export class FakeEngine {
       default:
         return;
     }
+  }
+
+  /**
+   * Section 7, "A change meets calls not decided yet", lowered: in each batch
+   * still waiting, what the mode decided is decided again. A call the lower
+   * mode still lets through keeps its card, now naming the lower mode; any
+   * other is taken back: its card goes back to `needs_approval` without
+   * `allowed_by_mode`, and the request is sent again with it and the calls
+   * still waiting. Sent after `mode`: cards, then approval.
+   */
+  private decideAgain(mode: ModeName): void {
+    for (const [task, calls] of this.byMode) {
+      const t = this.tasks.get(task);
+      if (!t || t.state !== 'waiting_approval' || calls.length === 0) continue;
+      const kept = calls.filter((c) => MODE_ORDER.indexOf(mode) >= MODE_ORDER.indexOf(c.allowedFrom));
+      const back = calls.filter((c) => !kept.includes(c));
+      const cards = [
+        ...back.map((c) => ({ ...withoutMode(c.card), status: 'needs_approval' })),
+        ...kept.map((c) => ({ ...c.card, allowed_by_mode: mode })),
+      ];
+      this.send({ type: 'cards', tab: t.tab, task, cards });
+      if (back.length > 0) this.send({ type: 'approval', tab: t.tab, task, calls: [...back.map((c) => c.preview), ...(t.approval ?? [])] });
+      this.byMode.set(
+        task,
+        kept.map((c) => ({ ...c, card: { ...c.card, allowed_by_mode: mode } })),
+      );
+    }
+  }
+
+  /**
+   * Section 9, "The user speaks": a user message in a tab whose task waits
+   * for an answer cancels the batch, whatever the mode decided: its cards
+   * not yet run show `denied` with the engine's words, no results are sent,
+   * and the task stays open (`running`).
+   */
+  private cancelForUser(tab: number): void {
+    for (const [task, t] of this.tasks) {
+      if (t.tab !== tab || t.state !== 'waiting_approval') continue;
+      const cards = [...t.cards.values()]
+        .filter((c) => c['status'] === 'needs_approval' || c['status'] === 'waiting')
+        .map((c) => ({ ...withoutMode(c), status: 'denied', detail: { kind: 'text', text: USER_SPOKE } }));
+      if (cards.length > 0) this.send({ type: 'cards', tab, task, cards });
+      this.send({ type: 'task_state', tab, task, state: 'running' });
+      this.byMode.delete(task);
+    }
+  }
+
+  /** The desktop app changes the approval mode: the extension is told, without `re`. */
+  setModeInApp(mode: 'manual' | 'accept_edits' | 'auto' | 'bypass'): void {
+    this.approvalMode = mode;
+    this.send({ type: 'mode', mode });
   }
 
   /**
@@ -804,15 +885,32 @@ export class FakeEngine {
           session = true;
           this.welcomedAt.push(this.received.length);
           raw({ type: 'welcome', re: m.id, app_version: this.appVersion, path_style: this.pathStyle });
-          // Section 3, "After welcome": every task it holds, then `synced`, before anything else.
+          // Section 3, "After welcome": the approval mode first, then every task it holds, then `synced`.
+          raw({ type: 'mode', mode: this.approvalMode });
           if (this.syncMode === 'auto') this.restate();
           return;
         }
+        case 'user_message':
+          // Section 9, "The user speaks": a batch not yet running is cancelled, in any mode.
+          this.cancelForUser(m.tab);
+          return;
         case 'chat_ready':
           if (m.state === 'ready' && this.autoInstructions !== null) {
             raw({ type: 'instructions', tab: m.tab, text: this.autoInstructions });
           }
           return;
+        case 'set_mode': {
+          // Section 7, "Approval modes": the extension may only lower the mode, or name the one in force.
+          const order = ['manual', 'accept_edits', 'auto', 'bypass'];
+          if (order.indexOf(m.mode) > order.indexOf(this.approvalMode)) {
+            return error(m.id, 'mode_refused', `Only the Galamay app can raise the approval mode. The mode is still ${this.approvalMode}.`);
+          }
+          const lowered = order.indexOf(m.mode) < order.indexOf(this.approvalMode);
+          this.approvalMode = m.mode;
+          raw({ type: 'mode', re: m.id, mode: m.mode });
+          if (lowered) this.decideAgain(m.mode);
+          return;
+        }
         case 'decision': {
           // What the app told meanwhile went out before this answer (section 9, "Approval").
           this.releaseFollowUps();

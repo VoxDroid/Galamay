@@ -10,9 +10,10 @@
 import { PROVIDERS } from '#providers';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { ChatAdapter } from './adapter.ts';
+import { Engagement } from './engage.ts';
 import { CONTENT_PORT, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
 import { StatusChip } from './chip.ts';
-import { CHIP_FONT_PATH } from '../shared/assets.ts';
+import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
 
 type SendOutcome = { ok: true } | { ok: false; error: string };
@@ -36,11 +37,12 @@ function run(spec: ProviderSpec): void {
   const typing = new Set<string>();
   /** Send key -> result, for this page's lifetime. */
   const results = new Map<string, SendOutcome>();
-  const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH) });
+  const markUrls = { x1: chrome.runtime.getURL(CHIP_MARK_PATHS.x1), x2: chrome.runtime.getURL(CHIP_MARK_PATHS.x2) };
+  const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls });
   /**
-   * What the page reported before the background said whether Galamay is on
-   * here (its `init`): passed on if it is, dropped if it is off. Nothing the
-   * user does on a page where Galamay is off is reported.
+   * What the page reported before the background said whether Galamay is
+   * used here (its `init`): passed on if it is, dropped if not. Nothing the
+   * user does in a chat Galamay is not used in is reported.
    */
   let told = false;
   const early: ContentToBg[] = [];
@@ -50,8 +52,11 @@ function run(spec: ProviderSpec): void {
   }
 
   const adapter = new ChatAdapter(spec, window, {
-    onState: (state) => post({ k: 'state', ...adapter.conv(), state, problems: adapter.problems() }),
-    onChatChanged: () => post({ k: 'state', ...adapter.conv(), state: adapter.state(), problems: adapter.problems() }),
+    onState: (state) => post({ k: 'state', ...adapter.conv(), state, problems: adapter.problems(), notes: adapter.notes() }),
+    onChatChanged: (previous, next, carried) => {
+      post({ k: 'state', ...adapter.conv(), state: adapter.state(), problems: adapter.problems(), notes: adapter.notes() });
+      engage.chatChanged(previous, next, carried);
+    },
     onUserMessage: (text, turn) => report({ k: 'user_message', ...adapter.conv(), text, turn }),
     onExpect: (turn) => report({ k: 'expect', ...adapter.conv(), turn }),
     // A reply over the limit is not carried further than this page: only its length is.
@@ -67,7 +72,9 @@ function run(spec: ProviderSpec): void {
       }),
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     onUserSendFailed: (reason) => report({ k: 'send_blocked', reason }),
-  });
+  }, { markUrls });
+
+  const engage = new Engagement(adapter, window, (on, chatId, remember) => post({ k: 'in_use', on, chatId, remember }));
 
   function post(m: ContentToBg): void {
     if (port === null) {
@@ -93,19 +100,27 @@ function run(spec: ProviderSpec): void {
     if (m === null) return;
     switch (m.k) {
       case 'init': {
-        // Off first, so nothing restored is awaited on a page that is off; on last, once restored.
+        // Off first, so nothing restored is awaited in a chat Galamay is not used in; on last, once restored.
         adapter.setCollapse(m.collapse);
-        if (!m.active) adapter.setActive(false);
+        engage.configure(m.mode, m.chosen);
+        const active = engage.wanted;
+        if (!active) engage.apply();
         adapter.restore(m);
-        if (m.active) adapter.setActive(true);
+        if (active) engage.apply();
         const held = early.splice(0);
-        if (!told && m.active) for (const e of held) post(e);
+        if (!told && active) for (const e of held) post(e);
         told = true;
         break;
       }
-      case 'active':
-        // Switched on or off in the side panel, for every site or for this one.
-        adapter.setActive(m.on);
+      case 'mode':
+        // Every chat, only when the user asks, or off: from the side panel, for every site or for this one.
+        engage.setMode(m.mode);
+        break;
+      case 'use':
+        engage.use(m.on);
+        break;
+      case 'chosen':
+        engage.setChosen(m.ids);
         break;
       case 'collapse':
         adapter.setCollapse(m.on);
@@ -113,6 +128,13 @@ function run(spec: ProviderSpec): void {
       case 'instructions':
         adapter.holdInstructions(m.text);
         break;
+      case 'again': {
+        // Only where Galamay works: anywhere else nothing is added to a message.
+        if (!engage.wanted) break;
+        const chat = adapter.instructionsAgain();
+        if (chat !== null) report({ k: 'instructions_again', chatId: chat });
+        break;
+      }
       case 'turns':
         adapter.turnsUsed(m.turns);
         break;
@@ -171,6 +193,7 @@ function run(spec: ProviderSpec): void {
     if (!extensionAlive()) {
       // The extension was reloaded or removed: this copy of the script is orphaned.
       adapter.dispose();
+      engage.dispose();
       chip.dispose();
       return;
     }
@@ -196,6 +219,7 @@ function run(spec: ProviderSpec): void {
         ...adapter.conv(),
         state: adapter.state(),
         problems: adapter.problems(),
+        notes: adapter.notes(),
         inflight: inflight(),
         lost,
       } satisfies ContentToBg);

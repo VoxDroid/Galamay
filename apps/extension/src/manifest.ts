@@ -1,13 +1,15 @@
 /**
  * Builds manifest.json. Content scripts (the only host access the extension
- * has) come only from the providers of the build, so the production build
- * (zero providers) asks for no host access at all. No host_permissions:
- * content script match patterns are enough to inject, and nothing else needs
- * access to a site. Web accessible resources likewise exist only when there
- * are providers: one font file, for the provider origins.
+ * has) come only from the providers of the build, so the build asks for
+ * access to those chat sites and no other; a build without providers asks
+ * for no host access at all. No host_permissions: content script match
+ * patterns are enough to inject, and nothing else needs access to a site.
+ * Web accessible resources likewise exist only when there are providers:
+ * PAGE_RESOURCES (the chip's font file and the two sizes of the Galamay
+ * mark), for the provider origins only.
  */
 import { LINK_PORTS } from './shared/protocol.ts';
-import { CHIP_FONT_PATH, iconPath } from './shared/assets.ts';
+import { PAGE_RESOURCES, iconPath } from './shared/assets.ts';
 import type { ProviderSpec } from './providers/spec.ts';
 
 export const PATHS = Object.freeze({
@@ -69,7 +71,7 @@ export function buildManifest(providers: readonly ProviderSpec[], version: strin
     // dynamic URL changes every browser session, so a page cannot use a
     // fixed address to find out that Galamay is installed.
     manifest['web_accessible_resources'] = [
-      { resources: [CHIP_FONT_PATH], matches: warMatches(matches), use_dynamic_url: true },
+      { resources: [...PAGE_RESOURCES], matches: warMatches(matches), use_dynamic_url: true },
     ];
   }
   return manifest;

@@ -7,9 +7,11 @@
  */
 import {
   ADAPTER_STATES,
+  APPROVAL_MODES,
   REMEMBER,
   REPLY_MAX_CHARS,
   type AdapterState,
+  type ApprovalMode,
   type CallPreview,
   type Card,
   type DecidedCall,
@@ -36,9 +38,10 @@ export const RESULTS_END = '[/galamay results]';
  * the page. `not sent`: a message the user sent was held back because
  * Galamay's instructions could not be added to it (shown for a short while).
  * `off`: Galamay is switched off in the browser (or on this site) and leaves
- * the page alone.
+ * the page alone. `not in use`: Galamay works only in the chats the user
+ * picks, and this chat is not one of them, so it leaves the page alone.
  */
-export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off'] as const;
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
 /**
@@ -56,6 +59,7 @@ export function notTyped(error: string | undefined): boolean {
   if (error === undefined) return false;
   return (
     error === SWITCHED_OFF ||
+    error === NOT_IN_USE ||
     error.startsWith('provider_') ||
     error === 'adapter_stopped' ||
     error === 'composer_not_found' ||
@@ -77,8 +81,20 @@ export function notTyped(error: string | undefined): boolean {
  */
 export const SWITCHED_OFF = 'Galamay is switched off in the browser';
 
+/**
+ * The `delivery` error for a text the app asked to type into a chat
+ * Galamay is not used in ("Only when I ask", and the user has not chosen
+ * this chat, or stopped using Galamay in it): nothing was typed. As with
+ * `SWITCHED_OFF`, the engine sends it once more and then pauses the task,
+ * quoting these words.
+ */
+export const NOT_IN_USE = 'Galamay is not in use in this chat';
+
 /** Longest provider id taken from the side panel. */
 const MAX_PROVIDER = 64;
+
+/** Most chats chosen for Galamay ("Only when I ask") kept in a browser session, all sites together. */
+export const MAX_CHOSEN = 500;
 
 /** Longest key for one `(task, seq)` send. */
 const MAX_KEY = 600;
@@ -94,6 +110,15 @@ const MAX_TEXT = 1024 * 1024;
  */
 export const PAGE_PROBLEMS = ['off_route', 'design', 'composer', 'messages'] as const;
 export type PageProblem = (typeof PAGE_PROBLEMS)[number];
+
+/**
+ * What the user should know about a page that Galamay still works on, named
+ * for the side panel. `web_search`: the site's own web search is switched on
+ * for the next message (ProviderSpec.webSearchOn), so the AI may mix web
+ * content into its reply. Galamay never changes such a setting itself.
+ */
+export const PAGE_NOTES = ['web_search'] as const;
+export type PageNote = (typeof PAGE_NOTES)[number];
 
 /**
  * Which conversation a message is about. `chatId` is the provider's own id
@@ -122,19 +147,29 @@ export interface ReplyReport {
 
 export type ContentToBg =
   /** `lost`: messages this page could not keep for the worker since its last hello. */
-  | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number; problems?: PageProblem[] } & Conv)
-  | ({ k: 'state'; state: AdapterState; problems?: PageProblem[] } & Conv)
+  | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number; problems?: PageProblem[]; notes?: PageNote[] } & Conv)
+  | ({ k: 'state'; state: AdapterState; problems?: PageProblem[]; notes?: PageNote[] } & Conv)
   | ({ k: 'user_message'; text: string; turn: number } & Conv)
   | ({ k: 'expect'; turn: number } & Conv)
   | ({ k: 'assistant_done' } & ReplyReport & Conv)
   | { k: 'delivery'; rid: string; key: string; ok: boolean; error?: string }
   | { k: 'instructions_delivered'; chatId: string; hash: string }
+  /** The block will go in front of the next message in this chat again (the user asked in the side panel): forget that it went there. */
+  | { k: 'instructions_again'; chatId: string }
   /**
    * The user's own message could not get the instruction block in front of
    * it as text (`not_inserted`), or the site made it an attachment
    * (`pasted_as_attachment`). Their text was put back; nothing was sent.
    */
-  | { k: 'send_blocked'; reason: SendBlocked };
+  | { k: 'send_blocked'; reason: SendBlocked }
+  /**
+   * Whether Galamay is used in the conversation the page shows now (see
+   * `Mode`). Sent when that changes; `chatId` is the conversation's id, null
+   * for one without an id yet. `remember`: the user chose (or stopped using)
+   * this conversation, or a chat chosen before it had an id just got one, so
+   * the background keeps (or drops) the id for the browser session.
+   */
+  | { k: 'in_use'; on: boolean; chatId: string | null; remember: boolean };
 
 export const SEND_BLOCKED = ['not_inserted', 'pasted_as_attachment'] as const;
 export type SendBlocked = (typeof SEND_BLOCKED)[number];
@@ -152,8 +187,10 @@ export interface ContentInit {
   reported: Record<string, number>;
   /** Conversation key -> highest turn used in it, kept across browser restarts: a new turn is always above it. */
   turns: Record<string, number>;
-  /** Whether Galamay is switched on for this page (globally and for its site). */
-  active: boolean;
+  /** How Galamay works on this page: the user's mode, or `off` when it is switched off for the site. */
+  mode: Mode;
+  /** Ids of this site's chats the user chose for Galamay in this browser session (mode `ask`). */
+  chosen: string[];
   /** Whether Galamay's own text in the chat is collapsed into a chip. */
   collapse: boolean;
 }
@@ -166,10 +203,16 @@ export type BgToContent =
   | { k: 'send_text'; rid: string; key: string; text: string }
   | { k: 'stop_reply' }
   | { k: 'chip'; word: ChipWord }
-  /** Galamay was switched on or off for this page. */
-  | { k: 'active'; on: boolean }
+  /** The mode changed for this page (see `ContentInit.mode`). */
+  | { k: 'mode'; mode: Mode }
+  /** The user pressed "Use Galamay in this chat" (`on`) or "Stop using Galamay in this chat" in the side panel. */
+  | { k: 'use'; on: boolean }
+  /** The ids of this site's chosen chats changed (a chat was chosen or let go in another tab). */
+  | { k: 'chosen'; ids: string[] }
   /** Collapsing Galamay's own text in the chat was turned on or off. */
-  | { k: 'collapse'; on: boolean };
+  | { k: 'collapse'; on: boolean }
+  /** Put Galamay's instructions in front of the next message in the chat shown once more (the user asked in the side panel). */
+  | { k: 'again' };
 
 // ---- side panel and pairing page -> background ------------------------------
 
@@ -183,10 +226,18 @@ export type PanelToBg =
   | { k: 'unpair' }
   | { k: 'reconnect' }
   | { k: 'dismiss'; id: number }
-  /** Switches Galamay on or off: everywhere, or on one site (`provider`). */
-  | { k: 'switch'; on: boolean; provider?: string }
+  /** Sets how Galamay works in this browser: in every chat, only in the chats the user picks, or not at all. */
+  | { k: 'mode'; mode: Mode }
+  /** Switches Galamay on or off on one site (`provider`); off wins over the mode. */
+  | { k: 'switch'; on: boolean; provider: string }
+  /** Uses Galamay in the chat of `tab` from now on (`on`), or stops using it there (mode `ask`). */
+  | { k: 'use'; tab: number; on: boolean }
   /** Turns collapsing Galamay's own text in the chat on or off. */
-  | { k: 'collapse'; on: boolean };
+  | { k: 'collapse'; on: boolean }
+  /** Lowers the app's approval mode (only toward manual; the background refuses anything else). */
+  | { k: 'set_mode'; mode: ApprovalMode }
+  /** Sends Galamay's instructions again in front of the next message in the chat of `tab`. */
+  | { k: 'again'; tab: number };
 
 // ---- background -> side panel ------------------------------------------------
 
@@ -251,7 +302,18 @@ export interface TaskView {
   paths?: string[];
   /** The app's error code for `error`, when it came from the app (for example `preview_mismatch`). */
   errorCode?: string | null;
+  /**
+   * An earlier task of a tab goes to the panels without its steps, its
+   * request and its paths: only how many of its changes can be undone.
+   */
+  undoable?: number;
   updatedAt: number;
+  /**
+   * When Galamay first heard of the task. A tab's tasks are ordered by it: an
+   * earlier task the app reports on (an undo, a late step) stays earlier.
+   * Records stored before it existed use `updatedAt`.
+   */
+  startedAt?: number;
   /**
    * The link session in which the app last told anything about this task. A
    * session starts with each `welcome`; after a new one, what the panel shows
@@ -290,6 +352,33 @@ export function needsConfirming(t: TaskView): boolean {
  * True while what is shown for an open task must not be trusted: no session
  * is open, or the app has not spoken of the task in the current one.
  */
+/** How many changes of a task an undo would put back: its steps done that can be undone. */
+export function undoableChanges(t: TaskView): number {
+  return t.undoable ?? t.cards.filter((c) => c.reversible && c.status === 'done').length;
+}
+
+/** Newest first among a tab's tasks: the one started last, then by id so the order is fixed. */
+export function newerFirst(a: TaskView, b: TaskView): number {
+  return (b.startedAt ?? b.updatedAt) - (a.startedAt ?? a.updatedAt) || (a.task < b.task ? 1 : a.task > b.task ? -1 : 0);
+}
+
+/** How many of a tab's earlier tasks the side panel lists under its latest one. */
+export const EARLIER_TASKS_SHOWN = 5;
+
+/** The task is still going on (or the app has not said yet). */
+export function taskActive(t: TaskView): boolean {
+  return t.gone !== true && (t.state === null || t.state === 'running' || t.state === 'waiting_approval' || t.state === 'paused');
+}
+
+/**
+ * Whether the side panel offers Undo for a task: it has ended, the app still
+ * has it, and a step of it can be undone. Nothing goes to the app for a task
+ * it no longer has; the app's History can undo it.
+ */
+export function canUndo(t: TaskView): boolean {
+  return !taskActive(t) && t.gone !== true && undoableChanges(t) > 0;
+}
+
 export function unconfirmed(t: TaskView, session: string | null): boolean {
   return t.gone !== true && needsConfirming(t) && (session === null || t.session !== session);
 }
@@ -316,15 +405,27 @@ export interface TabView {
   live: boolean;
   /** What keeps Galamay from working on the page, when anything does. */
   problems: PageProblem[];
+  /** What the user should know about the page while Galamay works on it. */
+  notes: PageNote[];
+  /** Galamay is used in the conversation the page shows (mode `ask`: the user chose it). */
+  inUse: boolean;
 }
+
+/**
+ * How Galamay works in this browser. `every`: in every chat of the supported
+ * sites. `ask` (the default): only in a chat the user chooses in the side
+ * panel ("Use Galamay in this chat"); in any other chat it leaves the page
+ * alone, as when off. `off`: it leaves every chat page alone.
+ */
+export const MODES = ['every', 'ask', 'off'] as const;
+export type Mode = (typeof MODES)[number];
 
 /**
  * What the user set in the side panel. Kept in `chrome.storage.local`, so it
  * outlives a browser restart.
  */
 export interface Settings {
-  /** Galamay is switched on in this browser (the default). Off, it leaves every chat page alone. */
-  on: boolean;
+  mode: Mode;
   /** Providers (ids) on whose sites Galamay is switched off while it is on elsewhere. */
   offSites: string[];
   /** Galamay's own text in the chat (the instruction block, results) is shown as a one-line chip with Show (the default). */
@@ -332,12 +433,18 @@ export interface Settings {
 }
 
 export function defaultSettings(): Settings {
-  return { on: true, offSites: [], collapse: true };
+  return { mode: 'ask', offSites: [], collapse: true };
 }
 
-/** Whether Galamay works on pages of `provider` with these settings. */
-export function activeOn(settings: Settings, provider: string): boolean {
-  return settings.on && !settings.offSites.includes(provider);
+/** How Galamay works on pages of `provider` with these settings: off on a site switched off, whatever the mode. */
+export function modeOn(settings: Settings, provider: string): Mode {
+  return settings.offSites.includes(provider) ? 'off' : settings.mode;
+}
+
+/** Whether Galamay works in a chat of `provider`: in every chat, or in this one because the user chose it. */
+export function activeOn(settings: Settings, provider: string, inUse: boolean): boolean {
+  const mode = modeOn(settings, provider);
+  return mode === 'every' || (mode === 'ask' && inUse);
 }
 
 export interface Snapshot {
@@ -358,6 +465,16 @@ export interface Snapshot {
   notices: Notice[];
   /** The current link session (see `TaskView.session`), or null when no session is open. */
   session: string | null;
+  /**
+   * The app's approval mode (docs/protocol.md section 7, "Approval modes"),
+   * from its newest `mode` in this session; null until the first one. Kept
+   * in memory only: it is the app's, and it says it again after each `welcome`.
+   */
+  approvalMode: ApprovalMode | null;
+  /** A lower mode was asked for and the app has not answered yet. */
+  modePending: boolean;
+  /** What came of the last change of mode asked here, when it was not done. */
+  modeNote: string | null;
 }
 
 export type BgToPanel =
@@ -365,6 +482,15 @@ export type BgToPanel =
   | { k: 'pair_result'; req: number; result: PairResult }
   /** Something asked of the background was not done; `note` when nothing went wrong (it was answered elsewhere already). */
   | { k: 'refused'; what: string; why: string; note?: boolean };
+
+/**
+ * Whether the side panel may ask for `to`: only a mode below the one in
+ * force, toward manual (section 7, "Approval modes"). Never while the mode is
+ * not known.
+ */
+export function mayLowerMode(inForce: ApprovalMode | null, to: ApprovalMode): boolean {
+  return inForce !== null && APPROVAL_MODES.indexOf(to) < APPROVAL_MODES.indexOf(inForce);
+}
 
 // ---- validators --------------------------------------------------------------
 
@@ -376,6 +502,7 @@ const isTurn = (x: unknown): x is number => typeof x === 'number' && Number.isSa
 const isState = (x: unknown): x is AdapterState => typeof x === 'string' && (ADAPTER_STATES as readonly string[]).includes(x);
 const isTask = (x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 256;
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+const isMode = (x: unknown): x is Mode => typeof x === 'string' && (MODES as readonly string[]).includes(x);
 
 /** Page problems from a content script: absent is none; anything not on the list makes the message invalid. */
 function problemList(x: unknown): PageProblem[] | null {
@@ -385,6 +512,18 @@ function problemList(x: unknown): PageProblem[] | null {
   for (const p of x as unknown[]) {
     if (typeof p !== 'string' || !(PAGE_PROBLEMS as readonly string[]).includes(p)) return null;
     if (!out.includes(p as PageProblem)) out.push(p as PageProblem);
+  }
+  return out;
+}
+
+/** Page notes from a content script: absent is none; anything not on the list makes the message invalid. */
+function noteList(x: unknown): PageNote[] | null {
+  if (x === undefined) return [];
+  if (!Array.isArray(x) || x.length > PAGE_NOTES.length) return null;
+  const out: PageNote[] = [];
+  for (const p of x as unknown[]) {
+    if (typeof p !== 'string' || !(PAGE_NOTES as readonly string[]).includes(p)) return null;
+    if (!out.includes(p as PageNote)) out.push(p as PageNote);
   }
   return out;
 }
@@ -411,13 +550,15 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       const lost = x['lost'] === undefined ? 0 : x['lost'];
       if (!isCount(lost)) return null;
       const problems = problemList(x['problems']);
-      if (problems === null) return null;
-      return { k: 'hello', ...c, state: x['state'], inflight: inflight.slice(), lost, problems };
+      const notes = noteList(x['notes']);
+      if (problems === null || notes === null) return null;
+      return { k: 'hello', ...c, state: x['state'], inflight: inflight.slice(), lost, problems, notes };
     }
     case 'state': {
       const c = conv(x);
       const problems = problemList(x['problems']);
-      return c && isState(x['state']) && problems !== null ? { k: 'state', ...c, state: x['state'], problems } : null;
+      const notes = noteList(x['notes']);
+      return c && isState(x['state']) && problems !== null && notes !== null ? { k: 'state', ...c, state: x['state'], problems, notes } : null;
     }
     case 'user_message': {
       const c = conv(x);
@@ -451,12 +592,18 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       return isChatId(x['chatId']) && x['chatId'] !== null && isStr(x['hash'], 64)
         ? { k: 'instructions_delivered', chatId: x['chatId'], hash: x['hash'] }
         : null;
+    case 'instructions_again':
+      return isChatId(x['chatId']) && x['chatId'] !== null ? { k: 'instructions_again', chatId: x['chatId'] } : null;
     case 'send_blocked': {
       const reason = x['reason'];
       return typeof reason === 'string' && (SEND_BLOCKED as readonly string[]).includes(reason)
         ? { k: 'send_blocked', reason: reason as SendBlocked }
         : null;
     }
+    case 'in_use':
+      return typeof x['on'] === 'boolean' && isChatId(x['chatId']) && typeof x['remember'] === 'boolean'
+        ? { k: 'in_use', on: x['on'], chatId: x['chatId'], remember: x['remember'] }
+        : null;
     default:
       return null;
   }
@@ -490,14 +637,22 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     }
     case 'dismiss':
       return isCount(x['id']) ? { k: 'dismiss', id: x['id'] } : null;
+    case 'mode':
+      return isMode(x['mode']) ? { k: 'mode', mode: x['mode'] } : null;
     case 'switch': {
-      if (typeof x['on'] !== 'boolean') return null;
       const provider = x['provider'];
-      if (provider === undefined) return { k: 'switch', on: x['on'] };
-      return isStr(provider, MAX_PROVIDER) && provider !== '' ? { k: 'switch', on: x['on'], provider } : null;
+      return typeof x['on'] === 'boolean' && isStr(provider, MAX_PROVIDER) && provider !== '' ? { k: 'switch', on: x['on'], provider } : null;
     }
+    case 'use':
+      return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 && typeof x['on'] === 'boolean'
+        ? { k: 'use', tab: x['tab'], on: x['on'] }
+        : null;
     case 'collapse':
       return typeof x['on'] === 'boolean' ? { k: 'collapse', on: x['on'] } : null;
+    case 'again':
+      return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'again', tab: x['tab'] } : null;
+    case 'set_mode':
+      return typeof x['mode'] === 'string' && (APPROVAL_MODES as readonly string[]).includes(x['mode']) ? { k: 'set_mode', mode: x['mode'] as ApprovalMode } : null;
     case 'stop':
     case 'undo':
       return isTask(x['task']) ? { k: x['k'], task: x['task'] } : null;
@@ -508,6 +663,11 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     default:
       return null;
   }
+}
+
+/** Chat ids, at most `MAX_CHOSEN`; anything else is left out. */
+function chosenIds(x: unknown[]): string[] {
+  return x.filter((c): c is string => isChatId(c) && c !== null).slice(0, MAX_CHOSEN);
 }
 
 /** A map of conversation key -> turn; anything else in it is left out. */
@@ -534,8 +694,10 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       for (const [key, v] of Object.entries(reported)) if (isTurn(v)) r[key] = v;
       const e = x['expect'];
       const expect = isObj(e) && isStr(e['key'], 300) && isTurn(e['turn']) ? { key: e['key'], turn: e['turn'] } : null;
-      // Absent means on: switching off is always said.
-      return { k: 'init', instructions, delivered: d, expect, reported: r, turns: turnMap(x['turns']), active: x['active'] !== false, collapse: x['collapse'] !== false };
+      // A mode that is not said is the default, which does nothing until the user chooses a chat.
+      const mode = isMode(x['mode']) ? x['mode'] : 'ask';
+      const chosen = Array.isArray(x['chosen']) ? chosenIds(x['chosen']) : [];
+      return { k: 'init', instructions, delivered: d, expect, reported: r, turns: turnMap(x['turns']), mode, chosen, collapse: x['collapse'] !== false };
     }
     case 'turns':
       return { k: 'turns', turns: turnMap(x['turns']) };
@@ -551,10 +713,16 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       const word = x['word'];
       return typeof word === 'string' && (CHIP_WORDS as readonly string[]).includes(word) ? { k: 'chip', word: word as ChipWord } : null;
     }
-    case 'active':
-      return typeof x['on'] === 'boolean' ? { k: 'active', on: x['on'] } : null;
+    case 'mode':
+      return isMode(x['mode']) ? { k: 'mode', mode: x['mode'] } : null;
+    case 'use':
+      return typeof x['on'] === 'boolean' ? { k: 'use', on: x['on'] } : null;
+    case 'chosen':
+      return Array.isArray(x['ids']) ? { k: 'chosen', ids: chosenIds(x['ids']) } : null;
     case 'collapse':
       return typeof x['on'] === 'boolean' ? { k: 'collapse', on: x['on'] } : null;
+    case 'again':
+      return { k: 'again' };
     default:
       return null;
   }

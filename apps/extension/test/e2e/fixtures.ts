@@ -80,8 +80,12 @@ export function pageUrl(extensionId: string, page: 'sidepanel' | 'pair', tab?: n
   return tab === undefined ? base : `${base}?tab=${tab}`;
 }
 
-/** Pairs through the pairing page, like a user would. */
-export async function pair(context: BrowserContext, extensionId: string, engine: FakeEngine): Promise<void> {
+/**
+ * Pairs through the pairing page, like a user would, then sets how Galamay
+ * works in the side panel: "Every chat" unless a test asks for another
+ * position (a new install starts at "Only when I ask").
+ */
+export async function pair(context: BrowserContext, extensionId: string, engine: FakeEngine, mode: 'every' | 'ask' | 'off' = 'every'): Promise<void> {
   const code = engine.openPairing();
   const before = engine.mark();
   const page = await context.newPage();
@@ -90,7 +94,17 @@ export async function pair(context: BrowserContext, extensionId: string, engine:
   await page.getByTestId('pair-submit').click();
   await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
   await engine.waitSession(before);
+  await page.goto(pageUrl(extensionId, 'sidepanel'));
+  await setMode(page, mode);
   await page.close();
+}
+
+/** Chooses a position of "Galamay works in" in an open side panel. */
+export async function setMode(panel: Page, mode: 'every' | 'ask' | 'off'): Promise<void> {
+  const radio = panel.getByTestId(`mode-${mode}`);
+  await radio.check();
+  await expect(radio).toBeChecked();
+  await expect(panel.getByTestId('switches')).toHaveAttribute('data-mode', mode);
 }
 
 /** Opens the mock chat in a new tab and returns it with the tab id the engine was told. */
@@ -111,6 +125,25 @@ export async function openPanel(context: BrowserContext, extensionId: string, ta
   await page.goto(pageUrl(extensionId, 'sidepanel', tab));
   await expect(page.getByTestId('sidepanel')).toBeVisible();
   return page;
+}
+
+/**
+ * Reads the open request as a person does before answering: brings the end
+ * of each call's list of changes on screen in turn, one frame apart, so the
+ * buttons unlock 700 ms later (src/ui/lib/seen.ts). Waits until no call says
+ * "Read what will change first". Call it again after a new request arrives.
+ */
+export async function readChanges(panel: Page): Promise<void> {
+  await expect(panel.getByTestId('approval-call').first()).toBeVisible();
+  await panel.evaluate(async () => {
+    const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    for (const end of Array.from(document.querySelectorAll('[data-testid="approval-call"] .end'))) {
+      end.scrollIntoView({ block: 'center' });
+      await frame();
+    }
+  });
+  await expect(panel.getByTestId('locked-hint')).toHaveCount(0);
+  await expect(panel.getByTestId('locked-hint-all')).toHaveCount(0);
 }
 
 /** Types into the mock chat as the user, with real (trusted) key events. */

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { CallPreview, Remember } from '../../shared/protocol.ts';
-  import { GONE_WORDS, unconfirmed, type TaskView } from '../../shared/internal.ts';
+  import { GONE_WORDS, canUndo, taskActive, unconfirmed, type TaskView } from '../../shared/internal.ts';
   import { GONE_LOOK, GONE_TEXT, plural, taskErrorAlertKind, taskLook, taskStateText, withdrawnText } from '../lib/text.ts';
   import Alert from './Alert.svelte';
   import ApprovalView from './ApprovalView.svelte';
@@ -8,6 +8,7 @@
   import Glyph from './Glyph.svelte';
   import PathText from './PathText.svelte';
   import SafeText from './SafeText.svelte';
+  import UndoTask from './UndoTask.svelte';
   import { effectPaths, nativePathsIn } from '../lib/visible.ts';
 
   let {
@@ -29,9 +30,9 @@
 
   const gone = $derived(task.gone === true);
   const checking = $derived(unconfirmed(task, session));
-  const active = $derived(!gone && (task.state === null || task.state === 'running' || task.state === 'waiting_approval' || task.state === 'paused'));
+  const active = $derived(taskActive(task));
   // Nothing more goes to the app for a task it no longer has: its History in the app can undo it.
-  const undoable = $derived(!active && !gone && task.cards.some((c) => c.reversible && c.status === 'done'));
+  const undoable = $derived(canUndo(task));
   const look = $derived(gone ? GONE_LOOK : taskLook(task.state));
   // The paths this task's requests named, the open one included: text from the app names them.
   // The same list keeps the same array, so steps that name none of their own are not drawn again.
@@ -52,9 +53,7 @@
       <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} /> Stop</button>
     {/if}
     {#if undoable}
-      <button type="button" class="btn btn-accent" data-testid="undo" disabled={!connected || task.undo?.pending === true} onclick={undo}
-        ><Glyph name="undo" size={16} /> Undo this task</button
-      >
+      <UndoTask {task} {connected} {undo} />
     {/if}
   </header>
   {#if checking && !task.approval}
@@ -88,7 +87,7 @@
             {#each task.undo.failed as f, i (i)}
               <li class="sm">
                 <span class="muted">Step {f.step}</span>
-                <PathText value={f.path} />
+                <PathText value={f.path} copy="Copy the path" />
                 <SafeText value={nativePathsIn(f.reason, [f.path, ...paths])} max={400} />
               </li>
             {/each}
@@ -120,7 +119,7 @@
     {#if task.cards.length > 0}
       <ul class="plain cards" data-testid="cards">
         {#each task.cards as card (card.id)}
-          <CardItem {card} {paths} />
+          <CardItem {card} {paths} cards={task.cards} />
         {/each}
       </ul>
     {:else}
@@ -161,12 +160,6 @@
 
   .spacer {
     flex: 1;
-  }
-
-  /* What the panel cannot trust yet is greyed until the app confirms it. */
-  .checking .state,
-  .checking .steps {
-    opacity: 0.55;
   }
 
   .status-line {

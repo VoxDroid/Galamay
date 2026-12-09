@@ -7,24 +7,33 @@ user's messages and the AI's replies to the app, types the app's results
 into the chat, and shows the app's steps and approval requests in the side
 panel, where the user allows, denies, stops or undoes them. The pairing
 page (the extension's options page) pairs it with the app using the
-six-digit code the app shows.
+six-digit code the app shows; the side panel's header has a Pairing link
+to it, except while the status line offers "Pair with the app" instead, so
+one Pairing control shows at a time.
 
 Supported chat sites: **Google AI Studio** (`aistudio.google.com`),
 **Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Grok**
-(`grok.com`) and **claude.ai** (`claude.ai`). Each was recorded by hand in a
+(`grok.com`), **claude.ai** (`claude.ai`), **DeepSeek**
+(`chat.deepseek.com`), **Mistral Le Chat** (`chat.mistral.ai`), **Kimi**
+(`www.kimi.ai`), **OpenRouter** (`openrouter.ai/chat`) and **T3 Chat**
+(`t3.chat`). Each was recorded by hand in a
 signed-in browser on 2026-12-09, and each is tested against sanitized
 copies of those pages (`test/fixtures/providers/`): unit tests in jsdom, and
 browser tests that serve the copies at the site's real address. Galamay
 was run by hand on the live sites once, on 2026-12-09: it worked on Gemini,
 ChatGPT, Grok and claude.ai; on AI Studio it failed, which is fixed but not
-yet checked live again. The sites can change at any time. What each
+yet checked live again. DeepSeek, Mistral Le Chat, Kimi, OpenRouter and T3
+Chat were added later the same day and have not been run live; their browser tests are written but
+have not been run yet. On
+DeepSeek the side panel says while the site's own web search is on. The sites can change at any time. What each
 site does, what is not confirmed yet, the sites' terms and a checklist for
 trying them by hand are in `docs/providers.md`.
 
 Gemini has a second page design that was not recorded and is not supported.
 On it Galamay finds no message box and the side panel says so; it reads and
-types nothing there. Project chats on Grok and GPT or project chats on
-ChatGPT are left off, as their addresses were not recorded.
+types nothing there. On ChatGPT, project chats and GPT chats (addresses
+`/g/<name>/c/<id>`) were not recorded and are left off. On ChatGPT and Grok,
+Galamay works on the start page and on `/c/<id>` chats only.
 
 The development build also has the mock chat the tests use.
 
@@ -59,26 +68,56 @@ no host access. The extension pages may connect only to
   seven origins, source maps, and counters the browser tests read to measure how
   the panel keeps up with a long task.
 
-## Switching Galamay off
+## Where Galamay works: every chat, only when asked, or off
 
-At the top of the side panel, "Galamay is on" switches Galamay on or off in
-this browser, and "On <site>" switches it off on the site of the tab shown
-while it stays on elsewhere. Both are on by default, are kept in
-`chrome.storage.local` (so they outlive a browser restart), and apply at
-once to every open chat page. The link to the app stays connected.
+At the top of the side panel, under the site and the state of the tab
+shown, "Galamay works in" has three positions:
 
-Off, the content script leaves the chat page alone: it puts no instruction
-block in front of the user's messages, does not touch Enter, Ctrl+Enter or
-the send button (they do what the site does), types nothing, and reads and
-reports no message or reply. The chip says "off".
+- **Every chat**: Galamay works in every chat of every supported site.
+- **Only when I ask** (the default for a new install): Galamay does nothing
+  in a chat until the user chooses "Use Galamay in this chat" in the side
+  panel for the tab shown. From then on the chat behaves as in "Every chat":
+  the instruction block goes in front of the next message there, once.
+  "Stop using Galamay in this chat" lets the chat go again, with the same
+  rules as switching off (below). The button is a real button, reached with
+  Tab, and is shown only when the tab is a chat page Galamay can work in.
+- **Off**: Galamay works in no chat.
+
+"On <site>" switches Galamay off on the site of the tab shown while the
+rest stays as chosen; a site switched off wins over everything. The
+position and the sites are kept in `chrome.storage.local` (so they outlive
+a browser restart) and apply at once to every open chat page. What an
+earlier version stored keeps its meaning: its on is "Every chat", its off is
+"Off". The link to the app stays connected in every position.
+
+**Chats chosen** ("Only when I ask") are remembered by their chat id for
+the browser session only (`chrome.storage.session`, at most 500 across the
+sites, the oldest dropped first): a reload, or the same chat in another tab,
+is still chosen; after the browser closes no chat is. On a site without chat
+ids in its addresses, or in a new chat before the site gives it an id, the
+choice holds for the page until the chat is replaced (the site's New chat,
+another chat opened); a new chat chosen before its first message keeps the
+choice under the id the site then gives it. Moving from "Every chat" to
+"Only when I ask" leaves every chat not chosen at once, with the rules of
+switching off.
+
+In a chat Galamay does not work in, the content script leaves the page
+alone: it puts no instruction block in front of the user's messages, does
+not touch Enter, Ctrl+Enter or the send button (they do what the site
+does), types nothing, and reads and reports no message or reply. The chip
+says "off", or "not in use" in a chat not chosen. While a chat is not in
+use, the page's address is looked at once a second (and on history
+changes) to see a chosen chat being opened; nothing else is read.
 
 - **A task under way.** A text the app asks to type is refused, untyped and
   unrecorded, with the delivery error `Galamay is switched off in the
-  browser`; the app sends it once more and then pauses the task, quoting
-  those words (`docs/protocol.md` section 9, "Delivery"). The side panel
-  says "Galamay is switched off in the browser. Switch it on to let the task
-  go on." while the task of the tab is running, waiting for an approval or
-  paused. A reply the app was waiting for when Galamay was switched off is
+  browser` (or `Galamay is not in use in this chat` in a chat not chosen);
+  the app sends it once more and then pauses the task, quoting those words
+  (`docs/protocol.md` section 9, "Delivery"). The side panel says
+  "Galamay is switched off in the browser. Switch it on to let the task go
+  on." (or "Galamay is not in use in this chat. Choose Use Galamay in this
+  chat to let the task go on.") while the task of the tab is running,
+  waiting for an approval or paused. A reply the app was waiting for when Galamay was switched off is
   not read, so such a task stays waiting in the app; once Galamay is on, the
   user's next message in the chat lets it go on (section 9). The wire
   protocol has no message for "paused by the browser", so none was added.
@@ -94,21 +133,28 @@ reports no message or reply. The chip says "off".
   was off; a chat that got it does not get it again. On a site without chat
   ids in the address, the block goes in again when the message that carried
   it is gone from the page (another conversation).
+- **Instructions again.** Where Galamay works in the chat shown, the side
+  panel offers "Send Galamay's instructions again": the block goes in front
+  of the user's next message in that chat once more, for when the AI seems
+  to have lost it. It is not offered in a chat Galamay is not used in.
 - **Page loads.** A page reports nothing until the background has said
-  whether Galamay is on there; if it is off, what the page saw meanwhile is
-  dropped.
+  how Galamay works there and which chats are chosen; if Galamay does not
+  work in the chat shown, what the page saw meanwhile is dropped.
 
 ## Galamay's text collapsed in the chat
 
 The instruction block and the results Galamay types are long, and they stay
-in the chat as the user's messages. On the page they are shown as one line
-with a Show button: "Galamay instructions", or for results the count and the
-tool and status of each ("Galamay: 1 result, fs.read ok"; past 60
-characters, a count by status). Show reveals the message exactly as the
-site drew it; Hide collapses it again. "Collapse Galamay's text in the chat"
-under "Galamay is on" in the side panel turns this off (on by default, kept
-in `chrome.storage.local`, applied at once to every open chat page). While
-Galamay is off nothing is collapsed.
+in the chat as the user's messages; the AI's requests can be long too. On
+the page each is shown as one line, with the Galamay mark first and a Show
+button last: "Galamay instructions"; for results the count and the tool and
+status of each ("Galamay: 1 result, fs.read ok"; past 60 characters, a
+count by status); for a request in a reply the tool, or the count and the
+tools ("Galamay request: fs.list", "Galamay request: 3 calls (fs.read,
+fs.write, fs.move)"; past 60 characters, the count only). Show reveals it
+exactly as the site drew it; Hide collapses it again. "Collapse Galamay's
+text in the chat" in the side panel turns this off (on by default, kept in
+`chrome.storage.local`, applied at once to every open chat page). Where
+Galamay does not work, nothing is collapsed.
 
 - **Display only.** What was typed and sent is unchanged. Collapsing sets an
   attribute (`data-galamay-fold`, or `data-galamay-fold-line` on a line) that
@@ -126,6 +172,24 @@ Galamay is off nothing is collapsed.
   and only when they hold nothing but the block; where it draws one text
   (ChatGPT, Grok), nothing is collapsed. The user's own words are never
   hidden, and a message the user wrote that quotes a marker is left alone.
+- **The AI's requests.** In a reply, only the site's whole code box
+  (`ProviderSpec.fold.request`, its header and buttons included) is
+  collapsed, and only when its code reads as a request: tagged `galamay`
+  or untagged, one JSON object whose `calls` are 1 to 50 objects that each
+  name a tool, or the one-call form `{"tool": ..., "args": ...}`, which
+  Galamay no longer teaches but still reads. A block that does not read so (another tag, JSON that does
+  not parse) is shown, so the user sees what went wrong. The prose of the
+  reply is never collapsed. A reply is collapsed only once it is finished
+  (not the reply being followed, and not the last reply while the site
+  shows its stop button), so nothing flickers while it is written; a reply
+  written again is shown whole until it is finished again. The code is read
+  as the reply is read, and a test reads every site's recorded reply
+  collapsed, shown and not collapsed and gets the same text.
+- **The mark** is the app icon (design/icon) at 16 px, with the 32 px image
+  for dense screens, loaded from the extension into the chip's closed shadow
+  root with empty alternative text, in a fixed 16 px box so nothing moves
+  when it loads. The build keeps only the PNG chunks that draw it (no text,
+  time, EXIF, offset or resolution chunks; `scripts/sync-assets.ts`).
 - **When the site draws again.** The chip and the attribute are put back
   through the adapter's observer, at most once every 200 ms, and only for
   messages that lost them. A message the site redraws more than 20 times in
@@ -147,20 +211,55 @@ the development build, the two mock chat origins):
     instruction block in front of a message the user sends, and the text the
     app sends. It does not listen to `window.postMessage` or custom DOM
     events, and it ignores events that were not made by the user.
-  - A status chip in a closed shadow root, showing one of six words (idle,
-    working, needs approval, paused, not sent, off) and its glyph, never a
-    file name or content.
-  - Before each collapsed message of Galamay's, a chip in a closed shadow
-    root with its words and a Show button (see above).
+  - A status chip in a closed shadow root, showing the Galamay mark and one
+    of seven words (idle, working, needs approval, paused, not sent, off, not
+    in use) with its glyph, never a file name or content.
+  - Before each collapsed message of Galamay's, and each collapsed request
+    block in a reply, a chip in a closed shadow root with the mark, its
+    words and a Show button (see above).
   - One style rule in the page: `[data-galamay-fold="closed"],
     [data-galamay-fold-line="closed"] { display: none !important }`.
-  - One web accessible file, the chip's font, under a URL that changes every
-    browser session.
+  - Three web accessible files, the chips' font and the 16 and 32 px mark,
+    under URLs that change every browser session.
 
 ## Approvals
 
 The desktop app and the side panel show the same approval request, and a
 call can be decided in either (`docs/protocol.md` section 9, "Approval").
+
+- **The approval mode.** Under the switches, the side panel shows the
+  Galamay app's approval mode (Manual, Accept edits, Auto or Bypass) with one
+  line saying what it lets through without asking, in the desktop app's
+  words (`docs/protocol.md` section 7, "Approval modes"), and under it what
+  holds in every mode: changes only inside granted folders, and everything
+  can still be undone. It says "not known
+  yet" until the app names its mode in the session. The panel can only step
+  the mode down, toward Manual, and only once the app's word is trusted
+  (after `synced`); a mode that asks less is turned on in the Galamay app,
+  and the panel says so. While the mode is Bypass a standing warning shows;
+  Auto has a quieter one. The mode is the app's and is not stored by the
+  extension. A card whose call the mode let through says "Allowed without
+  asking: the approval mode is ..." (once, also when the app's own detail
+  says it). When a raised mode decides calls that were waiting, they leave
+  the request as soon as their cards say so, with no buttons and no label of
+  the panel's own. When the mode is lowered, the app decides again what the
+  higher mode let through in a batch not yet running: a call the lower mode
+  does not allow comes back in the request with the preview it was planned
+  with, and a call it still allows keeps its card, now naming the lower mode.
+- **Writing in the chat cancels a waiting batch.** A message the user sends
+  in the chat before a batch runs cancels the whole batch, in every mode:
+  the request closes in the panel at once, and the app's cards say "Not run:
+  your message in the chat came before these calls ran, so they were
+  cancelled." A change that was not offered because an earlier change was
+  blocked when the batch was planned says so on its card.
+- **Before answering.** A call's buttons stay locked until the end of what it
+  will change has been on screen and 700 ms more have passed, as in the
+  desktop app, so the next request appearing where the last one was cannot
+  be clicked through. "Allow all" and "Deny all" wait for every call shown.
+- **"Also allow for this task"** is offered only when every call shown
+  creates something and none moves a whole folder (a move whose request
+  lists the folder's contents); moving a folder needs a press and hold, as
+  deleting and replacing do.
 
 - The app's newest `approval` for a task is the whole list the panel
   offers: a call it leaves out, because it was decided in the app, is no
@@ -171,26 +270,46 @@ call can be decided in either (`docs/protocol.md` section 9, "Approval").
   never marks a call allowed or denied on its own word; the app's steps and
   its next request or task state say what happened.
 - An answer that comes too late (`not_waiting`) decides nothing. The panel
-  says "This was already answered, perhaps in the Galamay app. Nothing was
-  changed." as a plain note, and the calls of that answer still open can
-  be answered again.
+  says "This was already answered, in the Galamay app or by its approval
+  mode. Your answer changed nothing." as a plain note, and the calls of that
+  answer still open can be answered again.
 - The user never sees an error code. Each error from the app is put in
   words that say what was asked and what came of it
   (`src/shared/app-error-words.ts`).
+- Each path a request names, the paths of an undo that failed, and every
+  error or "not done" notice have a Copy button. It copies the text as the
+  panel shows it (hidden characters as their escapes), using the panel's own
+  clipboard access, which can write and never read; nothing copied is kept.
 - The app's answer about a task lasts until the task moves on: the app's
   next request or task state for it, the user's next answer, stop or undo
   for it, or a new connection to the app takes it away. A refusal from the
   panel itself goes once the task's state or its open calls change.
-- Only a change that creates something (risk `write`) can be allowed "For
-  the rest of this task" (`docs/protocol.md` section 7 item 7). The choice
-  is offered only while such a change is open, and says so. Allowing a
-  delete or a replacement always goes with "once", and its card says the
-  allow counts for this time only. "Allow all" over a mix with "For the
-  rest of this task" goes to the app as two answers, the creating changes
-  with "task" and the others with "once", and the sheet says which is
-  remembered. If the app refuses one of the two, the refused changes get
-  their buttons back and the note says the other answer was sent. A deny
-  is always sent with "once".
+- Only a change that creates something (risk `write`) can be remembered for
+  the task (`docs/protocol.md` section 7 item 7), so "Also allow for this
+  task" shows only when every call shown is such a change; any other answer
+  goes with "once", and a deny always does.
+- **Deny and the changes after it.** Deny on a call with more calls listed
+  after it in the request says that denying it also stops those changes,
+  and any other change after it in the step that would go ahead without
+  asking. A skipped card names the call it was skipped after, with that
+  call's summary and how it ended, when the app says which one it was
+  (`skipped_after`).
+- **Undo.** "Undo this task" asks first, in the panel, as the desktop app
+  does: an undo cannot itself be undone. Cancel comes first and takes the
+  focus; Escape cancels. The tab's last five earlier tasks are listed,
+  collapsed, under "Earlier in this tab", each with how it ended and its own
+  Undo while the app still has the task. A tab's tasks are ordered by when
+  they started, so undoing an earlier one leaves it in that list. The panels
+  get each tab's latest task whole and the earlier ones without their steps,
+  which keeps a long task's share bounded. A task the app no longer has is
+  undone from History in the Galamay app.
+- **Toolbar badge.** The toolbar button shows how many changes wait for an
+  answer, over every tab, in the approval colours, and nothing when none
+  does. It counts only requests the app has confirmed since it last
+  connected. It needs no permission.
+- **Checking.** A task or request the app has not confirmed since it
+  reconnected says so in a status line, and its buttons are disabled; it is
+  not faded.
 
 ## Turns and Galamay's own text
 
@@ -247,12 +366,17 @@ selectors, a spec can say:
   When this happens to a message the user sends, the instruction block
   cannot go in front of it: their text is put back, nothing is sent, and the
   side panel and the chip ("not sent") say so and what to do.
+- **The longest message** (`composer.maxChars`): a text the app asks to type
+  that is longer is refused before anything is typed, with an error that
+  names the limit.
 - **Which key sends** (`sendKey`): Enter, or Ctrl+Enter where Enter is a new
   line. Galamay itself always clicks the send control.
 - **When a reply is finished**: a marker on or inside the reply, or in its
   turn wrapper (`replyDoneScope`); a marker that comes early, after which the
   text must also stay quiet for `settleMs` (`settleAfterDone`); a send
-  control that reads "Stop" while the site writes (`stopText`); attributes
+  control that reads "Stop" while the site writes (`stopText`), or one round
+  control without words that is stop only while the composer is empty
+  (`stopOnlyWhileComposerEmpty`); attributes
   to watch (`observe`); and whether a zero-size element counts as shown
   (`strictVisibility`).
 - **How a reply is read**: the final content element, or the one written
@@ -268,7 +392,8 @@ selectors, a spec can say:
   match), a message id read from inside the message (`messageIdFrom`) and ids
   that are only temporary (`messageIdTemporary`), the exact text of a user
   message from a site-specific place, optionally line by line from the
-  elements named (`userText`), and whether a sent message
+  elements named, or with each `<br>` read as a line break where the page
+  puts no line break character after it (`userText`), and whether a sent message
   is recognised by its letters only, for sites that draw it as markdown
   (`ownTextMatch`).
 - **Where Galamay works** (`paths`): elsewhere on the site it reads nothing
@@ -278,6 +403,9 @@ selectors, a spec can say:
   paragraph in an element of its own, those elements (`lines`), so that the
   block alone can be collapsed in a first message. Without `lines` a first
   message is never collapsed.
+- **The site's web search** (`webSearchOn`): while its switch is on, the
+  side panel says the AI may mix web content into its replies. Galamay never
+  changes it.
 - **States**, reported and never acted on: signed out, bot check (also by
   address, `captchaUrl` and `signedOutUrl`), message limit, a dialog that
   needs the user, and a design of the site that is not supported
@@ -303,9 +431,11 @@ sinks.
     and the name it was first given (at most 500), so a reload or restart
     never gives it a second name;
   - the highest turn used in each chat (at most 500);
-  - the side panel's switches: whether Galamay is on, the providers (by
-    id) it is off on, and whether Galamay's text is collapsed in the chat.
-    Absent in what older versions stored, which means on.
+  - the side panel's settings: where Galamay works (every chat, only when
+    asked, or off), the providers (by id) it is off on, and whether
+    Galamay's text is collapsed in the chat. Absent in what older versions
+    stored, which means "Only when I ask"; an older on/off switch is read as
+    "Every chat" or "Off".
 - **`chrome.storage.local`, key `galamay.pairing`**: the pairing key
   (`{ version: 3, link_key }`), plus up to 4 unconfirmed keys while a pairing
   whose last step was cut off is being checked (`docs/protocol.md`
@@ -319,8 +449,11 @@ sinks.
   the browser closes or the extension is reloaded or updated. It lets a
   restarted service worker go on where it was. It holds:
   - per chat tab: its provider, chat id and state, the instruction block,
-    the hashes of the blocks already put into each chat (up to 200), and
-    which reply turns were already reported;
+    the hashes of the blocks already put into each chat (up to 200), which
+    reply turns were already reported, and whether Galamay is used in the
+    chat it shows;
+  - the chats chosen with "Use Galamay in this chat", by provider and chat
+    id (at most 500);
   - whether this browser session has settled the sends left from before
     (key `galamay.boot`);
   - the tasks (at most 50): state, steps (the newest 200 per task, and

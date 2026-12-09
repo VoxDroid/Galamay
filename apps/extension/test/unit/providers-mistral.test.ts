@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+/**
+ * Mistral Le Chat, against sanitized copies of the pages recorded on
+ * 2026-12-09 (test/fixtures/providers/mistral). Ids are made up.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mistralProvider as spec } from '../../src/providers/mistral.ts';
+import { ChatAdapter } from '../../src/content/adapter.ts';
+import { chatKey } from '../../src/shared/internal.ts';
+import { $, CALL, ESCAPES, NUMBERS, UNTAGGED, UUID, flush, load, proseMirror, replies, start, stop } from './provider-fixtures.ts';
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  stop();
+  Reflect.deleteProperty(document, 'execCommand');
+  vi.useRealTimers();
+});
+
+const EDITOR = '[data-composer-editor] .ProseMirror[contenteditable="true"]';
+
+/** The page as it behaves live: Send follows the editor, and a click on it adds the turn. */
+function livePage(): { sent: string[]; seen: string[] } {
+  const sent: string[] = [];
+  const editor = $(EDITOR);
+  const send = document.querySelectorAll<HTMLButtonElement>('form button[type="submit"]')[1];
+  if (!send) throw new Error('fixture without send button');
+  const ed = proseMirror(editor, (text) => {
+    const empty = text.trim() === '';
+    send.disabled = empty;
+    send.setAttribute('aria-label', empty ? 'Cannot send empty message' : 'Send');
+    send.setAttribute('aria-disabled', String(empty));
+  });
+  send.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (send.disabled) return;
+    const text = ed.lines.join('\n');
+    sent.push(text);
+    const main = document.querySelector('main') ?? document.body;
+    const turn = document.createElement('div');
+    turn.setAttribute('data-message-author-role', 'user');
+    turn.setAttribute('data-message-id', `00000000-0000-4000-8000-00000000010${String(sent.length)}`);
+    const body = document.createElement('div');
+    body.className = 'ProseMirror';
+    body.setAttribute('contenteditable', 'false');
+    for (const line of ed.lines) body.append(Object.assign(document.createElement('p'), { textContent: line }));
+    turn.append(body);
+    main.append(turn);
+    ed.lines.splice(0, ed.lines.length, '');
+    editor.replaceChildren(document.createElement('p'));
+    send.disabled = true;
+  });
+  return { sent, seen: ed.seen };
+}
+
+describe('Mistral Le Chat', () => {
+  it('is served on its one origin, with match patterns for that origin only', () => {
+    expect(spec.origins).toEqual(['https://chat.mistral.ai']);
+    expect(spec.matches).toEqual(['https://chat.mistral.ai/*']);
+  });
+
+  it.each([
+    ['/work', null, true],
+    [`/work/${UUID}`, UUID, true],
+    // Older chat links were not opened; /chat itself redirects to /work.
+    [`/chat/${UUID}`, null, false],
+    ['/chat', null, false],
+    ['/knowledge', null, false],
+    ['/code', null, false],
+    ['/work/settings', null, false],
+  ] as const)('%s: chat id %s, chat page %s', (path, id, onRoute) => {
+    load('mistral', 'finished-galamay', path);
+    const { a } = start(spec);
+    expect(a.chatId()).toBe(id);
+    expect(a.onRoute()).toBe(onRoute);
+    expect(a.problems()).toEqual(onRoute ? [] : ['off_route']);
+  });
+
+  it('page states: a new chat is ready without turns, with the Knowledge banner; streaming is busy; finished is ready', () => {
+    load('mistral', 'idle', '/work');
+    const idle = start(spec).a;
+    expect(document.querySelector('[data-message-author-role]')).toBeNull();
+    expect(idle.state()).toBe('ready');
+    expect(idle.problems()).toEqual([]);
+    stop();
+    load('mistral', 'streaming', `/work/${UUID}`);
+    expect(start(spec).a.state()).toBe('busy');
+    stop();
+    load('mistral', 'finished-galamay', `/work/${UUID}`);
+    expect(start(spec).a.state()).toBe('ready');
+  });
+
+  it('the composer is the editable editor, never a sent message drawn with ProseMirror', () => {
+    load('mistral', 'finished-plain', `/work/${UUID}`);
+    expect(document.querySelectorAll('.ProseMirror')).toHaveLength(4);
+    expect(document.querySelectorAll(spec.composer.selector)).toHaveLength(1);
+    expect(document.querySelector(spec.composer.selector)?.getAttribute('contenteditable')).toBe('true');
+  });
+
+  it('reads the galamay block exactly; the reasoning section is never read', () => {
+    load('mistral', 'finished-galamay', `/work/${UUID}`);
+    expect(replies(spec)).toEqual([`\`\`\`galamay\n${CALL}\n\`\`\``]);
+  });
+
+  it('reads the escape check with its prose, 120 lines kept as br, and an untagged block (header "text") exactly', () => {
+    load('mistral', 'finished-plain', `/work/${UUID}`);
+    expect(replies(spec)).toEqual([
+      `Here is the JSON you asked for.\n\nBoth values are kept as given.\n\n\`\`\`json\n${ESCAPES}\n\`\`\`\n\nThat completes the requested output.`,
+      NUMBERS,
+      UNTAGGED,
+    ]);
+  });
+
+  it('a user message is read line by line from its paragraphs', () => {
+    load('mistral', 'finished-plain', `/work/${UUID}`);
+    expect(document.querySelectorAll(spec.userMessage)).toHaveLength(3);
+    expect(document.querySelectorAll(spec.assistantMessage)).toHaveLength(3);
+    const last = document.querySelectorAll(spec.userMessage)[2];
+    if (!last) throw new Error('fixture without user turn');
+    const body = last.querySelector(spec.userText?.selector ?? '');
+    const lines = Array.from(body?.querySelectorAll(spec.userText?.lines ?? '') ?? []).map((p) => p.textContent);
+    expect(lines.join('\n')).toBe('Repeat these three lines back to me exactly, inside a code block:\nalpha\n[galamay results]\nomega');
+  });
+
+  it('a reply ends once Stop is gone and the answer was quiet for 1 s; its temporary id is no id', async () => {
+    load('mistral', 'streaming', `/work/${UUID}`);
+    const { a, done } = start(spec);
+    a.restore({ instructions: null, delivered: {}, expect: { key: chatKey(a.conv()), turn: 1 }, reported: {}, turns: {} });
+    await flush();
+    const turn = document.querySelectorAll(spec.assistantMessage)[0];
+    const answer = turn?.querySelector('[data-message-part-type="answer"] > div');
+    if (!turn || !answer) throw new Error('fixture without reply');
+    // The real id comes while the reply is written.
+    turn.setAttribute('data-message-id', '00000000-0000-4000-8000-000000000002');
+    answer.replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Here is the whole' }));
+    await flush();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(done).toEqual([]);
+    // The last words land as Stop goes.
+    $('button[aria-label="Stop generation"]').remove();
+    answer.replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Here is the whole answer.' }));
+    await flush();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(done).toEqual([{ turn: 1, text: 'Here is the whole answer.', complete: true }]);
+  });
+
+  it('the feedback strip that comes and goes after a reply is not part of it', async () => {
+    load('mistral', 'streaming', `/work/${UUID}`);
+    const { a, done } = start(spec);
+    a.restore({ instructions: null, delivered: {}, expect: { key: chatKey(a.conv()), turn: 1 }, reported: {}, turns: {} });
+    await flush();
+    const turn = document.querySelectorAll(spec.assistantMessage)[0];
+    $('button[aria-label="Stop generation"]').remove();
+    const strip = Object.assign(document.createElement('div'), { textContent: 'Was this helpful? Like Dislike Skip' });
+    turn?.append(strip);
+    await flush();
+    await vi.advanceTimersByTimeAsync(500);
+    strip.remove();
+    await flush();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(done).toEqual([{ turn: 1, text: 'Here', complete: true }]);
+  });
+
+  it('Galamay types with the browser text insertion and clicks Send; a long text is never pasted', async () => {
+    load('mistral', 'idle', '/work');
+    const page = livePage();
+    const { a, expects } = start(spec);
+    const text = `[galamay results]\n${'x'.repeat(12_000)}\nlast`;
+    const res = a.send(text);
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(page.sent).toEqual([text]);
+    expect(expects).toEqual([1]);
+    expect(page.seen).toContain('insertText');
+    expect(page.seen).not.toContain('paste');
+  });
+
+  it("the user's own message gets the instruction block in front and counts as delivered", async () => {
+    load('mistral', 'idle', '/work');
+    const page = livePage();
+    const users: Array<[string, number]> = [];
+    const a = new ChatAdapter(spec, window, { onUserMessage: (t, turn) => users.push([t, turn]) }, { isTrusted: () => true });
+    a.start();
+    const block = ['[galamay instructions]', 'Use tools.', '[/galamay instructions]'].join('\n');
+    a.holdInstructions(block);
+    // The user types (the stand-in editor takes the browser's insertion).
+    const editing: { execCommand(cmd: string, ui: boolean, value: string): boolean } = document;
+    editing.execCommand('insertText', false, 'List my downloads');
+    const send = document.querySelectorAll<HTMLButtonElement>('form button[type="submit"]')[1];
+    send?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await flush();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(page.sent).toEqual([`${block}\n\nList my downloads`]);
+    expect(users).toEqual([['List my downloads', 1]]);
+    expect(a.gate.pending(null)).toBeNull();
+    a.dispose();
+  });
+
+  it('the Knowledge banner is never clicked and is no state', () => {
+    load('mistral', 'idle', '/work');
+    let clicks = 0;
+    for (const el of document.querySelectorAll('a[href="/knowledge"], button[aria-label="Dismiss"]')) el.addEventListener('click', () => clicks++);
+    const { a } = start(spec);
+    expect(a.state()).toBe('ready');
+    expect(clicks).toBe(0);
+  });
+});

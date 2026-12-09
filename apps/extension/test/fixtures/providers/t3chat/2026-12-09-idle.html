@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- Galamay test fixture: T3 Chat (t3.chat), the new-chat page, nothing sent yet.
+     Built 2026-12-09 from the page structure recorded on that day in a signed-in browser (free plan).
+     Only the elements Galamay reads keep the recorded names and attributes; the outer layout is
+     reduced, and styling classes are left out. Sanitized: no account name, address, avatar, account
+     index or conversation id. Every id is made up. Icon paths are left out.
+     Recorded (round 3): the log is there before the first message, holding only its hidden heading and
+     the welcome block; there are no message rows.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>T3 Chat</title></head><body>
+<nav><div>T3 Chat</div></nav>
+<main>
+<div id="chat-scroll-container"><div role="log" aria-label="Chat messages"><h1 class="sr-only">Chat messages</h1>
+<div class="flex items-start justify-center">How can I help you? <button type="button">Create</button><button type="button">Explore</button><button type="button">Code</button><button type="button">Learn</button></div></div></div>
+<form id="chat-input-form"><div></div><div><textarea name="input" id="chat-input" aria-label="Message input" aria-describedby="chat-input-description" placeholder="Type your message here..." data-draft-key="draft_message:new"></textarea><div id="chat-input-description" class="sr-only">Press Enter to send, Shift + Enter for new line</div></div><div><div aria-label="Message actions"><div><button type="submit" aria-label="Message requires text" data-state="closed" disabled=""><svg></svg></button></div></div><div><div><button type="button" aria-label="Web search not available on free plan" data-state="closed"><svg></svg><span>Search</span></button></div><div><button type="button" aria-label="Attaching files is a subscriber-only feature" data-state="closed"><svg></svg><span>Attach</span></button></div></div></div></form>
+</main>
+</body></html>

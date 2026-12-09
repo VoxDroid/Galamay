@@ -1,12 +1,13 @@
 /**
- * Galamay on or off, from the side panel: off, the chat page is the site's
- * own (no block, no interception, nothing typed, nothing read or reported);
- * on again, a chat that never got the block gets it in front of the next
- * message, once. The setting outlives a worker restart and applies at once
- * to every open chat page.
+ * How Galamay works, from the side panel: in every chat, only in the chats
+ * the user chooses ("Only when I ask"), or off. Off (or a chat not chosen),
+ * the chat page is the site's own (no block, no interception, nothing typed,
+ * nothing read or reported); on again, a chat that never got the block gets
+ * it in front of the next message, once. The setting outlives a worker
+ * restart and applies at once to every open chat page.
  */
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, userSends, stopServiceWorker, INSTRUCTIONS } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, setMode, userSends, stopServiceWorker, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
 import type { FakeEngine } from './fake-engine.ts';
 
 type Mock = {
@@ -18,6 +19,7 @@ type Mock = {
 };
 
 const SWITCHED_OFF = 'Galamay is switched off in the browser';
+const NOT_IN_USE = 'Galamay is not in use in this chat';
 
 const sent = (page: Page): Promise<string[]> => page.evaluate(() => (window as unknown as Mock).mockChat.sent());
 const replies = async (page: Page): Promise<number> =>
@@ -29,10 +31,7 @@ async function deliver(engine: FakeEngine, msg: { tab: number; task: string; seq
 }
 
 async function switchAll(panel: Page, on: boolean): Promise<void> {
-  const box = panel.getByTestId('switch-on');
-  if ((await box.isChecked()) !== on) await box.click();
-  await expect(box).toBeChecked({ checked: on });
-  await expect(panel.getByTestId('switches')).toContainText(on ? 'Galamay is on' : 'Galamay is off');
+  await setMode(panel, on ? 'every' : 'off');
 }
 
 test.describe('Galamay on or off', () => {
@@ -41,7 +40,7 @@ test.describe('Galamay on or off', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('switch-on')).toBeChecked();
+    await expect(panel.getByTestId('mode-every')).toBeChecked();
 
     await switchAll(panel, false);
     await expect(panel.getByTestId('off-note')).toBeVisible();
@@ -113,7 +112,7 @@ test.describe('Galamay on or off', () => {
     expect(engine.received.slice(before).filter((m) => m.type === 'user_message')).toEqual([]);
 
     const again = await openPanel(context, extensionId, second.tab);
-    await expect(again.getByTestId('switch-on')).not.toBeChecked();
+    await expect(again.getByTestId('mode-off')).toBeChecked();
     await switchAll(again, true);
     await userSends(second.page, 'on again');
     await engine.waitFor('user_message', (m) => m.tab === second.tab && m.text === 'on again', 10_000, before);
@@ -129,7 +128,7 @@ test.describe('Galamay on or off', () => {
     await expect(site).toBeChecked();
     await site.click();
     await expect(site).not.toBeChecked();
-    await expect(panel.getByTestId('switch-on')).toBeChecked();
+    await expect(panel.getByTestId('mode-every')).toBeChecked();
     const before = engine.mark();
     await userSends(page, 'site off');
     await expect.poll(() => replies(page)).toBe(1);
@@ -141,5 +140,85 @@ test.describe('Galamay on or off', () => {
     await userSends(page, 'site on');
     await engine.waitFor('user_message', (m) => m.tab === tab && m.text === 'site on', 10_000, before);
     expect((await sent(page)).at(-1)).toBe(`${INSTRUCTIONS}\n\nsite on`);
+  });
+
+  test('a new install works only when asked: a chat is left alone until "Use Galamay in this chat", then gets the block once', async ({ context, extensionId, engine }) => {
+    engine.autoInstructions = INSTRUCTIONS;
+    await pair(context, extensionId, engine, 'ask');
+    const { page, tab } = await openChat(context, engine);
+    const panel = await openPanel(context, extensionId, tab);
+    await expect(panel.getByTestId('mode-ask')).toBeChecked();
+    const before = engine.mark();
+    await userSends(page, 'not chosen');
+    await expect.poll(() => replies(page)).toBe(1);
+    await page.waitForTimeout(800);
+    expect(await sent(page)).toEqual(['not chosen']);
+    expect(engine.received.slice(before).filter((m) => m.type === 'user_message' || m.type === 'assistant_done')).toEqual([]);
+    expect(await deliver(engine, { tab, task: 'a1', seq: 1, text: '[galamay results]\nnot chosen' })).toMatchObject({ ok: false, error: NOT_IN_USE });
+
+    // The button is a real button, reached from the keyboard.
+    const use = panel.getByTestId('use-chat');
+    await use.focus();
+    await expect(use).toBeFocused();
+    await panel.keyboard.press('Enter');
+    await expect(panel.getByTestId('in-use')).toBeVisible();
+    await userSends(page, 'now chosen');
+    await engine.waitFor('user_message', (m) => m.tab === tab && m.text === 'now chosen', 10_000, before);
+    await engine.waitFor('assistant_done', (m) => m.tab === tab, 15_000, before);
+    await userSends(page, 'and again');
+    await engine.waitFor('user_message', (m) => m.tab === tab && m.text === 'and again', 10_000, before);
+    expect(await sent(page)).toEqual(['not chosen', `${INSTRUCTIONS}\n\nnow chosen`, 'and again']);
+
+    // Stop: the chat is the site's own again, and the app is refused in plain words.
+    await panel.getByTestId('stop-chat').click();
+    await expect(panel.getByTestId('not-in-use')).toBeVisible();
+    expect(await deliver(engine, { tab, task: 'a1', seq: 1, text: '[galamay results]\nafter stop' })).toMatchObject({ ok: false, error: NOT_IN_USE });
+  });
+
+  test('a chosen chat stays chosen after a reload, and is chosen in a second tab of the same chat', async ({ context, extensionId, engine }) => {
+    engine.autoInstructions = INSTRUCTIONS;
+    await pair(context, extensionId, engine, 'ask');
+    // A chat with an id: a new chat without one is chosen only for that page, until it gets its id.
+    const { page, tab } = await openChat(context, engine, `${MOCK_URL}c/chosen-one`);
+    const panel = await openPanel(context, extensionId, tab);
+    await panel.getByTestId('use-chat').click();
+    await expect(panel.getByTestId('in-use')).toBeVisible();
+    const before = engine.mark();
+    await page.reload();
+    await engine.waitFor('chat_ready', (m) => m.tab === tab, 15_000, before);
+    // Read again from a panel opened after the reload, so the panel's earlier state cannot pass for it.
+    const after = await openPanel(context, extensionId, tab);
+    await expect(after.getByTestId('in-use')).toBeVisible();
+    const second = await openChat(context, engine, page.url());
+    const panel2 = await openPanel(context, extensionId, second.tab);
+    await expect(panel2.getByTestId('in-use')).toBeVisible();
+    // A new chat, without an id, is not chosen.
+    const fresh = await openChat(context, engine, MOCK_URL);
+    const panel3 = await openPanel(context, extensionId, fresh.tab);
+    await expect(panel3.getByTestId('use-chat')).toBeVisible();
+    await expect(panel3.getByTestId('in-use')).toHaveCount(0);
+
+    // The service worker stops and starts again: the chosen chat is still chosen, the other still not.
+    const restart = engine.mark();
+    await stopServiceWorker(context, extensionId);
+    await engine.waitSession(restart);
+    await engine.waitFor('chat_ready', (m) => m.tab === second.tab, 15_000, restart);
+    const panel4 = await openPanel(context, extensionId, second.tab);
+    await expect(panel4.getByTestId('chat-state')).toContainText('Ready');
+    await expect(panel4.getByTestId('in-use')).toBeVisible();
+    const panel5 = await openPanel(context, extensionId, fresh.tab);
+    await expect(panel5.getByTestId('chat-state')).toContainText('Ready');
+    await expect(panel5.getByTestId('use-chat')).toBeVisible();
+    await expect(panel5.getByTestId('in-use')).toHaveCount(0);
+    // And Galamay works there: the next message reaches the app.
+    await userSends(second.page, 'after restart');
+    await engine.waitFor('user_message', (m) => m.tab === second.tab && m.text === 'after restart', 10_000, restart);
+  });
+
+  test('no chat button where the tab is not a supported chat page', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine, 'ask');
+    const panel = await openPanel(context, extensionId, 999_999);
+    await expect(panel.getByTestId('mode-ask')).toBeChecked();
+    await expect(panel.getByTestId('use-chat')).toHaveCount(0);
   });
 });

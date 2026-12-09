@@ -1,5 +1,7 @@
 /**
- * Brings the design assets into the extension without changing them.
+ * Brings the design assets into the extension without changing them, except
+ * that the app icons lose every PNG chunk that is not needed to draw them
+ * (`pngDrawingOnly`): the 16 and 32 px icons are shown inside chat pages.
  *
  * Into the source tree (src/generated, not committed), so pages, the content
  * script, the type checker and the tests can import them:
@@ -73,6 +75,38 @@ function readGlyphs(): Map<string, { d: string; d16: string }> {
   return out;
 }
 
+/** The PNG chunks kept: the image, and how its colours are to be read. Every other chunk (text, time, EXIF, offsets, resolution) is dropped. */
+export const PNG_KEPT_CHUNKS: readonly string[] = ['IHDR', 'PLTE', 'tRNS', 'sRGB', 'gAMA', 'cHRM', 'iCCP', 'IDAT', 'IEND'];
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/**
+ * A PNG with only the chunks needed to draw it. Each chunk carries its own
+ * checksum, so the kept ones are copied byte for byte. Anything that is not
+ * a well-formed PNG stops the build.
+ */
+export function pngDrawingOnly(png: Buffer): Buffer {
+  if (png.length < 8 || !png.subarray(0, 8).equals(PNG_SIGNATURE)) throw new Error('not a PNG');
+  const out: Buffer[] = [PNG_SIGNATURE];
+  let at = 8;
+  let ended = false;
+  while (at < png.length) {
+    if (at + 12 > png.length) throw new Error('PNG chunk cut short');
+    const len = png.readUInt32BE(at);
+    const type = png.toString('latin1', at + 4, at + 8);
+    const end = at + 12 + len;
+    if (end > png.length) throw new Error(`PNG chunk ${type} cut short`);
+    if (PNG_KEPT_CHUNKS.includes(type)) out.push(png.subarray(at, end));
+    at = end;
+    if (type === 'IEND') {
+      ended = true;
+      break;
+    }
+  }
+  if (!ended) throw new Error('PNG without its end');
+  return Buffer.concat(out);
+}
+
 /**
  * Writes src/generated. Returns the number of glyphs.
  *
@@ -122,7 +156,7 @@ export function syncSources(): number {
   }
   for (const size of ICON_SIZES) {
     const name = `galamay-${String(size)}.png`;
-    copy(path.join(DESIGN, 'icon', 'out', name), path.join(PUBLIC_DIR, 'icons', name));
+    put(path.join(PUBLIC_DIR, 'icons', name), pngDrawingOnly(readFileSync(path.join(DESIGN, 'icon', 'out', name))));
   }
   prune(GEN, kept);
   return glyphs.size;

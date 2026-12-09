@@ -1,18 +1,21 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
-  import type { BgToPanel, Snapshot } from '../../shared/internal.ts';
+  import type { ApprovalMode, CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
+  import { EARLIER_TASKS_SHOWN, newerFirst, type BgToPanel, type Mode, type Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, noticeAlertKind, pageProblemText, plural } from '../lib/text.ts';
+  import { adapterStateText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, plural } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
+  import ApprovalModeRow from '../components/ApprovalModeRow.svelte';
+  import EarlierTasks from '../components/EarlierTasks.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
   import Mark from '../components/Mark.svelte';
   import Switches from '../components/Switches.svelte';
   import TaskPanel from '../components/TaskPanel.svelte';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
+
   const fixedTab = ((): number | null => {
     const raw = new URLSearchParams(location.search).get('tab');
     return raw !== null && /^\d{1,10}$/.test(raw) ? Number(raw) : null;
@@ -30,11 +33,17 @@
   let bg: BackgroundLink | null = null;
 
   const tabInfo = $derived(snapshot?.tabs.find((t) => t.tab === activeTab) ?? null);
-  const task = $derived(
-    snapshot?.tasks.filter((t) => t.tab === activeTab).sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null,
+  /** The tab's tasks, newest first: the newest is shown, a few before it are listed under "Earlier in this tab". */
+  // The background sends each tab's latest task, then its earlier ones (src/background/state.ts, panelTasks).
+  const tabTasks = $derived(
+    snapshot?.tasks.filter((t) => t.tab === activeTab).sort(newerFirst) ?? [],
   );
+  const task = $derived(tabTasks[0] ?? null);
+  const earlier = $derived(tabTasks.slice(1, 1 + EARLIER_TASKS_SHOWN));
   const connected = $derived(snapshot?.link.kind === 'connected');
   const notices = $derived((snapshot?.notices ?? []).filter((n) => n.tab === null || n.tab === activeTab).reverse());
+  /** The tab shows a chat page Galamay can work in: the "Use Galamay in this chat" button is offered only there. */
+  const chatPage = $derived(tabInfo !== null && tabInfo.live && !tabInfo.problems.includes('off_route') ? { inUse: tabInfo.inUse } : null);
 
   /** Paths are drawn with the app's separators; everything that shows one is drawn again when that changes. */
   function withPathStyle(style: PathStyle): PathStyle {
@@ -89,12 +98,29 @@
     if (task) bg?.post({ k: 'stop', task: task.task });
   }
 
-  function undo(): void {
-    if (task) bg?.post({ k: 'undo', task: task.task });
+  function undo(taskId: string): void {
+    notice = null;
+    bg?.post({ k: 'undo', task: taskId });
   }
 
-  function setSwitch(on: boolean, provider?: string): void {
-    bg?.post(provider === undefined ? { k: 'switch', on } : { k: 'switch', on, provider });
+  function setMode(mode: Mode): void {
+    bg?.post({ k: 'mode', mode });
+  }
+
+  function setSwitch(on: boolean, provider: string): void {
+    bg?.post({ k: 'switch', on, provider });
+  }
+
+  function use(on: boolean): void {
+    if (activeTab !== null) bg?.post({ k: 'use', tab: activeTab, on });
+  }
+
+  function again(): void {
+    if (activeTab !== null) bg?.post({ k: 'again', tab: activeTab });
+  }
+
+  function lowerMode(mode: ApprovalMode): void {
+    bg?.post({ k: 'set_mode', mode });
   }
 
   function setCollapse(on: boolean): void {
@@ -110,17 +136,50 @@
   <header class="top">
     <Mark size={24} />
     <h1 class="display d1">Galamay</h1>
+    <span class="spacer"></span>
+    <!-- Pairing again, or with another app, should not depend on the link being down. While the
+         status line below offers "Pair with the app", that is the one Pairing control shown. -->
+    {#if snapshot === null || !linkNeedsPairing(snapshot.link)}
+      <button type="button" class="text-btn sm" data-testid="open-pairing" onclick={openPairing}>Pairing</button>
+    {/if}
   </header>
 
   {#if snapshot === null}
     <p class="sm muted">Loading.</p>
   {:else}
+    {#if tabInfo}
+      <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
+        <span class="strong">{tabInfo.providerName}</span>
+        <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
+      </p>
+      {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
+        <p class="sm" data-testid="page-problem">{pageProblemText(tabInfo.problems)}</p>
+      {/if}
+      {#if tabInfo.live}
+        {#each tabInfo.notes as note (note)}
+          <Alert kind="note" text={pageNoteText(note, tabInfo.providerName)} testid="page-note-{note}" />
+        {/each}
+      {/if}
+    {/if}
+    {#key activeTab}
     <Switches
       settings={snapshot.settings}
       site={tabInfo ? { id: tabInfo.provider, name: tabInfo.providerName } : null}
+      chat={chatPage}
       {task}
+      onmode={setMode}
       onswitch={setSwitch}
+      onuse={use}
       oncollapse={setCollapse}
+      onagain={again}
+    />
+    {/key}
+    <ApprovalModeRow
+      mode={snapshot.approvalMode}
+      pending={snapshot.modePending}
+      note={snapshot.modeNote}
+      canChange={connected && snapshot.session !== null}
+      onlower={lowerMode}
     />
 
     <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
@@ -159,16 +218,10 @@
         <p class="sm muted">Supported: {snapshot.providers.map((p) => p.name).join(', ')}.</p>
       </div>
     {:else}
-      <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
-        <span class="strong">{tabInfo.providerName}</span>
-        <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
-      </p>
-      {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
-        <p class="sm" data-testid="page-problem">{pageProblemText(tabInfo.problems)}</p>
-      {/if}
       {#if task}
         {#key withPathStyle(snapshot.pathStyle)}
-          <TaskPanel {task} {connected} session={snapshot.session} {decide} {stop} {undo} />
+          <TaskPanel {task} {connected} session={snapshot.session} {decide} {stop} undo={() => undo(task.task)} />
+          <EarlierTasks tasks={earlier} {connected} {undo} />
         {/key}
       {:else}
         <p class="sm muted" data-testid="no-task">No task in this tab yet. Ask the AI for something that needs your files.</p>
@@ -189,6 +242,10 @@
     display: flex;
     align-items: center;
     gap: var(--gm-space-3);
+  }
+
+  .spacer {
+    flex: 1;
   }
 
   .note {

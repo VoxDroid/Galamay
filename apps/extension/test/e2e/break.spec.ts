@@ -15,6 +15,7 @@ import {
   stopServiceWorker,
   pageUrl,
   INSTRUCTIONS,
+  readChanges,
 } from './fixtures.ts';
 import { SEND_TEXT_CHARS } from '../../src/shared/protocol.ts';
 
@@ -44,6 +45,7 @@ test.describe('break it', () => {
       task: 'd1',
       calls: [{ call_id: 'c1', tool: 'fs.write', summary: 'Write a.txt', risk: 'write', reversible: true, reason: 'r', effects: [{ op: 'write', path: 'C:/a.txt' }] }],
     });
+    await readChanges(panel);
     await expect(panel.getByTestId('allow-call')).toBeEnabled();
 
     await engine.stop();
@@ -195,6 +197,9 @@ test.describe('break it', () => {
     });
     const panel = await openPanel(context, extensionId, tab);
     await expect(panel.getByTestId('approval')).toBeVisible();
+    // The user reads the request before the worker stops: it is unlocked.
+    await readChanges(panel);
+    await expect(panel.getByTestId('allow-call')).toBeEnabled();
 
     const before = engine.mark();
     await serviceWorker.evaluate(() => {
@@ -214,10 +219,17 @@ test.describe('break it', () => {
     expect(marker).toBeUndefined(); // a fresh JavaScript realm: the old worker is gone
     await engine.waitFor('chat_ready', (m) => m.tab === tab, 15_000, before);
 
-    // State survived: the approval is still there and works.
+    // State survived: the approval is still there and works. The app sent the same request again (same
+    // previews), so what the user read stays read: no second reading is asked for.
     await expect(panel.getByTestId('approval')).toBeVisible();
     await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
-    await panel.getByTestId('allow-call').click();
+    // The chat page is back with the new worker (for a moment the panel says "Page closed or reloading").
+    await expect(panel.getByTestId('chat-state')).toContainText('Ready');
+    await expect(panel.getByTestId('approval')).toHaveAttribute('data-checking', 'false');
+    await expect(panel.getByTestId('locked-hint')).toHaveCount(0);
+    const allow = panel.getByTestId('allow-call');
+    await expect(allow).toBeEnabled();
+    await allow.click();
     expect((await engine.waitFor('decision', () => true, 10_000, before)).calls.map((c) => c.call_id)).toEqual(['c1']);
 
     // The chat tab still works end to end, and the instruction block is not repeated.

@@ -33,8 +33,9 @@
  */
 import type { AdapterState } from '../shared/protocol.ts';
 import { specRegExp, type Insertion, type ProviderSpec } from '../providers/spec.ts';
-import { readEditable, readReply, toPlainText } from './extract.ts';
+import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
+import type { MarkUrls } from './mark.ts';
 import {
   InstructionGate,
   composeWithInstructions,
@@ -42,7 +43,7 @@ import {
   stripInstructions,
   type DeliveryRecord,
 } from './instructions.ts';
-import { INSTRUCTIONS_START, SWITCHED_OFF, chatKey, newSession, type Conv, type PageProblem } from '../shared/internal.ts';
+import { INSTRUCTIONS_START, SWITCHED_OFF, chatKey, newSession, type Conv, type PageNote, type PageProblem } from '../shared/internal.ts';
 
 export interface Reply {
   turn: number;
@@ -66,7 +67,12 @@ export interface AdapterHooks {
   onExpect?(turn: number): void;
   onStream?(turn: number, text: string): void;
   onDone?(reply: Reply): void;
-  onChatChanged?(previous: string | null, next: string | null): void;
+  /**
+   * The page shows another conversation, or (`previous === next`) a new one
+   * in place of the one shown. `carried`: a chat without an id just got its
+   * id and is the same conversation, with a message sent in it.
+   */
+  onChatChanged?(previous: string | null, next: string | null, carried: boolean): void;
   onInstructionsDelivered?(record: DeliveryRecord): void;
   /**
    * A message the user sent could not get the instruction block in front of
@@ -82,6 +88,8 @@ export type UserSendFailure = 'not_inserted' | 'pasted_as_attachment';
 export interface AdapterOptions {
   /** Tests only: jsdom cannot make trusted events. The content script never passes it. */
   isTrusted?: (e: Event) => boolean;
+  /** The extension URLs of the Galamay mark the collapse chips show. */
+  markUrls?: MarkUrls | undefined;
 }
 
 export type SendResult = { ok: true } | { ok: false; error: string };
@@ -193,6 +201,8 @@ export class ChatAdapter {
   private started = false;
   /** Galamay is switched on for this page (see `setActive`). */
   private on = true;
+  /** What `send` answers while off: switched off, or not in use in this chat. */
+  offError: string = SWITCHED_OFF;
   /** The observer and the listeners are in place: on, or switched off and finishing its own typing. */
   private attached = false;
   /** Typing of Galamay's own going on now: a `send`, or the block put in front of the user's message. */
@@ -266,7 +276,17 @@ export class ChatAdapter {
     this.signedOutUrlRe = specRegExp(spec.states.signedOutUrl);
     // The chip reads a message exactly as everything else here does.
     this.fold = spec.fold
-      ? new Fold(win, spec, { text: (el) => this.userTextOf(el), line: (el) => toPlainText(el, spec.userText?.ignore) })
+      ? new Fold(
+          win,
+          spec,
+          {
+            text: (el) => this.userTextOf(el),
+            line: (el) => toPlainText(el, spec.userText?.ignore),
+            code: (box) => readCodeBox(box, spec.codeBlock),
+            busy: (el) => this.replyBusy(el),
+          },
+          { markUrls: opts.markUrls },
+        )
       : null;
   }
 
@@ -407,7 +427,7 @@ export class ChatAdapter {
     this.late = [];
     // The state without the reply awaited, so the app does not hold a message for a page that is off.
     this.lastState = this.state();
-    this.lastProblems = this.problems().join(',');
+    this.lastProblems = [...this.problems(), ...this.notes()].join(',');
     this.hooks.onState?.(this.lastState);
   }
 
@@ -468,6 +488,17 @@ export class ChatAdapter {
     }
   }
 
+  /**
+   * The user asked for the instructions again: they go in front of the next
+   * message in the chat shown. Returns that chat's id, for the background to
+   * forget its record too (null for a chat without an id yet).
+   */
+  instructionsAgain(): string | null {
+    const chat = this.chatId();
+    this.gate.forget(chat);
+    return chat;
+  }
+
   holdInstructions(text: string): boolean {
     return this.gate.hold(text);
   }
@@ -522,6 +553,15 @@ export class ChatAdapter {
     if (!this.one(this.spec.composer.selector)) out.push('composer');
     if (!this.one(this.spec.messageList) && (this.chatId() !== null || this.expect !== null)) out.push('messages');
     return out;
+  }
+
+  /** What the user should know about the page while Galamay works on it: the site's web search is on. */
+  notes(): PageNote[] {
+    const ws = this.spec.webSearchOn;
+    if (ws === undefined || !this.onRoute()) return [];
+    const text = specRegExp(ws.text, 'i');
+    const on = this.all(ws.selector).some((el) => this.visible(el) && (text === null || text.test(el.textContent)));
+    return on ? ['web_search'] : [];
   }
 
   // ---- actions -------------------------------------------------------------
@@ -607,6 +647,8 @@ export class ChatAdapter {
     for (const el of this.all(this.spec.stopButton)) {
       if (!this.visible(el)) continue;
       if (this.stopTextRe !== null && !this.stopTextRe.test(el.textContent)) continue;
+      // One control for send and stop: it is the send control while text waits in the composer.
+      if (this.spec.stopOnlyWhileComposerEmpty === true && !this.composerEmpty()) continue;
       return el;
     }
     return null;
@@ -836,7 +878,7 @@ export class ChatAdapter {
   }
   private async sendNow(text: string, key: string | null): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
-    if (!this.on) return { ok: false, error: SWITCHED_OFF };
+    if (!this.on) return { ok: false, error: this.offError };
     this.typing++;
     try {
       return await this.typeAndSend(text, key);
@@ -849,6 +891,11 @@ export class ChatAdapter {
   private async typeAndSend(text: string, key: string | null): Promise<SendResult> {
     const state = this.state();
     if (state !== 'ready') return { ok: false, error: `provider_${state}` };
+    const max = this.spec.composer.maxChars;
+    if (max !== undefined && text.length > max) {
+      // Nothing is typed: the site would cut the text or refuse it.
+      return { ok: false, error: `The message is ${String(text.length)} characters long; ${this.spec.name} takes at most ${String(max)} in one message. Nothing was typed.` };
+    }
     const composer = this.one(this.spec.composer.selector);
     if (!composer) return { ok: false, error: 'composer_not_found' };
     // An attachment waiting in the composer would go out with the text.
@@ -956,7 +1003,7 @@ export class ChatAdapter {
     if (u === undefined) return toPlainText(el);
     const at = this.within(el, u.selector);
     if (at === null) return '';
-    const t = u.lines ? this.lineTexts(at, u.lines) : toPlainText(at, u.ignore);
+    const t = u.lines ? this.lineTexts(at, u.lines) : u.breaks ? readEditable(at) : toPlainText(at, u.ignore);
     return (this.userStripRe ? t.replace(this.userStripRe, '') : t).trim();
   }
 
@@ -1067,12 +1114,19 @@ export class ChatAdapter {
     if (record) this.hooks.onInstructionsDelivered?.(record);
   }
 
+  /** Whether the adapter let the page go; read again after a call that may switch it off (a chat switch does). */
+  private detached(): boolean {
+    return !this.attached;
+  }
+
   /** Runs after every DOM change: chat switches, new user messages, reply progress, state. */
   evaluate(): void {
     if (!this.started || !this.attached) return;
     const chat = this.chatId();
     const switched = chat !== this.lastChatId;
     if (switched) this.chatSwitched(this.lastChatId, chat);
+    // The chat opened is one Galamay is not used in ("Only when I ask"): it let the page go.
+    if (this.detached()) return;
     const onRoute = this.onRoute();
     if (onRoute !== this.lastOnRoute) {
       this.lastOnRoute = onRoute;
@@ -1082,6 +1136,7 @@ export class ChatAdapter {
         this.newConversation();
       }
     }
+    if (this.detached()) return;
     // Off the chat pages of the site nothing is read: only the state is told.
     if (onRoute) {
       this.scanUserMessages();
@@ -1089,7 +1144,7 @@ export class ChatAdapter {
     }
     for (const w of [...this.waiters]) w.check();
     const s = this.state();
-    const problems = this.problems().join(',');
+    const problems = [...this.problems(), ...this.notes()].join(',');
     if (s !== this.lastState || problems !== this.lastProblems) {
       this.lastState = s;
       this.lastProblems = problems;
@@ -1106,7 +1161,8 @@ export class ChatAdapter {
     // A chat without an id that gets one is the same conversation, unless what was sent in it
     // is gone from the page (the user opened another chat before the id came).
     const same = previous === null && next !== null && this.stillShown();
-    const record = this.gate.chatChanged(previous, next, same && this.newChatMsg !== null);
+    const carried = same && this.newChatMsg !== null;
+    const record = this.gate.chatChanged(previous, next, carried);
     this.newChatMsg = null;
     if (record) this.hooks.onInstructionsDelivered?.(record);
     if (!same) {
@@ -1119,7 +1175,7 @@ export class ChatAdapter {
       if (floor !== undefined) this.floors.set(chatKey(this.conv()), Math.max(floor, this.floors.get(chatKey(this.conv())) ?? 0));
       this.hooks.onExpect?.(this.expect.turn);
     }
-    this.hooks.onChatChanged?.(previous, next);
+    this.hooks.onChatChanged?.(previous, next, carried);
   }
 
   /** Whether the messages this page followed in the conversation without an id are still shown. */
@@ -1180,7 +1236,7 @@ export class ChatAdapter {
   private newConversation(): void {
     this.resetConversation();
     const id = this.chatId();
-    this.hooks.onChatChanged?.(id, id);
+    this.hooks.onChatChanged?.(id, id, false);
   }
 
   private assistantsBefore(el: Element): number {
@@ -1358,6 +1414,12 @@ export class ChatAdapter {
   }
 
   /** The reply's text (see `readReply` in extract.ts). */
+  /** A reply still being written: the one followed now, or the last one while the site writes. */
+  private replyBusy(el: Element): boolean {
+    if (this.current?.reply?.el === el) return true;
+    return this.generating() && this.all(this.spec.assistantMessage).at(-1) === el;
+  }
+
   private readReply(el: Element): string {
     return readReply(el, this.spec);
   }

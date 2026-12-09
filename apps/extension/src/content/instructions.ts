@@ -113,6 +113,14 @@ export class InstructionGate {
     return null;
   }
 
+  /**
+   * The user asked for the instructions again in this chat: the held block
+   * goes in front of the next message here once more.
+   */
+  forget(chatId: string | null): void {
+    this.delivered.delete(chatId ?? NEW_CHAT);
+  }
+
   /** The user started a new chat in this tab. */
   newChat(): void {
     this.delivered.delete(NEW_CHAT);

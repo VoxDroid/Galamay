@@ -64,6 +64,16 @@ export type Risk = (typeof RISKS)[number];
 /** Section 3: the form of a `chat` value. */
 export const CHAT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
+/**
+ * The engine's approval mode (section 7, "Approval modes"), from the
+ * strictest. Each mode lets through everything the one before it does.
+ */
+export const APPROVAL_MODES = ['manual', 'accept_edits', 'auto', 'bypass'] as const;
+export type ApprovalMode = (typeof APPROVAL_MODES)[number];
+/** The modes a card can name as having let its call go ahead without asking: never `manual`. */
+export const ALLOWING_MODES = ['accept_edits', 'auto', 'bypass'] as const;
+export type AllowingMode = (typeof ALLOWING_MODES)[number];
+
 export const REMEMBER = ['once', 'task'] as const;
 export type Remember = (typeof REMEMBER)[number];
 
@@ -82,6 +92,7 @@ export const ERROR_CODES = [
   'busy',
   'internal',
   'turn_used',
+  'mode_refused',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -106,6 +117,14 @@ export interface Card {
    * most 512 characters. Absent until the node has planned the call.
    */
   paths?: string[];
+  /** Present when the call needed approval and the approval mode let it go ahead without asking; stays on the card. */
+  allowed_by_mode?: AllowingMode;
+  /**
+   * On a `skipped` card: the `call_id` of the earlier call of the same batch
+   * that did not succeed, which is why this one did not run. At most
+   * CALL_ID_CHARS characters.
+   */
+  skipped_after?: string;
 }
 
 /**
@@ -279,6 +298,10 @@ export interface UndoMsg extends Base<'undo'> {
   step?: number;
 }
 export type PingMsg = Base<'ping'>;
+/** The user lowered the approval mode in the side panel; the engine refuses a higher one (`mode_refused`). */
+export interface SetModeMsg extends Base<'set_mode'> {
+  mode: ApprovalMode;
+}
 
 export type ExtensionMessage =
   | PairMsg
@@ -294,7 +317,8 @@ export type ExtensionMessage =
   | DecisionMsg
   | StopMsg
   | UndoMsg
-  | PingMsg;
+  | PingMsg
+  | SetModeMsg;
 
 // ---- Engine to extension -------------------------------------------------
 
@@ -375,6 +399,11 @@ export interface UndoReportMsg extends Base<'undo_report'> {
   /** How many more steps could not be restored and are not listed; absent when none. */
   more_failed?: number;
 }
+/** The approval mode in force: first after `welcome`, on every change, and with `re` as the answer to `set_mode`. */
+export interface ModeMsg extends Base<'mode'> {
+  re?: string;
+  mode: ApprovalMode;
+}
 export interface PongMsg extends Base<'pong'> {
   re: string;
 }
@@ -398,6 +427,7 @@ export type EngineMessage =
   | TaskStateMsg
   | SyncedMsg
   | UndoReportMsg
+  | ModeMsg
   | PongMsg
   | ErrorMsg;
 

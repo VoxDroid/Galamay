@@ -45,8 +45,11 @@ function languageFrom(block: Element, src: LanguageSource): string {
   if ('classPrefix' in src) {
     const el = inside(block, src.selector);
     if (!el) return '';
+    const re = stripRe(src.strip);
     for (const cls of Array.from(el.classList)) {
-      if (cls.startsWith(src.classPrefix)) return cleanLanguage(cls.slice(src.classPrefix.length));
+      if (!cls.startsWith(src.classPrefix)) continue;
+      const v = cls.slice(src.classPrefix.length);
+      return cleanLanguage(re ? v.replace(re, '') : v);
     }
     return '';
   }
@@ -110,6 +113,21 @@ export function readCodeBlock(block: Element, rule: CodeBlockRule): { code: stri
     if (language !== '') break;
   }
   return { code, language };
+}
+
+/**
+ * The code and language of one code box of a reply, read the way a reply is
+ * read: by the spec's code block rule where the box is one of its blocks,
+ * else as a plain `pre` (the box itself or the first inside it).
+ */
+export function readCodeBox(box: Element, rule?: CodeBlockRule): { code: string; language: string } | null {
+  if (rule && matchesSafe(box, rule.block)) {
+    const read = readCodeBlock(box, rule);
+    if (read !== null) return read;
+  }
+  const pre = box.tagName.toUpperCase() === 'PRE' ? box : box.querySelector('pre');
+  if (pre === null) return null;
+  return { code: (pre.querySelector('code') ?? pre).textContent, language: codeLanguage(pre) };
 }
 
 function codeLanguage(pre: Element): string {
@@ -191,12 +209,18 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
     out.push(`\n\n\uE000${blocks.length - 1}\uE000\n\n`);
   };
 
+  // The last thing written was a <br>: a line break character right after it draws nothing.
+  let afterBr = false;
   const walk = (node: Node, listDepth: number): void => {
     if (node.nodeType === 3) {
       // U+E000 marks code block placeholders below; it is removed from page text.
-      out.push((node.nodeValue ?? '').replace(/\uE000/g, ''));
+      let text = (node.nodeValue ?? '').replace(/\uE000/g, '');
+      if (afterBr) text = text.replace(/^\r?\n/, '');
+      if (text !== '') afterBr = false;
+      out.push(text);
       return;
     }
+    afterBr = false;
     if (node.nodeType !== 1) return;
     const el = node as Element;
     if (matchesSafe(el, ignore)) return;
@@ -221,6 +245,7 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
         return;
       case 'BR':
         out.push('\n');
+        afterBr = true;
         return;
       case 'PRE':
         pushBlock((el.querySelector('code') ?? el).textContent, codeLanguage(el));

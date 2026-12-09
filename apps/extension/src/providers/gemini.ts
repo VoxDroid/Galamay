@@ -59,7 +59,8 @@ export const geminiProvider: ProviderSpec = {
   messageIdFrom: 'message-content',
   userText: { selector: '.query-text', lines: 'p.query-text-line' },
   // One line element per line sent (recorded); a sent instruction block or results message was not recorded.
-  fold: { body: '.query-text', lines: ':scope > p.query-text-line' },
+  // The request: the whole `code-block` card with its "Code snippet" header (recorded).
+  fold: { body: '.query-text', lines: ':scope > p.query-text-line', request: 'code-block' },
   assistantContent: 'message-content',
   replyDone: 'message-actions',
   replyIgnore: '.code-block-decoration, .cdk-visually-hidden, button',

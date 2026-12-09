@@ -5,10 +5,27 @@
   // pre-selected except answering only this once. The app's newest request is
   // the whole offer: a call it leaves out is gone from here, and a call
   // answered from here shows as sent until the app settles it, never as
-  // allowed or denied on this panel's own word.
+  // allowed or denied on this panel's own word. The buttons of a call stay
+  // locked until the end of what it will change has been on screen and a
+  // moment has passed (src/ui/lib/seen.ts), as in the desktop app, so the
+  // next request appearing under the pointer cannot be clicked through.
   import type { CallPreview, Remember } from '../../shared/protocol.ts';
   import { partsMissing, type ApprovalView } from '../../shared/internal.ts';
-  import { OP_WORDS, RISK_WORDS, SENT_LOOK, allowAllLabel, allowLabel, needsHold, plural, sentText, toolInfo } from '../lib/text.ts';
+  import {
+    OP_WORDS,
+    RISK_WORDS,
+    SENT_LOOK,
+    allowAllLabel,
+    allowLabel,
+    canRememberForTask,
+    changesAfter,
+    denyCascadeText,
+    needsHold,
+    plural,
+    sentText,
+    toolInfo,
+  } from '../lib/text.ts';
+  import { TASK_REMEMBER_WORDS } from '../../shared/approval-modes.ts';
   import { effectPaths, nativePathsIn, proseParts } from '../lib/visible.ts';
   import Chip from './Chip.svelte';
   import FolderContents from './FolderContents.svelte';
@@ -17,6 +34,7 @@
   import PathText from './PathText.svelte';
   import Pieces from './Pieces.svelte';
   import SafeText from './SafeText.svelte';
+  import { ArmedCalls, seen } from '../lib/seen.ts';
 
   let {
     approval,
@@ -32,18 +50,17 @@
     decide: (calls: CallPreview[], allow: boolean, remember: Remember) => void;
   } = $props();
 
-  let remember = $state<Remember>('once');
-  const TASK_REMEMBER_WORDS = 'For the rest of this task, for changes that create a file or folder. Deleting and replacing files still ask each time.';
+  let alsoForTask = $state(false);
 
   /**
-   * Only a change that creates something (risk `write`) can be allowed for
-   * the rest of the task; deleting and replacing ask every time (protocol
-   * section 7 item 7). The choice is offered only while such a change is
-   * open, and never sent for any other.
+   * "Also allow for this task" is offered only when every call shown creates
+   * something (risk `write`) and none moves a whole folder (protocol section
+   * 7 items 7 and 8, "Approval modes"), as in the desktop app. Otherwise
+   * every answer counts for this time only.
    */
-  const rememberable = $derived(approval.calls.some((c) => approval.sent[c.call_id] === undefined && c.risk === 'write'));
-  const chosen = $derived<Remember>(rememberable ? remember : 'once');
-  const rememberFor = (call: CallPreview): Remember => (call.risk === 'write' ? chosen : 'once');
+  const rememberable = $derived(canRememberForTask(approval.calls));
+  const chosen = $derived<Remember>(rememberable && alsoForTask ? 'task' : 'once');
+
 
   // Only a request the app sent in this session can be answered (see TaskView.session).
   const canAnswer = $derived(connected && !checking);
@@ -54,6 +71,15 @@
   // While parts are missing, the batch buttons answer only what is shown, and say so.
   const allLabel = $derived(missing > 0 ? `Allow the ${plural(openCalls.length, 'change', 'changes')} shown so far` : allowAllLabel(openCalls.length));
   const denyLabel = $derived(missing > 0 ? `Deny the ${openCalls.length} shown so far` : `Deny all ${openCalls.length}`);
+
+  // Which calls may be answered yet; `tick` makes the buttons follow the arming.
+  let tick = $state(0);
+  const arm = new ArmedCalls(() => (tick += 1));
+  $effect(() => () => arm.dispose());
+  // A call is armed for what it shows: a request sent again with another preview for the same call is new, and is read again.
+  const armKey = (c: CallPreview): string => `${c.call_id} ${c.preview}`;
+  const armed = (c: CallPreview): boolean => tick >= 0 && arm.isArmed(armKey(c));
+  const allArmed = $derived(openCalls.every((c) => armed(c)));
 
   /** The effect that names the folder whose contents are shown: the one deleted or moved. */
   function contentsAt(call: CallPreview): number {
@@ -89,23 +115,18 @@
   {/if}
 
   {#if rememberable}
-    <fieldset class="remember">
-      <legend class="sm strong">Remember my answer</legend>
-      <label class="sm"
-        ><input type="radio" name="remember" value="once" bind:group={remember} data-testid="remember-once" /> Only this time</label
-      >
-      <label class="sm"
-        ><input type="radio" name="remember" value="task" bind:group={remember} data-testid="remember-task" />
-        {TASK_REMEMBER_WORDS}</label
-      >
-    </fieldset>
+    <label class="remember sm"
+      ><input type="checkbox" bind:checked={alsoForTask} data-testid="remember-task" />
+      <span>{TASK_REMEMBER_WORDS}</span></label
+    >
   {/if}
 
   <ol class="plain calls">
-    {#each approval.calls as call (call.call_id)}
+    {#each approval.calls as call (armKey(call))}
       {@const sent = approval.sent[call.call_id]}
       {@const tool = toolInfo(call.tool)}
       {@const hold = needsHold([call])}
+      {@const after = changesAfter(approval, call.call_id)}
       <li class="card call reach" data-palette="approval" data-testid="approval-call" data-call-id={call.call_id}>
         <header class="head">
           <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
@@ -127,11 +148,11 @@
                 <li class="effect" data-testid="approval-effect" data-op={effect.op}>
                   <span class="op sm strong">{OP_WORDS[effect.op]}</span>
                   {#if 'from' in effect}
-                    <PathText value={effect.from} testid="effect-from" />
+                    <PathText value={effect.from} testid="effect-from" copy="Copy the path it comes from" />
                     <span class="muted sm">to</span>
-                    <PathText value={effect.to} testid="effect-to" />
+                    <PathText value={effect.to} testid="effect-to" copy="Copy the path it goes to" />
                   {:else}
-                    <PathText value={effect.path} testid="effect-path" />
+                    <PathText value={effect.path} testid="effect-path" copy="Copy the path" />
                   {/if}
                   {#if holds && call.contents}<FolderContents contents={call.contents} />{/if}
                 </li>
@@ -151,7 +172,7 @@
             </div>
             <div>
               <dt class="muted">Undo</dt>
-              <dd>{call.reversible ? 'Can be undone from this panel' : 'Cannot be undone'}</dd>
+              <dd>{call.reversible ? 'Can be undone: here while this panel lists the task, and from History in the Galamay app' : 'Cannot be undone'}</dd>
             </div>
             {#if call.reason}
               <div>
@@ -160,6 +181,7 @@
               </div>
             {/if}
           </dl>
+          <div class="end" aria-hidden="true" use:seen={() => arm.seen(armKey(call))}></div>
 
           {#if sent}
             <p class="sent sm" data-sent={sent} data-testid="call-sent" role="status">{sentText(sent)}</p>
@@ -169,30 +191,34 @@
                 <HoldButton
                   label={allowLabel(call)}
                   glyph={call.risk === 'delete' ? 'delete' : 'write'}
-                  disabled={!canAnswer}
+                  disabled={!canAnswer || !armed(call)}
                   testid="allow-call"
-                  onconfirm={() => decide([call], true, rememberFor(call))}
+                  onconfirm={() => decide([call], true, chosen)}
                 />
               {:else}
                 <button
                   type="button"
                   class="btn btn-accent"
-                  disabled={!canAnswer}
+                  disabled={!canAnswer || !armed(call)}
                   data-testid="allow-call"
-                  onclick={() => decide([call], true, rememberFor(call))}><Glyph name="approve" size={16} /> {allowLabel(call)}</button
+                  onclick={() => decide([call], true, chosen)}><Glyph name="approve" size={16} /> {allowLabel(call)}</button
                 >
               {/if}
               <button
                 type="button"
                 class="btn btn-outline"
-                disabled={!canAnswer}
+                disabled={!canAnswer || !armed(call)}
                 data-testid="deny-call"
                 onclick={() => decide([call], false, 'once')}><Glyph name="deny" size={16} /> Deny</button
               >
+              {#if canAnswer && !armed(call)}
+                <span class="muted sm" data-testid="locked-hint">Read what will change first.</span>
+              {/if}
             </div>
-            {#if chosen === 'task' && call.risk !== 'write'}
-              <p class="sm muted" data-testid="once-only">Allowing this counts for this time only.</p>
+            {#if after > 0}
+              <p class="sm muted" data-testid="deny-cascade" data-after={after}>{denyCascadeText(after)}</p>
             {/if}
+
           {/if}
         </div>
       </li>
@@ -202,20 +228,19 @@
   {#if openCalls.length > 1}
     <div class="batch">
       {#if holdAll}
-        <HoldButton label={allLabel} glyph="approve" disabled={!canAnswer} testid="allow-all" onconfirm={() => decide(openCalls, true, chosen)} />
+        <HoldButton label={allLabel} glyph="approve" disabled={!canAnswer || !allArmed} testid="allow-all" onconfirm={() => decide(openCalls, true, chosen)} />
       {:else}
-        <button type="button" class="btn btn-accent" disabled={!canAnswer} data-testid="allow-all" onclick={() => decide(openCalls, true, chosen)}
+        <button type="button" class="btn btn-accent" disabled={!canAnswer || !allArmed} data-testid="allow-all" onclick={() => decide(openCalls, true, chosen)}
           ><Glyph name="approve" size={16} /> {allLabel}</button
         >
       {/if}
-      <button type="button" class="btn btn-outline" disabled={!canAnswer} data-testid="deny-all" onclick={() => decide(openCalls, false, 'once')}
+      <button type="button" class="btn btn-outline" disabled={!canAnswer || !allArmed} data-testid="deny-all" onclick={() => decide(openCalls, false, 'once')}
         ><Glyph name="deny" size={16} /> {denyLabel}</button
       >
-      {#if chosen === 'task' && openCalls.some((c) => c.risk !== 'write')}
-        <p class="sm muted split" data-testid="remember-split">
-          Allowing all remembers only the changes that create a file or folder. Deleting and replacing are allowed this time only.
-        </p>
+      {#if canAnswer && !allArmed}
+        <span class="muted sm" data-testid="locked-hint-all">Scroll through every change to unlock these buttons.</span>
       {/if}
+
     </div>
   {/if}
 </section>
@@ -225,13 +250,6 @@
     display: grid;
     gap: var(--gm-space-4);
     min-width: 0;
-  }
-
-  /* A request being checked is shown, greyed, and cannot be answered. */
-  .checking .calls,
-  .checking .remember,
-  .checking .batch {
-    opacity: 0.55;
   }
 
   .offline {
@@ -245,24 +263,11 @@
   }
 
   .remember {
-    border: 0;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: var(--gm-space-2);
-    min-width: 0;
-  }
-
-  .remember legend {
-    padding: 0;
-    margin-bottom: var(--gm-space-2);
-  }
-
-  .remember label {
     display: flex;
     align-items: flex-start;
     gap: var(--gm-space-3);
     cursor: pointer;
+    min-width: 0;
   }
 
   .calls {
@@ -315,7 +320,7 @@
     min-width: 0;
   }
 
-  /* A plan has at most four effects; nothing here scrolls out of sight, the folder contents included. */
+  /* A call has at most one effect (protocol section 3); nothing here scrolls out of sight, the folder contents included. */
   .effects {
     display: grid;
     gap: var(--gm-space-3);
@@ -359,10 +364,6 @@
   .buttons {
     padding-top: var(--gm-space-3);
     border-top: var(--gm-border-hair) solid var(--gm-line);
-  }
-
-  .split {
-    flex-basis: 100%;
   }
 
   .sent {

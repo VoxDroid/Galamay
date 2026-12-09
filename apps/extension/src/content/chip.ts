@@ -18,6 +18,7 @@ import chipCss from './chip.css?inline';
 import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
 import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
+import { markImage, type MarkUrls } from './mark.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -39,6 +40,7 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   'not sent': { palette: 'failed', glyph: 'failed' },
   // Quiet: the look of idle, with its own word.
   off: { palette: 'waiting', glyph: 'waiting' },
+  'not in use': { palette: 'waiting', glyph: 'waiting' },
 };
 
 /** How many times per window the chip puts itself back after the page removed it. */
@@ -48,11 +50,14 @@ const REATTACH_WINDOW_MS = 10_000;
 export interface ChipOptions {
   /** The extension URL of the chip's font; none in tests. */
   fontUrl?: string | undefined;
+  /** The extension URLs of the Galamay mark at the chip's start; none in tests. */
+  markUrls?: MarkUrls | undefined;
 }
 
 export class StatusChip {
   private readonly win: Window & typeof globalThis;
   private readonly fontUrl: string | undefined;
+  private readonly markUrls: MarkUrls | undefined;
   private host: HTMLElement | null = null;
   private chip: HTMLElement | null = null;
   private label: HTMLElement | null = null;
@@ -65,6 +70,7 @@ export class StatusChip {
   constructor(win: Window & typeof globalThis, options: ChipOptions = {}) {
     this.win = win;
     this.fontUrl = options.fontUrl;
+    this.markUrls = options.markUrls;
   }
 
   /** Shows `word`. Returns false, and changes nothing, for anything that is not a chip word. */
@@ -136,6 +142,7 @@ export class StatusChip {
       svg.append(path);
       const label = doc.createElement('span');
       label.className = 'word';
+      if (this.markUrls) chip.append(markImage(doc, this.markUrls));
       chip.append(svg, label);
       root.append(chip);
       this.host = host;

@@ -1,7 +1,9 @@
 /**
  * Collapses the text Galamay typed into the chat (the instruction block in
- * front of the user's first message, and `[galamay results]` messages) into
- * a one-line chip with a Show control. Display only:
+ * front of the user's first message, and `[galamay results]` messages), and
+ * the AI's request blocks in its replies (a code block Galamay reads as tool
+ * calls), into a one-line chip with the Galamay mark and a Show control. The
+ * prose of a reply is never collapsed. Display only:
  *
  *  - What was typed and sent is unchanged; Show reveals exactly what the site
  *    drew, Hide collapses it again.
@@ -18,6 +20,11 @@
  *    goes alone only where the site draws the message in separate line
  *    elements (the spec's `fold.lines`) and the block ends exactly at the end
  *    of one of them; otherwise that message is left as it is.
+ *  - A request block is the site's whole code box (`fold.request`, header
+ *    included), collapsed only once the reply holding it is finished, so
+ *    nothing flickers while the site writes, and only when its code reads as
+ *    calls (`parseRequest`): a block that does not is shown, for the user to
+ *    see. A reply written again is shown whole until it is finished again.
  *
  * Runs after page changes the adapter's observer sees, at most every
  * `GAP_MS`, and puts back what the site's redraws took away; it gives up on
@@ -28,6 +35,7 @@ import foldCss from './fold.css?inline';
 import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { INSTRUCTIONS_END, INSTRUCTIONS_START, RESULTS_END, RESULTS_START } from '../shared/internal.ts';
 import type { ProviderSpec } from '../providers/spec.ts';
+import { markImage, type MarkUrls } from './mark.ts';
 
 /** On the site's message body: the whole body is Galamay's text. `closed` hides it. */
 export const FOLD_ATTR = 'data-galamay-fold';
@@ -135,19 +143,81 @@ export function resultsLabel(text: string | null): string {
 
 export const INSTRUCTIONS_LABEL = 'Galamay instructions';
 
+/** Most calls in one request (protocol section 4). */
+const MAX_CALLS = 50;
+const TOOL_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * The tool of each call in a code block, when the block is a request as
+ * Galamay reads one: tagged `galamay`, or untagged (sites that lose the
+ * tag), holding one JSON object whose `calls` are 1 to 50 objects, each with
+ * a tool name, or the one-call shorthand `{"tool": ..., "args": ...}`
+ * (protocol section 4: no longer taught, still read). Anything else (another
+ * tag, JSON that does not parse, a call without a tool, an object with both
+ * `calls` and `tool`) is null: such a block is shown, not collapsed. The app
+ * decides what runs; this only says what the chip may stand for.
+ */
+export function parseRequest(code: string, language: string): string[] | null {
+  const lang = language.trim().toLowerCase();
+  if (lang !== 'galamay' && lang !== '') return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(code);
+  } catch {
+    return null;
+  }
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if ('tool' in o) {
+    if ('calls' in o || typeof o['tool'] !== 'string' || !TOOL_NAME.test(o['tool'])) return null;
+    return [o['tool']];
+  }
+  const calls = o['calls'];
+  if (!Array.isArray(calls) || calls.length === 0 || calls.length > MAX_CALLS) return null;
+  const tools: string[] = [];
+  for (const c of calls as unknown[]) {
+    if (typeof c !== 'object' || c === null || Array.isArray(c)) return null;
+    const tool = (c as Record<string, unknown>)['tool'];
+    if (typeof tool !== 'string' || !TOOL_NAME.test(tool)) return null;
+    tools.push(tool);
+  }
+  return tools;
+}
+
+/** The chip's words for a request: "Galamay request: fs.list", "Galamay request: 3 calls (fs.read, fs.write, fs.move)", or only the count when that is long. */
+export function requestLabel(tools: readonly string[]): string {
+  if (tools.length === 1) {
+    const one = `Galamay request: ${tools[0] ?? ''}`;
+    return one.length <= LABEL_MAX ? one : 'Galamay request: 1 call';
+  }
+  const each = `Galamay request: ${tools.length} calls (${tools.join(', ')})`;
+  return each.length <= LABEL_MAX ? each : `Galamay request: ${tools.length} calls`;
+}
+
 export interface FoldReaders {
   /** A message's text as the adapter reads it. */
   text(el: Element): string;
   /** The text of one line element. */
   line(el: Element): string;
+  /** The exact code and language of one of the site's code boxes, as the adapter reads replies; null when it holds no code. */
+  code?(box: Element): { code: string; language: string } | null;
+  /** The reply is still being written (or written again): nothing in it is collapsed. */
+  busy?(el: Element): boolean;
+}
+
+export interface FoldOptions {
+  /** The extension URLs of the mark; none in tests, which then show the waiting glyph in its place. */
+  markUrls?: MarkUrls | undefined;
 }
 
 interface Folded {
-  kind: 'results' | 'instructions';
+  kind: 'results' | 'instructions' | 'request';
   el: Element;
   body: Element;
   /** The line elements that hold the block in front of the user's words; null: the whole body. */
   lines: Element[] | null;
+  /** For a request: the code it was read from; a change is looked at again. */
+  code?: string;
   open: boolean;
   placed: boolean;
   gaveUp: boolean;
@@ -166,12 +236,21 @@ interface Plain {
   at: number;
 }
 
+/** A code box that is not a request (or holds no code yet): looked at again when its code changes. */
+interface PlainBox {
+  kind: 'none';
+  code: string | null;
+}
+
 export class Fold {
   private readonly win: Window & typeof globalThis;
   private readonly doc: Document;
   private readonly spec: ProviderSpec;
   private readonly readers: FoldReaders;
   private readonly states = new WeakMap<Element, Folded | Plain>();
+  /** Per code box of a reply. */
+  private readonly boxes = new WeakMap<Element, Folded | PlainBox>();
+  private readonly markUrls: MarkUrls | undefined;
   private readonly live = new Set<Folded>();
   /** The exact text Galamay typed for a message it saw sent. */
   private readonly sent = new WeakMap<Element, string>();
@@ -181,11 +260,12 @@ export class Fold {
   private sheet: CSSStyleSheet | null = null;
   private styleEl: HTMLStyleElement | null = null;
 
-  constructor(win: Window & typeof globalThis, spec: ProviderSpec, readers: FoldReaders) {
+  constructor(win: Window & typeof globalThis, spec: ProviderSpec, readers: FoldReaders, options: FoldOptions = {}) {
     this.win = win;
     this.doc = win.document;
     this.spec = spec;
     this.readers = readers;
+    this.markUrls = options.markUrls;
   }
 
   /** Collapsing on (Galamay on, and the setting on) or off: off shows every message whole at once. */
@@ -200,7 +280,7 @@ export class Fold {
     this.timer = null;
     for (const f of this.live) {
       this.unfold(f);
-      this.states.delete(f.el);
+      this.forget(f);
     }
     this.live.clear();
     this.removeSheet();
@@ -248,7 +328,76 @@ export class Fold {
       return;
     }
     for (const el of msgs) this.visit(el);
-    for (const f of this.live) if (!f.el.isConnected) this.live.delete(f);
+    if (this.spec.fold.request !== undefined) this.replies(this.spec.fold.request);
+    for (const f of this.live) {
+      if (f.el.isConnected && f.body.isConnected) continue;
+      // The site took the message or the code box away: Galamay's chip goes with it.
+      this.unfold(f);
+      this.live.delete(f);
+      if (f.kind === 'request') this.boxes.delete(f.body);
+    }
+  }
+
+  private forget(f: Folded): void {
+    if (f.kind === 'request') this.boxes.delete(f.body);
+    else this.states.delete(f.el);
+  }
+
+  /** The request blocks of finished replies. */
+  private replies(boxSel: string): void {
+    let replies: Element[];
+    try {
+      replies = Array.from(this.doc.querySelectorAll(this.spec.assistantMessage));
+    } catch {
+      return;
+    }
+    for (const el of replies) {
+      if (this.readers.busy?.(el) === true) {
+        // Written (again) now: shown as the site draws it until it is finished.
+        for (const f of this.live) {
+          if (f.kind === 'request' && f.el === el) {
+            this.unfold(f);
+            this.live.delete(f);
+            this.boxes.delete(f.body);
+          }
+        }
+        continue;
+      }
+      let boxes: Element[];
+      try {
+        boxes = Array.from(el.querySelectorAll(boxSel));
+      } catch {
+        return;
+      }
+      for (const box of boxes) this.visitBox(el, box);
+    }
+  }
+
+  private visitBox(el: Element, box: Element): void {
+    const read = this.readers.code?.(box) ?? null;
+    const code = read?.code ?? null;
+    const st = this.boxes.get(box);
+    if (st !== undefined) {
+      if (st.code === code) {
+        if (st.kind === 'request') this.place(st);
+        return;
+      }
+      if (st.kind === 'request') {
+        this.unfold(st);
+        this.live.delete(st);
+      }
+      this.boxes.delete(box);
+    }
+    const tools = read === null ? null : parseRequest(read.code, read.language);
+    if (tools === null) {
+      this.boxes.set(box, { kind: 'none', code });
+      return;
+    }
+    const f = this.make(el, box, 'request', null, requestLabel(tools));
+    f.code = read?.code ?? '';
+    this.boxes.set(box, f);
+    this.live.add(f);
+    this.place(f);
   }
 
   private visit(el: Element): void {
@@ -295,7 +444,7 @@ export class Fold {
       this.states.set(el, { kind: 'none', body, cls: kind, at: since });
       return;
     }
-    const f = this.make(el, body, kind === 'results' ? 'results' : 'instructions', lines);
+    const f = this.make(el, body, kind === 'results' ? 'results' : 'instructions', lines, kind === 'results' ? resultsLabel(this.sent.get(el) ?? this.withBreaks(el)) : INSTRUCTIONS_LABEL);
     this.states.set(el, f);
     this.live.add(f);
     this.place(f);
@@ -318,7 +467,7 @@ export class Fold {
     return end < 0 ? null : lines.slice(0, end + 1);
   }
 
-  private make(el: Element, body: Element, kind: 'results' | 'instructions', lines: Element[] | null): Folded {
+  private make(el: Element, body: Element, kind: Folded['kind'], lines: Element[] | null, words: string): Folded {
     const doc = this.doc;
     const host = doc.createElement(FOLD_TAG);
     const root = host.attachShadow({ mode: 'closed' });
@@ -335,24 +484,13 @@ export class Fold {
     const chip = doc.createElement('span');
     chip.className = 'chip';
     chip.setAttribute('data-palette', 'waiting');
-    const svg = doc.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('class', 'glyph');
-    svg.setAttribute('width', '16');
-    svg.setAttribute('height', '16');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('focusable', 'false');
-    const path = doc.createElementNS(SVG_NS, 'path');
-    path.setAttribute('fill', 'currentColor');
-    path.setAttribute('d', CHIP_GLYPHS.waiting);
-    svg.append(path);
     const word = doc.createElement('span');
     word.className = 'word';
-    word.textContent = kind === 'results' ? resultsLabel(this.sent.get(el) ?? this.withBreaks(el)) : INSTRUCTIONS_LABEL;
+    word.textContent = words;
     const button = doc.createElement('button');
     button.type = 'button';
     button.className = 'toggle';
-    chip.append(svg, word, button);
+    chip.append(this.markUrls ? markImage(doc, this.markUrls) : this.glyph(), word, button);
     root.append(chip);
     const f: Folded = { kind, el, body, lines, open: false, placed: false, gaveUp: false, reapplied: 0, windowStart: 0, host, word, button };
     this.label(f);
@@ -367,6 +505,22 @@ export class Fold {
       chip.addEventListener(type, (e) => e.stopPropagation());
     }
     return f;
+  }
+
+  /** In tests, where there is no extension to load the mark from: the waiting glyph in its box. */
+  private glyph(): SVGSVGElement {
+    const svg = this.doc.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'glyph');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    const path = this.doc.createElementNS(SVG_NS, 'path');
+    path.setAttribute('fill', 'currentColor');
+    path.setAttribute('d', CHIP_GLYPHS.waiting);
+    svg.append(path);
+    return svg;
   }
 
   /** The message's text with its line breaks, where the adapter's reading has them (not for lines drawn as `<br>`). */

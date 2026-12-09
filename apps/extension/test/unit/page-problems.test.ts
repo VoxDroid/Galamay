@@ -21,7 +21,19 @@ describe('page problems in content messages', () => {
       session: SESSION,
       state: 'error',
       problems: ['composer', 'messages'],
+      notes: [],
     });
+  });
+
+  it('passes named notes on; an unknown note, or more notes than there are, makes the message invalid', () => {
+    expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'ready', notes: ['web_search', 'web_search'] })).toBeNull();
+    expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'ready', notes: ['web_search'] })).toMatchObject({
+      state: 'ready',
+      problems: [],
+      notes: ['web_search'],
+    });
+    expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'ready', notes: ['something'] })).toBeNull();
+    expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'ready', notes: 'web_search' })).toBeNull();
   });
 
   it('absent problems are none (a page script of an older build)', () => {
@@ -31,6 +43,7 @@ describe('page problems in content messages', () => {
       session: SESSION,
       state: 'ready',
       problems: [],
+      notes: [],
     });
   });
 

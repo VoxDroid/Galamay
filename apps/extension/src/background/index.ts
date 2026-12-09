@@ -13,9 +13,12 @@ import {
   GALAMAY_MARKER,
   GONE_WORDS,
   PANEL_PORT,
+  NOT_IN_USE,
   SWITCHED_OFF,
   activeOn,
   chatKey,
+  mayLowerMode,
+  modeOn,
   parseContentMessage,
   parsePanelMessage,
   cutUnits,
@@ -29,7 +32,7 @@ import {
   type Snapshot,
   type TaskView,
 } from '../shared/internal.ts';
-import { REPLY_MAX_CHARS, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
+import { REPLY_MAX_CHARS, type ApprovalMode, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
 import {
   NOT_WAITING_WORDS,
@@ -37,6 +40,7 @@ import {
   PREVIEW_CHANGED_WORDS,
   TURN_USED_WORDS,
   appErrorWords,
+  modeErrorWords,
   sendBlockedWords,
   taskErrorWords,
   type TaskRequest,
@@ -58,7 +62,9 @@ import {
   markSent,
   notTyped,
   noteTurn,
+  setChosen,
   pruneSendLog,
+  panelTasks,
   recordDelivered,
   reviveDurable,
   reviveState,
@@ -68,6 +74,8 @@ import {
   settleUnconfirmed,
   takeBackSent,
   wireChat,
+  badgeText,
+  waitingAnswers,
   type PersistedState,
   type TabRecord,
 } from './state.ts';
@@ -120,6 +128,15 @@ let state: PersistedState = emptyState();
 let linkStatus: LinkStatus = { kind: 'connecting' };
 let lastError: string | null = null;
 let dropped = 0;
+/**
+ * The app's approval mode, from its newest `mode` of this session; null
+ * until the first one (docs/protocol.md section 7, "Approval modes"). In
+ * memory only: the mode is the app's, and the app says it first after each
+ * `welcome`. `modeAsked`: the id of a `set_mode` not answered yet.
+ */
+let approvalMode: ApprovalMode | null = null;
+let modeAsked: string | null = null;
+let modeNote: string | null = null;
 
 const contentPorts = new Map<number, chrome.runtime.Port>();
 const panelPorts = new Set<chrome.runtime.Port>();
@@ -312,24 +329,49 @@ const broadcast = coalesced(BROADCAST_GAP_MS, () => {
     trace.snapshots += panelPorts.size;
   }
   updateChips();
+  updateBadge();
 });
+
+/** The approval palette of docs/design.md, light: the badge reads the same on every toolbar. */
+const BADGE_BG = '#F5E2B3';
+const BADGE_FG = '#7A5200';
+let badgeShown: string | null = null;
+
+/**
+ * The toolbar button shows how many changes wait for an answer, and nothing
+ * when none does. `action` needs no permission; the text colour is set only
+ * where the browser has it.
+ */
+function updateBadge(): void {
+  const text = badgeText(waitingAnswers(state, confirmed()));
+  if (text === badgeShown) return;
+  badgeShown = text;
+  const action = (chrome as Partial<typeof chrome>).action;
+  if (!action) return;
+  const fail = (e: unknown): void => log(`badge: ${String(e)}`);
+  if (text !== '') {
+    action.setBadgeBackgroundColor({ color: BADGE_BG }).catch(fail);
+    if (typeof action.setBadgeTextColor === 'function') action.setBadgeTextColor({ color: BADGE_FG }).catch(fail);
+  }
+  action.setBadgeText({ text }).catch(fail);
+}
 
 function changed(): void {
   save();
   broadcast();
 }
 
-/** Whether Galamay works in this tab: switched on, and not off for its site. */
+/** Whether Galamay works in this tab: in every chat, or in this one because the user chose it; never on a site switched off. */
 function activeIn(tab: number): boolean {
   const t = state.tabs[String(tab)];
-  return t === undefined || activeOn(state.settings, t.provider);
+  return t === undefined || activeOn(state.settings, t.provider, t.inUse === true);
 }
 
 /** Tells each chat tab the one word its status chip shows, when it changes. */
 function updateChips(): void {
   const now = Date.now();
   for (const tab of contentPorts.keys()) {
-    const word = !activeIn(tab) ? 'off' : (notSentUntil.get(tab) ?? 0) > now ? 'not sent' : chipWord(state, tab, confirmed());
+    const word = activeIn(tab) && (notSentUntil.get(tab) ?? 0) > now ? 'not sent' : chipWord(state, tab, confirmed());
     if (chips.get(tab) === word) continue;
     if (toTab(tab, { k: 'chip', word })) chips.set(tab, word);
   }
@@ -349,25 +391,20 @@ function snapshot(): Snapshot {
       state: t.state,
       live: t.live,
       problems: t.live ? (t.problems ?? []) : [],
+      notes: t.live ? (t.notes ?? []) : [],
+      inUse: t.live && t.inUse === true,
     })),
-    tasks: latestTasks(),
+    tasks: panelTasks(state.tasks),
     lastError,
+    approvalMode,
+    modePending: modeAsked !== null,
+    modeNote,
     dropped,
     pathStyle: state.pathStyle,
     waiting: link.pending.length,
     notices: state.notices,
     session: confirmed(),
   };
-}
-
-/** A panel shows the latest task of a tab and nothing older: only those go to the panels. */
-function latestTasks(): TaskView[] {
-  const byTab = new Map<number, TaskView>();
-  for (const t of Object.values(state.tasks)) {
-    const seen = byTab.get(t.tab);
-    if (!seen || t.updatedAt > seen.updatedAt || (t.updatedAt === seen.updatedAt && t.task > seen.task)) byTab.set(t.tab, t);
-  }
-  return [...byTab.values()];
 }
 
 function safePost(port: chrome.runtime.Port, msg: BgToContent | BgToPanel): boolean {
@@ -479,6 +516,9 @@ function confirmed(): string | null {
 function startSession(): void {
   session = crypto.randomUUID();
   synced = false;
+  approvalMode = null;
+  modeAsked = null;
+  modeNote = null;
   // The app's answers belong to the session they came in; the app restates what is still so.
   lastError = null;
   for (const t of Object.values(state.tasks)) clearTaskError(t);
@@ -487,6 +527,8 @@ function startSession(): void {
 function endSession(): void {
   session = null;
   synced = false;
+  approvalMode = null;
+  modeAsked = null;
 }
 
 /** `synced`: every task the app knows was named. The rest are gone, and held messages for them are dropped. */
@@ -561,11 +603,25 @@ function onEngine(m: EngineMessage): void {
     case 'synced':
       onSynced(m.tasks);
       break;
+    case 'mode':
+      approvalMode = m.mode;
+      if (m.re !== undefined && m.re === modeAsked) {
+        modeAsked = null;
+        modeNote = null;
+      }
+      break;
     case 'undo_report':
       applyUndoReport(state, m, now);
       requests.delete(m.re);
       break;
     case 'error': {
+      if (m.re !== undefined && m.re === modeAsked) {
+        // The app changed nothing; its next `mode` (or the one in force) stands.
+        log(`app error ${m.code}: ${m.message}`);
+        modeAsked = null;
+        modeNote = modeErrorWords(m.code, approvalMode);
+        break;
+      }
       const req = m.re !== undefined ? requests.get(m.re) : undefined;
       if (m.re !== undefined) requests.delete(m.re);
       // The code and the app's message go to the log; the user gets plain words.
@@ -663,11 +719,13 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   }
   const key = sendKey(task, seq);
   const known = state.sendLog[key];
-  // Switched off in the browser: nothing is typed and nothing is recorded, so the text can be
-  // typed once Galamay is on again. The app sends it once more and then pauses the task with
-  // these words (protocol section 9, "Delivery"); a send already being typed finishes.
+  // Switched off in the browser, or not used in this chat: nothing is typed and nothing is
+  // recorded, so the text can be typed once Galamay is used there again. The app sends it once
+  // more and then pauses the task with these words (protocol section 9, "Delivery"); a send
+  // already being typed finishes.
   if (!activeIn(tab) && known === undefined) {
-    reply(engineId, false, SWITCHED_OFF);
+    const page = state.tabs[String(tab)];
+    reply(engineId, false, page !== undefined && modeOn(state.settings, page.provider) === 'ask' ? NOT_IN_USE : SWITCHED_OFF);
     return;
   }
   if (known?.status === 'done') {
@@ -834,6 +892,9 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     t.live = true;
     t.state = m.state;
     t.problems = m.problems ?? [];
+    t.notes = m.notes ?? [];
+    // A page that says hello uses Galamay in no chat until it says otherwise.
+    t.inUse = false;
     follow(t, m);
     // After a worker restart: sends this page is neither typing nor reporting were lost with an earlier page.
     pageLeft(tab, new Set(m.inflight));
@@ -854,7 +915,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       expect: t.expect,
       reported: t.reported,
       turns: used === undefined ? {} : { [chatKey(m)]: used },
-      active: activeOn(state.settings, t.provider),
+      mode: modeOn(state.settings, t.provider),
+      chosen: state.chosen[t.provider] ?? [],
       collapse: state.settings.collapse,
     });
     chrome.sidePanel
@@ -873,6 +935,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     case 'state':
       t.state = m.state;
       t.problems = m.problems ?? [];
+      t.notes = m.notes ?? [];
       follow(t, m);
       announce(t);
       break;
@@ -942,6 +1005,18 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       break;
     case 'instructions_delivered':
       recordDelivered(t, m.chatId, m.hash);
+      break;
+    case 'instructions_again':
+      // Kept with the tab so a reload before the next message does not bring the old record back.
+      delete t.delivered[m.chatId];
+      break;
+    case 'in_use':
+      t.inUse = m.on;
+      if (m.remember && m.chatId !== null && setChosen(state, t.provider, m.chatId, m.on)) {
+        // Every page of the site learns it: another tab showing the same chat follows.
+        const ids = state.chosen[t.provider] ?? [];
+        for (const other of Object.values(state.tabs)) if (other.provider === t.provider && other.tab !== tab) toTab(other.tab, { k: 'chosen', ids });
+      }
       break;
     case 'send_blocked': {
       // Nothing went to the chat, so nothing goes to the app; the user is told in the panel and on the page.
@@ -1055,12 +1130,36 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
     case 'reconnect':
       void link.reconnectNow();
       return;
+    case 'set_mode': {
+      // Only lower, only toward manual, and only once the app's word is trusted (section 7, "Approval modes").
+      if (confirmed() === null || modeAsked !== null || !mayLowerMode(approvalMode, m.mode)) return;
+      const id = link.send({ type: 'set_mode', mode: m.mode });
+      if (id === null) return;
+      modeAsked = id;
+      modeNote = null;
+      changed();
+      return;
+    }
     case 'dismiss':
       state.notices = state.notices.filter((n) => n.id !== m.id);
       changed();
       return;
+    case 'mode':
+      state.settings.mode = m.mode;
+      applySettings();
+      return;
     case 'switch':
-      setSwitch(m.on, m.provider);
+      if (!PROVIDERS.some((p) => p.id === m.provider)) return;
+      state.settings.offSites = m.on ? state.settings.offSites.filter((p) => p !== m.provider) : [...new Set([...state.settings.offSites, m.provider])];
+      applySettings();
+      return;
+    case 'use':
+      // The page decides what the conversation it shows is, and answers with `in_use`.
+      toTab(m.tab, { k: 'use', on: m.on });
+      return;
+    case 'again':
+      // The page knows which chat it shows; it forgets the block went there and tells the background to forget it too.
+      toTab(m.tab, { k: 'again' });
       return;
     case 'collapse':
       state.settings.collapse = m.on;
@@ -1072,17 +1171,15 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
 }
 
 /**
- * Switches Galamay on or off, everywhere or on one site, and tells every
- * open chat page at once. Stored with the send records, so it outlives a
- * browser restart.
+ * The mode or a site switch changed: stored with the send records, so it
+ * outlives a browser restart, and told to every open chat page at once.
  */
-function setSwitch(on: boolean, provider?: string): void {
-  const s = state.settings;
-  if (provider === undefined) s.on = on;
-  else if (!PROVIDERS.some((p) => p.id === provider)) return;
-  else s.offSites = on ? s.offSites.filter((p) => p !== provider) : [...new Set([...s.offSites, provider])];
+function applySettings(): void {
   void storeDurable();
-  for (const tab of contentPorts.keys()) toTab(tab, { k: 'active', on: activeIn(tab) });
+  for (const tab of contentPorts.keys()) {
+    const t = state.tabs[String(tab)];
+    if (t) toTab(tab, { k: 'mode', mode: modeOn(state.settings, t.provider) });
+  }
   changed();
 }
 

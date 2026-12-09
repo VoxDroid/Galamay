@@ -52,7 +52,8 @@ export const chatGptProvider: ProviderSpec = {
   userMessage: '[data-user-message-bubble]',
   userText: { selector: 'div[dir="auto"]' },
   // One text with its line breaks (recorded): no line elements, so a first message is never collapsed.
-  fold: { body: 'div[dir="auto"]' },
+  // The request: the whole `[data-code-block]` box with its header and controls (recorded).
+  fold: { body: 'div[dir="auto"]', request: '[data-code-block]' },
   assistantMessage: '[data-chatgpt-assistant-response]',
   assistantContent: '[data-dil-response]',
   replyDone: '[data-response-body]',

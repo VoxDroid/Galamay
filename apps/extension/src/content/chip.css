@@ -1,5 +1,6 @@
 /*
- * The in-page status chip, as the design's status chips: glyph then word,
+ * The in-page status chip, as the design's status chips: the Galamay mark,
+ * then glyph and word,
  * 20 px high, the status -fg on its -bg. It lives in a closed shadow root;
  * the tokens from tokens.css are scoped to `.chip` so page styles cannot
  * change them, and nothing here can reach the page. Light or dark follows
@@ -64,13 +65,28 @@
     color var(--gm-dur-tap) var(--gm-ease-reach);
 }
 
+/* The Galamay mark (the app icon): a fixed 16 px box, so nothing moves when it loads. */
+.mark {
+  all: initial;
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  /* `all: initial` gives each part pointer events again: the chip lets clicks through, every part of it too. */
+  pointer-events: none;
+}
+
 .glyph {
   all: initial;
   display: block;
   flex: none;
   width: var(--gm-icon-sm);
   height: var(--gm-icon-sm);
+  /* `all: initial` resets the colour too: the glyph takes the chip's status colour, as the word does. */
+  color: inherit;
   fill: currentColor;
+  pointer-events: none;
 }
 
 .word {
@@ -78,6 +94,7 @@
   font: inherit;
   color: inherit;
   white-space: nowrap;
+  pointer-events: none;
 }
 
 .chip[data-palette='waiting'] {

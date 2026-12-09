@@ -132,12 +132,14 @@ test('a skipped card shows its word', async ({ context, extensionId, engine }) =
     task: 't1',
     cards: [
       { id: 't1:3:c1', call_id: 'c1', tool: 'fs.delete', summary: 'Delete a.tmp', status: 'denied', reversible: true },
-      { id: 't1:3:c2', call_id: 'c2', tool: 'fs.stat', summary: 'Check b.tmp', status: 'skipped', reversible: false },
+      // Only changes are skipped (reads after a denied change still run), and the card names its cause.
+      { id: 't1:3:c2', call_id: 'c2', tool: 'fs.delete', summary: 'Delete b.tmp', status: 'skipped', reversible: false, skipped_after: 'c1' },
       { id: 'x', call_id: 'c3', tool: 'fs.list', summary: 'An id of another shape', status: 'done', reversible: false },
     ],
   });
   const skipped = panel.locator('[data-card-id="t1:3:c2"]');
   await expect(skipped).toHaveAttribute('data-status', 'skipped');
   await expect(skipped.getByTestId('card-status')).toHaveText('skipped');
+  await expect(skipped.getByTestId('card-skipped-after')).toContainText('was denied: Delete a.tmp');
   await expect(panel.getByTestId('card')).toHaveCount(3);
 });

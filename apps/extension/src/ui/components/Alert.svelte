@@ -3,10 +3,13 @@
   // plain note. Every notice names its kind; its glyph and the words that
   // open it come from ALERT_LOOK alone, so a status glyph always sits next to
   // the words of its state and nothing relies on colour. The message itself
-  // may come from the engine: shown as safe text.
+  // may come from the engine: shown as safe text. An urgent notice (an error,
+  // something not done) has a Copy button for its whole text, as shown.
+  import CopyButton from './CopyButton.svelte';
   import Glyph from './Glyph.svelte';
   import SafeText from './SafeText.svelte';
   import { ALERT_LOOK, type AlertKind } from '../lib/text.ts';
+  import { piecesText, proseParts } from '../lib/visible.ts';
 
   let {
     kind,
@@ -30,6 +33,11 @@
   {#if look.glyph}<span class="mark"><Glyph name={look.glyph.name} size={16} /></span>{/if}
   <p class="sm">
     {#if look.lead}<span class="strong">{`${look.lead} `}</span>{/if}<SafeText value={text} max={800} />
+    {#if look.urgent}<CopyButton
+        text={`${look.lead ? `${look.lead} ` : ''}${piecesText(proseParts(text))}`}
+        what="Copy the message"
+        testid={testid ? `${testid}-copy` : undefined}
+      />{/if}
   </p>
 </div>
 

@@ -18,8 +18,16 @@ known not to work, and how to check a site by hand.
 | ChatGPT | `https://chatgpt.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 |
 | Grok | `https://grok.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 |
 | claude.ai | `https://claude.ai` | `/new`, `/chat/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 |
+| DeepSeek | `https://chat.deepseek.com` | `/`, `/a/chat/s/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** |
+| Mistral Le Chat | `https://chat.mistral.ai` | `/work`, `/work/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** |
+| Kimi | `https://www.kimi.ai` | `/`, `/chat/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** |
+| OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** |
+| T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** |
 
-Recorded, not yet in the build: Mistral Le Chat, Qwen, Kimi and T3 Chat.
+Recorded, not yet in the build: Perplexity.
+Recorded and left out: Qwen (its code blocks cannot be read reliably, see
+"Qwen: left out" below). Recorded in part and left out: Z.ai (the free model
+was at capacity and gave no reply). Not recorded: Microsoft Copilot.
 
 ### What "level of testing" means
 
@@ -64,12 +72,30 @@ user's decision; read that site's terms first.
 
 ## Google AI Studio
 
-**Free tier and human review.** Google says that on the free tier of AI
-Studio and the Gemini API, human reviewers may read, annotate and process
-what is sent and what comes back, to improve its products. Do not send
-anything through a free-tier AI Studio chat that you would not want read by a
-person: that includes the file names, file contents and results Galamay types
-into the chat.
+**Terms and data.** Everything Galamay types into the chat (the
+instructions, and results with the file names and file content the AI
+asked for) goes to Google like any message you write.
+
+Google's
+[Gemini API Additional Terms of Service](https://aistudio.google.com/docs/terms)
+(shown as effective March 23, 2026; read for this document on 2026-12-09)
+say this about unpaid use of Google AI Studio and the Gemini API:
+
+- Google uses what is sent and what comes back to improve its products.
+- Human reviewers may read, annotate and process it, after it is
+  disconnected from the account.
+- Users are told not to submit sensitive, confidential or personal
+  information.
+
+The same does not apply to paid use, meaning an account with an active
+Cloud billing project or a Workspace enterprise account. It also does not
+apply to users in the European Economic Area, Switzerland or the United
+Kingdom. In both cases the data terms for paid services apply instead.
+
+For Galamay this means that on unpaid use, the file names, file content and
+results Galamay types into the chat are covered by these terms. Grant
+Galamay only folders you would accept a person reading. Terms change: check
+the current page before relying on this.
 
 | Point | Value | Backed by |
 | --- | --- | --- |
@@ -206,6 +232,214 @@ Known limits:
 - Long chats are likely drawn only in part (the page sizes rows for that);
   this was not seen with four turns.
 
+## DeepSeek
+
+Observed by hand on 2026-12-09 in one new chat with six messages, on the
+free default model. Galamay has **not been run live** on DeepSeek.
+
+**Terms and data.** Read DeepSeek's terms of use and privacy policy before
+using Galamay there. Everything Galamay types into the chat (the
+instructions, and results with the file names and file content the AI
+asked for) goes to DeepSeek like any message you write. Where this site stores
+and processes what you send, and whether it may be read by people or used
+to train models, was not checked for this document (2026-12-09); read its
+privacy policy.
+
+| Point | Value | Backed by |
+| --- | --- | --- |
+| Pages | `/` (a new chat) and `/a/chat/s/<uuid>`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
+| Chat id | `/a/chat/s/<uuid>` 30 to 150 ms after the first send, straight from `/`, with no temporary id | Recorded |
+| Composer | The textarea `textarea[name="search"]`; its value set through the element's setter plus an `input` event | Recorded: exact with 5 lines and with 12,000 characters, no attachment |
+| No paste | A paste of more than 2,000 characters becomes a file chip, so Galamay never pastes | Recorded |
+| Longest message | 40,000 characters. A results message that is longer is refused before anything is typed, and the app is told why in plain words | The cap was reported for free input; the recording typed 12,000 characters without reaching one. **Unconfirmed** exactly |
+| Send and stop | Enter sends. One round control with no label: Send while text waits in the composer; while the reply is awaited it is disabled with a spinner, and while it is written it is enabled with the composer empty. Galamay reads it as stop only with the composer empty or the spinner shown | Recorded classes and states |
+| Stop clicked | Galamay's Stop and the user's click on the control while a reply is written | **Unconfirmed**: the click itself was not tried. A user who types into the composer while a reply is written and then clicks the control may be taken as sending |
+| Message list | A virtualised list: only the turns on screen are in the page, older turns leave it. Each turn is an item with `data-virtual-list-item-key` | Recorded |
+| Outline on the right | A second, narrow list repeats every user message without that attribute; it is never read | Recorded |
+| Messages | The user's text is `.ds-collapsible-text > div > span`, one text with its line breaks, not drawn as markdown; the reply is `.ds-markdown` | Recorded (a 40-line message read back exactly) |
+| End of a reply | The action bar (with "Read aloud") comes in the same change in which the control goes back to disabled Send; the text does not change after that. The reply ends when the bar is there and the text has been quiet for 0.3 s | Recorded timings (P2 to P4) |
+| Code blocks | `.md-code-block`; the code is the text of `pre` (there is no `code` element). The language is only the banner text, beside Copy and Download, which are left out; "text" means none | Recorded and checked byte for byte (P1, P2, P4) |
+| Line breaks, lists, inline code | `<br>` inside a paragraph; list markers drawn by CSS; inline code in `code` | Recorded |
+| Web search | The page's Search switch (labelled "Search" or "Smart Search", depending on the load) is on after every page load and stays off within the page once switched off. While it is on, the side panel says the AI may mix web content into its replies. Galamay never clicks it | Recorded: on after each of two reloads |
+| DeepThink | Output of the thinking mode is not read specially | **Unconfirmed**: stayed off in every message |
+| Signed out, bot check, limits | Not mapped | **Unconfirmed**: none seen |
+
+Known limits:
+
+- Web search: Galamay warns but does not block. A reply with web content in
+  it is passed to the app like any other; only a `galamay` block in it is
+  ever acted on, and every change still follows the approval rules.
+- The turn keys are list positions, not message ids, so a turn is found
+  again by its place and text. Scrolling up draws older turns again; they
+  are never taken as new messages, because only a message sent from the
+  page a moment ago is.
+
+## Mistral Le Chat
+
+Observed by hand on 2026-12-09 on a free account, in one new chat with four
+messages, and once more on the new-chat page. The site had just been
+renamed and reworked (it calls itself "Vibe", with "Work" and "Code"), so
+it may change again soon. Galamay has **not been run live** on it.
+
+**Terms and data.** Read Mistral's terms of use and privacy policy before
+using Galamay there. Everything Galamay types into the chat (the
+instructions, and results with the file names and file content the AI
+asked for) goes to Mistral like any message you write. Where this site stores
+and processes what you send, and whether it may be read by people or used
+to train models, was not checked for this document (2026-12-09); read its
+privacy policy.
+
+| Point | Value | Backed by |
+| --- | --- | --- |
+| Pages | `/work` (a new chat) and `/work/<uuid>`; `/chat` redirects to `/work`. Elsewhere (`/knowledge`, `/code`) Galamay reads nothing | Recorded routes |
+| Older chat links | `/chat/<uuid>` is left off: Galamay does nothing there | **Unconfirmed**: such links were not opened |
+| Chat id | `/work/<uuid>` about 0.7 s after the first send, without a page load | Recorded |
+| Composer | The ProseMirror editor, `[data-composer-editor] .ProseMirror[contenteditable="true"]`. Sent messages are drawn with ProseMirror too (read-only), so the composer is only ever found inside that wrapper | Recorded |
+| How text goes in | The browser's text insertion, then a paste of at most 500 characters | Recorded: insertion exact with 12,000 characters, no pill; a paste of 1,000 characters or more becomes a pasted-text pill (an attachment), 500 stayed text; an `insertText` input event does nothing |
+| Send and stop | Enter sends. The last submit button of the form (an empty one sits before the editor), disabled while the composer is empty; "Stop generation" while the reply is written | Recorded |
+| Message list | Turns `[data-message-author-role="user"]` and `"assistant"`, none before the first message | Recorded (round 3) |
+| Message ids | `data-message-id`; a new reply's id starts with "assistant" for about a second and is not used | Recorded |
+| User text | One `p` per line in the read-only editor of the turn | Recorded |
+| Reasoning | A collapsed "Thought for 1s" section before some replies; only the answer part (`[data-message-part-type="answer"]`) is read | Recorded (P1, P2; absent in P3, P4) |
+| End of a reply | No marker of its own: the reply ends when Stop is gone and the answer has not changed for 1 s. The last words can land just as Stop goes. A "Was this helpful?" strip comes and goes for about 1.5 s after, outside the answer | Recorded timings (P1 to P4) |
+| Code blocks | `[data-testid="code-block"]`, code `pre > code` (one line element per line); the tag is in its header, "text" for none | Recorded and checked byte for byte (P1, P2, P4) |
+| Line breaks | `<br>` inside a paragraph | Recorded (P3) |
+| Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
+| Knowledge banner | "Knowledge automatically saves key insights from your chats" above the composer: not a state, never clicked | Recorded |
+| Instruction block drawn in a sent message | Its code fence as the read-only editor draws it | **Unconfirmed**: no message with a code fence was sent |
+| Stop label | "Stop generation" in English; in another language Galamay would not see the reply being written | **Unconfirmed** for other languages |
+| Signed out, bot check, limits | Not mapped | **Unconfirmed**: none seen |
+
+Known limits:
+
+- No long chat was tried: all eight turns of the recorded chat stayed in the
+  page.
+
+## Kimi
+
+Observed by hand on 2026-12-09 on www.kimi.ai with a free account, in one
+new chat with four messages, and once more on the new-chat page. Galamay
+has **not been run live** on it. Only `www.kimi.ai` is supported:
+`www.kimi.com` runs the same app with a session of its own and was seen
+only signed out, and the regional hosts are left out.
+
+**Terms and data.** Read Kimi's terms of use and privacy policy before
+using Galamay there. Everything Galamay types into the chat (the
+instructions, and results with the file names and file content the AI
+asked for) goes to Kimi like any message you write. Where this site stores
+and processes what you send, and whether it may be read by people or used
+to train models, was not checked for this document (2026-12-09); read its
+privacy policy.
+
+| Point | Value | Backed by |
+| --- | --- | --- |
+| Pages | `/` (a new chat) and `/chat/<id>`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
+| Chat id | First a pending `/chat/pa...` id (not hex, so not taken as an id), then the real one about 2 s later, with `?chat_enter_method=...`, which is not part of the id | Recorded |
+| Composer | The Lexical editor, `.chat-input .chat-input-editor[contenteditable="true"][data-lexical-editor="true"]` | Recorded |
+| How text goes in | An `insertText` input event, then a paste of at most 4,000 bytes. The browser's text insertion is never used: it loses the line breaks | Recorded: the input event and a paste keep line breaks; a paste over 4,000 bytes becomes a TXT attachment and leaves the editor empty. The input event was not tried with 12,000 characters: if it does not take a long text, nothing is sent and the app is told `not_inserted` (**unconfirmed** for long texts) |
+| Send and stop | Enter sends. One element, `.send-button-container`; its class gives the state: `disabled`, none (ready), `loading` (just sent), `stop` (writing), then `disabled` | Recorded |
+| Message list | `.chat-detail-main`, only on a chat page; turns `.segment-user` and `.segment-assistant`, with no message ids | Recorded (round 3) |
+| User text | `.user-content__text`, one text with its line breaks | Recorded |
+| Thinking | A collapsed "Thinking process" before each reply, whose text is not in the page; only the answer markdown is read | Recorded |
+| End of a reply | No marker of its own: the reply ends when the control leaves `stop` and the text has not changed for 0.5 s. The final text was there about 0.5 s before, in every reply | Recorded timings (P1 to P4) |
+| Code blocks | `.segment-code`, code `pre > code`; the tag is the `language-<tag>` class (`language-plain` for none). The label shows known languages in capitals ("JSON") and is not used | Recorded and checked byte for byte (P1, P2, P4) |
+| Line breaks in a paragraph | 120 lines in one `div.paragraph` | **Unconfirmed**: how the breaks are drawn inside it was not recorded |
+| Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
+| Onboarding card | "Hi, I'm Kimi ... Try it": not a state, never clicked | Recorded |
+| Stop clicked | Galamay's Stop clicks the control while it reads `stop` | **Unconfirmed**: not tried |
+| Signed out, bot check, limits | Not mapped. On www.kimi.com a signed-out send opens a sign-in dialog | **Unconfirmed** on www.kimi.ai |
+
+## OpenRouter
+
+Observed by hand on 2026-12-09 at `openrouter.ai/chat` with a signed-in
+account: first the composer alone, then one room with a free model ("Muse
+Ember 1.1 (free)") and four messages, and the new-room page. Galamay has
+**not been run live** on it.
+
+**Cost.** OpenRouter charges per token against the account's credits. Each
+message Galamay types (the instructions, and results with file content in
+them) is billed like any message you write, at the price of the model the
+room uses. With the free model, each reply's cost line read "$0". Pick a
+free model if you do not want Galamay's messages to cost anything.
+
+**Terms and data.** Read OpenRouter's terms of use and privacy policy before
+using Galamay there. Everything Galamay types into the chat (the
+instructions, and results with the file names and file content the AI
+asked for) goes to OpenRouter, and from there to the provider of the model the room uses, like any message you write. Where this site stores
+and processes what you send, and whether it may be read by people or used
+to train models, was not checked for this document (2026-12-09); read its
+privacy policy.
+
+| Point | Value | Backed by |
+| --- | --- | --- |
+| Pages | `/chat`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
+| Chat id | The room, in the query: on the first send the address becomes `/chat?room=orc-<digits>-<letters and digits>`, about 0.7 s after Enter | Recorded |
+| Composer | `textarea[data-testid="composer-input"]`; Galamay sets its value | Recorded: setting the value works, 12,000 characters included; a paste of 12,000 characters becomes a file attachment, so a paste is never used |
+| Send and stop | Enter sends. One button, `data-testid="send-button"`, labelled "Send message" or "Stop" | Recorded |
+| Message list | `[data-testid="message-list-content"]`, only once there is a message; turns `user-message` and `assistant-message` | Recorded (round 3) |
+| User text | The bubble's collapse region; the page puts a line break character after each `<br>` | Recorded (P4) |
+| Reply | `[data-message-bubble="assistant"]`; the model name above it and the cost line below it are not read | Recorded |
+| End of a reply | The cost line (`generation-cost-line`) is there, the button reads "Send message", and the text has not changed for 0.6 s: the page still types out the end for 100 to 400 ms after the cost line comes | Recorded timings (P1 to P3) |
+| Code blocks | `[class~="group/codeblock"]`, code `pre > code` with one line break at its end removed; the tag is the header's text; a block without a tag has no header | Recorded and checked byte for byte (P1, P2, P4); the code ended with a line break in P1 and P2, not in P4 |
+| Line breaks in a paragraph | 120 lines in one `p`, drawn as `<br>` | Recorded (P3); whether a line break character follows each `<br>` in a reply was not recorded, and both read the same |
+| Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
+| Stop clicked | Galamay's Stop clicks the button while it reads "Stop" | **Unconfirmed**: not tried |
+| Signed out, limits, credits | Not mapped. An "Insufficient credits" dialog is in the page and never opened | **Unconfirmed** |
+
+## T3 Chat
+
+Observed by hand on 2026-12-09 at `t3.chat` with a free account, in one new
+chat with four messages, and once more on the new-chat page. Galamay has
+**not been run live** on it.
+
+**Model replies.** With the default model, two of the four test replies
+were partly refusals: one wrapped the requested code block in a warning
+about "a JSON payload targeting a local filesystem listing", and one
+declined to write 120 numbers. That is the model's behaviour, not the
+page's, but Galamay's requests may meet the same on this model.
+
+**Terms and data.** Read T3 Chat's terms of use and privacy policy before
+using Galamay there. Everything Galamay types into the chat (the
+instructions, and results with the file names and file content the AI
+asked for) goes to T3 Chat, and from there to the provider of the model you picked, like any message you write. Where this site stores
+and processes what you send, and whether it may be read by people or used
+to train models, was not checked for this document (2026-12-09); read its
+privacy policy.
+
+| Point | Value | Backed by |
+| --- | --- | --- |
+| Pages | `/` (a new chat) and `/chat/<id>`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
+| Chat id | The page makes it and puts `/chat/<uuid>` in the address about 40 ms after the send | Recorded |
+| Composer | `#chat-input-form textarea#chat-input`; Galamay sets its value | Recorded: setting the value works, 12,000 characters included; a paste of 12,000 characters becomes an attachment, so a paste is never used |
+| Send and stop | Enter sends. The submit button reads "Send message" with text; while a reply is written "Cancel message" takes its place (it reads "Loading conversation..." for the first 250 ms or so) | Recorded |
+| Message list | `#chat-scroll-container > div[role="log"]`, there before the first message with a welcome block in it; only rows with `data-message-id` are messages | Recorded (round 3) |
+| User text | The message's `.prose`; line breaks are `<br>` with no line break character | Recorded (P4) |
+| Reply | The `[role="article"][aria-label="Assistant message"]`; hidden headings ("Assistant reply") and buttons are not read. Its row comes only with the first words, about 4 s after the send | Recorded |
+| End of a reply | No marker of its own: Cancel is gone and the text has not changed for 0.3 s | Recorded timings (P1 to P4) |
+| Code blocks | Shiki: `pre.shiki > code`, one line element per line and an empty last one, so one line break at the end is removed; the tag is `data-language-id` on the label, "text" for none | Recorded and checked byte for byte (P1, P2, P4) |
+| Long replies | 120 lines in one paragraph | **Unconfirmed**: the model declined |
+| Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
+| Stop clicked | Galamay's Stop clicks "Cancel message" | **Unconfirmed**: not tried |
+| Free plan | Web search and attachments are not available on it | Recorded (the composer's labels) |
+| Signed out, limits | Not mapped | **Unconfirmed** |
+| Brave | Brave's content blocker brings a banner asking to allow the site; the chat worked without that | Recorded; other browsers not tried |
+
+## Qwen: left out
+
+Qwen (`chat.qwen.ai`) was recorded on 2026-12-09 with four messages, and is
+**not supported**. Its code blocks are drawn in two ways. While a reply is
+written, and while a block is off screen, the code is a plain `code`
+element and reads back exactly. A block near the screen is redrawn as a
+Monaco editor, which has no `code` element: only its drawn lines can be
+read. Monaco draws only the lines inside its own visible area and cuts very
+long lines, and it draws spaces as no-break spaces. The recorded blocks
+were three lines long and read back exactly, but a request block with a
+long file content in it is one long line, which is exactly what Monaco
+cuts, and a finished reply is on screen when Galamay reads it. Galamay
+cannot tell a cut line from a whole one, so it would pass on a request it
+did not read in full. Until a way to read the whole code is found and
+recorded, Galamay does nothing on Qwen.
+
 ## Galamay's text collapsed in the chat
 
 The instruction block and the results Galamay types are shown as one line
@@ -223,8 +457,32 @@ several lines, inside a copy of a recorded user message.
 | ChatGPT | `div[dir="auto"]`, one text | Not collapsed: there are no line elements to hide the block alone | One text recorded; **unconfirmed live** |
 | Grok | `[data-bubble-text]`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | claude.ai | `[data-testid="user-message"]`, one `p` per paragraph | The block's paragraphs are collapsed; the user's paragraph stays. Without its line breaks the chip of a results message says "Galamay results" after a reload | Paragraphs recorded; **unconfirmed live** |
+| DeepSeek | `.ds-collapsible-text`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
+| Mistral Le Chat | The turn's read-only editor, one `p` per line | The block's lines are collapsed; the user's lines stay | Lines recorded; **unconfirmed live** |
+| Kimi | `.user-content__text`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
+| OpenRouter | The bubble's collapse region, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
+| T3 Chat | The message's `.prose`, one paragraph with `<br>` | Not collapsed, as ChatGPT | One paragraph recorded; **unconfirmed live** |
 
 A results message is collapsed whole on every site.
+
+The AI's request blocks are collapsed too: the site's whole code box in a
+finished reply (`fold.request`), when its code reads as a request; the prose
+stays. The recordings of a finished reply holding a galamay block show each
+box, so the selectors are recorded, but the collapsed box was never seen on
+a live page.
+
+| Site | Code box collapsed (`fold.request`) | Backed by |
+| --- | --- | --- |
+| Google AI Studio | `ms-code-block`, with its expansion header | Recorded (finished-galamay); **unconfirmed live** |
+| Gemini | `code-block`, with its "Code snippet" header | Recorded (finished-galamay); **unconfirmed live** |
+| ChatGPT | `[data-code-block]`, with its header and buttons | Recorded (finished-galamay); **unconfirmed live** |
+| Grok | `[data-markdown-code]`, with its label and Copy button | Recorded (finished-galamay); **unconfirmed live** |
+| claude.ai | `div[role="group"]:has(pre)`, with its label and Copy button | Recorded (finished-galamay); **unconfirmed live** |
+| DeepSeek | `.md-code-block`, with its banner, Copy and Download | Recorded (finished-galamay); **unconfirmed live** |
+| Mistral Le Chat | `.markdown-fenced-code-root`, with its header and Copy | Recorded (finished-galamay); **unconfirmed live** |
+| Kimi | `.segment-code`, with its label and Copy | Recorded (finished-galamay); **unconfirmed live** |
+| OpenRouter | `[class~="group/codeblock"]`, with its header | Recorded (finished-galamay); **unconfirmed live** |
+| T3 Chat | The block around the label and `div.shiki`, with Download, wrap and Copy | Recorded (finished-galamay); **unconfirmed live** |
 
 ## When the instructions cannot go in
 
@@ -266,13 +524,20 @@ nothing in it you care about.
     block goes in again with the first message.
 11. Reload the page while a reply is being written. Check that the reply is
     reported once, when it finishes.
-12. Switch Galamay off at the top of the side panel ("Galamay is on"). The
+12. Choose "Off" under "Galamay works in" at the top of the side panel. The
     chip says off. Open a new chat and send a message with Enter (Ctrl+Enter
     on AI Studio), then one with the send button: both go out exactly as
     typed, with no instruction block, and the app's task view shows nothing
-    new. Switch Galamay on and send a message in the same chat: the block
+    new. Choose "Every chat" and send a message in the same chat: the block
     goes in front of it once, and the next message goes out without it.
-    Then do the same with "On <site>" only.
+    Then do the same with "On <site>" only. Then choose "Only when I ask":
+    the chip says not in use and a message goes out as typed; choose "Use
+    Galamay in this chat" (also with Tab and Enter) and send one: the block
+    goes in front of it once. Reload: the chat is still in use. Choose
+    "Stop using Galamay in this chat": the chip says not in use again. In a
+    new chat, choose "Use Galamay in this chat" before the first message:
+    after it is sent and the address shows the chat's id, the chat is still
+    in use.
 13. Collapsing. After step 4, check that the first message shows the line
     "Galamay instructions" with Show in place of the block (ChatGPT and
     Grok: the message is shown whole) and that your own words are shown,
@@ -280,10 +545,15 @@ nothing in it you care about.
     Show. Press Show and Hide with the mouse and with Tab and Enter; Show
     reveals the message exactly as it was sent. Check the line in the
     site's light and dark theme, and that it is no wider than the message.
-    Reload the page: the messages are collapsed again. Turn off "Collapse
-    Galamay's text in the chat" in the side panel: everything is shown whole
-    at once. Write down which site showed what, and change "unconfirmed
-    live" above only for what was seen.
+    Reload the page: the messages are collapsed again. Check that the reply
+    of step 4 shows its prose, and its code box as the line "Galamay
+    request: fs.list" with Show, and that the box was shown whole while the
+    reply was being written. Check that the Galamay mark at the start of
+    each line and of the status chip is sharp and visible in the site's
+    light and dark theme. Turn off "Collapse Galamay's text in the chat" in
+    the side panel: everything is shown whole at once. Write down which site
+    showed what, and change "unconfirmed live" above only for what was
+    seen.
 14. On AI Studio: press Enter in the composer (a new line, no send), then
     Ctrl+Enter (a send with the instruction block in front). Check that the
     side panel shows the message and then the reply, and that the next

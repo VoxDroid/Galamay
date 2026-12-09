@@ -1,7 +1,7 @@
 /**
  * Builds the extension with Vite's JavaScript API.
  *
- *   node scripts/build.ts --mode production    -> dist/production   (zero providers)
+ *   node scripts/build.ts --mode production    -> dist/production   (the real chat sites only)
  *   node scripts/build.ts --mode development   -> dist/development  (mock chat provider)
  *
  * Three kinds of output, each built the way Chrome needs it:

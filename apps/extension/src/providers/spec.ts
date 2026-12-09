@@ -48,6 +48,13 @@ export interface ProviderSpec {
    * control counts as the stop button only while its text matches.
    */
   stopText?: string;
+  /**
+   * The stop control counts as shown only while the composer is empty: for
+   * a site whose one round control is "send" while text waits in the
+   * composer and "stop" while a reply is written (the composer is empty
+   * then), with no label or text that tells the two apart.
+   */
+  stopOnlyWhileComposerEmpty?: boolean;
   messageList: string;
   userMessage: string;
   assistantMessage: string;
@@ -79,7 +86,14 @@ export interface ProviderSpec {
    * counts as not filled in: it is looked at again once it is, and never
    * read from the rest of the element (which may hold only icon names).
    */
-  userText?: { selector: string; lines?: string; ignore?: string; strip?: string };
+  userText?: {
+    selector: string;
+    lines?: string;
+    ignore?: string;
+    strip?: string;
+    /** Read as an editor's text: each `<br>` and each paragraph is a line break (for pages that put no line break character after a `<br>`). */
+    breaks?: boolean;
+  };
   /**
    * What the chip that collapses Galamay's own text in a user message needs
    * (src/content/fold.ts). `body`: the element inside the user message that
@@ -89,9 +103,12 @@ export interface ProviderSpec {
    * one line (or paragraph) of the drawn text each; only where it is given
    * can the instruction block in front of the user's words be collapsed on
    * its own, and only when the block ends exactly at the end of one of them.
-   * Without `fold`, nothing is collapsed on the site.
+   * `request`: the site's whole code box in a reply (header included), which
+   * is collapsed when its code reads as a Galamay request; its code is read
+   * as the reply is (`codeBlock`, else a plain `pre`). Without `request`, no
+   * reply is collapsed. Without `fold`, nothing is collapsed on the site.
    */
-  fold?: { body: string; lines?: string };
+  fold?: { body: string; lines?: string; request?: string };
   /**
    * How a sent message is recognised on the page as the text that was typed.
    * `spacing` (default): the same text once all white space is removed.
@@ -172,6 +189,13 @@ export interface ProviderSpec {
      */
     unsupported?: string;
   };
+  /**
+   * The site's own web search switch while it is on (`selector`, with
+   * `text` a case-insensitive regular expression its text must match, for a
+   * switch whose label changes). While one is shown the side panel says the
+   * AI may mix web content into its reply. Galamay never clicks it.
+   */
+  webSearchOn?: { selector: string; text?: string };
   /** How to read a reply: convert rendered HTML back to markdown, or take the plain text. */
   extract: 'markdown' | 'text';
   /** Quiet time after the stop button goes away before a reply without `replyDone` counts as finished. */
@@ -220,6 +244,11 @@ export interface ComposerSpec {
   attachment?: string;
   /** The control that removes such an attachment again. */
   attachmentRemove?: string;
+  /**
+   * The most characters the site takes in one message. A text longer than
+   * this is refused before anything is typed, with an error that says so.
+   */
+  maxChars?: number;
 }
 
 /**
@@ -250,8 +279,8 @@ export interface CodeBlockRule {
 export type LanguageSource =
   /** An attribute of the block, or of `selector` inside it. */
   | { attr: string; selector?: string; strip?: string }
-  /** A class with this prefix on the block, or on `selector` inside it (for example `language-`). */
-  | { classPrefix: string; selector?: string }
+  /** A class with this prefix on the block, or on `selector` inside it (for example `language-`), with `strip` removed (a site's name for "no tag"). */
+  | { classPrefix: string; selector?: string; strip?: string }
   /** The text of an element inside the block (a display label), with `strip` removed. */
   | { text: string; strip?: string };
 

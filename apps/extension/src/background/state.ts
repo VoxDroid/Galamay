@@ -8,8 +8,10 @@
  * its name must outlive all of that: the send records, the chat aliases and
  * the turns used per chat are kept in `chrome.storage.local` as well (see
  * `durablePart`). They hold hashes and numbers, never the texts typed or the
- * chat addresses. The user's settings from the side panel (Galamay on or
- * off, and the sites it is off on) are kept there too.
+ * chat addresses. The user's settings from the side panel (how Galamay works:
+ * in every chat, only in chats the user chooses, or off; the sites it is off
+ * on; collapsing) are kept there too. The chats the user chose are kept for
+ * the browser session only, with the rest of the session part.
  */
 import type {
   AdapterState,
@@ -25,17 +27,23 @@ import type {
   UndoReportMsg,
 } from '../shared/protocol.ts';
 import {
-  activeOn,
+  EARLIER_TASKS_SHOWN,
+  MAX_CHOSEN,
+  MODES,
   defaultSettings,
+  newerFirst,
+  modeOn,
   needsConfirming,
   notTyped,
   unconfirmed,
+  undoableChanges,
   type ApprovalView,
   type ChipWord,
   type SentAnswer,
   type Conv,
   type Notice,
   type NoticeKind,
+  type PageNote,
   type PageProblem,
   type Settings,
   type TaskView,
@@ -49,6 +57,8 @@ export interface TabRecord {
   state: AdapterState;
   /** What keeps Galamay from working on the page, as the page last said. */
   problems?: PageProblem[];
+  /** What the user should know about the page, as the page last said. */
+  notes?: PageNote[];
   chatId: string | null;
   /** Session token of the conversation the page shows (see `Conv`). */
   session: string;
@@ -59,6 +69,8 @@ export interface TabRecord {
   delivered: Record<string, string>;
   expect: { key: string; turn: number } | null;
   reported: Record<string, number>;
+  /** Galamay is used in the conversation the page shows (the page says so; see `Mode`). */
+  inUse?: boolean;
 }
 
 /**
@@ -90,6 +102,12 @@ export interface PersistedState {
   nextNotice: number;
   /** What the user set in the side panel; kept in the durable part. */
   settings: Settings;
+  /**
+   * Provider -> ids of its chats the user chose for Galamay ("Use Galamay in
+   * this chat"), oldest first, at most `MAX_CHOSEN` in all. Session part
+   * only: after the browser closes no chat is chosen.
+   */
+  chosen: Record<string, string[]>;
 }
 
 export const LIMITS = Object.freeze({
@@ -125,6 +143,7 @@ export function emptyState(): PersistedState {
     notices: [],
     nextNotice: 1,
     settings: defaultSettings(),
+    chosen: {},
   };
 }
 
@@ -163,12 +182,18 @@ export function sessionPart(s: PersistedState): SessionPart {
   return rest as SessionPart;
 }
 
-/** Settings as stored, keeping only well-formed parts; anything else is the default. */
+/**
+ * Settings as stored, keeping only well-formed parts; anything else is the
+ * default. What the version with an on/off switch stored keeps its meaning:
+ * on is "Every chat", off is off. Nothing stored means the default, "Only
+ * when I ask".
+ */
 export function reviveSettings(raw: unknown): Settings {
   const s = defaultSettings();
   if (typeof raw !== 'object' || raw === null) return s;
-  const { on, offSites, collapse } = raw as Record<string, unknown>;
-  if (typeof on === 'boolean') s.on = on;
+  const { mode, on, offSites, collapse } = raw as Record<string, unknown>;
+  if (typeof mode === 'string' && (MODES as readonly string[]).includes(mode)) s.mode = mode as Settings['mode'];
+  else if (typeof on === 'boolean') s.mode = on ? 'every' : 'off';
   if (typeof collapse === 'boolean') s.collapse = collapse;
   if (Array.isArray(offSites)) {
     s.offSites = [...new Set(offSites.filter((p): p is string => typeof p === 'string' && p !== '' && p.length <= 64))].slice(0, 64);
@@ -220,7 +245,11 @@ export function decisionParts(
   remember: Remember,
 ): Array<{ calls: DecidedCall[]; remember: Remember }> {
   if (!allow || remember === 'once') return [{ calls: calls.slice(), remember: 'once' }];
-  const writes = (c: DecidedCall): boolean => shown.find((s) => s.call_id === c.call_id)?.risk === 'write';
+  // A folder move (a move whose preview lists the folder's contents) is never remembered: it gets bad_message.
+  const writes = (c: DecidedCall): boolean => {
+    const s = shown.find((x) => x.call_id === c.call_id);
+    return s !== undefined && s.risk === 'write' && !(s.contents !== undefined && s.effects.some((e) => e.op === 'move'));
+  };
   const task = calls.filter(writes);
   const once = calls.filter((c) => !writes(c));
   const parts: Array<{ calls: DecidedCall[]; remember: Remember }> = [];
@@ -304,7 +333,39 @@ export function reviveState(raw: unknown): PersistedState {
     }
   }
   if (typeof nextNotice === 'number' && Number.isSafeInteger(nextNotice)) s.nextNotice = nextNotice;
+  if (isObj(raw['chosen'])) {
+    for (const [provider, ids] of Object.entries(raw['chosen'])) {
+      if (provider.length > 0 && provider.length <= 64 && Array.isArray(ids)) {
+        const ok = (ids as unknown[]).filter((c): c is string => typeof c === 'string' && c.length > 0 && c.length <= 256);
+        if (ok.length > 0) s.chosen[provider] = [...new Set(ok)];
+      }
+    }
+    boundChosen(s);
+  }
   return s;
+}
+
+/** Keeps (`on`) or drops the chat `chatId` of `provider` as one the user chose for Galamay. Returns whether anything changed. */
+export function setChosen(s: PersistedState, provider: string, chatId: string, on: boolean): boolean {
+  const ids = s.chosen[provider] ?? [];
+  const had = ids.includes(chatId);
+  if (had === on) return false;
+  const next = on ? [...ids, chatId] : ids.filter((c) => c !== chatId);
+  if (next.length > 0) s.chosen[provider] = next;
+  else delete s.chosen[provider];
+  boundChosen(s);
+  return true;
+}
+
+/** At most `MAX_CHOSEN` chosen chats in all: the sites with the most lose their oldest first. */
+function boundChosen(s: PersistedState): void {
+  for (;;) {
+    const lists = Object.entries(s.chosen);
+    if (lists.reduce((n, [, ids]) => n + ids.length, 0) <= MAX_CHOSEN) return;
+    const [provider, ids] = lists.reduce((a, b) => (b[1].length > a[1].length ? b : a));
+    if (ids.length <= 1) delete s.chosen[provider];
+    else s.chosen[provider] = ids.slice(1);
+  }
 }
 
 /** Records something the user should know. The oldest notices go first. */
@@ -322,7 +383,7 @@ export function addNotice(s: PersistedState, tab: number | null, kind: NoticeKin
 function taskRecord(s: PersistedState, task: string, tab: number, now: number, session: string | null): TaskView {
   let t = s.tasks[task];
   if (!t) {
-    t = { task, tab, state: null, reason: null, cards: [], approval: null, undo: null, error: null, errorCode: null, updatedAt: now };
+    t = { task, tab, state: null, reason: null, cards: [], approval: null, undo: null, error: null, errorCode: null, updatedAt: now, startedAt: now };
     s.tasks[task] = t;
     pruneTasks(s);
   }
@@ -428,6 +489,8 @@ function pruneTasks(s: PersistedState): void {
 
 export function applyCards(s: PersistedState, m: CardsMsg, now: number, session: string | null = null): void {
   const t = taskRecord(s, m.task, m.tab, now, session);
+  // The card of each offered call while it waits: a call id repeats in later steps, the card id does not.
+  const waiting = new Set(t.cards.filter((c) => c.status === 'needs_approval').map((c) => c.id));
   const index = new Map(t.cards.map((c, i) => [c.id, i]));
   for (const c of m.cards) {
     const i = index.get(c.id);
@@ -439,6 +502,19 @@ export function applyCards(s: PersistedState, m: CardsMsg, now: number, session:
   }
   if (t.cards.length > LIMITS.cardsPerTask) dropEarlier(t, t.cards.length - LIMITS.cardsPerTask);
   boundCardChars(s);
+  // A call whose card no longer needs approval was decided (by the user, in the app or by the
+  // approval mode raised meanwhile): it is no longer offered, so it shows no buttons while the
+  // app's next request or task state is on its way (section 7, "Approval modes").
+  const decided = new Set(m.cards.filter((c) => c.status !== 'needs_approval' && waiting.has(c.id)).map((c) => c.call_id));
+  if (t.approval && decided.size > 0) {
+    const a = t.approval;
+    const left = a.calls.filter((c) => !decided.has(c.call_id));
+    if (left.length !== a.calls.length) {
+      for (const id of decided) delete a.sent[id];
+      if (left.length === 0 && !a.parts) t.approval = null;
+      else a.calls = left;
+    }
+  }
   // The paths the cards name, for the task's own notes (its reason, an error, an undo report).
   const named = m.cards.flatMap((c) => c.paths ?? []);
   if (named.length > 0) t.paths = [...new Set([...named, ...(t.paths ?? [])])].slice(0, LIMITS.pathsPerTask);
@@ -554,13 +630,57 @@ export function markSent(s: PersistedState, task: string, callIds: string[], all
  * The one word the in-page chip shows for a tab: from the tab's most recent
  * task, while the app has confirmed it in `session`.
  */
+/**
+ * How many changes wait for the user's answer, over every tab: the offered
+ * calls of tasks the app has confirmed in this session that this panel has
+ * not answered yet. The toolbar badge shows it.
+ */
+export function waitingAnswers(s: PersistedState, session: string | null): number {
+  let n = 0;
+  for (const t of Object.values(s.tasks)) {
+    if (t.gone === true || !t.approval || unconfirmed(t, session)) continue;
+    n += t.approval.calls.filter((c) => t.approval?.sent[c.call_id] === undefined).length;
+  }
+  return n;
+}
+
+/**
+ * What goes to the panels of each tab: its latest task whole, and its
+ * earlier tasks (at most `EARLIER_TASKS_SHOWN`, newest first) without their
+ * steps, request or paths, only with how many changes can be undone. So a
+ * panel's share of a long task is the latest task's, however many tasks the
+ * tab had.
+ */
+export function panelTasks(tasks: Record<string, TaskView>): TaskView[] {
+  const byTab = new Map<number, TaskView[]>();
+  for (const t of Object.values(tasks)) {
+    const list = byTab.get(t.tab) ?? [];
+    list.push(t);
+    byTab.set(t.tab, list);
+  }
+  const out: TaskView[] = [];
+  for (const list of byTab.values()) {
+    list.sort(newerFirst);
+    const [latest, ...rest] = list;
+    if (latest) out.push(latest);
+    for (const t of rest.slice(0, EARLIER_TASKS_SHOWN)) out.push({ ...t, cards: [], approval: null, paths: [], undoable: undoableChanges(t) });
+  }
+  return out;
+}
+
+/** The toolbar badge's text for that number: empty (no badge) when none waits. */
+export function badgeText(n: number): string {
+  return n <= 0 ? '' : n > 99 ? '99+' : String(n);
+}
+
 export function chipWord(s: PersistedState, tab: number, session: string | null = null): ChipWord {
   const page = s.tabs[String(tab)];
-  if (page !== undefined && !activeOn(s.settings, page.provider)) return 'off';
-  let latest: TaskView | null = null;
-  for (const t of Object.values(s.tasks)) {
-    if (t.tab === tab && (latest === null || t.updatedAt >= latest.updatedAt)) latest = t;
+  if (page !== undefined) {
+    const mode = modeOn(s.settings, page.provider);
+    if (mode === 'off') return 'off';
+    if (mode === 'ask' && page.inUse !== true) return 'not in use';
   }
+  const latest = Object.values(s.tasks).filter((t) => t.tab === tab).sort(newerFirst)[0] ?? null;
   if (!latest || latest.gone || unconfirmed(latest, session)) return 'idle';
   switch (latest.state) {
     case 'running':

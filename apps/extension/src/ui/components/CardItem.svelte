@@ -3,7 +3,8 @@
   // the AI: it is rendered only as text, with hidden and direction-changing
   // characters shown as marked escapes, never as HTML.
   import type { Card } from '../../shared/protocol.ts';
-  import { CARD_LOOK, diffLines, toolInfo } from '../lib/text.ts';
+  import { CARD_LOOK, diffLines, skipCause, toolInfo } from '../lib/text.ts';
+  import { allowedByModeText } from '../../shared/approval-modes.ts';
   import { nativePathsIn, proseParts, rawParts } from '../lib/visible.ts';
   import Chip from './Chip.svelte';
   import Glyph from './Glyph.svelte';
@@ -16,13 +17,21 @@
    * `paths`: the paths the app named for this task. They are used only when
    * the card does not list its own (`card.paths`, section 3), to show the
    * paths its summary and notes name with the system's separators.
+   * `cards`: the task's cards, to name the call a skipped card was skipped after.
    */
-  let { card, paths = [] }: { card: Card; paths?: readonly string[] } = $props();
+  let { card, paths = [], cards = [] }: { card: Card; paths?: readonly string[]; cards?: readonly Card[] } = $props();
 
   const named = $derived(card.paths !== undefined && card.paths.length > 0 ? card.paths : paths);
   const look = $derived(CARD_LOOK[card.status]);
   const tool = $derived(toolInfo(card.tool));
+  const cause = $derived(skipCause(card, cards));
+  // The app's own note on such a card ("Not run, because call ... did not succeed.") names only the call id: the line above replaces it.
+  const detail = $derived(cause !== null && card.detail?.kind === 'error' && (card.detail.text ?? '').startsWith('Not run') ? undefined : card.detail);
   let showRaw = $state(false);
+  // A call the approval mode let go ahead without asking says so, once: not when the app's own detail already does.
+  const byMode = $derived(
+    card.allowed_by_mode !== undefined && !(card.detail?.text ?? '').includes('Allowed without asking') ? allowedByModeText(card.allowed_by_mode) : null,
+  );
 </script>
 
 <li class="card reach" data-palette={look.palette} data-testid="card" data-card-id={card.id} data-status={card.status} data-paths-from={named === paths ? 'task' : 'card'}>
@@ -34,23 +43,30 @@
   </header>
 
   <p class="sm summary"><SafeText value={nativePathsIn(card.summary, named)} max={400} testid="card-summary" /></p>
+  {#if byMode}<p class="sm by-mode" data-testid="card-by-mode" data-mode={card.allowed_by_mode}>{byMode}</p>{/if}
+  {#if cause}
+    <p class="sm" data-testid="card-skipped-after" data-after={cause.callId}>
+      {cause.words}
+      {#if cause.summary !== null}<SafeText value={nativePathsIn(cause.summary, named)} max={400} />{:else}<SafeText value={cause.callId} max={64} />{/if}
+    </p>
+  {/if}
 
-  {#if card.detail}
-    {#if card.detail.kind === 'error'}
-      <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(card.detail.text ?? '', named)} max={800} /></p>
-    {:else if card.detail.kind === 'diff'}
-      <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(card.detail.text ?? '') as d, i (i)}<span
+  {#if detail}
+    {#if detail.kind === 'error'}
+      <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(detail.text ?? '', named)} max={800} /></p>
+    {:else if detail.kind === 'diff'}
+      <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(detail.text ?? '') as d, i (i)}<span
             class="diff-{d.kind}"><Pieces pieces={rawParts(d.line)} />
 </span>{/each}</pre>
-    {:else if card.detail.kind === 'list'}
-      {#if card.detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(card.detail.text, [...named, ...(card.detail.items ?? [])])} max={400} /></p>{/if}
+    {:else if detail.kind === 'list'}
+      {#if detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(detail.text, [...named, ...(detail.items ?? [])])} max={400} /></p>{/if}
       <ul class="plain well items" data-testid="card-items">
-        {#each card.detail.items ?? [] as item, i (i)}
+        {#each detail.items ?? [] as item, i (i)}
           <li><PathText value={item} /></li>
         {/each}
       </ul>
     {:else}
-      <RawText value={card.detail.text ?? ''} testid="card-detail" />
+      <RawText value={detail.text ?? ''} testid="card-detail" />
     {/if}
   {/if}
 

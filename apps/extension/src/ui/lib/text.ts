@@ -1,9 +1,9 @@
 /** Plain-language labels for the UI. Pure functions, easy to test and translate later. */
 import type { Found, LinkStatus } from '../../background/link.ts';
-import type { AdapterState, CallPreview, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
+import type { AdapterState, CallPreview, Card, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
-import type { NoticeKind, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
+import type { ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
 
 /**
@@ -86,6 +86,16 @@ function foundText(found: Found): string {
  */
 export const NOT_CONFIRMED = 'Pairing not confirmed yet.';
 
+/** The link can only work once this browser is paired (again): the status line offers "Pair with the app". */
+export function linkNeedsPairing(s: LinkStatus): boolean {
+  return (
+    s.kind === 'not_paired' ||
+    s.kind === 'old_pairing' ||
+    s.kind === 'pairing_failed' ||
+    ((s.kind === 'app_not_found' || s.kind === 'disconnected') && s.found === 'other_app')
+  );
+}
+
 export function linkStatusText(s: LinkStatus): string {
   switch (s.kind) {
     case 'not_paired':
@@ -150,6 +160,14 @@ export function pageProblemText(problems: readonly PageProblem[]): string | null
   if (problems.includes('messages')) parts.push('the list of messages');
   if (parts.length === 0) return null;
   return `Galamay cannot find ${parts.join(' or ')} on this page. The site may have changed; Galamay does nothing here until it is updated.`;
+}
+
+/** What the user should know about the chat page, in plain words, by the site's name. */
+export function pageNoteText(note: PageNote, site: string): string {
+  const words: Record<PageNote, string> = {
+    web_search: `${site}'s web search is on, so the AI may mix web content into its replies, Galamay's requests and results included. Galamay does not switch it off; you can, on the page. It may come back on when the page reloads.`,
+  };
+  return words[note];
 }
 
 export function taskStateText(s: TaskState | null): string {
@@ -312,7 +330,22 @@ export const RISK_WORDS: Record<Risk, string> = {
 
 /** Deletes and overwrites need a deliberate press and hold. */
 export function needsHold(calls: readonly CallPreview[]): boolean {
-  return calls.some((c) => c.risk !== 'write');
+  return calls.some((c) => c.risk !== 'write' || isFolderMove(c));
+}
+
+/**
+ * Moving a whole folder: a move whose preview lists what the folder holds.
+ * It needs approval every time, is never allowed for the rest of the task
+ * (a decision that tries gets bad_message) and counts as a delete for the
+ * approval modes.
+ */
+export function isFolderMove(c: CallPreview): boolean {
+  return c.contents !== undefined && c.effects.some((e) => e.op === 'move');
+}
+
+/** "Also allow for this task" is offered only when every call shown creates something and none moves a folder. */
+export function canRememberForTask(calls: readonly CallPreview[]): boolean {
+  return calls.length > 0 && calls.every((c) => c.risk === 'write' && !isFolderMove(c));
 }
 
 /** The approve button's label: the action, never "OK" or "Approve". */
@@ -337,6 +370,39 @@ export function allowLabel(p: CallPreview): string {
  * A call answered from this panel that the app has not settled yet. The
  * words say what was sent, never what happened: the app's cards say that.
  */
+/**
+ * Why a skipped card did not run, from its `skipped_after`: the words, and
+ * the summary of the call that caused it when the task's cards of the same
+ * step still hold it (card ids are `<task>:<step>:<call id>`). Null when the
+ * card names no cause.
+ */
+export function skipCause(card: Card, cards: readonly Card[]): { words: string; summary: string | null; callId: string } | null {
+  const after = card.skipped_after;
+  if (card.status !== 'skipped' || after === undefined || after === '') return null;
+  const step = card.id.endsWith(card.call_id) ? card.id.slice(0, card.id.length - card.call_id.length) : null;
+  const cause = step === null ? undefined : cards.find((c) => c.id === step + after);
+  if (!cause) return { words: 'Not run, because an earlier call in this step did not succeed. Its call id:', summary: null, callId: after };
+  const how =
+    cause.status === 'denied' ? 'was denied' : cause.status === 'blocked' ? 'was blocked' : cause.status === 'failed' ? 'failed' : 'did not succeed';
+  return { words: `Not run, because an earlier call in this step ${how}:`, summary: cause.summary, callId: after };
+}
+
+/**
+ * The listed changes after `callId` in this request that denying it would
+ * stop: the ones not already answered "deny". Only the calls listed here are
+ * counted; changes the approval mode let go ahead are not listed.
+ */
+export function changesAfter(approval: ApprovalView, callId: string): number {
+  const at = approval.calls.findIndex((c) => c.call_id === callId);
+  if (at < 0) return 0;
+  return approval.calls.slice(at + 1).filter((c) => approval.sent[c.call_id] !== 'deny').length;
+}
+
+/** The warning under Deny for a call with listed changes after it. */
+export function denyCascadeText(n: number): string {
+  return `Denying this also stops ${n === 1 ? 'the change listed after it' : `the ${String(n)} changes listed after it`} in this step, and any other change after it that would go ahead without asking. They show as skipped, naming this one.`;
+}
+
 export function sentText(answer: SentAnswer): string {
   return answer === 'allow' ? 'You allowed this. Waiting for the Galamay app to confirm.' : 'You denied this. Waiting for the Galamay app to confirm.';
 }

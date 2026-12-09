@@ -17,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildExtension } from '../../scripts/build.ts';
 import { CSS_GLYPH_FILES, FONT_FILES } from '../../scripts/sync-assets.ts';
 import { MOCK_CHAT_NOID_PORT, MOCK_CHAT_PORT } from '../../src/providers/mock.ts';
-import { CHIP_FONT_PATH } from '../../src/shared/assets.ts';
+import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../../src/shared/assets.ts';
 import { tempDir } from '../run-root.ts';
 
 const DESIGN_GLYPHS = path.resolve(import.meta.dirname, '..', '..', '..', '..', 'design', 'icons', 'out');
@@ -51,6 +51,11 @@ const SITE_MATCHES = [
   'https://chatgpt.com/*',
   'https://grok.com/*',
   'https://claude.ai/*',
+  'https://chat.deepseek.com/*',
+  'https://chat.mistral.ai/*',
+  'https://www.kimi.ai/*',
+  'https://openrouter.ai/*',
+  'https://t3.chat/*',
 ];
 const MOCK_MATCHES = [`http://127.0.0.1:${MOCK_CHAT_PORT}/*`, `http://127.0.0.1:${MOCK_CHAT_NOID_PORT}/*`];
 
@@ -74,7 +79,9 @@ describe('production build', () => {
     expect(manifest['host_permissions']).toBeUndefined();
     expect(manifest['optional_host_permissions']).toBeUndefined();
     expect(manifest['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }]);
-    expect(manifest['web_accessible_resources']).toEqual([{ resources: [CHIP_FONT_PATH], matches: SITE_MATCHES, use_dynamic_url: true }]);
+    expect(manifest['web_accessible_resources']).toEqual([
+      { resources: [CHIP_FONT_PATH, CHIP_MARK_PATHS.x1, CHIP_MARK_PATHS.x2], matches: SITE_MATCHES, use_dynamic_url: true },
+    ]);
     expect(manifest['permissions']).toEqual(['storage', 'sidePanel', 'alarms']);
     expect(manifest['externally_connectable']).toEqual({ ids: [] });
     expect(JSON.stringify(manifest)).not.toContain('<all_urls>');
@@ -165,16 +172,16 @@ describe('production build', () => {
     }
   });
 
-  it('the development build exposes only the chip font, only to the provider origins, under a per-session URL', async () => {
+  it('the development build exposes only the chip font and the 16 and 32 px mark, only to the provider origins, under a per-session URL', async () => {
     const manifest = JSON.parse(await readFile(path.join(devDir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
     expect(manifest['web_accessible_resources']).toEqual([
       {
-        resources: [CHIP_FONT_PATH],
+        resources: [CHIP_FONT_PATH, CHIP_MARK_PATHS.x1, CHIP_MARK_PATHS.x2],
         matches: [...MOCK_MATCHES, ...SITE_MATCHES],
         use_dynamic_url: true,
       },
     ]);
-    expect(existsSync(path.join(devDir, CHIP_FONT_PATH))).toBe(true);
+    for (const f of [CHIP_FONT_PATH, CHIP_MARK_PATHS.x1, CHIP_MARK_PATHS.x2]) expect(existsSync(path.join(devDir, f))).toBe(true);
   });
 
   it('names the supported chat sites to the user', async () => {

@@ -1,0 +1,44 @@
+<script lang="ts">
+  // "Undo this task", with the desktop app's confirmation: an undo cannot
+  // itself be undone, so the button asks first, inline, with Cancel taking
+  // the focus. Used for the task shown and for the earlier tasks of the tab.
+  import { undoableChanges, type TaskView } from '../../shared/internal.ts';
+  import Confirm from './Confirm.svelte';
+  import Glyph from './Glyph.svelte';
+
+  let { task, connected, undo, testid = 'undo' }: { task: TaskView; connected: boolean; undo: () => void; testid?: string } = $props();
+
+  const n = $derived(undoableChanges(task));
+  let asking = $state(false);
+  let button = $state<HTMLButtonElement | null>(null);
+</script>
+
+{#if asking}
+  <Confirm
+    question={n === 1 ? 'Undo the change this task made?' : `Undo all ${String(n)} changes this task made?`}
+    confirmLabel={n === 1 ? 'Undo the change' : `Undo ${String(n)} changes`}
+    changesFiles
+    busy={task.undo?.pending === true}
+    testid="{testid}-confirm"
+    onconfirm={() => {
+      asking = false;
+      undo();
+    }}
+    oncancel={() => {
+      asking = false;
+      queueMicrotask(() => button?.focus());
+    }}
+  >
+    Galamay puts the files back as they were before this task, newest change first. A file that was changed again since is left alone and
+    listed in the report. An undo cannot itself be undone.
+  </Confirm>
+{:else}
+  <button
+    type="button"
+    class="btn btn-accent"
+    bind:this={button}
+    data-testid={testid}
+    disabled={!connected || task.undo?.pending === true}
+    onclick={() => (asking = true)}><Glyph name="undo" size={16} /> Undo this task</button
+  >
+{/if}
