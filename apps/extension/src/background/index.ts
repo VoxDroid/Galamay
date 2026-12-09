@@ -13,6 +13,8 @@ import {
   GALAMAY_MARKER,
   GONE_WORDS,
   PANEL_PORT,
+  SWITCHED_OFF,
+  activeOn,
   chatKey,
   parseContentMessage,
   parsePanelMessage,
@@ -317,11 +319,17 @@ function changed(): void {
   broadcast();
 }
 
+/** Whether Galamay works in this tab: switched on, and not off for its site. */
+function activeIn(tab: number): boolean {
+  const t = state.tabs[String(tab)];
+  return t === undefined || activeOn(state.settings, t.provider);
+}
+
 /** Tells each chat tab the one word its status chip shows, when it changes. */
 function updateChips(): void {
   const now = Date.now();
   for (const tab of contentPorts.keys()) {
-    const word = (notSentUntil.get(tab) ?? 0) > now ? 'not sent' : chipWord(state, tab, confirmed());
+    const word = !activeIn(tab) ? 'off' : (notSentUntil.get(tab) ?? 0) > now ? 'not sent' : chipWord(state, tab, confirmed());
     if (chips.get(tab) === word) continue;
     if (toTab(tab, { k: 'chip', word })) chips.set(tab, word);
   }
@@ -331,6 +339,7 @@ function snapshot(): Snapshot {
   const providerName = (id: string): string => PROVIDERS.find((p) => p.id === id)?.name ?? id;
   return {
     link: linkStatus,
+    settings: state.settings,
     build: BUILD_KIND,
     providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name })),
     tabs: Object.values(state.tabs).map((t) => ({
@@ -654,6 +663,13 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   }
   const key = sendKey(task, seq);
   const known = state.sendLog[key];
+  // Switched off in the browser: nothing is typed and nothing is recorded, so the text can be
+  // typed once Galamay is on again. The app sends it once more and then pauses the task with
+  // these words (protocol section 9, "Delivery"); a send already being typed finishes.
+  if (!activeIn(tab) && known === undefined) {
+    reply(engineId, false, SWITCHED_OFF);
+    return;
+  }
   if (known?.status === 'done') {
     // Typed before: answer with the earlier result, type nothing. A result settled a
     // moment ago may still be on its way to storage; the answer waits for it, as the first did.
@@ -838,6 +854,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       expect: t.expect,
       reported: t.reported,
       turns: used === undefined ? {} : { [chatKey(m)]: used },
+      active: activeOn(state.settings, t.provider),
+      collapse: state.settings.collapse,
     });
     chrome.sidePanel
       .setOptions({ tabId: tab, path: `${PATHS.sidePanel}?tab=${tab}`, enabled: true })
@@ -1041,7 +1059,31 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       state.notices = state.notices.filter((n) => n.id !== m.id);
       changed();
       return;
+    case 'switch':
+      setSwitch(m.on, m.provider);
+      return;
+    case 'collapse':
+      state.settings.collapse = m.on;
+      void storeDurable();
+      for (const tab of contentPorts.keys()) toTab(tab, { k: 'collapse', on: m.on });
+      changed();
+      return;
   }
+}
+
+/**
+ * Switches Galamay on or off, everywhere or on one site, and tells every
+ * open chat page at once. Stored with the send records, so it outlives a
+ * browser restart.
+ */
+function setSwitch(on: boolean, provider?: string): void {
+  const s = state.settings;
+  if (provider === undefined) s.on = on;
+  else if (!PROVIDERS.some((p) => p.id === provider)) return;
+  else s.offSites = on ? s.offSites.filter((p) => p !== provider) : [...new Set([...s.offSites, provider])];
+  void storeDurable();
+  for (const tab of contentPorts.keys()) toTab(tab, { k: 'active', on: activeIn(tab) });
+  changed();
 }
 
 // ---- listeners (registered synchronously so a restarted worker gets its events) ----

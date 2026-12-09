@@ -9,6 +9,7 @@
   import Alert from '../components/Alert.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
   import Mark from '../components/Mark.svelte';
+  import Switches from '../components/Switches.svelte';
   import TaskPanel from '../components/TaskPanel.svelte';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
@@ -92,6 +93,14 @@
     if (task) bg?.post({ k: 'undo', task: task.task });
   }
 
+  function setSwitch(on: boolean, provider?: string): void {
+    bg?.post(provider === undefined ? { k: 'switch', on } : { k: 'switch', on, provider });
+  }
+
+  function setCollapse(on: boolean): void {
+    bg?.post({ k: 'collapse', on });
+  }
+
   function openPairing(): void {
     void chrome.runtime.openOptionsPage();
   }
@@ -106,6 +115,14 @@
   {#if snapshot === null}
     <p class="sm muted">Loading.</p>
   {:else}
+    <Switches
+      settings={snapshot.settings}
+      site={tabInfo ? { id: tabInfo.provider, name: tabInfo.providerName } : null}
+      {task}
+      onswitch={setSwitch}
+      oncollapse={setCollapse}
+    />
+
     <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
 
     <hr class="hair" />

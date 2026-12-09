@@ -37,6 +37,8 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   'needs approval': { palette: 'approval', glyph: 'needs-approval' },
   paused: { palette: 'paused', glyph: 'paused' },
   'not sent': { palette: 'failed', glyph: 'failed' },
+  // Quiet: the look of idle, with its own word.
+  off: { palette: 'waiting', glyph: 'waiting' },
 };
 
 /** How many times per window the chip puts itself back after the page removed it. */

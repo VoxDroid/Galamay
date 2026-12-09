@@ -37,15 +37,26 @@ function run(spec: ProviderSpec): void {
   /** Send key -> result, for this page's lifetime. */
   const results = new Map<string, SendOutcome>();
   const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH) });
+  /**
+   * What the page reported before the background said whether Galamay is on
+   * here (its `init`): passed on if it is, dropped if it is off. Nothing the
+   * user does on a page where Galamay is off is reported.
+   */
+  let told = false;
+  const early: ContentToBg[] = [];
+  function report(m: ContentToBg): void {
+    if (told) post(m);
+    else if (early.length < 100) early.push(m);
+  }
 
   const adapter = new ChatAdapter(spec, window, {
     onState: (state) => post({ k: 'state', ...adapter.conv(), state, problems: adapter.problems() }),
     onChatChanged: () => post({ k: 'state', ...adapter.conv(), state: adapter.state(), problems: adapter.problems() }),
-    onUserMessage: (text, turn) => post({ k: 'user_message', ...adapter.conv(), text, turn }),
-    onExpect: (turn) => post({ k: 'expect', ...adapter.conv(), turn }),
+    onUserMessage: (text, turn) => report({ k: 'user_message', ...adapter.conv(), text, turn }),
+    onExpect: (turn) => report({ k: 'expect', ...adapter.conv(), turn }),
     // A reply over the limit is not carried further than this page: only its length is.
     onDone: (reply) =>
-      post({
+      report({
         k: 'assistant_done',
         ...adapter.conv(),
         turn: reply.turn,
@@ -54,8 +65,8 @@ function run(spec: ProviderSpec): void {
         complete: reply.complete,
         ...(reply.again === true ? { again: true } : {}),
       }),
-    onInstructionsDelivered: (record) => post({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
-    onUserSendFailed: (reason) => post({ k: 'send_blocked', reason }),
+    onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
+    onUserSendFailed: (reason) => report({ k: 'send_blocked', reason }),
   });
 
   function post(m: ContentToBg): void {
@@ -81,8 +92,23 @@ function run(spec: ProviderSpec): void {
     const m: BgToContent | null = parseBgToContent(raw);
     if (m === null) return;
     switch (m.k) {
-      case 'init':
+      case 'init': {
+        // Off first, so nothing restored is awaited on a page that is off; on last, once restored.
+        adapter.setCollapse(m.collapse);
+        if (!m.active) adapter.setActive(false);
         adapter.restore(m);
+        if (m.active) adapter.setActive(true);
+        const held = early.splice(0);
+        if (!told && m.active) for (const e of held) post(e);
+        told = true;
+        break;
+      }
+      case 'active':
+        // Switched on or off in the side panel, for every site or for this one.
+        adapter.setActive(m.on);
+        break;
+      case 'collapse':
+        adapter.setCollapse(m.on);
         break;
       case 'instructions':
         adapter.holdInstructions(m.text);

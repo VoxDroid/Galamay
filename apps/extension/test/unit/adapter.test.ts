@@ -4,6 +4,7 @@ import { ChatAdapter, type Reply } from '../../src/content/adapter.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
 import type { AdapterState } from '../../src/shared/protocol.ts';
+import { SWITCHED_OFF, chatKey } from '../../src/shared/internal.ts';
 
 /** A tiny provider page with the same structure as test/mock-chat. */
 function buildPage(): void {
@@ -1066,5 +1067,306 @@ describe('turns kept across page loads, and replies written again', () => {
     finish(m);
     await flush();
     expect(r.done).toEqual([]);
+  });
+});
+
+describe('switched off', () => {
+  /** The user clicks the page's send button. */
+  function userClickSend(text: string): void {
+    composerEl().value = text;
+    sendEl().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  }
+  const userTexts = (): string[] => Array.from(document.querySelectorAll('[data-role="user"]'), (m) => m.textContent);
+
+  it('Enter, Ctrl+Enter and the send button are the site\'s own: no block, nothing reported', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    a.setActive(false);
+    expect(a.active).toBe(false);
+    const e = userEnter('hello');
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    // The page's own handler sent it as typed; Galamay put nothing in front.
+    expect(e.defaultPrevented).toBe(true);
+    userClickSend('by the button');
+    await flush();
+    expect(userTexts()).toEqual(['hello', 'by the button']);
+    expect(r.users).toEqual([]);
+    expect(r.delivered).toEqual([]);
+    expect(a.gate.pending('chat1')).toBe(BLOCK);
+  });
+
+  it('where only Ctrl+Enter sends, Ctrl+Enter is the site\'s own too', async () => {
+    const { a, r } = makeAdapter({ ...mockProvider, sendKey: 'mod-enter' }, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    a.setActive(false);
+    composerEl().value = 'with ctrl';
+    composerEl().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    await flush();
+    expect(userTexts()).toEqual(['with ctrl']);
+    expect(r.users).toEqual([]);
+  });
+
+  it('types nothing: a send is refused in plain words and the composer is left as it was', async () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    a.setActive(false);
+    await expect(a.send('[galamay results]\nok')).resolves.toEqual({ ok: false, error: SWITCHED_OFF });
+    expect(composerEl().value).toBe('');
+    expect(userTexts()).toEqual([]);
+    // A send queued before the switch and run after it is refused the same way.
+    a.setActive(true);
+    const first = a.send('[galamay results]\none');
+    const second = a.send('[galamay results]\ntwo');
+    a.setActive(false);
+    await flush();
+    await expect(first).resolves.toEqual({ ok: false, error: SWITCHED_OFF });
+    await expect(second).resolves.toEqual({ ok: false, error: SWITCHED_OFF });
+    expect(composerEl().value).toBe('');
+  });
+
+  it('reads no reply: the reply awaited when switched off is not reported, and the state no longer waits for it', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    await expect(a.send('[galamay results]\nok')).resolves.toEqual({ ok: true });
+    expect(r.expects).toEqual([1]);
+    a.setActive(false);
+    expect(r.states.at(-1)).toBe('ready');
+    const m = startReply();
+    stream(m, 'Written while off.');
+    await flush();
+    finish(m);
+    await flush();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(r.streams).toEqual([]);
+    expect(r.done).toEqual([]);
+    // No stall is reported for a page that is off.
+    expect(r.states).not.toContain('needs_user');
+  });
+
+  it('the stop and new chat actions do nothing to the page', () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    $('#stop').hidden = false;
+    let stops = 0;
+    $('#stop').addEventListener('click', () => stops++);
+    a.setActive(false);
+    expect(a.stop()).toBe(false);
+    expect(a.newChat()).toBe(false);
+    expect(stops).toBe(0);
+  });
+
+  it('switched off while the block is being put in front of the user\'s message: that message goes out whole, then the page is let go', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    page.enterSends = false;
+    userEnter('hello');
+    a.setActive(false); // before the block is in
+    await flush();
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    // Nothing half-typed: the message went out with the block, and the composer is empty.
+    expect(userTexts()).toEqual([`${BLOCK}\n\nhello`]);
+    expect(composerEl().value).toBe('');
+    expect(r.users).toEqual([['hello', 1]]);
+    expect(r.delivered).toEqual(['chat1']);
+    // Then the page is the site's own.
+    page.enterSends = true;
+    userEnter('after');
+    await flush();
+    expect(userTexts().at(-1)).toBe('after');
+    expect(r.users).toHaveLength(1);
+  });
+
+  it('switched off while Galamay types its own message: the message goes out whole, then nothing more is read', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    const result = a.send('[galamay results]\nok');
+    await Promise.resolve();
+    await Promise.resolve();
+    a.setActive(false);
+    await flush();
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(composerEl().value).toBe('');
+    expect(userTexts()).toEqual(['[galamay results]\nok']);
+    const m = startReply();
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([]);
+  });
+
+  it('a message with the block that never shows keeps the page only for the intent window', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    killSend();
+    page.enterSends = false;
+    userEnter('hello');
+    await flush();
+    a.setActive(false);
+    await vi.advanceTimersByTimeAsync(16_000);
+    // Let go: a later message drawn by the page is not matched with it.
+    addUser(`${BLOCK}\n\nhello`);
+    await flush();
+    expect(r.users).toEqual([]);
+    expect(r.delivered).toEqual([]);
+  });
+
+  it('a page that is off awaits no reply the background still waits for, and reports no stall', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    a.setActive(false);
+    a.restore({ instructions: BLOCK, delivered: {}, expect: { key: chatKey(a.conv()), turn: 1 }, reported: {} });
+    expect(a.state()).toBe('ready');
+    const m = startReply();
+    stream(m, 'A reply.');
+    await flush();
+    finish(m);
+    await flush();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(r.done).toEqual([]);
+    expect(r.states).not.toContain('needs_user');
+    // The block from the background is held for when Galamay is on again.
+    expect(a.gate.pending('chat1')).toBe(BLOCK);
+  });
+
+  it('starts off when the page is told so before anything happens', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    a.setActive(false);
+    a.holdInstructions(BLOCK);
+    userEnter('hello');
+    await flush();
+    expect(userTexts()).toEqual(['hello']);
+    expect(r.users).toEqual([]);
+  });
+
+  describe('on again', () => {
+    it('what the page shows is history: messages and replies from while it was off are not reported', async () => {
+      const { a, r } = makeAdapter(mockProvider, { trusted: true });
+      adapter = a;
+      a.setActive(false);
+      userEnter('while off');
+      const m = startReply();
+      stream(m, 'answer while off');
+      await flush();
+      a.setActive(true);
+      finish(m);
+      await flush();
+      expect(r.users).toEqual([]);
+      expect(r.done).toEqual([]);
+    });
+
+    it('a chat under way that never got the block gets it in front of the next message, once', async () => {
+      const { a, r } = makeAdapter(mockProvider, { trusted: true });
+      adapter = a;
+      a.holdInstructions(BLOCK);
+      a.setActive(false);
+      userEnter('normal chat');
+      await flush();
+      a.setActive(true);
+      page.enterSends = false;
+      userEnter('now with Galamay');
+      await flush();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      page.enterSends = true;
+      userEnter('and again');
+      await flush();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(userTexts()).toEqual(['normal chat', `${BLOCK}\n\nnow with Galamay`, 'and again']);
+      expect(r.users.map(([t]) => t)).toEqual(['now with Galamay', 'and again']);
+      expect(r.delivered).toEqual(['chat1']);
+    });
+
+    it('a chat that got the block before does not get it again', async () => {
+      const { a, r } = makeAdapter(mockProvider, { trusted: true });
+      adapter = a;
+      a.holdInstructions(BLOCK);
+      page.enterSends = false;
+      userEnter('first');
+      await flush();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      a.setActive(false);
+      a.setActive(true);
+      page.enterSends = true;
+      userEnter('second');
+      await flush();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(userTexts()).toEqual([`${BLOCK}\n\nfirst`, 'second']);
+      expect(r.delivered).toEqual(['chat1']);
+    });
+
+    it('a chat opened while off is another conversation: it gets the block', async () => {
+      const { a, r } = makeAdapter(mockProvider, { trusted: true });
+      adapter = a;
+      a.holdInstructions(BLOCK);
+      page.enterSends = false;
+      userEnter('first');
+      await flush();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      const before = a.conv().session;
+      a.setActive(false);
+      history.pushState(null, '', '/c/chat2');
+      $('#messages').replaceChildren(msgEl('user', 'old in chat2'), msgEl('assistant', 'old answer'));
+      a.setActive(true);
+      expect(a.conv()).toMatchObject({ chatId: 'chat2' });
+      expect(a.conv().session).not.toBe(before);
+      userEnter('hello chat2');
+      await flush();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(userTexts().at(-1)).toBe(`${BLOCK}\n\nhello chat2`);
+      expect(r.delivered).toEqual(['chat1', 'chat2']);
+    });
+
+    it('without chat ids: the same conversation still shown keeps its block; another one gets it', async () => {
+      history.replaceState(null, '', '/');
+      const { a } = makeAdapter(noIdSpec, { trusted: true });
+      adapter = a;
+      a.holdInstructions(BLOCK);
+      page.enterSends = false;
+      userEnter('first');
+      await flush();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(a.gate.pending(null)).toBeNull();
+      a.setActive(false);
+      a.setActive(true);
+      expect(a.gate.pending(null)).toBeNull();
+      // Off again; the user starts another conversation, which the page draws empty.
+      a.setActive(false);
+      $('#messages').replaceChildren();
+      a.setActive(true);
+      expect(a.gate.pending(null)).toBe(BLOCK);
+    });
+
+    it('switched on again while it was still finishing its own typing simply goes on', async () => {
+      const { a, r } = makeAdapter(mockProvider, { trusted: true });
+      adapter = a;
+      a.holdInstructions(BLOCK);
+      page.enterSends = false;
+      userEnter('hello');
+      a.setActive(false);
+      a.setActive(true);
+      await flush();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(r.users).toEqual([['hello', 1]]);
+      const m = startReply();
+      stream(m, 'Reply.');
+      finish(m);
+      await flush();
+      expect(r.done).toEqual([{ turn: 1, text: 'Reply.', complete: true }]);
+    });
   });
 });

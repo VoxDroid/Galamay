@@ -32,7 +32,13 @@
  *   `code`. Icon names (edit, more_vert, thumb_up) are text in the turn and
  *   are left out with the buttons and icons that hold them.
  * - User turns are drawn as markdown, so a sent text is recognised by its
- *   letters and digits. Turns scrolled out of view are emptied by the page.
+ *   letters and digits, and the text Galamay is sending also by its first
+ *   and last letters (a code fence in it is drawn as a code box, whose tag
+ *   and header change its letters). Turns scrolled out of view are emptied
+ *   by the page.
+ * - Live on 2026-12-09: a new user turn is drawn first with only its menu
+ *   icon ("more_vert"); its prompt chunk, with the text, comes 20 to 150 ms
+ *   later. Until then the turn has no text and is looked at again.
  * - The Drive dialog after the first run is a `mat-dialog-container`:
  *   reported as needing the user, never clicked.
  * - The paid-tier gate (`ms-payment-gate-view`) is present but hidden in the
@@ -62,7 +68,16 @@ export const aiStudioProvider: ProviderSpec = {
   userMessage: 'ms-chat-turn:has(> .chat-turn-container.user)',
   assistantMessage: 'ms-chat-turn:has(> .chat-turn-container.model:not(.activity-trace-turn))',
   messageId: 'id',
-  userText: { selector: '.turn-content ms-prompt-chunk' },
+  // The turn is drawn first with only its menu icon; the prompt chunk comes 20 to 150 ms later.
+  // A code fence in the sent text is drawn as a code box with a header of icon names.
+  userText: {
+    selector: '.turn-content ms-prompt-chunk',
+    ignore: 'button, mat-icon, .material-symbols-outlined, mat-expansion-panel-header',
+  },
+  // The sent text drawn as markdown: paragraphs, lists and code boxes are the children of the
+  // chunk's root node (recorded for a plain message; the block's code fence was seen live drawn
+  // as a code box). A sent block or results message was not recorded.
+  fold: { body: '.turn-content ms-prompt-chunk', lines: ':scope ms-cmark-node.user-chunk > *' },
   ownTextMatch: 'letters',
   assistantContent: '.turn-content',
   replyDone: '.has-response-feedback',

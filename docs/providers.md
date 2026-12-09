@@ -13,11 +13,11 @@ known not to work, and how to check a site by hand.
 
 | Site | Address | Chat pages | Level of testing |
 | --- | --- | --- | --- |
-| Google AI Studio | `https://aistudio.google.com` | `/prompts/...`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand on 2026-12-09 |
-| Gemini | `https://gemini.google.com` | `/app`, `/app/<id>`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand on 2026-12-09 |
-| ChatGPT | `https://chatgpt.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09 |
-| Grok | `https://grok.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09 |
-| claude.ai | `https://claude.ai` | `/new`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09 |
+| Google AI Studio | `https://aistudio.google.com` | `/prompts/...`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand on 2026-12-09; failed when run live that day, fixed since, not run live again |
+| Gemini | `https://gemini.google.com` | `/app`, `/app/<id>`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 |
+| ChatGPT | `https://chatgpt.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 |
+| Grok | `https://grok.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 |
+| claude.ai | `https://claude.ai` | `/new`, `/chat/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 |
 
 Recorded, not yet in the build: Mistral Le Chat, Qwen, Kimi and T3 Chat.
 
@@ -26,9 +26,15 @@ Recorded, not yet in the build: Mistral Le Chat, Qwen, Kimi and T3 Chat.
 - **Observed by hand.** On 2026-12-09 each site was used by hand in a
   signed-in browser, in up to three rounds: prompts were sent, and the
   page's structure, its timings and how its composer takes text were
-  written down. Galamay itself did not run on the live sites that day. Sites
-  change their pages often; nothing here says a site still looks the same
-  today.
+  written down. Sites change their pages often; nothing here says a site
+  still looks the same today.
+- **Run live.** Later on 2026-12-09 Galamay itself was run by hand on each
+  of the five sites, with a paired app. On Gemini, ChatGPT, Grok and
+  claude.ai it worked. On AI Studio it did not: the user's message was never
+  recognised as sent (see the AI Studio section), so the instruction block
+  went in front of every message and no reply was passed on. That is fixed
+  and covered by tests built from what the live page did, but AI Studio has
+  not been run live again since.
 - **Fixtures.** Pages under `apps/extension/test/fixtures/providers/<site>/`
   rebuilt from that structure, with every private detail removed and every
   id made up. Unit tests (jsdom) read them: the exact text of each code block
@@ -75,6 +81,9 @@ into the chat.
 | Stop | The Run button reads "Stop" (with the icon name `progress_activity`) while the model writes | Recorded |
 | Message list | `div.chat-session-content`, which exists only after the first send | Recorded |
 | User and model turns | `ms-chat-turn` with a `.user` or `.model` container; thought turns (`.activity-trace-turn`) are not replies | Recorded |
+| A new user turn | Drawn first with only its menu icon (its text is then "more_vert"); the prompt chunk with the sent text comes 20 to 150 ms later. Until the chunk is there, the turn has no text yet and is looked at again; it is never read from the rest of the turn | Seen live on 2026-12-09; this was why AI Studio failed live |
+| Sent text recognised | User turns are drawn as markdown: a sent text is matched by its letters and digits. A code fence in it is drawn as a code box whose header (icon names and the language) is left out; the text Galamay is sending is also matched when only letters markdown drops (the fence tag, a link's address) are missing | Seen live on 2026-12-09 for the instruction block's example code; the results case is covered by tests only |
+| A thought turn marked late | Whether `.activity-trace-turn` is there from the moment the turn appears. If it comes later, Galamay leaves that turn and follows the reply after it | **Unconfirmed**; covered by a test |
 | End of a reply | The model container gains `has-response-feedback` when Run is back, while the text is still typed out for about 1.1 s more, so the reply ends when Run is back, that marker is there and the text has not changed for 3 s | Recorded timings |
 | Code blocks | `ms-code-block[data-test-language]` keeps the tag; the code is `pre > code` exactly | Recorded and checked byte for byte (P1, P2, P4) |
 | Line breaks | `<br>` inside a paragraph | Recorded |
@@ -197,6 +206,26 @@ Known limits:
 - Long chats are likely drawn only in part (the page sizes rows for that);
   this was not seen with four turns.
 
+## Galamay's text collapsed in the chat
+
+The instruction block and the results Galamay types are shown as one line
+with a Show button (the extension's
+[README](../apps/extension/README.md#galamays-text-collapsed-in-the-chat)).
+No recording shows a sent instruction block or results message as a site
+draws it, so on every site this is **unconfirmed live**: the tests draw
+those messages the way each site was recorded drawing a sent message with
+several lines, inside a copy of a recorded user message.
+
+| Site | Message text | First message (block and the user's words) | Backed by |
+| --- | --- | --- | --- |
+| Google AI Studio | `.turn-content ms-prompt-chunk`, drawn as markdown | The block's paragraphs, lists and code box are collapsed; the user's paragraph stays. As on claude.ai, the chip of a results message says "Galamay results" after a reload | Plain message recorded; the block's code fence seen live drawn as a code box; **unconfirmed live** |
+| Gemini | `.query-text`, one `p.query-text-line` per line | The block's lines are collapsed; the user's lines stay | Lines recorded; **unconfirmed live** |
+| ChatGPT | `div[dir="auto"]`, one text | Not collapsed: there are no line elements to hide the block alone | One text recorded; **unconfirmed live** |
+| Grok | `[data-bubble-text]`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
+| claude.ai | `[data-testid="user-message"]`, one `p` per paragraph | The block's paragraphs are collapsed; the user's paragraph stays. Without its line breaks the chip of a results message says "Galamay results" after a reload | Paragraphs recorded; **unconfirmed live** |
+
+A results message is collapsed whole on every site.
+
 ## When the instructions cannot go in
 
 Galamay puts its instructions in front of the first message you send in a
@@ -237,14 +266,36 @@ nothing in it you care about.
     block goes in again with the first message.
 11. Reload the page while a reply is being written. Check that the reply is
     reported once, when it finishes.
-12. On AI Studio: press Enter in the composer (a new line, no send), then
-    Ctrl+Enter (a send with the instruction block in front).
-13. On Gemini and ChatGPT: check that the first message's chat id arrived
+12. Switch Galamay off at the top of the side panel ("Galamay is on"). The
+    chip says off. Open a new chat and send a message with Enter (Ctrl+Enter
+    on AI Studio), then one with the send button: both go out exactly as
+    typed, with no instruction block, and the app's task view shows nothing
+    new. Switch Galamay on and send a message in the same chat: the block
+    goes in front of it once, and the next message goes out without it.
+    Then do the same with "On <site>" only.
+13. Collapsing. After step 4, check that the first message shows the line
+    "Galamay instructions" with Show in place of the block (ChatGPT and
+    Grok: the message is shown whole) and that your own words are shown,
+    and that the results message shows "Galamay: 1 result, fs.list ok" with
+    Show. Press Show and Hide with the mouse and with Tab and Enter; Show
+    reveals the message exactly as it was sent. Check the line in the
+    site's light and dark theme, and that it is no wider than the message.
+    Reload the page: the messages are collapsed again. Turn off "Collapse
+    Galamay's text in the chat" in the side panel: everything is shown whole
+    at once. Write down which site showed what, and change "unconfirmed
+    live" above only for what was seen.
+14. On AI Studio: press Enter in the composer (a new line, no send), then
+    Ctrl+Enter (a send with the instruction block in front). Check that the
+    side panel shows the message and then the reply, and that the next
+    message goes out without the block. Have a tool read a file with a
+    fenced code block in it and check that the results are sent once and
+    answered.
+15. On Gemini and ChatGPT: check that the first message's chat id arrived
     (the address changes to the chat's own) and that the conversation went
     on in the same task.
-14. On claude.ai: have Galamay type a result longer than 4,000 characters.
+16. On claude.ai: have Galamay type a result longer than 4,000 characters.
     Check that it went in as text, not as a "Pasted" attachment.
-15. On Grok: check that a usage limit notice, if one appears, is shown as the
+17. On Grok: check that a usage limit notice, if one appears, is shown as the
     message limit in the side panel.
 
 Write down the date, the browser and its version, and anything that

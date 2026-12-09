@@ -27,13 +27,18 @@ export const PANEL_PORT = 'galamay-panel';
 /** Every text the extension types into a chat starts with this (protocol section 5). */
 export const GALAMAY_MARKER = '[galamay';
 export const INSTRUCTIONS_START = '[galamay instructions]';
+export const INSTRUCTIONS_END = '[/galamay instructions]';
+export const RESULTS_START = '[galamay results]';
+export const RESULTS_END = '[/galamay results]';
 
 /**
  * The only words the in-page status chip can show. Nothing else ever reaches
  * the page. `not sent`: a message the user sent was held back because
  * Galamay's instructions could not be added to it (shown for a short while).
+ * `off`: Galamay is switched off in the browser (or on this site) and leaves
+ * the page alone.
  */
-export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent'] as const;
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
 /**
@@ -50,6 +55,7 @@ export type ChipWord = (typeof CHIP_WORDS)[number];
 export function notTyped(error: string | undefined): boolean {
   if (error === undefined) return false;
   return (
+    error === SWITCHED_OFF ||
     error.startsWith('provider_') ||
     error === 'adapter_stopped' ||
     error === 'composer_not_found' ||
@@ -61,6 +67,18 @@ export function notTyped(error: string | undefined): boolean {
     error === 'not_inserted'
   );
 }
+
+/**
+ * The `delivery` error for a text the app asked to type while Galamay is
+ * switched off for that tab: nothing was typed. The engine sends it once
+ * more and then pauses the task, quoting these words (protocol section 9,
+ * "Delivery"); the user lets the task go on by switching Galamay on and
+ * sending a message in the chat.
+ */
+export const SWITCHED_OFF = 'Galamay is switched off in the browser';
+
+/** Longest provider id taken from the side panel. */
+const MAX_PROVIDER = 64;
 
 /** Longest key for one `(task, seq)` send. */
 const MAX_KEY = 600;
@@ -134,6 +152,10 @@ export interface ContentInit {
   reported: Record<string, number>;
   /** Conversation key -> highest turn used in it, kept across browser restarts: a new turn is always above it. */
   turns: Record<string, number>;
+  /** Whether Galamay is switched on for this page (globally and for its site). */
+  active: boolean;
+  /** Whether Galamay's own text in the chat is collapsed into a chip. */
+  collapse: boolean;
 }
 
 export type BgToContent =
@@ -143,7 +165,11 @@ export type BgToContent =
   | { k: 'turns'; turns: Record<string, number> }
   | { k: 'send_text'; rid: string; key: string; text: string }
   | { k: 'stop_reply' }
-  | { k: 'chip'; word: ChipWord };
+  | { k: 'chip'; word: ChipWord }
+  /** Galamay was switched on or off for this page. */
+  | { k: 'active'; on: boolean }
+  /** Collapsing Galamay's own text in the chat was turned on or off. */
+  | { k: 'collapse'; on: boolean };
 
 // ---- side panel and pairing page -> background ------------------------------
 
@@ -156,7 +182,11 @@ export type PanelToBg =
   | { k: 'pair'; code: string; req: number }
   | { k: 'unpair' }
   | { k: 'reconnect' }
-  | { k: 'dismiss'; id: number };
+  | { k: 'dismiss'; id: number }
+  /** Switches Galamay on or off: everywhere, or on one site (`provider`). */
+  | { k: 'switch'; on: boolean; provider?: string }
+  /** Turns collapsing Galamay's own text in the chat on or off. */
+  | { k: 'collapse'; on: boolean };
 
 // ---- background -> side panel ------------------------------------------------
 
@@ -288,8 +318,31 @@ export interface TabView {
   problems: PageProblem[];
 }
 
+/**
+ * What the user set in the side panel. Kept in `chrome.storage.local`, so it
+ * outlives a browser restart.
+ */
+export interface Settings {
+  /** Galamay is switched on in this browser (the default). Off, it leaves every chat page alone. */
+  on: boolean;
+  /** Providers (ids) on whose sites Galamay is switched off while it is on elsewhere. */
+  offSites: string[];
+  /** Galamay's own text in the chat (the instruction block, results) is shown as a one-line chip with Show (the default). */
+  collapse: boolean;
+}
+
+export function defaultSettings(): Settings {
+  return { on: true, offSites: [], collapse: true };
+}
+
+/** Whether Galamay works on pages of `provider` with these settings. */
+export function activeOn(settings: Settings, provider: string): boolean {
+  return settings.on && !settings.offSites.includes(provider);
+}
+
 export interface Snapshot {
   link: LinkStatus;
+  settings: Settings;
   build: 'production' | 'development';
   providers: Array<{ id: string; name: string }>;
   tabs: TabView[];
@@ -437,6 +490,14 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     }
     case 'dismiss':
       return isCount(x['id']) ? { k: 'dismiss', id: x['id'] } : null;
+    case 'switch': {
+      if (typeof x['on'] !== 'boolean') return null;
+      const provider = x['provider'];
+      if (provider === undefined) return { k: 'switch', on: x['on'] };
+      return isStr(provider, MAX_PROVIDER) && provider !== '' ? { k: 'switch', on: x['on'], provider } : null;
+    }
+    case 'collapse':
+      return typeof x['on'] === 'boolean' ? { k: 'collapse', on: x['on'] } : null;
     case 'stop':
     case 'undo':
       return isTask(x['task']) ? { k: x['k'], task: x['task'] } : null;
@@ -473,7 +534,8 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       for (const [key, v] of Object.entries(reported)) if (isTurn(v)) r[key] = v;
       const e = x['expect'];
       const expect = isObj(e) && isStr(e['key'], 300) && isTurn(e['turn']) ? { key: e['key'], turn: e['turn'] } : null;
-      return { k: 'init', instructions, delivered: d, expect, reported: r, turns: turnMap(x['turns']) };
+      // Absent means on: switching off is always said.
+      return { k: 'init', instructions, delivered: d, expect, reported: r, turns: turnMap(x['turns']), active: x['active'] !== false, collapse: x['collapse'] !== false };
     }
     case 'turns':
       return { k: 'turns', turns: turnMap(x['turns']) };
@@ -489,6 +551,10 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       const word = x['word'];
       return typeof word === 'string' && (CHIP_WORDS as readonly string[]).includes(word) ? { k: 'chip', word: word as ChipWord } : null;
     }
+    case 'active':
+      return typeof x['on'] === 'boolean' ? { k: 'active', on: x['on'] } : null;
+    case 'collapse':
+      return typeof x['on'] === 'boolean' ? { k: 'collapse', on: x['on'] } : null;
     default:
       return null;
   }

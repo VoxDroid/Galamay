@@ -147,6 +147,16 @@ export interface KnownTask {
 const OPEN_STATES = ['running', 'waiting_approval', 'paused'];
 
 export class FakeEngine {
+  /**
+   * The origin of the extension under test, set by the fixtures before any
+   * engine starts. A connection from any other origin is refused (and listed
+   * in `upgrades` as not accepted): a Galamay extension in another browser on
+   * this computer, for example one paired with the real app, looks for its
+   * engine on the same ports and would otherwise reach this one and be
+   * counted with the messages of the browser under test. An extension loaded
+   * from the same folder has the same origin and cannot be told apart.
+   */
+  static extensionOrigin: string | null = null;
   readonly port: number;
   appVersion = '0.0.0-fake';
   pathStyle: PathStyle = 'posix';
@@ -506,7 +516,10 @@ export class FakeEngine {
     const host = req.headers.host;
     const origin = req.headers.origin;
     const hostOk = host === `127.0.0.1:${this.port}` || host === `localhost:${this.port}`;
-    const originOk = typeof origin === 'string' && origin.startsWith('chrome-extension://');
+    const originOk =
+      typeof origin === 'string' &&
+      origin.startsWith('chrome-extension://') &&
+      (FakeEngine.extensionOrigin === null || origin === FakeEngine.extensionOrigin);
     const pairedOk = this.pairedOrigin === null || origin === this.pairedOrigin;
     const accepted = path === '/link' && hostOk && originOk && pairedOk;
     this.upgrades.push({ path, host, origin, accepted });

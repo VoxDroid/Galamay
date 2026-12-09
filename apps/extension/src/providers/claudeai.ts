@@ -48,6 +48,8 @@ export const claudeAiProvider: ProviderSpec = {
   messageList: '[data-testid="transcript-list"], article[data-transcript-row]',
   userMessage: '[data-cds="UserMessage"]',
   userText: { selector: '[data-testid="user-message"]' },
+  // One <p> per paragraph, <br> between its lines (recorded); a sent block or results message was not recorded.
+  fold: { body: '[data-testid="user-message"]', lines: ':scope > p' },
   assistantMessage: '[data-testid="assistant-message"]',
   messageId: 'data-turn-key',
   assistantContent: '[data-reply-words="true"]',

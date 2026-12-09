@@ -77,14 +77,15 @@ What works, and is covered by tests:
 
 Chat sites:
 
-- **Five real chat sites, not yet tried live with Galamay:** Google AI
-  Studio, Gemini, ChatGPT, Grok and claude.ai. Their pages were observed by
-  hand in a signed-in browser on 2026-12-09 (structure, timings, how the
-  composer takes text). The tests use
-  fixtures rebuilt from that structure: unit tests read them, and browser
-  tests serve them at the sites' real addresses. Galamay itself has not been
-  run against the live sites, and some points the recording could not show
-  are marked unconfirmed. See [docs/providers.md](docs/providers.md) for what
+- **Five real chat sites:** Google AI Studio, Gemini, ChatGPT, Grok and
+  claude.ai. Their pages were observed by hand in a signed-in browser on
+  2026-12-09 (structure, timings, how the composer takes text). The tests
+  use fixtures rebuilt from that structure: unit tests read them, and
+  browser tests serve them at the sites' real addresses. Galamay was run by
+  hand on the live sites once, the same day: it worked on Gemini, ChatGPT,
+  Grok and claude.ai; on AI Studio it failed, which is fixed but not yet
+  checked live again. Some points the recordings could not show are marked
+  unconfirmed. See [docs/providers.md](docs/providers.md) for what
   is supported, the known limits, the sites' terms and a list for checking a
   site by hand.
 - Mistral, Qwen, Kimi and T3 Chat are recorded and follow.

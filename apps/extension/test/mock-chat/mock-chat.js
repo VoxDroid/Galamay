@@ -18,7 +18,7 @@
   const stopBtn = $('#stop');
   const banners = $('#banners');
 
-  /** @type {{chats: Record<string, any[]>, queue: any[], banner: string|null, sent: string[], nextId: number, defaultDelay: number, editor?: string}} */
+  /** @type {{chats: Record<string, any[]>, queue: any[], banner: string|null, sent: string[], nextId: number, defaultDelay: number, editor?: string, lines?: boolean}} */
   let db = load();
   let timer = null;
   let stalled = false;
@@ -31,6 +31,14 @@
     save();
   }
   const rich = db.editor === 'rich';
+
+  // ?lines=1 draws each sent message one element per line, like Gemini (`p` per line) and
+  // claude.ai (`p` per paragraph) do, for the rest of the tab's life. The text of the message
+  // stays the same: a line break between the line elements.
+  if (new URLSearchParams(location.search).get('lines') === '1') {
+    db.lines = true;
+    save();
+  }
 
   // ?page=dark draws the page dark, like a chat site in its dark theme,
   // whatever the browser's own setting (the status chip must read on both).
@@ -252,7 +260,16 @@
     if (m.role === 'user') {
       const t = document.createElement('div');
       t.className = 'msg-text';
-      t.textContent = m.text;
+      if (db.lines) {
+        t.classList.add('lines');
+        m.text.split('\n').forEach((line, i) => {
+          if (i > 0) t.appendChild(document.createTextNode('\n'));
+          const l = document.createElement('div');
+          l.className = 'msg-line';
+          l.textContent = line;
+          t.appendChild(l);
+        });
+      } else t.textContent = m.text;
       el.appendChild(t);
       return el;
     }

@@ -4,7 +4,7 @@
  * DevTools protocol, which sees closed shadow roots.
  */
 import type { CDPSession, Page } from '@playwright/test';
-import { test, expect, pair, openChat } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel } from './fixtures.ts';
 
 interface CdpNode {
   nodeId: number;
@@ -85,6 +85,23 @@ test.describe('status chip', () => {
     engine.send({ type: 'task_state', tab, task: 'k1', state: 'paused' });
     await expect.poll(() => chipText(page)).toBe('paused');
     await page.reload();
+    await expect.poll(() => chipText(page)).toBe('paused');
+  });
+
+  test('says off while Galamay is switched off, whatever the task does, and follows the task again once on', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page, tab } = await openChat(context, engine);
+    engine.send({ type: 'task_state', tab, task: 'k3', state: 'running' });
+    await expect.poll(() => chipText(page)).toBe('working');
+    const panel = await openPanel(context, extensionId, tab);
+    await panel.getByTestId('switch-on').click();
+    await expect.poll(() => chipText(page)).toBe('off');
+    engine.send({ type: 'task_state', tab, task: 'k3', state: 'paused' });
+    await page.waitForTimeout(300);
+    expect(await chipText(page)).toBe('off');
+    await page.reload();
+    await expect.poll(() => chipText(page)).toBe('off');
+    await panel.getByTestId('switch-on').click();
     await expect.poll(() => chipText(page)).toBe('paused');
   });
 

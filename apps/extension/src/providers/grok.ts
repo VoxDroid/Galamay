@@ -48,6 +48,8 @@ export const grokProvider: ProviderSpec = {
   assistantMessage: 'div[id^="response-"]:not([data-user-message-row])',
   messageId: 'id',
   userText: { selector: '[data-bubble-text]' },
+  // One text with real line breaks (recorded): no line elements, so a first message is never collapsed.
+  fold: { body: '[data-bubble-text]' },
   assistantContent: '[data-response-markdown]',
   replyDone: '[data-testid="response-footer-actions"]',
   settleAfterDone: true,

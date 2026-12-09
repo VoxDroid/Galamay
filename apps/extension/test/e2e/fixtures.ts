@@ -35,8 +35,9 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
-  // eslint-disable-next-line no-empty-pattern
-  engine: async ({}, use) => {
+  // After the extension's id is known: the engine takes connections from that extension only.
+  engine: async ({ extensionId }, use) => {
+    FakeEngine.extensionOrigin = `chrome-extension://${extensionId}`;
     const engine = new FakeEngine(47615);
     await engine.start();
     await use(engine);
@@ -65,7 +66,10 @@ export const test = base.extend<Fixtures>({
     await use(sw);
   },
   extensionId: async ({ serviceWorker }, use) => {
-    await use(new URL(serviceWorker.url()).host);
+    const id = new URL(serviceWorker.url()).host;
+    // Engines a test starts itself (on other ports) refuse other browsers' extensions as well.
+    FakeEngine.extensionOrigin = `chrome-extension://${id}`;
+    await use(id);
   },
 });
 

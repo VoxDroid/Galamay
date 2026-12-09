@@ -1,0 +1,98 @@
+/*
+ * The one-line chip that stands for Galamay's own text in a chat message
+ * (the instruction block, or a results message) while it is collapsed. The
+ * status chip's look: glyph, then words, the waiting palette, 20 px high,
+ * with a Show or Hide control after the words. It sits in a closed shadow
+ * root in the message; the tokens are scoped to `.chip`, so page styles
+ * cannot change them and nothing here reaches the page. It never grows
+ * wider than the message: the words are cut with an ellipsis first.
+ *
+ * Declarations on :host are !important: for important rules the shadow
+ * tree's own styles win over the page's, even over a page's !important.
+ */
+:host {
+  all: initial !important;
+  display: block !important;
+  box-sizing: border-box !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 0 6px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  transform: none !important;
+  filter: none !important;
+  clip-path: none !important;
+  text-align: start !important;
+}
+
+.chip {
+  all: initial;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gm-space-2);
+  max-width: 100%;
+  min-height: var(--gm-chip-height);
+  padding: 0 var(--gm-space-2);
+  border: var(--gm-border-hair) solid var(--gm-line-strong);
+  border-radius: var(--gm-radius-sm);
+  background: var(--st-bg);
+  color: var(--st-fg);
+  font-family: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
+  font-size: var(--gm-size-xs);
+  line-height: var(--gm-leading-xs);
+  font-weight: var(--gm-weight-strong);
+  font-style: normal;
+  letter-spacing: 0;
+  text-transform: none;
+  direction: ltr;
+  vertical-align: middle;
+}
+
+.glyph {
+  all: initial;
+  display: block;
+  flex: none;
+  width: var(--gm-icon-sm);
+  height: var(--gm-icon-sm);
+  fill: currentColor;
+}
+
+.word {
+  all: initial;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toggle {
+  all: initial;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 var(--gm-space-1);
+  border-radius: var(--gm-radius-sm);
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.toggle:hover {
+  text-decoration-thickness: 2px;
+}
+
+.toggle:focus-visible {
+  outline: var(--gm-border-key) solid var(--gm-keyline);
+  outline-offset: 1px;
+}
+
+.chip[data-palette='waiting'] {
+  --st-fg: var(--gm-status-waiting-fg);
+  --st-bg: var(--gm-status-waiting-bg);
+}

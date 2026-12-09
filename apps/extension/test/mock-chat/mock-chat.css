@@ -4,6 +4,8 @@ footer { border-top: 1px solid #ccc; border-bottom: none; }
 #messages { flex: 1; overflow: auto; padding: 8px; }
 .msg { margin: 8px 0; padding: 8px; border-radius: 6px; }
 .msg[data-role="user"] { background: #eef; white-space: pre-wrap; }
+.msg-text.lines { white-space: normal; }
+.msg-line { white-space: pre-wrap; min-height: 1.4em; }
 .msg[data-role="assistant"] { background: #f4f4f4; }
 .msg pre { background: #222; color: #eee; padding: 6px; white-space: pre-wrap; }
 .banner { padding: 8px; background: #fee; }

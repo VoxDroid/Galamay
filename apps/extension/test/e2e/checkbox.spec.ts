@@ -8,7 +8,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto(pageUrl(extensionId, 'pair'));
     await expect(page.getByTestId('pair-code')).toBeVisible();
-    // The panel has no check box of its own today; one is added to the page to check the shared style.
+    // The pairing page has no check box of its own; one is added to it to check the shared style.
     await page.evaluate(() => {
       const label = document.createElement('label');
       label.style.cssText = 'display:inline-flex;gap:8px;align-items:center;padding:8px';

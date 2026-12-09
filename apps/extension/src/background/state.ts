@@ -8,7 +8,8 @@
  * its name must outlive all of that: the send records, the chat aliases and
  * the turns used per chat are kept in `chrome.storage.local` as well (see
  * `durablePart`). They hold hashes and numbers, never the texts typed or the
- * chat addresses.
+ * chat addresses. The user's settings from the side panel (Galamay on or
+ * off, and the sites it is off on) are kept there too.
  */
 import type {
   AdapterState,
@@ -24,6 +25,8 @@ import type {
   UndoReportMsg,
 } from '../shared/protocol.ts';
 import {
+  activeOn,
+  defaultSettings,
   needsConfirming,
   notTyped,
   unconfirmed,
@@ -34,6 +37,7 @@ import {
   type Notice,
   type NoticeKind,
   type PageProblem,
+  type Settings,
   type TaskView,
 } from '../shared/internal.ts';
 import { CHAT_ID_PATTERN, EXCHANGE_TYPES, PATH_STYLES } from '../shared/protocol.ts';
@@ -84,6 +88,8 @@ export interface PersistedState {
   outbox: Outgoing[];
   notices: Notice[];
   nextNotice: number;
+  /** What the user set in the side panel; kept in the durable part. */
+  settings: Settings;
 }
 
 export const LIMITS = Object.freeze({
@@ -108,7 +114,18 @@ export const LIMITS = Object.freeze({
 });
 
 export function emptyState(): PersistedState {
-  return { tabs: {}, tasks: {}, sendLog: {}, chatAliases: {}, turns: {}, pathStyle: 'posix', outbox: [], notices: [], nextNotice: 1 };
+  return {
+    tabs: {},
+    tasks: {},
+    sendLog: {},
+    chatAliases: {},
+    turns: {},
+    pathStyle: 'posix',
+    outbox: [],
+    notices: [],
+    nextNotice: 1,
+    settings: defaultSettings(),
+  };
 }
 
 /**
@@ -126,19 +143,37 @@ export interface DurableState {
   sendLog: Record<string, SendRecord>;
   chatAliases: Record<string, string>;
   turns: Record<string, number>;
+  /** Added later: absent in what older versions stored, which means the defaults. */
+  settings?: Settings;
 }
 
 export function durablePart(s: PersistedState): DurableState {
-  return { v: 1, sendLog: s.sendLog, chatAliases: s.chatAliases, turns: s.turns };
+  return { v: 1, sendLog: s.sendLog, chatAliases: s.chatAliases, turns: s.turns, settings: s.settings };
 }
 
+type SessionPart = Omit<PersistedState, 'sendLog' | 'chatAliases' | 'turns' | 'settings'>;
+
 /** Everything else, for `chrome.storage.session`. */
-export function sessionPart(s: PersistedState): Omit<PersistedState, 'sendLog' | 'chatAliases' | 'turns'> {
+export function sessionPart(s: PersistedState): SessionPart {
   const rest: Partial<PersistedState> = { ...s };
   delete rest.sendLog;
   delete rest.chatAliases;
   delete rest.turns;
-  return rest as Omit<PersistedState, 'sendLog' | 'chatAliases' | 'turns'>;
+  delete rest.settings;
+  return rest as SessionPart;
+}
+
+/** Settings as stored, keeping only well-formed parts; anything else is the default. */
+export function reviveSettings(raw: unknown): Settings {
+  const s = defaultSettings();
+  if (typeof raw !== 'object' || raw === null) return s;
+  const { on, offSites, collapse } = raw as Record<string, unknown>;
+  if (typeof on === 'boolean') s.on = on;
+  if (typeof collapse === 'boolean') s.collapse = collapse;
+  if (Array.isArray(offSites)) {
+    s.offSites = [...new Set(offSites.filter((p): p is string => typeof p === 'string' && p !== '' && p.length <= 64))].slice(0, 64);
+  }
+  return s;
 }
 
 /** Puts what `chrome.storage.local` returned into `s`, keeping only well-formed parts. Returns false when there was none. */
@@ -148,6 +183,7 @@ export function reviveDurable(s: PersistedState, raw: unknown): boolean {
   s.sendLog = d.sendLog;
   s.chatAliases = d.chatAliases;
   s.turns = d.turns;
+  s.settings = reviveSettings((raw as { settings?: unknown }).settings);
   pruneSendLog(s);
   return true;
 }
@@ -519,6 +555,8 @@ export function markSent(s: PersistedState, task: string, callIds: string[], all
  * task, while the app has confirmed it in `session`.
  */
 export function chipWord(s: PersistedState, tab: number, session: string | null = null): ChipWord {
+  const page = s.tabs[String(tab)];
+  if (page !== undefined && !activeOn(s.settings, page.provider)) return 'off';
   let latest: TaskView | null = null;
   for (const t of Object.values(s.tasks)) {
     if (t.tab === tab && (latest === null || t.updatedAt >= latest.updatedAt)) latest = t;

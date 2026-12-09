@@ -72,10 +72,26 @@ export interface ProviderSpec {
    * (or less) than what was sent: a selector inside the user message; the
    * elements inside it that are one line each (`lines`, which leaves out
    * everything else, such as a hidden label that repeats the text after
-   * "You said" in the page's language); and a regular expression removed
-   * from the start of that text.
+   * "You said" in the page's language); elements inside it that are not
+   * text (`ignore`: buttons, icons, the header of a code box the page draws
+   * in a sent message); and a regular expression removed from the start of
+   * that text. While `selector` is not inside the message yet, the message
+   * counts as not filled in: it is looked at again once it is, and never
+   * read from the rest of the element (which may hold only icon names).
    */
-  userText?: { selector: string; lines?: string; strip?: string };
+  userText?: { selector: string; lines?: string; ignore?: string; strip?: string };
+  /**
+   * What the chip that collapses Galamay's own text in a user message needs
+   * (src/content/fold.ts). `body`: the element inside the user message that
+   * holds the drawn text; a results message, or a message that is only the
+   * instruction block, has this element hidden, and the chip goes just
+   * before it. `lines`: a selector, inside `body`, for the elements that are
+   * one line (or paragraph) of the drawn text each; only where it is given
+   * can the instruction block in front of the user's words be collapsed on
+   * its own, and only when the block ends exactly at the end of one of them.
+   * Without `fold`, nothing is collapsed on the site.
+   */
+  fold?: { body: string; lines?: string };
   /**
    * How a sent message is recognised on the page as the text that was typed.
    * `spacing` (default): the same text once all white space is removed.
