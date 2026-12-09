@@ -990,6 +990,7 @@ mod tests {
             state: Some(TaskState::Done),
             reason: None,
             tab: None,
+            chat: None,
             started_at,
             updated_at: Some(started_at),
             journal: None,
