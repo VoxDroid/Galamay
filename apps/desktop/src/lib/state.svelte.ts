@@ -11,6 +11,7 @@ import { replyTooLargeText, setPathStyle } from './text.ts';
 import type {
   Access,
   CallPreview,
+  CloseWindow,
   EngineEvent,
   EngineView,
   HistoryRow,
@@ -27,7 +28,7 @@ import type {
   UndoReport,
 } from './types.ts';
 
-export type Screen = 'status' | 'pairing' | 'folders' | 'approvals' | 'history';
+export type Screen = 'status' | 'pairing' | 'folders' | 'approvals' | 'history' | 'settings';
 type Slice = 'status' | 'scopes' | 'approvals' | 'history';
 
 export interface Notice {
@@ -62,8 +63,9 @@ export class AppState {
   recovery = $state<RecoveryReport>({ steps: [] });
   recoveryDismissed = $state(false);
   notices = $state<Notice[]>([]);
-  closeNoticeSeen = $state(false);
-  /** The user closed the window and has not answered the notice yet. */
+  /** What closing the window does, from `desktop-prefs.json`. */
+  closeWindow = $state<CloseWindow>('ask');
+  /** The user closed the window and the question about it is open. */
   closeAsked = $state(false);
   /**
    * How the last pairing code stopped working, unless the user ended it
@@ -170,7 +172,7 @@ export class AppState {
     this.engine = s.engine;
     this.dataDir = s.data_dir;
     this.appVersion = s.app_version;
-    this.closeNoticeSeen = s.close_notice_seen;
+    this.closeWindow = s.close_window;
     this.recovery = s.recovery;
     for (const w of s.warnings) this.notice(w);
     if (g.status === this.gen.status) this.setStatus(s.status);
@@ -580,11 +582,29 @@ export class AppState {
     });
   }
 
-  answerClose(choice: 'hide' | 'quit'): Promise<Result> {
+  /**
+   * Answers the close question. With `remember`, the answer is what closing
+   * the window does from now on, until it is changed in Settings.
+   */
+  answerClose(choice: 'hide' | 'quit', remember: boolean): Promise<Result> {
     return this.guarded('close', async () => {
-      await this.backend.closeNoticeAnswer(choice);
+      await this.backend.answerClose(choice, remember);
       this.closeAsked = false;
-      this.closeNoticeSeen = true;
+      if (remember) this.closeWindow = choice === 'hide' ? 'tray' : 'quit';
+    });
+  }
+
+  /** Closes the close question: the window stays open and nothing is kept. */
+  cancelClose(): void {
+    if (this.busy.has('close')) return;
+    this.closeAsked = false;
+  }
+
+  /** Sets what closing the window does (the Settings screen). */
+  setCloseWindow(value: CloseWindow): Promise<Result> {
+    return this.guarded('settings', async () => {
+      await this.backend.setCloseWindow(value);
+      this.closeWindow = value;
     });
   }
 

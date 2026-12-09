@@ -176,9 +176,12 @@ export interface Snapshot {
   history: HistoryRow[];
   recovery: RecoveryReport;
   warnings: string[];
-  close_notice_seen: boolean;
+  close_window: CloseWindow;
   path_style: PathStyle;
 }
+
+/** What closing the window does while the engine runs: ask, hide it in the tray, or quit. */
+export type CloseWindow = 'ask' | 'tray' | 'quit';
 
 /** How paths are written on this system. */
 export type PathStyle = 'windows' | 'posix';

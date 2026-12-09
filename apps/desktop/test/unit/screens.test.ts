@@ -7,6 +7,7 @@ import HistoryScreen from '../../src/screens/HistoryScreen.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import StartFailure from '../../src/screens/StartFailure.svelte';
 import CloseNotice from '../../src/screens/CloseNotice.svelte';
+import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import App from '../../src/App.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
@@ -714,14 +715,122 @@ describe('Status, start failure and the window', () => {
     expect(backend.retryStart).toHaveBeenCalledTimes(1);
   });
 
-  it('asks what closing the window should do', async () => {
+  it('asks what closing the window should do, and remembers only when ticked', async () => {
     const { app, backend } = await started();
     app.closeAsked = true;
     const { target } = render(CloseNotice, { app });
-    expect(target.textContent).toContain('keeps running');
+    expect(target.textContent).toContain('Keep Galamay running?');
+    const box = byTestId<HTMLInputElement>(target, 'close-remember');
+    expect(box.checked).toBe(false);
+    expect(document.activeElement).toBe(byTestId(target, 'close-hide'));
     click(byTestId(target, 'close-hide'));
     await settle();
-    expect(backend.closeNoticeAnswer).toHaveBeenCalledWith('hide');
+    expect(backend.answerClose).toHaveBeenLastCalledWith('hide', false);
+    expect(app.closeWindow).toBe('ask');
+  });
+
+  it('quits and remembers it when the box is ticked', async () => {
+    const { app, backend } = await started();
+    app.closeAsked = true;
+    const { target } = render(CloseNotice, { app });
+    click(byTestId(target, 'close-remember'));
+    flushSync();
+    click(byTestId(target, 'close-quit'));
+    await settle();
+    expect(backend.answerClose).toHaveBeenLastCalledWith('quit', true);
+    expect(app.closeWindow).toBe('quit');
+  });
+
+  it.each([
+    ['Cancel', (t: HTMLElement) => click(byTestId(t, 'close-cancel'))],
+    ['Escape', (t: HTMLElement) => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))],
+  ])('closes the close question with %s, keeping nothing', async (_, cancel) => {
+    const { app, backend } = await started();
+    app.closeAsked = true;
+    const { target } = render(App, { app });
+    click(byTestId(target, 'close-remember'));
+    flushSync();
+    cancel(target);
+    flushSync();
+    expect(app.closeAsked).toBe(false);
+    expect(target.querySelector('[data-testid="close-notice"]')).toBeNull();
+    expect(backend.answerClose).not.toHaveBeenCalled();
+    expect(backend.setCloseWindow).not.toHaveBeenCalled();
+    expect(app.closeWindow).toBe('ask');
+    // Asked again, the box starts unticked.
+    app.closeAsked = true;
+    flushSync();
+    expect(byTestId<HTMLInputElement>(target, 'close-remember').checked).toBe(false);
+  });
+
+  it('disables the close question while an answer is on its way', async () => {
+    const { app, backend } = await started();
+    app.closeAsked = true;
+    let finish = (): void => undefined;
+    backend.answerClose.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)));
+    const { target } = render(CloseNotice, { app });
+    click(byTestId(target, 'close-hide'));
+    flushSync();
+    for (const id of ['close-hide', 'close-quit', 'close-cancel', 'close-remember']) {
+      expect(byTestId<HTMLButtonElement>(target, id).disabled).toBe(true);
+    }
+    // Escape does not take the question away under an answer being sent.
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(app.closeAsked).toBe(true);
+    finish();
+    await settle();
+    expect(app.closeAsked).toBe(false);
+  });
+
+  it('shows and changes what closing the window does in Settings', async () => {
+    const { app, backend } = await started(snapshot({ close_window: 'tray' }));
+    const { target } = render(SettingsScreen, { app });
+    const radio = (v: string): HTMLInputElement => byTestId<HTMLInputElement>(target, `close-window-${v}`);
+    expect(radio('tray').checked).toBe(true);
+    expect(radio('ask').checked).toBe(false);
+    click(radio('quit'));
+    await settle();
+    expect(backend.setCloseWindow).toHaveBeenLastCalledWith('quit');
+    expect(radio('quit').checked).toBe(true);
+    expect(app.closeWindow).toBe('quit');
+    // A remembered answer to the close question shows here too.
+    app.closeWindow = 'ask';
+    flushSync();
+    expect(radio('ask').checked).toBe(true);
+  });
+
+  it('goes back to the saved choice when Settings could not save', async () => {
+    const { app, backend } = await started();
+    backend.setCloseWindow.mockRejectedValueOnce({
+      code: 'failed',
+      message: 'Galamay could not save this setting in its data folder. It holds until Galamay quits.',
+    });
+    const { target } = render(SettingsScreen, { app });
+    click(byTestId(target, 'close-window-tray'));
+    await settle();
+    expect(byTestId<HTMLInputElement>(target, 'close-window-ask').checked).toBe(true);
+    expect(byTestId<HTMLInputElement>(target, 'close-window-tray').checked).toBe(false);
+    expect(byTestId(target, 'settings-error').textContent).toContain('could not save this setting');
+  });
+
+  it('shows the version and the data folder in Settings, a long folder shortened', async () => {
+    const long = `C:/${'d'.repeat(PATH_SHOWN_WHOLE)}/engine`;
+    const { app } = await started(snapshot({ data_dir: long }));
+    const { target } = render(SettingsScreen, { app });
+    expect(byTestId(target, 'settings-version').textContent).toBe('Galamay 0.1.0');
+    const path = byTestId(byTestId(target, 'settings-data-dir'), 'path');
+    expect(path.dataset['cut']).toBe('true');
+    expect(Array.from(path.textContent)).toHaveLength(PATH_SHOWN_WHOLE);
+    expect(path.textContent).toContain('engine');
+  });
+
+  it('reaches Settings from the sections', async () => {
+    const { app } = await started();
+    const { target } = render(App, { app });
+    click(byTestId(target, 'tab-settings'));
+    flushSync();
+    expect(byTestId(target, 'tab-settings').getAttribute('aria-current')).toBe('page');
+    byTestId(target, 'settings');
   });
 
   it('shows a band when a request waits on another screen', async () => {

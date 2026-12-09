@@ -7,6 +7,8 @@ use galamay_engine::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::store::CloseWindow;
+
 /// Why the engine could not start, sorted so the window can say what to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -168,8 +170,8 @@ pub struct Snapshot {
     pub recovery: RecoveryReport,
     /// Warnings from the start.
     pub warnings: Vec<String>,
-    /// Whether the close notice was answered.
-    pub close_notice_seen: bool,
+    /// What closing the window does.
+    pub close_window: CloseWindow,
     /// How the engine's system writes paths, from the engine. Display only;
     /// paths sent to the engine are never rewritten.
     pub path_style: PathStyle,

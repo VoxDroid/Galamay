@@ -1,32 +1,53 @@
 <script lang="ts">
-  // The first time the user closes the window: Galamay keeps running in the
-  // tray, and this says so once.
+  // Asked when the user closes the window while the engine runs and Settings
+  // says "Ask every time": keep Galamay running in the tray, or quit. The
+  // answer is kept only if the user ticks the box. Cancel, or Escape, closes
+  // the question, leaves the window open and keeps nothing.
   import type { AppState } from '../lib/state.svelte.ts';
   import Mark from '../lib/components/Mark.svelte';
 
   let { app }: { app: AppState } = $props();
 
+  let remember = $state(false);
+  const busy = $derived(app.busy.has('close'));
+
   let keep = $state<HTMLButtonElement | null>(null);
   $effect(() => {
     keep?.focus();
   });
+
+  function onkeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    app.cancelClose();
+  }
 </script>
+
+<svelte:window {onkeydown} />
 
 <div class="scrim" role="presentation"></div>
 <div class="notice raised reach" role="alertdialog" aria-modal="true" aria-labelledby="close-title" aria-describedby="close-text" data-testid="close-notice">
   <div class="head">
     <Mark size={32} />
-    <h2 id="close-title" class="display d1">Galamay keeps running</h2>
+    <h2 id="close-title" class="display d1">Keep Galamay running?</h2>
   </div>
   <p id="close-text">
-    Closing this window does not stop Galamay. It stays in the tray, at the bottom right of the screen, so your browser
-    stays connected and requests from a chat can still reach you. Open it again from the tray icon. To stop it
-    completely, choose Quit Galamay there.
+    Galamay can keep running in the tray, at the bottom right of the screen, so your browser stays connected and
+    requests from a chat can still reach you. Open the window again from the tray icon. To stop it completely, choose
+    Quit Galamay there.
   </p>
-  <p class="muted sm">This note shows only once.</p>
+  <label class="remember sm">
+    <input type="checkbox" bind:checked={remember} disabled={busy} data-testid="close-remember" />
+    <span>Remember my choice and stop asking. You can change it in Settings.</span>
+  </label>
   <div class="actions">
-    <button type="button" class="btn btn-ink" data-testid="close-hide" bind:this={keep} disabled={app.busy.has('close')} onclick={() => void app.answerClose('hide')}>Close the window</button>
-    <button type="button" class="btn btn-outline" disabled={app.busy.has('close')} onclick={() => void app.answerClose('quit')}>Quit Galamay</button>
+    <button type="button" class="btn btn-ink" data-testid="close-hide" bind:this={keep} disabled={busy} onclick={() => void app.answerClose('hide', remember)}
+      >Keep running in the tray</button
+    >
+    <button type="button" class="btn btn-outline" data-testid="close-quit" disabled={busy} onclick={() => void app.answerClose('quit', remember)}
+      >Quit Galamay</button
+    >
+    <button type="button" class="text-btn cancel" data-testid="close-cancel" disabled={busy} onclick={() => app.cancelClose()}>Cancel</button>
   </div>
 </div>
 
@@ -44,7 +65,7 @@
     left: 0;
     right: 0;
     margin: 0 auto;
-    width: min(520px, calc(100% - 2 * var(--gm-space-6)));
+    width: min(560px, calc(100% - 2 * var(--gm-space-6)));
     display: grid;
     gap: var(--gm-space-4);
     padding: var(--gm-space-6);
@@ -56,9 +77,21 @@
     gap: var(--gm-space-3);
   }
 
+  .remember {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gm-space-3);
+    cursor: pointer;
+  }
+
   .actions {
     display: flex;
+    align-items: center;
     gap: var(--gm-space-3);
     flex-wrap: wrap;
+  }
+
+  .cancel {
+    margin-left: auto;
   }
 </style>

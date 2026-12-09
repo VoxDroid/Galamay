@@ -28,12 +28,14 @@ import {
   rowFor,
   launch,
   shots,
+  showAgain,
   sleep,
   tab,
   tempDirs,
   textOf,
   until,
   untilText,
+  windowShown,
   writeFileWithUnpairedSurrogate,
   type App,
   type Browser,
@@ -860,6 +862,10 @@ describe('An engine that cannot start', () => {
 
 describe('Closing the window', () => {
   const dirs = tempDirs();
+  const prefs = (): string | null => {
+    const f = path.join(dirs.data, 'desktop-prefs.json');
+    return existsSync(f) ? readFileSync(f, 'utf8') : null;
+  };
   let app: App;
 
   beforeAll(async () => {
@@ -871,18 +877,140 @@ describe('Closing the window', () => {
     dirs.cleanup();
   });
 
-  it('says once that Galamay keeps running, and keeps the engine running', async () => {
-    const b = app.browser;
-    const port = await enginePort(b);
+  /** Closes the window and waits for the question. */
+  async function ask(b: Browser): Promise<void> {
     closeWindowLikeUser(dirs.data);
     await byTestId(b, 'close-notice');
+  }
+
+  async function asked(b: Browser): Promise<boolean> {
+    return b.$('[data-testid="close-notice"]').isExisting();
+  }
+
+  async function gone(b: Browser): Promise<void> {
+    await until('the question to close', async () => !(await asked(b)));
+  }
+
+  async function pick(b: Browser, value: 'ask' | 'tray' | 'quit'): Promise<void> {
+    await tab(b, 'settings');
+    await b.$(`[data-testid="close-window-${value}"]`).click();
+    await until(`the setting to be saved as ${value}`, () => prefs() === `{"close_window":"${value}"}`);
+  }
+
+  async function relaunch(): Promise<Browser> {
+    await app.close();
+    await until('the app to be gone', () => !appRunning(dirs.data));
+    app = await launch(dirs.data);
+    return app.browser;
+  }
+
+  it('asks, and Escape or Cancel leave the window open and keep nothing', async () => {
+    const b = app.browser;
+    const port = await enginePort(b);
+    await ask(b);
+    expect(await (await byTestId(b, 'close-remember')).isSelected()).toBe(false);
     await shots(b, '27-close-notice');
-    await clickTestId(b, 'close-hide');
-    await until('the answer to be saved', () => {
-      const f = path.join(dirs.data, 'desktop-prefs.json');
-      return existsSync(f) && readFileSync(f, 'utf8').includes('true');
-    });
+
+    await b.keys('Escape');
+    await gone(b);
+    expect(windowShown(dirs.data)).toBe(true);
+
+    await ask(b);
+    await (await byTestId(b, 'close-remember')).click();
+    await shots(b, '27b-close-notice-remember-ticked');
+    await clickTestId(b, 'close-cancel');
+    await gone(b);
     await sleep(500);
+    expect(windowShown(dirs.data)).toBe(true);
+    expect(prefs()).toBeNull();
     expect(await listening(port)).toBe(true);
+
+    // The box starts unticked the next time.
+    await ask(b);
+    expect(await (await byTestId(b, 'close-remember')).isSelected()).toBe(false);
+    await b.keys('Escape');
+    await gone(b);
+  });
+
+  it('keeps running in the tray once, then asks again', async () => {
+    const b = app.browser;
+    const port = await enginePort(b);
+    await ask(b);
+    await clickTestId(b, 'close-hide');
+    await until('the window to hide', () => !windowShown(dirs.data));
+    expect(await listening(port)).toBe(true);
+    expect(prefs()).toBeNull();
+    await showAgain(dirs.data);
+    await ask(b);
+    expect(await asked(b)).toBe(true);
+    await b.keys('Escape');
+    await gone(b);
+  });
+
+  it('remembers keeping running in the tray when ticked', async () => {
+    const b = app.browser;
+    const port = await enginePort(b);
+    await ask(b);
+    await (await byTestId(b, 'close-remember')).click();
+    await clickTestId(b, 'close-hide');
+    await until('the window to hide', () => !windowShown(dirs.data));
+    expect(prefs()).toBe('{"close_window":"tray"}');
+    await showAgain(dirs.data);
+
+    // Closing now hides the window without asking.
+    closeWindowLikeUser(dirs.data);
+    await until('the window to hide', () => !windowShown(dirs.data));
+    expect(await asked(b)).toBe(false);
+    expect(await listening(port)).toBe(true);
+    await showAgain(dirs.data);
+  });
+
+  it('shows the choice in Settings, and asks again once that is chosen', async () => {
+    const b = app.browser;
+    await tab(b, 'settings');
+    expect(await b.$('[data-testid="close-window-tray"]').isSelected()).toBe(true);
+    await shots(b, '27c-settings');
+    await pick(b, 'ask');
+    await ask(b);
+    await b.keys('Escape');
+    await gone(b);
+    expect(windowShown(dirs.data)).toBe(true);
+  });
+
+  it('quits once without remembering it', async () => {
+    const b = app.browser;
+    await ask(b);
+    await clickTestId(b, 'close-quit');
+    await until('the app to quit', () => !appRunning(dirs.data));
+    expect(prefs()).toBe('{"close_window":"ask"}');
+  });
+
+  it('keeps running in the tray when that is chosen in Settings', async () => {
+    const b = await relaunch();
+    const port = await enginePort(b);
+    await pick(b, 'tray');
+    closeWindowLikeUser(dirs.data);
+    await until('the window to hide', () => !windowShown(dirs.data));
+    expect(await asked(b)).toBe(false);
+    expect(await listening(port)).toBe(true);
+    await showAgain(dirs.data);
+  });
+
+  it('remembers quitting when ticked', async () => {
+    const b = app.browser;
+    await pick(b, 'ask');
+    await ask(b);
+    await (await byTestId(b, 'close-remember')).click();
+    await clickTestId(b, 'close-quit');
+    await until('the app to quit', () => !appRunning(dirs.data));
+    expect(prefs()).toBe('{"close_window":"quit"}');
+  });
+
+  it('quits without asking when that is the setting, after a restart too', async () => {
+    const b = await relaunch();
+    await tab(b, 'settings');
+    expect(await b.$('[data-testid="close-window-quit"]').isSelected()).toBe(true);
+    closeWindowLikeUser(dirs.data);
+    await until('the app to quit', () => !appRunning(dirs.data));
   });
 });

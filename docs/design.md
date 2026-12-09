@@ -299,6 +299,15 @@ The extension's `note` is for something that did not go wrong, such as an answer
 
 The desktop table is `NOTICE_LOOK` in `apps/desktop/src/lib/text.ts`; the extension's is `ALERT_LOOK` in `apps/extension/src/ui/lib/text.ts`. A desktop notice can also carry a **Dismiss** text button.
 
+### Questions in the desktop window
+
+A question that stops the user, such as what closing the window should do, is a raised panel over a `--gm-bg` scrim at 0.72 opacity, never a system dialog.
+
+- It always has a way back: a **Cancel** text button at the end of the button row, and Escape, both of which close the question and change nothing.
+- The buttons name what happens (**Keep running in the tray**, **Quit Galamay**). The first is the one that can be undone, in ink, and takes the focus; the other is an outline button.
+- Keeping the answer is a separate choice that is never pre-selected: an unticked box ("Remember my choice and stop asking"), which says where the choice can be changed later.
+- Every answer kept across restarts has a control in Settings, the last of the sections, so nothing the user chose once is out of reach.
+
 ### Check boxes and choices
 
 - Square, never round and never pre-filled in madder: `--gm-radius-sm`, a 1.5px `--gm-line-strong` border on `--gm-surface`. Checked, the box fills with `--gm-text`.

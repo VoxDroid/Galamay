@@ -1,5 +1,6 @@
 //! The app's own small file in the data folder: `desktop-prefs.json`, which
-//! records whether the user has seen the "keeps running in the tray" notice.
+//! records what closing the window does (`close_window`: ask every time,
+//! keep running in the tray, or quit).
 //!
 //! Task goals and states are the engine's: it keeps them in
 //! `engine-tasks.jsonl`. Earlier versions of this app kept their own copy in
@@ -22,12 +23,27 @@ pub const PREFS_FILE: &str = "desktop-prefs.json";
 /// test can check it is left alone.
 pub const OLD_TASKS_FILE: &str = "desktop-tasks.json";
 
-/// User preferences.
+/// What closing the main window does while the engine runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseWindow {
+    /// Ask each time, with the choice to remember the answer.
+    #[default]
+    Ask,
+    /// Hide the window; Galamay keeps running in the tray.
+    Tray,
+    /// Quit Galamay.
+    Quit,
+}
+
+/// User preferences. Fields this version does not know, such as the
+/// `close_notice_seen` that earlier versions wrote, are ignored and dropped
+/// at the next save.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prefs {
-    /// The notice about closing the window was shown and answered.
+    /// What closing the window does.
     #[serde(default)]
-    pub close_notice_seen: bool,
+    pub close_window: CloseWindow,
 }
 
 /// Reads a JSON file. A missing file gives the default; a damaged one is
@@ -92,7 +108,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join(PREFS_FILE), b"{not json").unwrap();
         let p = PrefsFile::open(d.path());
-        assert!(!p.prefs.close_notice_seen);
+        assert_eq!(p.prefs.close_window, CloseWindow::Ask);
         assert!(d.path().join(format!("{PREFS_FILE}.damaged")).exists());
     }
 
@@ -100,9 +116,28 @@ mod tests {
     fn prefs_round_trip() {
         let d = tempfile::tempdir().unwrap();
         let mut p = PrefsFile::open(d.path());
-        assert!(!p.prefs.close_notice_seen);
-        p.prefs.close_notice_seen = true;
+        assert_eq!(p.prefs.close_window, CloseWindow::Ask);
+        for choice in [CloseWindow::Tray, CloseWindow::Quit, CloseWindow::Ask] {
+            p.prefs.close_window = choice;
+            assert!(p.save());
+            assert_eq!(PrefsFile::open(d.path()).prefs.close_window, choice);
+        }
+        p.prefs.close_window = CloseWindow::Tray;
         assert!(p.save());
-        assert!(PrefsFile::open(d.path()).prefs.close_notice_seen);
+        assert_eq!(
+            fs::read_to_string(d.path().join(PREFS_FILE)).unwrap(),
+            r#"{"close_window":"tray"}"#
+        );
+    }
+
+    #[test]
+    fn the_answer_earlier_versions_kept_is_not_carried_over() {
+        // Earlier versions recorded only that the close notice was answered,
+        // not which way, so the question is asked again.
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join(PREFS_FILE), br#"{"close_notice_seen":true}"#).unwrap();
+        let p = PrefsFile::open(d.path());
+        assert_eq!(p.prefs.close_window, CloseWindow::Ask);
+        assert!(!d.path().join(format!("{PREFS_FILE}.damaged")).exists());
     }
 }

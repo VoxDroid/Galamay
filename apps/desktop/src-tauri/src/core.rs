@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use galamay_engine::{
     Access, Bytes32, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry,
-    NodeError, NodeOptions, PAIRING_CODE_TTL, PathStyle, PendingApproval, RecoveryReport, Remember,
-    Risk, TaskSummary,
+    LiveTask, NodeError, NodeOptions, PAIRING_CODE_TTL, PathStyle, PendingApproval, RecoveryReport,
+    Remember, Risk, TaskSummary,
 };
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
@@ -23,7 +23,7 @@ use crate::model::{
     DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView, ScopeView,
     Snapshot, StatusView, UiEvent, UndoOutcome,
 };
-use crate::store::PrefsFile;
+use crate::store::{CloseWindow, PrefsFile};
 use crate::validate;
 
 /// How the app starts its engine.
@@ -85,6 +85,39 @@ impl Drop for UndoGuard<'_> {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The history rows, newest first: by the time the task started, to the
+/// millisecond the engine records, and tasks that started in the same
+/// millisecond by task id, the greater first (the engine's own order). The
+/// rows show the start in seconds, so the order is decided before that
+/// rounding: two tasks started in the same second keep the order they
+/// started in.
+fn history_rows(
+    mut tasks: Vec<TaskSummary>,
+    live: &[LiveTask],
+    recovered: &HashSet<String>,
+) -> Vec<HistoryRow> {
+    tasks.sort_by(|a, b| {
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    let live: HashMap<&str, &LiveTask> = live.iter().map(|l| (l.task.as_str(), l)).collect();
+    tasks
+        .iter()
+        .map(|t| {
+            let mut row = history_row(t, recovered.contains(&t.id));
+            // An open task's state may have moved on since the list was
+            // read; the live one is newer.
+            if let Some(l) = live.get(t.id.as_str()) {
+                row.live = true;
+                row.state = HistoryState::from(l.state);
+                row.reason = l.reason.clone();
+            }
+            row
+        })
+        .collect()
 }
 
 /// A history row from what the engine lists about a task.
@@ -359,29 +392,7 @@ impl AppCore {
         let live = engine.live_tasks().await?;
         let recovered: HashSet<String> = engine.recovery().tasks().into_iter().collect();
         drop(engine);
-        let live: HashMap<&str, _> = live.iter().map(|l| (l.task.as_str(), l)).collect();
-        let mut rows: Vec<HistoryRow> = tasks
-            .iter()
-            .map(|t| {
-                let mut row = history_row(t, recovered.contains(&t.id));
-                // An open task's state may have moved on since the list was
-                // read; the live one is newer.
-                if let Some(l) = live.get(t.id.as_str()) {
-                    row.live = true;
-                    row.state = HistoryState::from(l.state);
-                    row.reason = l.reason.clone();
-                }
-                row
-            })
-            .collect();
-        // The engine lists newest first; keep that order, breaking ties by id
-        // so the list does not shuffle between reloads.
-        rows.sort_by(|a, b| {
-            b.started_at
-                .cmp(&a.started_at)
-                .then_with(|| a.task.cmp(&b.task))
-        });
-        Ok(rows)
+        Ok(history_rows(tasks, &live, &recovered))
     }
 
     /// One task's steps.
@@ -444,7 +455,7 @@ impl AppCore {
             },
             recovery,
             warnings,
-            close_notice_seen: self.close_notice_seen(),
+            close_window: self.close_window(),
             path_style,
         }
     }
@@ -626,18 +637,25 @@ impl AppCore {
     // ------------------------------------------------------------------
     // Preferences
 
-    /// Whether the user answered the close notice.
-    pub fn close_notice_seen(&self) -> bool {
-        lock(&self.prefs).prefs.close_notice_seen
+    /// What closing the window does.
+    pub fn close_window(&self) -> CloseWindow {
+        lock(&self.prefs).prefs.close_window
     }
 
-    /// Records that the user answered the close notice.
-    pub fn set_close_notice_seen(&self) {
+    /// Sets what closing the window does and saves it. If the data folder
+    /// cannot be written the setting still holds until Galamay quits, and
+    /// the error says so.
+    pub fn set_close_window(&self, value: CloseWindow) -> Result<(), AppError> {
         let mut p = lock(&self.prefs);
-        p.prefs.close_notice_seen = true;
-        // If the folder cannot be written the notice shows again next time,
-        // which is harmless.
-        let _ = p.save();
+        p.prefs.close_window = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
     }
 
     /// Whether the app is quitting.
@@ -666,5 +684,64 @@ async fn forward(core: Weak<AppCore>, mut rx: broadcast::Receiver<EngineEvent>) 
             }
             Err(broadcast::error::RecvError::Closed) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use galamay_engine::TaskState;
+
+    fn task(id: &str, started_at: i64) -> TaskSummary {
+        TaskSummary {
+            id: id.into(),
+            goal: format!("goal {id}"),
+            state: Some(TaskState::Done),
+            reason: None,
+            tab: None,
+            started_at,
+            updated_at: Some(started_at),
+            journal: None,
+        }
+    }
+
+    fn order(tasks: Vec<TaskSummary>) -> Vec<String> {
+        history_rows(tasks, &[], &HashSet::new())
+            .into_iter()
+            .map(|r| r.task)
+            .collect()
+    }
+
+    #[test]
+    fn two_tasks_started_in_the_same_second_keep_the_order_they_started_in() {
+        // Rounded to the second they tie, and an order by id from there
+        // would put "a", the older, first: ids are random, so that order
+        // changed from run to run.
+        let older = task("a", 1_700_000_000_100);
+        let newer = task("b", 1_700_000_000_900);
+        assert_eq!(order(vec![older.clone(), newer.clone()]), ["b", "a"]);
+        assert_eq!(order(vec![newer, older]), ["b", "a"]);
+    }
+
+    #[test]
+    fn newest_start_comes_first_and_a_tie_goes_by_id() {
+        let tasks = vec![
+            task("c", 1_000),
+            task("a", 5_000),
+            task("e", 3_000),
+            task("d", 3_000),
+            task("b", 9_000),
+        ];
+        let want = ["b", "a", "e", "d", "c"];
+        assert_eq!(order(tasks.clone()), want);
+        let mut reversed = tasks;
+        reversed.reverse();
+        assert_eq!(order(reversed), want);
+    }
+
+    #[test]
+    fn rows_show_the_start_in_seconds() {
+        let rows = history_rows(vec![task("a", 1_700_000_000_900)], &[], &HashSet::new());
+        assert_eq!(rows[0].started_at, 1_700_000_000);
     }
 }

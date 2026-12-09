@@ -20,6 +20,7 @@ use crate::model::{
     UndoOutcome,
 };
 use crate::shell;
+use crate::store::CloseWindow;
 use crate::validate::MAX_PATH_CHARS;
 
 type Core<'a> = State<'a, Arc<AppCore>>;
@@ -202,7 +203,8 @@ pub async fn retry_start(core: Core<'_>) -> Result<EngineView, AppError> {
     Ok(core.engine_view().await)
 }
 
-/// What the user chose in the close notice.
+/// What the user chose when asked about closing the window. Cancel never
+/// reaches the app: the question just goes away.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseChoice {
@@ -212,13 +214,27 @@ pub enum CloseChoice {
     Quit,
 }
 
+/// Carries out the answer to the close question. With `remember`, the
+/// answer becomes what closing the window does from now on; if it cannot be
+/// saved, the window is still hidden or Galamay still quits.
 #[tauri::command(rename_all = "snake_case")]
-pub fn close_notice_answer(app: AppHandle, core: Core<'_>, choice: CloseChoice) {
-    core.set_close_notice_seen();
+pub fn answer_close(app: AppHandle, core: Core<'_>, choice: CloseChoice, remember: bool) {
+    if remember {
+        let _ = core.set_close_window(match choice {
+            CloseChoice::Hide => CloseWindow::Tray,
+            CloseChoice::Quit => CloseWindow::Quit,
+        });
+    }
     match choice {
         CloseChoice::Hide => shell::hide_main(&app),
         CloseChoice::Quit => shell::quit(&app),
     }
+}
+
+/// Sets what closing the window does (the Settings screen).
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_close_window(core: Core<'_>, value: CloseWindow) -> Result<(), AppError> {
+    core.set_close_window(value)
 }
 
 #[tauri::command(rename_all = "snake_case")]

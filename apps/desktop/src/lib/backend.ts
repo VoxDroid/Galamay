@@ -5,6 +5,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   Access,
+  CloseWindow,
   DecideInput,
   EngineView,
   ErrorCode,
@@ -38,7 +39,8 @@ export interface Backend {
   undo(task: string, step: number | null): Promise<UndoOutcome>;
   stopTask(task: string): Promise<void>;
   retryStart(): Promise<EngineView>;
-  closeNoticeAnswer(choice: 'hide' | 'quit'): Promise<void>;
+  answerClose(choice: 'hide' | 'quit', remember: boolean): Promise<void>;
+  setCloseWindow(value: CloseWindow): Promise<void>;
   quitApp(): Promise<void>;
 }
 
@@ -103,6 +105,7 @@ export const tauriBackend: Backend = {
   undo: (task, step) => call('undo', { task, step }),
   stopTask: (task) => call('stop_task', { task }),
   retryStart: () => call('retry_start'),
-  closeNoticeAnswer: (choice) => call('close_notice_answer', { choice }),
+  answerClose: (choice, remember) => call('answer_close', { choice, remember }),
+  setCloseWindow: (value) => call('set_close_window', { value }),
   quitApp: () => call('quit_app'),
 };

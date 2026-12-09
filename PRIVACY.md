@@ -40,8 +40,9 @@ the desktop app (or the folder given with `--data-dir=` or
 | A journal of every change: paths, file hashes and what was done | `journal.db` in the data folder | Undo and recovery after a crash |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
 | Files and folders that Galamay deleted | `trash` in the data folder | Undo of a delete |
-| Whether the "keeps running in the tray" notice was answered | `desktop-prefs.json` in the data folder | The desktop app's own preference |
+| What closing the desktop app's window does: ask, keep running in the tray, or quit | `desktop-prefs.json` in the data folder | The desktop app's own setting, changed in its Settings |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |
+| The side panel's switches: whether Galamay is on, and the chat sites (by name) it is off on | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
 | The side panel's tasks, cards and approvals | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |
 
 Version 1 never empties the trash or the store of old file content. They grow

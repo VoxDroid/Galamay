@@ -21,7 +21,8 @@ fn main() {
         "undo",
         "stop_task",
         "retry_start",
-        "close_notice_answer",
+        "answer_close",
+        "set_close_window",
         "quit_app",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)) {

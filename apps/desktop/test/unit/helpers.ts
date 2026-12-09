@@ -120,7 +120,7 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   history: [],
   recovery: { steps: [] },
   warnings: [],
-  close_notice_seen: false,
+  close_window: 'ask',
   path_style: 'posix',
   ...over,
 });
@@ -160,7 +160,8 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     ),
     stopTask: vi.fn(() => Promise.resolve()),
     retryStart: vi.fn(() => Promise.resolve({ state: 'running' as const })),
-    closeNoticeAnswer: vi.fn(() => Promise.resolve()),
+    answerClose: vi.fn(() => Promise.resolve()),
+    setCloseWindow: vi.fn(() => Promise.resolve()),
     quitApp: vi.fn(() => Promise.resolve()),
     emit: (e: UiEvent) => {
       if (!handler) throw new Error('not subscribed');

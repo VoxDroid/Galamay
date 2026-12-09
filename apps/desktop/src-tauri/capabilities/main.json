@@ -23,7 +23,8 @@
     "allow-undo",
     "allow-stop-task",
     "allow-retry-start",
-    "allow-close-notice-answer",
+    "allow-answer-close",
+    "allow-set-close-window",
     "allow-quit-app"
   ]
 }

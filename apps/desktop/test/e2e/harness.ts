@@ -283,6 +283,55 @@ export function closeWindowLikeUser(dataDir: string): void {
   );
 }
 
+/**
+ * Whether the app with this data folder shows its main window. Asks Windows
+ * about the window itself: the process also owns other top-level windows
+ * that count as visible (the single-instance and event-loop windows), so the
+ * process's main window handle says nothing once the main window is hidden.
+ */
+export function windowShown(dataDir: string): boolean {
+  const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', MAIN_WINDOW_SHOWN], {
+    env: { ...process.env, GM_DIR: dataDir },
+    encoding: 'utf8',
+  });
+  return Number(out.trim()) > 0;
+}
+
+const MAIN_WINDOW_SHOWN = String.raw`
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class GalamayWindows {
+  delegate bool Each(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static int Shown(uint want) {
+    int n = 0;
+    EnumWindows((h, l) => {
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      var c = new StringBuilder(64); GetClassName(h, c, 64);
+      if (pid == want && c.ToString() == "Tauri Window" && IsWindowVisible(h)) n++;
+      return true;
+    }, IntPtr.Zero);
+    return n;
+  }
+}
+"@
+$n = 0
+Get-CimInstance Win32_Process -Filter "Name='galamay.exe'" | Where-Object { $_.CommandLine -like ('*' + $env:GM_DIR + '*') } | ForEach-Object { $n += [GalamayWindows]::Shown([uint32]$_.ProcessId) }
+$n
+`;
+
+/**
+ * Brings the hidden window back the way starting Galamay again does: the
+ * second copy hands over to the running one, which shows its window.
+ */
+export async function showAgain(dataDir: string): Promise<void> {
+  execFileSync(appPath(), [`--data-dir=${dataDir}`], { stdio: 'ignore', windowsHide: true, timeout: WAIT });
+  await until('the window to show again', () => windowShown(dataDir));
+}
+
 /** Whether something accepts connections on a local port. */
 export function listening(port: number): Promise<boolean> {
   return new Promise((resolve) => {

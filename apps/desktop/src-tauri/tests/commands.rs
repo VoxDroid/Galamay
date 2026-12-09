@@ -12,7 +12,7 @@ use galamay_desktop::error::AppError;
 use galamay_desktop::model::{
     DecideInput, EngineView, FailureKind, HistoryState, ShownCall, UiEvent,
 };
-use galamay_desktop::store::OLD_TASKS_FILE;
+use galamay_desktop::store::{CloseWindow, OLD_TASKS_FILE};
 use galamay_engine::{
     Access, CallPreview, EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle, Remember, Risk,
     StepStatus, TASKS_FILE, TaskState,
@@ -87,7 +87,7 @@ async fn first_start_shows_an_empty_unpaired_app() {
     assert!(s.approvals.is_empty());
     assert!(s.history.is_empty());
     assert!(s.recovery.steps.is_empty());
-    assert!(!s.close_notice_seen);
+    assert_eq!(s.close_window, CloseWindow::Ask);
     env.stop().await;
 }
 
@@ -1197,12 +1197,15 @@ async fn five_hundred_history_entries_come_newest_first() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_close_notice_is_remembered() {
+async fn what_closing_the_window_does_is_kept_across_a_restart() {
     let env = Env::new().await;
-    assert!(!env.core.close_notice_seen());
-    env.core.set_close_notice_seen();
+    assert_eq!(env.core.close_window(), CloseWindow::Ask);
+    env.core.set_close_window(CloseWindow::Quit).unwrap();
+    assert_eq!(env.core.snapshot().await.close_window, CloseWindow::Quit);
     let dir = env.data.path().to_owned();
     env.core.shutdown().await;
     let again = core_at(&dir);
-    assert!(again.close_notice_seen());
+    assert_eq!(again.close_window(), CloseWindow::Quit);
+    again.set_close_window(CloseWindow::Ask).unwrap();
+    assert_eq!(core_at(&dir).close_window(), CloseWindow::Ask);
 }

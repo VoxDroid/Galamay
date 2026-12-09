@@ -106,9 +106,54 @@ describe('events keep the state current', () => {
     const { app, backend } = await started();
     backend.emit({ kind: 'close_requested' });
     expect(app.closeAsked).toBe(true);
-    await app.answerClose('hide');
-    expect(backend.closeNoticeAnswer).toHaveBeenCalledWith('hide');
+    await app.answerClose('hide', false);
+    expect(backend.answerClose).toHaveBeenCalledWith('hide', false);
     expect(app.closeAsked).toBe(false);
+    // Not remembered: the next close asks again.
+    expect(app.closeWindow).toBe('ask');
+  });
+
+  it('closes the close question on cancel without telling the app anything', async () => {
+    const { app, backend } = await started();
+    backend.emit({ kind: 'close_requested' });
+    app.cancelClose();
+    expect(app.closeAsked).toBe(false);
+    expect(app.closeWindow).toBe('ask');
+    expect(backend.answerClose).not.toHaveBeenCalled();
+    expect(backend.setCloseWindow).not.toHaveBeenCalled();
+  });
+
+  it('keeps a remembered answer to the close question', async () => {
+    const { app, backend } = await started();
+    backend.emit({ kind: 'close_requested' });
+    await app.answerClose('quit', true);
+    expect(backend.answerClose).toHaveBeenCalledWith('quit', true);
+    expect(app.closeWindow).toBe('quit');
+    backend.emit({ kind: 'close_requested' });
+    await app.answerClose('hide', true);
+    expect(app.closeWindow).toBe('tray');
+  });
+
+  it('leaves the close question open when the answer could not be sent', async () => {
+    const { app, backend } = await started();
+    backend.emit({ kind: 'close_requested' });
+    backend.answerClose.mockRejectedValueOnce({ code: 'failed', message: 'no' });
+    const r = await app.answerClose('hide', true);
+    expect(r.ok).toBe(false);
+    expect(app.closeAsked).toBe(true);
+    expect(app.closeWindow).toBe('ask');
+  });
+
+  it('reads what closing the window does from the snapshot and changes it', async () => {
+    const { app, backend } = await started(snapshot({ close_window: 'tray' }));
+    expect(app.closeWindow).toBe('tray');
+    expect((await app.setCloseWindow('quit')).ok).toBe(true);
+    expect(backend.setCloseWindow).toHaveBeenCalledWith('quit');
+    expect(app.closeWindow).toBe('quit');
+    backend.setCloseWindow.mockRejectedValueOnce({ code: 'failed', message: 'Could not save.' });
+    const r = await app.setCloseWindow('ask');
+    expect(r.ok).toBe(false);
+    expect(app.closeWindow).toBe('quit');
   });
 
   it('keeps how a code stopped working, unless the user ended it here or it paired', async () => {

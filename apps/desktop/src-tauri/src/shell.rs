@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 use crate::commands::{self, Hub};
 use crate::core::{AppCore, CoreOptions};
 use crate::model::UiEvent;
+use crate::store::CloseWindow;
 
 /// The main window's label.
 pub const MAIN: &str = "main";
@@ -101,11 +102,14 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
     // If the page never asks to be shown, show the window anyway, so a
-    // broken page is visible rather than an invisible app.
+    // broken page is visible rather than an invisible app. A page that did
+    // ask (it subscribed) may since have been hidden in the tray on purpose,
+    // and stays hidden.
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
         if let Some(w) = app.get_webview_window(MAIN)
+            && !app.state::<Hub>().has_listener()
             && !w.is_visible().unwrap_or(true)
             && !app.state::<Arc<AppCore>>().is_quitting()
         {
@@ -206,11 +210,14 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         quit(app);
         return;
     }
-    if !core.close_notice_seen() && app.state::<Hub>().has_listener() {
-        show_main(app);
-        core.ask_about_close();
-    } else {
-        hide_main(app);
+    match core.close_window() {
+        CloseWindow::Quit => quit(app),
+        // The question needs the page; without it the window is hidden.
+        CloseWindow::Ask if app.state::<Hub>().has_listener() => {
+            show_main(app);
+            core.ask_about_close();
+        }
+        CloseWindow::Ask | CloseWindow::Tray => hide_main(app),
     }
 }
 
@@ -242,7 +249,8 @@ pub fn run() {
             commands::undo,
             commands::stop_task,
             commands::retry_start,
-            commands::close_notice_answer,
+            commands::answer_close,
+            commands::set_close_window,
             commands::quit_app,
         ])
         .setup(|app| {

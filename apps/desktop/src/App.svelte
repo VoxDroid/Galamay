@@ -11,6 +11,7 @@
   import FoldersScreen from './screens/FoldersScreen.svelte';
   import ApprovalsScreen from './screens/ApprovalsScreen.svelte';
   import HistoryScreen from './screens/HistoryScreen.svelte';
+  import SettingsScreen from './screens/SettingsScreen.svelte';
   import StartFailure from './screens/StartFailure.svelte';
   import CloseNotice from './screens/CloseNotice.svelte';
 
@@ -22,6 +23,7 @@
     { id: 'folders', label: 'Folders' },
     { id: 'approvals', label: 'Approvals' },
     { id: 'history', label: 'History' },
+    { id: 'settings', label: 'Settings' },
   ];
 
   let page = $state<HTMLElement | null>(null);
@@ -110,8 +112,10 @@
           <FoldersScreen {app} />
         {:else if app.screen === 'approvals'}
           <ApprovalsScreen {app} />
-        {:else}
+        {:else if app.screen === 'history'}
           <HistoryScreen {app} />
+        {:else}
+          <SettingsScreen {app} />
         {/if}
       </div>
     </main>
