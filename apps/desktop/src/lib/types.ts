@@ -22,6 +22,54 @@ export type EffectOp =
   | 'run'
   | 'call';
 
+/**
+ * Which chat something belongs to (protocol wire ChatLabel). The site's name
+ * comes from the extension and the title from a web page: both are untrusted
+ * text.
+ */
+export interface ChatLabel {
+  /** The chat's id; empty when the engine does not know the chat. */
+  chat: string;
+  /** The site's id, such as `chatgpt`. */
+  site?: string | null;
+  /** The site's name as people know it, such as `ChatGPT`. */
+  site_name?: string | null;
+  /** The chat's title when this was recorded. */
+  title?: string | null;
+}
+
+/** The browser the paired extension runs in, as the extension says. */
+export interface ClientInfo {
+  browser: string;
+  browser_version?: string | null;
+  platform?: string | null;
+}
+
+/** What is known of the paired extension (galamay-engine PairingDetails). */
+export interface PairingDetails {
+  origin: string;
+  /** The name the user gave this pairing, at most 40 characters. */
+  name?: string | null;
+  client?: ClientInfo | null;
+  ext_version?: string | null;
+  /** Milliseconds since 1970; 0 for a pairing made before this was recorded. */
+  paired_at: number;
+  /** Milliseconds since 1970. */
+  last_connected_at?: number | null;
+}
+
+/** One item of the AI's task list; `status` is `todo`, `doing` or `done`. */
+export interface TodoItem {
+  text: string;
+  status: string;
+}
+
+/** The AI's task list of one chat (galamay-engine TodoList). */
+export interface TodoList {
+  chat: ChatLabel;
+  items: TodoItem[];
+}
+
 export interface Effect {
   op: EffectOp;
   path?: string;
@@ -155,6 +203,8 @@ export interface ProcessInfo {
   /** `p3`; empty for a process of an earlier run of Galamay. */
   id: string;
   chat: string;
+  /** That chat's site and title when the process started; only `chat`, empty, for an earlier run's. */
+  chat_label?: ChatLabel | null;
   tab: number | null;
   task: string;
   step: number;
@@ -221,6 +271,8 @@ export interface PendingApproval {
   task: string;
   tab: number;
   calls: CallPreview[];
+  /** The chat it came from. */
+  chat?: ChatLabel | null;
 }
 
 export type FailureKind = 'ports' | 'in_use' | 'data_folder' | 'journal' | 'other';
@@ -245,6 +297,8 @@ export interface StatusView {
   connected: boolean;
   ext_version: string | null;
   paired_origin: string | null;
+  /** What is known of the paired extension, when paired. */
+  paired?: PairingDetails | null;
   pairing: PairingView | null;
   open_tasks: number;
   mode: ApprovalMode;
@@ -279,6 +333,39 @@ export interface HistoryRow {
   undone: number;
   tainted: boolean;
   recovered: boolean;
+  /** The chat it came from, when the engine knows. */
+  chat?: ChatLabel | null;
+  /** The chat's browser tab, when the engine knows. */
+  tab?: number | null;
+  /** What Galamay is doing for it now, while it is open. */
+  activity?: Activity | null;
+}
+
+/** What Galamay is doing for a task now (protocol section 3, `Activity`). */
+export type ActivityKind =
+  | 'planning'
+  | 'waiting_approval'
+  | 'running'
+  | 'typing_results'
+  | 'waiting_for_chat'
+  | 'waiting_for_ai'
+  | 'paused'
+  | 'ended'
+  | (string & {});
+
+export interface Activity {
+  kind: ActivityKind;
+  /** In plain words, such as "Running call 2 of 3: Render the scene"; a paused text says why and what to do. */
+  text: string;
+}
+
+export type CardStatus = 'waiting' | 'needs_approval' | 'running' | 'done' | 'failed' | 'blocked' | 'denied' | 'skipped' | 'undone';
+
+/** Progress a tool server reported for a running call; its message is the server's words. */
+export interface CardProgress {
+  done: number;
+  total?: number | null;
+  message?: string | null;
 }
 
 /**
@@ -289,6 +376,13 @@ export interface Card {
   /** `<task>:<step>:<call id>`. */
   id: string;
   call_id: string;
+  tool?: string;
+  status?: CardStatus;
+  /** When the call started running, in milliseconds since 1970. */
+  started_at?: number | null;
+  /** When Galamay stops waiting for it at the latest, in milliseconds since 1970. */
+  ends_at?: number | null;
+  progress?: CardProgress | null;
   summary: string;
   /**
    * The paths of the call's effects as its approval preview shows them,
@@ -315,6 +409,8 @@ export interface JournalEntry {
   created_at: number;
   updated_at: number;
   allowed_by?: AllowedBy | null;
+  /** The chat the change came from, with its title at the time. */
+  chat?: ChatLabel | null;
 }
 
 export interface UndoFailure {
@@ -367,6 +463,10 @@ export interface Snapshot {
   processes: ProcessInfo[];
   process_settings: ProcessSettings | null;
   attachment_settings: AttachmentSettings | null;
+  /** The AI's task list of each chat, the one written last first. */
+  todo_lists?: TodoList[];
+  /** The cards of the calls running now, by task: what a window that opens or reloads while calls run starts from. */
+  running_calls?: Record<string, Card[]>;
 }
 
 /** What closing the window does while the engine runs: ask, hide it in the tray, or quit. */
@@ -404,9 +504,10 @@ export type EngineEvent =
   | { event: 'pairing_closed'; reason: string; cause: PairingClosedCause }
   | { event: 'paired'; origin: string }
   | { event: 'unpaired' }
-  | { event: 'task'; task: string; tab: number; state: TaskState; reason?: string; goal: string }
+  | { event: 'task'; task: string; tab: number; state: TaskState; reason?: string; goal: string; chat?: ChatLabel }
+  | { event: 'activity'; task: string; tab: number; activity: Activity }
   | { event: 'cards'; task: string; tab: number; cards: Card[] }
-  | { event: 'approval_pending'; task: string; tab: number; calls: CallPreview[] }
+  | { event: 'approval_pending'; task: string; tab: number; calls: CallPreview[]; chat?: ChatLabel }
   | { event: 'approval_closed'; task: string }
   | { event: 'undo_report'; task: string; restored: number; failed: UndoFailure[] }
   | { event: 'reply_ignored'; tab: number; turn: number; reason: string }

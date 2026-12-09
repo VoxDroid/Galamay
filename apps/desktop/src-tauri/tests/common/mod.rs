@@ -329,6 +329,16 @@ impl Client {
         .await;
     }
 
+    /// A chat on a named site with a title, as the extension reports it.
+    pub async fn chat_ready_on(&mut self, tab: i64, provider: &str, name: &str, title: &str) {
+        self.send(json!({"type": "chat_ready", "tab": tab, "provider": provider, "chat": format!("chat{tab}"), "state": "ready", "provider_name": name, "title": title}))
+            .await;
+        self.expect("instructions", |v| {
+            v["type"] == "instructions" && v["tab"] == tab
+        })
+        .await;
+    }
+
     pub async fn user(&mut self, tab: i64, text: &str) {
         self.send(json!({"type": "user_message", "tab": tab, "text": text}))
             .await;

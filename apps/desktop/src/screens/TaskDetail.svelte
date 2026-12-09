@@ -1,6 +1,8 @@
 <script lang="ts">
   // A task opened in the history: its request, state, steps from the journal,
-  // undo of the whole task or one step, and the report of the last undo.
+  // undo of the whole task or one step, and the report of the last undo. It
+  // names the chat the task came from and shows the task list the AI keeps
+  // for that chat.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { HistoryRow } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
@@ -8,6 +10,10 @@
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
+  import ChatName from '../lib/components/ChatName.svelte';
+  import TodoListView from '../lib/components/TodoListView.svelte';
+  import LiveLine from '../lib/components/LiveLine.svelte';
+  import { todoListFor } from '../lib/chat.ts';
   import { refocus } from '../lib/focus.ts';
   import StepCard from './StepCard.svelte';
   import UndoReportView from './UndoReportView.svelte';
@@ -20,6 +26,11 @@
   const report = $derived(app.undoReports[row.task]);
   const undoable = $derived(journal ? journal.filter((j) => j.status === 'done').length : row.done);
   const undoBusy = $derived(app.busy.has(`undo:${row.task}`));
+  // A task from before the task record kept its chat still has it on its steps.
+  const chat = $derived(row.chat ?? journal?.find((j) => j.chat?.chat)?.chat ?? null);
+  const todo = $derived(todoListFor(app.todoLists, chat));
+  // While a task is paused, the live line gives the reason with what to do about it.
+  const reasonInLiveLine = $derived(row.live && row.activity?.kind === 'paused');
 
   let asking = $state(false);
   let undoButton = $state<HTMLButtonElement | null>(null);
@@ -48,7 +59,8 @@
     <div class="goal well"><SafeText value={row.goal} max={2000} /></div>
   {/if}
   <p class="sm">{TASK_STATE_SENTENCE[row.state]}</p>
-  {#if row.reason}
+  {#if row.live}<LiveLine {app} {row} />{/if}
+  {#if row.reason && !reasonInLiveLine}
     <p class="sm muted">
       <SafeText value={row.reason} max={600} />
       <CopyButton text={visibleProse(row.reason)} what="Copy the reason" testid="reason-copy" />
@@ -57,7 +69,11 @@
   {#if row.tainted}
     <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><span class="strong">Tainted.</span> File content was shown to the AI in this task, so every change after that asked for your answer.</span></p>
   {/if}
+  {#if chat || row.tab != null}
+    <p class="sm" data-testid="task-chat"><span class="muted">From the chat</span> <ChatName {chat} tab={row.tab ?? null} max={120} /></p>
+  {/if}
   <p class="faint xs">Started {when(row.started_at)} <span class="mono task-id">{row.task}</span></p>
+  {#if todo}<TodoListView list={todo} />{/if}
 
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="undo-error" />{/if}
   {#if report}<UndoReportView {report} />{/if}

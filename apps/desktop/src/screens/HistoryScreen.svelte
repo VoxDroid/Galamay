@@ -2,7 +2,8 @@
   // Tasks, newest first, with their request, state, reason and time, as the
   // engine records them across restarts. A task opens in
   // place to show its steps and undo. Recovery notices after a crash come
-  // first. A filter by words and by state narrows the list in place.
+  // first. A filter by words, by state and by the site of the chat narrows
+  // the list in place. Each row names its chat: the site and the title.
   import type { AppState } from '../lib/state.svelte.ts';
   import Chip from '../lib/components/Chip.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
@@ -12,7 +13,9 @@
   import Confirm from '../lib/components/Confirm.svelte';
   import { refocus } from '../lib/focus.ts';
   import { STEP_LOOK, TASK_LOOK, plural, when } from '../lib/text.ts';
-  import { filterHistory, statesIn, type StateFilter } from '../lib/history.ts';
+  import ChatName from '../lib/components/ChatName.svelte';
+  import { sitesIn } from '../lib/chat.ts';
+  import { ANY_SITE, filterHistory, statesIn, type SiteFilter, type StateFilter } from '../lib/history.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -27,8 +30,10 @@
 
   let words = $state('');
   let stateFilter = $state<StateFilter>('all');
-  const filtering = $derived(words.trim() !== '' || stateFilter !== 'all');
-  const matching = $derived(filterHistory(app.history, words, stateFilter));
+  let siteFilter = $state<SiteFilter>(ANY_SITE);
+  const filtering = $derived(words.trim() !== '' || stateFilter !== 'all' || siteFilter !== ANY_SITE);
+  const matching = $derived(filterHistory(app.history, words, stateFilter, siteFilter));
+  const sites = $derived(sitesIn(app.history));
   const rows = $derived(matching.slice(0, shown));
   const states = $derived(statesIn(app.history));
 
@@ -40,6 +45,7 @@
   function clearFilter(): void {
     words = '';
     stateFilter = 'all';
+    siteFilter = ANY_SITE;
     refilter();
   }
   const recoveredTasks = $derived([...new Set(app.recovery.steps.map((s) => s.task))]);
@@ -69,10 +75,12 @@
       {#if recoveryError}<Alert kind="failed" text={recoveryError} ondismiss={() => (recoveryError = null)} />{/if}
       {#each recoveredTasks as task (task)}
         {@const goal = app.task(task)?.goal}
+        {@const from = app.task(task)}
         <div class="rec-task">
           <p class="strong">
             {#if goal}<SafeText value={goal} max={200} oneLine />{:else}A task without a recorded request{/if}
           </p>
+          {#if from?.chat}<p class="xs"><ChatName chat={from.chat} tab={from.tab ?? null} testid="recovery-chat" /></p>{/if}
           <ul class="rec-steps">
             {#each app.recovery.steps.filter((s) => s.task === task) as s (s.step)}
               <li class="sm">
@@ -125,7 +133,7 @@
     <div class="filter" role="search" aria-label="Filter the history">
       <label class="field">
         <span class="muted sm">Find</span>
-        <input type="text" class="words" data-testid="history-find" placeholder="Words in the request or the reason" autocomplete="off" spellcheck="false" bind:value={words} oninput={refilter} />
+        <input type="text" class="words" data-testid="history-find" placeholder="Words in the request, the reason or the chat's title" autocomplete="off" spellcheck="false" bind:value={words} oninput={refilter} />
       </label>
       <label class="field">
         <span class="muted sm">State</span>
@@ -133,6 +141,15 @@
           <option value="all">Any state</option>
           {#each states as s (s.state)}
             <option value={s.state}>{TASK_LOOK[s.state].word} ({s.count})</option>
+          {/each}
+        </select></span>
+      </label>
+      <label class="field">
+        <span class="muted sm">Site</span>
+        <span class="select"><select data-testid="history-site" bind:value={siteFilter} onchange={refilter}>
+          <option value={ANY_SITE}>Any site</option>
+          {#each sites as s (s.site)}
+            <option value={s.site}>{s.name} ({s.count})</option>
           {/each}
         </select></span>
       </label>
@@ -155,6 +172,9 @@
             <span class="time faint xs">{when(row.started_at)}</span>
             <span class="goal">
               {#if row.goal}<SafeText value={row.goal} max={180} oneLine />{:else}<span class="muted">No request was recorded</span>{/if}
+              {#if row.chat || row.tab != null}
+                <span class="from xs"><ChatName chat={row.chat} tab={row.tab ?? null} testid="history-chat" /></span>
+              {/if}
               <span class="counts faint xs">
                 {#if row.steps === 0}no file changes{:else}{plural(row.steps, 'step', 'steps')}{#if row.undone > 0}, {row.undone} undone{/if}{/if}
                 {#if row.recovered}, interrupted by a crash{/if}
@@ -287,7 +307,8 @@
     font-weight: var(--gm-weight-regular);
   }
 
-  .reason {
+  .reason,
+  .from {
     min-width: 0;
   }
 

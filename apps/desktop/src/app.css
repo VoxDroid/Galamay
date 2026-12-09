@@ -311,7 +311,8 @@ select:focus-visible {
   outline-offset: var(--gm-focus-offset);
 }
 
-/* Check boxes and choices: squares in ink, never pre-filled in accent. */
+/* Check boxes and choices, never pre-filled in accent. A check box, where
+   several can be ticked, is a square; a choice of one (a radio) is round. */
 input[type='checkbox'],
 input[type='radio'] {
   appearance: none;
@@ -335,6 +336,10 @@ input[type='checkbox'] {
   margin: -1px 0 0;
 }
 
+input[type='radio'] {
+  border-radius: 50%;
+}
+
 input[type='checkbox']:checked,
 input[type='radio']:checked {
   background: var(--gm-text);
@@ -355,7 +360,7 @@ input[type='radio']:checked::before {
   content: '';
   width: 8px;
   height: 8px;
-  border-radius: 1px;
+  border-radius: 50%;
   background: var(--gm-bg);
 }
 

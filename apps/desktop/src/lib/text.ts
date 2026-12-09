@@ -113,6 +113,33 @@ export function shownPath(raw: string): string {
   return visiblePath(pathStyle === 'windows' ? raw.replace(/\\/g, '/') : raw);
 }
 
+/**
+ * Whether a location is a full path on this system, as the engine asks of a
+ * tool server's program and start folder: a drive or a network share on
+ * Windows, a leading `/` elsewhere.
+ */
+export function isFullPath(p: string): boolean {
+  return pathStyle === 'windows' ? /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/u.test(p) : p.startsWith('/');
+}
+
+/** A program typed by name alone, such as `node`: no folder and no drive in it. */
+export function isBareProgramName(p: string): boolean {
+  const name = p.trim();
+  return name !== '' && !['/', ':', String.fromCharCode(92)].some((c) => name.includes(c));
+}
+
+/** Why a tool server's program cannot be used as typed: it is not a full path. With an example for this system. */
+export function programNotFullPath(): string {
+  const example = pathStyle === 'windows' ? 'C:\\Program Files\\nodejs\\node.exe' : '/usr/local/bin/node';
+  return `The program must be given with its full path, such as ${example}. A name alone, such as node, is not looked up in PATH, so Galamay could not start it.`;
+}
+
+/** The same for the folder a tool server starts in. */
+export function startFolderNotFullPath(): string {
+  const example = pathStyle === 'windows' ? 'C:\\Projects\\notes' : '/home/projects/notes';
+  return `The folder it starts in must be given with its full path, such as ${example}.`;
+}
+
 /** Joins neighbouring plain runs; escapes stay one piece each. */
 export function merge(units: readonly Piece[]): Piece[] {
   const out: Piece[] = [];
@@ -438,6 +465,33 @@ export function countdown(ms: number): string {
   return `${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/** A length of time in words: "9 min 57 s", "2 h 5 min", "12 s". */
+export function duration(ms: number): string {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${String(h)} h ${String(m)} min`;
+  if (m > 0) return `${String(m)} min ${String(r)} s`;
+  return `${String(r)} s`;
+}
+
+/** How far a call is, as its server reported: "3 of 10" with a total, "3 done" without. */
+export function progressText(p: { done: number; total?: number | null }): string {
+  const n = (x: number): string => x.toLocaleString('en');
+  return p.total != null && p.total > 0 ? `${n(Math.min(p.done, p.total))} of ${n(p.total)}` : `${n(p.done)} done`;
+}
+
+/** The share done, from 0 to 1, or null when the server gave no total. */
+export function progressFraction(p: { done: number; total?: number | null }): number | null {
+  return p.total != null && p.total > 0 ? Math.max(0, Math.min(1, p.done / p.total)) : null;
+}
+
+/** Whether a tool belongs to a connected tool server, whose running call can be stopped on its own. */
+export function isServerTool(tool: string | null | undefined): boolean {
+  return tool?.startsWith('mcp.') === true;
+}
+
 /** A pairing code as two groups of three digits. */
 export function codeGroups(code: string): [string, string] {
   return [code.slice(0, 3), code.slice(3)];
@@ -456,6 +510,25 @@ export function when(secs: number, now: Date = new Date()): string {
   if (diff === 0) return `Today ${t}`;
   if (diff === 1) return `Yesterday ${t}`;
   return `${dateFmt.format(d)} ${t}`;
+}
+
+/** The same for a time in milliseconds since 1970, as the pairing records them. */
+export function whenMs(ms: number, now: Date = new Date()): string {
+  return when(ms / 1000, now);
+}
+
+/**
+ * The paired browser in words: "Chrome 131 on Windows". The three parts are
+ * the extension's own words, so each is shown as text with hidden characters
+ * made visible. Null when the extension did not say.
+ */
+export function browserText(client: { browser: string; browser_version?: string | null; platform?: string | null } | null | undefined): string | null {
+  const clean = (s: string | null | undefined): string => oneLine(visibleProse(s ?? ''));
+  const browser = clean(client?.browser);
+  if (browser === '') return null;
+  const version = clean(client?.browser_version);
+  const platform = clean(client?.platform);
+  return `${browser}${version ? ` ${version}` : ''}${platform ? ` on ${platform}` : ''}`;
 }
 
 /** A tool, in words and with its glyph. Unknown tools show their name. */
@@ -591,6 +664,22 @@ export const STEP_LOOK: Record<StepStatus, StatusLook> = {
   undoing: { palette: 'running', glyph: 'running', word: 'undoing' },
   undone: { palette: 'waiting', glyph: 'undone', word: 'undone' },
 };
+
+/**
+ * An item of the AI's task list: its status as a word beside the glyph the
+ * same state has everywhere else. A status the app does not know reads as
+ * not started.
+ */
+export function todoLook(status: string): StatusLook {
+  switch (status) {
+    case 'doing':
+      return { palette: 'running', glyph: 'running', word: 'in progress' };
+    case 'done':
+      return { palette: 'done', glyph: 'done', word: 'done' };
+    default:
+      return { palette: 'waiting', glyph: 'waiting', word: 'to do' };
+  }
+}
 
 /** A sentence that explains a history state. */
 export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {

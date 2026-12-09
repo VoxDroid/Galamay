@@ -2,8 +2,9 @@
 //! mirrored by `src/lib/types.ts`.
 
 use galamay_engine::{
-    Access, ApprovalMode, EngineEvent, JournalEntry, PathStyle, PendingApproval, RecoveryReport,
-    Remember, Risk, TaskState, UndoReport,
+    Access, Activity, ApprovalMode, Card, ChatLabel, EngineEvent, JournalEntry, PairingDetails,
+    PathStyle, PendingApproval, RecoveryReport, Remember, Risk, TabId, TaskState, TodoList,
+    UndoReport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,9 @@ pub struct StatusView {
     pub ext_version: Option<String>,
     /// The paired extension's origin, when paired.
     pub paired_origin: Option<String>,
+    /// What is known of the paired extension: the name the user gave it, its
+    /// browser, its version, when it paired and when it last connected.
+    pub paired: Option<PairingDetails>,
     /// The code on screen, while pairing.
     pub pairing: Option<PairingView>,
     /// Tasks that are not ended.
@@ -151,6 +155,12 @@ pub struct HistoryRow {
     pub tainted: bool,
     /// Whether recovery found an interrupted step in it at start.
     pub recovered: bool,
+    /// The chat it came from (site and title), when the engine knows.
+    pub chat: Option<ChatLabel>,
+    /// The chat's browser tab, when the engine knows.
+    pub tab: Option<TabId>,
+    /// What Galamay is doing for it now, while it is open.
+    pub activity: Option<Activity>,
 }
 
 /// Everything the window needs at once.
@@ -192,6 +202,12 @@ pub struct Snapshot {
     pub process_settings: Option<galamay_engine::ProcessSettings>,
     /// The attachment settings, while the engine runs.
     pub attachment_settings: Option<galamay_engine::AttachmentSettings>,
+    /// The AI's task list of each chat, the one written last first.
+    pub todo_lists: Vec<TodoList>,
+    /// The cards of the calls running now, by task, with when each started,
+    /// when Galamay stops waiting and its progress: for a window that opens
+    /// or reloads while calls run. Later changes come as card events.
+    pub running_calls: std::collections::HashMap<String, Vec<Card>>,
     /// How the engine's system writes paths, from the engine. Display only;
     /// paths sent to the engine are never rewritten.
     pub path_style: PathStyle,

@@ -11,7 +11,7 @@
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { plural } from '../lib/text.ts';
+  import { isBareProgramName, isFullPath, plural, programNotFullPath, startFolderNotFullPath } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
   let { app }: { app: AppState } = $props();
@@ -49,6 +49,29 @@
   }
   let form = $state<Form | null>(null);
   let askStart = $state<ServerConfig | null>(null);
+
+  // ---- finding a program typed by name alone --------------------------
+  /** What the last look-up gave, and for which name. Shown only while the field still holds that name. */
+  let looked = $state<{ name: string; path: string | null; failed: string | null } | null>(null);
+  const bareName = $derived(form?.kind === 'stdio' && isBareProgramName(form.program) ? form.program.trim() : null);
+  const finding = $derived(app.busy.has('find-program'));
+  const lookedNow = $derived(looked !== null && looked.name === bareName ? looked : null);
+
+  async function findIt(): Promise<void> {
+    const name = bareName;
+    if (name === null) return;
+    const r = await app.findProgram(name);
+    looked = r.ok ? { name, path: r.path, failed: null } : { name, path: null, failed: r.error.message };
+  }
+
+  /** Puts the found path in the field. Nothing is saved until Save. */
+  function useFound(): void {
+    if (form && lookedNow?.path != null) {
+      form.program = lookedNow.path;
+      error = null;
+    }
+    looked = null;
+  }
   let addButton = $state<HTMLButtonElement | null>(null);
 
   function blank(): Form {
@@ -89,6 +112,8 @@
     const old = config.servers.find((s) => s.name === f.was);
     if (f.kind === 'stdio') {
       if (f.program.trim() === '') return 'Type the full path of the program.';
+      if (!isFullPath(f.program.trim())) return programNotFullPath();
+      if (f.cwd.trim() !== '' && !isFullPath(f.cwd.trim())) return startFolderNotFullPath();
       const env: Record<string, string> = {};
       for (const l of lines(f.env)) {
         const at = l.indexOf('=');
@@ -341,6 +366,33 @@
       </fieldset>
       {#if form.kind === 'stdio'}
         <label>Program (its full path) <input type="text" bind:value={form.program} data-testid="server-program" autocomplete="off" /></label>
+        {#if bareName !== null}
+          <div class="find" data-testid="server-find">
+            {#if lookedNow?.path != null}
+              <p class="sm" data-testid="server-found">
+                <SafeText value={bareName} max={80} /> was found here: <PathText value={lookedNow.path} />
+              </p>
+              <p class="sm muted">Check that this is the program you mean. Nothing is saved until you choose Save.</p>
+              <div class="actions">
+                <button type="button" class="btn btn-outline" data-testid="server-found-use" onclick={useFound}>Use this path</button>
+                <button type="button" class="btn btn-outline" data-testid="server-found-leave" onclick={() => (looked = null)}>Leave it as typed</button>
+              </div>
+            {:else}
+              {#if lookedNow?.failed != null}
+                <p class="sm" data-testid="server-find-failed"><SafeText value={lookedNow.failed} max={400} /></p>
+              {:else if lookedNow}
+                <p class="sm" data-testid="server-not-found">
+                  No program named <SafeText value={bareName} max={80} /> was found in the folders of PATH. Type its full path.
+                </p>
+              {:else}
+                <p class="sm muted">A name alone is not looked up when the server starts. Galamay can look for its full path now.</p>
+              {/if}
+              <div class="actions">
+                <button type="button" class="btn btn-outline" data-testid="server-find-it" disabled={finding} onclick={() => void findIt()}>Find it</button>
+              </div>
+            {/if}
+          </div>
+        {/if}
         <label>Arguments, one per line <textarea rows="3" bind:value={form.args} data-testid="server-args"></textarea></label>
         <label>Folder it starts in (optional) <input type="text" bind:value={form.cwd} data-testid="server-cwd" autocomplete="off" /></label>
         <label
@@ -368,7 +420,7 @@
       {:else}
         <div class="actions">
           <button type="submit" class="btn btn-ink" data-testid="server-save" disabled={busy}>Save</button>
-          <button type="button" class="btn btn-outline" onclick={() => (form = null)}>Cancel</button>
+          <button type="button" class="btn btn-outline" data-testid="server-cancel" onclick={() => (form = null)}>Cancel</button>
         </div>
       {/if}
     </form>
@@ -419,6 +471,13 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--gm-space-4);
+  }
+
+  .find {
+    display: grid;
+    gap: var(--gm-space-2);
+    max-width: 560px;
+    overflow-wrap: anywhere;
   }
 
   .form label {

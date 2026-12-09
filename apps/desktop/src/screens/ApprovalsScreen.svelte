@@ -1,5 +1,6 @@
 <script lang="ts">
   // Every call waiting for approval, grouped by task, newest request last.
+  // Each group names the chat it came from: the site and the chat's title.
   // Each card is keyed by its preview token, which changes with anything it
   // shows, so a call that is withdrawn and replaced, even under the same id,
   // gets a new card that starts locked.
@@ -11,6 +12,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import ModeLine from '../lib/components/ModeLine.svelte';
+  import ChatName from '../lib/components/ChatName.svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { ARM_DELAY_MS, REMEMBER_TEXT, canRememberForTask, fingerprint, needsHold } from '../lib/approval.ts';
   import { allowAllLabel, plural } from '../lib/text.ts';
@@ -89,6 +91,10 @@
       {@const bk = batchKey(p)}
       <section class="group" data-testid="approval-group" data-task={p.task} aria-label="Requests for one task">
         <header class="group-head">
+          <p class="sm from" data-testid="approval-chat">
+            <span class="muted">From the chat</span>
+            <ChatName chat={p.chat?.chat ? p.chat : (app.task(p.task)?.chat ?? p.chat)} tab={p.tab} />
+          </p>
           <p class="sm muted">For the request</p>
           <p class="goal">
             {#if goal}<SafeText value={goal} max={300} />{:else}<span class="muted">No request text was recorded for this task.</span>{/if}
@@ -170,6 +176,10 @@
   .group-head {
     display: grid;
     gap: var(--gm-space-1);
+  }
+
+  .from {
+    min-width: 0;
   }
 
   .goal {

@@ -55,6 +55,45 @@ pub fn call_id(s: &str) -> Result<&str, AppError> {
     Ok(s)
 }
 
+/// The name the user gives a pairing: at most 40 characters, no control
+/// characters, spaces at the ends dropped. `None` or a blank name means no
+/// name.
+pub fn pairing_name(name: Option<&str>) -> Result<Option<&str>, AppError> {
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if name.chars().count() > galamay_engine::PAIRING_NAME_MAX_CHARS {
+        return Err(AppError::Invalid(format!(
+            "A name for the pairing can have at most {} characters.",
+            galamay_engine::PAIRING_NAME_MAX_CHARS
+        )));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(AppError::Invalid(
+            "A name for the pairing cannot hold line breaks or other control characters.".into(),
+        ));
+    }
+    Ok(Some(name))
+}
+
+/// A program named without a folder, such as `node`: 1 to 255 characters,
+/// spaces at the ends dropped, no `/`, `\\` or `:` and no control characters.
+pub fn program_name(name: &str) -> Result<&str, AppError> {
+    let name = name.trim();
+    let n = name.chars().count();
+    if n == 0
+        || n > 255
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    {
+        return Err(AppError::Invalid(
+            "Only a program's name alone, such as node, can be looked up.".into(),
+        ));
+    }
+    Ok(name)
+}
+
 /// A list of call ids for one decision: 1 to 50, no repeats.
 pub fn call_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<Vec<String>, AppError> {
     let mut seen = HashSet::new();
@@ -138,6 +177,42 @@ mod tests {
         assert!(call_ids(["<b>"]).is_err());
         let many: Vec<String> = (0..51).map(|i| format!("c{i}")).collect();
         assert!(call_ids(many.iter().map(String::as_str)).is_err());
+    }
+
+    #[test]
+    fn pairing_names() {
+        assert_eq!(pairing_name(None).ok(), Some(None));
+        assert_eq!(pairing_name(Some("   ")).ok(), Some(None));
+        assert_eq!(
+            pairing_name(Some("  Work laptop  ")).ok(),
+            Some(Some("Work laptop"))
+        );
+        assert!(pairing_name(Some(&"a".repeat(40))).is_ok());
+        assert!(pairing_name(Some(&"a".repeat(41))).is_err());
+        assert!(
+            pairing_name(Some(
+                "two
+lines"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn program_names() {
+        assert_eq!(program_name("  node ").ok(), Some("node"));
+        assert_eq!(program_name("npm.cmd").ok(), Some("npm.cmd"));
+        for bad in [
+            "",
+            "  ",
+            "tools/node",
+            "..\\node",
+            "C:node",
+            "no\nde",
+            &"a".repeat(256),
+        ] {
+            assert!(program_name(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

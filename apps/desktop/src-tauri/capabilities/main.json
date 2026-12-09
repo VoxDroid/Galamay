@@ -48,6 +48,11 @@
     "allow-set-mcp-config",
     "allow-mcp-servers",
     "allow-reconnect-mcp-server",
-    "allow-set-attachment-settings"
+    "allow-set-attachment-settings",
+    "allow-rename-pairing",
+    "allow-todo-lists",
+    "allow-resume-task",
+    "allow-stop-call",
+    "allow-find-program"
   ]
 }

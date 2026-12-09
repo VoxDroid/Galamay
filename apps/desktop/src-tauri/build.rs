@@ -47,6 +47,11 @@ fn main() {
         "mcp_servers",
         "reconnect_mcp_server",
         "set_attachment_settings",
+        "rename_pairing",
+        "todo_lists",
+        "resume_task",
+        "stop_call",
+        "find_program",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)) {
         // Build scripts report failure by panicking; there is no other channel.

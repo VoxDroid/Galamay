@@ -662,10 +662,10 @@ export class Extension {
     await this.close();
   }
 
-  /** Opens a session with the link key from pairing. */
-  async hello(key: Uint8Array): Promise<void> {
+  /** Opens a session with the link key from pairing; `client` is the browser the extension says it runs in. */
+  async hello(key: Uint8Array, client?: { browser: string; browser_version?: string; platform?: string }): Promise<void> {
     const ne = new Uint8Array(randomBytes(32));
-    const ch = await this.answerTo(this.send({ type: 'hello', nonce: b64(ne), ext_version: '0.1.0-test' }));
+    const ch = await this.answerTo(this.send({ type: 'hello', nonce: b64(ne), ext_version: '0.1.0-test', ...(client ? { client } : {}) }));
     if (ch['type'] !== 'challenge') throw new Error(`session refused: ${JSON.stringify(ch)}`);
     const ng = raw(ch['nonce'], 32);
     if (!timingSafeEqual(raw(ch['proof'], 32), sessionProof(key, 'galamay link engine v2', this.port, ne, ng))) {
@@ -680,8 +680,17 @@ export class Extension {
     this.send({ type: 'assistant_done', tab, chat: `chat${String(tab)}`, turn, oversize: { chars, limit: 170_000 }, complete: true });
   }
 
-  async chatReady(tab: number): Promise<void> {
-    this.send({ type: 'chat_ready', tab, provider: 'chatgpt', chat: `chat${String(tab)}`, state: 'ready' });
+  /** A chat page is ready; `on` names its site and gives the title the page shows. */
+  async chatReady(tab: number, on?: { provider: string; name: string; title?: string }): Promise<void> {
+    this.send({
+      type: 'chat_ready',
+      tab,
+      provider: on?.provider ?? 'chatgpt',
+      chat: `chat${String(tab)}`,
+      state: 'ready',
+      ...(on ? { provider_name: on.name } : {}),
+      ...(on?.title === undefined ? {} : { title: on.title }),
+    });
     await this.expect('instructions', (x) => x['type'] === 'instructions' && x['tab'] === tab);
   }
 

@@ -1601,6 +1601,31 @@ describe('Processes', () => {
     expect(backend.setProcessLimit).toHaveBeenLastCalledWith('p1', null);
   });
 
+  it('says when a running process with a time limit stops, counting down', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'Date'] });
+    try {
+      const { app } = await started(snapshot({ processes: [proc({ limit_left_ms: 597_000 })] }));
+      const { target } = render(ProcessesScreen, { app });
+      click(target.querySelector('.row-btn') as Element);
+      await settle();
+      expect(byTestId(target, 'process-limit-left').textContent).toBe('stops in 9 min 57 s');
+      expect(byTestId(target, 'process-detail').textContent).not.toContain('stopped in');
+      vi.advanceTimersByTime(7000);
+      flushSync();
+      expect(byTestId(target, 'process-limit-left').textContent).toBe('stops in 9 min 50 s');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows no time left for a process that ended', async () => {
+    const { app } = await started(snapshot({ processes: [proc({ running: false, state: 'stopped at its time limit', exit_code: 1, limit_left_ms: 0 })] }));
+    const { target } = render(ProcessesScreen, { app });
+    click(target.querySelector('.row-btn') as Element);
+    await settle();
+    expect(target.querySelector('[data-testid="process-limit-left"]')).toBeNull();
+  });
+
   it('shows output with error lines marked, and opens the log', async () => {
     const { app, backend } = await started(snapshot({ processes: [proc()] }));
     backend.processOutput.mockResolvedValueOnce({ from: 1, to: 2, lines: ['1 o 0.1| ready', '2 e 0.3| warning: slow'], total: 2, gap: null });
@@ -1716,8 +1741,8 @@ describe('Tool servers', () => {
     call_secs: 120,
   };
 
-  async function screen(over: { config?: typeof local[]; status?: ReturnType<typeof serverStatus>[] } = {}) {
-    const { app, backend } = await started();
+  async function screen(over: { config?: typeof local[]; status?: ReturnType<typeof serverStatus>[]; windows?: boolean } = {}) {
+    const { app, backend } = await started(snapshot({ path_style: over.windows ? 'windows' : 'posix' }));
     backend.mcpConfig.mockResolvedValue({ servers: over.config ?? [local] });
     backend.mcpServers.mockResolvedValue(over.status ?? [serverStatus()]);
     const { target } = render(ServersScreen, { app });
@@ -1763,8 +1788,162 @@ describe('Tool servers', () => {
     expect(backend.setMcpConfig).toHaveBeenCalledWith({ servers: [{ ...local, tools: { search: { enabled: true, allow: true } } }] });
   });
 
+  it('offers what a server is as one choice of two, a program or an address', async () => {
+    const { target } = await screen({ config: [], status: [] });
+    click(byTestId(target, 'server-add'));
+    await settle();
+    const program = byTestId<HTMLInputElement>(target, 'server-kind-stdio');
+    const address = byTestId<HTMLInputElement>(target, 'server-kind-http');
+    expect([program.type, address.type]).toEqual(['radio', 'radio']);
+    expect(program.name).toBe(address.name);
+    expect(program.closest('fieldset')?.querySelector('legend')?.textContent).toBe('What it is');
+    expect(byTestId(target, 'server-form').querySelectorAll('input[type=checkbox]')).toHaveLength(0);
+    expect([program.checked, address.checked]).toEqual([true, false]);
+    click(address);
+    await settle();
+    expect([program.checked, address.checked]).toEqual([false, true]);
+  });
+
+  it('says a program must be a full path, with an example, when only a name is typed', async () => {
+    const BS = String.fromCharCode(92);
+    const { target, backend } = await screen({ config: [], status: [], windows: true });
+    click(byTestId(target, 'server-add'));
+    await settle();
+    const type = (id: string, v: string): void => {
+      const el = byTestId<HTMLInputElement>(target, id);
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    type('server-name', 'notes');
+    for (const name of ['node', 'tools/notes-server.exe', `${BS}notes-server.exe`]) {
+      type('server-program', name);
+      byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
+      await settle();
+      expect(byTestId(target, 'servers-error').textContent).toContain(
+        `The program must be given with its full path, such as C:${BS}Program Files${BS}nodejs${BS}node.exe. A name alone, such as node, is not looked up in PATH, so Galamay could not start it.`,
+      );
+    }
+    expect(target.querySelector('[data-testid="server-start-confirm"]')).toBeNull();
+    type('server-program', `C:${BS}Tools${BS}notes-server.exe`);
+    type('server-cwd', 'notes');
+    byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
+    await settle();
+    expect(byTestId(target, 'servers-error').textContent).toContain(`The folder it starts in must be given with its full path, such as C:${BS}Projects${BS}notes.`);
+    type('server-cwd', `${BS}${BS}files${BS}share${BS}notes`);
+    byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
+    await settle();
+    expect(byTestId(target, 'server-start-sentence')).toBeTruthy();
+    expect(backend.setMcpConfig).not.toHaveBeenCalled();
+  });
+
+  it('offers Find it for a name alone, shows the path found and fills it in only when it is accepted', async () => {
+    const BS = String.fromCharCode(92);
+    const FOUND = `C:${BS}Program Files${BS}nodejs${BS}node.exe`;
+    const { target, backend } = await screen({ config: [], status: [], windows: true });
+    backend.findProgram.mockResolvedValue(FOUND);
+    click(byTestId(target, 'server-add'));
+    await settle();
+    const type = (id: string, v: string): void => {
+      const el = byTestId<HTMLInputElement>(target, id);
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const program = (): string => byTestId<HTMLInputElement>(target, 'server-program').value;
+    // Nothing is offered for an empty field or for a path.
+    expect(target.querySelector('[data-testid="server-find"]')).toBeNull();
+    type('server-program', `C:${BS}Tools${BS}notes-server.exe`);
+    await settle();
+    expect(target.querySelector('[data-testid="server-find"]')).toBeNull();
+    type('server-name', 'notes');
+    type('server-program', ' node ');
+    await settle();
+    expect(byTestId(target, 'server-find').textContent).toContain('A name alone is not looked up when the server starts. Galamay can look for its full path now.');
+    click(byTestId(target, 'server-find-it'));
+    await settle();
+    expect(backend.findProgram).toHaveBeenCalledWith('node');
+    expect(byTestId(target, 'server-found').textContent.replace(/\s+/gu, ' ').trim()).toBe(`node was found here: ${FOUND}`);
+    expect(byTestId(target, 'server-find').textContent).toContain('Check that this is the program you mean. Nothing is saved until you choose Save.');
+    // Shown, not filled in, and not saved.
+    expect(program()).toBe(' node ');
+    expect(backend.setMcpConfig).not.toHaveBeenCalled();
+    expect(target.querySelector('[data-testid="server-start-confirm"]')).toBeNull();
+    click(byTestId(target, 'server-found-leave'));
+    await settle();
+    expect(program()).toBe(' node ');
+    expect(target.querySelector('[data-testid="server-found"]')).toBeNull();
+    click(byTestId(target, 'server-find-it'));
+    await settle();
+    click(byTestId(target, 'server-found-use'));
+    await settle();
+    expect(program()).toBe(FOUND);
+    expect(target.querySelector('[data-testid="server-find"]')).toBeNull();
+    expect(backend.setMcpConfig).not.toHaveBeenCalled();
+    // Saving still asks before a program is started.
+    byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
+    await settle();
+    expect(byTestId(target, 'server-start-sentence')).toBeTruthy();
+    expect(backend.setMcpConfig).not.toHaveBeenCalled();
+  });
+
+  it('says plainly when no program of that name was found, and drops an answer once the name changes', async () => {
+    const { target, backend } = await screen({ config: [], status: [], windows: true });
+    click(byTestId(target, 'server-add'));
+    await settle();
+    const type = (v: string): void => {
+      const el = byTestId<HTMLInputElement>(target, 'server-program');
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    type('notes-server');
+    await settle();
+    click(byTestId(target, 'server-find-it'));
+    await settle();
+    expect(byTestId(target, 'server-not-found').textContent.replace(/\s+/gu, ' ').trim()).toBe(
+      'No program named notes-server was found in the folders of PATH. Type its full path.',
+    );
+    expect(byTestId<HTMLInputElement>(target, 'server-program').value).toBe('notes-server');
+    // Only a name alone can be looked up: not a path, whichever way its slashes go.
+    for (const path of ['tools/notes-server', `tools${String.fromCharCode(92)}notes-server`, 'C:notes-server']) {
+      type(path);
+      await settle();
+      expect(target.querySelector('[data-testid="server-find"]')).toBeNull();
+    }
+    // The answer was for that name only.
+    type('notes-server2');
+    await settle();
+    expect(target.querySelector('[data-testid="server-not-found"]')).toBeNull();
+    expect(byTestId(target, 'server-find-it')).toBeTruthy();
+    // A look-up that fails says why, and can be tried again.
+    backend.findProgram.mockRejectedValueOnce({ code: 'engine_down', message: 'The engine is not running.' });
+    click(byTestId(target, 'server-find-it'));
+    await settle();
+    expect(byTestId(target, 'server-find-failed').textContent).toContain('The engine is not running.');
+    expect(byTestId<HTMLButtonElement>(target, 'server-find-it').disabled).toBe(false);
+    expect(backend.setMcpConfig).not.toHaveBeenCalled();
+  });
+
+  it('gives the example of a full path in the form of the system it runs on', async () => {
+    const { target } = await screen({ config: [], status: [] });
+    click(byTestId(target, 'server-add'));
+    await settle();
+    const type = (id: string, v: string): void => {
+      const el = byTestId<HTMLInputElement>(target, id);
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    type('server-name', 'notes');
+    type('server-program', 'C:/Tools/notes-server.exe');
+    byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
+    await settle();
+    expect(byTestId(target, 'servers-error').textContent).toContain('such as /usr/local/bin/node.');
+    type('server-program', '/opt/notes/server');
+    byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
+    await settle();
+    expect(byTestId(target, 'server-start-sentence')).toBeTruthy();
+  });
+
   it('asks before adding a program, saying it starts with your rights', async () => {
-    const { target, backend } = await screen({ config: [], status: [] });
+    const { target, backend } = await screen({ config: [], status: [], windows: true });
     click(byTestId(target, 'server-add'));
     await settle();
     const type = (id: string, v: string): void => {

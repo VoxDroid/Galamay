@@ -8,10 +8,13 @@ import { AppState } from '../../src/lib/state.svelte.ts';
 import type {
   ApprovalMode,
   CallPreview,
+  ChatLabel,
   HistoryRow,
   JournalEntry,
+  PairingDetails,
   PendingApproval,
   ProcessInfo,
+  TodoList,
   ProcessSettings,
   AttachmentSettings,
   McpConfig,
@@ -79,7 +82,42 @@ export const preview = (over: Partial<CallPreview> = {}): CallPreview => {
   return { ...rest, preview: given ?? token(rest) };
 };
 
-export const approval = (task: string, calls: CallPreview[]): PendingApproval => ({ task, tab: 1, calls });
+export const approval = (task: string, calls: CallPreview[], chat?: ChatLabel): PendingApproval => ({
+  task,
+  tab: 1,
+  calls,
+  ...(chat ? { chat } : {}),
+});
+
+/** A chat on a site, as the engine labels it. */
+export const chatLabel = (over: Partial<ChatLabel> = {}): ChatLabel => ({
+  chat: 'chat1',
+  site: 'grok',
+  site_name: 'Grok',
+  title: 'Fix the importer',
+  ...over,
+});
+
+/** What the engine knows of the paired extension. */
+export const pairingDetails = (over: Partial<PairingDetails> = {}): PairingDetails => ({
+  origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
+  name: null,
+  client: { browser: 'Chrome', browser_version: '131', platform: 'Windows' },
+  ext_version: '1.0.0',
+  paired_at: 1_765_180_800_000,
+  last_connected_at: 1_765_184_400_000,
+  ...over,
+});
+
+export const todoList = (over: Partial<TodoList> = {}): TodoList => ({
+  chat: chatLabel(),
+  items: [
+    { text: 'Read the importer', status: 'done' },
+    { text: 'Fix the date column', status: 'doing' },
+    { text: 'Run the tests', status: 'todo' },
+  ],
+  ...over,
+});
 
 export const row = (over: Partial<HistoryRow> = {}): HistoryRow => ({
   task: 't0000000000000001',
@@ -221,6 +259,8 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     startPairing: vi.fn(() => Promise.resolve({ code: '482913', expires_in_ms: 120_000, lifetime_ms: 120_000 })),
     cancelPairing: vi.fn(() => Promise.resolve(true)),
     unpair: vi.fn(() => Promise.resolve(true)),
+    renamePairing: vi.fn((name: string | null) => Promise.resolve(name)),
+    todoLists: vi.fn(() => Promise.resolve(snap.todo_lists ?? [])),
     pickFolder: vi.fn(() => Promise.resolve<string | null>(null)),
     addFolder: vi.fn((path: string, access: 'read' | 'read_write') =>
       Promise.resolve(scope({ path, access })),
@@ -234,6 +274,9 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
       Promise.resolve({ report: { task, restored: 1, failed: [] }, journal: [entry({ status: 'undone' })] }),
     ),
     stopTask: vi.fn(() => Promise.resolve()),
+    resumeTask: vi.fn(() => Promise.resolve()),
+    stopCall: vi.fn(() => Promise.resolve()),
+    findProgram: vi.fn(() => Promise.resolve<string | null>(null)),
     retryStart: vi.fn(() => Promise.resolve({ state: 'running' as const })),
     answerClose: vi.fn(() => Promise.resolve()),
     setCloseWindow: vi.fn(() => Promise.resolve()),

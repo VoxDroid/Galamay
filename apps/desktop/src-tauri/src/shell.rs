@@ -415,6 +415,11 @@ pub fn run() {
             commands::mcp_servers,
             commands::reconnect_mcp_server,
             commands::set_attachment_settings,
+            commands::rename_pairing,
+            commands::todo_lists,
+            commands::resume_task,
+            commands::stop_call,
+            commands::find_program,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

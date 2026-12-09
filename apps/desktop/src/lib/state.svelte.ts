@@ -31,6 +31,7 @@ import type {
   ScopeView,
   Snapshot,
   StatusView,
+  TodoList,
   UiEvent,
   UndoReport,
 } from './types.ts';
@@ -46,7 +47,7 @@ export type Screen =
   | 'settings'
   | 'about'
   | 'help';
-type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos';
 
 export interface Notice {
   id: number;
@@ -79,6 +80,8 @@ export class AppState {
   history = $state<HistoryRow[]>([]);
   /** The AI's processes: this run's, running first, then earlier runs'. */
   processes = $state<ProcessInfo[]>([]);
+  /** The AI's task list of each chat, the one written last first. */
+  todoLists = $state<TodoList[]>([]);
   /** The process settings, while the engine runs. */
   processSettings = $state<ProcessSettings | null>(null);
   /** Output lines so far, by process id, from the engine's output events. */
@@ -121,6 +124,12 @@ export class AppState {
    * forms in which a step's text names its paths.
    */
   cardPaths = $state<Record<string, string[]>>({});
+  /**
+   * The calls running now, by task, from the engine's card events: each with
+   * when it started, when Galamay stops waiting and the progress its server
+   * reported. A call leaves when its card says it is no longer running.
+   */
+  runningCalls = $state<Record<string, Card[]>>({});
   /** Journals of the tasks the user opened. */
   journals = $state<Record<string, JournalEntry[]>>({});
   journalErrors = $state<Record<string, string>>({});
@@ -143,12 +152,18 @@ export class AppState {
     approvals: 0,
     history: 0,
     processes: 0,
+    todos: 0,
   };
   // Bookkeeping below is never rendered, so it need not be reactive.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   private journalGen = new Map<string, number>();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   private stale = new Set<Slice>();
+  // The calls whose card events, and the tasks whose end, came since the last reload began.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  private callsSinceReload = new Set<string>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  private endedSinceReload = new Set<string>();
   private staleJournals = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -178,6 +193,39 @@ export class AppState {
     this.cardPaths = Object.fromEntries([...kept, ...fresh].slice(-MAX_CARD_PATHS_KEPT));
   }
 
+  private keepRunning(task: string, cards: readonly Card[]): void {
+    const changed = cards.filter((c) => c.status !== undefined);
+    if (changed.length === 0) return;
+    const ids = changed.map((c) => c.id);
+    for (const id of ids) this.callsSinceReload.add(id);
+    const next = [...(this.runningCalls[task] ?? []).filter((c) => !ids.includes(c.id)), ...changed.filter((c) => c.status === 'running')];
+    this.setRunning(task, next);
+  }
+
+  private setRunning(task: string, calls: Card[]): void {
+    const rest = Object.entries(this.runningCalls).filter(([t]) => t !== task);
+    this.runningCalls = Object.fromEntries(calls.length > 0 ? [...rest, [task, calls]] : rest);
+  }
+
+  /**
+   * Takes the running calls a snapshot lists. A call whose card event came
+   * while the snapshot was read stays as the event left it, and so does a
+   * task that ended meanwhile: the event is the newer word.
+   */
+  private takeRunning(listed: Record<string, Card[]>): void {
+    const tasks = [...Object.keys(listed), ...Object.keys(this.runningCalls).filter((t) => !(t in listed))];
+    const out: [string, Card[]][] = [];
+    for (const task of tasks) {
+      if (this.endedSinceReload.has(task)) continue;
+      const calls = [
+        ...(listed[task] ?? []).filter((c) => c.status === 'running' && !this.callsSinceReload.has(c.id)),
+        ...(this.runningCalls[task] ?? []).filter((c) => this.callsSinceReload.has(c.id)),
+      ];
+      if (calls.length > 0) out.push([task, calls]);
+    }
+    this.runningCalls = Object.fromEntries(out);
+  }
+
   /** Subscribes to events first, then loads everything. */
   async start(): Promise<void> {
     try {
@@ -192,9 +240,13 @@ export class AppState {
 
   /** Loads everything again. */
   async reload(): Promise<void> {
-    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes']);
+    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos']);
+    this.callsSinceReload.clear();
+    this.endedSinceReload.clear();
     const s = await this.backend.snapshot();
     this.applySnapshot(s, g);
+    // An app built before running calls were listed sends none: what the events gave stays.
+    if (s.running_calls) this.takeRunning(s.running_calls);
     this.ready = true;
     this.loadError = null;
     await this.refreshJournals();
@@ -226,6 +278,7 @@ export class AppState {
     if (g.approvals === this.gen.approvals) this.setApprovals(s.approvals);
     if (g.history === this.gen.history) this.history = s.history;
     if (g.processes === this.gen.processes) this.processes = s.processes;
+    if (g.todos === this.gen.todos) this.todoLists = s.todo_lists ?? [];
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     if (this.servers !== null) void this.loadServers();
@@ -316,6 +369,9 @@ export class AppState {
         }
         return;
       case 'resync':
+        // Card events were missed, so which calls still run is not known
+        // until the snapshot lists them again.
+        this.runningCalls = {};
         void this.reload().catch((err: unknown) => {
           this.loadError = AppFailure.from(err).message;
         });
@@ -362,13 +418,23 @@ export class AppState {
         if (e.cause === 'replaced') this.replacedHere = false;
         this.invalidate('status');
         return;
+      case 'activity':
+        this.history = this.history.map((h) => (h.task === e.task ? { ...h, activity: e.activity } : h));
+        return;
       case 'task':
-        this.invalidate('status', 'history', 'approvals');
+        if (e.state === 'done' || e.state === 'stopped' || e.state === 'failed') {
+          this.endedSinceReload.add(e.task);
+          this.setRunning(e.task, []);
+        }
+        // The event carries the chat's label; a new title also reaches the request waiting for it.
+        this.invalidate('status', 'history', 'approvals', 'todos');
         this.staleJournals = true;
         return;
       case 'cards':
         this.keepCardPaths(e.cards);
-        this.invalidate('history');
+        this.keepRunning(e.task, e.cards);
+        // The AI writes its task list with a call, and every call has a card.
+        this.invalidate('history', 'todos');
         this.staleJournals = true;
         return;
       case 'undo_report':
@@ -471,6 +537,9 @@ export class AppState {
         case 'processes':
           take(s, this.backend.processes(), (v) => (this.processes = v));
           break;
+        case 'todos':
+          take(s, this.backend.todoLists(), (v) => (this.todoLists = v));
+          break;
       }
     }
     if (journals) jobs.push(this.refreshJournals());
@@ -572,6 +641,23 @@ export class AppState {
     });
   }
 
+  /**
+   * Gives the pairing a name, or with null or a blank name takes the name
+   * away. The engine keeps it with the pairing; the status is read again
+   * either way, so a pairing that ended meanwhile shows as ended.
+   */
+  renamePairing(name: string | null): Promise<Result> {
+    return this.guarded('rename-pairing', async () => {
+      try {
+        const now = await this.backend.renamePairing(name);
+        this.gen.status += 1;
+        if (this.status?.paired) this.status = { ...this.status, paired: { ...this.status.paired, name: now } };
+      } finally {
+        this.invalidate('status');
+      }
+    });
+  }
+
   pickFolder(): Promise<{ path: string | null; error: AppFailure | null }> {
     return this.backend.pickFolder().then(
       (path) => ({ path, error: null }),
@@ -670,6 +756,35 @@ export class AppState {
       this.invalidate('history', 'status', 'approvals');
       await this.flush();
     });
+  }
+
+  /** Continue on a paused task: it goes on as after a message in the chat. */
+  resumeTask(task: string): Promise<Result> {
+    return this.guarded(`resume:${task}`, async () => {
+      try {
+        await this.backend.resumeTask(task);
+      } finally {
+        this.invalidate('history', 'status');
+        await this.flush();
+      }
+    });
+  }
+
+  /** Stops one running call of a tool server; the task goes on. */
+  /**
+   * Looks up a program typed by name alone. The path found, null when there
+   * is none, or the failure. The form shows it; nothing is filled in or saved.
+   */
+  async findProgram(name: string): Promise<{ ok: true; path: string | null } | { ok: false; error: AppFailure }> {
+    let path: string | null = null;
+    const r = await this.guarded('find-program', async () => {
+      path = await this.backend.findProgram(name);
+    });
+    return r.ok ? { ok: true, path } : r;
+  }
+
+  stopCall(task: string, callId: string): Promise<Result> {
+    return this.guarded(`stop-call:${task}:${callId}`, () => this.backend.stopCall(task, callId));
   }
 
   retryStart(): Promise<Result> {

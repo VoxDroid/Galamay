@@ -10,7 +10,7 @@ Four rules come out of that picture, and everything below follows from them:
 
 1. **Print, not glass.** Flat inks, a keyline, hard edges. No gradients, blur or glow. A print looks made by a hand and holds up at small sizes.
 2. **The taper means "acting".** Anything that acts on your computer (a tool card) carries a spine that tapers like an arm, from its root to its tip.
-3. **The sucker means "state".** Circles are reserved for suckers: status glyphs and the sucker dots of the icon set. A sucker either grips or it doesn't, so state is shown as a ring that fills, opens or closes.
+3. **The sucker means "state".** Circles are reserved for suckers: status glyphs, the sucker dots of the icon set, and a radio, the one choice of a group that is held. A sucker either grips or it doesn't, so state is shown as a ring that fills, opens or closes.
 4. **Every motion can run backwards.** Undo is to play the original animation in reverse (not built yet; see Motion). Nothing moves in a way that can't be taken back.
 
 ## App icon
@@ -171,7 +171,7 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 
 **Space** is a 4 px grid with one half step: `--gm-space-1` 2px, `--gm-space-2` 4px, `--gm-space-3` 8px, `--gm-space-4` 12px, `--gm-space-5` 16px, `--gm-space-6` 24px, `--gm-space-7` 32px, `--gm-space-8` 48px. Card padding is `--gm-space-4`, the gap between cards is `--gm-space-3`, and section gaps are `--gm-space-5`. Minimum hit target is `--gm-hit-min` (28px). Glyphs come in `--gm-icon-sm` 16px, `--gm-icon-md` 20px and `--gm-icon-lg` 24px.
 
-**Radius.** `--gm-radius-sm` 4px for chips, inputs and buttons. `--gm-radius-md` 10px for cards. `--gm-radius-lg` 16px for sheets (none is built yet); dialogs use `--gm-radius-md`. A card's top-left corner is `--gm-radius-root` 2px, because that is where the arm's spine is rooted, so cards are `border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md)`. No pill shapes: circles are kept for status glyphs.
+**Radius.** `--gm-radius-sm` 4px for chips, inputs and buttons. `--gm-radius-md` 10px for cards. `--gm-radius-lg` 16px for sheets (none is built yet); dialogs use `--gm-radius-md`. A card's top-left corner is `--gm-radius-root` 2px, because that is where the arm's spine is rooted, so cards are `border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md)`. No pill shapes: circles are kept for status glyphs and for a radio, the choice of one ("Check boxes and choices").
 
 **Borders.** `--gm-border-hair` (1px) in `--gm-line` divides rows. Controls are outlined in `--gm-line-strong`. The ink keyline, `--gm-border-key` (1.5px) in `--gm-keyline`, is used only for keyboard focus (offset by `--gm-focus-offset`) and for the edge of raised panels (see Elevation). It is the same keyline that outlines the icon.
 
@@ -353,10 +353,11 @@ A text field for a path is set in Mono; a field for words (the History filter) i
 
 ### Check boxes and choices
 
-- Square, never round and never pre-filled in madder: `--gm-radius-sm`, a 1.5px `--gm-line-strong` border on `--gm-surface`. Checked, the box fills with `--gm-text`.
-- The tick is the drawn `approve` glyph at 16 px (`approve-16.svg`), used as a mask in the ground colour `--gm-bg`, so it is carved out of the ink in both themes.
-- A chosen radio shows an 8px square with a 1px radius in `--gm-bg`.
-- Disabled, the box loses its fill and its border turns dashed.
+- The shape says how many can be chosen. A check box, where several can be ticked, is a square with `--gm-radius-sm`. A radio, where one of a group is chosen, is round, so a choice of one is never mistaken for a list to tick.
+- Both have a 1.5px `--gm-line-strong` border on `--gm-surface` and are never pre-filled in madder. Chosen, the box or the ring fills with `--gm-text`.
+- The tick of a check box is the drawn `approve` glyph at 16 px (`approve-16.svg`), used as a mask in the ground colour `--gm-bg`, so it is carved out of the ink in both themes.
+- A chosen radio shows a round 8px dot in `--gm-bg`: a ring that fills, like a sucker that grips.
+- Disabled, either loses its fill and its border turns dashed.
 - Sizes, the same in the desktop app and the extension: a check box is 20px, so the 16 px tick has room, centred on the first line of a small label (18px); a radio is 18px.
 
 ### Icons
@@ -422,7 +423,7 @@ Look at the result at 16, 20 and 24 px on both grounds before using it. Do not h
 - Purple-to-blue gradients, glassmorphism, blur, glow, or soft drop shadows.
 - Sparkles, stars, magic wands, robots, brains, neural-net nodes or chat bubbles to mean "AI". The product is the hands, not the mind.
 - The mark on a rounded-square tile, or as a letter in a shape.
-- Pills, toggles shaped like pills, or circles used as decoration. A circle in the UI is a sucker, a status glyph or part of a glyph.
+- Pills, toggles shaped like pills, or circles used as decoration. A circle in the UI is a sucker, a status glyph, part of a glyph or a radio.
 - Spinners, skeleton shimmer, typing dots or confetti. Running is the spine wave, and success is the chip turning `done`.
 - Colour as the only signal for a status or a diff line.
 - Madder on anything that doesn't change files (the escapes of hidden characters and the selection tint are the only exceptions, see Colour), and blue on anything that isn't a block.

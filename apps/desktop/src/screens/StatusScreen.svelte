@@ -1,13 +1,19 @@
 <script lang="ts">
   // Is the browser connected, on which port, is it paired, and what to do
-  // next if not.
+  // next if not. Tasks that run now are listed under the chat each came
+  // from, with the task list the AI keeps for that chat, so two chats on two
+  // sites working at once stay apart.
   import type { AppState, Screen } from '../lib/state.svelte.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Chip from '../lib/components/Chip.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { TASK_LOOK, plural } from '../lib/text.ts';
+  import ChatName from '../lib/components/ChatName.svelte';
+  import TodoListView from '../lib/components/TodoListView.svelte';
+  import LiveLine from '../lib/components/LiveLine.svelte';
+  import { groupByChat, todoListFor } from '../lib/chat.ts';
+  import { TASK_LOOK, browserText, plural } from '../lib/text.ts';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
 
@@ -16,6 +22,9 @@
   const connected = $derived(s?.connected === true);
   const folders = $derived(app.scopes.length);
   const live = $derived(app.history.filter((h) => h.live));
+  const liveChats = $derived(groupByChat(live));
+  const pairedName = $derived(s?.paired?.name ?? null);
+  const pairedBrowser = $derived(browserText(s?.paired?.client));
 
   const headline = $derived.by(() => {
     if (app.engine.state !== 'running' || !s) return 'Galamay is starting.';
@@ -112,7 +121,14 @@
         <dt class="muted">Pairing</dt>
         <dd>
           {#if s.paired_origin}
-            <span>Paired with the extension</span>
+            {#if pairedName}
+              <span data-testid="status-paired-with">Paired with <span class="strong"><SafeText value={pairedName} max={60} oneLine /></span></span>
+              {#if pairedBrowser}<span class="muted sm">{pairedBrowser}</span>{/if}
+            {:else if pairedBrowser}
+              <span data-testid="status-paired-with">Paired with the extension in {pairedBrowser}</span>
+            {:else}
+              <span data-testid="status-paired-with">Paired with the extension</span>
+            {/if}
             <span class="mono untrusted-path faint id">{extensionId(s.paired_origin)}</span>
           {:else}
             <span>Not paired</span>
@@ -140,26 +156,39 @@
   {#if live.length > 0}
     <h2 class="display d1 sub">Running now</h2>
     {#if stopError}<Alert kind="failed" text={stopError} ondismiss={() => (stopError = null)} />{/if}
-    <ul class="live">
-      {#each live as t (t.task)}
-        <li class="card" data-palette={TASK_LOOK[t.state].palette}>
-          <div class="live-row">
-            <p class="goal">
-              {#if t.goal}<SafeText value={t.goal} max={160} oneLine />{:else}<span class="muted">No request was recorded</span>{/if}
-            </p>
-            <Chip look={TASK_LOOK[t.state]} />
-          </div>
-          <div class="live-actions">
-            <button
-              type="button"
-              class="btn btn-outline"
-              disabled={app.busy.has(`stop:${t.task}`)}
-              onclick={async () => {
-                const r = await app.stopTask(t.task);
-                stopError = r.ok ? null : r.error.message;
-              }}><Glyph name="stop" size={16} /> Stop this task</button
-            >
-          </div>
+    {#if liveChats.length > 1}
+      <p class="muted sm" data-testid="live-chats-count">{liveChats.length} chats are working at the same time. Each is listed with its own tasks.</p>
+    {/if}
+    <ul class="chats">
+      {#each liveChats as g (g.key)}
+        {@const todo = todoListFor(app.todoLists, g.chat)}
+        <li class="chat-group" data-testid="live-chat">
+          <h3 class="chat-head"><ChatName chat={g.chat} tab={g.tab} /></h3>
+          <ul class="live">
+            {#each g.rows as t (t.task)}
+              <li class="card" data-testid="live-task" data-palette={TASK_LOOK[t.state].palette}>
+                <div class="live-row">
+                  <p class="goal">
+                    {#if t.goal}<SafeText value={t.goal} max={160} oneLine />{:else}<span class="muted">No request was recorded</span>{/if}
+                  </p>
+                  <Chip look={TASK_LOOK[t.state]} />
+                </div>
+                <LiveLine {app} row={t} />
+                <div class="live-actions">
+                  <button
+                    type="button"
+                    class="btn btn-outline"
+                    disabled={app.busy.has(`stop:${t.task}`)}
+                    onclick={async () => {
+                      const r = await app.stopTask(t.task);
+                      stopError = r.ok ? null : r.error.message;
+                    }}><Glyph name="stop" size={16} /> Stop this task</button
+                  >
+                </div>
+              </li>
+            {/each}
+          </ul>
+          {#if todo}<TodoListView list={todo} />{/if}
         </li>
       {/each}
     </ul>
@@ -261,11 +290,39 @@
     margin-top: var(--gm-space-5);
   }
 
+  .chats {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--gm-space-5);
+  }
+
+  .chat-group {
+    display: grid;
+    gap: var(--gm-space-3);
+    padding-top: var(--gm-space-3);
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+    min-width: 0;
+  }
+
+  .chat-head {
+    margin: 0;
+    font-size: var(--gm-size-md);
+    font-weight: var(--gm-weight-regular);
+    min-width: 0;
+  }
+
   .live,
   .notices {
     list-style: none;
     margin: 0;
     padding: 0;
+    display: grid;
+    gap: var(--gm-space-3);
+  }
+
+  .live > li {
     display: grid;
     gap: var(--gm-space-3);
   }
@@ -279,10 +336,6 @@
 
   .goal {
     min-width: 0;
-  }
-
-  .live-actions {
-    margin-top: var(--gm-space-3);
   }
 
   .notices li {

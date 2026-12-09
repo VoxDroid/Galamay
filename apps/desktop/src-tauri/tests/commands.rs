@@ -1363,3 +1363,234 @@ async fn a_process_is_named_by_a_short_id_and_its_log_must_be_the_engines() {
         Err(AppError::Refused(_))
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pairing_says_when_it_paired_and_takes_a_name_from_the_user() {
+    let mut env = Env::new().await;
+    assert!(env.core.status().await.unwrap().paired.is_none());
+    assert!(matches!(
+        env.core.rename_pairing(Some("Work laptop")).await,
+        Err(AppError::Changed(_))
+    ));
+    let c = env.session().await;
+    let paired = env.core.status().await.unwrap().paired.unwrap();
+    assert_eq!(paired.origin, ORIGIN);
+    assert_eq!(paired.name, None);
+    assert!(paired.paired_at > 0);
+    assert!(paired.last_connected_at.is_some());
+    assert_eq!(paired.ext_version.as_deref(), Some("1.2.3"));
+
+    assert_eq!(
+        env.core
+            .rename_pairing(Some("  Work laptop  "))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Work laptop")
+    );
+    let named = env.core.status().await.unwrap().paired.unwrap();
+    assert_eq!(named.name.as_deref(), Some("Work laptop"));
+    assert!(matches!(
+        env.core.rename_pairing(Some(&"a".repeat(41))).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert_eq!(
+        env.core
+            .status()
+            .await
+            .unwrap()
+            .paired
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Work laptop"),
+        "a refused name changes nothing"
+    );
+    assert_eq!(env.core.rename_pairing(Some(" ")).await.unwrap(), None);
+    assert_eq!(env.core.status().await.unwrap().paired.unwrap().name, None);
+    c.close().await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_approvals_and_task_lists_carry_the_site_and_title_of_their_chat() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.session().await;
+    c.chat_ready_on(1, "grok", "Grok", "Fix the importer").await;
+    c.chat_ready_on(2, "gemini", "Gemini", "Plan the release")
+        .await;
+    c.user(1, "Write the notes").await;
+    c.user(2, "List the steps").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("notes.txt"), "content": "x"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let waiting = env.core.approvals().await.unwrap();
+    let p = waiting.iter().find(|p| p.task == task).unwrap();
+    assert_eq!(p.chat.site_name.as_deref(), Some("Grok"));
+    assert_eq!(p.chat.title.as_deref(), Some("Fix the importer"));
+
+    c.calls(
+        2,
+        1,
+        json!([{"id": "w", "tool": "todo.write", "args": {"items": [
+            {"text": "Tag the build", "status": "done"},
+            {"text": "Write the notes", "status": "doing"},
+            {"text": "Publish", "status": "todo"}
+        ]}}]),
+    )
+    .await;
+    until(async || !env.core.todo_lists().await.unwrap().is_empty()).await;
+    let lists = env.core.todo_lists().await.unwrap();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].chat.chat, "chat2");
+    assert_eq!(lists[0].chat.site_name.as_deref(), Some("Gemini"));
+    let items: Vec<(&str, &str)> = lists[0]
+        .items
+        .iter()
+        .map(|i| (i.text.as_str(), i.status.as_str()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("Tag the build", "done"),
+            ("Write the notes", "doing"),
+            ("Publish", "todo")
+        ]
+    );
+    assert_eq!(env.core.snapshot().await.todo_lists, lists);
+
+    let history = env.core.history().await.unwrap();
+    let grok = history.iter().find(|h| h.task == task).unwrap();
+    let label = grok.chat.as_ref().unwrap();
+    assert_eq!(label.chat, "chat1");
+    assert_eq!(label.site.as_deref(), Some("grok"));
+    assert_eq!(label.site_name.as_deref(), Some("Grok"));
+    assert_eq!(label.title.as_deref(), Some("Fix the importer"));
+    assert_eq!(grok.tab, Some(1));
+    let gemini = history
+        .iter()
+        .find(|h| h.goal.as_deref() == Some("List the steps"))
+        .unwrap();
+    assert_eq!(
+        gemini.chat.as_ref().unwrap().site_name.as_deref(),
+        Some("Gemini")
+    );
+    c.close().await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_task_says_what_galamay_is_doing_and_a_new_chat_title_reaches_its_waiting_request() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.session().await;
+    c.chat_ready_on(1, "grok", "Grok", "New chat").await;
+    c.user(1, "Write the notes").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("notes.txt"), "content": "x"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    let history = env.core.history().await.unwrap();
+    let row = history.iter().find(|h| h.task == task).unwrap();
+    let activity = row.activity.as_ref().unwrap();
+    assert_eq!(activity.kind, galamay_engine::ActivityKind::WaitingApproval);
+    assert!(!activity.text.trim().is_empty());
+
+    // The page names the chat after its first message, while the request waits.
+    c.send(json!({"type": "chat_title", "tab": 1, "chat": "chat1", "title": "Fix the importer"}))
+        .await;
+    env.engine_event(|e| {
+        matches!(e, EngineEvent::Task { chat, .. } if chat.title.as_deref() == Some("Fix the importer"))
+    })
+    .await;
+    let waiting = env.core.approvals().await.unwrap();
+    let p = waiting.iter().find(|p| p.task == task).unwrap();
+    assert_eq!(p.chat.title.as_deref(), Some("Fix the importer"));
+    assert_eq!(p.calls.len(), 1, "the request itself is unchanged");
+    c.close().await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continue_and_stopping_a_call_are_refused_in_plain_words_when_there_is_nothing_to_do() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Write the notes").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("notes.txt"), "content": "x"}}]),
+    )
+    .await;
+    let task = env.pending_task().await;
+    match env.core.resume_task(&task).await {
+        Err(AppError::Changed(m)) => assert_eq!(
+            m,
+            "This task is not paused any more, so there is nothing to continue."
+        ),
+        other => panic!("{other:?}"),
+    }
+    match env.core.stop_call(&task, "c1").await {
+        Err(AppError::Changed(m)) => assert_eq!(
+            m,
+            "This call is no longer running, so there is nothing to stop."
+        ),
+        other => panic!("{other:?}"),
+    }
+    for bad in ["", "t1; x", "../t"] {
+        assert!(matches!(
+            env.core.resume_task(bad).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert!(matches!(
+            env.core.stop_call(bad, "c1").await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        env.core.stop_call(&task, "<b>").await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        env.core.resume_task("t0000000000000000").await,
+        Err(AppError::Invalid(_))
+    ));
+    c.close().await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_is_found_by_name_alone_and_nothing_else_is_looked_up() {
+    let env = Env::new().await;
+    // Present on every Windows system, in a folder of PATH.
+    #[cfg(windows)]
+    {
+        let found = env.core.find_program("cmd").await.unwrap().unwrap();
+        assert!(found.to_lowercase().ends_with("cmd.exe"), "{found}");
+        assert!(std::path::Path::new(&found).is_absolute(), "{found}");
+    }
+    assert_eq!(
+        env.core
+            .find_program("galamay-no-such-program-here")
+            .await
+            .unwrap(),
+        None
+    );
+    for bad in ["", "tools/node", "..\\node", "C:node"] {
+        assert!(matches!(
+            env.core.find_program(bad).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    assert!(env.core.mcp_config().await.unwrap().servers.is_empty());
+    assert!(env.core.snapshot().await.running_calls.is_empty());
+    env.stop().await;
+}

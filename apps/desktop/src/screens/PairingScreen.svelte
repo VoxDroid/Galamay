@@ -1,6 +1,9 @@
 <script lang="ts">
   // Start pairing, show the six-digit code large with the time left, cancel;
-  // unpair with a confirmation.
+  // unpair with a confirmation. While paired: which browser it is, the
+  // extension's version, when it paired and last connected, and a name the
+  // user can give the pairing. The browser's words come from the extension,
+  // so they are shown as text only.
   import type { AppState } from '../lib/state.svelte.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
@@ -8,13 +11,62 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { codeGroups, countdown, pairingClosedText } from '../lib/text.ts';
+  import { browserText, charCount, codeGroups, countdown, pairingClosedText, whenMs } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
 
   const s = $derived(app.status);
   const pairing = $derived(s?.pairing ?? null);
   const paired = $derived(s?.paired_origin ?? null);
+  const details = $derived(s?.paired ?? null);
+  const pairingName = $derived(details?.name ?? null);
+  const browser = $derived(browserText(details?.client));
+  const extVersion = $derived(details?.ext_version ?? s?.ext_version ?? null);
+
+  /** Most characters of a pairing's name, as the engine allows. */
+  const NAME_MAX = 40;
+  let renaming = $state(false);
+  let nameDraft = $state('');
+  let nameError = $state<string | null>(null);
+  let nameInput = $state<HTMLInputElement | null>(null);
+  let renameButton = $state<HTMLButtonElement | null>(null);
+  const nameBusy = $derived(app.busy.has('rename-pairing'));
+
+  function startRename(): void {
+    nameDraft = pairingName ?? '';
+    nameError = null;
+    renaming = true;
+    refocus(() => nameInput);
+  }
+
+  function cancelRename(): void {
+    renaming = false;
+    nameError = null;
+    refocus(() => renameButton);
+  }
+
+  async function saveName(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    const name = nameDraft.trim();
+    if (charCount(name) > NAME_MAX) {
+      nameError = `A name can have at most ${String(NAME_MAX)} characters; this one has ${String(charCount(name))}.`;
+      return;
+    }
+    const r = await app.renamePairing(name === '' ? null : name);
+    if (r.ok) {
+      renaming = false;
+      nameError = null;
+      refocus(() => renameButton);
+    } else if (r.error.code !== 'busy') {
+      nameError = r.error.message;
+    }
+  }
+
+  async function clearName(): Promise<void> {
+    const r = await app.renamePairing(null);
+    nameError = r.ok || r.error.code === 'busy' ? null : r.error.message;
+    refocus(() => renameButton);
+  }
 
   let now = $state(performance.now());
   let error = $state<string | null>(null);
@@ -105,6 +157,68 @@
         {s.connected ? 'It is connected right now.' : 'It is not connected right now. It connects by itself while the browser is open.'}
       </p>
     </div>
+    <dl class="facts" data-testid="pairing-facts">
+      <div>
+        <dt class="muted">Name</dt>
+        <dd data-testid="pairing-name">
+          {#if renaming}
+            <form class="rename" novalidate onsubmit={saveName}>
+              <label class="sm" for="pairing-name-input">A name for this pairing, at most {NAME_MAX} characters, such as Work laptop</label>
+              <input
+                id="pairing-name-input"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                data-testid="pairing-name-input"
+                bind:this={nameInput}
+                bind:value={nameDraft}
+              />
+              <span class="rename-actions">
+                <button type="submit" class="btn btn-ink" data-testid="pairing-name-save" disabled={nameBusy}>Save name</button>
+                <button type="button" class="btn btn-outline" data-testid="pairing-name-cancel" disabled={nameBusy} onclick={cancelRename}>Cancel</button>
+              </span>
+            </form>
+          {:else}
+            {#if pairingName}
+              <span class="strong" data-testid="pairing-name-value"><SafeText value={pairingName} max={60} oneLine /></span>
+            {:else}
+              <span class="muted" data-testid="pairing-name-value">No name given</span>
+            {/if}
+            <button type="button" class="text-btn sm" data-testid="pairing-rename" bind:this={renameButton} disabled={nameBusy} onclick={startRename}
+              >{pairingName ? 'Rename' : 'Give it a name'}</button
+            >
+            {#if pairingName}
+              <button type="button" class="text-btn sm" data-testid="pairing-name-clear" disabled={nameBusy} onclick={() => void clearName()}>Clear name</button>
+            {/if}
+          {/if}
+          {#if nameError}<Alert kind="failed" text={nameError} ondismiss={() => (nameError = null)} testid="pairing-name-error" />{/if}
+        </dd>
+      </div>
+      <div>
+        <dt class="muted">Browser</dt>
+        <dd data-testid="pairing-browser">
+          {#if browser}{browser}{:else}<span class="muted">The extension has not said which browser it runs in.</span>{/if}
+        </dd>
+      </div>
+      <div>
+        <dt class="muted">Extension version</dt>
+        <dd data-testid="pairing-ext-version">
+          {#if extVersion}<SafeText value={extVersion} max={40} oneLine />{:else}<span class="muted">Not known until it connects</span>{/if}
+        </dd>
+      </div>
+      <div>
+        <dt class="muted">Paired</dt>
+        <dd data-testid="pairing-paired-at">
+          {#if details && details.paired_at > 0}{whenMs(details.paired_at)}{:else}<span class="muted">Not recorded: it paired before Galamay kept the time</span>{/if}
+        </dd>
+      </div>
+      <div>
+        <dt class="muted">Last connected</dt>
+        <dd data-testid="pairing-last-connected">
+          {#if details?.last_connected_at}{whenMs(details.last_connected_at)}{:else}<span class="muted">Not since it paired</span>{/if}
+        </dd>
+      </div>
+    </dl>
     {#if confirmUnpair}
       <Confirm
         question="Unpair this browser?"
@@ -218,6 +332,49 @@
     display: grid;
     gap: var(--gm-space-3);
     max-width: 640px;
+  }
+
+  .facts {
+    margin: 0;
+    display: grid;
+    max-width: 640px;
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .facts > div {
+    display: grid;
+    grid-template-columns: 160px minmax(0, 1fr);
+    gap: var(--gm-space-4);
+    padding: var(--gm-space-3) 0;
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  dt {
+    margin: 0;
+  }
+
+  dd {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--gm-space-3);
+    row-gap: var(--gm-space-2);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .rename {
+    display: grid;
+    gap: var(--gm-space-2);
+    width: 100%;
+    max-width: 420px;
+  }
+
+  .rename-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-3);
   }
 
   .paired {

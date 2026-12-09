@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use galamay_engine::{
     Access, ApprovalMode, AttachmentSettings, JournalEntry, McpConfig, OutputPage, PendingApproval,
-    ProcessInfo, ProcessSettings, ScopeRemoval, ServerStatus,
+    ProcessInfo, ProcessSettings, ScopeRemoval, ServerStatus, TodoList,
 };
 use serde::Deserialize;
 use tauri::ipc::Channel;
@@ -125,6 +125,22 @@ pub async fn unpair(core: Core<'_>) -> Result<bool, AppError> {
     core.unpair().await
 }
 
+/// Gives the pairing a name the user chose, or with no name takes it away.
+/// Returns the name now in force.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn rename_pairing(
+    core: Core<'_>,
+    name: Option<String>,
+) -> Result<Option<String>, AppError> {
+    core.rename_pairing(name.as_deref()).await
+}
+
+/// The AI's task list of each chat.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn todo_lists(core: Core<'_>) -> Result<Vec<TodoList>, AppError> {
+    core.todo_lists().await
+}
+
 /// Opens the system folder picker. Returns the chosen folder, or nothing if
 /// the user cancelled. It grants nothing: the window asks how much access
 /// to give and then calls [`add_folder`].
@@ -210,6 +226,25 @@ pub async fn undo(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn stop_task(core: Core<'_>, task: String) -> Result<(), AppError> {
     core.stop_task(&task).await
+}
+
+/// Where a program typed by name alone is, for the Tool servers form. The
+/// window shows the path for the user to accept; nothing is saved here.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn find_program(core: Core<'_>, name: String) -> Result<Option<String>, AppError> {
+    core.find_program(&name).await
+}
+
+/// Continue on a paused task.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn resume_task(core: Core<'_>, task: String) -> Result<(), AppError> {
+    core.resume_task(&task).await
+}
+
+/// Stops one running call of a tool server; the task goes on.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_call(core: Core<'_>, task: String, call_id: String) -> Result<(), AppError> {
+    core.stop_call(&task, &call_id).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

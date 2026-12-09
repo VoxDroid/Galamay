@@ -1439,6 +1439,26 @@ describe('Commands, processes, About and Help', () => {
     await untilText(b, 'step-no-undo', 'Cannot be undone');
   });
 
+  it('still counts the time of a call that was running when the window loaded again', async () => {
+    await chat(5, 'Wait for the build');
+    ext.calls(5, 1, [
+      { id: 'w1', tool: 'proc.run', args: { program: NODE, args: ['-e', 'setTimeout(()=>{},9000)'], cwd: fwd(dirs.root), wait_secs: 60 } },
+    ]);
+    await tab(b, 'approvals');
+    await answer(b, await groupFor(b, 'Wait for the build'), 'w1', 'allow');
+    await tab(b, 'status');
+    await byTestId(b, 'live-elapsed');
+    // The window starts over: no card event tells it of the call, the snapshot does.
+    await b.refresh();
+    await tab(b, 'status');
+    const call = await byTestId(b, 'live-call');
+    expect(await call.getAttribute('data-call')).toBe('w1');
+    expect(await textOf(b, 'live-elapsed')).toMatch(/^running for \d/u);
+    await ext.deliverNext(5);
+    await until('the call to end', async () => !(await b.$('[data-testid="live-call"]').isExisting()));
+    ext.send({ type: 'assistant_done', tab: 5, chat: 'chat5', turn: 2, text: 'Done.', complete: true });
+  });
+
   it('turns commands off at once when nothing runs there', async () => {
     await tab(b, 'folders');
     await clickTestId(b, 'commands-switch');
@@ -1533,6 +1553,13 @@ describe('Tool servers and attachments', () => {
     dirs.cleanup();
   });
 
+  /** Opens an empty form for a new server, whatever an earlier test left open. */
+  async function openServerForm(): Promise<void> {
+    const cancel = await b.$('[data-testid="server-cancel"]');
+    if (await cancel.isExisting()) await cancel.click();
+    await clickTestId(b, 'server-add');
+  }
+
   it('adds a program as a tool server only after saying it starts with your rights, then connects', async () => {
     await tab(b, 'servers');
     await byTestId(b, 'servers-empty');
@@ -1581,9 +1608,40 @@ describe('Tool servers and attachments', () => {
     expect(await ext.deliverNext(1)).toContain('echo: hello there');
   });
 
+  it('finds a program typed by name alone, shows where it is and fills it in only when accepted', async () => {
+    await tab(b, 'servers');
+    await openServerForm();
+    await fill('server-name', 'found');
+    // Not a name of any program: said plainly, and the field stays as typed.
+    await fill('server-program', 'galamay-no-such-program-here');
+    await clickTestId(b, 'server-find-it');
+    expect(await textOf(b, 'server-not-found')).toBe(
+      'No program named galamay-no-such-program-here was found in the folders of PATH. Type its full path.',
+    );
+    expect(await (await byTestId(b, 'server-program')).getValue()).toBe('galamay-no-such-program-here');
+    // The command prompt is part of Windows, so where it is says nothing about who runs the test.
+    await fill('server-program', 'cmd');
+    await clickTestId(b, 'server-find-it');
+    const found = (await textOf(b, 'server-found')).replace(/\s+/gu, ' ');
+    expect(found).toMatch(/^cmd was found here: [A-Z]:.*cmd\.exe$/iu);
+    expect(await (await byTestId(b, 'server-program')).getValue()).toBe('cmd');
+    expect(await b.$('[data-testid="server-start-sentence"]').isExisting()).toBe(false);
+    await (await byTestId(b, 'server-program')).scrollIntoView({ block: 'center' });
+    await shots(b, '39b-servers-program-found');
+    await clickTestId(b, 'server-found-use');
+    const filled = await (await byTestId(b, 'server-program')).getValue();
+    // The whole path is in the field; on screen a long path may be shown shortened.
+    expect(filled).toMatch(/^[A-Z]:.*cmd\.exe$/iu);
+    expect(filled).not.toBe('cmd');
+    expect(await b.$('[data-testid="server-find"]').isExisting()).toBe(false);
+    // Nothing was saved: no server of that name is listed.
+    await clickTestId(b, 'server-cancel');
+    expect(await b.$('[data-testid="server-row"][data-name="found"]').isExisting()).toBe(false);
+  });
+
   it('shows a server that cannot start as failed, with its reason and Try again', async () => {
     await tab(b, 'servers');
-    await clickTestId(b, 'server-add');
+    await openServerForm();
     await fill('server-name', 'missing');
     await fill('server-program', `${fwd(dirs.root)}/no-such-server.exe`);
     await clickTestId(b, 'server-save');
@@ -1613,5 +1671,219 @@ describe('Tool servers and attachments', () => {
     await (await byTestId(b, 'attachment-settings')).scrollIntoView({ block: 'start' });
     await shots(b, '41-settings-attachments');
     await clickTestId(b, 'long-results-as-file');
+  });
+});
+
+describe('Chats on several sites, the paired browser and the task list', () => {
+  const dirs = tempDirs();
+  let app: App;
+  let b: Browser;
+  let ext: Extension;
+  let port = 0;
+  const at = (rel: string): string => `${fwd(dirs.root)}/${rel}`;
+  const GROK = { provider: 'grok', name: 'Grok', title: 'Fix the importer' };
+  const GEMINI = { provider: 'gemini', name: 'Gemini', title: 'Plan the release' };
+
+  beforeAll(async () => {
+    app = await launch(dirs.data);
+    b = app.browser;
+    port = await enginePort(b);
+    await tab(b, 'pairing');
+    await clickTestId(b, 'start-pairing');
+    const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
+    const pairing = await Extension.connect(port);
+    const linkKey = await pairing.pairExchange(code);
+    await pairing.hello(linkKey);
+    await pairing.close();
+    ext = await Extension.connect(port);
+    await ext.hello(linkKey, { browser: 'Chrome', browser_version: '131', platform: 'Windows' });
+    await byTestId(b, 'paired');
+    await tab(b, 'folders');
+    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
+    await clickTestId(b, 'typed-next');
+    await b.$('input[value="read_write"]').click();
+    await clickTestId(b, 'grant');
+    await byTestId(b, 'folder-row');
+  });
+
+  afterAll(async () => {
+    await ext.close().catch(() => undefined);
+    await app.close();
+    dirs.cleanup();
+  });
+
+  it('shows which browser is paired and since when, and takes, shows and clears a name for it', async () => {
+    await tab(b, 'pairing');
+    await untilText(b, 'pairing-browser', 'Chrome 131 on Windows');
+    expect(await textOf(b, 'pairing-ext-version')).toBe('0.1.0-test');
+    expect(await textOf(b, 'pairing-paired-at')).toMatch(/^(Today|Yesterday) /);
+    expect(await textOf(b, 'pairing-last-connected')).toMatch(/^(Today|Yesterday) /);
+    expect(await textOf(b, 'pairing-name-value')).toBe('No name given');
+
+    await clickTestId(b, 'pairing-rename');
+    await (await byTestId(b, 'pairing-name-input')).setValue('a'.repeat(41));
+    await clickTestId(b, 'pairing-name-save');
+    expect(await textOf(b, 'pairing-name-error')).toContain('A name can have at most 40 characters; this one has 41.');
+    await (await byTestId(b, 'pairing-name-input')).click();
+    await b.keys(['Control', 'a']);
+    await b.keys('Backspace');
+    await (await byTestId(b, 'pairing-name-input')).setValue('Work laptop');
+    await clickTestId(b, 'pairing-name-save');
+    await untilText(b, 'pairing-name-value', 'Work laptop');
+    await shots(b, '42-pairing-details');
+
+    // The name is the engine's: it is in the pairing record, and Status reads it from there.
+    await tab(b, 'status');
+    await untilText(b, 'status-paired-with', 'Paired with Work laptop');
+    await tab(b, 'pairing');
+    await clickTestId(b, 'pairing-name-clear');
+    await untilText(b, 'pairing-name-value', 'No name given');
+    await tab(b, 'status');
+    await untilText(b, 'status-paired-with', 'Paired with the extension in Chrome 131 on Windows');
+  });
+
+  it("keeps two chats on two sites apart on Status, each with its task and its AI's task list", async () => {
+    await ext.chatReady(1, GROK);
+    ext.user(1, 'Fix the date column');
+    ext.calls(1, 1, [
+      {
+        id: 'w1',
+        tool: 'todo.write',
+        args: {
+          items: [
+            { text: 'Read the importer', status: 'done' },
+            { text: 'Fix the date column', status: 'doing' },
+            { text: 'Run the tests', status: 'todo' },
+          ],
+        },
+      },
+    ]);
+    await ext.deliverNext(1);
+    ext.calls(1, 2, [{ id: 'c1', tool: 'fs.write', args: { path: at('importer.txt'), content: 'fixed' } }]);
+    await ext.chatReady(2, GEMINI);
+    ext.user(2, 'Write the release notes');
+    ext.calls(2, 1, [{ id: 'c2', tool: 'fs.write', args: { path: at('release-notes.txt'), content: 'notes' } }]);
+
+    await tab(b, 'status');
+    await until('two chats', async () => (await b.$$('[data-testid="live-chat"]')).length === 2);
+    expect(await textOf(b, 'live-chats-count')).toBe('2 chats are working at the same time. Each is listed with its own tasks.');
+    const texts: string[] = [];
+    for (const c of await b.$$('[data-testid="live-chat"]')) texts.push(await c.getText());
+    const grok = texts.find((t) => t.includes('Grok: Fix the importer')) ?? '';
+    const gemini = texts.find((t) => t.includes('Gemini: Plan the release')) ?? '';
+    expect(grok).toContain('Fix the date column');
+    expect(grok).not.toContain('Write the release notes');
+    expect(grok).toContain("The AI's task list for this chat");
+    expect(grok).toContain('Run the tests');
+    expect(gemini).toContain('Write the release notes');
+    expect(gemini).not.toContain("The AI's task list for this chat");
+    const statuses: (string | null)[] = [];
+    for (const i of await b.$$('[data-testid="todo-item"]')) statuses.push(await i.getAttribute('data-status'));
+    expect(statuses).toEqual(['done', 'doing', 'todo']);
+    expect(await (await byTestId(b, 'todo-list')).$$('input, button, select, textarea')).toHaveLength(0);
+    for (const c of await b.$$('[data-testid="live-chat"]')) {
+      await c.scrollIntoView({ block: 'start' });
+      break;
+    }
+    await shots(b, '43-status-two-chats');
+  });
+
+  it('names the site and the chat of each request on Approvals', async () => {
+    await tab(b, 'approvals');
+    const first = await groupFor(b, 'Fix the date column');
+    expect(await (await first.$('[data-testid="approval-chat"]')).getText()).toContain('Grok: Fix the importer');
+    const second = await groupFor(b, 'Write the release notes');
+    expect(await (await second.$('[data-testid="approval-chat"]')).getText()).toContain('Gemini: Plan the release');
+    await b.execute(() => document.querySelector('main')?.scrollTo({ top: 0 }));
+    await shots(b, '44-approvals-two-chats');
+
+    await answer(b, first, 'c1', 'allow');
+    await ext.deliverNext(1);
+    ext.send({ type: 'assistant_done', tab: 1, chat: 'chat1', turn: 3, text: 'Done.', complete: true });
+    await answer(b, await groupFor(b, 'Write the release notes'), 'c2', 'allow');
+    await ext.deliverNext(2);
+    ext.send({ type: 'assistant_done', tab: 2, chat: 'chat2', turn: 2, text: 'Done.', complete: true });
+    await byTestId(b, 'no-approvals');
+  });
+
+  it('shows each task in History with its chat, filters by site, and opens a task with its chat and task list', async () => {
+    await tab(b, 'history');
+    await until('2 rows', async () => (await b.$$('[data-testid="history-row"]')).length === 2);
+    expect(await (await rowFor(b, 'Fix the date column')).getText()).toContain('Grok: Fix the importer');
+    expect(await (await rowFor(b, 'Write the release notes')).getText()).toContain('Gemini: Plan the release');
+    await (await byTestId(b, 'history-site')).selectByAttribute('value', 'grok');
+    await untilText(b, 'history-count', '1 of 2 tasks, newest first.');
+    const row = await byTestId(b, 'history-row');
+    expect(await row.getText()).toContain('Fix the date column');
+    await row.$('.row-btn').click();
+    expect(await textOf(b, 'task-chat')).toContain('Grok: Fix the importer');
+    expect(await (await byTestId(b, 'task-detail')).$$('[data-testid="todo-item"]')).toHaveLength(3);
+    await shots(b, '45-history-site-filter');
+    await clickTestId(b, 'history-clear');
+    await untilText(b, 'history-count', '2 tasks, newest first.');
+  });
+
+  it("cuts a long chat title and keeps all of it in the tooltip, and shows a page's markup as text", async () => {
+    const long = `<b>Importer</b> ${'and more of the same title '.repeat(3).trim()}`;
+    await ext.chatReady(3, { provider: 'grok', name: 'Grok', title: long });
+    ext.user(3, 'Check the long title');
+    ext.calls(3, 1, [{ id: 'c3', tool: 'fs.write', args: { path: at('long.txt'), content: 'x' } }]);
+    await tab(b, 'approvals');
+    const g = await groupFor(b, 'Check the long title');
+    const name = await g.$('[data-testid="chat-name"]');
+    expect(await name.getAttribute('title')).toBe(`Grok: ${long}`);
+    expect(await name.getAttribute('data-cut')).toBe('true');
+    expect(await name.getText()).toContain('Grok: <b>Importer</b>');
+    expect(await g.$('[data-testid="chat-name"] b').isExisting()).toBe(false);
+    await answer(b, g, 'c3', 'deny');
+    await ext.deliverNext(3);
+    ext.send({ type: 'assistant_done', tab: 3, chat: 'chat3', turn: 2, text: 'Done.', complete: true });
+    await byTestId(b, 'no-approvals');
+  });
+
+  it("says what Galamay is doing for a task, and a chat's new title reaches the request on screen", async () => {
+    await ext.chatReady(4, { provider: 'grok', name: 'Grok', title: 'New chat' });
+    ext.user(4, 'Write the summary');
+    ext.calls(4, 1, [{ id: 'c4', tool: 'fs.write', args: { path: at('summary.txt'), content: 'x' } }]);
+    await tab(b, 'status');
+    const line = await byTestId(b, 'live-line');
+    await until('the activity of a waiting task', async () => (await line.getAttribute('data-kind')) === 'waiting_approval');
+    expect((await textOf(b, 'live-activity')).length).toBeGreaterThan(10);
+    expect(await b.$('[data-testid="live-spinner"]').isExisting()).toBe(false);
+    await shots(b, '46-status-live-line');
+
+    await tab(b, 'approvals');
+    const g = await groupFor(b, 'Write the summary');
+    expect(await (await g.$('[data-testid="approval-chat"]')).getText()).toContain('Grok: New chat');
+    await armed(g, 'c4', 'allow');
+    // The page names the chat after its first message, while the request is on screen.
+    ext.send({ type: 'chat_title', tab: 4, chat: 'chat4', title: 'Summary of the quarter' });
+    await until('the new title on the request', async () =>
+      (await (await (await groupFor(b, 'Write the summary')).$('[data-testid="approval-chat"]')).getText()).includes('Grok: Summary of the quarter'),
+    );
+    expect(await b.$('[data-testid="withdrawn"]').isExisting()).toBe(false);
+    // The same request is still the one waiting: it is answered as it was shown.
+    await answer(b, await groupFor(b, 'Write the summary'), 'c4', 'allow');
+    await ext.deliverNext(4);
+    await until('the file', () => existsSync(path.join(dirs.root, 'summary.txt')));
+    ext.send({ type: 'assistant_done', tab: 4, chat: 'chat4', turn: 2, text: 'Done.', complete: true });
+    await byTestId(b, 'no-approvals');
+    await tab(b, 'history');
+    expect(await (await rowFor(b, 'Write the summary')).getText()).toContain('Grok: Summary of the quarter');
+  });
+
+  it('draws a choice of one round and a check box square', async () => {
+    await tab(b, 'settings');
+    const radius = (id: string): Promise<string> =>
+      b.execute((testid: string) => {
+        const el = document.querySelector(`[data-testid="${testid}"]`);
+        return el ? getComputedStyle(el).borderTopLeftRadius : '';
+      }, id);
+    await byTestId(b, 'close-window-ask');
+    expect(await radius('close-window-ask')).toBe('50%');
+    expect(await (await byTestId(b, 'close-window-ask')).getAttribute('type')).toBe('radio');
+    const boxes = await b.execute(() => [...document.querySelectorAll('input[type="checkbox"]')].map((el) => getComputedStyle(el).borderTopLeftRadius));
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(new Set(boxes)).toEqual(new Set(['4px']));
   });
 });

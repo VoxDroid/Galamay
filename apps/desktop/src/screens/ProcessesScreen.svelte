@@ -10,8 +10,9 @@
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import ProcessOutput from './ProcessOutput.svelte';
+  import ChatName from '../lib/components/ChatName.svelte';
   import { allowedByText } from '../lib/modes.ts';
-  import { oneLine, when } from '../lib/text.ts';
+  import { duration, oneLine, when } from '../lib/text.ts';
   import { refocus } from '../lib/focus.ts';
   import { onMount } from 'svelte';
 
@@ -36,14 +37,9 @@
     return p.running_ms + Math.max(0, now - at);
   }
 
-  function duration(ms: number): string {
-    const s = Math.floor(ms / 1000);
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const r = s % 60;
-    if (h > 0) return `${String(h)} h ${String(m)} min`;
-    if (m > 0) return `${String(m)} min ${String(r)} s`;
-    return `${String(r)} s`;
+  /** The time left before a running process is stopped, counted down from what the engine last said. */
+  function limitLeft(p: ProcessInfo): number {
+    return Math.max(0, (p.limit_left_ms ?? 0) - (elapsed(p) - p.running_ms));
   }
 
   const key = (p: ProcessInfo): string => `${p.task}:${String(p.step)}`;
@@ -141,6 +137,7 @@
         <span class="faint">started {when(p.started_at / 1000)}</span>
         <span data-testid="process-elapsed">{p.running ? 'running for' : 'ran for'} {duration(elapsed(p))}</span>
         {#if p.background}<span class="faint">background</span>{/if}
+        <ChatName chat={p.chat_label} tab={p.tab} id={p.chat} testid="process-chat" />
       </span>
     </button>
     {#if openKey === key(p)}
@@ -148,11 +145,11 @@
         <dl class="facts sm">
           <div><dt class="muted">Command</dt><dd><code class="mono" data-testid="process-line"><SafeText value={p.line} max={9000} /></code></dd></div>
           <div><dt class="muted">Folder</dt><dd><PathText value={p.cwd} copy="Copy the path" /></dd></div>
-          <div><dt class="muted">Chat</dt><dd><SafeText value={p.chat} max={200} />{#if p.tab !== null}, tab {p.tab}{/if}</dd></div>
+          <div><dt class="muted">Chat</dt><dd><ChatName chat={p.chat_label} tab={p.tab} id={p.chat} max={120} testid="process-chat-full" /></dd></div>
           {#if p.id}<div><dt class="muted">Process</dt><dd>{p.id}</dd></div>{/if}
           {#if p.pid !== null}<div><dt class="muted">Windows process id</dt><dd data-testid="process-pid">{p.pid}</dd></div>{/if}
           {#if allowedBy}<div><dt class="muted">Allowed</dt><dd data-testid="process-allowed-by">{allowedBy}.</dd></div>{/if}
-          {#if p.limit_left_ms !== null && p.running}<div><dt class="muted">Time limit</dt><dd>stopped in {duration(p.limit_left_ms)}</dd></div>{/if}
+          {#if p.limit_left_ms !== null && p.running}<div><dt class="muted">Time limit</dt><dd data-testid="process-limit-left">stops in {duration(limitLeft(p))}</dd></div>{/if}
           {#if p.detached}<div><dt class="muted">When Galamay quits</dt><dd>It keeps running.</dd></div>{/if}
           {#if p.log_problem}<div><dt class="muted">Log</dt><dd><SafeText value={p.log_problem} max={300} /></dd></div>{/if}
         </dl>

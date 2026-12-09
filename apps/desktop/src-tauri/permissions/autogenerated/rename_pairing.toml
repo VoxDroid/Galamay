@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rename-pairing"
+description = "Enables the rename_pairing command without any pre-configured scope."
+commands.allow = ["rename_pairing"]
+
+[[permission]]
+identifier = "deny-rename-pairing"
+description = "Denies the rename_pairing command without any pre-configured scope."
+commands.deny = ["rename_pairing"]

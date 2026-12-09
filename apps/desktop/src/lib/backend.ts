@@ -21,6 +21,7 @@ import type {
   JournalEntry,
   PairingView,
   PendingApproval,
+  TodoList,
   ScopeView,
   Snapshot,
   StatusView,
@@ -39,6 +40,10 @@ export interface Backend {
   startPairing(): Promise<PairingView>;
   cancelPairing(): Promise<boolean>;
   unpair(): Promise<boolean>;
+  /** Names the pairing, or with null takes the name away; returns the name in force. */
+  renamePairing(name: string | null): Promise<string | null>;
+  /** The AI's task list of each chat. */
+  todoLists(): Promise<TodoList[]>;
   pickFolder(): Promise<string | null>;
   addFolder(path: string, access: Access): Promise<ScopeView>;
   setFolderAccess(path: string, access: Access): Promise<ScopeView>;
@@ -50,6 +55,12 @@ export interface Backend {
   decide(input: DecideInput): Promise<void>;
   undo(task: string, step: number | null): Promise<UndoOutcome>;
   stopTask(task: string): Promise<void>;
+  /** Continue on a paused task. */
+  resumeTask(task: string): Promise<void>;
+  /** Stops one running call of a tool server; the task goes on. */
+  stopCall(task: string, callId: string): Promise<void>;
+  /** Where a program typed by name alone is found, or null. Saves and starts nothing. */
+  findProgram(name: string): Promise<string | null>;
   retryStart(): Promise<EngineView>;
   answerClose(choice: 'hide' | 'quit', remember: boolean): Promise<void>;
   setCloseWindow(value: CloseWindow): Promise<void>;
@@ -134,6 +145,8 @@ export const tauriBackend: Backend = {
   startPairing: () => call('start_pairing'),
   cancelPairing: () => call('cancel_pairing'),
   unpair: () => call('unpair'),
+  renamePairing: (name) => call('rename_pairing', { name }),
+  todoLists: () => call('todo_lists'),
   pickFolder: () => call('pick_folder'),
   addFolder: (path, access) => call('add_folder', { path, access }),
   setFolderAccess: (path, access) => call('set_folder_access', { path, access }),
@@ -143,6 +156,9 @@ export const tauriBackend: Backend = {
   decide: (input) => call('decide', { input }),
   undo: (task, step) => call('undo', { task, step }),
   stopTask: (task) => call('stop_task', { task }),
+  resumeTask: (task) => call('resume_task', { task }),
+  stopCall: (task, callId) => call('stop_call', { task, call_id: callId }),
+  findProgram: (name) => call('find_program', { name }),
   retryStart: () => call('retry_start'),
   answerClose: (choice, remember) => call('answer_close', { choice, remember }),
   setCloseWindow: (value) => call('set_close_window', { value }),

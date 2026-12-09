@@ -12,10 +12,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, Bytes32, DecidedCall, Engine, EngineConfig,
-    EngineError, EngineEvent, JournalEntry, LiveTask, McpConfig, NodeError, NodeOptions,
-    OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER, PathStyle, PendingApproval, ProcessInfo,
-    ProcessSettings, RecoveryReport, Remember, Risk, ScopeRemoval, ServerStatus, TaskSummary,
+    Access, ApprovalMode, AttachmentSettings, Bytes32, Card, CardStatus, DecidedCall, Engine,
+    EngineConfig, EngineError, EngineEvent, JournalEntry, LiveTask, McpConfig, NodeError,
+    NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER, PathStyle, PendingApproval,
+    ProcessInfo, ProcessSettings, RecoveryReport, Remember, Risk, ScopeRemoval, ServerStatus,
+    TaskSummary, TodoList,
 };
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
@@ -115,6 +116,12 @@ fn history_rows(
                 row.live = true;
                 row.state = HistoryState::from(l.state);
                 row.reason = l.reason.clone();
+                // The live label has the chat's title as it is now.
+                if !l.chat.chat.is_empty() {
+                    row.chat = Some(l.chat.clone());
+                }
+                row.tab = Some(l.tab);
+                row.activity = Some(l.activity.clone());
             }
             row
         })
@@ -137,6 +144,9 @@ fn history_row(t: &TaskSummary, recovered: bool) -> HistoryRow {
         undone: journal.map_or(0, |j| j.undone),
         tainted: journal.is_some_and(|j| j.tainted),
         recovered,
+        chat: t.chat.clone().filter(|c| !c.chat.is_empty()),
+        tab: t.tab,
+        activity: None,
     }
 }
 
@@ -366,6 +376,7 @@ impl AppCore {
             connected: s.connected,
             ext_version: s.ext_version,
             paired_origin: s.paired_origin,
+            paired: s.pairing,
             pairing,
             open_tasks: s.open_tasks,
             mode: s.mode,
@@ -483,6 +494,16 @@ impl AppCore {
             } else {
                 None
             },
+            todo_lists: if running {
+                self.todo_lists().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            running_calls: if running {
+                self.running_calls().await.unwrap_or_default()
+            } else {
+                HashMap::new()
+            },
             recovery,
             warnings,
             close_window: self.close_window(),
@@ -533,6 +554,20 @@ impl AppCore {
         .await;
         self.unpairing.store(false, Ordering::SeqCst);
         result
+    }
+
+    /// Gives the pairing the name the user typed, or with `None` or a blank
+    /// name takes the name away. Returns the name now in force.
+    pub async fn rename_pairing(&self, name: Option<&str>) -> Result<Option<String>, AppError> {
+        let name = validate::pairing_name(name)?;
+        let engine = self.engine().await?;
+        if engine.rename_pairing(name)? {
+            Ok(name.map(str::to_owned))
+        } else {
+            Err(AppError::Changed(
+                "No browser is paired any more, so there is nothing to name.".into(),
+            ))
+        }
     }
 
     // ------------------------------------------------------------------
@@ -656,11 +691,72 @@ impl AppCore {
             })
     }
 
+    /// The AI's task list of each chat (`todo.write`), the one written last
+    /// first.
+    pub async fn todo_lists(&self) -> Result<Vec<TodoList>, AppError> {
+        Ok(self.engine().await?.todo_lists().await?)
+    }
+
+    /// The cards of the calls that run now, by open task. A task that ended
+    /// while this was read is left out.
+    pub async fn running_calls(&self) -> Result<HashMap<String, Vec<Card>>, AppError> {
+        let engine = self.engine().await?;
+        let mut out = HashMap::new();
+        for t in engine.live_tasks().await? {
+            let Ok(cards) = engine.task_cards(&t.task).await else {
+                continue;
+            };
+            let running: Vec<Card> = cards
+                .into_iter()
+                .filter(|c| c.status == CardStatus::Running)
+                .collect();
+            if !running.is_empty() {
+                out.insert(t.task, running);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Where a program typed by name alone would be found, as a command of
+    /// the AI finds it: in the folders of PATH, never in a working folder.
+    /// `None` when it is not found. Nothing is saved or started.
+    pub async fn find_program(&self, name: &str) -> Result<Option<String>, AppError> {
+        let name = validate::program_name(name)?;
+        Ok(self.engine().await?.find_program(name).await?)
+    }
+
     /// Stops an open task.
     pub async fn stop_task(&self, task: &str) -> Result<(), AppError> {
         let task = validate::task_id(task)?;
         let engine = self.engine().await?;
         Ok(engine.stop_task(task).await?)
+    }
+
+    /// Continue on a paused task: it goes on as after a message in the chat,
+    /// and results that could not be typed are typed again.
+    pub async fn resume_task(&self, task: &str) -> Result<(), AppError> {
+        let task = validate::task_id(task)?;
+        let engine = self.engine().await?;
+        engine.resume_task(task).await.map_err(|e| match e {
+            EngineError::Refused(_) => AppError::Changed(
+                "This task is not paused any more, so there is nothing to continue.".into(),
+            ),
+            other => other.into(),
+        })
+    }
+
+    /// Stops one running call of a tool server. The task goes on, and the AI
+    /// reads in the call's result that the user stopped it.
+    pub async fn stop_call(&self, task: &str, call_id: &str) -> Result<(), AppError> {
+        let task = validate::task_id(task)?;
+        let call_id = validate::call_id(call_id)?;
+        let engine = self.engine().await?;
+        engine.stop_call(task, call_id).await.map_err(|e| match e {
+            EngineError::Refused(_) => AppError::Changed(
+                "This call is no longer running, so there is nothing to stop.".into(),
+            ),
+            other => other.into(),
+        })
     }
 
     /// Undoes a task, or one step of it. A second undo of the same task while
