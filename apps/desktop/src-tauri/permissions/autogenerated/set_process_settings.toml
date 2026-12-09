@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-process-settings"
+description = "Enables the set_process_settings command without any pre-configured scope."
+commands.allow = ["set_process_settings"]
+
+[[permission]]
+identifier = "deny-set-process-settings"
+description = "Denies the set_process_settings command without any pre-configured scope."
+commands.deny = ["set_process_settings"]

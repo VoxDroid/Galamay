@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-process-log"
+description = "Enables the open_process_log command without any pre-configured scope."
+commands.allow = ["open_process_log"]
+
+[[permission]]
+identifier = "deny-open-process-log"
+description = "Denies the open_process_log command without any pre-configured scope."
+commands.deny = ["open_process_log"]

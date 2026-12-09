@@ -1,0 +1,102 @@
+<script lang="ts">
+  // The command a `proc.run` call runs, in full: what Galamay will start,
+  // every argument as the AI gave it, and the exact line Windows passes to
+  // the program. Nothing is shortened. All of it is plain text.
+  import type { CommandPreview } from '../types.ts';
+  import SafeText from './SafeText.svelte';
+  import PathText from './PathText.svelte';
+  import CopyButton from './CopyButton.svelte';
+  import { visibleProse } from '../text.ts';
+
+  let { command, folder }: { command: CommandPreview; folder: string | null } = $props();
+
+  function secs(n: number): string {
+    if (n < 120) return `${String(n)} seconds`;
+    const m = Math.floor(n / 60);
+    const s = n % 60;
+    return s === 0 ? `${String(m)} minutes` : `${String(m)} minutes ${String(s)} seconds`;
+  }
+</script>
+
+<dl class="command sm" data-testid="command-preview">
+  <div>
+    <dt class="muted">Program</dt>
+    <dd data-testid="command-program"><PathText value={command.program} copy="Copy the program" /></dd>
+  </div>
+  <div>
+    <dt class="muted">Arguments</dt>
+    <dd>
+      {#if command.args.length === 0}
+        <span class="muted">None</span>
+      {:else}
+        <ol class="args mono" data-testid="command-args">
+          {#each command.args as a, i (i)}
+            <li><SafeText value={a} max={9000} /></li>
+          {/each}
+        </ol>
+      {/if}
+    </dd>
+  </div>
+  <div>
+    <dt class="muted">Exact line</dt>
+    <dd class="line">
+      <code class="mono" data-testid="command-line"><SafeText value={command.line} max={9000} /></code>
+      <CopyButton text={visibleProse(command.line)} what="Copy the line" testid="command-line-copy" />
+    </dd>
+  </div>
+  {#if folder}
+    <div>
+      <dt class="muted">Folder</dt>
+      <dd data-testid="command-folder"><PathText value={folder} copy="Copy the path" /></dd>
+    </div>
+  {/if}
+  <div>
+    <dt class="muted">How it runs</dt>
+    <dd data-testid="command-how">
+      {#if command.background}
+        In the background.{#if command.limit_secs !== undefined}
+          Stopped after {secs(command.limit_secs)} at the latest.{:else} No time limit.{/if}
+      {:else}
+        Galamay waits up to {secs(command.wait_secs)} for it;
+        {command.at_limit === 'background' ? 'if it still runs then, it goes on in the background.' : 'if it still runs then, it is stopped.'}
+      {/if}
+    </dd>
+  </div>
+</dl>
+
+<style>
+  .command {
+    display: grid;
+    gap: var(--gm-space-2);
+    margin: 0;
+  }
+
+  .command > div {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    gap: var(--gm-space-3);
+  }
+
+  dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .args {
+    margin: 0;
+    padding-left: var(--gm-space-5);
+  }
+
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--gm-space-3);
+  }
+
+  code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+</style>

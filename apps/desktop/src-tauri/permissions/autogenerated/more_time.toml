@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-more-time"
+description = "Enables the more_time command without any pre-configured scope."
+commands.allow = ["more_time"]
+
+[[permission]]
+identifier = "deny-more-time"
+description = "Denies the more_time command without any pre-configured scope."
+commands.deny = ["more_time"]

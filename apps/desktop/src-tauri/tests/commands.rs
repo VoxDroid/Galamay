@@ -1317,3 +1317,49 @@ async fn moving_a_whole_folder_is_never_allowed_for_the_task() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn commands_turn_on_for_a_read_and_write_folder_and_the_process_settings_are_kept() {
+    let env = Env::new().await;
+    env.grant(Access::Read).await;
+    // A read-only grant never has commands.
+    assert!(env.core.set_commands(&env.dir(), true).await.is_err());
+    env.grant(Access::ReadWrite).await;
+    let on = env.core.set_commands(&env.dir(), true).await.unwrap();
+    assert!(on.commands);
+    assert!(env.core.scopes().await.unwrap()[0].commands);
+    let off = env.core.set_commands(&env.dir(), false).await.unwrap();
+    assert!(!off.commands);
+
+    assert!(env.core.processes().await.unwrap().is_empty());
+    assert_eq!(env.core.running_processes().await, 0);
+    let s = env.core.process_settings().await.unwrap();
+    assert_eq!(s.max_wait_secs, 600);
+    let mut changed = s;
+    changed.on_quit = galamay_engine::OnQuit::LeaveRunning;
+    changed.max_wait_secs = 1200;
+    let now = env.core.set_process_settings(changed).await.unwrap();
+    assert_eq!(now, changed);
+    assert_eq!(env.core.snapshot().await.process_settings, Some(changed));
+    assert_eq!(env.core.clear_process_logs().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_process_is_named_by_a_short_id_and_its_log_must_be_the_engines() {
+    let env = Env::new().await;
+    for bad in ["", "p1/../x", "p12345678901234567"] {
+        assert!(matches!(
+            env.core.stop_process(bad).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        env.core.process_output("p9", 1, 10).await,
+        Err(AppError::Refused(_))
+    ));
+    // No process of that step: nothing is opened.
+    assert!(matches!(
+        env.core.process_log("t1", 1).await,
+        Err(AppError::Refused(_))
+    ));
+}

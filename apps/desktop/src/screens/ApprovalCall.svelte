@@ -12,7 +12,9 @@
   import PathText from '../lib/components/PathText.svelte';
   import HoldButton from '../lib/components/HoldButton.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { ARM_DELAY_MS, REMEMBER_TEXT, canRememberForTask, needsHold } from '../lib/approval.ts';
+  import ContentView from '../lib/components/ContentView.svelte';
+  import CommandView from '../lib/components/CommandView.svelte';
+  import { ARM_DELAY_MS, COMMAND_SENTENCE, EXTERNAL_SENTENCE, REMEMBER_TEXT, canRememberForTask, needsHold } from '../lib/approval.ts';
   import { OP_WORDS, RISK_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
 
@@ -29,6 +31,9 @@
   const long = $derived(call.effects.length > 8);
   const paths = $derived(call.effects.flatMap((e) => [e.path, e.from, e.to]));
   const contents = $derived(call.contents);
+  const command = $derived(call.risk === 'run' ? call.command : undefined);
+  const external = $derived(call.risk === 'external' ? call.external : undefined);
+  const runFolder = $derived(call.effects.find((e) => e.op === 'run')?.path ?? null);
   const changedNote = $derived(app.changedNote(task, call.call_id));
 
   let listSeen = $state(false);
@@ -76,6 +81,38 @@
     {/if}
     <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(call.summary, paths)} max={400} /></p>
 
+    {#if external}
+      <div class="change" data-testid="external-call">
+        <p class="sm strong" data-testid="external-warning">{EXTERNAL_SENTENCE}</p>
+        <dl class="facts sm">
+          <div>
+            <dt class="muted">Server</dt>
+            <dd data-testid="external-server"><SafeText value={external.server} max={100} /></dd>
+          </div>
+          <div>
+            <dt class="muted">Tool</dt>
+            <dd data-testid="external-tool"><SafeText value={external.tool} max={200} /></dd>
+          </div>
+        </dl>
+        <p class="strong sm">Arguments</p>
+        <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /></pre>
+        {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">Not all of it is shown.</p>{/if}
+        {#if external.read_only || external.destructive}
+          <p class="sm muted">
+            {external.read_only ? 'The server says this tool only reads.' : ''}
+            {external.destructive ? 'The server says this tool may destroy something.' : ''} A server can be wrong about this.
+          </p>
+        {/if}
+        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+      </div>
+    {:else if command}
+      <div class="change" data-testid="command-call">
+        <p class="strong">Run a command.</p>
+        <p class="sm strong" data-testid="command-warning">{COMMAND_SENTENCE}</p>
+        <CommandView {command} folder={runFolder} />
+        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+      </div>
+    {:else}
     <div class="change">
       <p class="strong sm">What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}</p>
       <ul class="effects" class:long data-testid="effects">
@@ -115,8 +152,10 @@
           </ul>
         {/if}
       {/if}
+      {#if call.content}<ContentView content={call.content} />{/if}
       <div class="end" aria-hidden="true" use:seen={markSeen}></div>
     </div>
+    {/if}
 
     <dl class="facts sm">
       <div>
@@ -171,6 +210,17 @@
 </article>
 
 <style>
+  .args {
+    margin: 0;
+    padding: var(--gm-space-3);
+    max-height: 320px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--gm-sunk);
+    border-radius: var(--gm-radius-sm);
+  }
+
   .call {
     display: grid;
     gap: var(--gm-space-4);

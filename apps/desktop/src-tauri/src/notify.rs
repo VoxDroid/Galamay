@@ -34,7 +34,11 @@ pub fn text(waiting: usize) -> String {
 }
 
 /// The tray icon's tooltip: what waits, and the approval mode in force.
-pub fn tray_tip(waiting: usize, mode: Option<galamay_engine::ApprovalMode>) -> String {
+pub fn tray_tip(
+    waiting: usize,
+    mode: Option<galamay_engine::ApprovalMode>,
+    running: usize,
+) -> String {
     let mut tip = match waiting {
         0 => "Galamay".to_owned(),
         1 => "Galamay: 1 request needs your answer".to_owned(),
@@ -44,12 +48,28 @@ pub fn tray_tip(waiting: usize, mode: Option<galamay_engine::ApprovalMode>) -> S
         tip.push_str(". Approval mode: ");
         tip.push_str(m.label());
     }
+    match running {
+        0 => {}
+        1 => tip.push_str(". 1 process running"),
+        n => tip.push_str(&format!(". {n} processes running")),
+    }
     tip
 }
 
+/// The text of a notification about one of the AI's processes: the
+/// engine's plain notice, which names the process by its id, never a path.
+pub fn process_text(what: &str) -> String {
+    format!("A process started by the AI: {what}")
+}
+
 /// Shows the notification; `opened` runs when it is clicked.
-#[cfg(windows)]
+/// Shows the notification that `waiting` changes wait for an answer.
 pub fn show(identifier: &str, waiting: usize, opened: impl Fn() + Send + 'static) {
+    show_text(identifier, text(waiting), opened);
+}
+
+#[cfg(windows)]
+pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'static) {
     use tauri_winrt_notification::Toast;
     // A copy that is not installed has no Start menu entry under its own id,
     // and Windows shows nothing for it; it borrows PowerShell's, as the
@@ -63,7 +83,6 @@ pub fn show(identifier: &str, waiting: usize, opened: impl Fn() + Send + 'static
     } else {
         Toast::POWERSHELL_APP_ID.to_owned()
     };
-    let body = text(waiting);
     std::thread::spawn(move || {
         let _ = Toast::new(&id)
             .title("Galamay")
@@ -78,7 +97,7 @@ pub fn show(identifier: &str, waiting: usize, opened: impl Fn() + Send + 'static
 
 /// No notifications outside Windows.
 #[cfg(not(windows))]
-pub fn show(_identifier: &str, _waiting: usize, _opened: impl Fn() + Send + 'static) {}
+pub fn show_text(_identifier: &str, _body: String, _opened: impl Fn() + Send + 'static) {}
 
 #[cfg(test)]
 mod tests {
@@ -87,18 +106,22 @@ mod tests {
     #[test]
     fn the_tray_says_what_waits_and_the_mode() {
         use galamay_engine::ApprovalMode;
-        assert_eq!(tray_tip(0, None), "Galamay");
+        assert_eq!(tray_tip(0, None, 0), "Galamay");
         assert_eq!(
-            tray_tip(0, Some(ApprovalMode::Manual)),
+            tray_tip(0, Some(ApprovalMode::Manual), 0),
             "Galamay. Approval mode: Manual"
         );
         assert_eq!(
-            tray_tip(2, Some(ApprovalMode::AcceptEdits)),
-            "Galamay: 2 requests need your answer. Approval mode: Accept edits"
+            tray_tip(2, Some(ApprovalMode::AcceptEdits), 1),
+            "Galamay: 2 requests need your answer. Approval mode: Accept edits. 1 process running"
         );
         assert_eq!(
-            tray_tip(1, Some(ApprovalMode::Bypass)),
-            "Galamay: 1 request needs your answer. Approval mode: Bypass"
+            tray_tip(1, Some(ApprovalMode::Bypass), 3),
+            "Galamay: 1 request needs your answer. Approval mode: Bypass. 3 processes running"
+        );
+        assert_eq!(
+            process_text("p3 was stopped at its time limit."),
+            "A process started by the AI: p3 was stopped at its time limit."
         );
     }
 

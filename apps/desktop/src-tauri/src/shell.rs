@@ -104,6 +104,34 @@ pub fn quit(app: &AppHandle) {
     });
 }
 
+/// Quits, unless the AI's processes run and the window can ask first: then
+/// the window is shown and asks (it quits with `quit_app(confirmed)`).
+pub fn request_quit(app: &AppHandle) {
+    let core = app.state::<Arc<AppCore>>().inner().clone();
+    if core.is_quitting() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if core.running_processes().await > 0 && app.state::<Hub>().has_listener() {
+            show_main(&app);
+            core.ask_about_quit();
+        } else {
+            quit(&app);
+        }
+    });
+}
+
+/// Opens a file in the program Windows uses for its type, through
+/// Explorer. Used for a process log the engine wrote.
+pub fn open_file(file: &std::path::Path) -> Result<(), crate::error::AppError> {
+    std::process::Command::new("explorer.exe")
+        .arg(file)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| crate::error::AppError::Failed("Windows could not open the log.".into()))
+}
+
 /// Only the app's own pages may load in the window.
 fn allowed(url: &Url) -> bool {
     let app_page = url.scheme() == "tauri"
@@ -157,7 +185,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id().as_ref() {
             "open" => show_main(app),
-            "quit" => quit(app),
+            "quit" => request_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
@@ -206,6 +234,22 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
                 engine: EngineView::Running
             }
         );
+        let processes_changed = matches!(
+            &e,
+            UiEvent::Engine { event } if matches!(
+                event,
+                galamay_engine::EngineEvent::ProcessStarted { .. }
+                    | galamay_engine::EngineEvent::ProcessChanged { .. }
+            )
+        );
+        let notice = if let UiEvent::Engine {
+            event: galamay_engine::EngineEvent::ProcessNotice { what, .. },
+        } = &e
+        {
+            Some(what.clone())
+        } else {
+            None
+        };
         // A start that failed needs the user, even when Galamay started in
         // the tray.
         let failed = matches!(
@@ -219,14 +263,35 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
             app.state::<StartHidden>().0.store(false, Ordering::SeqCst);
             show_main(&app);
         }
-        if approvals_changed || mode_changed || running {
+        if approvals_changed || mode_changed || running || processes_changed {
             let waiting: usize = core
                 .approvals()
                 .await
                 .map(|a| a.iter().map(|p| p.calls.len()).sum())
                 .unwrap_or(0);
+            let procs = core.running_processes().await;
             if let Some(tray) = app.tray_by_id(TRAY) {
-                let _ = tray.set_tooltip(Some(notify::tray_tip(waiting, core.mode().await.ok())));
+                let _ = tray.set_tooltip(Some(notify::tray_tip(
+                    waiting,
+                    core.mode().await.ok(),
+                    procs,
+                )));
+            }
+        }
+        if let Some(what) = notice {
+            let hidden = app
+                .get_webview_window(MAIN)
+                .is_some_and(|w| !w.is_visible().unwrap_or(true));
+            if hidden && core.notify_when_hidden() {
+                let shown = app.clone();
+                notify::show_text(
+                    &app.config().identifier,
+                    notify::process_text(&what),
+                    move || {
+                        show_main(&shown);
+                        shown.state::<Hub>().send(UiEvent::ShowProcesses);
+                    },
+                );
             }
         }
         if approvals_changed {
@@ -280,7 +345,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         return;
     }
     match core.close_window() {
-        CloseWindow::Quit => quit(app),
+        CloseWindow::Quit => request_quit(app),
         // The question needs the page; without it the window is hidden.
         CloseWindow::Ask if app.state::<Hub>().has_listener() => {
             show_main(app);
@@ -334,6 +399,22 @@ pub fn run() {
             commands::folder_removal,
             commands::dismiss_bypass_ended,
             commands::quit_app,
+            commands::set_commands,
+            commands::processes,
+            commands::process_output,
+            commands::stop_process,
+            commands::more_time,
+            commands::to_background,
+            commands::set_process_limit,
+            commands::set_process_settings,
+            commands::clear_process_logs,
+            commands::open_process_log,
+            commands::open_project_page,
+            commands::mcp_config,
+            commands::set_mcp_config,
+            commands::mcp_servers,
+            commands::reconnect_mcp_server,
+            commands::set_attachment_settings,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

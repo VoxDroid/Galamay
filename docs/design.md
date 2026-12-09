@@ -251,7 +251,8 @@ Not built yet.
 
 - Mono, `--gm-size-mono` / `--gm-leading-mono`, on `--gm-sunk`.
 - Added lines use `--gm-diff-add-bg` with `--gm-diff-add-fg` text, and removed lines use `--gm-diff-del-bg` with `--gm-diff-del-fg`. Each line keeps its `+` or `-` at the start, so colour isn't the only signal.
-- Not built yet: line numbers, the `-word` fill for changed words inside a line, the before-and-after list for renames and moves, and thumbnails for binary files.
+- In the desktop approval, each line also carries a word for screen readers ("Added", "Removed"), line numbers are shown faint, and a gap between changed parts is one italic muted line.
+- Not built yet: the `-word` fill for changed words inside a line, the before-and-after list for renames and moves, and thumbnails for binary files.
 
 ### Status chips
 
@@ -327,9 +328,24 @@ The same way back holds for the smaller questions in the desktop app (an inline 
 
 A notification from the desktop app says only what needs the user, in one plain sentence with a count ("2 changes wait for your answer."), never a file or folder name, and opens the place where it is answered. It is announced once for each rise in the count, never repeated for what is already there, and Settings can turn it off.
 
+Notices about the AI's processes follow the same rule: the engine's sentence, which names the process by its id ("p3 was stopped at its time limit."), never a command line or path.
+
+### Commands and processes in the desktop app
+
+- A command's approval leads with "Run a command." and the sentence that commands are not limited to granted folders, can use the network and cannot be undone. Program, each argument and the exact line are shown whole, in mono; nothing is cut.
+- Turning commands on for a folder, stopping a process and clearing logs each ask in the inline confirmation style, safe choice first. Quitting while processes run asks in the close-question style, focus on Cancel.
+- Output is mono on `--gm-line`-bordered paper, 320 px high, newest at the bottom; error-stream lines carry a faint "err" and a screen-reader word, not only a colour.
+- Elapsed time ticks once a second in plain units ("running for 1 min 5 s").
+
+### Tool servers in the desktop app
+
+- What a server says (its own name, its tools' descriptions, whether a tool only reads or may destroy) is always introduced as the server's words ("The server says: ..."), in plain text, never as Galamay's.
+- Adding a program asks in the inline confirmation style with "Galamay will start this program with your rights each time it runs."; "Allow without asking" for a tool asks the same way and names what it gives up.
+- A server tool's approval shows the arguments whole in mono on `--gm-sunk`, under the sentence that Galamay does not control the tool.
+
 ### Keyboard in the desktop app
 
-Ctrl+1 to Ctrl+6 open the sections in their order, with the focus on the section's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
+Ctrl+1 to Ctrl+6 open Status to Settings, Ctrl+7 Processes, Ctrl+8 Help and Ctrl+9 About, with the focus on the section's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
 
 ### Fields and drop-down lists
 

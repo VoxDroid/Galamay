@@ -33,6 +33,17 @@ pub fn task_id(s: &str) -> Result<&str, AppError> {
     Ok(s)
 }
 
+/// A process id such as `p3`: 1 to 16 characters from `A-Z a-z 0-9 _ -`.
+pub fn process_id(s: &str) -> Result<&str, AppError> {
+    let n = s.chars().count();
+    if n == 0 || n > 16 || !id_chars(s) {
+        return Err(AppError::Invalid(
+            "That is not a process Galamay knows.".into(),
+        ));
+    }
+    Ok(s)
+}
+
 /// A call id: 1 to 32 characters from `A-Z a-z 0-9 _ -`.
 pub fn call_id(s: &str) -> Result<&str, AppError> {
     let n = s.chars().count();

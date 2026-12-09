@@ -429,7 +429,8 @@ export async function rowFor(browser: Browser, goal: string): Promise<WebdriverI
 export async function armed(group: WebdriverIO.Element, callId: string, which: 'allow' | 'deny'): Promise<WebdriverIO.Element> {
   const card = group.$(`[data-call="${callId}"]`);
   await card.waitForExist({ timeout: WAIT });
-  await card.$('[data-testid="effects"]').scrollIntoView({ block: 'center' });
+  // The end of what will change, or of the command, unlocks the buttons once seen.
+  await card.$('.end').scrollIntoView({ block: 'center' });
   const button = card.$(`[data-testid="${which}"]`);
   await button.waitForEnabled({ timeout: WAIT, timeoutMsg: `${which} on ${callId} never unlocked` });
   return button;

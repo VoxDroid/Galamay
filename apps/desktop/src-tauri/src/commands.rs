@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use galamay_engine::{Access, ApprovalMode, JournalEntry, PendingApproval, ScopeRemoval};
+use galamay_engine::{
+    Access, ApprovalMode, AttachmentSettings, JournalEntry, McpConfig, OutputPage, PendingApproval,
+    ProcessInfo, ProcessSettings, ScopeRemoval, ServerStatus,
+};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _, State};
@@ -240,7 +243,7 @@ pub fn answer_close(app: AppHandle, core: Core<'_>, choice: CloseChoice, remembe
     }
     match choice {
         CloseChoice::Hide => shell::hide_main(&app),
-        CloseChoice::Quit => shell::quit(&app),
+        CloseChoice::Quit => shell::request_quit(&app),
     }
 }
 
@@ -287,7 +290,123 @@ pub fn set_notify_when_hidden(core: Core<'_>, value: bool) -> Result<(), AppErro
     core.set_notify_when_hidden(value)
 }
 
+/// Quits. Unless `confirmed`, the window is asked first when the AI's
+/// processes run.
 #[tauri::command(rename_all = "snake_case")]
-pub fn quit_app(app: AppHandle) {
-    shell::quit(&app);
+pub fn quit_app(app: AppHandle, confirmed: Option<bool>) {
+    if confirmed == Some(true) {
+        shell::quit(&app);
+    } else {
+        shell::request_quit(&app);
+    }
+}
+
+/// Turns commands on or off for a granted read and write folder.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_commands(core: Core<'_>, path: String, on: bool) -> Result<ScopeView, AppError> {
+    path_len_ok(&path)?;
+    core.set_commands(&path, on).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn processes(core: Core<'_>) -> Result<Vec<ProcessInfo>, AppError> {
+    core.processes().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn process_output(
+    core: Core<'_>,
+    id: String,
+    from: u64,
+    max: u64,
+) -> Result<OutputPage, AppError> {
+    core.process_output(&id, from, max).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_process(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.stop_process(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn more_time(core: Core<'_>, id: String, secs: u64) -> Result<(), AppError> {
+    core.more_time(&id, secs).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn to_background(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.to_background(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_process_limit(
+    core: Core<'_>,
+    id: String,
+    secs: Option<u64>,
+) -> Result<(), AppError> {
+    core.set_process_limit(&id, secs).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_process_settings(
+    core: Core<'_>,
+    settings: ProcessSettings,
+) -> Result<ProcessSettings, AppError> {
+    core.set_process_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn clear_process_logs(core: Core<'_>) -> Result<usize, AppError> {
+    core.clear_process_logs().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn mcp_config(core: Core<'_>) -> Result<McpConfig, AppError> {
+    core.mcp_config().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_mcp_config(core: Core<'_>, config: McpConfig) -> Result<(), AppError> {
+    core.set_mcp_config(config).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn mcp_servers(core: Core<'_>) -> Result<Vec<ServerStatus>, AppError> {
+    core.mcp_servers().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn reconnect_mcp_server(core: Core<'_>, name: String) -> Result<(), AppError> {
+    core.reconnect_mcp_server(&name).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_attachment_settings(
+    core: Core<'_>,
+    settings: AttachmentSettings,
+) -> Result<AttachmentSettings, AppError> {
+    core.set_attachment_settings(settings).await
+}
+
+/// The project's page, opened by About. Fixed here: the window cannot pass
+/// an address.
+pub const PROJECT_PAGE: &str = "https://github.com/VoxDroid/Galamay";
+
+/// Opens the project's page in the default browser. Galamay itself makes no
+/// network request.
+#[tauri::command(rename_all = "snake_case")]
+pub fn open_project_page() -> Result<(), AppError> {
+    std::process::Command::new("explorer.exe")
+        .arg(PROJECT_PAGE)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| AppError::Failed("Windows could not open the page.".into()))
+}
+
+/// Opens a process's log in the program Windows uses for text files. Only a
+/// file in the engine's log folder is opened.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_process_log(core: Core<'_>, task: String, step: u32) -> Result<(), AppError> {
+    let file = core.process_log(&task, step).await?;
+    shell::open_file(&file)
 }

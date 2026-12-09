@@ -12,19 +12,30 @@
   import ApprovalsScreen from './screens/ApprovalsScreen.svelte';
   import HistoryScreen from './screens/HistoryScreen.svelte';
   import SettingsScreen from './screens/SettingsScreen.svelte';
+  import ProcessesScreen from './screens/ProcessesScreen.svelte';
+  import ServersScreen from './screens/ServersScreen.svelte';
+  import AboutScreen from './screens/AboutScreen.svelte';
+  import HelpScreen from './screens/HelpScreen.svelte';
+  import QuitNotice from './screens/QuitNotice.svelte';
   import StartFailure from './screens/StartFailure.svelte';
   import CloseNotice from './screens/CloseNotice.svelte';
   import { refocus } from './lib/focus.ts';
 
   let { app }: { app: AppState } = $props();
 
-  const SECTIONS: { id: Screen; label: string }[] = [
-    { id: 'status', label: 'Status' },
-    { id: 'pairing', label: 'Pairing' },
-    { id: 'folders', label: 'Folders' },
-    { id: 'approvals', label: 'Approvals' },
-    { id: 'history', label: 'History' },
-    { id: 'settings', label: 'Settings' },
+  // In the order shown; `key` is the number that opens it with Ctrl. The
+  // first six keep the numbers they had before Processes came.
+  const SECTIONS: { id: Screen; label: string; key: number | null }[] = [
+    { id: 'status', label: 'Status', key: 1 },
+    { id: 'pairing', label: 'Pairing', key: 2 },
+    { id: 'folders', label: 'Folders', key: 3 },
+    { id: 'approvals', label: 'Approvals', key: 4 },
+    { id: 'history', label: 'History', key: 5 },
+    { id: 'processes', label: 'Processes', key: 7 },
+    { id: 'servers', label: 'Tool servers', key: null },
+    { id: 'settings', label: 'Settings', key: 6 },
+    { id: 'help', label: 'Help', key: 8 },
+    { id: 'about', label: 'About', key: 9 },
   ];
 
   let page = $state<HTMLElement | null>(null);
@@ -35,13 +46,13 @@
     page?.scrollTo({ top: 0 });
   }
 
-  // Ctrl+1 to Ctrl+6 open the sections in their order; the focus goes to the
-  // section's heading, so the next Tab starts at the top of its page.
+  // Ctrl+1 to Ctrl+9 open the sections by their numbers; the focus goes to
+  // the section's heading, so the next Tab starts at the top of its page.
   function onkeydown(e: KeyboardEvent): void {
     if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
-    if (!app.ready || app.engine.state === 'failed' || app.closeAsked) return;
+    if (!app.ready || app.engine.state === 'failed' || app.closeAsked || app.quitAsked) return;
     const n = /^[1-9]$/.test(e.key) ? Number(e.key) : 0;
-    const section = SECTIONS[n - 1];
+    const section = SECTIONS.find((s) => s.key === n);
     if (!section) return;
     e.preventDefault();
     go(section.id);
@@ -53,6 +64,7 @@
   }
 
   const waiting = $derived(app.waitingCount);
+  const runningCount = $derived(app.runningProcesses.length);
 </script>
 
 <svelte:window {onkeydown} />
@@ -107,6 +119,9 @@
           {#if s.id === 'approvals' && waiting > 0}
             <span class="count" data-palette="approval" aria-label={plural(waiting, 'waiting', 'waiting')}>{waiting}</span>
           {/if}
+          {#if s.id === 'processes' && runningCount > 0}
+            <span class="count" data-palette="running" data-testid="processes-count" aria-label={plural(runningCount, 'running', 'running')}>{runningCount}</span>
+          {/if}
         </button>
       {/each}
     </nav>
@@ -127,7 +142,7 @@
         <Glyph name="running" size={20} />
         <p>
           <span class="strong">Bypass is on: every change runs without asking.</span>
-          <span class="muted">It lasts until Galamay quits. Everything can still be undone.</span>
+          <span class="muted">It lasts until Galamay quits. File changes can still be undone; commands cannot.</span>
         </p>
         <button type="button" class="btn btn-ink" data-testid="bypass-off" disabled={app.busy.has('mode')} onclick={() => void app.setMode('manual')}
           >Back to Manual</button
@@ -156,6 +171,14 @@
           <ApprovalsScreen {app} />
         {:else if app.screen === 'history'}
           <HistoryScreen {app} />
+        {:else if app.screen === 'processes'}
+          <ProcessesScreen {app} />
+        {:else if app.screen === 'servers'}
+          <ServersScreen {app} />
+        {:else if app.screen === 'help'}
+          <HelpScreen />
+        {:else if app.screen === 'about'}
+          <AboutScreen {app} />
         {:else}
           <SettingsScreen {app} />
         {/if}
@@ -166,6 +189,8 @@
 
 {#if app.closeAsked}
   <CloseNotice {app} />
+{:else if app.quitAsked}
+  <QuitNotice {app} />
 {/if}
 
 <style>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-process-limit"
+description = "Enables the set_process_limit command without any pre-configured scope."
+commands.allow = ["set_process_limit"]
+
+[[permission]]
+identifier = "deny-set-process-limit"
+description = "Denies the set_process_limit command without any pre-configured scope."
+commands.deny = ["set_process_limit"]

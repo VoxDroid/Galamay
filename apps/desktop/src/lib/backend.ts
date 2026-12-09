@@ -5,6 +5,12 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   ApprovalMode,
+  AttachmentSettings,
+  McpConfig,
+  ServerStatus,
+  OutputPage,
+  ProcessInfo,
+  ProcessSettings,
   ScopeRemoval,
   Access,
   CloseWindow,
@@ -54,7 +60,25 @@ export interface Backend {
   setMode(mode: ApprovalMode): Promise<ApprovalMode>;
   /** The notice that Bypass ended with the last run was seen. */
   dismissBypassEnded(): Promise<void>;
-  quitApp(): Promise<void>;
+  /** Quits; unless `confirmed`, the app first asks the window when the AI's processes run. */
+  quitApp(confirmed?: boolean): Promise<void>;
+  setCommands(path: string, on: boolean): Promise<ScopeView>;
+  processes(): Promise<ProcessInfo[]>;
+  processOutput(id: string, from: number, max: number): Promise<OutputPage>;
+  stopProcess(id: string): Promise<void>;
+  moreTime(id: string, secs: number): Promise<void>;
+  toBackground(id: string): Promise<void>;
+  setProcessLimit(id: string, secs: number | null): Promise<void>;
+  setProcessSettings(settings: ProcessSettings): Promise<ProcessSettings>;
+  clearProcessLogs(): Promise<number>;
+  openProcessLog(task: string, step: number): Promise<void>;
+  /** Opens the project's page in the default browser. */
+  openProjectPage(): Promise<void>;
+  mcpConfig(): Promise<McpConfig>;
+  setMcpConfig(config: McpConfig): Promise<void>;
+  mcpServers(): Promise<ServerStatus[]>;
+  reconnectMcpServer(name: string): Promise<void>;
+  setAttachmentSettings(settings: AttachmentSettings): Promise<AttachmentSettings>;
 }
 
 const CODES: readonly ErrorCode[] = ['invalid', 'engine_down', 'changed', 'busy', 'refused', 'failed'];
@@ -127,5 +151,21 @@ export const tauriBackend: Backend = {
   setNotifyWhenHidden: (value) => call('set_notify_when_hidden', { value }),
   setMode: (mode) => call('set_mode', { mode }),
   dismissBypassEnded: () => call('dismiss_bypass_ended'),
-  quitApp: () => call('quit_app'),
+  quitApp: (confirmed) => call('quit_app', { confirmed: confirmed ?? false }),
+  setCommands: (path, on) => call('set_commands', { path, on }),
+  processes: () => call('processes'),
+  processOutput: (id, from, max) => call('process_output', { id, from, max }),
+  stopProcess: (id) => call('stop_process', { id }),
+  moreTime: (id, secs) => call('more_time', { id, secs }),
+  toBackground: (id) => call('to_background', { id }),
+  setProcessLimit: (id, secs) => call('set_process_limit', { id, secs }),
+  setProcessSettings: (settings) => call('set_process_settings', { settings }),
+  clearProcessLogs: () => call('clear_process_logs'),
+  openProcessLog: (task, step) => call('open_process_log', { task, step }),
+  openProjectPage: () => call('open_project_page'),
+  mcpConfig: () => call('mcp_config'),
+  setMcpConfig: (config) => call('set_mcp_config', { config }),
+  mcpServers: () => call('mcp_servers'),
+  reconnectMcpServer: (name) => call('reconnect_mcp_server', { name }),
+  setAttachmentSettings: (settings) => call('set_attachment_settings', { settings }),
 };

@@ -1,0 +1,107 @@
+<script lang="ts">
+  // Asked when the user quits while processes the AI started still run.
+  // Quitting stops them, unless Settings says to leave background processes
+  // running; then those started since keep running and Galamay can no
+  // longer stop them. Cancel, or Escape, keeps Galamay running. The focus
+  // starts on Cancel, so nothing that stops a process is the default.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import Mark from '../lib/components/Mark.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+
+  let { app }: { app: AppState } = $props();
+
+  const busy = $derived(app.busy.has('quit'));
+  const running = $derived(app.runningProcesses);
+  const left = $derived(running.filter((p) => p.detached).length);
+  const stopped = $derived(running.length - left);
+  let error = $state<string | null>(null);
+
+  const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  let cancelButton = $state<HTMLButtonElement | null>(null);
+  $effect(() => {
+    cancelButton?.focus();
+  });
+
+  function cancel(): void {
+    if (busy) return;
+    app.cancelQuit();
+    if (before?.isConnected) before.focus();
+  }
+
+  async function quit(): Promise<void> {
+    error = null;
+    const r = await app.confirmQuit();
+    if (!r.ok) error = r.error.message;
+  }
+
+  function onkeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    cancel();
+  }
+
+  function count(n: number): string {
+    return n === 1 ? '1 process started by the AI is' : `${String(n)} processes started by the AI are`;
+  }
+</script>
+
+<svelte:window {onkeydown} />
+
+<div class="scrim" role="presentation"></div>
+<div class="notice raised reach" role="alertdialog" aria-modal="true" aria-labelledby="quit-title" aria-describedby="quit-text" data-testid="quit-notice">
+  <div class="head">
+    <Mark size={32} />
+    <h2 id="quit-title" class="display d1">Quit Galamay?</h2>
+  </div>
+  <div id="quit-text" class="text">
+    {#if left === 0}
+      <p data-testid="quit-running">{count(running.length)} still running. Quitting Galamay stops them.</p>
+    {:else}
+      <p data-testid="quit-running">
+        {count(running.length)} still running.
+        {#if stopped > 0}Quitting Galamay stops {stopped === 1 ? '1 of them' : `${String(stopped)} of them`}.{/if}
+        {left === 1 ? '1 background process is' : `${String(left)} background processes are`} left running, as Settings says; once Galamay
+        has quit it can no longer stop or watch them.
+      </p>
+    {/if}
+  </div>
+  {#if error}<Alert kind="failed" text={error} testid="quit-error" />{/if}
+  <div class="actions">
+    <button type="button" class="btn btn-ink" data-testid="quit-cancel" bind:this={cancelButton} disabled={busy} onclick={cancel}>Cancel</button>
+    <button type="button" class="btn btn-outline" data-testid="quit-yes" disabled={busy} onclick={() => void quit()}>Quit Galamay</button>
+  </div>
+</div>
+
+<style>
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: var(--gm-bg);
+    opacity: 0.72;
+  }
+
+  .notice {
+    position: fixed;
+    top: var(--gm-space-8);
+    left: 0;
+    right: 0;
+    margin: 0 auto;
+    width: min(560px, calc(100% - 2 * var(--gm-space-6)));
+    display: grid;
+    gap: var(--gm-space-4);
+    padding: var(--gm-space-6);
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+    flex-wrap: wrap;
+  }
+</style>

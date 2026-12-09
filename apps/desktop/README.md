@@ -125,24 +125,29 @@ Settings, under "Approval mode", sets the engine's mode (protocol section 7,
 "Approval modes"), each with one line saying what it lets go ahead without
 asking:
 
-- **Manual**: asks before every change.
+- **Manual**: asks before every change and every command.
 - **Accept edits**: new files and folders, and copying or moving a single
   file without replacing one, go ahead without asking. Replacing a file goes
   ahead without asking until the AI has read a file's content in this task.
   Deleting and moving a folder always ask. After the AI has read a file's
   content, changes in places where programs run files by themselves (such as
-  .git, .vscode, build and test configuration, scripts) ask too.
+  .git, .vscode, build and test configuration, scripts) ask too. Commands
+  always ask.
 - **Auto**: creating, copying or moving a single file, and replacing a file
   go ahead without asking. Deleting and moving a folder go ahead without
   asking until the AI has read a file's content in this task; then they ask.
   After the AI has read a file's content, changes in places where programs
   run files by themselves (such as .git, .vscode, build and test
-  configuration, scripts) ask too.
-- **Bypass**: nothing asks. Blocked folders stay blocked and every change
-  can be undone. Galamay goes back to Manual when it restarts.
+  configuration, scripts) ask too. Commands ask.
+- **Bypass**: nothing asks, commands included. Blocked folders stay blocked,
+  file changes can be undone, commands cannot. Galamay goes back to Manual
+  when it restarts.
 
-Under the modes: "In every mode, changes happen only inside folders you
-granted, and everything can still be undone."
+Under the modes: "In every mode, file changes happen only inside folders you
+granted and can still be undone. Commands run only in folders where you
+turned them on, are not limited to your granted folders, and cannot be
+undone." (The engine's earlier sentence, "everything can still be undone",
+stopped being true with commands.)
 
 Lowering the mode takes effect at once; the engine then offers again any
 waiting calls the higher mode would have let run. Going up to Accept edits
@@ -164,8 +169,8 @@ window shows the new mode at once and says that the extension changed it.
 ## Keyboard
 
 - Ctrl+1 to Ctrl+6 open Status, Pairing, Folders, Approvals, History and
-  Settings; the focus goes to the section's heading. Not while the close
-  question is open.
+  Settings, Ctrl+7 Processes, Ctrl+8 Help and Ctrl+9 About; the focus goes
+  to the section's heading. Not while the close or quit question is open.
 - Escape is Cancel in every open question: the close question, a
   confirmation (Unpair, Undo, Allow changes, Remove) while the focus is
   in it, and the folder grant panel while the focus is in it. The focus then
@@ -175,6 +180,119 @@ window shows the new mode at once and says that the extension changed it.
 - A delete or a replacement is allowed by holding Enter or Space.
 
 Settings lists these under "Keyboard".
+
+## What a change writes
+
+An approval for a call that writes or edits a text file shows the engine's
+`content` preview: the first lines of a new file, or the changed lines with
+context. An added line starts with `+` and a removed one with `-`, each with
+a word ("Added", "Removed") for screen readers, on the design's diff colours;
+lines left out show as a gap with the engine's text; "Not all of it is
+shown." when the engine cut it. Plain text only.
+
+## Commands
+
+On the Folders screen each read and write folder has the switch "Let the AI
+run commands in this folder.", off by default, followed by the sentence
+"Commands are not limited to your granted folders, can use the network, and
+cannot be undone by Galamay." Turning it on asks first (Cancel and Escape
+keep it off). Turning it off at once when none of the AI's processes run in
+that folder; otherwise it asks: **Turn off and stop them**, **Turn off, keep
+them running**, or Cancel.
+
+An approval for a command (`risk` `run`) says "Run a command.", the same
+sentence, the program, every argument as a numbered list, the exact command
+line, the folder, and whether it runs in the background (with its time
+limit) or how long Galamay waits for it. Nothing is shortened. Allowing it
+needs a held press, and there is no "allow for the task" box. In History a
+command step shows its line, folder and how it ended (exit code and run
+time, from the journal's note) and "Cannot be undone", with no Undo; the
+undo report lists commands it could not reverse with the engine's reason.
+
+## Processes
+
+The Processes section (Ctrl+7) lists the AI's processes: running ones
+first, then ended ones, then those of earlier runs of Galamay under "From
+earlier runs" (for example "left running when Galamay quit; Galamay can no
+longer stop it", with its Windows process id). Each row shows the command,
+its state in the engine's words, the exit code, when it started and how
+long it has run, ticking each second from what the engine last said. A row
+opens to its folder, chat, ids, who allowed it (from the journal), time
+limit, and its output: up to 2,000 recent lines, fetched as the engine says
+new lines came (at most four times a second), with "Follow the end", copy,
+and lines written to standard error marked "err". **Open log** opens the
+log file in the program Windows uses for text; only a file inside the
+engine's log folder is opened, found by the task and step, never a path
+from the window. **Stop** asks first and always works; a command in the
+foreground also has **5 more minutes** and **To background**; a time limit
+in minutes can be set or cleared. The tab shows how many run, the tray
+tooltip names that count, and a notice from the engine (failed, stopped at
+its limit, too much output) shows on Status and, while the window is
+hidden and notifications are on, as a Windows notification naming only the
+process id.
+
+## Quitting while processes run
+
+Quitting from the tray, from the close question, or by closing the window
+when Settings says to quit, asks first while any of the AI's processes run:
+"N processes started by the AI are still running. Quitting Galamay stops
+them." When background processes were started with "Leave background
+processes running", it says how many are left running and that Galamay can
+then no longer stop or watch them. The focus starts on **Cancel**; Escape
+keeps Galamay running. Without a window to ask in, Galamay quits.
+
+## Settings for commands
+
+Under "Commands", kept by the engine in `process-settings.json`: when
+Galamay quits (stop the AI's processes, the default, or leave background
+processes running), local time and time zone in results (while commands are
+on, the default, or never), process logs (7 days, the default, or until
+cleared) with **Clear now**, which asks first, and the longest wait for a
+command in the foreground (600 seconds by default, 60 to 3,600).
+
+## Tool servers
+
+The Tool servers section lists the connected servers (protocol section 6,
+"Connected servers") from `Engine::mcp_config` and `mcp_servers`, read again
+on `ServersChanged`: each with its state (Connected, Connecting, Failed with
+the engine's reason, Off), its tool count, **Try again** when it failed,
+Turn off or on, Edit, and Remove, which asks first. A server is a program
+on this computer (full path, arguments one per line, an optional starting
+folder, environment entries `NAME=value`) or an address (URL and an
+optional token, sent as `Authorization: Bearer`), with a time limit per
+call (1 to 3,600 seconds, 120 by default). The window says that a token and
+environment entries are stored unprotected in `mcp-servers.json` in the
+data folder. Adding a program, or changing how one is started, asks first:
+"Galamay will start this program with your rights each time it runs." Each
+tool has On and **Allow without asking** (off by default); turning the
+latter on asks first, saying that its calls then run without approval in
+every mode, are not limited to your folders and cannot be undone. A tool's
+description is shown as "The server says: ..." in plain text. Every change
+is saved as the whole set with `set_mcp_config`, which the engine checks.
+
+An approval for a server tool (`risk` `external`) shows "This tool comes
+from a program Galamay does not control. Galamay cannot limit it to your
+folders or undo it.", the server, the tool, and the arguments in full as the
+engine gives them ("Not all of it is shown." when it cut them), with what
+the server says of the tool marked as the server's words. It needs a held
+press and has no "allow for the task" box.
+
+## Attachments
+
+Settings, under "Attachments", kept by the engine in
+`attachment-settings.json`: **Send long results as an attached text file**
+(off by default) and **Let the AI attach files to the chat** (on by
+default), each noting that attachments may count against the chat site's
+upload limits.
+
+## About and Help
+
+About shows the version, "Developed by VoxDroid", the project's address
+(opened in the default browser only when clicked, through a fixed address
+in the app; Galamay makes no network request of its own), the licence (MIT
+or Apache 2.0) and the data folder with Copy. Help has short sections on
+pairing, folders, approvals and modes, commands and processes, History and
+Undo, and what to do when a chat site changed.
 
 ## History filter
 

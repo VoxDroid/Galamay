@@ -21,6 +21,11 @@ import type {
   JournalEntry,
   PairingClosed,
   PendingApproval,
+  ProcessInfo,
+  ProcessSettings,
+  AttachmentSettings,
+  McpConfig,
+  ServerStatus,
   RecoveryReport,
   Remember,
   ScopeView,
@@ -30,8 +35,18 @@ import type {
   UndoReport,
 } from './types.ts';
 
-export type Screen = 'status' | 'pairing' | 'folders' | 'approvals' | 'history' | 'settings';
-type Slice = 'status' | 'scopes' | 'approvals' | 'history';
+export type Screen =
+  | 'status'
+  | 'pairing'
+  | 'folders'
+  | 'approvals'
+  | 'history'
+  | 'processes'
+  | 'servers'
+  | 'settings'
+  | 'about'
+  | 'help';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes';
 
 export interface Notice {
   id: number;
@@ -62,6 +77,20 @@ export class AppState {
   scopes = $state<ScopeView[]>([]);
   approvals = $state<PendingApproval[]>([]);
   history = $state<HistoryRow[]>([]);
+  /** The AI's processes: this run's, running first, then earlier runs'. */
+  processes = $state<ProcessInfo[]>([]);
+  /** The process settings, while the engine runs. */
+  processSettings = $state<ProcessSettings | null>(null);
+  /** Output lines so far, by process id, from the engine's output events. */
+  outputLines = $state<Record<string, number>>({});
+  /** The attachment settings, while the engine runs. */
+  attachmentSettings = $state<AttachmentSettings | null>(null);
+  /** The tool servers as set, and how each is doing; null until the screen first loads them. */
+  mcpConfig = $state<McpConfig | null>(null);
+  servers = $state<ServerStatus[] | null>(null);
+  serversError = $state<string | null>(null);
+  /** The user asked to quit while the AI's processes run, and the question is open. */
+  quitAsked = $state(false);
   recovery = $state<RecoveryReport>({ steps: [] });
   recoveryDismissed = $state(false);
   notices = $state<Notice[]>([]);
@@ -113,6 +142,7 @@ export class AppState {
     scopes: 0,
     approvals: 0,
     history: 0,
+    processes: 0,
   };
   // Bookkeeping below is never rendered, so it need not be reactive.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -162,7 +192,7 @@ export class AppState {
 
   /** Loads everything again. */
   async reload(): Promise<void> {
-    const g = this.bump(['status', 'scopes', 'approvals', 'history']);
+    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes']);
     const s = await this.backend.snapshot();
     this.applySnapshot(s, g);
     this.ready = true;
@@ -195,6 +225,10 @@ export class AppState {
     if (g.scopes === this.gen.scopes) this.scopes = s.scopes;
     if (g.approvals === this.gen.approvals) this.setApprovals(s.approvals);
     if (g.history === this.gen.history) this.history = s.history;
+    if (g.processes === this.gen.processes) this.processes = s.processes;
+    this.processSettings = s.process_settings;
+    this.attachmentSettings = s.attachment_settings;
+    if (this.servers !== null) void this.loadServers();
     // A running engine whose status could not be read in this snapshot
     // would leave the window saying it is starting; ask for it again.
     if (s.engine.state === 'running' && s.status === null) this.invalidate('status');
@@ -292,6 +326,14 @@ export class AppState {
       case 'show_approvals':
         if (!this.closeAsked) this.screen = 'approvals';
         return;
+      case 'show_processes':
+        if (!this.closeAsked) this.screen = 'processes';
+        return;
+      case 'quit_requested':
+        this.closeAsked = false;
+        this.quitAsked = true;
+        this.invalidate('processes');
+        return;
       case 'engine':
         this.onEngineEvent(e.event);
         return;
@@ -356,6 +398,23 @@ export class AppState {
       case 'warning':
         this.notice(e.message);
         return;
+      case 'process_started':
+      case 'process_changed': {
+        const info = e.info;
+        const at = this.processes.findIndex((p) => !p.earlier && p.id === info.id);
+        this.processes = at >= 0 ? this.processes.map((p, i) => (i === at ? info : p)) : [info, ...this.processes];
+        this.invalidate('processes', 'history');
+        return;
+      }
+      case 'process_output':
+        this.outputLines = { ...this.outputLines, [e.id]: e.lines };
+        return;
+      case 'process_notice':
+        this.notice(`A process started by the AI: ${e.what}`);
+        return;
+      case 'servers_changed':
+        if (this.servers !== null) void this.loadServers();
+        return;
     }
   }
 
@@ -408,6 +467,9 @@ export class AppState {
           break;
         case 'history':
           take(s, this.backend.history(), (v) => (this.history = v));
+          break;
+        case 'processes':
+          take(s, this.backend.processes(), (v) => (this.processes = v));
           break;
       }
     }
@@ -702,6 +764,123 @@ export class AppState {
 
   quit(): Promise<Result> {
     return this.guarded('quit', () => this.backend.quitApp());
+  }
+
+  // ------------------------------------------------------------------
+  // Commands and processes
+
+  /** The AI's processes that run now. */
+  get runningProcesses(): ProcessInfo[] {
+    return this.processes.filter((p) => p.running && !p.earlier);
+  }
+
+  /** Turns commands on or off for a granted read and write folder. */
+  setCommands(path: string, on: boolean): Promise<Result> {
+    return this.guarded(`commands:${path}`, async () => {
+      const v = await this.backend.setCommands(path, on);
+      this.scopes = this.scopes.map((s) => (s.path === path ? v : s));
+      this.invalidate('scopes');
+    });
+  }
+
+  /** Runs an action on a process, then reloads the list. */
+  private processAction(id: string, f: () => Promise<void>): Promise<Result> {
+    return this.guarded(`process:${id}`, async () => {
+      await f();
+      this.invalidate('processes');
+      await this.flush();
+    });
+  }
+
+  stopProcess(id: string): Promise<Result> {
+    return this.processAction(id, () => this.backend.stopProcess(id));
+  }
+
+  moreTime(id: string, secs: number): Promise<Result> {
+    return this.processAction(id, () => this.backend.moreTime(id, secs));
+  }
+
+  toBackground(id: string): Promise<Result> {
+    return this.processAction(id, () => this.backend.toBackground(id));
+  }
+
+  /** Sets, or with null removes, a process's time limit, counted from its start. */
+  setProcessLimit(id: string, secs: number | null): Promise<Result> {
+    return this.processAction(id, () => this.backend.setProcessLimit(id, secs));
+  }
+
+  /** Changes some of the process settings; keeps those the engine then has. */
+  setProcessSettings(change: Partial<ProcessSettings>): Promise<Result> {
+    return this.guarded('process-settings', async () => {
+      if (!this.processSettings) throw new AppFailure('engine_down', 'The settings for commands can be changed while Galamay runs.');
+      this.processSettings = await this.backend.setProcessSettings({ ...this.processSettings, ...change });
+    });
+  }
+
+  /** "Clear now": deletes the logs of every process not running; says how many files. */
+  async clearProcessLogs(): Promise<{ ok: true; files: number } | { ok: false; error: AppFailure }> {
+    let files = 0;
+    const r = await this.guarded('clear-logs', async () => {
+      files = await this.backend.clearProcessLogs();
+    });
+    return r.ok ? { ok: true, files } : r;
+  }
+
+  openProcessLog(p: ProcessInfo): Promise<Result> {
+    return this.guarded(`log:${p.task}:${String(p.step)}`, () => this.backend.openProcessLog(p.task, p.step));
+  }
+
+  // ------------------------------------------------------------------
+  // Tool servers and attachments
+
+  /** Reads the tool servers' settings and how each is doing. */
+  async loadServers(): Promise<void> {
+    try {
+      const [config, servers] = await Promise.all([this.backend.mcpConfig(), this.backend.mcpServers()]);
+      this.mcpConfig = config;
+      this.servers = servers;
+      this.serversError = null;
+    } catch (e) {
+      this.serversError = AppFailure.from(e).message;
+      this.servers ??= [];
+    }
+  }
+
+  /** Saves the whole set of tool servers; the engine checks it first. */
+  saveServers(config: McpConfig): Promise<Result> {
+    return this.guarded('servers', async () => {
+      await this.backend.setMcpConfig(config);
+      this.mcpConfig = config;
+      await this.loadServers();
+    });
+  }
+
+  reconnectServer(name: string): Promise<Result> {
+    return this.guarded(`server:${name}`, async () => {
+      await this.backend.reconnectMcpServer(name);
+      await this.loadServers();
+    });
+  }
+
+  setAttachmentSettings(change: Partial<AttachmentSettings>): Promise<Result> {
+    return this.guarded('attachments', async () => {
+      if (!this.attachmentSettings) throw new AppFailure('engine_down', 'These can be changed while Galamay runs.');
+      this.attachmentSettings = await this.backend.setAttachmentSettings({ ...this.attachmentSettings, ...change });
+    });
+  }
+
+  /** Quits after the question about running processes. */
+  confirmQuit(): Promise<Result> {
+    return this.guarded('quit', async () => {
+      await this.backend.quitApp(true);
+      this.quitAsked = false;
+    });
+  }
+
+  /** Closes the question about quitting: nothing stops and Galamay keeps running. */
+  cancelQuit(): void {
+    if (this.busy.has('quit')) return;
+    this.quitAsked = false;
   }
 
   /** Calls waiting for an answer, across tasks. */

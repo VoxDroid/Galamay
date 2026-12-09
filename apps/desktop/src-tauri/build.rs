@@ -31,6 +31,22 @@ fn main() {
         "folder_removal",
         "dismiss_bypass_ended",
         "quit_app",
+        "set_commands",
+        "processes",
+        "process_output",
+        "stop_process",
+        "more_time",
+        "to_background",
+        "set_process_limit",
+        "set_process_settings",
+        "clear_process_logs",
+        "open_process_log",
+        "open_project_page",
+        "mcp_config",
+        "set_mcp_config",
+        "mcp_servers",
+        "reconnect_mcp_server",
+        "set_attachment_settings",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)) {
         // Build scripts report failure by panicking; there is no other channel.

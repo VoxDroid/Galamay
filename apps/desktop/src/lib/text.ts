@@ -462,10 +462,11 @@ export function when(secs: number, now: Date = new Date()): string {
 export function toolInfo(tool: string): { words: string; glyph: ToolGlyph; known: boolean } {
   const known = TOOLS[tool];
   if (known) return { ...known, known: true };
+  if (tool.startsWith('mcp.')) return { words: "A tool server's tool", glyph: 'running', known: true };
   return { words: oneLine(visiblePath(tool)) || 'Unknown tool', glyph: 'file', known: false };
 }
 
-type ToolGlyph = 'list' | 'file' | 'read' | 'mkdir' | 'write' | 'copy' | 'move' | 'delete';
+type ToolGlyph = 'list' | 'file' | 'read' | 'mkdir' | 'write' | 'copy' | 'move' | 'delete' | 'running' | 'stop';
 
 const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'fs.list': { words: 'List a folder', glyph: 'list' },
@@ -476,7 +477,16 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'fs.copy': { words: 'Copy a file', glyph: 'copy' },
   'fs.move': { words: 'Move or rename', glyph: 'move' },
   'fs.delete': { words: 'Delete', glyph: 'delete' },
+  'proc.run': { words: 'Run a command', glyph: 'running' },
+  'proc.read': { words: "Read a process's output", glyph: 'read' },
+  'proc.stop': { words: 'Stop a process', glyph: 'stop' },
+  'proc.list': { words: 'List processes', glyph: 'list' },
 };
+
+/** Whether a tool runs a command, whose effects Galamay cannot undo. */
+export function isCommand(tool: string): boolean {
+  return tool === 'proc.run';
+}
 
 /** What an effect does, as a short phrase that comes before its path. */
 export const OP_WORDS: Record<EffectOp, string> = {
@@ -489,6 +499,8 @@ export const OP_WORDS: Record<EffectOp, string> = {
   copy: 'Copy',
   move: 'Move',
   delete: "Move to Galamay's trash",
+  run: 'Run in',
+  call: 'Call',
 };
 
 /** What a call risks, in words. */
@@ -496,12 +508,16 @@ export const RISK_WORDS: Record<Risk, string> = {
   write: 'Creates or moves files',
   overwrite: "Replaces a file's content",
   delete: "Deletes (moves to Galamay's trash)",
+  run: 'Runs a command',
+  external: 'Calls a connected server',
 };
 
 /** The approve button's label: the action, never "OK" or "Approve". */
 export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';
   if (p.risk === 'overwrite') return 'Replace file';
+  if (p.risk === 'run') return 'Run command';
+  if (p.risk === 'external') return 'Run this tool';
   switch (p.tool) {
     case 'fs.mkdir':
       return 'Create folder';

@@ -1,0 +1,88 @@
+<script lang="ts">
+  // Who makes Galamay, its version and licence, and where its data is.
+  // Nothing here reaches the network; the project's page opens in the
+  // browser only when asked.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import { AppFailure } from '../lib/backend.ts';
+  import Mark from '../lib/components/Mark.svelte';
+  import PathText from '../lib/components/PathText.svelte';
+  import CopyButton from '../lib/components/CopyButton.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+
+  let { app }: { app: AppState } = $props();
+
+  const PAGE = 'https://github.com/VoxDroid/Galamay';
+  let error = $state<string | null>(null);
+
+  async function openPage(): Promise<void> {
+    try {
+      await app.backend.openProjectPage();
+      error = null;
+    } catch (e) {
+      error = AppFailure.from(e).message;
+    }
+  }
+</script>
+
+<section aria-labelledby="about-title" class="screen">
+  <div class="head">
+    <Mark size={48} />
+    <h1 id="about-title" class="display d2">Galamay</h1>
+  </div>
+  <dl class="facts">
+    <div><dt class="muted">Version</dt><dd data-testid="about-version">{app.appVersion}</dd></div>
+    <div><dt class="muted">Made by</dt><dd>Developed by VoxDroid</dd></div>
+    <div>
+      <dt class="muted">Project</dt>
+      <dd class="page">
+        <button type="button" class="text-btn" data-testid="about-page" onclick={() => void openPage()}>{PAGE}</button>
+        <CopyButton text={PAGE} what="Copy the address" testid="about-page-copy" />
+      </dd>
+    </div>
+    <div><dt class="muted">Licence</dt><dd>MIT or Apache 2.0, at your choice</dd></div>
+    <div>
+      <dt class="muted">Data folder</dt>
+      <dd><PathText value={app.dataDir} copy="Copy the folder path" copyTestid="about-data-dir-copy" /></dd>
+    </div>
+  </dl>
+  <p class="muted sm">Galamay makes no network request of its own. The project page opens in your browser only when you click it.</p>
+  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="about-error" />{/if}
+</section>
+
+<style>
+  .screen {
+    display: grid;
+    gap: var(--gm-space-5);
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-4);
+  }
+
+  .facts {
+    display: grid;
+    gap: var(--gm-space-3);
+    margin: 0;
+  }
+
+  .facts > div {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    gap: var(--gm-space-4);
+  }
+
+  dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .page {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--gm-space-3);
+  }
+</style>

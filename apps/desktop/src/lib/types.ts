@@ -5,7 +5,7 @@
 
 export type Access = 'read' | 'read_write';
 export type Remember = 'once' | 'task';
-export type Risk = 'write' | 'delete' | 'overwrite';
+export type Risk = 'write' | 'delete' | 'overwrite' | 'run' | 'external';
 export type TaskState = 'running' | 'waiting_approval' | 'paused' | 'done' | 'stopped' | 'failed';
 export type HistoryState = TaskState | 'unknown';
 export type StepStatus = 'pending' | 'done' | 'failed' | 'undoing' | 'undone';
@@ -18,7 +18,9 @@ export type EffectOp =
   | 'overwrite'
   | 'copy'
   | 'move'
-  | 'delete';
+  | 'delete'
+  | 'run'
+  | 'call';
 
 export interface Effect {
   op: EffectOp;
@@ -39,6 +41,163 @@ export interface CallPreview {
   preview: string;
   /** What a folder holds, for a call that deletes or moves one. */
   contents?: FolderContents;
+  /** What the call writes, for a call that writes or edits a text file. */
+  content?: ContentPreview;
+  /** The command, for a call whose risk is `run`, and only then. */
+  command?: CommandPreview;
+  /** The server call, for a call whose risk is `external`, and only then. */
+  external?: ExternalPreview;
+}
+
+/** A call of a connected server's tool (protocol section 3). */
+export interface ExternalPreview {
+  server: string;
+  tool: string;
+  /** The arguments as indented JSON, cut with a closing line when longer than the limit. */
+  arguments: string;
+  complete: boolean;
+  /** What the server says of the tool; a server can be wrong. */
+  read_only: boolean;
+  destructive: boolean;
+}
+
+/** How Galamay reaches a tool server. */
+export type Transport =
+  | { kind: 'stdio'; program: string; args: string[]; cwd?: string | null; env: Record<string, string> }
+  | { kind: 'http'; url: string; headers: Record<string, string> };
+
+export interface ToolSetting {
+  enabled: boolean;
+  /** Whether a call runs without asking. */
+  allow: boolean;
+}
+
+export interface ServerConfig {
+  /** 1 to 24 of `a-z 0-9 _ -`, starting with a letter. */
+  name: string;
+  enabled: boolean;
+  transport: Transport;
+  tools: Record<string, ToolSetting>;
+  call_secs: number;
+}
+
+export interface McpConfig {
+  servers: ServerConfig[];
+}
+
+export interface ServerTool {
+  name: string;
+  call_name: string;
+  /** The server's own words. */
+  description: string;
+  signature: string;
+  enabled: boolean;
+  allow: boolean;
+  read_only: boolean;
+  destructive: boolean;
+}
+
+export interface ServerStatus {
+  name: string;
+  enabled: boolean;
+  state: 'off' | 'connecting' | 'ready' | 'failed';
+  error?: string;
+  server_name: string;
+  server_version: string;
+  tools: ServerTool[];
+  skipped: string[];
+}
+
+export interface AttachmentSettings {
+  long_results_as_file: boolean;
+  ai_attachments: boolean;
+}
+
+/** What one line of a content preview is. */
+export type LineOp = 'same' | 'add' | 'del' | 'gap';
+
+export interface ContentLine {
+  op: LineOp;
+  /** Its number in the file as it is now; absent for an added line and a gap. */
+  old?: number;
+  /** Its number in the file as it will be; absent for a removed line and a gap. */
+  new?: number;
+  /** The line, escaped by the engine; a gap's text says how many lines are left out. */
+  text: string;
+}
+
+/** The start of a new file, or the changed lines of a file (protocol section 3). */
+export interface ContentPreview {
+  kind: 'new' | 'diff' | 'summary';
+  lines: ContentLine[];
+  added: number;
+  removed: number;
+  /** False when lines were left out or cut. */
+  complete: boolean;
+}
+
+/** The command a `proc.run` call runs (protocol section 3). */
+export interface CommandPreview {
+  program: string;
+  args: string[];
+  /** The exact command line Windows passes to the program. */
+  line: string;
+  background: boolean;
+  wait_secs: number;
+  /** What happens to a foreground command when the wait is over. */
+  at_limit: 'background' | 'stop';
+  /** When a background command is stopped at the latest, in seconds after its start. */
+  limit_secs?: number;
+}
+
+/** One of the AI's processes (galamay-engine ProcessInfo). */
+export interface ProcessInfo {
+  /** `p3`; empty for a process of an earlier run of Galamay. */
+  id: string;
+  chat: string;
+  tab: number | null;
+  task: string;
+  step: number;
+  card_id: string;
+  program: string;
+  args: string[];
+  line: string;
+  cwd: string;
+  background: boolean;
+  running: boolean;
+  /** Its state in plain words. */
+  state: string;
+  exit_code: number | null;
+  /** Milliseconds since 1970. */
+  started_at: number;
+  running_ms: number;
+  last_output_ms_ago: number | null;
+  limit_left_ms: number | null;
+  /** `ai`, `user`, `limit` or `galamay`. */
+  stopped_by: string | null;
+  output_lines: number;
+  output_bytes: number;
+  log: string | null;
+  log_problem: string | null;
+  pid: number | null;
+  detached: boolean;
+  earlier: boolean;
+}
+
+/** Lines of a process's output; each `<n> <o|e> <seconds>| <text>`. */
+export interface OutputPage {
+  from: number;
+  to: number;
+  lines: string[];
+  total: number;
+  gap: string | null;
+}
+
+export interface ProcessSettings {
+  on_quit: 'stop' | 'leave_running';
+  local_time: 'while_commands_on' | 'off';
+  log_retention: 'seven_days' | 'forever';
+  max_wait_secs: number;
 }
 
 /** What a folder holds, for a call that deletes or moves it. */
@@ -104,6 +263,8 @@ export interface ScopeView {
   access: Access;
   added_at: number;
   exists: boolean;
+  /** Whether the AI may run commands in it. */
+  commands: boolean;
 }
 
 export interface HistoryRow {
@@ -203,6 +364,9 @@ export interface Snapshot {
   /** Bypass was on when Galamay last quit; the mode is back to Manual. */
   bypass_ended: boolean;
   path_style: PathStyle;
+  processes: ProcessInfo[];
+  process_settings: ProcessSettings | null;
+  attachment_settings: AttachmentSettings | null;
 }
 
 /** What closing the window does while the engine runs: ask, hide it in the tray, or quit. */
@@ -248,6 +412,11 @@ export type EngineEvent =
   | { event: 'reply_ignored'; tab: number; turn: number; reason: string }
   | { event: 'reply_too_large'; tab: number; turn: number; chars: number; limit: number }
   | { event: 'mode_changed'; mode: ApprovalMode; previous: ApprovalMode; by: 'app' | 'extension' }
+  | { event: 'process_started'; info: ProcessInfo }
+  | { event: 'process_changed'; info: ProcessInfo }
+  | { event: 'process_output'; id: string; lines: number }
+  | { event: 'process_notice'; id: string; what: string }
+  | { event: 'servers_changed' }
   | { event: 'warning'; message: string };
 
 export type UiEvent =
@@ -255,6 +424,8 @@ export type UiEvent =
   | { kind: 'resync' }
   | { kind: 'engine_state'; engine: EngineView }
   | { kind: 'close_requested' }
-  | { kind: 'show_approvals' };
+  | { kind: 'show_approvals' }
+  | { kind: 'show_processes' }
+  | { kind: 'quit_requested' };
 
 export type ErrorCode = 'invalid' | 'engine_down' | 'changed' | 'busy' | 'refused' | 'failed';

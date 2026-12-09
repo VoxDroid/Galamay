@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-process-logs"
+description = "Enables the clear_process_logs command without any pre-configured scope."
+commands.allow = ["clear_process_logs"]
+
+[[permission]]
+identifier = "deny-clear-process-logs"
+description = "Denies the clear_process_logs command without any pre-configured scope."
+commands.deny = ["clear_process_logs"]

@@ -2,7 +2,8 @@
   // Granted folders: list them with their access, add one with the system
   // folder picker (or by typing its location), change or remove one.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { Access, ScopeView } from '../lib/types.ts';
+  import type { Access, ProcessInfo, ScopeView } from '../lib/types.ts';
+  import { COMMAND_SENTENCE } from '../lib/approval.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import { refocus } from '../lib/focus.ts';
@@ -34,6 +35,56 @@
   let removing = $state<string | null>(null);
   /** What removing it would change, in the engine's words. */
   let removal = $state<string | null>(null);
+
+  /** The folder whose commands switch asks a question, and which question. */
+  let commandsAsk = $state<{ path: string; turn: 'on' | 'off' } | null>(null);
+
+  function slashed(p: string): string {
+    return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+  }
+
+  /** The AI's processes that run now with their folder inside this one. */
+  function runningIn(folder: string): ProcessInfo[] {
+    const f = slashed(folder);
+    return app.runningProcesses.filter((p) => {
+      const c = slashed(p.cwd);
+      return c === f || c.startsWith(`${f}/`);
+    });
+  }
+
+  function toggleCommands(s: ScopeView, e: Event): void {
+    const box = e.currentTarget as HTMLInputElement;
+    // The box shows what is in force until the answer.
+    box.checked = s.commands;
+    error = null;
+    if (!s.commands) {
+      commandsAsk = { path: s.path, turn: 'on' };
+    } else if (runningIn(s.path).length > 0) {
+      commandsAsk = { path: s.path, turn: 'off' };
+    } else {
+      void setCommands(s, false, false);
+    }
+  }
+
+  async function setCommands(s: ScopeView, on: boolean, stopThem: boolean): Promise<void> {
+    const them = stopThem ? runningIn(s.path) : [];
+    const r = await app.setCommands(s.path, on);
+    commandsAsk = null;
+    refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="commands-switch"]'));
+    if (!r.ok) {
+      error = r.error.message;
+      return;
+    }
+    for (const p of them) {
+      const stopped = await app.stopProcess(p.id);
+      if (!stopped.ok) error = stopped.error.message;
+    }
+    note = on
+      ? 'Commands are on in this folder. Each command still asks you first, except in Bypass.'
+      : them.length > 0
+        ? 'Commands are off in this folder, and its processes were stopped.'
+        : 'Commands are off in this folder. Processes already running go on; stop them on the Processes screen.';
+  }
 
   async function askRemove(s: ScopeView): Promise<void> {
     error = null;
@@ -235,6 +286,18 @@
                 <span class="strong" data-testid="folder-access">{s.access === 'read' ? 'Read only' : 'Read and write'}</span>
                 <span class="faint">granted {when(s.added_at)}</span>
               </p>
+              {#if s.access === 'read_write' && s.exists}
+                <label class="sm commands">
+                  <input
+                    type="checkbox"
+                    data-testid="commands-switch"
+                    checked={s.commands}
+                    disabled={app.busy.has(`commands:${s.path}`) || commandsAsk !== null}
+                    onchange={(e) => toggleCommands(s, e)}
+                  />
+                  <span><span class="strong">Let the AI run commands in this folder.</span> {COMMAND_SENTENCE}</span>
+                </label>
+              {/if}
               {#if !s.exists}
                 <p class="sm missing" data-testid="folder-missing">
                   <Glyph name="failed" size={16} />
@@ -244,7 +307,47 @@
               {/if}
             </div>
           </div>
-          {#if widen === s.path}
+          {#if commandsAsk?.path === s.path && commandsAsk.turn === 'on'}
+            <div class="confirm-slot">
+              <Confirm
+                question="Let the AI run commands in this folder?"
+                confirmLabel="Turn on commands"
+                busy={app.busy.has(`commands:${s.path}`)}
+                testid="commands-on-confirm"
+                onconfirm={() => void setCommands(s, true, false)}
+                oncancel={() => {
+                  commandsAsk = null;
+                  refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="commands-switch"]'));
+                }}
+              >
+                {COMMAND_SENTENCE} A command runs with your rights and can read and change any file you can. Each command asks you first,
+                except in Bypass.
+              </Confirm>
+            </div>
+          {:else if commandsAsk?.path === s.path && commandsAsk.turn === 'off'}
+            <div class="confirm-slot">
+              <Confirm
+                question="Turn off commands in this folder?"
+                confirmLabel="Turn off and stop them"
+                otherLabel="Turn off, keep them running"
+                busy={app.busy.has(`commands:${s.path}`)}
+                testid="commands-off-confirm"
+                onconfirm={() => void setCommands(s, false, true)}
+                onother={() => void setCommands(s, false, false)}
+                oncancel={() => {
+                  commandsAsk = null;
+                  refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="commands-switch"]'));
+                }}
+              >
+                <span data-testid="commands-off-running"
+                  >{runningIn(s.path).length === 1
+                    ? '1 process the AI started in this folder still runs.'
+                    : `${String(runningIn(s.path).length)} processes the AI started in this folder still run.`}</span
+                >
+                Turning commands off does not stop them by itself.
+              </Confirm>
+            </div>
+          {:else if widen === s.path}
             <div class="confirm-slot">
               <Confirm
                 question="Allow changes in this folder?"
@@ -304,6 +407,18 @@
     display: grid;
     gap: var(--gm-space-4);
     max-width: 660px;
+  }
+
+  .commands {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gm-space-3);
+    margin-top: var(--gm-space-2);
+    max-width: 600px;
+  }
+
+  .commands input {
+    margin-top: 3px;
   }
 
   .kinds {

@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 
 use galamay_engine::{
-    Access, ApprovalMode, Bytes32, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent,
-    JournalEntry, LiveTask, NodeError, NodeOptions, PAIRING_CODE_TTL, PathStyle, PendingApproval,
-    RecoveryReport, Remember, Risk, ScopeRemoval, TaskSummary,
+    Access, ApprovalMode, AttachmentSettings, Bytes32, DecidedCall, Engine, EngineConfig,
+    EngineError, EngineEvent, JournalEntry, LiveTask, McpConfig, NodeError, NodeOptions,
+    OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER, PathStyle, PendingApproval, ProcessInfo,
+    ProcessSettings, RecoveryReport, Remember, Risk, ScopeRemoval, ServerStatus, TaskSummary,
 };
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
@@ -383,6 +384,7 @@ impl AppCore {
                     path: s.path,
                     access: s.access,
                     added_at: s.added_at,
+                    commands: s.commands,
                 })
                 .collect::<Vec<_>>()
         })
@@ -466,6 +468,21 @@ impl AppCore {
             } else {
                 Vec::new()
             },
+            processes: if running {
+                self.processes().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            process_settings: if running {
+                self.process_settings().await.ok()
+            } else {
+                None
+            },
+            attachment_settings: if running {
+                self.attachment_settings().await.ok()
+            } else {
+                None
+            },
             recovery,
             warnings,
             close_window: self.close_window(),
@@ -531,6 +548,7 @@ impl AppCore {
             path: s.path,
             access: s.access,
             added_at: s.added_at,
+            commands: s.commands,
         })
     }
 
@@ -564,6 +582,7 @@ impl AppCore {
             path: s.path,
             access: s.access,
             added_at: s.added_at,
+            commands: s.commands,
         })
     }
 
@@ -779,6 +798,165 @@ impl AppCore {
     /// Emits a [`UiEvent::CloseRequested`].
     pub fn ask_about_close(&self) {
         self.emit(UiEvent::CloseRequested);
+    }
+
+    /// Emits a [`UiEvent::QuitRequested`].
+    pub fn ask_about_quit(&self) {
+        self.emit(UiEvent::QuitRequested);
+    }
+
+    // ------------------------------------------------------------------
+    // Commands and processes
+
+    /// Turns commands on or off for a granted read and write folder.
+    /// Processes already running go on.
+    pub async fn set_commands(&self, path: &str, on: bool) -> Result<ScopeView, AppError> {
+        let engine = self.engine().await?;
+        self.listed(&engine, path).await?;
+        let s = engine.set_commands(path, on).await?;
+        Ok(ScopeView {
+            exists: Path::new(&s.path).is_dir(),
+            path: s.path,
+            access: s.access,
+            added_at: s.added_at,
+            commands: s.commands,
+        })
+    }
+
+    /// The AI's processes: this run's, running first, then earlier runs'.
+    pub async fn processes(&self) -> Result<Vec<ProcessInfo>, AppError> {
+        Ok(self.engine().await?.processes().await?)
+    }
+
+    /// How many of the AI's processes run now; 0 when the engine is not
+    /// running.
+    pub async fn running_processes(&self) -> usize {
+        self.processes()
+            .await
+            .map(|p| p.iter().filter(|p| p.running && !p.earlier).count())
+            .unwrap_or(0)
+    }
+
+    /// Lines of a process's output.
+    pub async fn process_output(
+        &self,
+        id: &str,
+        from: u64,
+        max: u64,
+    ) -> Result<OutputPage, AppError> {
+        let id = validate::process_id(id)?;
+        let max = max.clamp(1, 2_000);
+        Ok(self
+            .engine()
+            .await?
+            .process_output(id, from.max(1), max)
+            .await?)
+    }
+
+    /// Stops a process and everything it started.
+    pub async fn stop_process(&self, id: &str) -> Result<(), AppError> {
+        let id = validate::process_id(id)?;
+        Ok(self.engine().await?.stop_process(id).await?)
+    }
+
+    /// Gives a command waiting in the foreground more time.
+    pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), AppError> {
+        let id = validate::process_id(id)?;
+        Ok(self.engine().await?.more_time(id, secs).await?)
+    }
+
+    /// Moves a command waiting in the foreground to the background now.
+    pub async fn to_background(&self, id: &str) -> Result<(), AppError> {
+        let id = validate::process_id(id)?;
+        Ok(self.engine().await?.to_background(id).await?)
+    }
+
+    /// Sets, or with `None` removes, a process's time limit, counted from
+    /// its start.
+    pub async fn set_process_limit(&self, id: &str, secs: Option<u64>) -> Result<(), AppError> {
+        let id = validate::process_id(id)?;
+        Ok(self.engine().await?.set_process_limit(id, secs).await?)
+    }
+
+    /// The process settings.
+    pub async fn process_settings(&self) -> Result<ProcessSettings, AppError> {
+        Ok(self.engine().await?.process_settings())
+    }
+
+    /// Changes the process settings; returns those in force.
+    pub async fn set_process_settings(
+        &self,
+        settings: ProcessSettings,
+    ) -> Result<ProcessSettings, AppError> {
+        Ok(self.engine().await?.set_process_settings(settings).await?)
+    }
+
+    /// Deletes the logs of every process not running; returns how many
+    /// files.
+    pub async fn clear_process_logs(&self) -> Result<usize, AppError> {
+        Ok(self.engine().await?.clear_process_logs().await?)
+    }
+
+    /// The connected tool servers as the user set them. Headers and
+    /// environment entries may hold tokens.
+    pub async fn mcp_config(&self) -> Result<McpConfig, AppError> {
+        Ok(self.engine().await?.mcp_config())
+    }
+
+    /// Replaces the tool servers' settings; the engine checks every rule,
+    /// saves, and connects again the servers whose connection changed.
+    pub async fn set_mcp_config(&self, config: McpConfig) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_mcp_config(config).await?)
+    }
+
+    /// How each tool server is doing, with its tools.
+    pub async fn mcp_servers(&self) -> Result<Vec<ServerStatus>, AppError> {
+        Ok(self.engine().await?.mcp_servers())
+    }
+
+    /// Connects a tool server again ("Try again").
+    pub async fn reconnect_mcp_server(&self, name: &str) -> Result<(), AppError> {
+        Ok(self.engine().await?.reconnect_mcp_server(name)?)
+    }
+
+    /// The attachment settings.
+    pub async fn attachment_settings(&self) -> Result<AttachmentSettings, AppError> {
+        Ok(self.engine().await?.attachment_settings())
+    }
+
+    /// Changes the attachment settings; returns those in force.
+    pub async fn set_attachment_settings(
+        &self,
+        settings: AttachmentSettings,
+    ) -> Result<AttachmentSettings, AppError> {
+        Ok(self
+            .engine()
+            .await?
+            .set_attachment_settings(settings)
+            .await?)
+    }
+
+    /// The log file of the process of a task's step, for "Open log". Only a
+    /// file inside the engine's log folder is given out.
+    pub async fn process_log(&self, task: &str, step: u32) -> Result<PathBuf, AppError> {
+        let task = validate::task_id(task)?.to_owned();
+        let list = self.processes().await?;
+        let log = list
+            .into_iter()
+            .find(|p| p.task == task && p.step == step)
+            .and_then(|p| p.log)
+            .ok_or_else(|| AppError::Refused("This process has no log.".into()))?;
+        let folder = self.data_dir.join(PROCESS_LOG_FOLDER);
+        let checked = tokio::task::spawn_blocking(move || {
+            let file = std::fs::canonicalize(&log).ok()?;
+            let folder = std::fs::canonicalize(&folder).ok()?;
+            (file.starts_with(&folder) && file.is_file()).then_some(file)
+        })
+        .await
+        .ok()
+        .flatten();
+        checked
+            .ok_or_else(|| AppError::Refused("The log of this process is no longer there.".into()))
     }
 }
 

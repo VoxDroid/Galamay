@@ -65,8 +65,9 @@
     <p class="muted">{EVERY_MODE}</p>
     {#if to === 'bypass'}
       <p class="strong">
-        Galamay will no longer ask about anything, even after the AI has read file contents that could carry instructions
-        meant for it. Bypass lasts until Galamay quits; it then starts in Manual.
+        Galamay will no longer ask about anything, commands included, even after the AI has read file contents that could
+        carry instructions meant for it. What a command does cannot be undone. Bypass lasts until Galamay quits; it then
+        starts in Manual.
       </p>
     {/if}
     {#if waiting > 0}

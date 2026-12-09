@@ -1,0 +1,153 @@
+<script lang="ts">
+  // A process's output as it comes. New lines are fetched when the engine
+  // says there are more (at most four times a second); at most KEEP lines
+  // are kept here, the full output stays in the log. "Follow the end"
+  // scrolls to the newest line; scrolling up turns it off.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import type { ProcessInfo } from '../lib/types.ts';
+  import { AppFailure } from '../lib/backend.ts';
+  import SafeText from '../lib/components/SafeText.svelte';
+  import CopyButton from '../lib/components/CopyButton.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+  import { visibleProse } from '../lib/text.ts';
+  import { untrack } from 'svelte';
+
+  /** Most lines kept on screen. */
+  const KEEP = 2000;
+  /** Lines asked for at once. */
+  const PAGE = 500;
+  /** Read before an error line by screen readers. */
+  const ERR_WORD = 'Error output: ';
+
+  let { app, process }: { app: AppState; process: ProcessInfo } = $props();
+
+  interface Line {
+    n: number;
+    err: boolean;
+    text: string;
+  }
+
+  let lines = $state<Line[]>([]);
+  let next = $state(0);
+  let gap = $state<string | null>(null);
+  let dropped = $state(false);
+  let error = $state<string | null>(null);
+  let follow = $state(true);
+  let box = $state<HTMLOListElement | null>(null);
+  let loading = false;
+
+  /** `<n> <o|e> <seconds>| <text>` */
+  function parse(raw: string): Line {
+    const m = /^(\d+) ([oe]) [\d.]+\| ?(.*)$/su.exec(raw);
+    if (!m) return { n: 0, err: false, text: raw };
+    return { n: Number(m[1]), err: m[2] === 'e', text: m[3] ?? '' };
+  }
+
+  async function load(): Promise<void> {
+    if (loading) return;
+    loading = true;
+    try {
+      const total = app.outputLines[process.id] ?? process.output_lines;
+      let from = next === 0 ? Math.max(1, total - PAGE + 1) : next;
+      for (let round = 0; round < 8; round++) {
+        const page = await app.backend.processOutput(process.id, from, PAGE);
+        if (page.gap && next === 0) gap = page.gap;
+        const fresh = page.lines.map(parse);
+        if (fresh.length === 0) break;
+        let all = [...lines, ...fresh];
+        if (all.length > KEEP) {
+          all = all.slice(-KEEP);
+          dropped = true;
+        }
+        lines = all;
+        from = page.to + 1;
+        next = from;
+        if (page.to >= page.total) break;
+      }
+      if (next === 0) next = from;
+      error = null;
+    } catch (e) {
+      error = AppFailure.from(e).message;
+    } finally {
+      loading = false;
+    }
+    if (follow) queueMicrotask(() => box?.scrollTo({ top: box.scrollHeight }));
+  }
+
+  $effect(() => {
+    // Again whenever the engine says the process wrote more.
+    const seen = app.outputLines[process.id];
+    if (seen === -1) return;
+    untrack(() => void load());
+  });
+
+  function onscroll(): void {
+    if (!box) return;
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+    if (!atEnd && follow) follow = false;
+  }
+
+  $effect(() => {
+    if (follow) box?.scrollTo({ top: box.scrollHeight });
+  });
+</script>
+
+<div class="output" data-testid="process-output">
+  <div class="bar sm">
+    <label class="follow">
+      <input type="checkbox" bind:checked={follow} data-testid="output-follow" />
+      <span>Follow the end</span>
+    </label>
+    <CopyButton text={lines.map((l) => visibleProse(l.text)).join('\n')} what="Copy the output shown" testid="output-copy" />
+  </div>
+  {#if gap}<p class="muted sm" data-testid="output-gap"><SafeText value={gap} max={300} /></p>{/if}
+  {#if dropped}<p class="muted sm">Only the newest {KEEP.toLocaleString('en')} lines are shown here; the log holds all of it.</p>{/if}
+  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="output-error" />{/if}
+  {#if lines.length === 0}
+    <p class="muted sm" data-testid="output-none">No output yet.</p>
+  {:else}
+    <ol class="lines mono sm" bind:this={box} {onscroll} aria-label="Output" aria-live="off" data-testid="output-lines">
+      {#each lines as l, i (i)}
+        <li data-err={l.err}>
+          {#if l.err}<span class="stream faint">err</span><span class="visually-hidden">{ERR_WORD}</span>{/if}<SafeText value={l.text} max={4000} />
+        </li>
+      {/each}
+    </ol>
+  {/if}
+</div>
+
+<style>
+  .output {
+    display: grid;
+    gap: var(--gm-space-2);
+  }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-4);
+  }
+
+  .follow {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-2);
+    cursor: pointer;
+  }
+
+  .lines {
+    margin: 0;
+    padding: var(--gm-space-2) var(--gm-space-3);
+    list-style: none;
+    height: 320px;
+    overflow: auto;
+    border: var(--gm-border-hair) solid var(--gm-line);
+    border-radius: var(--gm-radius-sm);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .stream {
+    margin-right: var(--gm-space-2);
+  }
+</style>

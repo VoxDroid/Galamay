@@ -1,0 +1,98 @@
+<script lang="ts">
+  // What a call writes, as the engine shows it (protocol section 3,
+  // `content`): the first lines of a new file, or the changed lines of a
+  // file with a little context. An added line is marked "+", a removed one
+  // "-", each with a word for screen readers, so colour is never the only
+  // sign. Lines left out in between show as a gap. All of it is plain text.
+  import type { ContentPreview } from '../types.ts';
+  import SafeText from './SafeText.svelte';
+  import { plural } from '../text.ts';
+
+  let { content }: { content: ContentPreview } = $props();
+
+  const heading = $derived(
+    content.kind === 'new'
+      ? 'The start of the new file'
+      : content.kind === 'diff'
+        ? `The changed lines: ${plural(content.added, 'line', 'lines')} added, ${plural(content.removed, 'line', 'lines')} removed`
+        : 'What is written',
+  );
+  const MARK = { add: '+', del: '-', same: ' ', gap: '' } as const;
+  const WORD = { add: 'Added: ', del: 'Removed: ', same: '', gap: '' } as const;
+</script>
+
+<div class="content" data-testid="content-preview" data-kind={content.kind}>
+  <p class="strong sm">{heading}</p>
+  {#if content.lines.length === 0}
+    <p class="muted sm" data-testid="content-none">No lines to show; the line above says what is written.</p>
+  {:else}
+    <ol class="lines mono sm" aria-label={heading}>
+      {#each content.lines as l, i (i)}
+        {#if l.op === 'gap'}
+          <li class="gap muted" data-op="gap"><SafeText value={l.text} max={200} /></li>
+        {:else}
+          <li class="ln" data-op={l.op}>
+            <span class="num faint" aria-hidden="true">{l.new ?? l.old ?? ''}</span>
+            <span class="mark" aria-hidden="true">{MARK[l.op]}</span>
+            <span class="text"><span class="visually-hidden">{WORD[l.op]}</span><SafeText value={l.text} max={2000} /></span>
+          </li>
+        {/if}
+      {/each}
+    </ol>
+  {/if}
+  {#if !content.complete}
+    <p class="sm strong" data-testid="content-incomplete">Not all of it is shown.</p>
+  {/if}
+</div>
+
+<style>
+  .content {
+    display: grid;
+    gap: var(--gm-space-2);
+  }
+
+  .lines {
+    margin: 0;
+    padding: var(--gm-space-2) 0;
+    list-style: none;
+    max-height: 320px;
+    overflow: auto;
+    border: var(--gm-border-hair) solid var(--gm-line);
+    border-radius: var(--gm-radius-sm);
+    background: var(--gm-sunk);
+    font-size: var(--gm-size-mono);
+    line-height: var(--gm-leading-mono);
+  }
+
+  .ln {
+    display: grid;
+    grid-template-columns: 4ch 2ch 1fr;
+    padding: 0 var(--gm-space-3);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .ln[data-op='add'] {
+    background: var(--gm-diff-add-bg);
+    color: var(--gm-diff-add-fg);
+  }
+
+  .ln[data-op='del'] {
+    background: var(--gm-diff-del-bg);
+    color: var(--gm-diff-del-fg);
+  }
+
+  .num {
+    text-align: right;
+    padding-right: var(--gm-space-2);
+  }
+
+  .mark {
+    font-weight: var(--gm-weight-strong);
+  }
+
+  .gap {
+    padding: var(--gm-space-1) var(--gm-space-3);
+    font-style: italic;
+  }
+</style>

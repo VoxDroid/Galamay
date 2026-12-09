@@ -1,0 +1,444 @@
+<script lang="ts">
+  // Tool servers: programs on this computer or addresses whose tools the AI
+  // may call (protocol section 6, "Connected servers"). Every change is
+  // saved as a whole set, which the engine checks first. A server's own
+  // words (its name for itself, its tools' descriptions) are shown as its
+  // words, in plain text.
+  import type { AppState } from '../lib/state.svelte.ts';
+  import type { McpConfig, ServerConfig, ServerStatus, ServerTool } from '../lib/types.ts';
+  import SafeText from '../lib/components/SafeText.svelte';
+  import PathText from '../lib/components/PathText.svelte';
+  import Confirm from '../lib/components/Confirm.svelte';
+  import Alert from '../lib/components/Alert.svelte';
+  import { refocus } from '../lib/focus.ts';
+  import { plural } from '../lib/text.ts';
+  import { onMount } from 'svelte';
+
+  let { app }: { app: AppState } = $props();
+
+  onMount(() => {
+    void app.loadServers();
+  });
+
+  const START_SENTENCE = 'Galamay will start this program with your rights each time it runs.';
+  const ALLOW_TEXT =
+    'Its calls then run without your approval in every approval mode. They are not limited to your folders and cannot be undone.';
+  const TOKEN_NOTE = "The token is stored unprotected in Galamay's data folder, in mcp-servers.json.";
+
+  const config = $derived<McpConfig>(app.mcpConfig ?? { servers: [] });
+  const busy = $derived(app.busy.has('servers'));
+  let error = $state<string | null>(null);
+  let note = $state<string | null>(null);
+  let removing = $state<string | null>(null);
+  let allowing = $state<{ server: string; tool: string } | null>(null);
+  let openTools = $state<string | null>(null);
+
+  // ---- the form --------------------------------------------------------
+  interface Form {
+    /** The name it had, when editing. */
+    was: string | null;
+    name: string;
+    kind: 'stdio' | 'http';
+    program: string;
+    args: string;
+    cwd: string;
+    env: string;
+    url: string;
+    token: string;
+    callSecs: string;
+  }
+  let form = $state<Form | null>(null);
+  let askStart = $state<ServerConfig | null>(null);
+  let addButton = $state<HTMLButtonElement | null>(null);
+
+  function blank(): Form {
+    return { was: null, name: '', kind: 'stdio', program: '', args: '', cwd: '', env: '', url: '', token: '', callSecs: '120' };
+  }
+
+  function edit(s: ServerConfig): void {
+    const t = s.transport;
+    const auth = t.kind === 'http' ? (t.headers['Authorization'] ?? '') : '';
+    form = {
+      was: s.name,
+      name: s.name,
+      kind: t.kind,
+      program: t.kind === 'stdio' ? t.program : '',
+      args: t.kind === 'stdio' ? t.args.join('\n') : '',
+      cwd: t.kind === 'stdio' ? (t.cwd ?? '') : '',
+      env: t.kind === 'stdio' ? Object.entries(t.env).map(([k, v]) => `${k}=${v}`).join('\n') : '',
+      url: t.kind === 'http' ? t.url : '',
+      token: auth.startsWith('Bearer ') ? auth.slice(7) : '',
+      callSecs: String(s.call_secs),
+    };
+    error = null;
+  }
+
+  function lines(s: string): string[] {
+    return s.split(/\r?\n/u).filter((l) => l.trim() !== '');
+  }
+
+  /** The server the form describes, or a sentence saying what is wrong. */
+  function fromForm(f: Form): ServerConfig | string {
+    const name = f.name.trim();
+    if (!/^[a-z][a-z0-9_-]{0,23}$/u.test(name)) {
+      return 'A name is 1 to 24 small letters, digits, - or _, starting with a letter, such as github.';
+    }
+    if (config.servers.some((s) => s.name === name && s.name !== f.was)) return 'Another server has that name.';
+    const secs = Number(f.callSecs);
+    if (!Number.isInteger(secs) || secs < 1 || secs > 3600) return 'The time limit per call is a whole number of seconds from 1 to 3,600.';
+    const old = config.servers.find((s) => s.name === f.was);
+    if (f.kind === 'stdio') {
+      if (f.program.trim() === '') return 'Type the full path of the program.';
+      const env: Record<string, string> = {};
+      for (const l of lines(f.env)) {
+        const at = l.indexOf('=');
+        if (at <= 0) return `Each environment entry is NAME=value; this one is not: ${l}`;
+        env[l.slice(0, at).trim()] = l.slice(at + 1);
+      }
+      const cwd = f.cwd.trim();
+      return {
+        name,
+        enabled: old?.enabled ?? true,
+        transport: { kind: 'stdio', program: f.program.trim(), args: lines(f.args), ...(cwd ? { cwd } : {}), env },
+        tools: old?.tools ?? {},
+        call_secs: secs,
+      };
+    }
+    if (f.url.trim() === '') return 'Type the address of the server, starting with https://.';
+    const headers: Record<string, string> = old?.transport.kind === 'http' ? { ...old.transport.headers } : {};
+    if (f.token.trim() === '') delete headers['Authorization'];
+    else headers['Authorization'] = `Bearer ${f.token.trim()}`;
+    return { name, enabled: old?.enabled ?? true, transport: { kind: 'http', url: f.url.trim(), headers }, tools: old?.tools ?? {}, call_secs: secs };
+  }
+
+  /** Whether saving this starts a program that was not set to start before. */
+  function startsNewProgram(s: ServerConfig, was: string | null): boolean {
+    if (s.transport.kind !== 'stdio') return false;
+    const old = config.servers.find((x) => x.name === was);
+    return !old || JSON.stringify(old.transport) !== JSON.stringify(s.transport);
+  }
+
+  function submit(e: SubmitEvent): void {
+    e.preventDefault();
+    if (!form) return;
+    const s = fromForm(form);
+    if (typeof s === 'string') {
+      error = s;
+      return;
+    }
+    error = null;
+    if (startsNewProgram(s, form.was)) askStart = s;
+    else void save(s);
+  }
+
+  async function save(s: ServerConfig): Promise<void> {
+    const was = form?.was ?? null;
+    const servers = was === null ? [...config.servers, s] : config.servers.map((x) => (x.name === was ? s : x));
+    const r = await app.saveServers({ servers });
+    askStart = null;
+    if (r.ok) {
+      note = was === null ? `Server ${s.name} added.` : `Server ${s.name} changed.`;
+      form = null;
+      refocus(() => addButton);
+    } else {
+      error = r.error.message;
+    }
+  }
+
+  // ---- changes to a listed server ---------------------------------------
+  async function change(name: string, f: (s: ServerConfig) => ServerConfig, done: string): Promise<void> {
+    const r = await app.saveServers({ servers: config.servers.map((s) => (s.name === name ? f(s) : s)) });
+    if (r.ok) {
+      error = null;
+      note = done;
+    } else {
+      error = r.error.message;
+    }
+  }
+
+  function setTool(name: string, tool: string, set: Partial<{ enabled: boolean; allow: boolean }>, done: string): Promise<void> {
+    return change(
+      name,
+      (s) => {
+        const was = s.tools[tool] ?? { enabled: true, allow: false };
+        return { ...s, tools: { ...s.tools, [tool]: { ...was, ...set } } };
+      },
+      done,
+    );
+  }
+
+  async function remove(name: string): Promise<void> {
+    const r = await app.saveServers({ servers: config.servers.filter((s) => s.name !== name) });
+    removing = null;
+    if (r.ok) {
+      error = null;
+      note = `Server ${name} removed. Its tools are no longer offered to the AI.`;
+      refocus(() => addButton);
+    } else {
+      error = r.error.message;
+    }
+  }
+
+  function statusOf(name: string): ServerStatus | undefined {
+    return app.servers?.find((s) => s.name === name);
+  }
+
+  function stateWord(s: ServerStatus | undefined): string {
+    if (!s) return 'Not known yet';
+    switch (s.state) {
+      case 'ready':
+        return 'Connected';
+      case 'connecting':
+        return 'Connecting';
+      case 'failed':
+        return 'Failed';
+      case 'off':
+        return 'Off';
+    }
+  }
+
+  function toggleAllow(server: string, t: ServerTool, e: Event): void {
+    const box = e.currentTarget as HTMLInputElement;
+    box.checked = t.allow;
+    if (t.allow) void setTool(server, t.name, { allow: false }, `${t.call_name} asks before each call again.`);
+    else allowing = { server, tool: t.name };
+  }
+</script>
+
+<section aria-labelledby="servers-title" class="screen">
+  <h1 id="servers-title" class="display d2">Tool servers</h1>
+  <p class="lg explain">
+    A tool server is a program on this computer, or an address, that offers the AI more tools. Galamay does not control what those
+    tools do: it cannot limit them to your folders or undo them.
+  </p>
+
+  {#if app.serversError}<Alert kind="failed" text={app.serversError} testid="servers-load-error" />{/if}
+  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="servers-error" />{/if}
+  {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} testid="servers-note" />{/if}
+
+  {#if config.servers.length === 0}
+    <p class="muted" data-testid="servers-empty">No tool servers. Add one to give the AI its tools.</p>
+  {:else}
+    <ul class="list" data-testid="server-list">
+      {#each config.servers as s (s.name)}
+        {@const st = statusOf(s.name)}
+        <li class="card server reach" data-testid="server-row" data-name={s.name} data-state={st?.state ?? 'unknown'}>
+          <div class="head">
+            <span class="strong">{s.name}</span>
+            <span class="sm" data-testid="server-state"
+              >{stateWord(st)}{#if st?.state === 'failed' && st.error}: <SafeText value={st.error} max={400} />{/if}</span
+            >
+            {#if st && st.state === 'ready'}<span class="sm muted" data-testid="server-tool-count">{plural(st.tools.length, 'tool', 'tools')}</span>{/if}
+          </div>
+          <p class="sm muted">
+            {#if s.transport.kind === 'stdio'}
+              Program: <PathText value={s.transport.program} />
+            {:else}
+              Address: <SafeText value={s.transport.url} max={400} />
+            {/if}
+            {#if st?.server_name}. It calls itself <SafeText value={`${st.server_name} ${st.server_version}`.trim()} max={200} />{/if}
+          </p>
+
+          {#if removing === s.name}
+            <Confirm
+              question={`Remove ${s.name}?`}
+              confirmLabel="Remove"
+              {busy}
+              testid="server-remove-confirm"
+              onconfirm={() => void remove(s.name)}
+              oncancel={() => (removing = null)}
+            >
+              Its settings, any token among them, are deleted, and the AI can no longer call its tools.
+            </Confirm>
+          {:else}
+            <div class="actions">
+              {#if st?.state === 'failed'}
+                <button type="button" class="btn btn-ink" data-testid="server-retry" disabled={app.busy.has(`server:${s.name}`)} onclick={() => void app.reconnectServer(s.name)}
+                  >Try again</button
+                >
+              {/if}
+              <button
+                type="button"
+                class="text-btn sm"
+                data-testid="server-enable"
+                disabled={busy}
+                onclick={() => void change(s.name, (x) => ({ ...x, enabled: !x.enabled }), s.enabled ? `${s.name} is off.` : `${s.name} is on.`)}
+                >{s.enabled ? 'Turn off' : 'Turn on'}</button
+              >
+              <button type="button" class="text-btn sm" data-testid="server-edit" disabled={busy} onclick={() => edit(s)}>Edit</button>
+              <button type="button" class="btn btn-outline" data-testid="server-remove" disabled={busy} onclick={() => (removing = s.name)}>Remove</button>
+              {#if st && st.tools.length > 0}
+                <button type="button" class="text-btn sm" aria-expanded={openTools === s.name} data-testid="server-tools-toggle" onclick={() => (openTools = openTools === s.name ? null : s.name)}
+                  >{openTools === s.name ? 'Hide tools' : 'Show tools'}</button
+                >
+              {/if}
+            </div>
+          {/if}
+
+          {#if openTools === s.name && st}
+            <ul class="tools" data-testid="server-tools">
+              {#each st.tools as t (t.name)}
+                <li class="tool" data-testid="server-tool" data-tool={t.name}>
+                  <code class="mono sm">{t.call_name}</code>
+                  {#if t.description}<p class="sm">The server says: <SafeText value={t.description} max={1000} /></p>{/if}
+                  {#if t.read_only || t.destructive}
+                    <p class="sm muted">
+                      {t.read_only ? 'The server says it only reads.' : ''}
+                      {t.destructive ? 'The server says it may destroy something.' : ''}
+                    </p>
+                  {/if}
+                  {#if allowing?.server === s.name && allowing.tool === t.name}
+                    <Confirm
+                      question={`Let ${t.call_name} run without asking?`}
+                      confirmLabel="Allow without asking"
+                      {busy}
+                      testid="tool-allow-confirm"
+                      onconfirm={() => {
+                        allowing = null;
+                        void setTool(s.name, t.name, { allow: true }, `${t.call_name} now runs without asking.`);
+                      }}
+                      oncancel={() => (allowing = null)}
+                    >
+                      {ALLOW_TEXT}
+                    </Confirm>
+                  {:else}
+                    <div class="switches sm">
+                      <label
+                        ><input
+                          type="checkbox"
+                          data-testid="tool-enabled"
+                          checked={t.enabled}
+                          disabled={busy}
+                          onchange={() => void setTool(s.name, t.name, { enabled: !t.enabled }, t.enabled ? `${t.call_name} is off.` : `${t.call_name} is on.`)}
+                        /> On</label
+                      >
+                      <label
+                        ><input type="checkbox" data-testid="tool-allow" checked={t.allow} disabled={busy || !t.enabled} onchange={(e) => toggleAllow(s.name, t, e)} /> Allow
+                        without asking</label
+                      >
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+            {#if st.skipped.length > 0}
+              <p class="sm muted">Left out: {#each st.skipped as k, i (i)}<SafeText value={k} max={300} />{i < st.skipped.length - 1 ? '; ' : ''}{/each}</p>
+            {/if}
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if form}
+    <form class="card form" novalidate onsubmit={submit} data-testid="server-form">
+      <h2 class="display d1">{form.was ? `Change ${form.was}` : 'Add a tool server'}</h2>
+      <label>Name <input type="text" bind:value={form.name} data-testid="server-name" autocomplete="off" /></label>
+      <fieldset class="kind">
+        <legend class="strong sm">What it is</legend>
+        <label><input type="radio" name="kind" value="stdio" bind:group={form.kind} data-testid="server-kind-stdio" /> A program on this computer</label>
+        <label><input type="radio" name="kind" value="http" bind:group={form.kind} data-testid="server-kind-http" /> An address</label>
+      </fieldset>
+      {#if form.kind === 'stdio'}
+        <label>Program (its full path) <input type="text" bind:value={form.program} data-testid="server-program" autocomplete="off" /></label>
+        <label>Arguments, one per line <textarea rows="3" bind:value={form.args} data-testid="server-args"></textarea></label>
+        <label>Folder it starts in (optional) <input type="text" bind:value={form.cwd} data-testid="server-cwd" autocomplete="off" /></label>
+        <label
+          >Environment entries, NAME=value, one per line <textarea rows="3" bind:value={form.env} data-testid="server-env"></textarea></label
+        >
+        <p class="sm muted">Environment entries are stored unprotected in Galamay's data folder, in mcp-servers.json.</p>
+      {:else}
+        <label>Address <input type="url" bind:value={form.url} data-testid="server-url" autocomplete="off" placeholder="https://" /></label>
+        <label>Token (optional) <input type="password" bind:value={form.token} data-testid="server-token" autocomplete="off" /></label>
+        <p class="sm muted" data-testid="server-token-note">{TOKEN_NOTE}</p>
+      {/if}
+      <label>Time limit per call, in seconds <input type="number" min="1" max="3600" bind:value={form.callSecs} data-testid="server-call-secs" /></label>
+      {#if askStart}
+        <Confirm
+          question={`Start ${askStart.name} as a tool server?`}
+          confirmLabel="Save and start it"
+          {busy}
+          testid="server-start-confirm"
+          onconfirm={() => askStart && void save(askStart)}
+          oncancel={() => (askStart = null)}
+        >
+          <span data-testid="server-start-sentence">{START_SENTENCE}</span>
+          {#if askStart.transport.kind === 'stdio'}<PathText value={askStart.transport.program} />{/if}
+        </Confirm>
+      {:else}
+        <div class="actions">
+          <button type="submit" class="btn btn-ink" data-testid="server-save" disabled={busy}>Save</button>
+          <button type="button" class="btn btn-outline" onclick={() => (form = null)}>Cancel</button>
+        </div>
+      {/if}
+    </form>
+  {:else}
+    <div>
+      <button type="button" class="btn btn-ink" data-testid="server-add" bind:this={addButton} disabled={app.mcpConfig === null} onclick={() => (form = blank())}
+        >Add a tool server</button
+      >
+    </div>
+  {/if}
+</section>
+
+<style>
+  .screen {
+    display: grid;
+    gap: var(--gm-space-5);
+  }
+
+  .explain {
+    max-width: 660px;
+  }
+
+  .list,
+  .tools {
+    display: grid;
+    gap: var(--gm-space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .server,
+  .tool,
+  .form {
+    display: grid;
+    gap: var(--gm-space-3);
+  }
+
+  .tool {
+    padding-top: var(--gm-space-3);
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .head,
+  .actions,
+  .switches {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--gm-space-4);
+  }
+
+  .form label {
+    display: grid;
+    gap: var(--gm-space-1);
+    max-width: 560px;
+  }
+
+  .kind {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--gm-space-2);
+  }
+
+  .kind label,
+  .switches label {
+    display: flex;
+    gap: var(--gm-space-2);
+    align-items: center;
+  }
+</style>

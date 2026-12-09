@@ -3,7 +3,7 @@
 // the whole path from first start to undo, then the break-it cases that need
 // a paired, connected app.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -51,6 +51,14 @@ const ORIGINAL = Buffer.concat([
   Buffer.from([0xef, 0xbb, 0xbf]),
   Buffer.from('First line\r\nCaf\u{00E9} \u{6587}\u{4EF6}\tend\r\nlast', 'utf8'),
 ]);
+
+/** Copies the test runner's node.exe next to the granted folder. The engine
+ * resolves links, and the installed one lies under the user's home folder. */
+function nodeCopy(root: string): string {
+  const to = path.join(path.dirname(root), 'node.exe');
+  if (!existsSync(to)) copyFileSync(process.execPath, to);
+  return fwd(to);
+}
 
 describe('Galamay, from first start to undo', () => {
   const dirs = tempDirs();
@@ -1276,5 +1284,334 @@ describe('Copying, keys and settings', () => {
     expect(await app.browser.$('[data-testid="bypass-ended"]').isExisting()).toBe(false);
     await tab(app.browser, 'approvals');
     expect(await textOf(app.browser, 'mode-line')).toContain('Approval mode: Manual.');
+  });
+});
+
+describe('Commands, processes, About and Help', () => {
+  const dirs = tempDirs();
+  let app: App;
+  let b: Browser;
+  let ext: Extension;
+  let linkKey: Uint8Array = new Uint8Array(0);
+  let port = 0;
+  const at = (rel: string): string => `${fwd(dirs.root)}/${rel}`;
+  // A program that is not in a sensitive place and runs without a shell: a copy
+  // of the Node.js running these tests, so no screenshot shows a home folder.
+  const NODE = nodeCopy(dirs.root);
+
+  async function chat(tabId: number, goal: string): Promise<void> {
+    await ext.chatReady(tabId);
+    ext.user(tabId, goal);
+  }
+
+  beforeAll(async () => {
+    app = await launch(dirs.data);
+    b = app.browser;
+    port = await enginePort(b);
+    await tab(b, 'pairing');
+    await clickTestId(b, 'start-pairing');
+    const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
+    const pairing = await Extension.connect(port);
+    linkKey = await pairing.pairExchange(code);
+    await pairing.hello(linkKey);
+    await pairing.close();
+    ext = await Extension.connect(port);
+    await ext.hello(linkKey);
+    await byTestId(b, 'paired');
+    await tab(b, 'folders');
+    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
+    await clickTestId(b, 'typed-next');
+    await b.$('input[value="read_write"]').click();
+    await clickTestId(b, 'grant');
+    await byTestId(b, 'folder-row');
+  });
+
+  afterAll(async () => {
+    await ext.close().catch(() => undefined);
+    await app.close();
+    dirs.cleanup();
+  });
+
+  it('shows the start of a new file before it is written', async () => {
+    await chat(1, 'Write the notes');
+    ext.calls(1, 1, [{ id: 'w1', tool: 'fs.write', args: { path: at('notes.txt'), content: 'first line\nsecond line' } }]);
+    await tab(b, 'approvals');
+    const g = await groupFor(b, 'Write the notes');
+    const content = await g.$('[data-testid="content-preview"]');
+    await content.waitForExist({ timeout: WAIT });
+    expect(await content.getText()).toContain('The start of the new file');
+    expect(await content.getText()).toContain('first line');
+    await shots(b, '29-approvals-new-file-content');
+    await answer(b, g, 'w1', 'allow');
+    expect(await ext.deliverNext(1)).toContain('status=ok');
+    ext.send({ type: 'assistant_done', tab: 1, chat: 'chat1', turn: 2, text: 'Done.', complete: true });
+  });
+
+  it('turns commands on for a folder only after asking', async () => {
+    await tab(b, 'folders');
+    const box = await byTestId(b, 'commands-switch');
+    expect(await box.isSelected()).toBe(false);
+    await box.click();
+    await byTestId(b, 'commands-on-confirm');
+    expect(await box.isSelected()).toBe(false);
+    await shots(b, '30-folders-commands-question');
+    await b.keys('Escape');
+    await until('the question to close', async () => !(await b.$('[data-testid="commands-on-confirm"]').isExisting()));
+    expect(await (await byTestId(b, 'commands-switch')).isSelected()).toBe(false);
+    await clickTestId(b, 'commands-switch');
+    await clickTestId(b, 'commands-on-confirm-yes');
+    await until('commands to be on', async () => (await byTestId(b, 'commands-switch')).isSelected());
+  });
+
+  it('asks before a command, with all of it, and shows its process and live output', async () => {
+    await chat(2, 'Start the server');
+    ext.calls(2, 1, [
+      {
+        id: 'r1',
+        tool: 'proc.run',
+        args: {
+          program: NODE,
+          args: ['-e', "console.log('ready');setInterval(()=>console.log('tick'),300)"],
+          cwd: fwd(dirs.root),
+          background: true,
+          wait_secs: 1,
+          limit_secs: 600,
+        },
+      },
+    ]);
+    await tab(b, 'approvals');
+    const g = await groupFor(b, 'Start the server');
+    await (await g.$('[data-testid="command-call"]')).waitForExist({ timeout: WAIT });
+    expect(await (await g.$('[data-testid="command-call"]')).getText()).toContain('Run a command.');
+    expect(await (await g.$('[data-testid="command-warning"]')).getText()).toBe(
+      'Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.',
+    );
+    expect((await (await g.$('[data-testid="command-line"]')).getText()).toLowerCase()).toContain('node');
+    expect(await (await g.$('[data-testid="command-args"]')).getText()).toContain('-e');
+    expect(await g.$('[data-testid="remember-task"]').isExisting()).toBe(false);
+    await shots(b, '31-approvals-command');
+    await answer(b, g, 'r1', 'allow');
+    await ext.deliverNext(2);
+
+    await tab(b, 'processes');
+    const row = await byTestId(b, 'process-row');
+    await until('it to run', async () => (await row.getAttribute('data-running')) === 'true');
+    expect(await textOf(b, 'processes-count')).toBe('1');
+    await row.$('.row-btn').click();
+    await until('its output', async () => {
+      const out = await b.$('[data-testid="output-lines"]');
+      return (await out.isExisting()) && (await out.getText()).includes('ready');
+    });
+    expect(await textOf(b, 'process-allowed-by')).toBe('You allowed this.');
+    await shots(b, '32-processes-output');
+  });
+
+  it('asks before quitting while it runs, and Cancel keeps Galamay and the process', async () => {
+    await tab(b, 'settings');
+    await clickTestId(b, 'close-window-quit');
+    await sleep(300);
+    closeWindowLikeUser(dirs.data);
+    await byTestId(b, 'quit-notice');
+    expect(await textOf(b, 'quit-running')).toBe('1 process started by the AI is still running. Quitting Galamay stops them.');
+    expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('quit-cancel');
+    await shots(b, '33-quit-question');
+    await b.keys('Escape');
+    await until('the question to close', async () => !(await b.$('[data-testid="quit-notice"]').isExisting()));
+    expect(appRunning(dirs.data)).toBe(true);
+    await clickTestId(b, 'close-window-ask');
+  });
+
+  it('stops the process only after asking', async () => {
+    await tab(b, 'processes');
+    const row = await byTestId(b, 'process-row');
+    if (!(await b.$('[data-testid="process-detail"]').isExisting())) await row.$('.row-btn').click();
+    await clickTestId(b, 'process-stop');
+    await byTestId(b, 'process-stop-confirm');
+    await clickTestId(b, 'process-stop-confirm-yes');
+    await until('it to stop', async () => (await row.getAttribute('data-running')) === 'false');
+    expect(await b.$('[data-testid="processes-count"]').isExisting()).toBe(false);
+  });
+
+  it('lists the command in History as something that cannot be undone', async () => {
+    await tab(b, 'history');
+    const r = await rowFor(b, 'Start the server');
+    await r.$('.row-btn').click();
+    await untilText(b, 'step-no-undo', 'Cannot be undone');
+  });
+
+  it('turns commands off at once when nothing runs there', async () => {
+    await tab(b, 'folders');
+    await clickTestId(b, 'commands-switch');
+    await until('commands to be off', async () => !(await (await byTestId(b, 'commands-switch')).isSelected()));
+    expect(await b.$('[data-testid="commands-off-confirm"]').isExisting()).toBe(false);
+  });
+
+  it('keeps the settings for commands with the engine', async () => {
+    await tab(b, 'settings');
+    await clickTestId(b, 'on-quit-leave');
+    await until('the setting to be kept', () => {
+      const f = path.join(dirs.data, 'process-settings.json');
+      return existsSync(f) && readFileSync(f, 'utf8').includes('leave_running');
+    });
+    await (await byTestId(b, 'commands-settings')).scrollIntoView({ block: 'start' });
+    await shots(b, '34-settings-commands');
+    await clickTestId(b, 'on-quit-stop');
+    await clickTestId(b, 'clear-logs');
+    await clickTestId(b, 'clear-logs-confirm-yes');
+    await byTestId(b, 'commands-settings-note');
+  });
+
+  it('opens Processes, Help and About with Ctrl and their numbers', async () => {
+    await b.keys(['Control', '7']);
+    await byTestId(b, 'process-list');
+    await b.keys(['Control', '8']);
+    await until('Help', async () => (await b.$('#help-title').isExisting()));
+    await shots(b, '35-help');
+    await b.keys(['Control', '9']);
+    await until('About', async () => (await b.$('#about-title').isExisting()));
+    expect(await textOf(b, 'about-version')).toMatch(/^\d+\.\d+\.\d+/);
+    expect(await b.$('main').getText()).toContain('Developed by VoxDroid');
+    await shots(b, '36-about');
+  });
+});
+
+/** A small tool server for the tests: newline-delimited JSON-RPC on stdio, one tool. */
+const ECHO_SERVER = `
+const rl = require('node:readline').createInterface({ input: process.stdin });
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+rl.on('line', (line) => {
+  let m;
+  try { m = JSON.parse(line); } catch { return; }
+  if (m.id === undefined) return;
+  if (m.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'Echo test server', version: '1.0.0' } } });
+  } else if (m.method === 'tools/list') {
+    send({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'echo', description: 'Says the text back. <b>not bold</b>', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }] } });
+  } else if (m.method === 'tools/call') {
+    send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'echo: ' + m.params.arguments.text }] } });
+  } else {
+    send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unknown method' } });
+  }
+});
+`;
+
+describe('Tool servers and attachments', () => {
+  const dirs = tempDirs();
+  let app: App;
+  let b: Browser;
+  let ext: Extension;
+  let port = 0;
+  const NODE = nodeCopy(dirs.root);
+  let script = '';
+
+  async function fill(id: string, value: string): Promise<void> {
+    await (await byTestId(b, id)).setValue(value);
+  }
+
+  beforeAll(async () => {
+    script = path.join(dirs.root, 'echo-server.cjs');
+    mkdirSync(dirs.root, { recursive: true });
+    writeFileSync(script, ECHO_SERVER);
+    app = await launch(dirs.data);
+    b = app.browser;
+    port = await enginePort(b);
+    await tab(b, 'pairing');
+    await clickTestId(b, 'start-pairing');
+    const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
+    const pairing = await Extension.connect(port);
+    const key = await pairing.pairExchange(code);
+    await pairing.hello(key);
+    await pairing.close();
+    ext = await Extension.connect(port);
+    await ext.hello(key);
+    await byTestId(b, 'paired');
+  });
+
+  afterAll(async () => {
+    await ext.close().catch(() => undefined);
+    await app.close();
+    dirs.cleanup();
+  });
+
+  it('adds a program as a tool server only after saying it starts with your rights, then connects', async () => {
+    await tab(b, 'servers');
+    await byTestId(b, 'servers-empty');
+    await clickTestId(b, 'server-add');
+    await fill('server-name', 'echo');
+    await fill('server-program', NODE);
+    await fill('server-args', fwd(script));
+    await clickTestId(b, 'server-save');
+    expect(await textOf(b, 'server-start-sentence')).toBe('Galamay will start this program with your rights each time it runs.');
+    await shots(b, '37-servers-start-question');
+    await clickTestId(b, 'server-start-confirm-yes');
+    await until('it to connect', async () => {
+      const r = await b.$('[data-testid="server-row"]');
+      return (await r.isExisting()) && (await r.getAttribute('data-state')) === 'ready';
+    });
+    expect(await textOf(b, 'server-tool-count')).toBe('1 tool');
+    await clickTestId(b, 'server-tools-toggle');
+    expect(await textOf(b, 'server-tool')).toContain('The server says: Says the text back. <b>not bold</b>');
+    await shots(b, '38-servers-list');
+  });
+
+  it("asks before allowing a tool without asking, and Cancel keeps it asking", async () => {
+    await clickTestId(b, 'tool-allow');
+    expect(await textOf(b, 'tool-allow-confirm')).toContain('not limited to your folders and cannot be undone');
+    await b.keys('Escape');
+    await until('the question to close', async () => !(await b.$('[data-testid="tool-allow-confirm"]').isExisting()));
+    expect(await (await byTestId(b, 'tool-allow')).isSelected()).toBe(false);
+  });
+
+  it("asks for a server tool's call with the server, the tool and every argument", async () => {
+    await ext.chatReady(1);
+    ext.user(1, 'Echo something');
+    ext.calls(1, 1, [{ id: 'x1', tool: 'mcp.echo.echo', args: { text: 'hello there' } }]);
+    await tab(b, 'approvals');
+    const g = await groupFor(b, 'Echo something');
+    await (await g.$('[data-testid="external-call"]')).waitForExist({ timeout: WAIT });
+    expect(await (await g.$('[data-testid="external-warning"]')).getText()).toBe(
+      'This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.',
+    );
+    expect(await (await g.$('[data-testid="external-server"]')).getText()).toBe('echo');
+    expect(await (await g.$('[data-testid="external-tool"]')).getText()).toBe('echo');
+    expect(await (await g.$('[data-testid="external-arguments"]')).getText()).toContain('hello there');
+    expect(await g.$('[data-testid="remember-task"]').isExisting()).toBe(false);
+    await shots(b, '39-approvals-server-tool');
+    await answer(b, g, 'x1', 'allow');
+    expect(await ext.deliverNext(1)).toContain('echo: hello there');
+  });
+
+  it('shows a server that cannot start as failed, with its reason and Try again', async () => {
+    await tab(b, 'servers');
+    await clickTestId(b, 'server-add');
+    await fill('server-name', 'missing');
+    await fill('server-program', `${fwd(dirs.root)}/no-such-server.exe`);
+    await clickTestId(b, 'server-save');
+    await clickTestId(b, 'server-start-confirm-yes');
+    await until('it to fail', async () => {
+      const r = await b.$('[data-testid="server-row"][data-name="missing"]');
+      return (await r.isExisting()) && (await r.getAttribute('data-state')) === 'failed';
+    });
+    const row = await b.$('[data-testid="server-row"][data-name="missing"]');
+    expect(await (await row.$('[data-testid="server-state"]')).getText()).toMatch(/^Failed: ./u);
+    expect(await row.$('[data-testid="server-retry"]').isExisting()).toBe(true);
+    await shots(b, '40-servers-failed');
+    await (await row.$('[data-testid="server-remove"]')).click();
+    await clickTestId(b, 'server-remove-confirm-yes');
+    await until('it to go', async () => !(await b.$('[data-testid="server-row"][data-name="missing"]').isExisting()));
+  });
+
+  it('keeps the attachment settings with the engine', async () => {
+    await tab(b, 'settings');
+    expect(await (await byTestId(b, 'long-results-as-file')).isSelected()).toBe(false);
+    expect(await (await byTestId(b, 'ai-attachments')).isSelected()).toBe(true);
+    await clickTestId(b, 'long-results-as-file');
+    await until('the setting to be kept', () => {
+      const f = path.join(dirs.data, 'attachment-settings.json');
+      return existsSync(f) && /"long_results_as_file":\s*true/u.test(readFileSync(f, 'utf8'));
+    });
+    await (await byTestId(b, 'attachment-settings')).scrollIntoView({ block: 'start' });
+    await shots(b, '41-settings-attachments');
+    await clickTestId(b, 'long-results-as-file');
   });
 });

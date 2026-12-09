@@ -14,6 +14,8 @@
     oncancel,
     children,
     testid,
+    otherLabel,
+    onother,
   }: {
     question: string;
     confirmLabel: string;
@@ -24,6 +26,9 @@
     oncancel: () => void;
     children?: Snippet | undefined;
     testid?: string | undefined;
+    /** A second way to go ahead, shown after the first. */
+    otherLabel?: string | undefined;
+    onother?: (() => void) | undefined;
   } = $props();
 
   let cancelButton = $state<HTMLButtonElement | null>(null);
@@ -55,6 +60,11 @@
       data-testid={testid ? `${testid}-yes` : undefined}
       onclick={onconfirm}>{confirmLabel}</button
     >
+    {#if otherLabel && onother}
+      <button type="button" class="btn btn-outline" disabled={busy} data-testid={testid ? `${testid}-other` : undefined} onclick={onother}
+        >{otherLabel}</button
+      >
+    {/if}
   </div>
 </div>
 

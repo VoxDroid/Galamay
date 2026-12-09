@@ -87,6 +87,8 @@ pub struct ScopeView {
     pub added_at: i64,
     /// Whether the folder is still there.
     pub exists: bool,
+    /// Whether the AI may run commands in it.
+    pub commands: bool,
 }
 
 /// A task's state in the history, including states the engine itself does
@@ -184,6 +186,12 @@ pub struct Snapshot {
     /// Bypass was on when Galamay last quit; the mode is back to Manual. Shown
     /// once, until the window says it was seen.
     pub bypass_ended: bool,
+    /// The AI's processes, while the engine runs.
+    pub processes: Vec<galamay_engine::ProcessInfo>,
+    /// The process settings, while the engine runs.
+    pub process_settings: Option<galamay_engine::ProcessSettings>,
+    /// The attachment settings, while the engine runs.
+    pub attachment_settings: Option<galamay_engine::AttachmentSettings>,
     /// How the engine's system writes paths, from the engine. Display only;
     /// paths sent to the engine are never rewritten.
     pub path_style: PathStyle,
@@ -264,4 +272,10 @@ pub enum UiEvent {
     /// The user clicked the notification that changes wait for an answer:
     /// the window opens Approvals.
     ShowApprovals,
+    /// The user clicked a notification about a process: the window opens
+    /// Processes.
+    ShowProcesses,
+    /// The user asked to quit while the AI's processes run: the window asks
+    /// first.
+    QuitRequested,
 }

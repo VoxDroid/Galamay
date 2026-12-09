@@ -10,7 +10,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
   import { allowedByText } from '../lib/modes.ts';
-  import { STEP_LOOK, nativePathsIn, toolInfo, visibleProse, when } from '../lib/text.ts';
+  import { STEP_LOOK, isCommand, nativePathsIn, toolInfo, visibleProse, when } from '../lib/text.ts';
 
   let {
     entry,
@@ -39,7 +39,9 @@
     <span class="strong sm">{tool.words}</span>
     <span class="faint xs">step {entry.step}</span>
     <span class="spacer"></span>
-    {#if entry.status === 'done' && !asking}
+    {#if isCommand(entry.tool)}
+      <span class="sm strong" data-testid="step-no-undo">Cannot be undone</span>
+    {:else if entry.status === 'done' && !asking}
       <button type="button" class="text-btn sm" data-testid="undo-step" bind:this={undoButton} disabled={busy} onclick={() => (asking = true)}
         ><Glyph name="undo" size={16} /> Undo this step</button
       >

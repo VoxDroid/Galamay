@@ -9,6 +9,9 @@
   import ModeConfirm from './ModeConfirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import PathText from '../lib/components/PathText.svelte';
+  import Confirm from '../lib/components/Confirm.svelte';
+  import { refocus } from '../lib/focus.ts';
+  import type { ProcessSettings } from '../lib/types.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -31,6 +34,7 @@
   let error = $state<string | null>(null);
   let startError = $state<string | null>(null);
   let notifyError = $state<string | null>(null);
+  let attachError = $state<string | null>(null);
   let modeError = $state<string | null>(null);
   /** A raise waiting for its confirmation. */
   let raising = $state<ApprovalMode | null>(null);
@@ -84,11 +88,54 @@
 
   const KEYS: { keys: string; does: string }[] = [
     { keys: 'Ctrl+1 to Ctrl+6', does: 'Open Status, Pairing, Folders, Approvals, History or Settings' },
+    { keys: 'Ctrl+7, Ctrl+8, Ctrl+9', does: 'Open Processes, Help or About' },
     { keys: 'Tab, Shift+Tab', does: 'Move to the next or the previous control' },
     { keys: 'Enter or Space', does: 'Press the button that has the focus' },
     { keys: 'Hold Enter or Space', does: 'Allow a delete or a replacement, which needs a held press' },
     { keys: 'Escape', does: 'Close an open question without answering it, as Cancel does' },
   ];
+
+  // Commands: kept by the engine in process-settings.json.
+  let procError = $state<string | null>(null);
+  let procNote = $state<string | null>(null);
+  let clearing = $state(false);
+  let clearButton = $state<HTMLButtonElement | null>(null);
+  const procBusy = $derived(app.busy.has('process-settings'));
+  const ps = $derived(app.processSettings);
+  let waitText = $state('');
+  $effect(() => {
+    if (ps) waitText = String(ps.max_wait_secs);
+  });
+
+  async function setProc(change: Partial<ProcessSettings>): Promise<void> {
+    procError = null;
+    procNote = null;
+    const r = await app.setProcessSettings(change);
+    if (!r.ok) procError = r.error.message;
+  }
+
+  async function setWait(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    const n = Number(waitText);
+    if (!Number.isInteger(n) || n < 60 || n > 3600) {
+      procError = 'The longest wait is a whole number of seconds from 60 to 3,600.';
+      return;
+    }
+    await setProc({ max_wait_secs: n });
+    if (!procError) procNote = `A command in the foreground can now wait up to ${n.toLocaleString('en')} seconds.`;
+  }
+
+  async function clearLogs(): Promise<void> {
+    const r = await app.clearProcessLogs();
+    clearing = false;
+    refocus(() => clearButton);
+    if (r.ok) {
+      procError = null;
+      procNote = r.files === 1 ? '1 log file was deleted.' : `${r.files.toLocaleString('en')} log files were deleted.`;
+    } else {
+      procError = r.error.message;
+    }
+  }
 
   async function choose(value: CloseWindow): Promise<void> {
     picked = value;
@@ -189,6 +236,106 @@
   </fieldset>
   {#if notifyError}<Alert kind="failed" text={notifyError} ondismiss={() => (notifyError = null)} testid="notify-error" />{/if}
 
+  <fieldset class="choices sub" disabled={procBusy || !ps} data-testid="commands-settings">
+    <legend class="display d1">Commands</legend>
+    {#if !ps}<p class="muted sm">These can be changed while Galamay's engine runs.</p>{/if}
+    <p class="strong sm">When Galamay quits</p>
+    <label class="choice">
+      <input type="radio" name="on-quit" data-testid="on-quit-stop" checked={ps?.on_quit !== 'leave_running'} onchange={() => void setProc({ on_quit: 'stop' })} />
+      <span><span class="strong">Stop the AI's processes</span> <span class="muted">Everything the AI started stops with Galamay.</span></span>
+    </label>
+    <label class="choice">
+      <input type="radio" name="on-quit" data-testid="on-quit-leave" checked={ps?.on_quit === 'leave_running'} onchange={() => void setProc({ on_quit: 'leave_running' })} />
+      <span
+        ><span class="strong">Leave background processes running</span>
+        <span class="muted"
+          >Background processes started from now on keep running after Galamay quits. Galamay then can no longer stop them, watch them or
+          show their output; only Windows can.</span
+        ></span
+      >
+    </label>
+    <p class="strong sm">Local time in results</p>
+    <label class="choice">
+      <input type="radio" name="local-time" data-testid="local-time-on" checked={ps?.local_time !== 'off'} onchange={() => void setProc({ local_time: 'while_commands_on' })} />
+      <span><span class="strong">While commands are on</span> <span class="muted">Results tell the AI your local time and time zone while commands are on for a folder.</span></span>
+    </label>
+    <label class="choice">
+      <input type="radio" name="local-time" data-testid="local-time-off" checked={ps?.local_time === 'off'} onchange={() => void setProc({ local_time: 'off' })} />
+      <span><span class="strong">Never</span> <span class="muted">The AI is not told your local time or time zone.</span></span>
+    </label>
+    <p class="strong sm">Process logs</p>
+    <label class="choice">
+      <input type="radio" name="logs" data-testid="logs-seven-days" checked={ps?.log_retention !== 'forever'} onchange={() => void setProc({ log_retention: 'seven_days' })} />
+      <span><span class="strong">Keep for 7 days</span> <span class="muted">A log is deleted 7 days after it was last written.</span></span>
+    </label>
+    <label class="choice">
+      <input type="radio" name="logs" data-testid="logs-forever" checked={ps?.log_retention === 'forever'} onchange={() => void setProc({ log_retention: 'forever' })} />
+      <span><span class="strong">Keep until cleared</span> <span class="muted">Logs stay until you clear them; size limits still apply.</span></span>
+    </label>
+  </fieldset>
+  {#if ps}
+    {#if clearing}
+      <Confirm
+        question="Delete the logs of every process that is not running?"
+        confirmLabel="Delete the logs"
+        busy={app.busy.has('clear-logs')}
+        testid="clear-logs-confirm"
+        onconfirm={() => void clearLogs()}
+        oncancel={() => {
+          clearing = false;
+          refocus(() => clearButton);
+        }}
+      >
+        Their output can then no longer be read, here or by the AI. Logs of running processes are kept.
+      </Confirm>
+    {:else}
+      <div>
+        <button type="button" class="btn btn-outline" data-testid="clear-logs" bind:this={clearButton} onclick={() => (clearing = true)}>Clear now</button>
+      </div>
+    {/if}
+    <form class="wait sm" novalidate onsubmit={(e) => void setWait(e)}>
+      <label
+        ><span class="strong">Longest wait for a command</span>
+        <input type="number" min="60" max="3600" step="1" bind:value={waitText} data-testid="max-wait" disabled={procBusy} /> seconds</label
+      >
+      <button type="submit" class="text-btn" data-testid="max-wait-save" disabled={procBusy}>Save</button>
+      <span class="muted">From 60 to 3,600. How long Galamay may wait for a command in the foreground before the AI gets its result.</span>
+    </form>
+  {/if}
+  {#if procError}<Alert kind="failed" text={procError} ondismiss={() => (procError = null)} testid="commands-settings-error" />{/if}
+  {#if procNote && !procError}<Alert kind="done" text={procNote} ondismiss={() => (procNote = null)} testid="commands-settings-note" />{/if}
+
+  <fieldset class="boxes" disabled={app.busy.has('attachments') || !app.attachmentSettings} data-testid="attachment-settings">
+    <legend class="display d1">Attachments</legend>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="long-results-as-file"
+        checked={app.attachmentSettings?.long_results_as_file ?? false}
+        onchange={(e) => void toggle(e, (on) => app.setAttachmentSettings({ long_results_as_file: on }), () => app.attachmentSettings?.long_results_as_file ?? false, (m) => (attachError = m))}
+      />
+      <span>
+        <span class="strong">Send long results as an attached text file</span>
+        <span class="muted">Otherwise a long result stays text the AI reads in parts. Attachments may count against the chat site's upload limits.</span>
+      </span>
+    </label>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="ai-attachments"
+        checked={app.attachmentSettings?.ai_attachments ?? true}
+        onchange={(e) => void toggle(e, (on) => app.setAttachmentSettings({ ai_attachments: on }), () => app.attachmentSettings?.ai_attachments ?? true, (m) => (attachError = m))}
+      />
+      <span>
+        <span class="strong">Let the AI attach files to the chat</span>
+        <span class="muted"
+          >Files a tool returned, only after you allowed that call. Attachments may count against the chat site's upload limits.</span
+        >
+      </span>
+    </label>
+  </fieldset>
+  {#if attachError}<Alert kind="failed" text={attachError} ondismiss={() => (attachError = null)} testid="attach-error" />{/if}
+
   <h2 class="display d1 sub">Keyboard</h2>
   <dl class="facts keys" data-testid="settings-keys">
     {#each KEYS as k (k.keys)}
@@ -216,6 +363,18 @@
   .screen {
     display: grid;
     gap: var(--gm-space-5);
+  }
+
+  .wait {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--gm-space-3);
+    max-width: 640px;
+  }
+
+  .wait input {
+    width: 6rem;
   }
 
   .choices {

@@ -23,6 +23,12 @@ export function movesFolder(c: CallPreview): boolean {
 }
 
 /** The remember option's words, as the engine states the rule. */
+/** Said with every command, in the engine's words (galamay-node NOT_FENCED). */
+export const COMMAND_SENTENCE = 'Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.';
+
+/** Said with every call of a tool server's tool. */
+export const EXTERNAL_SENTENCE = 'This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.';
+
 export const REMEMBER_TEXT =
   "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.";
 
