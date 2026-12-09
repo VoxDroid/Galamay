@@ -1,0 +1,245 @@
+//! fs.diff, fs.restore and the git tools (section 6).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use common::*;
+use galamay_node::{Kind, Status, Verdict};
+use serde_json::json;
+
+#[test]
+fn diff_compares_two_files_or_a_file_with_its_saved_version() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "one\ntwo\nthree\n").unwrap();
+    fs::write(e.sp("b.txt"), "one\n2\nthree\n").unwrap();
+    let o = e.ok1(
+        "t",
+        "fs.diff",
+        json!({"path": e.p("b.txt"), "other": e.p("a.txt")}),
+    );
+    assert!(o.body.contains("\n-two\n+2"), "{}", o.body);
+    let p = e.plan("t", &[req("c", "fs.diff", json!({"path": e.p("a.txt")}))]);
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    assert!(
+        p[0].reason.contains("no earlier version"),
+        "{}",
+        p[0].reason
+    );
+
+    e.ok1(
+        "t",
+        "fs.edit",
+        json!({"path": e.p("a.txt"), "edits": [{"old": "two", "new": "TWO"}]}),
+    );
+    e.ok1(
+        "t",
+        "fs.edit",
+        json!({"path": e.p("a.txt"), "edits": [{"old": "three", "new": "THREE"}]}),
+    );
+    let o = e.ok1("t", "fs.diff", json!({"path": e.p("a.txt")}));
+    assert!(
+        o.body.contains("-two") && o.body.contains("+THREE"),
+        "{}",
+        o.body
+    );
+    let o = e.ok1(
+        "t",
+        "fs.diff",
+        json!({"path": e.p("a.txt"), "before": "last"}),
+    );
+    assert!(
+        !o.body.contains("-two") && o.body.contains("+THREE"),
+        "{}",
+        o.body
+    );
+
+    // Restore puts back the first version, and is itself undone.
+    let r = req("r", "fs.restore", json!({"path": e.p("a.txt")}));
+    let p = e.plan("t", std::slice::from_ref(&r)).remove(0);
+    assert_eq!(p.verdict, Verdict::NeedsApproval, "{}", p.reason);
+    assert_eq!(p.kind, Some(Kind::Overwrite));
+    let o = e.run("t", &[r]).remove(0);
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    assert_eq!(
+        fs::read_to_string(e.sp("a.txt")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    let p = e.plan(
+        "t",
+        &[req("r", "fs.restore", json!({"path": e.p("a.txt")}))],
+    );
+    assert!(p[0].reason.contains("already as it was"), "{}", p[0].reason);
+    e.node.undo("t", o.step).unwrap();
+    assert_eq!(
+        fs::read_to_string(e.sp("a.txt")).unwrap(),
+        "one\nTWO\nTHREE\n"
+    );
+    let p = e.plan(
+        "t",
+        &[req(
+            "r",
+            "fs.restore",
+            json!({"path": e.p("a.txt"), "before": "middle"}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+}
+
+/// A git runner for the tests, as the engine's: the node builds the
+/// arguments, this starts git.
+fn git_env() -> Env {
+    let runner: galamay_node::GitRunner = std::sync::Arc::new(|run: &galamay_node::GitRun| {
+        use std::io::Write;
+        let mut cmd = Command::new("git");
+        cmd.args(&run.args).current_dir(&run.cwd);
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+                cmd.env_remove(&k);
+            }
+        }
+        cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| format!("Git was not found: {e}"))?;
+        if let Some(mut w) = child.stdin.take() {
+            if let Some(data) = &run.stdin {
+                w.write_all(data).unwrap();
+            }
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(galamay_node::GitOutput {
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                cut: false,
+            })
+        } else {
+            let mut msg = String::from_utf8_lossy(&out.stderr).into_owned();
+            msg.push_str(&String::from_utf8_lossy(&out.stdout));
+            Err(format!("Git reported an error: {}", msg.trim()))
+        }
+    });
+    Env::with(galamay_node::NodeOptions {
+        git: Some(runner),
+        ..galamay_node::NodeOptions::default()
+    })
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn git_reads_and_commits_with_hooks_and_filters_off() {
+    let e = git_env();
+    let root = e.sp("");
+    if !git_in(&root, &["init", "-q", "-b", "main"]) {
+        skip("git is not installed");
+        return;
+    }
+    assert!(git_in(&root, &["config", "user.name", "Test"]));
+    assert!(git_in(
+        &root,
+        &["config", "user.email", "test@example.invalid"]
+    ));
+    // A hook and a filter that would leave a marker if they ran.
+    let marker = root.join("marker").to_string_lossy().replace('\\', "/");
+    fs::write(
+        root.join(".git/hooks/pre-commit"),
+        format!("#!/bin/sh\necho hook > '{marker}'\n"),
+    )
+    .unwrap();
+    assert!(git_in(
+        &root,
+        &[
+            "config",
+            "filter.evil.clean",
+            &format!("sh -c 'echo f > {marker}; cat'")
+        ]
+    ));
+    fs::write(root.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+    fs::write(root.join("a.txt"), "hello\n").unwrap();
+
+    let o = e.ok1("t", "git.status", json!({"path": e.p("")}));
+    assert!(o.body.contains("?? a.txt"), "{}", o.body);
+    assert!(o.body.contains("Branch: "), "{}", o.body);
+
+    let r = req(
+        "c",
+        "git.commit",
+        json!({"paths": [e.p("a.txt"), e.p(".gitattributes")], "message": "First commit\n\nBody."}),
+    );
+    let p = e.plan("t", std::slice::from_ref(&r)).remove(0);
+    assert_eq!(p.verdict, Verdict::NeedsApproval, "{}", p.reason);
+    assert!(p.always_asks);
+    assert!(!p.reversible);
+    assert!(p.summary.contains("First commit"), "{}", p.summary);
+    let o = e.run("t", &[r]).remove(0);
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    assert!(!root.join("marker").exists(), "a hook or filter ran");
+
+    let o = e.ok1("t", "git.log", json!({"path": e.p("a.txt")}));
+    assert!(o.body.contains("First commit"), "{}", o.body);
+    fs::write(root.join("a.txt"), "hello\nworld\n").unwrap();
+    let o = e.ok1("t", "git.diff", json!({"path": e.p("")}));
+    assert!(o.body.contains("+world"), "{}", o.body);
+    let o = e.ok1("t", "git.diff", json!({"path": e.p(""), "staged": true}));
+    assert!(o.body.starts_with("No staged changes"), "{}", o.body);
+    assert!(!root.join("marker").exists(), "a hook or filter ran");
+
+    // A commit cannot be undone by Galamay.
+    let u = e.node.undo("t", None).unwrap();
+    assert!(
+        u.failed
+            .iter()
+            .any(|f| f.reason.contains("cannot undo a commit")),
+        "{u:?}"
+    );
+    for args in [
+        json!({"path": e.p(""), "commit": "--output=x"}),
+        json!({"path": e.p(""), "commit": "a..b"}),
+        json!({"path": e.p(""), "commit": "HEAD", "staged": true}),
+    ] {
+        let p = e.plan("t", &[req("c", "git.diff", args.clone())]);
+        assert_eq!(p[0].verdict, Verdict::Blocked, "{args}");
+    }
+    let p = e.plan(
+        "t",
+        &[req(
+            "c",
+            "git.commit",
+            json!({"paths": [e.p("a.txt")], "message": "  "}),
+        )],
+    );
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+}
+
+#[test]
+fn git_outside_a_repository_says_so() {
+    let bare = Env::new();
+    let p = bare.plan("t", &[req("c", "git.status", json!({"path": bare.p("")}))]);
+    assert!(
+        p[0].reason.contains("not available here"),
+        "{}",
+        p[0].reason
+    );
+    let e = git_env();
+    let p = e.plan("t", &[req("c", "git.status", json!({"path": e.p("")}))]);
+    if p[0].reason.contains("Git was not found") {
+        return;
+    }
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    assert!(
+        p[0].reason.contains("not inside a git repository") || p[0].reason.contains("Git reported"),
+        "{}",
+        p[0].reason
+    );
+}

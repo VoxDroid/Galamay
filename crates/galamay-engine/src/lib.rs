@@ -32,6 +32,7 @@ mod engine;
 mod error;
 mod events;
 mod frames;
+mod gitrun;
 pub mod link;
 mod mapping;
 pub mod mcp;
@@ -41,6 +42,7 @@ mod procs;
 mod secure;
 mod shared;
 mod taskstore;
+mod todo;
 
 pub use attach::{ATTACHMENT_SETTINGS_FILE, AttachmentSettings};
 pub use callstore::{CALLS_FILE, MAX_KEPT_CALLS};

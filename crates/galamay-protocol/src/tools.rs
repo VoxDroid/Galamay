@@ -167,7 +167,9 @@ fn command_tool(
 }
 
 fn make_builtin() -> Vec<ToolDef> {
-    use ParamKind::{Boolean, Edits, FileEdits, Number, Path, String as Text, Strings};
+    use ParamKind::{
+        Boolean, Edits, FileEdits, Number, Path, Paths, String as Text, Strings, Todos,
+    };
     use ToolKind::{Change, Control, Read, Run};
     let req = ParamSpec::required;
     let opt = ParamSpec::optional;
@@ -305,6 +307,88 @@ fn make_builtin() -> Vec<ToolDef> {
             vec![req("path", Path)],
             "Moves a file or folder into Galamay's trash, where the user can restore it.",
         ),
+        builtin(
+            "fs.diff",
+            Read,
+            true,
+            vec![
+                req("path", Path),
+                opt("other", Path),
+                opt("before", Text),
+                opt("offset", Number),
+            ],
+            "Shows how two text files differ, as a unified diff (- removed, + added lines). Without other it compares path as it is now with path as it was before Galamay first changed it in this task (before: \"last\" compares with the version before Galamay's latest change). A page at a time from line offset.",
+        ),
+        builtin(
+            "fs.restore",
+            Change,
+            false,
+            vec![req("path", Path), opt("before", Text)],
+            "Puts back a text file as it was before Galamay first changed it in this task (before: \"last\" for the version before Galamay's latest change). It is one change the user can undo.",
+        ),
+        builtin(
+            "git.status",
+            Read,
+            false,
+            vec![req("path", Path)],
+            "Git status of path (a file or folder in a git repository): the branch, and each staged, changed and untracked file below path, with the codes of git status --short. Git runs with no shell, and hooks, pagers, filters and fsmonitor off.",
+        ),
+        builtin(
+            "git.diff",
+            Read,
+            true,
+            vec![
+                req("path", Path),
+                opt("staged", Boolean),
+                opt("commit", Text),
+                opt("offset", Number),
+            ],
+            "The changes below path as a git diff: by default the changes not yet staged; staged: true for the staged ones; commit (a commit, branch or tag) for the changes since it. A page at a time from line offset.",
+        ),
+        builtin(
+            "git.log",
+            Read,
+            true,
+            vec![
+                req("path", Path),
+                opt("count", Number),
+                opt("offset", Number),
+            ],
+            "The latest commits that touch path, newest first: short hash, date, author and subject, count of them (default 20, at most 100), skipping offset.",
+        ),
+        {
+            let mut d = builtin(
+                "git.commit",
+                Change,
+                false,
+                vec![req("paths", Paths), req("message", Text)],
+                "Commits exactly these files (new, changed or deleted; at most 100) with message, in the repository they are in. Needs the user's approval every time, and Galamay cannot undo a commit. Hooks do not run and the commit is not signed.",
+            );
+            d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "todo.write",
+                Control,
+                false,
+                vec![req("items", Todos)],
+                "Replaces your task list for this chat: 1 to 50 items of at most 300 characters, each with status todo, doing or done. Keep it current as you work; the user sees it.",
+            );
+            d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "todo.read",
+                Control,
+                false,
+                Vec::new(),
+                "Your task list for this chat, as you last wrote it.",
+            );
+            d.undoable = false;
+            d
+        },
         command_tool(
             "proc.run",
             Run,
@@ -399,7 +483,18 @@ mod tests {
             .filter(|d| d.taints)
             .map(ToolDef::name)
             .collect();
-        assert_eq!(tainting, ["fs.read", "fs.search", "proc.run", "proc.read"]);
+        assert_eq!(
+            tainting,
+            [
+                "fs.read",
+                "fs.search",
+                "fs.diff",
+                "git.diff",
+                "git.log",
+                "proc.run",
+                "proc.read"
+            ]
+        );
     }
 
     #[test]
@@ -425,9 +520,10 @@ mod tests {
         assert_eq!(shown_tools_for(true, true).len(), builtin_tools().len());
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
+            let never = ["git.commit", "todo.write", "todo.read"].contains(&d.name());
             assert_eq!(
                 d.undoable,
-                d.shown_when != ShownWhen::CommandsOn,
+                d.shown_when != ShownWhen::CommandsOn && !never,
                 "{}",
                 d.name()
             );

@@ -33,6 +33,7 @@ mod db;
 mod durable;
 mod error;
 mod find;
+mod git;
 mod hash;
 mod node;
 mod ops;
@@ -47,6 +48,7 @@ mod types;
 mod undo;
 
 pub use error::NodeError;
+pub use git::{GitOutput, GitRun, GitRunner};
 pub use node::{CheckpointHook, MAX_CALLS, Node, NodeOptions, skipped_outcome};
 pub use tools::{
     CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS, PREVIEW_TEXT_CHARS,

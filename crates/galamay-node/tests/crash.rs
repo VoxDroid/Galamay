@@ -136,6 +136,7 @@ fn crash_helper() {
     let opts = NodeOptions {
         home: None,
         force_copy_moves: force,
+        git: None,
         checkpoint: Some(Arc::new(hook)),
     };
     let (node, _) = Node::open_with(&data, opts).unwrap();
@@ -231,6 +232,7 @@ fn opts(force: bool) -> NodeOptions {
         home: None,
         force_copy_moves: force,
         checkpoint: None,
+        git: None,
     }
 }
 

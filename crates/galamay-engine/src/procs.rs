@@ -1503,6 +1503,22 @@ impl Procs {
                 notice.map(|w| (p.id.clone(), w)),
             )
         };
+        let card_id = self
+            .lock()
+            .procs
+            .get(&n)
+            .map(|p| p.card_id.clone())
+            .unwrap_or_default();
+        if !card_id.is_empty() {
+            if let Ok(g) = self.inner.job_tx.lock() {
+                if let Some(tx) = g.as_ref() {
+                    let _ = tx.send(JobMsg::ProcessEnded {
+                        task: task.clone(),
+                        card_id,
+                    });
+                }
+            }
+        }
         let node = self.inner.node.clone();
         std::thread::spawn(move || {
             let _ = node.run_ended(&task, step, end);

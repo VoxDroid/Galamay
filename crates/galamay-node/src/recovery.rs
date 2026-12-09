@@ -187,6 +187,10 @@ impl Inner {
                 rec,
                 "Galamay stopped before the server answered, so whether the call ran is not known.",
             ),
+            OpRecord::GitCommit { .. } => failed(
+                rec,
+                "Galamay stopped while git was committing, so whether the commit was made is not known; git.log shows it.",
+            ),
             OpRecord::Mkdir { path, created } => {
                 let present: Vec<String> = created
                     .iter()
@@ -353,6 +357,7 @@ impl Inner {
         match &row.record {
             OpRecord::Run { .. } => done("A command is never undone."),
             OpRecord::External { .. } => done("A server call is never undone."),
+            OpRecord::GitCommit { .. } => done("A commit is never undone by Galamay."),
             OpRecord::Mkdir { created, .. } => {
                 if created.iter().any(|d| exists(Path::new(d))) {
                     done(

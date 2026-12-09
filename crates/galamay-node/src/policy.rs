@@ -81,6 +81,16 @@ pub(crate) enum Action {
         all: bool,
         offset: u64,
     },
+    /// `fs.diff`: `path` against `other`, or against a version Galamay
+    /// saved (its blob, and words naming it).
+    Diff {
+        path: PathBuf,
+        other: Option<PathBuf>,
+        base: Option<(String, String)>,
+        offset: u64,
+    },
+    /// A git tool, run in the repository's top folder.
+    Git(GitAction),
     /// Replaces the whole text of several existing files (`fs.replace`,
     /// `fs.edit` with `files`): each path with its new content.
     Rewrite {
@@ -106,6 +116,34 @@ pub(crate) enum Action {
     },
     Delete {
         path: PathBuf,
+    },
+}
+
+/// A git tool with its repository: `top` is the repository's top folder,
+/// paths are relative to it.
+#[derive(Debug, Clone)]
+pub(crate) enum GitAction {
+    Status {
+        top: PathBuf,
+        rel: String,
+    },
+    Diff {
+        top: PathBuf,
+        rel: String,
+        staged: bool,
+        commit: Option<String>,
+        offset: u64,
+    },
+    Log {
+        top: PathBuf,
+        rel: String,
+        count: u64,
+        offset: u64,
+    },
+    Commit {
+        top: PathBuf,
+        rels: Vec<String>,
+        message: String,
     },
 }
 
@@ -135,6 +173,7 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             contents: None,
             tainted: false,
             moves_folder: false,
+            always_asks: false,
             auto_run: None,
             content: None,
             command: None,
@@ -195,13 +234,20 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::Find { .. }
         | ToolCall::Search { .. }
         | ToolCall::Tree { .. }
+        | ToolCall::Diff { .. }
+        | ToolCall::Git(
+            tools::GitCall::Status { .. }
+            | tools::GitCall::Diff { .. }
+            | tools::GitCall::Log { .. },
+        )
         | ToolCall::Proc(_)
         | ToolCall::ToolsList { .. } => Kind::Read,
         ToolCall::Run(_) => Kind::Run,
         ToolCall::Delete { .. } => Kind::Delete,
-        ToolCall::Edit { .. } | ToolCall::EditMany { .. } | ToolCall::Replace { .. } => {
-            Kind::Overwrite
-        }
+        ToolCall::Edit { .. }
+        | ToolCall::EditMany { .. }
+        | ToolCall::Replace { .. }
+        | ToolCall::Restore { .. } => Kind::Overwrite,
         ToolCall::Write {
             overwrite, append, ..
         } if *overwrite || *append => Kind::Overwrite,
@@ -427,6 +473,7 @@ impl Inner {
                 contents: None,
                 tainted: true,
                 moves_folder: false,
+                always_asks: false,
                 auto_run: None,
                 content: None,
                 command: None,
@@ -516,6 +563,12 @@ impl Inner {
                     }
                     crate::tools::ProcCall::Stop { id } => format!("Stop process {id}"),
                     crate::tools::ProcCall::List => "List your processes".to_string(),
+                    crate::tools::ProcCall::TodoWrite { items } => format!(
+                        "Update the task list: {} {}",
+                        items.len(),
+                        if items.len() == 1 { "item" } else { "items" }
+                    ),
+                    crate::tools::ProcCall::TodoRead => "Read the task list".to_string(),
                 };
                 (Kind::Read, Action::Proc, summary, Vec::new())
             }
@@ -703,6 +756,102 @@ impl Inner {
                     eff,
                 )
             }
+            ToolCall::Diff {
+                path,
+                other,
+                last,
+                offset,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let mut eff = vec![effect("read", Some(&p), None)];
+                let (other, base, summary) = match other {
+                    Some(o) => {
+                        let oc = self.check_path(o, false).map_err(|e| (rough(), e))?;
+                        let op = oc.res.path;
+                        eff.push(effect("read", Some(&op), None));
+                        let summary = format!("Compare {} with {}", display(&p), display(&op));
+                        (Some(op), None, summary)
+                    }
+                    None => {
+                        let (hash, words) = self
+                            .saved_version(&state.task, &p, *last)
+                            .map_err(|e| (rough(), e))?;
+                        let summary = format!("Compare {} with the version {words}", display(&p));
+                        (None, Some((hash, words)), summary)
+                    }
+                };
+                (
+                    Kind::Read,
+                    Action::Diff {
+                        path: p,
+                        other,
+                        base,
+                        offset: *offset,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Restore { path, last } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "restore").map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let (hash, words) = self
+                    .saved_version(&state.task, &p, *last)
+                    .map_err(|e| (rough(), e))?;
+                let summary = format!("Restore {} to the version {words}", display(&p));
+                let saved = self
+                    .blob_path(&hash)
+                    .and_then(|b| fs::read(b).ok())
+                    .ok_or_else(|| {
+                        (
+                            summary.clone(),
+                            "The saved version is no longer in Galamay's store.".to_string(),
+                        )
+                    })?;
+                let content = String::from_utf8(saved).map_err(|_| {
+                    (
+                        summary.clone(),
+                        "The saved version is not UTF-8 text, so fs.restore cannot put it back; undo the change instead."
+                            .to_string(),
+                    )
+                })?;
+                let exists = fs::symlink_metadata(&p).is_ok();
+                if exists {
+                    let now = read_text(&p).map_err(|e| (summary.clone(), e))?;
+                    if now == content {
+                        return Err((
+                            summary,
+                            format!("{} is already as it was then.", display(&p)),
+                        ));
+                    }
+                    let eff = vec![effect("overwrite", None, Some(&p))];
+                    (
+                        Kind::Overwrite,
+                        Action::Write {
+                            path: p,
+                            content,
+                            replace: true,
+                        },
+                        summary,
+                        eff,
+                    )
+                } else {
+                    let eff = vec![effect("write", None, Some(&p))];
+                    (
+                        Kind::Write,
+                        Action::Write {
+                            path: p,
+                            content,
+                            replace: false,
+                        },
+                        summary,
+                        eff,
+                    )
+                }
+            }
+            ToolCall::Git(g) => self.plan_git(g).map_err(|e| (rough(), e))?,
             ToolCall::EditMany { files } => {
                 let mut out: Vec<(PathBuf, String)> = Vec::new();
                 for (path, edits) in files {
@@ -1079,7 +1228,11 @@ impl Inner {
         let moves_folder = matches!(&action, Action::Move { from, .. }
             if fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()));
         let auto_run = self.auto_run_of(&action);
-        let (verdict, mut reason) = decide(kind, &req.tool, state, tainted, moves_folder);
+        let (mut verdict, mut reason) = decide(kind, &req.tool, state, tainted, moves_folder);
+        if req.tool == "git.commit" {
+            verdict = Verdict::NeedsApproval;
+            reason = "A commit needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
+        }
         // What the approval shows of the text the call writes.
         let content = match (&action, verdict) {
             (
@@ -1134,12 +1287,13 @@ impl Inner {
                 verdict,
                 reason,
                 kind: Some(kind),
-                reversible: !matches!(kind, Kind::Read | Kind::Run),
+                reversible: !matches!(kind, Kind::Read | Kind::Run) && req.tool != "git.commit",
                 summary,
                 effects,
                 contents: None,
                 tainted,
                 moves_folder,
+                always_asks: req.tool == "git.commit",
                 auto_run,
                 content,
                 command,
@@ -1367,6 +1521,176 @@ impl Inner {
             ));
         }
         Ok(found)
+    }
+
+    /// The version of `p` Galamay saved before its first (or, with `last`,
+    /// its latest) change to it in `task`: the blob and words naming it.
+    fn saved_version(&self, task: &str, p: &Path, last: bool) -> Result<(String, String), String> {
+        let rows = self.db.task_rows(task).map_err(|e| e.to_string())?;
+        let mut found: Vec<(u32, Option<String>)> = rows
+            .iter()
+            .filter(|r| {
+                r.status == crate::types::StepStatus::Done
+                    || r.status == crate::types::StepStatus::Undone
+            })
+            .filter_map(|r| match &r.record {
+                crate::db::OpRecord::Overwrite { path, old_blob, .. } if Path::new(path) == p => {
+                    Some((r.step, Some(old_blob.clone())))
+                }
+                crate::db::OpRecord::WriteNew { path, .. } if Path::new(path) == p => {
+                    Some((r.step, None))
+                }
+                _ => None,
+            })
+            .collect();
+        found.sort_by_key(|(s, _)| *s);
+        let pick = if last { found.last() } else { found.first() };
+        let words = if last {
+            "before Galamay's latest change to it in this task"
+        } else {
+            "before Galamay first changed it in this task"
+        };
+        match pick {
+            Some((_, Some(h))) => Ok((h.clone(), words.to_string())),
+            Some((_, None)) => Err(format!(
+                "Galamay created {} in this task; before that it did not exist. Use fs.delete to remove it.",
+                display(p)
+            )),
+            None => Err(format!(
+                "Galamay has not replaced or edited {} in this task, so it has no earlier version of it. To compare two files, give other.",
+                display(p)
+            )),
+        }
+    }
+
+    /// Plans a git tool: the repository is found from the path, every path
+    /// must be in a granted folder, and a commit needs the repository's top
+    /// folder granted read and write.
+    fn plan_git(&self, g: &tools::GitCall) -> Result<(Kind, Action, String, Vec<Effect>), String> {
+        let empty = self.data_dir.join("git-empty");
+        let locate = |path: &str, write: bool| -> Result<(PathBuf, PathBuf, String), String> {
+            let c = self.check_path(path, write)?;
+            let p = c.res.path;
+            let dir = if fs::metadata(&p).is_ok_and(|m| m.is_dir()) {
+                p.clone()
+            } else {
+                p.parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| p.clone())
+            };
+            let top = crate::git::top_level(self.opts.git.as_ref(), &dir, &empty)?;
+            let rel = crate::git::relative(&p, &top).ok_or_else(|| {
+                format!(
+                    "{} is not inside the repository {} as git sees it.",
+                    display(&p),
+                    display(&top)
+                )
+            })?;
+            Ok((p, top, rel))
+        };
+        Ok(match g {
+            tools::GitCall::Status { path } => {
+                let (p, top, rel) = locate(path, false)?;
+                (
+                    Kind::Read,
+                    Action::Git(GitAction::Status { top, rel }),
+                    format!("Git status of {}", display(&p)),
+                    vec![effect("read", Some(&p), None)],
+                )
+            }
+            tools::GitCall::Diff {
+                path,
+                staged,
+                commit,
+                offset,
+            } => {
+                let (p, top, rel) = locate(path, false)?;
+                let what = match (staged, commit) {
+                    (true, _) => "staged changes".to_string(),
+                    (false, Some(c)) => format!("changes since {}", crate::text::quote(c, 64)),
+                    (false, None) => "changes not staged".to_string(),
+                };
+                (
+                    Kind::Read,
+                    Action::Git(GitAction::Diff {
+                        top,
+                        rel,
+                        staged: *staged,
+                        commit: commit.clone(),
+                        offset: *offset,
+                    }),
+                    format!("Git diff of {}: {what}", display(&p)),
+                    vec![effect("read", Some(&p), None)],
+                )
+            }
+            tools::GitCall::Log {
+                path,
+                count,
+                offset,
+            } => {
+                let (p, top, rel) = locate(path, false)?;
+                (
+                    Kind::Read,
+                    Action::Git(GitAction::Log {
+                        top,
+                        rel,
+                        count: *count,
+                        offset: *offset,
+                    }),
+                    format!("Git log of {}", display(&p)),
+                    vec![effect("read", Some(&p), None)],
+                )
+            }
+            tools::GitCall::Commit { paths, message } => {
+                let mut top: Option<PathBuf> = None;
+                let mut rels: Vec<String> = Vec::new();
+                for path in paths {
+                    let (_, t, rel) = locate(path, true)?;
+                    match &top {
+                        Some(t0) if *t0 != t => {
+                            return Err(format!(
+                                "The paths of git.commit are in two repositories, {} and {}; commit each one on its own.",
+                                display(t0),
+                                display(&t)
+                            ));
+                        }
+                        _ => top = Some(t),
+                    }
+                    if !rels.contains(&rel) {
+                        rels.push(rel);
+                    }
+                }
+                let top = top.ok_or("git.commit needs at least one path.")?;
+                // The repository itself changes: it must be granted read and write.
+                let c = self.check_path(&top.to_string_lossy(), true).map_err(|e| {
+                    format!("A commit changes the repository {}, which must be inside a folder granted read and write: {e}", display(&top))
+                })?;
+                let top = c.res.path;
+                let first = message.lines().next().unwrap_or("");
+                let summary = format!(
+                    "Commit {} in {}: {} ({})",
+                    if rels.len() == 1 {
+                        "1 path".to_string()
+                    } else {
+                        format!("{} paths", rels.len())
+                    },
+                    display(&top),
+                    crate::text::quote(first, 200),
+                    crate::text::quote(&rels.join(", "), 1_000)
+                );
+                let eff = vec![effect("write", None, Some(&top))];
+                (
+                    Kind::Write,
+                    Action::Git(GitAction::Commit {
+                        top,
+                        rels,
+                        message: message.clone(),
+                    }),
+                    summary,
+                    eff,
+                )
+            }
+        })
     }
 
     fn check_subtree(&self, root: &Path) -> Result<(), String> {
@@ -1894,6 +2218,12 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
             vec![from.clone(), to.clone()]
         }
         Action::Run { cwd, .. } => vec![cwd.clone()],
+        Action::Diff { path, other, .. } => {
+            let mut v = vec![path.clone()];
+            v.extend(other.clone());
+            v
+        }
+        Action::Git(g) => vec![g.shown_path()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
         Action::Proc | Action::External { .. } | Action::ToolsList { .. } => Vec::new(),
     }
@@ -1930,6 +2260,24 @@ pub(crate) fn bound_text(p: &mut Planned) {
     use crate::tools::PREVIEW_TEXT_CHARS;
     p.summary = crate::text::cut_middle(&p.summary, PREVIEW_TEXT_CHARS);
     p.reason = crate::text::cut_middle(&p.reason, PREVIEW_TEXT_CHARS);
+}
+
+impl GitAction {
+    /// The path the call's effect shows: the repository for a commit.
+    fn shown_path(&self) -> PathBuf {
+        match self {
+            GitAction::Status { top, rel }
+            | GitAction::Diff { top, rel, .. }
+            | GitAction::Log { top, rel, .. } => {
+                if rel == "." {
+                    top.clone()
+                } else {
+                    top.join(rel)
+                }
+            }
+            GitAction::Commit { top, .. } => top.clone(),
+        }
+    }
 }
 
 #[cfg(test)]

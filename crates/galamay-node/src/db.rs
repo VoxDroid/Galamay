@@ -97,6 +97,13 @@ pub(crate) enum OpRecord {
         #[serde(default)]
         end: Option<crate::types::RunEnd>,
     },
+    /// A `git.commit` (section 6, "Git"): never undone by Galamay.
+    /// `commit` is the new commit's id, once it is made.
+    GitCommit {
+        repo: String,
+        #[serde(default)]
+        commit: Option<String>,
+    },
     /// A call to a connected server's tool (section 8): never undone.
     /// `arguments` is the JSON sent, cut to 4,000 characters; `end` says how
     /// it ended, once it did.
@@ -128,6 +135,7 @@ impl OpRecord {
             OpRecord::Delete { path, .. } => vec![path],
             OpRecord::Run { cwd, .. } => vec![cwd],
             OpRecord::External { .. } => Vec::new(),
+            OpRecord::GitCommit { repo, .. } => vec![repo],
         }
     }
 }
@@ -178,6 +186,8 @@ pub(crate) struct Row {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskState {
+    /// The task's id.
+    pub task: String,
     pub tainted: bool,
     pub remembered: Vec<String>,
 }
@@ -457,6 +467,7 @@ impl Db {
             .query_map(params![task], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(TaskState {
+            task: task.to_string(),
             tainted: tainted.unwrap_or(0) != 0,
             remembered,
         })

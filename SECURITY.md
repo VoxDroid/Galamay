@@ -79,6 +79,11 @@ the short version.
   the key that pairing made (protocol
   [section 2](docs/protocol.md#2-local-link)). The construction uses
   established libraries, but it has not been independently audited.
+- **Git without side doors.** The git tools run `git` directly, with no
+  shell, limited to the path asked about, and with hooks, fsmonitor, pagers,
+  external diff programs, text conversion, filter drivers and signing off, so
+  a repository's own settings cannot make them run another program. A commit
+  asks every time and is never allowed for the rest of a task.
 - **Tight app permissions.** The desktop app's webview has a strict Content
   Security Policy, and the extension asks only for the `storage`, `sidePanel`
   and `alarms` permissions, plus access to the chat sites it supports (in the

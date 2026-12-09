@@ -1,0 +1,199 @@
+//! The git tools (section 6, "Git"): git runs directly, with no shell, and
+//! with everything that could run another program turned off: hooks,
+//! fsmonitor, pagers, external diff programs, text conversion, filter
+//! drivers named in the repository's settings, and signing.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::text::quote;
+
+/// One git command for the engine to run: the node never starts a program
+/// itself. The engine runs `git` from `PATH` with `args` exactly, in `cwd`,
+/// with no shell, no `GIT_*` variables of its own environment, prompts off,
+/// optional locks off when `reading`, `stdin` given or closed, a time limit,
+/// and a bound on what it keeps of the output.
+#[derive(Debug, Clone)]
+pub struct GitRun {
+    /// The working folder.
+    pub cwd: PathBuf,
+    /// Every argument, the safe settings first.
+    pub args: Vec<String>,
+    /// What to write to git's input, if anything.
+    pub stdin: Option<Vec<u8>>,
+    /// Whether the command only reads.
+    pub reading: bool,
+}
+
+/// What a git command wrote.
+#[derive(Debug, Clone, Default)]
+pub struct GitOutput {
+    /// Its output, as UTF-8 (invalid bytes replaced).
+    pub stdout: String,
+    /// The output was longer than the engine keeps and was cut.
+    pub cut: bool,
+}
+
+/// Runs a [`GitRun`]: `Err` holds a plain-language reason, with git's own
+/// message when git ended with an error.
+pub type GitRunner = Arc<dyn Fn(&GitRun) -> Result<GitOutput, String> + Send + Sync>;
+
+/// Runs git in `cwd` with `args` after the safe settings, through the
+/// engine's runner. `empty` is an empty folder of Galamay's, used as the
+/// hooks folder.
+pub(crate) fn run(
+    runner: Option<&GitRunner>,
+    cwd: &Path,
+    empty: &Path,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    reading: bool,
+) -> Result<GitOutput, String> {
+    let runner = runner.ok_or_else(|| {
+        "The git tools are not available here: Galamay's engine runs git, and none is connected.".to_string()
+    })?;
+    let _ = std::fs::create_dir_all(empty);
+    let mut all = safe_settings(empty);
+    // Filter drivers named in the repository's settings run programs on
+    // file content; each one found is turned off.
+    let query = GitRun {
+        cwd: crate::git::plain(cwd),
+        args: [
+            all.clone(),
+            vec![
+                "config".into(),
+                "-z".into(),
+                "--get-regexp".into(),
+                r"^filter\.".into(),
+            ],
+        ]
+        .concat(),
+        stdin: None,
+        reading: true,
+    };
+    if let Ok(found) = runner(&query) {
+        for key in found.stdout.split('\0') {
+            let key = key.split('\n').next().unwrap_or("");
+            let Some(rest) = key.strip_prefix("filter.") else {
+                continue;
+            };
+            let Some((name, _)) = rest.rsplit_once('.') else {
+                continue;
+            };
+            for var in ["clean", "smudge", "process"] {
+                all.push("-c".into());
+                all.push(format!("filter.{name}.{var}="));
+            }
+            all.push("-c".into());
+            all.push(format!("filter.{name}.required=false"));
+        }
+    }
+    all.extend(args.iter().cloned());
+    runner(&GitRun {
+        cwd: plain(cwd),
+        args: all,
+        stdin: stdin.map(<[u8]>::to_vec),
+        reading,
+    })
+}
+
+/// The settings every git command of Galamay runs with.
+fn safe_settings(empty: &Path) -> Vec<String> {
+    let hooks = empty.to_string_lossy().replace('\\', "/");
+    let mut v: Vec<String> = vec!["--no-pager".into(), "--literal-pathspecs".into()];
+    for c in [
+        format!("core.hooksPath={hooks}"),
+        format!("core.attributesFile={hooks}/none"),
+        "core.fsmonitor=false".into(),
+        "core.untrackedCache=false".into(),
+        "core.pager=cat".into(),
+        "core.editor=false".into(),
+        "core.quotePath=false".into(),
+        "color.ui=false".into(),
+        "log.showSignature=false".into(),
+        "commit.gpgSign=false".into(),
+        "tag.gpgSign=false".into(),
+        "gc.auto=0".into(),
+        "maintenance.auto=false".into(),
+        "submodule.recurse=false".into(),
+        "diff.ignoreSubmodules=all".into(),
+        "status.submoduleSummary=false".into(),
+    ] {
+        v.push("-c".into());
+        v.push(c);
+    }
+    v
+}
+
+/// The top folder of the repository that holds `dir`.
+pub(crate) fn top_level(
+    runner: Option<&GitRunner>,
+    dir: &Path,
+    empty: &Path,
+) -> Result<PathBuf, String> {
+    let out = run(
+        runner,
+        dir,
+        empty,
+        &["rev-parse".into(), "--show-toplevel".into()],
+        None,
+        true,
+    )
+    .map_err(|e| {
+        if e.contains("not a git repository") {
+            format!(
+                "{} is not inside a git repository.",
+                crate::paths::display(dir)
+            )
+        } else {
+            e
+        }
+    })?;
+    let top = out.stdout.trim_end_matches(['\r', '\n']);
+    if top.is_empty() {
+        return Err(format!(
+            "{} is not inside a git repository's working folder.",
+            crate::paths::display(dir)
+        ));
+    }
+    // Spelled as resolved paths are, so the two can be compared.
+    std::fs::canonicalize(top).map_err(|e| {
+        format!(
+            "Could not reach the repository's folder {}: {}.",
+            quote(top, 512),
+            crate::text::io_text(&e)
+        )
+    })
+}
+
+/// `p` without the `\\?\` prefix a resolved path has on Windows, for a
+/// program's working folder.
+pub(crate) fn plain(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => p.to_path_buf(),
+    }
+}
+
+/// `path` relative to the repository's top folder `top`, with `/`, or `.`
+/// for the top folder itself; `None` when it is not inside it.
+pub(crate) fn relative(path: &Path, top: &Path) -> Option<String> {
+    if !crate::paths::is_within(path, top) {
+        return None;
+    }
+    let skip = top.components().count();
+    let parts: Vec<String> = path
+        .components()
+        .skip(skip)
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Some(if parts.is_empty() {
+        ".".into()
+    } else {
+        parts.join("/")
+    })
+}

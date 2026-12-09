@@ -19,6 +19,14 @@ pub const TOOLS: &[&str] = &[
     "fs.copy",
     "fs.move",
     "fs.delete",
+    "fs.diff",
+    "fs.restore",
+    "git.status",
+    "git.diff",
+    "git.log",
+    "git.commit",
+    "todo.write",
+    "todo.read",
     "proc.run",
     "proc.read",
     "proc.stop",
@@ -241,6 +249,19 @@ pub(crate) enum ToolCall {
     Mkdir {
         path: String,
     },
+    Diff {
+        path: String,
+        other: Option<String>,
+        /// Compare with the version before Galamay's latest change, not its
+        /// first, in this task.
+        last: bool,
+        offset: u64,
+    },
+    Restore {
+        path: String,
+        last: bool,
+    },
+    Git(GitCall),
     Write {
         path: String,
         content: String,
@@ -396,6 +417,14 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             "depth",
         ],
         "fs.copy" | "fs.move" => &["from", "to"],
+        "fs.diff" => &["path", "other", "before", "offset"],
+        "fs.restore" => &["path", "before"],
+        "git.status" => &["path"],
+        "git.diff" => &["path", "staged", "commit", "offset"],
+        "git.log" => &["path", "count", "offset"],
+        "git.commit" => &["paths", "message"],
+        "todo.write" => &["items"],
+        "todo.read" => &[],
         "proc.run" => &[
             "program",
             "args",
@@ -561,6 +590,70 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
         },
         "proc.read" | "proc.stop" | "proc.list" => ToolCall::Proc(proc_args(tool, &a)?),
+        "todo.write" => ToolCall::Proc(ProcCall::TodoWrite {
+            items: parse_todos(a.get("items"))?,
+        }),
+        "todo.read" => ToolCall::Proc(ProcCall::TodoRead),
+        "fs.diff" => ToolCall::Diff {
+            path: a.string("path")?.to_string(),
+            other: a.opt_text("other", 32_768)?,
+            last: parse_before(&a)?,
+            offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+        },
+        "fs.restore" => ToolCall::Restore {
+            path: a.string("path")?.to_string(),
+            last: parse_before(&a)?,
+        },
+        "git.status" => ToolCall::Git(GitCall::Status {
+            path: a.string("path")?.to_string(),
+        }),
+        "git.diff" => {
+            let commit = a.opt_text("commit", 200)?;
+            if let Some(c) = &commit {
+                check_revision(c)?;
+            }
+            let staged = a.opt_bool("staged", false)?;
+            if staged && commit.is_some() {
+                return Err("git.diff takes staged or commit, not both.".into());
+            }
+            ToolCall::Git(GitCall::Diff {
+                path: a.string("path")?.to_string(),
+                staged,
+                commit,
+                offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+            })
+        }
+        "git.log" => ToolCall::Git(GitCall::Log {
+            path: a.string("path")?.to_string(),
+            count: a.opt_uint("count", 20, 1, 100)?,
+            offset: a.opt_uint("offset", 0, 0, 1_000_000)?,
+        }),
+        "git.commit" => {
+            let message = a.string("message")?.replace("\r\n", "\n");
+            if message.trim().is_empty() {
+                return Err("The message of git.commit is empty.".into());
+            }
+            if message.chars().count() > COMMIT_MESSAGE_MAX
+                || message
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t')
+            {
+                return Err(format!(
+                    "The message of git.commit must be at most {COMMIT_MESSAGE_MAX} characters, with no control characters but line breaks and tabs."
+                ));
+            }
+            let paths = match a.get("paths") {
+                Some(Value::Array(v)) if !v.is_empty() && v.len() <= COMMIT_PATHS_MAX => v
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_string))
+                    .collect::<Option<Vec<String>>>(),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                format!("Argument `paths` of git.commit must be a list of 1 to {COMMIT_PATHS_MAX} paths.")
+            })?;
+            ToolCall::Git(GitCall::Commit { paths, message })
+        }
         "fs.edit" => {
             match (a.get("files"), a.get("path"), a.get("edits")) {
                 (Some(files), None, None) => ToolCall::EditMany {
@@ -671,6 +764,113 @@ pub enum ProcCall {
     },
     /// `proc.list`.
     List,
+    /// `todo.write`: each item's text and status.
+    TodoWrite {
+        /// The items, in order.
+        items: Vec<(String, String)>,
+    },
+    /// `todo.read`.
+    TodoRead,
+}
+
+/// A call of a git tool (section 6, "Git").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitCall {
+    /// `git.status`.
+    Status { path: String },
+    /// `git.diff`.
+    Diff {
+        path: String,
+        staged: bool,
+        commit: Option<String>,
+        offset: u64,
+    },
+    /// `git.log`.
+    Log {
+        path: String,
+        count: u64,
+        offset: u64,
+    },
+    /// `git.commit`.
+    Commit { paths: Vec<String>, message: String },
+}
+
+/// Longest message of `git.commit`, in characters.
+pub const COMMIT_MESSAGE_MAX: usize = 5_000;
+/// Most paths of one `git.commit`.
+pub const COMMIT_PATHS_MAX: usize = 100;
+/// Most items of `todo.write`.
+pub const TODO_ITEMS_MAX: usize = 50;
+/// Longest text of one `todo.write` item, in characters.
+pub const TODO_TEXT_MAX: usize = 300;
+
+/// `before` of `fs.diff` and `fs.restore`: `first` (the default) or `last`.
+fn parse_before(a: &Args<'_>) -> Result<bool, String> {
+    match a.opt_text("before", 16)?.as_deref() {
+        None | Some("first") => Ok(false),
+        Some("last") => Ok(true),
+        Some(other) => Err(format!(
+            "before must be \"first\" or \"last\", not \"{}\".",
+            quote(other, 16)
+        )),
+    }
+}
+
+/// A revision for `git.diff`: a commit id, branch or tag name, with `~`
+/// and `^` suffixes; never an option, a range or a path.
+fn check_revision(r: &str) -> Result<(), String> {
+    let ok = !r.is_empty()
+        && !r.starts_with('-')
+        && !r.contains("..")
+        && !r.contains(':')
+        && r.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._/~^-@".contains(&b));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{}` is not a commit, branch or tag name git.diff accepts (letters, digits and . _ / ~ ^ - @).",
+            quote(r, 64)
+        ))
+    }
+}
+
+/// The `items` of `todo.write`.
+fn parse_todos(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
+    let shape = format!(
+        "Argument `items` of todo.write must be a list of 1 to {TODO_ITEMS_MAX} objects, each {{\"text\": text, \"status\": \"todo\", \"doing\" or \"done\"}}."
+    );
+    let Some(Value::Array(items)) = v else {
+        return Err(shape);
+    };
+    if items.is_empty() || items.len() > TODO_ITEMS_MAX {
+        return Err(shape);
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::Object(m) = item else {
+            return Err(shape);
+        };
+        let (Some(Value::String(text)), Some(Value::String(status)), 2) =
+            (m.get("text"), m.get("status"), m.len())
+        else {
+            return Err(shape);
+        };
+        if !["todo", "doing", "done"].contains(&status.as_str()) {
+            return Err(shape);
+        }
+        let text = text.trim();
+        if text.is_empty()
+            || text.chars().count() > TODO_TEXT_MAX
+            || text.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "Each item of todo.write needs a text of 1 to {TODO_TEXT_MAX} characters on one line."
+            ));
+        }
+        out.push((text.to_string(), status.clone()));
+    }
+    Ok(out)
 }
 
 /// Checks the arguments of `proc.read`, `proc.stop` or `proc.list`, as the

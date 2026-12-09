@@ -39,6 +39,8 @@ impl Fail {
 
 type OpResult = Result<(String, Option<u32>), Fail>;
 
+mod gitops;
+
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -391,6 +393,15 @@ impl Inner {
                 replace: true,
             } => self.op_overwrite(task, r, summary, &path, &content, None),
             Action::Rewrite { files } => self.op_rewrite(task, r, summary, &files),
+            Action::Diff {
+                path,
+                other,
+                base,
+                offset,
+            } => self
+                .op_diff(task, &path, other.as_deref(), base.as_ref(), offset)
+                .map(|b| (b, None)),
+            Action::Git(g) => self.op_git(task, r, summary, g),
             Action::Tree {
                 path,
                 depth,

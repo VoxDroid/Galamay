@@ -227,6 +227,12 @@ pub(crate) enum JobMsg {
     ProcessesChanged {
         chat: String,
     },
+    /// A command ended; its card, if its call has finished, gets the
+    /// ending (section 3, `Card`).
+    ProcessEnded {
+        task: String,
+        card_id: String,
+    },
 }
 
 #[derive(Debug)]
@@ -395,6 +401,7 @@ pub(crate) struct Core {
     mcp: crate::mcp::Mcp,
     attach: crate::attach::AttachStore,
     attach_settings: crate::attach::AttachmentSettings,
+    todos: crate::todo::Todos,
 }
 
 impl Core {
@@ -408,10 +415,11 @@ impl Core {
         calls: CallStore,
         (modes, mode): (ModeStore, ApprovalMode),
         (procs, commands_on): (Procs, bool),
-        (mcp, attach, attach_settings): (
+        (mcp, attach, attach_settings, todos): (
             crate::mcp::Mcp,
             crate::attach::AttachStore,
             crate::attach::AttachmentSettings,
+            crate::todo::Todos,
         ),
     ) -> Self {
         let (job_tx, job_rx) = mpsc::unbounded_channel();
@@ -440,6 +448,7 @@ impl Core {
             mcp,
             attach,
             attach_settings,
+            todos,
         }
     }
 
@@ -1481,7 +1490,10 @@ impl Core {
                 mismatch = Some(d.call_id.clone());
             }
             let asks_every_time = offered.is_some_and(|p| p.risk != Risk::Write)
-                || open.plan.as_ref().is_some_and(|p| p.moves_folder);
+                || open
+                    .plan
+                    .as_ref()
+                    .is_some_and(|p| p.moves_folder || p.always_asks);
             if asks_every_time && not_creating.is_none() {
                 not_creating = Some(d.call_id.clone());
             }
@@ -1768,6 +1780,7 @@ impl Core {
             })
             .collect();
         let ctx = ProcCtx {
+            todos: self.todos.clone(),
             procs: self.procs.clone(),
             mcp: self.mcp.clone(),
             attach: self.attach.clone(),
@@ -1813,6 +1826,27 @@ impl Core {
             card.detail = None;
         }
         self.send_cards(task_id, &[id]);
+    }
+
+    /// A background command ended after its call finished: its card says
+    /// how, in one more `cards` update.
+    fn on_process_ended(&mut self, task_id: &str, card_id: &str) {
+        let Some(text) = self.procs.card_text(card_id) else {
+            return;
+        };
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return;
+        };
+        let Some(card) = task.card_mut(card_id) else {
+            return;
+        };
+        // While the call runs, its outcome sets the detail.
+        if card.status == CardStatus::Running {
+            return;
+        }
+        let kind = card.detail.as_ref().map_or(DetailKind::Text, |d| d.kind);
+        card.detail = mapping::text_detail(kind, &text);
+        self.send_cards(task_id, &[card_id.to_string()]);
     }
 
     fn on_call_finished(&mut self, task_id: &str, no: u64, index: usize, outcome: Outcome) {
@@ -2575,6 +2609,7 @@ impl Core {
                 reply,
             } => self.on_undo_finished(&task, known, result, reply),
             JobMsg::ProcessesChanged { chat } => self.send_processes(&chat, false),
+            JobMsg::ProcessEnded { task, card_id } => self.on_process_ended(&task, &card_id),
         }
     }
 
@@ -2637,7 +2672,8 @@ fn mode_decides(mode: ApprovalMode, c: &BatchCall) -> bool {
 /// taint, where moving a whole folder counts as a delete, and where, in a
 /// tainted task, only Bypass lets a change into an auto-run place go ahead.
 fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> bool {
-    if plan.tainted && plan.auto_run.is_some() && mode != ApprovalMode::Bypass {
+    if (plan.always_asks || plan.tainted && plan.auto_run.is_some()) && mode != ApprovalMode::Bypass
+    {
         return false;
     }
     let risk = if plan.moves_folder {
@@ -2837,7 +2873,7 @@ fn run_batch(
             });
         }
         let proc_call = match requests.as_slice() {
-            [r] if r.tool.starts_with("proc.") => Some(r),
+            [r] if r.tool.starts_with("proc.") || r.tool.starts_with("todo.") => Some(r),
             _ => None,
         };
         let server_call = match requests.as_slice() {
@@ -2905,6 +2941,7 @@ fn run_batch(
 /// What a batch needs to run the process tools: the table, and where the
 /// calls come from.
 pub(crate) struct ProcCtx {
+    pub(crate) todos: crate::todo::Todos,
     pub(crate) procs: Procs,
     pub(crate) mcp: crate::mcp::Mcp,
     pub(crate) attach: crate::attach::AttachStore,
@@ -3065,6 +3102,8 @@ fn run_proc_call(
     };
     match call {
         ProcCall::List => done(Status::Ok, ctx.procs.ai_list(&ctx.chat, None), None),
+        ProcCall::TodoWrite { items } => done(Status::Ok, ctx.todos.write(&ctx.chat, items), None),
+        ProcCall::TodoRead => done(Status::Ok, ctx.todos.read(&ctx.chat), None),
         ProcCall::Stop { id } => match ctx.procs.ai_stop(&id, &ctx.chat, None) {
             Ok(body) => done(Status::Ok, body, None),
             Err(why) => done(Status::Error, why, None),
@@ -3121,6 +3160,7 @@ mod tests {
             contents: None,
             tainted: false,
             moves_folder: false,
+            always_asks: false,
             auto_run: None,
             content: None,
             command: None,

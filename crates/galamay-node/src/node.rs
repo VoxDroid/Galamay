@@ -36,6 +36,9 @@ pub struct NodeOptions {
     pub force_copy_moves: bool,
     /// Called at each [`Checkpoint`]. For tracing and crash testing.
     pub checkpoint: Option<CheckpointHook>,
+    /// Runs git for the git tools (section 6, "Git"); the node never starts
+    /// a program itself. `None`: the git tools are blocked with a reason.
+    pub git: Option<crate::git::GitRunner>,
 }
 
 impl Default for NodeOptions {
@@ -44,6 +47,7 @@ impl Default for NodeOptions {
             home: default_home(),
             force_copy_moves: false,
             checkpoint: None,
+            git: None,
         }
     }
 }
@@ -54,6 +58,7 @@ impl fmt::Debug for NodeOptions {
             .field("home", &self.home)
             .field("force_copy_moves", &self.force_copy_moves)
             .field("checkpoint", &self.checkpoint.as_ref().map(|_| "set"))
+            .field("git", &self.git.as_ref().map(|_| "set"))
             .finish()
     }
 }
@@ -651,6 +656,7 @@ impl Node {
             }
             let by_engine_only = (r.tool.starts_with("proc.")
                 && !(engine_run && r.tool == "proc.run"))
+                || r.tool.starts_with("todo.")
                 || (r
                     .tool
                     .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
@@ -895,6 +901,7 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         contents: None,
         tainted: false,
         moves_folder: false,
+        always_asks: false,
         auto_run: None,
         content: None,
         command: None,
@@ -1527,6 +1534,7 @@ impl Inner {
                 if a.remember == Remember::Task
                     && planned.kind == Some(Kind::Write)
                     && !planned.moves_folder
+                    && !planned.always_asks
                 {
                     if let Err(e) = self.db.remember(task, &r.tool) {
                         return outcome(r, Status::Error, format!("Nothing was run: {e}"), None);

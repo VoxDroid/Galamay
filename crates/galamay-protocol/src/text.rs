@@ -59,6 +59,10 @@ pub enum ParamKind {
     Strings,
     /// The files of a several-file `fs.edit`: a list of `{path, edits}`.
     FileEdits,
+    /// A list of paths.
+    Paths,
+    /// The items of `todo.write`: a list of `{text, status}`.
+    Todos,
     /// A JSON object (a tool of a connected server).
     Object,
     /// A JSON array (a tool of a connected server).
@@ -79,6 +83,8 @@ impl ParamKind {
             Self::Edits => "[{old: string, new: string}]",
             Self::Strings => "string[]",
             Self::FileEdits => "[{path: path, edits: [{old: string, new: string}]}]",
+            Self::Paths => "path[]",
+            Self::Todos => "[{text: string, status: \"todo\"|\"doing\"|\"done\"}]",
             Self::Object => "object",
             Self::Array => "array",
             Self::Any => "any",

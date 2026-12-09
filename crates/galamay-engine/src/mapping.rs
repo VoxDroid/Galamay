@@ -330,6 +330,7 @@ mod tests {
             contents: None,
             tainted: false,
             moves_folder: false,
+            always_asks: false,
             auto_run: None,
             content: None,
             command: None,

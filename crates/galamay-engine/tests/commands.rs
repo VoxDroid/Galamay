@@ -163,6 +163,55 @@ async fn background_processes_are_read_listed_stopped_and_reported() {
 }
 
 #[tokio::test]
+async fn a_background_command_that_ends_later_updates_its_card() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let st = c
+        .step(
+            1,
+            1,
+            json!([run(
+                &env,
+                "r",
+                json!({
+                    "program": "cmd",
+                    "args": ["/c", "echo started& ping -n 3 127.0.0.1 >nul& echo finished"],
+                    "background": true,
+                    "wait_secs": 10,
+                    "until": "started"
+                })
+            )]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "r"), "ok", "{text}");
+    let update = c
+        .expect("the card's ending", |v| {
+            v["type"] == "cards"
+                && v["cards"].as_array().unwrap().iter().any(|c| {
+                    c["call_id"] == "r"
+                        && c["detail"]["text"]
+                            .as_str()
+                            .is_some_and(|t| t.starts_with("Exit code 0 after "))
+                })
+        })
+        .await;
+    let card = &update["cards"][0];
+    assert_eq!(card["status"], "done", "{card}");
+    assert!(
+        card["detail"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("finished"),
+        "{card}"
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
 async fn a_foreground_command_past_its_wait_goes_on_in_the_background() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;

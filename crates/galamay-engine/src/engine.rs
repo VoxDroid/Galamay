@@ -138,7 +138,10 @@ impl Engine {
                 dir.display()
             ))
         })?;
-        let opts = cfg.node_options.clone();
+        let mut opts = cfg.node_options.clone();
+        if opts.git.is_none() {
+            opts.git = Some(crate::gitrun::runner());
+        }
         let open_dir = dir.clone();
         let (node, recovery) = blocking(move || Node::open_with(open_dir, opts)).await??;
         let node = Arc::new(node);
@@ -194,7 +197,12 @@ impl Engine {
                 call_store,
                 (mode_store, mode),
                 (procs.clone(), commands_on(&scopes)),
-                (mcp.clone(), AttachStore::default(), attach_settings),
+                (
+                    mcp.clone(),
+                    AttachStore::default(),
+                    attach_settings,
+                    crate::todo::Todos::open(&dir),
+                ),
             )
             .run(),
         );

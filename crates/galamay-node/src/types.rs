@@ -136,6 +136,11 @@ pub struct Planned {
     /// delete.
     #[serde(default)]
     pub moves_folder: bool,
+    /// Whether the call needs the user's answer every time, in every
+    /// approval mode but Bypass, and can never be allowed for the rest of
+    /// the task (`git.commit`).
+    #[serde(default)]
+    pub always_asks: bool,
     /// When the call creates or replaces something in an auto-run place
     /// (section 7, "Approval modes"): the name that makes it one, such as
     /// `.git` or `conftest.py`. The approval modes ask for such a call in a

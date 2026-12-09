@@ -191,6 +191,10 @@ impl Inner {
                 Path::new(server),
                 "a call to a connected server cannot be undone",
             )),
+            OpRecord::GitCommit { repo, .. } => Err(refuse(
+                Path::new(repo),
+                "Galamay cannot undo a commit; while it is the latest, git reset --soft HEAD~1 in the repository takes it back and keeps its changes",
+            )),
             OpRecord::Mkdir { created, .. } => self.undo_mkdir(row, created),
             OpRecord::WriteNew { path, hash, .. } => self.undo_created(row, Path::new(path), hash),
             OpRecord::Copy { to, hash, .. } => match hash {
