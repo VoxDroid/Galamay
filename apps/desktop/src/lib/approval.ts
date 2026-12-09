@@ -17,12 +17,22 @@ export function needsHold(calls: readonly CallPreview[]): boolean {
   return calls.some((c) => c.risk !== 'write');
 }
 
+/** A move of a whole folder: a move whose preview lists what the folder holds. */
+export function movesFolder(c: CallPreview): boolean {
+  return c.contents !== undefined && c.effects.some((e) => e.op === 'move');
+}
+
+/** The remember option's words, as the engine states the rule. */
+export const REMEMBER_TEXT =
+  "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.";
+
 /**
- * "Allow for the rest of this task" is only for writes: deletes and
- * overwrites ask every time whatever was remembered (protocol section 7).
+ * "Allow for the rest of this task" is only for calls that create
+ * something: deletes, overwrites and folder moves ask every time whatever
+ * was remembered (protocol section 7).
  */
 export function canRememberForTask(calls: readonly CallPreview[]): boolean {
-  return calls.length > 0 && calls.every((c) => c.risk === 'write');
+  return calls.length > 0 && calls.every((c) => c.risk === 'write' && !movesFolder(c));
 }
 
 /** How long decision buttons stay locked after a request appears, in ms. */

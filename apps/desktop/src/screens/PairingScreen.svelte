@@ -6,6 +6,8 @@
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
+  import CopyButton from '../lib/components/CopyButton.svelte';
+  import { refocus } from '../lib/focus.ts';
   import { codeGroups, countdown, pairingClosedText } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
@@ -17,6 +19,7 @@
   let now = $state(performance.now());
   let error = $state<string | null>(null);
   let confirmUnpair = $state(false);
+  let unpairButton = $state<HTMLButtonElement | null>(null);
 
   const left = $derived(pairing ? pairing.expires_in_ms - (now - app.pairingAt) : 0);
 
@@ -65,10 +68,11 @@
     <p class="muted">Galamay is starting.</p>
   {:else if pairing && left > 0}
     <div class="code-panel" data-testid="pairing-code-panel">
-      <p class="lg">Type this code into the Galamay side panel in your browser:</p>
+      <p class="lg">In your browser, open the Galamay side panel and choose Pair with the app. Type this code on the page that opens:</p>
       <p class="code" data-testid="pairing-code" aria-label={`Pairing code ${pairing.code.split('').join(' ')}`}>
         <span>{codeGroups(pairing.code)[0]}</span><span>{codeGroups(pairing.code)[1]}</span>
       </p>
+      <p class="copy-code"><CopyButton text={pairing.code} what="Copy the pairing code" testid="pairing-copy" /></p>
       <div class="timer">
         <div class="bar" aria-hidden="true"><div class="bar-fill" style:transform={`scaleX(${String(fraction)})`}></div></div>
         <p class="sm" data-testid="pairing-left">
@@ -109,14 +113,17 @@
         busy={app.busy.has('unpair')}
         testid="unpair-confirm"
         onconfirm={unpair}
-        oncancel={() => (confirmUnpair = false)}
+        oncancel={() => {
+          confirmUnpair = false;
+          refocus(() => unpairButton);
+        }}
       >
         The extension stops working with Galamay at once, and anything waiting for an answer in the browser is cancelled.
         To use it again, pair it again with a new code. Your granted folders and history stay as they are.
       </Confirm>
     {:else}
       <div>
-        <button type="button" class="btn btn-outline" data-testid="unpair" onclick={() => (confirmUnpair = true)}>Unpair</button>
+        <button type="button" class="btn btn-outline" data-testid="unpair" bind:this={unpairButton} onclick={() => (confirmUnpair = true)}>Unpair</button>
       </div>
     {/if}
   {:else}
@@ -133,8 +140,8 @@
         <li>Install the Galamay extension in Chrome or Edge.</li>
         <li>Press Start pairing. A six-digit code appears here.</li>
         <li>
-          Open the Galamay side panel in the browser and type the code. It works once, for two minutes and at most
-          five tries.
+          In the browser, open the Galamay side panel, choose Pair with the app, and type the code on the page that
+          opens. It works once, for two minutes and at most five tries.
         </li>
       </ol>
     </div>
@@ -176,6 +183,10 @@
     line-height: var(--gm-leading-d4);
     letter-spacing: 0.08em;
     font-variant-numeric: tabular-nums;
+  }
+
+  .copy-code {
+    margin-top: calc(-1 * var(--gm-space-2));
   }
 
   .timer {

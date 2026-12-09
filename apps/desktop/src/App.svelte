@@ -14,6 +14,7 @@
   import SettingsScreen from './screens/SettingsScreen.svelte';
   import StartFailure from './screens/StartFailure.svelte';
   import CloseNotice from './screens/CloseNotice.svelte';
+  import { refocus } from './lib/focus.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -34,8 +35,27 @@
     page?.scrollTo({ top: 0 });
   }
 
+  // Ctrl+1 to Ctrl+6 open the sections in their order; the focus goes to the
+  // section's heading, so the next Tab starts at the top of its page.
+  function onkeydown(e: KeyboardEvent): void {
+    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    if (!app.ready || app.engine.state === 'failed' || app.closeAsked) return;
+    const n = /^[1-9]$/.test(e.key) ? Number(e.key) : 0;
+    const section = SECTIONS[n - 1];
+    if (!section) return;
+    e.preventDefault();
+    go(section.id);
+    refocus(() => {
+      const h = page?.querySelector('h1');
+      h?.setAttribute('tabindex', '-1');
+      return h;
+    });
+  }
+
   const waiting = $derived(app.waitingCount);
 </script>
+
+<svelte:window {onkeydown} />
 
 {#if !app.ready && app.loadError === null}
   <div class="boot" aria-busy="true">
@@ -102,6 +122,28 @@
       </div>
     {/if}
 
+    {#if app.mode === 'bypass'}
+      <div class="band raised reach" role="status" data-palette="running" data-testid="bypass-band">
+        <Glyph name="running" size={20} />
+        <p>
+          <span class="strong">Bypass is on: every change runs without asking.</span>
+          <span class="muted">It lasts until Galamay quits. Everything can still be undone.</span>
+        </p>
+        <button type="button" class="btn btn-ink" data-testid="bypass-off" disabled={app.busy.has('mode')} onclick={() => void app.setMode('manual')}
+          >Back to Manual</button
+        >
+      </div>
+    {:else if app.bypassEnded}
+      <div class="band raised reach" role="status" data-palette="paused" data-testid="bypass-ended">
+        <Glyph name="paused" size={20} />
+        <p>
+          <span class="strong">The approval mode is back to Manual.</span>
+          <span class="muted">Bypass was on when Galamay last quit, and it lasts only until then.</span>
+        </p>
+        <button type="button" class="text-btn" data-testid="bypass-ended-dismiss" onclick={() => void app.dismissBypassEnded()}>Dismiss</button>
+      </div>
+    {/if}
+
     <main class="page" bind:this={page}>
       <div class="column">
         {#if app.screen === 'status'}
@@ -127,6 +169,11 @@
 {/if}
 
 <style>
+  /* A heading the keyboard moved to is not a control: no focus ring. */
+  .page :global(h1[tabindex='-1']:focus) {
+    outline: none;
+  }
+
   .boot,
   .boot-error {
     height: 100%;

@@ -139,7 +139,7 @@ export interface App {
 }
 
 /** Starts the real app with its data in `dataDir`, through tauri-driver. */
-export async function launch(dataDir: string, theme: 'light' | 'dark' = 'light'): Promise<App> {
+export async function launch(dataDir: string, theme: 'light' | 'dark' = 'light', extra: string[] = []): Promise<App> {
   const port = await freePort();
   const nativePort = await freePort();
   const driver: ChildProcess = spawn(
@@ -156,7 +156,7 @@ export async function launch(dataDir: string, theme: 'light' | 'dark' = 'light')
       connectionRetryCount: 0,
       capabilities: {
         // tauri-driver turns this into the Edge WebDriver's WebView2 options.
-        'tauri:options': { application: appPath(), args: [`--data-dir=${dataDir}`] },
+        'tauri:options': { application: appPath(), args: [`--data-dir=${dataDir}`, ...extra] },
       } as WebdriverIO.Capabilities,
     });
     await browser.setTimeout({ implicit: 0 });
@@ -330,6 +330,55 @@ $n
 export async function showAgain(dataDir: string): Promise<void> {
   execFileSync(appPath(), [`--data-dir=${dataDir}`], { stdio: 'ignore', windowsHide: true, timeout: WAIT });
   await until('the window to show again', () => windowShown(dataDir));
+}
+
+function pwsh(script: string, env: Record<string, string> = {}): string {
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+  });
+}
+
+/**
+ * Stands in for the system clipboard: the window's clipboard writes are
+ * recorded and never reach Windows, so a test never touches the clipboard of
+ * the person whose machine it runs on.
+ */
+export async function recordCopies(browser: Browser): Promise<void> {
+  await browser.execute(() => {
+    const w = window as unknown as { __copied?: string[] };
+    if (w.__copied) return;
+    w.__copied = [];
+    navigator.clipboard.writeText = (text: string) => {
+      w.__copied?.push(text);
+      return Promise.resolve();
+    };
+  });
+}
+
+/** What the window copied since `recordCopies`. */
+export async function copied(browser: Browser): Promise<string[]> {
+  return browser.execute(() => (window as unknown as { __copied?: string[] }).__copied ?? []);
+}
+
+const RUN_KEY = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const APPROVED_KEY = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run';
+
+/** The Run value Galamay writes for this data folder, or null. */
+export function runValue(dataDir: string): string | null {
+  const out = pwsh(
+    `$v = (Get-ItemProperty -Path '${RUN_KEY}' -Name $env:GM_NAME -ErrorAction SilentlyContinue).$env:GM_NAME; if ($null -eq $v) { 'none' } else { 'value:' + $v }`,
+    { GM_NAME: `Galamay (${dataDir})` },
+  ).trim();
+  return out.startsWith('value:') ? out.slice(6) : null;
+}
+
+/** Removes what a test left in the Run keys for this data folder. */
+export function removeRunValue(dataDir: string): void {
+  pwsh(
+    `foreach ($k in '${RUN_KEY}', '${APPROVED_KEY}') { Remove-ItemProperty -Path $k -Name $env:GM_NAME -ErrorAction SilentlyContinue }; exit 0`,
+    { GM_NAME: `Galamay (${dataDir})` },
+  );
 }
 
 /** Whether something accepts connections on a local port. */

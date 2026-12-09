@@ -9,10 +9,11 @@ import StartFailure from '../../src/screens/StartFailure.svelte';
 import CloseNotice from '../../src/screens/CloseNotice.svelte';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import App from '../../src/App.svelte';
+import StepCard from '../../src/screens/StepCard.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
-import type { PendingApproval } from '../../src/lib/types.ts';
+import type { AllowedBy, PendingApproval } from '../../src/lib/types.ts';
 import { showAll } from './setup.ts';
 import {
   HOSTILE,
@@ -22,6 +23,7 @@ import {
   byTestId,
   click,
   entry,
+  fakeClipboard,
   injected,
   preview,
   render,
@@ -151,6 +153,22 @@ describe('Approvals', () => {
     click(byTestId(target, 'allow'));
     await settle();
     expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [p], allow: true, remember: 'task' });
+  });
+
+  it('says what remembering covers, and never offers it for moving a whole folder', async () => {
+    const file = preview({ risk: 'write' });
+    const { target } = await setup([approval(T1, [file])]);
+    expect(byTestId(target, 'remember-task').parentElement?.textContent).toContain(
+      "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.",
+    );
+    const folder = preview({
+      call_id: 'c9',
+      summary: 'Move Photos to C:/Users/me/Archive/Photos',
+      effects: [{ op: 'move', from: 'C:/Users/me/Photos', to: 'C:/Users/me/Archive/Photos' }],
+      contents: { files: 2, folders: 0, bytes: 10, sample: ['a.jpg', 'b.jpg'], more: 0, complete: true },
+    });
+    const two = await setup([approval(T2, [folder])]);
+    expect(two.target.querySelector('[data-testid="remember-task"]')).toBeNull();
   });
 
   it('never offers to remember deletes or replacements, and needs a hold for them', async () => {
@@ -412,6 +430,40 @@ describe('Folders', () => {
     expect(backend.addFolder).toHaveBeenCalledWith('C:/Users/me/Projects', 'read');
   });
 
+  it('puts the focus on the first choice, and Escape closes the panel back to the button', async () => {
+    const { app, backend } = await started();
+    const { target } = render(FoldersScreen, { app });
+    const input = byTestId<HTMLInputElement>(target, 'typed-path');
+    input.value = 'C:/Users/me/Projects';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    click(byTestId(target, 'typed-next'));
+    const first = byTestId(target, 'grant-panel').querySelector('input[type=radio]');
+    expect(document.activeElement).toBe(first);
+    first?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(target.querySelector('[data-testid="grant-panel"]')).toBeNull();
+    expect(document.activeElement).toBe(byTestId(target, 'pick-folder'));
+    expect(backend.addFolder).not.toHaveBeenCalled();
+  });
+
+  it('copies a granted folder path', async () => {
+    const written = fakeClipboard();
+    const { app } = await started(snapshot({ scopes: [scope({ path: '/home/me/Projects' })] }));
+    const { target } = render(FoldersScreen, { app });
+    click(byTestId(target, 'folder-copy'));
+    await settle();
+    expect(written).toEqual(['/home/me/Projects']);
+  });
+
+  it('gives the focus back to Allow changes when that question is cancelled', async () => {
+    const { app } = await started(snapshot({ scopes: [scope({ path: '/home/me/Projects', access: 'read' })] }));
+    const { target } = render(FoldersScreen, { app });
+    click(byTestId(target, 'allow-changes'));
+    click(buttonByText(target, 'Cancel'));
+    await settle();
+    expect(document.activeElement).toBe(byTestId(target, 'allow-changes'));
+  });
+
   it('explains an empty location instead of sending it', async () => {
     const { app, backend } = await started();
     const { target } = render(FoldersScreen, { app });
@@ -451,12 +503,28 @@ describe('Folders', () => {
     expect(backend.setFolderAccess).toHaveBeenCalledWith('C:/Users/me/Docs', 'read_write');
   });
 
-  it('removes a folder', async () => {
+  it('removes a folder after asking, with what the engine says it changes, before and after', async () => {
     const { app, backend } = await started(snapshot({ scopes: [scope()] }));
+    backend.folderRemoval
+      .mockResolvedValueOnce({ changes: [{}], message: String.raw`C:\Users\me\Downloads becomes writable through C:\Users\me.` })
+      .mockResolvedValueOnce({ changes: [{}], message: 'Before.' });
+    backend.removeFolder.mockResolvedValueOnce({ changes: [{}], message: String.raw`Galamay can still read and change it through C:\Users\me.` });
     const { target } = render(FoldersScreen, { app });
     click(byTestId(target, 'remove-folder'));
     await settle();
+    expect(backend.folderRemoval).toHaveBeenCalledWith('C:/Users/me/Downloads');
+    expect(backend.removeFolder).not.toHaveBeenCalled();
+    expect(byTestId(target, 'remove-preview').textContent).toContain('becomes writable through');
+    click(buttonByText(target, 'Cancel'));
+    await settle();
+    expect(document.activeElement).toBe(byTestId(target, 'remove-folder'));
+    expect(backend.removeFolder).not.toHaveBeenCalled();
+    click(byTestId(target, 'remove-folder'));
+    await settle();
+    click(byTestId(target, 'remove-confirm-yes'));
+    await settle();
     expect(backend.removeFolder).toHaveBeenCalledWith('C:/Users/me/Downloads');
+    expect(target.textContent).toContain('Galamay can still read and change it through');
   });
 
   it('shows a hostile granted path as text', async () => {
@@ -487,6 +555,32 @@ describe('Pairing', () => {
     flushSync();
     expect(target.querySelector('[data-testid="pairing-code"]')).toBeNull();
     expect(byTestId(target, 'start-pairing')).toBeTruthy();
+  });
+
+  it('copies the code, digits only, and says so', async () => {
+    const written = fakeClipboard();
+    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
+    const { target } = render(PairingScreen, { app });
+    click(byTestId(target, 'start-pairing'));
+    await settle();
+    const copy = byTestId(target, 'pairing-copy');
+    expect(copy.getAttribute('aria-label')).toBe('Copy the pairing code');
+    click(copy);
+    await settle();
+    expect(written).toEqual(['482913']);
+    expect(byTestId(target, 'pairing-copy-said').textContent).toBe('Copied');
+  });
+
+  it('gives the focus back to Unpair when the question is left with Escape', async () => {
+    const { app, backend } = await started();
+    const { target } = render(PairingScreen, { app });
+    click(byTestId(target, 'unpair'));
+    byTestId(target, 'unpair-confirm');
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(target.querySelector('[data-testid="unpair-confirm"]')).toBeNull();
+    expect(document.activeElement).toBe(byTestId(target, 'unpair'));
+    expect(backend.unpair).not.toHaveBeenCalled();
   });
 
   it('cancels a code', async () => {
@@ -572,6 +666,57 @@ describe('History', () => {
     expect(target.querySelector('[data-testid="show-more"]')).toBeNull();
   });
 
+  it('filters by words and by state over the loaded rows, and clears', async () => {
+    const history = [
+      row({ task: T1, goal: 'Write the shopping list', state: 'done' }),
+      row({ task: T2, goal: 'Sort the downloads', state: 'failed', reason: 'The disk is full.' }),
+      row({ task: 't00000000000000c3', goal: 'Write the packing list', state: 'done' }),
+    ];
+    const { app, backend } = await started(snapshot({ history }));
+    const { target } = render(HistoryScreen, { app });
+    const shown = (): (string | undefined)[] => allByTestId(target, 'history-row').map((r) => r.dataset['task']);
+    const find = byTestId<HTMLInputElement>(target, 'history-find');
+    find.value = 'write';
+    find.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(shown()).toEqual([T1, 't00000000000000c3']);
+    expect(byTestId(target, 'history-count').textContent.trim()).toBe('2 of 3 tasks, newest first.');
+    find.value = 'disk';
+    find.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(shown()).toEqual([T2]);
+    find.value = '';
+    find.dispatchEvent(new Event('input', { bubbles: true }));
+    const state = byTestId<HTMLSelectElement>(target, 'history-state');
+    expect([...state.options].map((o) => o.textContent)).toEqual(['Any state', 'done (2)', 'failed (1)']);
+    state.value = 'failed';
+    state.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(shown()).toEqual([T2]);
+    find.value = 'shopping';
+    find.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(shown()).toEqual([]);
+    expect(byTestId(target, 'history-count').textContent.trim()).toBe('No task matches.');
+    click(byTestId(target, 'history-clear'));
+    expect(shown()).toEqual([T1, T2, 't00000000000000c3']);
+    expect(find.value).toBe('');
+    expect(target.querySelector('[data-testid="history-clear"]')).toBeNull();
+    // Nothing was asked of the engine.
+    expect(backend.history).not.toHaveBeenCalled();
+  });
+
+  it('copies the reason of a task', async () => {
+    const written = fakeClipboard();
+    const { app } = await started(snapshot({ history: [row({ task: T1, state: 'failed', reason: 'The disk\u{202E} is full.' })] }));
+    const { target } = render(HistoryScreen, { app });
+    click(allByTestId(target, 'history-row')[0]?.querySelector('button') ?? target);
+    await settle();
+    click(byTestId(target, 'reason-copy'));
+    await settle();
+    expect(written).toEqual(['The disk\\u{202E} is full.']);
+  });
+
   it('opens a task with its steps, undoes it after a confirmation and reports what was not restored', async () => {
     const { app, backend } = await started(snapshot({ history: [row({ task: T1, steps: 2, done: 2 })] }));
     backend.journal.mockResolvedValue([
@@ -619,6 +764,28 @@ describe('History', () => {
     const { target } = render(HistoryScreen, { app });
     expect(byTestId(target, 'recovery').textContent).toContain('Galamay was closed while it was changing files.');
     expect(byTestId(target, 'recovery').textContent).toContain('It did not finish.');
+  });
+
+  it('asks before the Undo in the recovery notice, as every Undo does', async () => {
+    const { app, backend } = await started(
+      snapshot({
+        history: [row({ task: T1, recovered: true, state: 'failed', reason: 'Galamay stopped before this task ended.' })],
+        recovery: { steps: [{ task: T1, step: 1, tool: 'fs.write', status: 'failed', summary: 'Write a.txt', note: 'It did not finish.' }] },
+      }),
+    );
+    const { target } = render(HistoryScreen, { app });
+    click(byTestId(target, 'recovered-undo'));
+    await settle();
+    expect(backend.undo).not.toHaveBeenCalled();
+    expect(byTestId(target, 'recovered-undo-confirm').textContent).toContain('An undo cannot itself be undone.');
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(document.activeElement).toBe(byTestId(target, 'recovered-undo'));
+    expect(backend.undo).not.toHaveBeenCalled();
+    click(byTestId(target, 'recovered-undo'));
+    click(byTestId(target, 'recovered-undo-confirm-yes'));
+    await settle();
+    expect(backend.undo).toHaveBeenCalledWith(T1, null);
   });
 
   it('shows hostile goals and step text as text', async () => {
@@ -824,6 +991,89 @@ describe('Status, start failure and the window', () => {
     expect(path.textContent).toContain('engine');
   });
 
+  it('turns starting with Windows and starting in the tray on and off', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const login = byTestId<HTMLInputElement>(target, 'start-at-login');
+    const tray = byTestId<HTMLInputElement>(target, 'start-in-tray');
+    expect([login.checked, tray.checked]).toEqual([false, false]);
+    click(login);
+    await settle();
+    expect(backend.setStartAtLogin).toHaveBeenLastCalledWith(true);
+    expect(login.checked).toBe(true);
+    expect(app.startAtLogin).toBe(true);
+    click(tray);
+    await settle();
+    expect(backend.setStartInTray).toHaveBeenLastCalledWith(true);
+    expect(app.startInTray).toBe(true);
+    // Windows says what is so: a refusal leaves the box as it was.
+    backend.setStartAtLogin.mockRejectedValueOnce({ code: 'failed', message: 'Windows did not let Galamay remove itself.' });
+    click(login);
+    await settle();
+    expect(login.checked).toBe(true);
+    expect(byTestId(target, 'start-error').textContent).toContain('Windows did not let Galamay');
+  });
+
+  it('turns the notification while the window is closed off and on', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const box = byTestId<HTMLInputElement>(target, 'notify-when-hidden');
+    expect(box.checked).toBe(true);
+    click(box);
+    await settle();
+    expect(backend.setNotifyWhenHidden).toHaveBeenLastCalledWith(false);
+    expect(app.notifyWhenHidden).toBe(false);
+    backend.setNotifyWhenHidden.mockRejectedValueOnce({ code: 'failed', message: 'Galamay could not save this setting.' });
+    click(box);
+    await settle();
+    expect(box.checked).toBe(false);
+    expect(byTestId(target, 'notify-error').textContent).toContain('could not save');
+    expect(target.querySelector('[data-testid="start-error"]')).toBeNull();
+  });
+
+  it('lists the keys in Settings', async () => {
+    const { app } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const keys = byTestId(target, 'settings-keys').textContent;
+    expect(keys).toContain('Ctrl+1 to Ctrl+6');
+    expect(keys).toContain('Escape');
+  });
+
+  it('copies the data folder path in Settings', async () => {
+    const written = fakeClipboard();
+    const { app } = await started();
+    const { target } = render(SettingsScreen, { app });
+    click(byTestId(target, 'data-dir-copy'));
+    await settle();
+    expect(written).toEqual(['C:/Users/me/AppData/Local/com.galamay.desktop/engine']);
+  });
+
+  it('opens a section with Ctrl and its number, with the focus on its heading', async () => {
+    const { app } = await started();
+    const { target } = render(App, { app });
+    const key = (k: string, ctrl = true): void => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: ctrl, bubbles: true }));
+    };
+    key('3');
+    await settle();
+    expect(app.screen).toBe('folders');
+    expect(document.activeElement?.id).toBe('folders-title');
+    key('6');
+    await settle();
+    expect(app.screen).toBe('settings');
+    key('7');
+    key('2', false);
+    await settle();
+    expect(app.screen).toBe('settings');
+    // Not while the close question is open.
+    app.closeAsked = true;
+    flushSync();
+    key('1');
+    await settle();
+    expect(app.screen).toBe('settings');
+    expect(byTestId(target, 'close-notice')).toBeTruthy();
+  });
+
   it('reaches Settings from the sections', async () => {
     const { app } = await started();
     const { target } = render(App, { app });
@@ -885,6 +1135,8 @@ describe('Paths on Windows', () => {
     const folders = render(FoldersScreen, { app });
     expect(byTestId(folders.target, 'path').textContent).toBe(win('C:/Users/me/Downloads'));
     click(byTestId(folders.target, 'remove-folder'));
+    await settle();
+    click(byTestId(folders.target, 'remove-confirm-yes'));
     await settle();
     expect(backend.removeFolder).toHaveBeenCalledWith('C:/Users/me/Downloads');
   });
@@ -983,5 +1235,156 @@ describe('Trying again after a failed start', () => {
     await settle();
     expect(backend.status).toHaveBeenCalled();
     expect(app.status).not.toBeNull();
+  });
+});
+
+describe('The approval mode', () => {
+  const key = (k: string): void => {
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+  };
+
+  it('lowers or goes to Accept edits at once, and shows what each mode lets run', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const choices = byTestId(target, 'mode-choices').textContent;
+    expect(choices).toContain('Asks before every change.');
+    expect(choices).toContain('Deleting and moving a folder always ask.');
+    expect(choices).toContain('changes in places where programs run files by themselves');
+    expect(choices).toContain('Galamay goes back to Manual when it restarts.');
+    expect(choices).toContain('everything can still be undone');
+    click(byTestId(target, 'mode-accept_edits'));
+    await settle();
+    expect(backend.setMode).toHaveBeenLastCalledWith('accept_edits');
+    expect(app.mode).toBe('accept_edits');
+    expect(target.querySelector('[data-testid="mode-confirm"]')).toBeNull();
+    click(byTestId(target, 'mode-manual'));
+    await settle();
+    expect(backend.setMode).toHaveBeenLastCalledWith('manual');
+  });
+
+  it('asks before Auto, with the focus on Cancel; Escape and Cancel change nothing', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    click(byTestId(target, 'mode-auto'));
+    await settle();
+    expect(byTestId(target, 'mode-confirm')).toBeTruthy();
+    expect(document.activeElement).toBe(byTestId(target, 'mode-confirm-cancel'));
+    expect(byTestId<HTMLInputElement>(target, 'mode-manual').checked).toBe(true);
+    expect(byTestId<HTMLInputElement>(target, 'mode-auto').checked).toBe(false);
+    key('Escape');
+    await settle();
+    expect(target.querySelector('[data-testid="mode-confirm"]')).toBeNull();
+    expect(document.activeElement).toBe(byTestId(target, 'mode-manual'));
+    click(byTestId(target, 'mode-auto'));
+    await settle();
+    click(byTestId(target, 'mode-confirm-cancel'));
+    await settle();
+    expect(backend.setMode).not.toHaveBeenCalled();
+    expect(app.mode).toBe('manual');
+    click(byTestId(target, 'mode-auto'));
+    await settle();
+    click(byTestId(target, 'mode-confirm-yes'));
+    await settle();
+    expect(backend.setMode).toHaveBeenCalledWith('auto');
+    expect(app.mode).toBe('auto');
+    expect(byTestId<HTMLInputElement>(target, 'mode-auto').checked).toBe(true);
+  });
+
+  it('asks before Accept edits too while a change waits, and says how many would run', async () => {
+    const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview()])] }));
+    backend.modeWouldRun.mockResolvedValueOnce(1);
+    const { target } = render(SettingsScreen, { app });
+    click(byTestId(target, 'mode-accept_edits'));
+    await settle();
+    expect(byTestId(target, 'mode-confirm')).toBeTruthy();
+    expect(document.activeElement).toBe(byTestId(target, 'mode-confirm-cancel'));
+    expect(backend.modeWouldRun).toHaveBeenLastCalledWith('accept_edits');
+    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('It will run at once, without asking.');
+    expect(byTestId<HTMLInputElement>(target, 'mode-accept_edits').checked).toBe(false);
+    key('Escape');
+    await settle();
+    expect(backend.setMode).not.toHaveBeenCalled();
+    expect(app.mode).toBe('manual');
+  });
+
+  it('says how many waiting changes a raise lets run, and keeps the mode when the engine refuses', async () => {
+    const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview(), preview({ call_id: 'c2' })])] }));
+    backend.modeWouldRun.mockResolvedValueOnce(1).mockResolvedValueOnce(2);
+    const { target } = render(SettingsScreen, { app });
+    click(byTestId(target, 'mode-auto'));
+    await settle();
+    expect(backend.modeWouldRun).toHaveBeenLastCalledWith('auto');
+    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('1 of them will run at once, without asking.');
+    click(byTestId(target, 'mode-confirm-cancel'));
+    await settle();
+    click(byTestId(target, 'mode-bypass'));
+    await settle();
+    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('2 changes wait for your answer now.');
+    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('All of them will run at once, without asking.');
+    expect(byTestId(target, 'mode-confirm').textContent).toContain('Bypass lasts until Galamay quits');
+    backend.setMode.mockRejectedValueOnce({ code: 'refused', message: 'The approval mode could not be saved, so it stays Manual.' });
+    click(byTestId(target, 'mode-confirm-yes'));
+    await settle();
+    expect(byTestId(target, 'mode-confirm-error').textContent).toContain('could not be saved');
+    expect(app.mode).toBe('manual');
+  });
+
+  it('shows the mode on the Approvals screen, and a change from the browser live', async () => {
+    const { app, backend } = await started(snapshot({ status: status({ mode: 'auto' }) }));
+    const { target } = render(ApprovalsScreen, { app });
+    expect(byTestId(target, 'mode-line').textContent).toContain('Approval mode: Auto.');
+    backend.emit({ kind: 'engine', event: { event: 'mode_changed', mode: 'manual', previous: 'auto', by: 'extension' } });
+    flushSync();
+    expect(byTestId(target, 'mode-line').textContent).toContain('Approval mode: Manual.');
+    expect(byTestId(target, 'mode-note').textContent).toBe('The browser extension changed the approval mode to Manual.');
+    click(byTestId(target, 'mode-change'));
+    expect(app.screen).toBe('settings');
+  });
+
+  it('warns on every screen while Bypass is on, and goes back to Manual from there', async () => {
+    const { app, backend } = await started(snapshot({ status: status({ mode: 'bypass' }) }));
+    const { target } = render(App, { app });
+    for (const tab of ['status', 'folders', 'history', 'settings'] as const) {
+      app.screen = tab;
+      flushSync();
+      expect(byTestId(target, 'bypass-band').textContent).toContain('It lasts until Galamay quits.');
+    }
+    click(byTestId(target, 'bypass-off'));
+    await settle();
+    expect(backend.setMode).toHaveBeenCalledWith('manual');
+    expect(target.querySelector('[data-testid="bypass-band"]')).toBeNull();
+    // A step down from the browser ends it too.
+    backend.emit({ kind: 'engine', event: { event: 'mode_changed', mode: 'bypass', previous: 'manual', by: 'app' } });
+    flushSync();
+    expect(byTestId(target, 'bypass-band')).toBeTruthy();
+    backend.emit({ kind: 'engine', event: { event: 'mode_changed', mode: 'auto', previous: 'bypass', by: 'extension' } });
+    flushSync();
+    expect(target.querySelector('[data-testid="bypass-band"]')).toBeNull();
+  });
+
+  it('says once after a restart that the mode is back to Manual', async () => {
+    const { app, backend } = await started(snapshot({ bypass_ended: true }));
+    const { target } = render(App, { app });
+    expect(byTestId(target, 'bypass-ended').textContent).toContain('The approval mode is back to Manual.');
+    click(byTestId(target, 'bypass-ended-dismiss'));
+    await settle();
+    expect(backend.dismissBypassEnded).toHaveBeenCalled();
+    expect(target.querySelector('[data-testid="bypass-ended"]')).toBeNull();
+  });
+});
+
+describe('Who allowed a step', () => {
+  it('says it in plain words, and nothing for a step from before it was kept', () => {
+    const say = (allowed_by: AllowedBy | null | undefined): string | null => {
+      const { target } = render(StepCard, { entry: allowed_by === undefined ? entry() : entry({ allowed_by }), cardPaths: [], busy: false, onundo: () => undefined });
+      return target.querySelector('[data-testid="step-allowed-by"]')?.textContent ?? null;
+    };
+    expect(say({ by: 'user' })).toBe('. You allowed this.');
+    expect(say({ by: 'user_for_task' })).toBe('. You allowed this for the task.');
+    expect(say({ by: 'remembered' })).toBe('. Allowed for the task earlier.');
+    expect(say({ by: 'mode', mode: 'accept_edits' })).toBe('. Allowed without asking: Accept edits.');
+    expect(say({ by: 'mode', mode: 'bypass' })).toBe('. Allowed without asking: Bypass.');
+    expect(say(null)).toBeNull();
+    expect(say(undefined)).toBeNull();
   });
 });

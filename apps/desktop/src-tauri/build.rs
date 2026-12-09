@@ -23,6 +23,13 @@ fn main() {
         "retry_start",
         "answer_close",
         "set_close_window",
+        "set_start_at_login",
+        "set_start_in_tray",
+        "set_notify_when_hidden",
+        "set_mode",
+        "mode_would_run",
+        "folder_removal",
+        "dismiss_bypass_ended",
         "quit_app",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)) {

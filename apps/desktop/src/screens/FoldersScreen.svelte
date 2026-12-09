@@ -5,8 +5,10 @@
   import type { Access, ScopeView } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import PathText from '../lib/components/PathText.svelte';
+  import { refocus } from '../lib/focus.ts';
   import Alert from '../lib/components/Alert.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
+  import SafeText from '../lib/components/SafeText.svelte';
   import { nativePath, nativePathsIn, when } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
@@ -28,7 +30,41 @@
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
   let widen = $state<string | null>(null);
+  /** The folder whose removal is being asked about. */
+  let removing = $state<string | null>(null);
+  /** What removing it would change, in the engine's words. */
+  let removal = $state<string | null>(null);
+
+  async function askRemove(s: ScopeView): Promise<void> {
+    error = null;
+    const r = await app.folderRemoval(s.path);
+    if (!r.ok) {
+      error = r.error.message;
+      return;
+    }
+    removal = r.message;
+    removing = s.path;
+  }
   let picking = $state(false);
+  let pickButton = $state<HTMLButtonElement | null>(null);
+  let panel = $state<HTMLDivElement | null>(null);
+  const rows: Record<string, HTMLLIElement | undefined> = {};
+
+  // The grant panel takes the focus on its first choice when it opens.
+  $effect(() => {
+    panel?.querySelector<HTMLInputElement>('input[type="radio"]')?.focus();
+  });
+
+  function closePanel(): void {
+    pending = null;
+    refocus(() => pickButton);
+  }
+
+  function onkeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || !pending || busy || !(e.target instanceof Node) || !panel?.contains(e.target)) return;
+    e.preventDefault();
+    closePanel();
+  }
 
   const busy = $derived(app.busy.has('folders'));
 
@@ -82,15 +118,19 @@
   }
 
   async function remove(s: ScopeView): Promise<void> {
-    const r = await app.removeFolder(s.path);
+    let report = '';
+    const r = await app.removeFolder(s.path, (m) => (report = m));
+    removing = null;
     if (r.ok) {
       error = null;
-      note = 'Folder removed. Galamay can no longer see or change it.';
+      note = report;
     } else {
       error = r.error.message;
     }
   }
 </script>
+
+<svelte:window {onkeydown} />
 
 <section aria-labelledby="folders-title" class="screen">
   <h1 id="folders-title" class="display d2">Folders</h1>
@@ -118,10 +158,10 @@
   </div>
 
   {#if error}<Alert kind="failed" text={nativePathsIn(error, [pending?.path, ...app.scopes.map((s) => s.path)])} ondismiss={() => (error = null)} testid="folders-error" />{/if}
-  {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} />{/if}
+  {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} testid="folders-note" />{/if}
 
   {#if pending}
-    <div class="grant raised reach" data-testid="grant-panel">
+    <div class="grant raised reach" data-testid="grant-panel" bind:this={panel}>
       <p class="lg">Grant this folder to Galamay?</p>
       <PathText value={pending.path} raw />
       <fieldset class="choices">
@@ -142,7 +182,7 @@
         </label>
       </fieldset>
       <div class="actions">
-        <button type="button" class="btn btn-outline" onclick={() => (pending = null)}>Cancel</button>
+        <button type="button" class="btn btn-outline" data-testid="grant-cancel" onclick={closePanel}>Cancel</button>
         <button
           type="button"
           class="btn btn-ink"
@@ -159,7 +199,7 @@
     </div>
   {:else}
     <div class="add">
-      <button type="button" class="btn btn-ink" data-testid="pick-folder" disabled={picking || busy} onclick={pick}
+      <button type="button" class="btn btn-ink" data-testid="pick-folder" bind:this={pickButton} disabled={picking || busy} onclick={pick}
         ><Glyph name="folder" size={16} /> Choose a folder</button
       >
       <form class="typed" onsubmit={useTyped}>
@@ -186,11 +226,11 @@
   {:else}
     <ul class="list" data-testid="folder-list">
       {#each app.scopes as s (s.path)}
-        <li class="row" data-testid="folder-row">
+        <li class="row" data-testid="folder-row" bind:this={rows[s.path]}>
           <div class="what">
             <span class="glyph muted"><Glyph name="folder" size={20} /></span>
             <div class="main">
-              <PathText value={s.path} />
+              <PathText value={s.path} copy="Copy the folder path" copyTestid="folder-copy" />
               <p class="sm meta">
                 <span class="strong" data-testid="folder-access">{s.access === 'read' ? 'Read only' : 'Read and write'}</span>
                 <span class="faint">granted {when(s.added_at)}</span>
@@ -211,21 +251,41 @@
                 confirmLabel="Change to read and write"
                 busy={busy}
                 onconfirm={() => change(s, 'read_write')}
-                oncancel={() => (widen = null)}
+                oncancel={() => {
+                  widen = null;
+                  refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="allow-changes"]'));
+                }}
               >
                 An AI chat will be able to ask to create, move and delete files here. Each change still asks you first.
+              </Confirm>
+            </div>
+          {:else if removing === s.path}
+            <div class="confirm-slot">
+              <Confirm
+                question="Remove this folder from the list?"
+                confirmLabel="Remove"
+                busy={busy}
+                testid="remove-confirm"
+                onconfirm={() => void remove(s)}
+                oncancel={() => {
+                  removing = null;
+                  refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="remove-folder"]'));
+                }}
+              >
+                <span data-testid="remove-preview"><SafeText value={removal ?? ''} max={2000} /></span>
+                Nothing in the folder is deleted.
               </Confirm>
             </div>
           {:else}
             <div class="row-actions">
               {#if s.exists}
                 {#if s.access === 'read'}
-                  <button type="button" class="text-btn sm" disabled={busy} onclick={() => (widen = s.path)}>Allow changes</button>
+                  <button type="button" class="text-btn sm" data-testid="allow-changes" disabled={busy} onclick={() => (widen = s.path)}>Allow changes</button>
                 {:else}
                   <button type="button" class="text-btn sm" disabled={busy} onclick={() => change(s, 'read')}>Make read only</button>
                 {/if}
               {/if}
-              <button type="button" class="btn btn-outline" data-testid="remove-folder" disabled={busy} onclick={() => remove(s)}>Remove</button>
+              <button type="button" class="btn btn-outline" data-testid="remove-folder" disabled={busy} onclick={() => void askRemove(s)}>Remove</button>
             </div>
           {/if}
         </li>

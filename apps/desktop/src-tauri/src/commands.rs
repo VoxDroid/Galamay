@@ -6,13 +6,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use galamay_engine::{Access, JournalEntry, PendingApproval};
+use galamay_engine::{Access, ApprovalMode, JournalEntry, PendingApproval, ScopeRemoval};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _, State};
 use tauri_plugin_dialog::DialogExt as _;
 use tokio::sync::oneshot;
 
+use crate::autostart::Autostart;
 use crate::core::AppCore;
 use crate::error::AppError;
 use crate::model::{
@@ -68,12 +69,17 @@ fn path_len_ok(path: &str) -> Result<(), AppError> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn subscribe(app: AppHandle, hub: State<'_, Hub>, on_event: Channel<UiEvent>) {
     *hub.channel.lock().unwrap_or_else(PoisonError::into_inner) = Some(on_event);
-    shell::show_main(&app);
+    shell::page_ready(&app);
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn snapshot(core: Core<'_>) -> Result<Snapshot, AppError> {
-    Ok(core.snapshot().await)
+pub async fn snapshot(
+    core: Core<'_>,
+    autostart: State<'_, Autostart>,
+) -> Result<Snapshot, AppError> {
+    let mut s = core.snapshot().await;
+    s.start_at_login = autostart.is_on();
+    Ok(s)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -172,9 +178,16 @@ pub async fn set_folder_access(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn remove_folder(core: Core<'_>, path: String) -> Result<bool, AppError> {
+pub async fn remove_folder(core: Core<'_>, path: String) -> Result<ScopeRemoval, AppError> {
     path_len_ok(&path)?;
     core.remove_folder(&path).await
+}
+
+/// What removing a granted folder would change, for the question before it.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn folder_removal(core: Core<'_>, path: String) -> Result<ScopeRemoval, AppError> {
+    path_len_ok(&path)?;
+    core.folder_removal(&path).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -235,6 +248,43 @@ pub fn answer_close(app: AppHandle, core: Core<'_>, choice: CloseChoice, remembe
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_close_window(core: Core<'_>, value: CloseWindow) -> Result<(), AppError> {
     core.set_close_window(value)
+}
+
+/// Turns starting at sign-in on or off. Returns whether it is on now.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_start_at_login(autostart: State<'_, Autostart>, on: bool) -> Result<bool, AppError> {
+    autostart.set(on)
+}
+
+/// Sets whether Galamay starts in the tray when Windows starts it.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_start_in_tray(core: Core<'_>, value: bool) -> Result<(), AppError> {
+    core.set_start_in_tray(value)
+}
+
+/// Sets the engine's approval mode. Returns the mode in force.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_mode(core: Core<'_>, mode: ApprovalMode) -> Result<ApprovalMode, AppError> {
+    core.set_mode(mode).await
+}
+
+/// How many waiting calls a raise to `mode` would let run without asking.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn mode_would_run(core: Core<'_>, mode: ApprovalMode) -> Result<usize, AppError> {
+    core.mode_would_run(mode).await
+}
+
+/// The notice that Bypass ended with the last run was seen.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dismiss_bypass_ended(core: Core<'_>) {
+    core.dismiss_bypass_ended();
+}
+
+/// Sets whether a Windows notification says, while the window is hidden,
+/// how many changes wait for an answer.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_notify_when_hidden(core: Core<'_>, value: bool) -> Result<(), AppError> {
+    core.set_notify_when_hidden(value)
 }
 
 #[tauri::command(rename_all = "snake_case")]

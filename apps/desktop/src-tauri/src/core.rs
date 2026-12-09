@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 
 use galamay_engine::{
-    Access, Bytes32, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry,
-    LiveTask, NodeError, NodeOptions, PAIRING_CODE_TTL, PathStyle, PendingApproval, RecoveryReport,
-    Remember, Risk, TaskSummary,
+    Access, ApprovalMode, Bytes32, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent,
+    JournalEntry, LiveTask, NodeError, NodeOptions, PAIRING_CODE_TTL, PathStyle, PendingApproval,
+    RecoveryReport, Remember, Risk, ScopeRemoval, TaskSummary,
 };
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
@@ -189,6 +189,9 @@ pub struct AppCore {
     undoing: Mutex<HashSet<String>>,
     unpairing: AtomicBool,
     quitting: AtomicBool,
+    /// Bypass was on when Galamay last quit, and the window has not said
+    /// that the notice was seen.
+    bypass_ended: AtomicBool,
     events: broadcast::Sender<UiEvent>,
 }
 
@@ -215,6 +218,7 @@ impl AppCore {
             undoing: Mutex::new(HashSet::new()),
             unpairing: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            bypass_ended: AtomicBool::new(false),
             events,
         })
     }
@@ -255,6 +259,14 @@ impl AppCore {
         cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
+                // Bypass never outlives the engine: it starts in Manual.
+                let mut p = lock(&self.prefs);
+                if p.prefs.bypass_on {
+                    p.prefs.bypass_on = false;
+                    let _ = p.save();
+                    self.bypass_ended.store(true, Ordering::SeqCst);
+                }
+                drop(p);
                 let rx = engine.subscribe();
                 tokio::spawn(forward(Arc::downgrade(self), rx));
                 *slot = Slot::Running(engine);
@@ -355,6 +367,7 @@ impl AppCore {
             paired_origin: s.paired_origin,
             pairing,
             open_tasks: s.open_tasks,
+            mode: s.mode,
         })
     }
 
@@ -456,6 +469,11 @@ impl AppCore {
             recovery,
             warnings,
             close_window: self.close_window(),
+            start_in_tray: self.start_in_tray(),
+            notify_when_hidden: self.notify_when_hidden(),
+            bypass_ended: self.bypass_ended.load(Ordering::SeqCst),
+            // Filled in by the command, which can ask Windows.
+            start_at_login: false,
             path_style,
         }
     }
@@ -549,11 +567,20 @@ impl AppCore {
         })
     }
 
-    /// Removes a granted folder. Returns whether it was granted.
-    pub async fn remove_folder(&self, path: &str) -> Result<bool, AppError> {
+    /// What removing a granted folder would change, in plain words, for the
+    /// question before it. Changes nothing.
+    pub async fn folder_removal(&self, path: &str) -> Result<ScopeRemoval, AppError> {
         let engine = self.engine().await?;
         self.listed(&engine, path).await?;
-        Ok(engine.remove_scope(path).await?)
+        Ok(engine.scope_removal(path).await?)
+    }
+
+    /// Removes a granted folder and says what is true now. `changes` is
+    /// empty when the path named no grant.
+    pub async fn remove_folder(&self, path: &str) -> Result<ScopeRemoval, AppError> {
+        let engine = self.engine().await?;
+        self.listed(&engine, path).await?;
+        Ok(engine.remove_scope_report(path).await?)
     }
 
     // ------------------------------------------------------------------
@@ -582,9 +609,14 @@ impl AppCore {
         } else {
             Remember::Once
         };
-        if remember == Remember::Task && input.calls.iter().any(|c| c.risk != Risk::Write) {
+        if remember == Remember::Task
+            && input
+                .calls
+                .iter()
+                .any(|c| c.risk != Risk::Write || c.moves_folder())
+        {
             return Err(AppError::Invalid(
-                "Deleting and replacing files always needs your answer each time, so it cannot be allowed for the whole task.".into(),
+                "Deleting, replacing a file and moving a folder always need your answer each time, so they cannot be allowed for the whole task.".into(),
             ));
         }
         let Ok(_gate) = self.decide_gate.try_lock() else {
@@ -648,6 +680,87 @@ impl AppCore {
     pub fn set_close_window(&self, value: CloseWindow) -> Result<(), AppError> {
         let mut p = lock(&self.prefs);
         p.prefs.close_window = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
+    }
+
+    /// Whether Galamay starts in the tray when Windows starts it.
+    pub fn start_in_tray(&self) -> bool {
+        lock(&self.prefs).prefs.start_in_tray
+    }
+
+    /// The approval mode in force.
+    pub async fn mode(&self) -> Result<ApprovalMode, AppError> {
+        Ok(self.engine().await?.mode().await?)
+    }
+
+    /// Sets the approval mode. Returns the mode in force: a raise the engine
+    /// cannot save is refused and changes nothing.
+    pub async fn set_mode(&self, mode: ApprovalMode) -> Result<ApprovalMode, AppError> {
+        let now = self.engine().await?.set_mode(mode).await?;
+        self.note_mode(now);
+        Ok(now)
+    }
+
+    /// How many calls waiting now would run without asking if the mode were
+    /// raised to `mode`; 0 for a mode at or below the one in force. Can be
+    /// out of date by the time the user confirms; the raise decides from
+    /// what it finds.
+    pub async fn mode_would_run(&self, mode: ApprovalMode) -> Result<usize, AppError> {
+        Ok(self.engine().await?.would_run_without_asking(mode).await?)
+    }
+
+    /// Records whether the mode is Bypass, for the notice after a restart.
+    /// Called for every change, the extension's too.
+    pub fn note_mode(&self, mode: ApprovalMode) {
+        let on = mode == ApprovalMode::Bypass;
+        let mut p = lock(&self.prefs);
+        if p.prefs.bypass_on != on {
+            p.prefs.bypass_on = on;
+            let _ = p.save();
+        }
+        if on {
+            self.bypass_ended.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// The window has shown that the mode is back to Manual after Bypass.
+    pub fn dismiss_bypass_ended(&self) {
+        self.bypass_ended.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether a Windows notification says, while the window is hidden, how
+    /// many changes wait for an answer.
+    pub fn notify_when_hidden(&self) -> bool {
+        lock(&self.prefs).prefs.notify_when_hidden
+    }
+
+    /// Sets [`Self::notify_when_hidden`] and saves it, as
+    /// [`Self::set_close_window`] does.
+    pub fn set_notify_when_hidden(&self, value: bool) -> Result<(), AppError> {
+        let mut p = lock(&self.prefs);
+        p.prefs.notify_when_hidden = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
+    }
+
+    /// Sets whether Galamay starts in the tray when Windows starts it, and
+    /// saves it, as [`Self::set_close_window`] does.
+    pub fn set_start_in_tray(&self, value: bool) -> Result<(), AppError> {
+        let mut p = lock(&self.prefs);
+        p.prefs.start_in_tray = value;
         if p.save() {
             Ok(())
         } else {

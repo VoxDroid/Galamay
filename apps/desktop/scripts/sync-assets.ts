@@ -76,9 +76,10 @@ lines.push('} as const;', '', 'export type GlyphName = keyof typeof GLYPHS;', ''
 writeFileSync(path.join(GEN, 'glyphs.ts'), lines.join('\n'));
 
 // The few glyphs drawn from CSS, where no element can hold an inline SVG
-// (the tick of a checked box): their 16 px drawing, copied unchanged, used as
-// a mask so it takes the colour the CSS sets.
-const CSS_GLYPHS = ['approve'];
+// (the tick of a checked box, the mark of a drop-down list): their 16 px
+// drawing, copied unchanged, used as a mask so it takes the colour the CSS
+// sets.
+const CSS_GLYPHS = ['approve', 'expand'];
 mkdirSync(path.join(PUB, 'glyphs'), { recursive: true });
 for (const name of CSS_GLYPHS) {
   copyFileSync(path.join(dir, `${name}-16.svg`), path.join(PUB, 'glyphs', `${name}-16.svg`));

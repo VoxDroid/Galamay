@@ -14,8 +14,8 @@ use galamay_desktop::model::{
 };
 use galamay_desktop::store::{CloseWindow, OLD_TASKS_FILE};
 use galamay_engine::{
-    Access, CallPreview, EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle, Remember, Risk,
-    StepStatus, TASKS_FILE, TaskState,
+    Access, ApprovalMode, CallPreview, EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle,
+    Remember, Risk, StepStatus, TASKS_FILE, TaskState,
 };
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -29,6 +29,15 @@ fn shown(calls: &[CallPreview]) -> Vec<ShownCall> {
             call_id: c.call_id.clone(),
             preview: c.preview.to_text(),
             risk: c.risk,
+            effects: c
+                .effects
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .collect(),
+            contents: c
+                .contents
+                .as_ref()
+                .map(|x| serde_json::to_value(x).unwrap()),
         })
         .collect()
 }
@@ -404,7 +413,17 @@ async fn folders_are_granted_changed_and_removed() {
     );
     assert_eq!(scopes[0].access, Access::ReadWrite);
 
-    assert!(env.core.remove_folder(&path).await.unwrap());
+    let before = env.core.folder_removal(&path).await.unwrap();
+    assert_eq!(before.changes.len(), 1);
+    assert!(!before.message.is_empty());
+    assert_eq!(
+        env.core.scopes().await.unwrap().len(),
+        1,
+        "asking changes nothing"
+    );
+    let report = env.core.remove_folder(&path).await.unwrap();
+    assert_eq!(report.changes.len(), 1);
+    assert!(!report.message.is_empty());
     assert!(env.core.scopes().await.unwrap().is_empty());
     assert!(matches!(
         env.core.remove_folder(&path).await,
@@ -479,7 +498,10 @@ async fn a_folder_that_disappears_is_shown_missing_and_can_be_removed() {
         env.core.set_folder_access(&path, Access::Read).await,
         Err(AppError::Refused(_))
     ));
-    assert!(env.core.remove_folder(&path).await.unwrap());
+    assert_eq!(
+        env.core.remove_folder(&path).await.unwrap().changes.len(),
+        1
+    );
     assert!(env.core.scopes().await.unwrap().is_empty());
     env.stop().await;
 }
@@ -929,6 +951,8 @@ async fn ids_and_steps_are_checked() {
             call_id: call_id.into(),
             preview: preview.into(),
             risk: Risk::Write,
+            effects: Vec::new(),
+            contents: None,
         }],
         allow: true,
         remember: Remember::Once,
@@ -1208,4 +1232,88 @@ async fn what_closing_the_window_does_is_kept_across_a_restart() {
     assert_eq!(again.close_window(), CloseWindow::Quit);
     again.set_close_window(CloseWindow::Ask).unwrap();
     assert_eq!(core_at(&dir).close_window(), CloseWindow::Ask);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mode_is_counted_set_and_bypass_is_noted_for_the_next_start() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    assert_eq!(env.core.status().await.unwrap().mode, ApprovalMode::Manual);
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    c.user(1, "Write one").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("one.txt"), "content": "1"}}]),
+    )
+    .await;
+    env.pending_task().await;
+    // A new file in a task that read nothing: Accept edits lets it run.
+    assert_eq!(
+        env.core
+            .mode_would_run(ApprovalMode::AcceptEdits)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        env.core.mode_would_run(ApprovalMode::Manual).await.unwrap(),
+        0
+    );
+    assert_eq!(
+        env.core.set_mode(ApprovalMode::Bypass).await.unwrap(),
+        ApprovalMode::Bypass
+    );
+    c.deliver_next(1).await;
+    assert!(env.core.approvals().await.unwrap().is_empty());
+    assert_eq!(env.core.status().await.unwrap().mode, ApprovalMode::Bypass);
+    assert!(!env.core.snapshot().await.bypass_ended);
+    c.close().await;
+
+    let dir = env.data.path().to_owned();
+    env.core.shutdown().await;
+    let again = core_at(&dir);
+    again.start().await.unwrap();
+    let s = again.snapshot().await;
+    assert!(s.bypass_ended, "the window says once that Bypass ended");
+    assert_eq!(s.status.unwrap().mode, ApprovalMode::Manual);
+    again.dismiss_bypass_ended();
+    assert!(!again.snapshot().await.bypass_ended);
+    again.shutdown().await;
+
+    let third = core_at(&dir);
+    third.start().await.unwrap();
+    assert!(!third.snapshot().await.bypass_ended, "only once");
+    // A mode below Bypass is kept by the engine, and says nothing.
+    third.set_mode(ApprovalMode::Auto).await.unwrap();
+    third.shutdown().await;
+    let fourth = core_at(&dir);
+    fourth.start().await.unwrap();
+    let s = fourth.snapshot().await;
+    assert!(!s.bypass_ended);
+    assert_eq!(s.status.unwrap().mode, ApprovalMode::Auto);
+    fourth.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_a_whole_folder_is_never_allowed_for_the_task() {
+    let env = Env::new().await;
+    let token = "A".repeat(43);
+    let input = DecideInput {
+        task: "t1".into(),
+        calls: vec![ShownCall {
+            call_id: "c1".into(),
+            preview: token,
+            risk: Risk::Write,
+            effects: vec![json!({"op": "move", "from": "a", "to": "b"})],
+            contents: Some(json!({"files": 1})),
+        }],
+        allow: true,
+        remember: Remember::Task,
+    };
+    match env.core.decide(input).await {
+        Err(AppError::Invalid(m)) => assert!(m.contains("moving a folder"), "{m}"),
+        other => panic!("{other:?}"),
+    }
 }

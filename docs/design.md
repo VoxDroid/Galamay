@@ -269,7 +269,7 @@ Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-s
 
 Other words use these palettes: "stopped", "skipped" and "ended" use the `stop` glyph on the `paused` palette; "denied" and "undone" use their own glyphs on the `waiting` palette; "undoing" uses the `running` palette and "not finished" the `waiting` palette.
 
-The chip the extension puts in the provider's page shows the glyph and one word (idle, working, needs approval, paused) and nothing else. It never shows local file names or content. Unlike the panel chips it has a `--gm-border-hair` edge in `--gm-line-strong`, so it reads on light and dark chat pages.
+The chip the extension puts in the provider's page shows the Galamay mark, the glyph and one word (idle, working, needs approval, paused, not sent, off, not in use) and nothing else. It never shows local file names or content. Unlike the panel chips it has a `--gm-border-hair` edge in `--gm-line-strong`, so it reads on light and dark chat pages.
 
 ### Hidden and look-alike characters
 
@@ -307,6 +307,33 @@ A question that stops the user, such as what closing the window should do, is a 
 - The buttons name what happens (**Keep running in the tray**, **Quit Galamay**). The first is the one that can be undone, in ink, and takes the focus; the other is an outline button.
 - Keeping the answer is a separate choice that is never pre-selected: an unticked box ("Remember my choice and stop asking"), which says where the choice can be changed later.
 - Every answer kept across restarts has a control in Settings, the last of the sections, so nothing the user chose once is out of reach.
+
+The same way back holds for the smaller questions in the desktop app (an inline confirmation, the folder grant panel): Escape, while the focus is in the question, is the same as its Cancel, and the focus then goes back to the button that asked. A question that opens takes the focus on its safe choice, or on its first choice when nothing is chosen yet.
+
+### Copy
+
+- A **Copy** text button, never a glyph: the set's `copy` glyph means the file-copy tool, and two meanings must not share a drawing. Its accessible name says what it copies ("Copy the pairing code").
+- After a click it says **Copied** beside itself in `--gm-text-muted`, announced as a status, for two seconds; **Not copied** for four if the window's browser engine refused the write. Copied means the write was accepted; it is not read back. Nothing else moves.
+- What is copied is the text as shown, whole: a path that is cut on screen is copied in full, and a hidden character is copied as its escape, never as itself.
+
+### Approval mode in the desktop app
+
+- Settings lists the four modes as choices, strictest first, each with its one line saying what goes ahead without asking, and one line under them on what holds in every mode.
+- Going down applies at once, and so does going up to Accept edits while nothing waits. Going up to Auto or Bypass, or to Accept edits while changes wait, asks first in the style of the close question, with the focus on **Cancel**, an ink button, and the raise as an outline button: nothing that asks less is the default. When changes wait, the question says how many of them will run at once.
+- The Approvals screen always shows the mode in force in one hairline-bordered line under its heading, with a **Change** text button.
+- While Bypass is on, a raised band on the `running` palette (madder: the arm works on its own) with the `running` glyph sits under the sections on every screen and offers **Back to Manual**. After a restart, a band on the `paused` palette says once that the mode is back to Manual, with **Dismiss**.
+
+### Notifications
+
+A notification from the desktop app says only what needs the user, in one plain sentence with a count ("2 changes wait for your answer."), never a file or folder name, and opens the place where it is answered. It is announced once for each rise in the count, never repeated for what is already there, and Settings can turn it off.
+
+### Keyboard in the desktop app
+
+Ctrl+1 to Ctrl+6 open the sections in their order, with the focus on the section's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
+
+### Fields and drop-down lists
+
+A text field for a path is set in Mono; a field for words (the History filter) in Text. A drop-down list has the box of a text field (`--gm-sunk`, a hairline `--gm-line-strong` border, `--gm-radius-sm`, `--gm-hit-min` high) and the drawn `expand` glyph at 16 px at its right, as a mask in `--gm-text-muted`.
 
 ### Check boxes and choices
 

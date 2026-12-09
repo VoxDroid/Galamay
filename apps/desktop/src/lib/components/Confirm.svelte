@@ -1,7 +1,7 @@
 <script lang="ts">
   // An inline confirmation that replaces the button that asked for it. The
   // safe choice comes first and takes the focus, so Enter never confirms by
-  // accident.
+  // accident. Escape, while the focus is in it, is the safe choice too.
   import type { Snippet } from 'svelte';
 
   let {
@@ -30,9 +30,18 @@
   $effect(() => {
     cancelButton?.focus();
   });
+
+  let box = $state<HTMLDivElement | null>(null);
+  function onkeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || busy || !(e.target instanceof Node) || !box?.contains(e.target)) return;
+    e.preventDefault();
+    oncancel();
+  }
 </script>
 
-<div class="confirm raised reach" role="group" aria-label={question} data-testid={testid}>
+<svelte:window {onkeydown} />
+
+<div bind:this={box} class="confirm raised reach" role="group" aria-label={question} data-testid={testid}>
   <p class="lg">{question}</p>
   {#if children}<div class="detail muted">{@render children()}</div>{/if}
   <div class="actions">

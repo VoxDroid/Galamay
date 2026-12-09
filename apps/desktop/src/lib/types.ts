@@ -78,6 +78,9 @@ export interface PairingView {
   lifetime_ms: number;
 }
 
+/** The engine's approval mode (protocol section 7, "Approval modes"). */
+export type ApprovalMode = 'manual' | 'accept_edits' | 'auto' | 'bypass';
+
 export interface StatusView {
   port: number;
   connected: boolean;
@@ -85,6 +88,15 @@ export interface StatusView {
   paired_origin: string | null;
   pairing: PairingView | null;
   open_tasks: number;
+  mode: ApprovalMode;
+}
+
+/** What removing a folder grant changes, or changed (protocol section 7 item 2). */
+export interface ScopeRemoval {
+  /** One entry per grant the path names; empty when it names none. Only counted here. */
+  changes: unknown[];
+  /** The same in plain words, paths shortened. */
+  message: string;
 }
 
 export interface ScopeView {
@@ -124,6 +136,13 @@ export interface Card {
   paths?: string[] | null;
 }
 
+/** Who let a change run, as the journal records it; absent for older rows. */
+export type AllowedBy =
+  | { by: 'user' }
+  | { by: 'user_for_task' }
+  | { by: 'remembered' }
+  | { by: 'mode'; mode: string };
+
 export interface JournalEntry {
   step: number;
   call_id: string;
@@ -134,6 +153,7 @@ export interface JournalEntry {
   note: string | null;
   created_at: number;
   updated_at: number;
+  allowed_by?: AllowedBy | null;
 }
 
 export interface UndoFailure {
@@ -177,6 +197,11 @@ export interface Snapshot {
   recovery: RecoveryReport;
   warnings: string[];
   close_window: CloseWindow;
+  start_at_login: boolean;
+  start_in_tray: boolean;
+  notify_when_hidden: boolean;
+  /** Bypass was on when Galamay last quit; the mode is back to Manual. */
+  bypass_ended: boolean;
   path_style: PathStyle;
 }
 
@@ -222,12 +247,14 @@ export type EngineEvent =
   | { event: 'undo_report'; task: string; restored: number; failed: UndoFailure[] }
   | { event: 'reply_ignored'; tab: number; turn: number; reason: string }
   | { event: 'reply_too_large'; tab: number; turn: number; chars: number; limit: number }
+  | { event: 'mode_changed'; mode: ApprovalMode; previous: ApprovalMode; by: 'app' | 'extension' }
   | { event: 'warning'; message: string };
 
 export type UiEvent =
   | { kind: 'engine'; event: EngineEvent }
   | { kind: 'resync' }
   | { kind: 'engine_state'; engine: EngineView }
-  | { kind: 'close_requested' };
+  | { kind: 'close_requested' }
+  | { kind: 'show_approvals' };
 
 export type ErrorCode = 'invalid' | 'engine_down' | 'changed' | 'busy' | 'refused' | 'failed';

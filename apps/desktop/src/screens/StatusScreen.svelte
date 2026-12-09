@@ -68,7 +68,7 @@
           {#if paired}
             <p class="muted sm">Done.</p>
           {:else}
-            <p class="muted sm">Get a six-digit code here and type it into the extension's side panel.</p>
+            <p class="muted sm">Get a six-digit code here and type it on the extension's pairing page: Pair with the app in its side panel.</p>
             <button type="button" class="btn btn-ink step-btn" onclick={() => go('pairing')}>Go to pairing</button>
           {/if}
         </div>

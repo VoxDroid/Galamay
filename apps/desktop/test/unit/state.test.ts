@@ -102,6 +102,14 @@ describe('events keep the state current', () => {
     expect(backend.snapshot).toHaveBeenCalled();
   });
 
+  it('opens Approvals when the notification is clicked, and reads its setting', async () => {
+    const { app, backend } = await started(snapshot({ notify_when_hidden: false }));
+    expect(app.notifyWhenHidden).toBe(false);
+    expect(app.screen).toBe('status');
+    backend.emit({ kind: 'show_approvals' });
+    expect(app.screen).toBe('approvals');
+  });
+
   it('asks about closing when the window is closed', async () => {
     const { app, backend } = await started();
     backend.emit({ kind: 'close_requested' });
@@ -142,6 +150,19 @@ describe('events keep the state current', () => {
     expect(r.ok).toBe(false);
     expect(app.closeAsked).toBe(true);
     expect(app.closeWindow).toBe('ask');
+  });
+
+  it('reads the start settings from the snapshot and keeps what Windows says', async () => {
+    const { app, backend } = await started(snapshot({ start_at_login: true, start_in_tray: true }));
+    expect([app.startAtLogin, app.startInTray]).toEqual([true, true]);
+    backend.setStartAtLogin.mockResolvedValueOnce(true);
+    expect((await app.setStartAtLogin(false)).ok).toBe(true);
+    expect(app.startAtLogin).toBe(true);
+    expect((await app.setStartInTray(false)).ok).toBe(true);
+    expect(app.startInTray).toBe(false);
+    backend.setStartInTray.mockRejectedValueOnce({ code: 'failed', message: 'no' });
+    expect((await app.setStartInTray(true)).ok).toBe(false);
+    expect(app.startInTray).toBe(false);
   });
 
   it('reads what closing the window does from the snapshot and changes it', async () => {

@@ -15,10 +15,12 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod autostart;
 mod commands;
 pub mod core;
 pub mod error;
 pub mod model;
+mod notify;
 mod shell;
 pub mod store;
 pub mod validate;

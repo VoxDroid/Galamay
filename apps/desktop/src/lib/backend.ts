@@ -4,6 +4,8 @@
 
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
+  ApprovalMode,
+  ScopeRemoval,
   Access,
   CloseWindow,
   DecideInput,
@@ -34,13 +36,24 @@ export interface Backend {
   pickFolder(): Promise<string | null>;
   addFolder(path: string, access: Access): Promise<ScopeView>;
   setFolderAccess(path: string, access: Access): Promise<ScopeView>;
-  removeFolder(path: string): Promise<boolean>;
+  removeFolder(path: string): Promise<ScopeRemoval>;
+  /** What removing a folder would change; changes nothing. */
+  folderRemoval(path: string): Promise<ScopeRemoval>;
+  /** How many waiting calls a raise to this mode would let run. */
+  modeWouldRun(mode: ApprovalMode): Promise<number>;
   decide(input: DecideInput): Promise<void>;
   undo(task: string, step: number | null): Promise<UndoOutcome>;
   stopTask(task: string): Promise<void>;
   retryStart(): Promise<EngineView>;
   answerClose(choice: 'hide' | 'quit', remember: boolean): Promise<void>;
   setCloseWindow(value: CloseWindow): Promise<void>;
+  setStartAtLogin(on: boolean): Promise<boolean>;
+  setStartInTray(value: boolean): Promise<void>;
+  setNotifyWhenHidden(value: boolean): Promise<void>;
+  /** Sets the approval mode; returns the mode in force. */
+  setMode(mode: ApprovalMode): Promise<ApprovalMode>;
+  /** The notice that Bypass ended with the last run was seen. */
+  dismissBypassEnded(): Promise<void>;
   quitApp(): Promise<void>;
 }
 
@@ -101,11 +114,18 @@ export const tauriBackend: Backend = {
   addFolder: (path, access) => call('add_folder', { path, access }),
   setFolderAccess: (path, access) => call('set_folder_access', { path, access }),
   removeFolder: (path) => call('remove_folder', { path }),
+  folderRemoval: (path) => call('folder_removal', { path }),
+  modeWouldRun: (mode) => call('mode_would_run', { mode }),
   decide: (input) => call('decide', { input }),
   undo: (task, step) => call('undo', { task, step }),
   stopTask: (task) => call('stop_task', { task }),
   retryStart: () => call('retry_start'),
   answerClose: (choice, remember) => call('answer_close', { choice, remember }),
   setCloseWindow: (value) => call('set_close_window', { value }),
+  setStartAtLogin: (on) => call('set_start_at_login', { on }),
+  setStartInTray: (value) => call('set_start_in_tray', { value }),
+  setNotifyWhenHidden: (value) => call('set_notify_when_hidden', { value }),
+  setMode: (mode) => call('set_mode', { mode }),
+  dismissBypassEnded: () => call('dismiss_bypass_ended'),
   quitApp: () => call('quit_app'),
 };

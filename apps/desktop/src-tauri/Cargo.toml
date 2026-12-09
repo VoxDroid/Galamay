@@ -32,6 +32,12 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 
+[target.'cfg(windows)'.dependencies]
+# The notification that changes wait for an answer, from Rust only.
+tauri-winrt-notification = "0.8.1"
+# The Run value that starts Galamay at sign-in.
+windows-registry = "0.6.1"
+
 [dev-dependencies]
 # Tests only: the pairing exchange and link proofs a test extension runs.
 galamay-protocol = { path = "../../../crates/galamay-protocol" }

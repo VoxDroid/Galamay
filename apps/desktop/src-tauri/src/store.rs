@@ -1,6 +1,14 @@
 //! The app's own small file in the data folder: `desktop-prefs.json`, which
 //! records what closing the window does (`close_window`: ask every time,
-//! keep running in the tray, or quit).
+//! keep running in the tray, or quit) and whether Galamay starts in the tray
+//! when Windows starts it (`start_in_tray`) and whether it shows a Windows
+//! notification when changes wait for an answer while the window is hidden
+//! (`notify_when_hidden`, on unless turned off), and whether the approval
+//! mode was Bypass (`bypass_on`), so the next start can say that it is back
+//! to Manual. The mode itself is the engine's, in `engine-mode.json`.
+//! Whether Windows starts it at all
+//! is not kept here: that is the Run entry in the user's registry, which
+//! Settings turns on and off.
 //!
 //! Task goals and states are the engine's: it keeps them in
 //! `engine-tasks.jsonl`. Earlier versions of this app kept their own copy in
@@ -39,11 +47,38 @@ pub enum CloseWindow {
 /// User preferences. Fields this version does not know, such as the
 /// `close_notice_seen` that earlier versions wrote, are ignored and dropped
 /// at the next save.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prefs {
     /// What closing the window does.
     #[serde(default)]
     pub close_window: CloseWindow,
+    /// When Windows starts Galamay at sign-in, the window stays hidden and
+    /// Galamay waits in the tray.
+    #[serde(default)]
+    pub start_in_tray: bool,
+    /// While the window is hidden, a Windows notification says how many
+    /// changes wait for an answer. On unless turned off.
+    #[serde(default = "on")]
+    pub notify_when_hidden: bool,
+    /// The approval mode is Bypass. Bypass lasts until Galamay quits, and the
+    /// next start says that the mode is back to Manual.
+    #[serde(default)]
+    pub bypass_on: bool,
+}
+
+const fn on() -> bool {
+    true
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            close_window: CloseWindow::default(),
+            start_in_tray: false,
+            notify_when_hidden: true,
+            bypass_on: false,
+        }
+    }
 }
 
 /// Reads a JSON file. A missing file gives the default; a damaged one is
@@ -126,8 +161,29 @@ mod tests {
         assert!(p.save());
         assert_eq!(
             fs::read_to_string(d.path().join(PREFS_FILE)).unwrap(),
-            r#"{"close_window":"tray"}"#
+            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false}"#
         );
+        p.prefs.start_in_tray = true;
+        assert!(p.save());
+        let again = PrefsFile::open(d.path());
+        assert!(again.prefs.start_in_tray);
+        assert_eq!(again.prefs.close_window, CloseWindow::Tray);
+        p.prefs.notify_when_hidden = false;
+        assert!(p.save());
+        assert!(!PrefsFile::open(d.path()).prefs.notify_when_hidden);
+    }
+
+    #[test]
+    fn a_file_from_the_last_version_reads_with_start_in_tray_off_and_notifications_on() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join(PREFS_FILE), br#"{"close_window":"quit"}"#).unwrap();
+        let p = PrefsFile::open(d.path());
+        assert_eq!(p.prefs.close_window, CloseWindow::Quit);
+        assert!(!p.prefs.start_in_tray);
+        assert!(p.prefs.notify_when_hidden);
+        // No file at all reads the same way.
+        let e = tempfile::tempdir().unwrap();
+        assert!(PrefsFile::open(e.path()).prefs.notify_when_hidden);
     }
 
     #[test]

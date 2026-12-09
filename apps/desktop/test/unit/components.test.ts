@@ -7,9 +7,11 @@ import HoldButton from '../../src/lib/components/HoldButton.svelte';
 import Confirm from '../../src/lib/components/Confirm.svelte';
 import Glyph from '../../src/lib/components/Glyph.svelte';
 import Alert from '../../src/lib/components/Alert.svelte';
+import CopyButton from '../../src/lib/components/CopyButton.svelte';
+import { COPIED_SHOWN_MS } from '../../src/lib/clipboard.ts';
 import { GLYPHS } from '../../src/generated/glyphs.ts';
 import { PATH_SHOWN_WHOLE, setPathStyle } from '../../src/lib/text.ts';
-import { HOSTILE, buttonByText, byTestId, click, injected, render } from './helpers.ts';
+import { HOSTILE, buttonByText, byTestId, click, fakeClipboard, injected, render, settle } from './helpers.ts';
 
 declare global {
   interface Window {
@@ -246,6 +248,88 @@ describe('Confirm', () => {
       testid: 'b',
     });
     expect(byTestId(files.target, 'b-yes').classList.contains('btn-accent')).toBe(true);
+  });
+});
+
+describe('CopyButton', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('copies its text, says so, and the word goes away', async () => {
+    const written = fakeClipboard();
+    const { target } = render(CopyButton, { text: '482913', what: 'Copy the pairing code', testid: 'c' });
+    const b = byTestId<HTMLButtonElement>(target, 'c');
+    expect(b.textContent).toBe('Copy');
+    expect(b.getAttribute('aria-label')).toBe('Copy the pairing code');
+    expect(byTestId(target, 'c-said').getAttribute('role')).toBe('status');
+    expect(byTestId(target, 'c-said').textContent).toBe('');
+    click(b);
+    await settle();
+    expect(written).toEqual(['482913']);
+    expect(byTestId(target, 'c-said').textContent).toBe('Copied');
+    vi.advanceTimersByTime(COPIED_SHOWN_MS + 1);
+    await settle();
+    expect(byTestId(target, 'c-said').textContent).toBe('');
+  });
+
+  it('says when the system did not let it copy', async () => {
+    fakeClipboard(true);
+    const { target } = render(CopyButton, { text: 'x', what: 'Copy it', testid: 'c' });
+    click(byTestId(target, 'c'));
+    await settle();
+    expect(byTestId(target, 'c-said').textContent).toBe('Not copied');
+  });
+
+  it('copies a path as shown whole: escapes as text, never the hidden character', async () => {
+    const written = fakeClipboard();
+    const { target } = render(PathText, { value: HOSTILE.rtl, copy: 'Copy the path', copyTestid: 'p' });
+    click(byTestId(target, 'p'));
+    await settle();
+    expect(written).toEqual([byTestId(target, 'path').textContent]);
+    expect(written[0]).toContain('\\u{202E}');
+    expect(written[0]).not.toContain('\u{202E}');
+  });
+
+  it('copies a long path whole although it is shown cut', async () => {
+    const written = fakeClipboard();
+    const { target } = render(PathText, { value: HOSTILE.longPath, max: 64, copy: 'Copy the path', copyTestid: 'p' });
+    expect(byTestId(target, 'path').dataset['cut']).toBe('true');
+    click(byTestId(target, 'p'));
+    await settle();
+    expect(written).toEqual([HOSTILE.longPath]);
+  });
+
+  it('has no Copy button unless asked', () => {
+    const { target } = render(PathText, { value: '/a/b' });
+    expect(target.querySelector('button')).toBeNull();
+  });
+});
+
+describe('Confirm and Escape', () => {
+  const esc = (el: Element): void => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  };
+
+  it('cancels on Escape while the focus is in it, and not otherwise', () => {
+    const oncancel = vi.fn();
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    render(Confirm, { question: 'q', confirmLabel: 'Unpair', onconfirm: vi.fn(), oncancel, testid: 'c' });
+    esc(outside);
+    expect(oncancel).not.toHaveBeenCalled();
+    esc(document.activeElement ?? document.body);
+    expect(oncancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cancel on Escape while its action runs', () => {
+    const oncancel = vi.fn();
+    const { target } = render(Confirm, { question: 'q', confirmLabel: 'Unpair', busy: true, onconfirm: vi.fn(), oncancel, testid: 'c' });
+    esc(byTestId(target, 'c-yes'));
+    expect(oncancel).not.toHaveBeenCalled();
   });
 });
 

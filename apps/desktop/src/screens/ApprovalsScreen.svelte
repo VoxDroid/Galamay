@@ -10,8 +10,9 @@
   import Glyph from '../lib/components/Glyph.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import ModeLine from '../lib/components/ModeLine.svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { ARM_DELAY_MS, canRememberForTask, fingerprint, needsHold } from '../lib/approval.ts';
+  import { ARM_DELAY_MS, REMEMBER_TEXT, canRememberForTask, fingerprint, needsHold } from '../lib/approval.ts';
   import { allowAllLabel, plural } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
@@ -64,6 +65,7 @@
 
 <section aria-labelledby="approvals-title" class="screen">
   <h1 id="approvals-title" class="display d2">Approvals</h1>
+  <ModeLine {app} />
 
   {#if app.withdrawn}
     <Alert text={app.withdrawn} kind="note" ondismiss={() => (app.withdrawn = null)} testid="withdrawn" />
@@ -116,7 +118,7 @@
                   checked={batchRemember[p.task] === true}
                   onchange={(e) => (batchRemember[p.task] = e.currentTarget.checked)}
                 />
-                <span>Also allow these kinds of change for the rest of this task without asking</span>
+                <span>{REMEMBER_TEXT}</span>
               </label>
             {/if}
             <div class="buttons">

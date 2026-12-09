@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mode-would-run"
+description = "Enables the mode_would_run command without any pre-configured scope."
+commands.allow = ["mode_would_run"]
+
+[[permission]]
+identifier = "deny-mode-would-run"
+description = "Denies the mode_would_run command without any pre-configured scope."
+commands.deny = ["mode_would_run"]

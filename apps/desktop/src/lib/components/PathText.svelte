@@ -7,10 +7,25 @@
   // shortened says so, with its full length. A path that did not come from
   // the engine (`raw`: the data folder, a folder the user typed) is first
   // put in the form the engine shows paths, so it is escaped the same way.
+  // With `copy`, a Copy button copies the whole path as shown whole.
   import Pieces from './Pieces.svelte';
-  import { PATH_SHOWN_WHOLE, charCount, displayPath, plural, shownPath, splitShortened } from '../text.ts';
+  import CopyButton from './CopyButton.svelte';
+  import { PATH_SHOWN_WHOLE, charCount, displayPath, piecesText, plural, shownPath, splitShortened } from '../text.ts';
 
-  let { value, max = PATH_SHOWN_WHOLE, raw = false }: { value: string; max?: number; raw?: boolean } = $props();
+  let {
+    value,
+    max = PATH_SHOWN_WHOLE,
+    raw = false,
+    copy,
+    copyTestid,
+  }: {
+    value: string;
+    max?: number;
+    raw?: boolean;
+    /** The Copy button's name for screen readers; no button without it. */
+    copy?: string | undefined;
+    copyTestid?: string | undefined;
+  } = $props();
 
   let whole = $state(false);
   const split = $derived(raw ? { path: shownPath(value), fullLength: null } : splitShortened(value));
@@ -35,6 +50,7 @@
       {whole ? 'Show less' : `Show all ${plural(charCount(split.path), 'character', 'characters')}`}
     </button>
   {/if}
+  {#if copy}<CopyButton text={piecesText(full.pieces)} what={copy} testid={copyTestid} />{/if}
 </span>
 
 <style>

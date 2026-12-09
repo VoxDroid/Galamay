@@ -2,14 +2,17 @@
   // Tasks, newest first, with their request, state, reason and time, as the
   // engine records them across restarts. A task opens in
   // place to show its steps and undo. Recovery notices after a crash come
-  // first.
+  // first. A filter by words and by state narrows the list in place.
   import type { AppState } from '../lib/state.svelte.ts';
   import Chip from '../lib/components/Chip.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import Glyph from '../lib/components/Glyph.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import TaskDetail from './TaskDetail.svelte';
+  import Confirm from '../lib/components/Confirm.svelte';
+  import { refocus } from '../lib/focus.ts';
   import { STEP_LOOK, TASK_LOOK, plural, when } from '../lib/text.ts';
+  import { filterHistory, statesIn, type StateFilter } from '../lib/history.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -18,8 +21,27 @@
   let shown = $state(PAGE);
   let open = $state<string | null>(null);
   let recoveryError = $state<string | null>(null);
+  /** The recovered task whose Undo is being asked about. */
+  let askingUndo = $state<string | null>(null);
+  const undoButtons: Record<string, HTMLButtonElement | undefined> = {};
 
-  const rows = $derived(app.history.slice(0, shown));
+  let words = $state('');
+  let stateFilter = $state<StateFilter>('all');
+  const filtering = $derived(words.trim() !== '' || stateFilter !== 'all');
+  const matching = $derived(filterHistory(app.history, words, stateFilter));
+  const rows = $derived(matching.slice(0, shown));
+  const states = $derived(statesIn(app.history));
+
+  // A new filter starts again at the first page.
+  function refilter(): void {
+    shown = PAGE;
+  }
+
+  function clearFilter(): void {
+    words = '';
+    stateFilter = 'all';
+    refilter();
+  }
   const recoveredTasks = $derived([...new Set(app.recovery.steps.map((s) => s.task))]);
 
   function toggle(task: string): void {
@@ -27,6 +49,7 @@
   }
 
   async function undoRecovered(task: string): Promise<void> {
+    askingUndo = null;
     const r = await app.undo(task, null);
     recoveryError = r.ok || r.error.code === 'busy' ? null : r.error.message;
     if (r.ok) open = task;
@@ -59,9 +82,32 @@
               </li>
             {/each}
           </ul>
-          <button type="button" class="btn btn-accent" disabled={app.busy.has(`undo:${task}`)} onclick={() => void undoRecovered(task)}
-            ><Glyph name="undo" size={16} /> Undo this task</button
-          >
+          {#if askingUndo === task}
+            <Confirm
+              question="Undo this task?"
+              confirmLabel="Undo this task"
+              changesFiles
+              busy={app.busy.has(`undo:${task}`)}
+              testid="recovered-undo-confirm"
+              onconfirm={() => void undoRecovered(task)}
+              oncancel={() => {
+                askingUndo = null;
+                refocus(() => undoButtons[task]);
+              }}
+            >
+              Galamay puts the files back as they were before this task, newest change first. A file that was changed again
+              since is left alone and listed in the report. An undo cannot itself be undone.
+            </Confirm>
+          {:else}
+            <button
+              type="button"
+              class="btn btn-accent"
+              data-testid="recovered-undo"
+              bind:this={undoButtons[task]}
+              disabled={app.busy.has(`undo:${task}`)}
+              onclick={() => (askingUndo = task)}><Glyph name="undo" size={16} /> Undo this task</button
+            >
+          {/if}
         </div>
       {/each}
       <div>
@@ -76,7 +122,31 @@
       <p class="lg muted">Every task an AI chat runs through Galamay is listed here, with each change it made and a way to undo it.</p>
     </div>
   {:else}
-    <p class="muted sm">{plural(app.history.length, 'task', 'tasks')}, newest first.</p>
+    <div class="filter" role="search" aria-label="Filter the history">
+      <label class="field">
+        <span class="muted sm">Find</span>
+        <input type="text" class="words" data-testid="history-find" placeholder="Words in the request or the reason" autocomplete="off" spellcheck="false" bind:value={words} oninput={refilter} />
+      </label>
+      <label class="field">
+        <span class="muted sm">State</span>
+        <span class="select"><select data-testid="history-state" bind:value={stateFilter} onchange={refilter}>
+          <option value="all">Any state</option>
+          {#each states as s (s.state)}
+            <option value={s.state}>{TASK_LOOK[s.state].word} ({s.count})</option>
+          {/each}
+        </select></span>
+      </label>
+      {#if filtering}
+        <button type="button" class="text-btn sm" data-testid="history-clear" onclick={clearFilter}>Clear</button>
+      {/if}
+    </div>
+    <p class="muted sm" data-testid="history-count" role="status">
+      {#if filtering}
+        {matching.length === 0 ? 'No task matches.' : `${String(matching.length)} of ${plural(app.history.length, 'task', 'tasks')}, newest first.`}
+      {:else}
+        {plural(app.history.length, 'task', 'tasks')}, newest first.
+      {/if}
+    </p>
     <ol class="list" data-testid="history-list">
       {#each rows as row (row.task)}
         {@const look = TASK_LOOK[row.state]}
@@ -102,10 +172,10 @@
         </li>
       {/each}
     </ol>
-    {#if app.history.length > shown}
+    {#if matching.length > shown}
       <div>
         <button type="button" class="btn btn-outline" data-testid="show-more" onclick={() => (shown += PAGE)}
-          >Show {Math.min(PAGE, app.history.length - shown)} more</button
+          >Show {Math.min(PAGE, matching.length - shown)} more</button
         >
       </div>
     {/if}
@@ -116,6 +186,23 @@
   .screen {
     display: grid;
     gap: var(--gm-space-5);
+  }
+
+  .filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--gm-space-4);
+  }
+
+  .field {
+    display: grid;
+    gap: var(--gm-space-1);
+  }
+
+  .field:first-child {
+    flex: 1 1 280px;
+    max-width: 440px;
   }
 
   .recovery {

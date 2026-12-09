@@ -7,7 +7,10 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
-  import { STEP_LOOK, nativePathsIn, toolInfo, when } from '../lib/text.ts';
+  import CopyButton from '../lib/components/CopyButton.svelte';
+  import { refocus } from '../lib/focus.ts';
+  import { allowedByText } from '../lib/modes.ts';
+  import { STEP_LOOK, nativePathsIn, toolInfo, visibleProse, when } from '../lib/text.ts';
 
   let {
     entry,
@@ -27,6 +30,7 @@
   // Every form in which the step's text may name its paths.
   const named = $derived([...entry.paths, ...cardPaths]);
   let asking = $state(false);
+  let undoButton = $state<HTMLButtonElement | null>(null);
 </script>
 
 <li class="card step reach" data-palette={look.palette} data-testid="step" data-step={entry.step} data-status={entry.status}>
@@ -36,7 +40,7 @@
     <span class="faint xs">step {entry.step}</span>
     <span class="spacer"></span>
     {#if entry.status === 'done' && !asking}
-      <button type="button" class="text-btn sm" data-testid="undo-step" disabled={busy} onclick={() => (asking = true)}
+      <button type="button" class="text-btn sm" data-testid="undo-step" bind:this={undoButton} disabled={busy} onclick={() => (asking = true)}
         ><Glyph name="undo" size={16} /> Undo this step</button
       >
     {/if}
@@ -46,14 +50,19 @@
   {#if entry.paths.length > 0}
     <ul class="paths">
       {#each entry.paths as p, i (i)}
-        <li><PathText value={p} /></li>
+        <li><PathText value={p} copy="Copy the path" copyTestid="step-path-copy" /></li>
       {/each}
     </ul>
   {/if}
   {#if entry.note}
-    <p class="sm muted note"><SafeText value={nativePathsIn(entry.note, named)} max={500} /></p>
+    <p class="sm muted note">
+      <SafeText value={nativePathsIn(entry.note, named)} max={500} />
+      <CopyButton text={visibleProse(nativePathsIn(entry.note, named))} what="Copy this note" testid="step-note-copy" />
+    </p>
   {/if}
-  <p class="faint xs">{when(entry.created_at)}</p>
+  <p class="faint xs">
+    {when(entry.created_at)}{#if allowedByText(entry.allowed_by)}<span data-testid="step-allowed-by">. {allowedByText(entry.allowed_by)}.</span>{/if}
+  </p>
   {#if asking}
     <Confirm
       question="Undo this step?"
@@ -65,7 +74,10 @@
         asking = false;
         onundo(entry.step);
       }}
-      oncancel={() => (asking = false)}
+      oncancel={() => {
+        asking = false;
+        refocus(() => undoButton);
+      }}
     >
       Galamay puts the files back as they were before this step, if nobody changed them since. If the task is still
       running, it is stopped first.

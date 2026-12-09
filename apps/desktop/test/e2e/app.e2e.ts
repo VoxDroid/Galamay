@@ -36,6 +36,10 @@ import {
   until,
   untilText,
   windowShown,
+  recordCopies,
+  copied,
+  runValue,
+  removeRunValue,
   writeFileWithUnpairedSurrogate,
   type App,
   type Browser,
@@ -202,6 +206,10 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '13-history-list');
     await row.$('.row-btn').click();
     await until('two steps', async () => (await b.$$('[data-testid="step"]')).length === 2);
+    // Both were allowed one by one on the Approvals screen.
+    const who = await b.$$('[data-testid="step-allowed-by"]');
+    expect(who).toHaveLength(2);
+    for (const w of who) expect(await w.getText()).toBe('. You allowed this.');
     await shots(b, '14-history-task-open');
     await clickTestId(b, 'undo-task');
     await byTestId(b, 'undo-task-confirm');
@@ -594,9 +602,66 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '22-folders-missing');
     const rows = await b.$$('[data-testid="folder-row"]');
     for (const r of rows) {
-      if ((await r.getText()).includes('Missing.')) await r.$('[data-testid="remove-folder"]').click();
+      if ((await r.getText()).includes('Missing.')) {
+        await r.$('[data-testid="remove-folder"]').click();
+        await r.$('[data-testid="remove-confirm-yes"]').click();
+      }
     }
     await until('one folder', async () => (await b.$$('[data-testid="folder-row"]')).length === 1);
+  });
+
+  it('raises the approval mode only after asking, and the browser can lower it live', async () => {
+    await chat(16, 'Write a plan');
+    ext.calls(16, 1, [{ id: 'm1', tool: 'fs.write', args: { path: at('plan.txt'), content: 'plan' } }]);
+    await tab(b, 'approvals');
+    await groupFor(b, 'Write a plan');
+    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Manual.');
+
+    // Auto asks first, says what waits, and starts on Cancel; Escape changes nothing.
+    await tab(b, 'settings');
+    await clickTestId(b, 'mode-auto');
+    await byTestId(b, 'mode-confirm');
+    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It will run at once, without asking.');
+    expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('mode-confirm-cancel');
+    await shots(b, '28-mode-raise-question');
+    await b.keys('Escape');
+    await until('the question to close', async () => !(await b.$('[data-testid="mode-confirm"]').isExisting()));
+    expect(await (await byTestId(b, 'mode-manual')).isSelected()).toBe(true);
+    await sleep(500);
+    expect(existsSync(path.join(dirs.root, 'plan.txt'))).toBe(false);
+
+    // With a change waiting, Accept edits asks too; confirmed, the waiting new file runs.
+    await clickTestId(b, 'mode-accept_edits');
+    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It will run at once, without asking.');
+    expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('mode-confirm-cancel');
+    await clickTestId(b, 'mode-confirm-yes');
+    expect(await ext.deliverNext(16)).toContain('status=ok');
+    await until('the file', () => existsSync(path.join(dirs.root, 'plan.txt')));
+    ext.send({ type: 'assistant_done', tab: 16, chat: 'chat16', turn: 2, text: 'Done.', complete: true });
+    await tab(b, 'approvals');
+    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Accept edits.');
+    await shots(b, '28b-approvals-mode-line');
+
+    // History says the mode let it run.
+    await tab(b, 'history');
+    const planRow = await rowFor(b, 'Write a plan');
+    await planRow.$('.row-btn').click();
+    await until('the step to say who allowed it', async () => {
+      const w = await b.$('[data-testid="step-allowed-by"]');
+      return (await w.isExisting()) && (await w.getText()) === '. Allowed without asking: Accept edits.';
+    });
+
+    await tab(b, 'approvals');
+
+    // The side panel lowers it; the window follows at once.
+    ext.send({ type: 'set_mode', mode: 'manual' });
+    await until('the window to show Manual', async () => (await textOf(b, 'mode-line')).includes('Approval mode: Manual.'));
+    expect(await textOf(b, 'mode-note')).toBe('The browser extension changed the approval mode to Manual.');
+    // And it cannot raise it.
+    const id = ext.send({ type: 'set_mode', mode: 'bypass' });
+    const refused = await ext.expect('mode_refused', (m) => m['re'] === id);
+    expect(refused['code']).toBe('mode_refused');
+    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Manual.');
   });
 
   it('unpairs once however fast it is confirmed', async () => {
@@ -866,6 +931,9 @@ describe('Closing the window', () => {
     const f = path.join(dirs.data, 'desktop-prefs.json');
     return existsSync(f) ? readFileSync(f, 'utf8') : null;
   };
+  /** The prefs file as Galamay writes it, with the other settings at their defaults. */
+  const saved = (value: 'ask' | 'tray' | 'quit'): string =>
+    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false}`;
   let app: App;
 
   beforeAll(async () => {
@@ -894,7 +962,7 @@ describe('Closing the window', () => {
   async function pick(b: Browser, value: 'ask' | 'tray' | 'quit'): Promise<void> {
     await tab(b, 'settings');
     await b.$(`[data-testid="close-window-${value}"]`).click();
-    await until(`the setting to be saved as ${value}`, () => prefs() === `{"close_window":"${value}"}`);
+    await until(`the setting to be saved as ${value}`, () => prefs() === saved(value));
   }
 
   async function relaunch(): Promise<Browser> {
@@ -954,7 +1022,7 @@ describe('Closing the window', () => {
     await (await byTestId(b, 'close-remember')).click();
     await clickTestId(b, 'close-hide');
     await until('the window to hide', () => !windowShown(dirs.data));
-    expect(prefs()).toBe('{"close_window":"tray"}');
+    expect(prefs()).toBe(saved('tray'));
     await showAgain(dirs.data);
 
     // Closing now hides the window without asking.
@@ -982,7 +1050,7 @@ describe('Closing the window', () => {
     await ask(b);
     await clickTestId(b, 'close-quit');
     await until('the app to quit', () => !appRunning(dirs.data));
-    expect(prefs()).toBe('{"close_window":"ask"}');
+    expect(prefs()).toBe(saved('ask'));
   });
 
   it('keeps running in the tray when that is chosen in Settings', async () => {
@@ -1003,7 +1071,7 @@ describe('Closing the window', () => {
     await (await byTestId(b, 'close-remember')).click();
     await clickTestId(b, 'close-quit');
     await until('the app to quit', () => !appRunning(dirs.data));
-    expect(prefs()).toBe('{"close_window":"quit"}');
+    expect(prefs()).toBe(saved('quit'));
   });
 
   it('quits without asking when that is the setting, after a restart too', async () => {
@@ -1012,5 +1080,201 @@ describe('Closing the window', () => {
     expect(await b.$('[data-testid="close-window-quit"]').isSelected()).toBe(true);
     closeWindowLikeUser(dirs.data);
     await until('the app to quit', () => !appRunning(dirs.data));
+  });
+});
+
+describe('Copying, keys and settings', () => {
+  const dirs = tempDirs();
+  let app: App;
+  const prefs = (): Record<string, unknown> => {
+    const f = path.join(dirs.data, 'desktop-prefs.json');
+    return existsSync(f) ? (JSON.parse(readFileSync(f, 'utf8')) as Record<string, unknown>) : {};
+  };
+
+  beforeAll(async () => {
+    mkdirSync(dirs.data, { recursive: true });
+    const now = Date.now();
+    const task = (i: number, goal: string, state: string, reason?: string): string =>
+      JSON.stringify({
+        task: `t${i.toString(16).padStart(16, '0')}`,
+        tab: 1,
+        goal,
+        state,
+        ...(reason === undefined ? {} : { reason }),
+        started_at: now - (10 - i) * 60_000,
+        at: now - (10 - i) * 60_000 + 1000,
+      });
+    writeFileSync(
+      path.join(dirs.data, 'engine-tasks.jsonl'),
+      `${[
+        task(1, 'Write the shopping list', 'done'),
+        task(2, 'Sort the downloads', 'failed', 'The folder was not granted.'),
+        task(3, 'Write the packing list', 'done'),
+        task(4, 'Rename the photos', 'stopped'),
+      ].join('\n')}\n`,
+    );
+    app = await launch(dirs.data);
+  });
+
+  afterAll(async () => {
+    await app.close();
+    removeRunValue(dirs.data);
+    dirs.cleanup();
+  });
+
+  it('copies the pairing code to the clipboard and says so', async () => {
+    const b = app.browser;
+    await tab(b, 'pairing');
+    await clickTestId(b, 'start-pairing');
+    const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
+    await recordCopies(b);
+    await clickTestId(b, 'pairing-copy');
+    await untilText(b, 'pairing-copy-said', 'Copied');
+    expect(await copied(b)).toEqual([code]);
+    await shots(b, '06b-pairing-code-copied');
+    await until('Copied to go away', async () => (await textOf(b, 'pairing-copy-said')) === '', 5000);
+    await b.$('button=Cancel pairing').click();
+  });
+
+  it('opens each section with Ctrl and its number', async () => {
+    const b = app.browser;
+    await tab(b, 'status');
+    await b.keys(['Control', '3']);
+    await until('Folders', async () => (await b.$('h1').getText()) === 'Folders');
+    expect(await b.execute(() => document.activeElement?.id)).toBe('folders-title');
+    await b.keys(['Control', '5']);
+    await until('History', async () => (await b.$('h1').getText()) === 'History');
+    await b.keys(['Control', '6']);
+    await until('Settings', async () => (await b.$('h1').getText()) === 'Settings');
+  });
+
+  it('closes the grant panel with Escape, back on its button, and asks before removing a folder', async () => {
+    const b = app.browser;
+    await tab(b, 'folders');
+    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
+    await clickTestId(b, 'typed-next');
+    await byTestId(b, 'grant-panel');
+    expect(await b.execute(() => (document.activeElement as HTMLInputElement | null)?.type)).toBe('radio');
+    await b.keys('Escape');
+    await until('the panel to close', async () => !(await b.$('[data-testid="grant-panel"]').isExisting()));
+    expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('pick-folder');
+
+    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
+    await clickTestId(b, 'typed-next');
+    await b.$('input[value="read"]').click();
+    await clickTestId(b, 'grant');
+    await byTestId(b, 'folder-row');
+    await recordCopies(b);
+    await clickTestId(b, 'folder-copy');
+    await untilText(b, 'folder-copy-said', 'Copied');
+    expect(fwd((await copied(b)).at(-1) ?? '').toLowerCase()).toBe(fwd(dirs.root).toLowerCase());
+
+    await clickTestId(b, 'remove-folder');
+    await byTestId(b, 'remove-confirm');
+    await shots(b, '09b-folders-remove-question');
+    await b.keys('Escape');
+    await until('the question to close', async () => !(await b.$('[data-testid="remove-confirm"]').isExisting()));
+    expect(await b.$$('[data-testid="folder-row"]')).toHaveLength(1);
+    await clickTestId(b, 'remove-folder');
+    await clickTestId(b, 'remove-confirm-yes');
+    await until('no folder', async () => (await b.$$('[data-testid="folder-row"]')).length === 0);
+    // What the engine reports is true now, in its words.
+    expect((await textOf(b, 'folders-note')).length).toBeGreaterThan(0);
+  });
+
+  it('filters the history by words and by state', async () => {
+    const b = app.browser;
+    await tab(b, 'history');
+    await until('4 rows', async () => (await b.$$('[data-testid="history-row"]')).length === 4);
+    await (await byTestId(b, 'history-find')).setValue('write list');
+    await untilText(b, 'history-count', '2 of 4 tasks, newest first.');
+    await shots(b, '24b-history-filter');
+    // Emptied the way a person does, so the field reports the change.
+    await (await byTestId(b, 'history-find')).click();
+    await b.keys(['Control', 'a']);
+    await b.keys('Backspace');
+    await untilText(b, 'history-count', '4 tasks, newest first.');
+    await (await byTestId(b, 'history-state')).selectByAttribute('value', 'failed');
+    await untilText(b, 'history-count', '1 of 4 tasks, newest first.');
+    expect(await (await byTestId(b, 'history-row')).getText()).toContain('Sort the downloads');
+    await clickTestId(b, 'history-clear');
+    await untilText(b, 'history-count', '4 tasks, newest first.');
+  });
+
+  it('copies the data folder and turns the settings on and off', async () => {
+    const b = app.browser;
+    await tab(b, 'settings');
+    await recordCopies(b);
+    await clickTestId(b, 'data-dir-copy');
+    await untilText(b, 'data-dir-copy-said', 'Copied');
+    expect(fwd((await copied(b)).at(-1) ?? '').toLowerCase()).toBe(fwd(dirs.data).toLowerCase());
+
+    expect(runValue(dirs.data)).toBeNull();
+    await clickTestId(b, 'start-at-login');
+    await until('the Run value', () => runValue(dirs.data) !== null);
+    expect(runValue(dirs.data)).toContain('galamay.exe" "--autostart" "--data-dir=');
+    expect(await (await byTestId(b, 'start-at-login')).isSelected()).toBe(true);
+
+    await clickTestId(b, 'notify-when-hidden');
+    await until('notifications off in the file', () => prefs()['notify_when_hidden'] === false);
+    await clickTestId(b, 'start-in-tray');
+    await until('start in tray in the file', () => prefs()['start_in_tray'] === true);
+    await shots(b, '27d-settings-start-and-notify');
+
+    await clickTestId(b, 'start-at-login');
+    await until('the Run value gone', () => runValue(dirs.data) === null);
+    await clickTestId(b, 'notify-when-hidden');
+    await until('notifications on in the file', () => prefs()['notify_when_hidden'] === true);
+  });
+
+  it('warns on every screen while Bypass is on, and keeps only Manual for the next start', async () => {
+    const b = app.browser;
+    await tab(b, 'settings');
+    await clickTestId(b, 'mode-bypass');
+    await byTestId(b, 'mode-confirm');
+    expect(await textOf(b, 'mode-confirm')).toContain('Bypass lasts until Galamay quits');
+    await shots(b, '28c-mode-bypass-question');
+    await clickTestId(b, 'mode-confirm-yes');
+    await byTestId(b, 'bypass-band');
+    for (const t of ['status', 'pairing', 'folders', 'approvals', 'history']) {
+      await tab(b, t);
+      expect(await textOf(b, 'bypass-band')).toContain('Bypass is on: every change runs without asking.');
+    }
+    await shots(b, '28d-bypass-band');
+    await until('Bypass noted for the next start', () => prefs()['bypass_on'] === true);
+    // Bypass is never kept: the engine's record, if any, says Manual.
+    const record = path.join(dirs.data, 'engine-mode.json');
+    if (existsSync(record)) {
+      expect((JSON.parse(readFileSync(record, 'utf8')) as Record<string, unknown>)['mode']).toBe('manual');
+    }
+  });
+
+  it('stays in the tray when started with Windows and that is the setting', async () => {
+    await app.close();
+    await until('the app to be gone', () => !appRunning(dirs.data));
+    app = await launch(dirs.data, 'light', ['--autostart']);
+    const b = app.browser;
+    await until('the page', async () => b.$('h1').isExisting());
+    await sleep(2000);
+    expect(windowShown(dirs.data)).toBe(false);
+    await showAgain(dirs.data);
+    expect(windowShown(dirs.data)).toBe(true);
+    // Bypass did not outlive the last run, and the window says so once.
+    await byTestId(b, 'bypass-ended');
+    expect(await b.$('[data-testid="bypass-band"]').isExisting()).toBe(false);
+    expect(prefs()['bypass_on']).toBe(false);
+    await shots(b, '28e-bypass-ended');
+    await clickTestId(b, 'bypass-ended-dismiss');
+    await until('the notice to go', async () => !(await b.$('[data-testid="bypass-ended"]').isExisting()));
+  });
+
+  it('shows the window when started any other way', async () => {
+    await app.close();
+    await until('the app to be gone', () => !appRunning(dirs.data));
+    app = await launch(dirs.data);
+    await until('the window', () => windowShown(dirs.data));
+    expect(await app.browser.$('[data-testid="bypass-ended"]').isExisting()).toBe(false);
+    await tab(app.browser, 'approvals');
+    expect(await textOf(app.browser, 'mode-line')).toContain('Approval mode: Manual.');
   });
 });

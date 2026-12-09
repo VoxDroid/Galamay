@@ -7,9 +7,11 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import CopyButton from '../lib/components/CopyButton.svelte';
+  import { refocus } from '../lib/focus.ts';
   import StepCard from './StepCard.svelte';
   import UndoReportView from './UndoReportView.svelte';
-  import { TASK_STATE_SENTENCE, plural, when } from '../lib/text.ts';
+  import { TASK_STATE_SENTENCE, plural, visibleProse, when } from '../lib/text.ts';
 
   let { app, row }: { app: AppState; row: HistoryRow } = $props();
 
@@ -20,6 +22,7 @@
   const undoBusy = $derived(app.busy.has(`undo:${row.task}`));
 
   let asking = $state(false);
+  let undoButton = $state<HTMLButtonElement | null>(null);
   let error = $state<string | null>(null);
 
   $effect(() => {
@@ -45,7 +48,12 @@
     <div class="goal well"><SafeText value={row.goal} max={2000} /></div>
   {/if}
   <p class="sm">{TASK_STATE_SENTENCE[row.state]}</p>
-  {#if row.reason}<p class="sm muted"><SafeText value={row.reason} max={600} /></p>{/if}
+  {#if row.reason}
+    <p class="sm muted">
+      <SafeText value={row.reason} max={600} />
+      <CopyButton text={visibleProse(row.reason)} what="Copy the reason" testid="reason-copy" />
+    </p>
+  {/if}
   {#if row.tainted}
     <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><span class="strong">Tainted.</span> File content was shown to the AI in this task, so every change after that asked for your answer.</span></p>
   {/if}
@@ -56,7 +64,7 @@
 
   <div class="actions">
     {#if undoable > 0 && !asking}
-      <button type="button" class="btn btn-accent" data-testid="undo-task" disabled={undoBusy} onclick={() => (asking = true)}
+      <button type="button" class="btn btn-accent" data-testid="undo-task" bind:this={undoButton} disabled={undoBusy} onclick={() => (asking = true)}
         ><Glyph name="undo" size={16} /> Undo {undoable === 1 ? 'the change' : `all ${String(undoable)} changes`}</button
       >
     {/if}
@@ -75,7 +83,10 @@
       busy={undoBusy}
       testid="undo-task-confirm"
       onconfirm={() => void undo(null)}
-      oncancel={() => (asking = false)}
+      oncancel={() => {
+        asking = false;
+        refocus(() => undoButton);
+      }}
     >
       Galamay puts the files back as they were before this task, newest change first. A file that was changed again
       since is left alone and listed in the report. {row.live ? 'The task is stopped first.' : ''}

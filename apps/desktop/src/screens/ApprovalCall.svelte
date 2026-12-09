@@ -12,7 +12,7 @@
   import PathText from '../lib/components/PathText.svelte';
   import HoldButton from '../lib/components/HoldButton.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { ARM_DELAY_MS, canRememberForTask, needsHold } from '../lib/approval.ts';
+  import { ARM_DELAY_MS, REMEMBER_TEXT, canRememberForTask, needsHold } from '../lib/approval.ts';
   import { OP_WORDS, RISK_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
 
@@ -84,11 +84,11 @@
             <span class="op sm strong">{OP_WORDS[e.op]}</span>
             <span class="paths">
               {#if e.op === 'move' || e.op === 'copy'}
-                <PathText value={e.from ?? ''} />
+                <PathText value={e.from ?? ''} copy="Copy the path" />
                 <span class="muted sm">to</span>
-                <PathText value={e.to ?? ''} />
+                <PathText value={e.to ?? ''} copy="Copy the path" />
               {:else}
-                <PathText value={e.path ?? ''} />
+                <PathText value={e.path ?? ''} copy="Copy the path" />
               {/if}
             </span>
           </li>
@@ -138,7 +138,7 @@
     {#if rememberable}
       <label class="remember sm">
         <input type="checkbox" bind:checked={remember} disabled={locked} data-testid="remember-task" />
-        <span>Also allow this kind of change for the rest of this task without asking</span>
+        <span>{REMEMBER_TEXT}</span>
       </label>
     {/if}
 

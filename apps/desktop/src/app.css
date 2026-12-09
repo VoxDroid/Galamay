@@ -267,6 +267,50 @@ input[type='text'] {
   min-width: 0;
 }
 
+/* A text field for words rather than a path: the text face. */
+input[type='text'].words {
+  font-family: var(--gm-font-text);
+  font-size: var(--gm-size-md);
+}
+
+/* A drop-down list: the box of a text field, the text face, and the drawn
+   expand mark at the right. */
+select {
+  appearance: none;
+  font: inherit;
+  font-size: var(--gm-size-md);
+  color: var(--gm-text);
+  background: var(--gm-sunk);
+  border: var(--gm-border-hair) solid var(--gm-line-strong);
+  border-radius: var(--gm-radius-sm);
+  min-height: var(--gm-hit-min);
+  padding: var(--gm-space-2) calc(var(--gm-space-3) + 20px) var(--gm-space-2) var(--gm-space-3);
+  cursor: pointer;
+}
+
+.select {
+  position: relative;
+  display: inline-grid;
+}
+
+.select::after {
+  content: '';
+  position: absolute;
+  right: var(--gm-space-3);
+  top: 50%;
+  width: var(--gm-icon-sm);
+  height: var(--gm-icon-sm);
+  margin-top: calc(var(--gm-icon-sm) / -2);
+  background: var(--gm-text-muted);
+  mask: url('/glyphs/expand-16.svg') center / var(--gm-icon-sm) var(--gm-icon-sm) no-repeat;
+  pointer-events: none;
+}
+
+select:focus-visible {
+  outline: var(--gm-border-key) solid var(--gm-keyline);
+  outline-offset: var(--gm-focus-offset);
+}
+
 /* Check boxes and choices: squares in ink, never pre-filled in accent. */
 input[type='checkbox'],
 input[type='radio'] {

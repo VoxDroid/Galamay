@@ -11,15 +11,23 @@
   let remember = $state(false);
   const busy = $derived(app.busy.has('close'));
 
+  // Where the focus was before the question took it; Cancel gives it back.
+  const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let keep = $state<HTMLButtonElement | null>(null);
   $effect(() => {
     keep?.focus();
   });
 
+  function cancel(): void {
+    if (busy) return;
+    app.cancelClose();
+    if (before?.isConnected) before.focus();
+  }
+
   function onkeydown(e: KeyboardEvent): void {
     if (e.key !== 'Escape') return;
     e.preventDefault();
-    app.cancelClose();
+    cancel();
   }
 </script>
 
@@ -47,7 +55,7 @@
     <button type="button" class="btn btn-outline" data-testid="close-quit" disabled={busy} onclick={() => void app.answerClose('quit', remember)}
       >Quit Galamay</button
     >
-    <button type="button" class="text-btn cancel" data-testid="close-cancel" disabled={busy} onclick={() => app.cancelClose()}>Cancel</button>
+    <button type="button" class="text-btn cancel" data-testid="close-cancel" disabled={busy} onclick={cancel}>Cancel</button>
   </div>
 </div>
 

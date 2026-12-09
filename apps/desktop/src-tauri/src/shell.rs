@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -14,9 +15,11 @@ use tauri::{
 };
 use tokio::sync::broadcast;
 
+use crate::autostart::{self, AUTOSTART_FLAG, Autostart};
 use crate::commands::{self, Hub};
 use crate::core::{AppCore, CoreOptions};
-use crate::model::UiEvent;
+use crate::model::{EngineView, UiEvent};
+use crate::notify::{self, Notified};
 use crate::store::CloseWindow;
 
 /// The main window's label.
@@ -28,20 +31,42 @@ pub const DATA_DIR_ENV: &str = "GALAMAY_DATA_DIR";
 /// The command-line flag that does the same: `--data-dir=<folder>`.
 pub const DATA_DIR_FLAG: &str = "--data-dir=";
 
+/// The data folder when one was given: `--data-dir=`, then
+/// `GALAMAY_DATA_DIR`.
+fn given_data_dir() -> Option<PathBuf> {
+    if let Some(p) = std::env::args().find_map(|a| a.strip_prefix(DATA_DIR_FLAG).map(PathBuf::from))
+    {
+        return Some(p);
+    }
+    std::env::var_os(DATA_DIR_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 /// The data folder: `--data-dir=`, then `GALAMAY_DATA_DIR`, then the app's
 /// local data folder.
 fn data_dir(app: &AppHandle) -> PathBuf {
-    if let Some(p) = std::env::args().find_map(|a| a.strip_prefix(DATA_DIR_FLAG).map(PathBuf::from))
-    {
+    if let Some(p) = given_data_dir() {
         return p;
-    }
-    if let Some(p) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
-        return PathBuf::from(p);
     }
     match app.path().app_local_data_dir() {
         Ok(p) => p.join("engine"),
         // No profile folder at all: the engine reports the folder as unusable.
         Err(_) => PathBuf::from("galamay-data-folder-unavailable"),
+    }
+}
+
+/// Set at start when Windows started Galamay and Settings says to start in
+/// the tray: the page's first "show me" is then not obeyed.
+#[derive(Default)]
+pub struct StartHidden(AtomicBool);
+
+/// The page has loaded and asks to be shown. It is, unless Galamay started
+/// in the tray; then it stays hidden until the tray icon or a second start
+/// opens it.
+pub fn page_ready(app: &AppHandle) {
+    if !app.state::<StartHidden>().0.swap(false, Ordering::SeqCst) {
+        show_main(app);
     }
 }
 
@@ -166,20 +191,64 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
                     | galamay_engine::EngineEvent::ApprovalClosed { .. }
             )
         );
+        let mode_changed = if let UiEvent::Engine {
+            event: galamay_engine::EngineEvent::ModeChanged { mode, .. },
+        } = &e
+        {
+            core.note_mode(*mode);
+            true
+        } else {
+            false
+        };
+        let running = matches!(
+            &e,
+            UiEvent::EngineState {
+                engine: EngineView::Running
+            }
+        );
+        // A start that failed needs the user, even when Galamay started in
+        // the tray.
+        let failed = matches!(
+            &e,
+            UiEvent::EngineState {
+                engine: EngineView::Failed { .. }
+            }
+        );
         app.state::<Hub>().send(e);
+        if failed {
+            app.state::<StartHidden>().0.store(false, Ordering::SeqCst);
+            show_main(&app);
+        }
+        if approvals_changed || mode_changed || running {
+            let waiting: usize = core
+                .approvals()
+                .await
+                .map(|a| a.iter().map(|p| p.calls.len()).sum())
+                .unwrap_or(0);
+            if let Some(tray) = app.tray_by_id(TRAY) {
+                let _ = tray.set_tooltip(Some(notify::tray_tip(waiting, core.mode().await.ok())));
+            }
+        }
         if approvals_changed {
             let waiting: usize = core
                 .approvals()
                 .await
                 .map(|a| a.iter().map(|p| p.calls.len()).sum())
                 .unwrap_or(0);
-            let tip = match waiting {
-                0 => "Galamay".to_owned(),
-                1 => "Galamay: 1 request needs your answer".to_owned(),
-                n => format!("Galamay: {n} requests need your answer"),
-            };
-            if let Some(tray) = app.tray_by_id(TRAY) {
-                let _ = tray.set_tooltip(Some(tip));
+            let hidden = app
+                .get_webview_window(MAIN)
+                .is_some_and(|w| !w.is_visible().unwrap_or(true));
+            if notify::should_notify(
+                &app.state::<Notified>().0,
+                waiting,
+                hidden,
+                core.notify_when_hidden(),
+            ) {
+                let shown = app.clone();
+                notify::show(&app.config().identifier, waiting, move || {
+                    show_main(&shown);
+                    shown.state::<Hub>().send(UiEvent::ShowApprovals);
+                });
             }
             if waiting > 0
                 && let Some(w) = app.get_webview_window(MAIN)
@@ -229,7 +298,13 @@ pub fn run() {
             show_main(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .manage({
+            let (name, args) = autostart::entry(given_data_dir().as_deref(), DATA_DIR_FLAG);
+            Autostart::new(&name, &args)
+        })
         .manage(Hub::default())
+        .manage(Notified::default())
+        .manage(StartHidden::default())
         .invoke_handler(tauri::generate_handler![
             commands::subscribe,
             commands::snapshot,
@@ -251,11 +326,24 @@ pub fn run() {
             commands::retry_start,
             commands::answer_close,
             commands::set_close_window,
+            commands::set_start_at_login,
+            commands::set_start_in_tray,
+            commands::set_notify_when_hidden,
+            commands::set_mode,
+            commands::mode_would_run,
+            commands::folder_removal,
+            commands::dismiss_bypass_ended,
             commands::quit_app,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let core = AppCore::new(data_dir(&handle), CoreOptions::default());
+            if std::env::args().any(|a| a == AUTOSTART_FLAG) && core.start_in_tray() {
+                handle
+                    .state::<StartHidden>()
+                    .0
+                    .store(true, Ordering::SeqCst);
+            }
             app.manage(core.clone());
             build_window(&handle)?;
             build_tray(&handle)?;

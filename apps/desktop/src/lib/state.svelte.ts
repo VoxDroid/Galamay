@@ -8,7 +8,9 @@ import { SvelteSet } from 'svelte/reactivity';
 import { AppFailure, type Backend } from './backend.ts';
 import { fingerprint } from './approval.ts';
 import { replyTooLargeText, setPathStyle } from './text.ts';
+import { modeInfo } from './modes.ts';
 import type {
+  ApprovalMode,
   Access,
   CallPreview,
   CloseWindow,
@@ -65,6 +67,16 @@ export class AppState {
   notices = $state<Notice[]>([]);
   /** What closing the window does, from `desktop-prefs.json`. */
   closeWindow = $state<CloseWindow>('ask');
+  /** Whether Windows starts Galamay at sign-in, as Windows has it. */
+  startAtLogin = $state(false);
+  /** Whether Galamay then starts in the tray. */
+  startInTray = $state(false);
+  /** Whether a Windows notification says, while the window is hidden, how many changes wait. */
+  notifyWhenHidden = $state(true);
+  /** Bypass was on when Galamay last quit, and the notice is not dismissed. */
+  bypassEnded = $state(false);
+  /** The last change of the approval mode made from the browser, in words. */
+  modeNote = $state<string | null>(null);
   /** The user closed the window and the question about it is open. */
   closeAsked = $state(false);
   /**
@@ -173,6 +185,10 @@ export class AppState {
     this.dataDir = s.data_dir;
     this.appVersion = s.app_version;
     this.closeWindow = s.close_window;
+    this.startAtLogin = s.start_at_login;
+    this.startInTray = s.start_in_tray;
+    this.notifyWhenHidden = s.notify_when_hidden;
+    this.bypassEnded = s.bypass_ended;
     this.recovery = s.recovery;
     for (const w of s.warnings) this.notice(w);
     if (g.status === this.gen.status) this.setStatus(s.status);
@@ -273,6 +289,9 @@ export class AppState {
       case 'close_requested':
         this.closeAsked = true;
         return;
+      case 'show_approvals':
+        if (!this.closeAsked) this.screen = 'approvals';
+        return;
       case 'engine':
         this.onEngineEvent(e.event);
         return;
@@ -327,6 +346,12 @@ export class AppState {
         return;
       case 'reply_too_large':
         this.notice(replyTooLargeText(e.chars, e.limit));
+        return;
+      case 'mode_changed':
+        if (this.status) this.status = { ...this.status, mode: e.mode };
+        this.modeNote = e.by === 'extension' ? `The browser extension changed the approval mode to ${modeInfo(e.mode).label}.` : null;
+        // Calls the new mode allows were decided at once.
+        this.invalidate('approvals');
         return;
       case 'warning':
         this.notice(e.message);
@@ -511,10 +536,20 @@ export class AppState {
     });
   }
 
-  removeFolder(path: string): Promise<Result> {
+  /** What removing a folder would change, in plain words, or why that is not known. */
+  async folderRemoval(path: string): Promise<{ ok: true; message: string } | { ok: false; error: AppFailure }> {
+    try {
+      return { ok: true, message: (await this.backend.folderRemoval(path)).message };
+    } catch (e) {
+      return { ok: false, error: AppFailure.from(e) };
+    }
+  }
+
+  /** Removes a folder grant; `report` is what is true now, in plain words. */
+  removeFolder(path: string, report: (message: string) => void = () => undefined): Promise<Result> {
     return this.guarded('folders', async () => {
       try {
-        await this.backend.removeFolder(path);
+        report((await this.backend.removeFolder(path)).message);
       } finally {
         this.invalidate('scopes');
         await this.flush();
@@ -598,6 +633,63 @@ export class AppState {
   cancelClose(): void {
     if (this.busy.has('close')) return;
     this.closeAsked = false;
+  }
+
+  /** Turns starting at sign-in on or off; keeps what Windows then says. */
+  setStartAtLogin(on: boolean): Promise<Result> {
+    return this.guarded('settings', async () => {
+      this.startAtLogin = await this.backend.setStartAtLogin(on);
+    });
+  }
+
+  /** Sets whether Galamay starts in the tray when Windows starts it. */
+  setStartInTray(value: boolean): Promise<Result> {
+    return this.guarded('settings', async () => {
+      await this.backend.setStartInTray(value);
+      this.startInTray = value;
+    });
+  }
+
+  /** The approval mode in force, or null while the engine is not running. */
+  get mode(): ApprovalMode | null {
+    return this.status?.mode ?? null;
+  }
+
+  /** Sets the approval mode. The engine says which mode is in force. */
+  setMode(mode: ApprovalMode): Promise<Result> {
+    return this.guarded('mode', async () => {
+      const now = await this.backend.setMode(mode);
+      if (this.status) this.status = { ...this.status, mode: now };
+      this.modeNote = null;
+      if (now !== 'bypass') this.bypassEnded = false;
+    });
+  }
+
+  /** How many waiting calls a raise to `mode` would let run, or null when that is not known. */
+  async modeWouldRun(mode: ApprovalMode): Promise<number | null> {
+    try {
+      return await this.backend.modeWouldRun(mode);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Hides the notice that Bypass ended with the last run. */
+  async dismissBypassEnded(): Promise<void> {
+    this.bypassEnded = false;
+    try {
+      await this.backend.dismissBypassEnded();
+    } catch {
+      // Seen here; at worst it shows once more after a restart.
+    }
+  }
+
+  /** Sets whether a Windows notification says, while the window is hidden, how many changes wait. */
+  setNotifyWhenHidden(value: boolean): Promise<Result> {
+    return this.guarded('settings', async () => {
+      await this.backend.setNotifyWhenHidden(value);
+      this.notifyWhenHidden = value;
+    });
   }
 
   /** Sets what closing the window does (the Settings screen). */

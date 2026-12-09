@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-start-in-tray"
+description = "Enables the set_start_in_tray command without any pre-configured scope."
+commands.allow = ["set_start_in_tray"]
+
+[[permission]]
+identifier = "deny-set-start-in-tray"
+description = "Denies the set_start_in_tray command without any pre-configured scope."
+commands.deny = ["set_start_in_tray"]

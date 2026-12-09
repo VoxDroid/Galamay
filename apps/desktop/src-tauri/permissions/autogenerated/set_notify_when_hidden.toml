@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-notify-when-hidden"
+description = "Enables the set_notify_when_hidden command without any pre-configured scope."
+commands.allow = ["set_notify_when_hidden"]
+
+[[permission]]
+identifier = "deny-set-notify-when-hidden"
+description = "Denies the set_notify_when_hidden command without any pre-configured scope."
+commands.deny = ["set_notify_when_hidden"]

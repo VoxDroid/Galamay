@@ -2,8 +2,8 @@
 //! mirrored by `src/lib/types.ts`.
 
 use galamay_engine::{
-    Access, EngineEvent, JournalEntry, PathStyle, PendingApproval, RecoveryReport, Remember, Risk,
-    TaskState, UndoReport,
+    Access, ApprovalMode, EngineEvent, JournalEntry, PathStyle, PendingApproval, RecoveryReport,
+    Remember, Risk, TaskState, UndoReport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,8 @@ pub struct StatusView {
     pub pairing: Option<PairingView>,
     /// Tasks that are not ended.
     pub open_tasks: usize,
+    /// The approval mode in force.
+    pub mode: ApprovalMode,
 }
 
 /// A granted folder.
@@ -172,6 +174,16 @@ pub struct Snapshot {
     pub warnings: Vec<String>,
     /// What closing the window does.
     pub close_window: CloseWindow,
+    /// Whether Windows starts Galamay when the user signs in.
+    pub start_at_login: bool,
+    /// Whether Galamay then starts in the tray.
+    pub start_in_tray: bool,
+    /// Whether a Windows notification says, while the window is hidden, how
+    /// many changes wait for an answer.
+    pub notify_when_hidden: bool,
+    /// Bypass was on when Galamay last quit; the mode is back to Manual. Shown
+    /// once, until the window says it was seen.
+    pub bypass_ended: bool,
     /// How the engine's system writes paths, from the engine. Display only;
     /// paths sent to the engine are never rewritten.
     pub path_style: PathStyle,
@@ -202,6 +214,24 @@ pub struct ShownCall {
     pub preview: String,
     /// The risk that was shown.
     pub risk: Risk,
+    /// What it changes, as shown; only each effect's `op` is read.
+    #[serde(default)]
+    pub effects: Vec<serde_json::Value>,
+    /// What a folder it moves or deletes holds, when shown.
+    #[serde(default)]
+    pub contents: Option<serde_json::Value>,
+}
+
+impl ShownCall {
+    /// Whether it moves a whole folder: a move whose preview lists what the
+    /// folder holds. Such a move asks every time, like a delete.
+    pub fn moves_folder(&self) -> bool {
+        self.contents.is_some()
+            && self
+                .effects
+                .iter()
+                .any(|e| e.get("op").and_then(|o| o.as_str()) == Some("move"))
+    }
 }
 
 /// The result of an undo, with the task's journal after it.
@@ -229,6 +259,9 @@ pub enum UiEvent {
         /// Its life now.
         engine: EngineView,
     },
-    /// The user closed the window for the first time; ask what they want.
+    /// The user closed the window and Settings says to ask what to do.
     CloseRequested,
+    /// The user clicked the notification that changes wait for an answer:
+    /// the window opens Approvals.
+    ShowApprovals,
 }

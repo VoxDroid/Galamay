@@ -6,6 +6,7 @@ import { vi, type Mock } from 'vitest';
 import type { Backend } from '../../src/lib/backend.ts';
 import { AppState } from '../../src/lib/state.svelte.ts';
 import type {
+  ApprovalMode,
   CallPreview,
   HistoryRow,
   JournalEntry,
@@ -34,6 +35,7 @@ export const status = (over: Partial<StatusView> = {}): StatusView => ({
   paired_origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
   pairing: null,
   open_tasks: 0,
+  mode: 'manual',
   ...over,
 });
 
@@ -121,6 +123,10 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   recovery: { steps: [] },
   warnings: [],
   close_window: 'ask',
+  start_at_login: false,
+  start_in_tray: false,
+    notify_when_hidden: true,
+    bypass_ended: false,
   path_style: 'posix',
   ...over,
 });
@@ -153,7 +159,7 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     setFolderAccess: vi.fn((path: string, access: 'read' | 'read_write') =>
       Promise.resolve(scope({ path, access })),
     ),
-    removeFolder: vi.fn(() => Promise.resolve(true)),
+    removeFolder: vi.fn(() => Promise.resolve({ changes: [{}], message: 'Galamay can no longer see or change this folder.' })),
     decide: vi.fn(() => Promise.resolve()),
     undo: vi.fn((task: string) =>
       Promise.resolve({ report: { task, restored: 1, failed: [] }, journal: [entry({ status: 'undone' })] }),
@@ -162,6 +168,13 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     retryStart: vi.fn(() => Promise.resolve({ state: 'running' as const })),
     answerClose: vi.fn(() => Promise.resolve()),
     setCloseWindow: vi.fn(() => Promise.resolve()),
+    setStartAtLogin: vi.fn((on: boolean) => Promise.resolve(on)),
+    setStartInTray: vi.fn(() => Promise.resolve()),
+    setNotifyWhenHidden: vi.fn(() => Promise.resolve()),
+    setMode: vi.fn((m: ApprovalMode) => Promise.resolve(m)),
+    dismissBypassEnded: vi.fn(() => Promise.resolve()),
+    folderRemoval: vi.fn(() => Promise.resolve({ changes: [{}], message: 'Galamay will no longer see or change this folder.' })),
+    modeWouldRun: vi.fn(() => Promise.resolve(0)),
     quitApp: vi.fn(() => Promise.resolve()),
     emit: (e: UiEvent) => {
       if (!handler) throw new Error('not subscribed');
@@ -231,4 +244,20 @@ export function buttonByText(root: ParentNode, text: string): HTMLButtonElement 
   const b = [...root.querySelectorAll('button')].find((x) => x.textContent.replace(/\s+/g, ' ').trim().includes(text));
   if (!b) throw new Error(`no button with text ${text}`);
   return b;
+}
+
+/** A clipboard the page may write; returns what was written, in order. */
+export function fakeClipboard(fail = false): string[] {
+  const written: string[] = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: (t: string) => {
+        if (fail) return Promise.reject(new Error('denied'));
+        written.push(t);
+        return Promise.resolve();
+      },
+    },
+  });
+  return written;
 }

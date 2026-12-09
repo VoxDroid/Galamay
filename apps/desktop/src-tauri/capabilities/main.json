@@ -25,6 +25,13 @@
     "allow-retry-start",
     "allow-answer-close",
     "allow-set-close-window",
+    "allow-set-start-at-login",
+    "allow-set-start-in-tray",
+    "allow-set-notify-when-hidden",
+    "allow-set-mode",
+    "allow-mode-would-run",
+    "allow-folder-removal",
+    "allow-dismiss-bypass-ended",
     "allow-quit-app"
   ]
 }
