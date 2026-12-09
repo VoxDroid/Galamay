@@ -55,6 +55,8 @@ export const aiStudioProvider: ProviderSpec = {
   paths: '^/(?:u/\\d+/)?prompts/',
   // Unconfirmed: the address of a prompt saved to Drive.
   chatIdPattern: '^/(?:u/\\d+/)?prompts/(?!new_chat)([A-Za-z0-9_-]{10,})(?:[/?#]|$)',
+  // Unverified: the name these pages put after the conversation's title.
+  titleNames: ['Google AI Studio'],
   composer: {
     selector: 'ms-prompt-box textarea[formcontrolname="promptText"]',
     kind: 'textarea',

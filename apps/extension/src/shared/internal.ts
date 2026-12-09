@@ -163,6 +163,8 @@ export type ContentToBg =
   | { k: 'instructions_delivered'; chatId: string; hash: string }
   /** The block will go in front of the next message in this chat again (the user asked in the side panel): forget that it went there. */
   | { k: 'instructions_again'; chatId: string }
+  /** The conversation's title as the page shows it now (debounced); empty means none. */
+  | { k: 'title'; title: string }
   /**
    * The user's own message could not get the instruction block in front of
    * it as text (`not_inserted`), or the site made it an attachment
@@ -633,6 +635,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       return typeof x['on'] === 'boolean' && isChatId(x['chatId']) && typeof x['remember'] === 'boolean'
         ? { k: 'in_use', on: x['on'], chatId: x['chatId'], remember: x['remember'] }
         : null;
+    case 'title':
+      return isStr(x['title'], 120) ? { k: 'title', title: x['title'] } : null;
     default:
       return null;
   }

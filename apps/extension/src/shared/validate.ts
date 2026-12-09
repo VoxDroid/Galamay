@@ -17,6 +17,10 @@ import {
   CARD_STATUSES,
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
+  CHAT_TITLE_CHARS,
+  CLIENT_FIELD_CHARS,
+  PROVIDER_ID_PATTERN,
+  PROVIDER_NAME_CHARS,
   AT_LIMIT,
   ATTACHMENTS_MAX,
   ATTACHMENT_BYTES_MAX,
@@ -568,19 +572,38 @@ function buildExtension(o: Obj): ExtensionMessage {
       return { ...base, type, share: b64(o, 'share', p) };
     case 'pair_confirm':
       return { ...base, type, confirm: tag(o, 'confirm', p) };
-    case 'hello':
-      return { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128) };
+    case 'hello': {
+      const m = { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128) };
+      if (!has(o, 'client')) return m;
+      const at = `${p}.client`;
+      const c = obj(o['client'], at);
+      return {
+        ...m,
+        client: {
+          browser: chars(c, 'browser', at, 1, CLIENT_FIELD_CHARS),
+          browser_version: chars(c, 'browser_version', at, 0, CLIENT_FIELD_CHARS),
+          platform: chars(c, 'platform', at, 0, CLIENT_FIELD_CHARS),
+        },
+      };
+    }
     case 'prove':
       return { ...base, type, proof: b64(o, 'proof', p) };
-    case 'chat_ready':
+    case 'chat_ready': {
+      const provider = str(o, 'provider', p, 1, 32);
+      if (!PROVIDER_ID_PATTERN.test(provider)) fail(`${p}.provider`, 'must be 1 to 32 of a-z 0-9 -');
       return {
         ...base,
         type,
         tab: tab(o, p),
-        provider: str(o, 'provider', p, 1, 64),
+        provider,
         chat: chat(o, p),
         state: oneOf(o, 'state', p, ADAPTER_STATES),
+        ...(has(o, 'provider_name') ? { provider_name: chars(o, 'provider_name', p, 1, PROVIDER_NAME_CHARS) } : {}),
+        ...(has(o, 'title') ? { title: chars(o, 'title', p, 0, CHAT_TITLE_CHARS) } : {}),
       };
+    }
+    case 'chat_title':
+      return { ...base, type, tab: tab(o, p), chat: chat(o, p), title: chars(o, 'title', p, 0, CHAT_TITLE_CHARS) };
     case 'chat_closed':
       return { ...base, type, tab: tab(o, p) };
     case 'user_message':

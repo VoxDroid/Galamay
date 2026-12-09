@@ -351,9 +351,18 @@ export interface PairShareMsg extends Base<'pair_share'> {
 export interface PairConfirmMsg extends Base<'pair_confirm'> {
   confirm: string;
 }
+/** The browser the extension runs in, for the app's list of connected browsers. */
+export interface ClientInfo {
+  browser: string;
+  /** The major version only. */
+  browser_version: string;
+  platform: string;
+}
+export const CLIENT_FIELD_CHARS = 64;
 export interface HelloMsg extends Base<'hello'> {
   nonce: string;
   ext_version: string;
+  client?: ClientInfo;
 }
 /** The proof of `K`, only after the engine's proof in `challenge` was checked. */
 export interface ProveMsg extends Base<'prove'> {
@@ -365,7 +374,21 @@ export interface ChatReadyMsg extends Base<'chat_ready'> {
   /** Names the conversation: 1 to 64 of A-Z a-z 0-9 _ -. */
   chat: string;
   state: AdapterState;
+  /** The site's name as the extension shows it, 1 to 64 characters. */
+  provider_name?: string;
+  /** The conversation's title as the page shows it, at most 120 characters. */
+  title?: string;
 }
+/** The conversation's title changed (debounced); empty means it has none. Only for a chat Galamay is used in. */
+export interface ChatTitleMsg extends Base<'chat_title'> {
+  tab: number;
+  chat: string;
+  title: string;
+}
+/** `provider`: 1 to 32 of a-z 0-9 -. */
+export const PROVIDER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
+export const PROVIDER_NAME_CHARS = 64;
+export const CHAT_TITLE_CHARS = 120;
 export interface ChatClosedMsg extends Base<'chat_closed'> {
   tab: number;
 }
@@ -431,6 +454,7 @@ export type ExtensionMessage =
   | ProveMsg
   | ChatReadyMsg
   | ChatClosedMsg
+  | ChatTitleMsg
   | UserMessageMsg
   | AssistantDoneMsg
   | DeliveryMsg

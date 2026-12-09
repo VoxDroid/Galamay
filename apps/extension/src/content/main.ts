@@ -16,6 +16,7 @@ import { StatusChip } from './chip.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
 import { ATTACH_WORDS } from '../background/attachments.ts';
+import { titleFrom } from '../shared/client.ts';
 
 type SendOutcome = { ok: true } | { ok: false; error: string };
 
@@ -107,6 +108,22 @@ function run(spec: ProviderSpec): void {
       scheduleConnect();
     }
   }
+
+  // The conversation's title, from the page's own title without the site's name; told once it has
+  // held still for 1.5 s. The background passes it on only for a chat Galamay is used in.
+  const titleNames = [spec.name, ...(spec.titleNames ?? [])];
+  let lastTitle: string | null = null;
+  let titleTimer: ReturnType<typeof setTimeout> | undefined;
+  setInterval(() => {
+    const now = titleFrom(document.title, titleNames);
+    if (now === lastTitle) return;
+    clearTimeout(titleTimer);
+    titleTimer = setTimeout(() => {
+      if (titleFrom(document.title, titleNames) !== now) return;
+      lastTitle = now;
+      post({ k: 'title', title: now });
+    }, 1500);
+  }, 1000);
 
   function onMessage(raw: unknown): void {
     const m: BgToContent | null = parseBgToContent(raw);

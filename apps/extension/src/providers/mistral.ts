@@ -43,6 +43,8 @@ export const mistralProvider: ProviderSpec = {
   origins: ['https://chat.mistral.ai'],
   paths: `^/work(?:/${UUID})?/?$`,
   chatIdPattern: `^/work/(${UUID})(?:[/?#]|$)`,
+  // Unverified: the name these pages put after the conversation's title.
+  titleNames: ['Le Chat', 'Mistral AI'],
   composer: {
     selector: '[data-composer-editor] .ProseMirror[contenteditable="true"]',
     kind: 'contenteditable',

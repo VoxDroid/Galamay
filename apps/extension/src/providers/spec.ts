@@ -38,6 +38,11 @@ export interface ProviderSpec {
    * reply (for example `?rid=`) must stay outside the capture group.
    */
   chatIdPattern?: string;
+  /**
+   * Other names the site puts at the end of the page title (" - Claude"),
+   * besides `name`; they are taken off to read the conversation's title.
+   */
+  titleNames?: string[];
   composer: ComposerSpec;
   /**
    * How files are attached to a message (protocol section 3, "Attachments"):

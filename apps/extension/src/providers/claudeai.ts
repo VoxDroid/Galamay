@@ -35,6 +35,8 @@ export const claudeAiProvider: ProviderSpec = {
   origins: ['https://claude.ai'],
   paths: '^/(?:new|chat/[^/]+)/?$',
   chatIdPattern: `^/chat/(${UUID})(?:[/?#]|$)`,
+  // Unverified: the name these pages put after the conversation's title.
+  titleNames: ['Claude'],
   composer: {
     selector: 'div[data-testid="chat-input"][contenteditable="true"]',
     kind: 'contenteditable',

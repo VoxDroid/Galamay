@@ -596,7 +596,9 @@ function announce(t: TabRecord): void {
   const gen = link.sessionGeneration;
   const prev = announced.get(t.tab);
   if (prev && prev[0] === gen && prev[1] === t.state && prev[2] === t.chat) return;
-  if (link.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state }) !== null) {
+  const name = PROVIDERS.find((p) => p.id === t.provider)?.name;
+  const extra = { ...(name !== undefined ? { provider_name: name.slice(0, 64) } : {}), ...(t.title !== undefined && activeIn(t.tab) ? { title: t.title } : {}) };
+  if (link.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state, ...extra }) !== null) {
     announced.set(t.tab, [gen, t.state, t.chat]);
   }
 }
@@ -1097,6 +1099,12 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       break;
     case 'instructions_delivered':
       recordDelivered(t, m.chatId, m.hash);
+      break;
+    case 'title':
+      if (t.title === m.title) break;
+      t.title = m.title;
+      // Never for a chat Galamay is not used in.
+      if (activeIn(tab) && t.live) link.send({ type: 'chat_title', tab, chat: t.chat, title: m.title });
       break;
     case 'instructions_again':
       // Kept with the tab so a reload before the next message does not bring the old record back.

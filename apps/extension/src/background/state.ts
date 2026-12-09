@@ -73,6 +73,8 @@ export interface TabRecord {
   reported: Record<string, number>;
   /** Galamay is used in the conversation the page shows (the page says so; see `Mode`). */
   inUse?: boolean;
+  /** The conversation's title as the page last said; told to the app only while Galamay is used here. */
+  title?: string;
   /** The app's newest `processes` for a chat this tab showed, with when it came. */
   processes?: { chat: string; list: ProcessEntry[]; at: number };
 }
