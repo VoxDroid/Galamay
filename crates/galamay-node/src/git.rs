@@ -168,7 +168,7 @@ pub(crate) fn top_level(
 
 /// `p` without the `\\?\` prefix a resolved path has on Windows, for a
 /// program's working folder.
-pub(crate) fn plain(p: &Path) -> PathBuf {
+pub fn plain(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));

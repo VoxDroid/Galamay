@@ -251,6 +251,10 @@ impl Inner {
                 "The command line would be {units} characters long, and Windows takes at most {LINE_MAX}."
             ));
         }
+        // The line people and the AI read names the program without the
+        // `\\?\` prefix; the process starts from `program` and the
+        // arguments, not from this text.
+        let line = command_line(&crate::git::plain(&program), &a.args);
         let program_shown = shown_str(&display_full(&program));
         if program_shown.chars().count() > galamay_protocol::wire::MAX_COMMAND_PROGRAM_CHARS {
             return Err("The program's path is too long to show.".into());

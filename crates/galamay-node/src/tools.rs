@@ -13,6 +13,8 @@ pub const TOOLS: &[&str] = &[
     "fs.search",
     "fs.mkdir",
     "fs.tree",
+    "fs.count",
+    "fs.hash",
     "fs.write",
     "fs.edit",
     "fs.replace",
@@ -158,6 +160,12 @@ const OFFSET_MAX: u64 = i64::MAX as u64;
 pub const READ_LINES_DEFAULT: u64 = 400;
 /// Largest `lines` for `fs.read` by lines.
 pub const READ_LINES_MAX: u64 = 2_000;
+/// Most files of one `fs.read` with `paths`.
+pub const READ_PATHS_MAX: usize = 5;
+/// Default `max_bytes` of `fs.read` with `hex`.
+pub const HEX_DEFAULT: u64 = 512;
+/// Largest `max_bytes` of `fs.read` with `hex`: 64 lines of 16 bytes.
+pub const HEX_MAX: u64 = 1_024;
 /// Most edits in one `fs.edit`.
 pub const EDITS_MAX: usize = 20;
 /// Most files one `fs.replace` or several-file `fs.edit` changes: one
@@ -210,6 +218,29 @@ pub(crate) enum ToolCall {
         /// The first line to return, from 1.
         line: u64,
         lines: u64,
+    },
+    ReadMany {
+        paths: Vec<String>,
+        max_bytes: u64,
+    },
+    ReadTail {
+        path: String,
+        lines: u64,
+    },
+    ReadHex {
+        path: String,
+        offset: u64,
+        max_bytes: u64,
+    },
+    Count {
+        path: String,
+        pattern: Option<String>,
+        depth: u64,
+        all: bool,
+    },
+    Hash {
+        path: String,
+        sha512: bool,
     },
     Find {
         path: String,
@@ -393,7 +424,18 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let allowed: &[&str] = match tool {
         "fs.list" => &["path", "offset"],
         "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
-        "fs.read" => &["path", "offset", "max_bytes", "line", "lines"],
+        "fs.read" => &[
+            "path",
+            "paths",
+            "offset",
+            "max_bytes",
+            "line",
+            "lines",
+            "tail",
+            "hex",
+        ],
+        "fs.count" => &["path", "pattern", "depth", "all"],
+        "fs.hash" => &["path", "algorithm"],
         "fs.find" => &["path", "pattern", "depth", "offset", "all"],
         "fs.search" => &[
             "path",
@@ -487,6 +529,73 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         }
         "fs.stat" => ToolCall::Stat {
             path: a.string("path")?.to_string(),
+        },
+        "fs.read" if a.get("paths").is_some() => {
+            if ["path", "offset", "line", "lines", "tail", "hex"]
+                .iter()
+                .any(|k| a.get(k).is_some())
+            {
+                return Err("fs.read with paths takes only max_bytes besides; read one file with path for offset, lines, tail or hex.".into());
+            }
+            let paths = match a.get("paths") {
+                Some(Value::Array(v)) if (2..=READ_PATHS_MAX).contains(&v.len()) => v
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_string))
+                    .collect::<Option<Vec<String>>>(),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                format!(
+                    "Argument `paths` of fs.read must be a list of 2 to {READ_PATHS_MAX} paths."
+                )
+            })?;
+            ToolCall::ReadMany {
+                paths,
+                max_bytes: a.opt_uint("max_bytes", READ_DEFAULT, 1, READ_MAX)?,
+            }
+        }
+        "fs.read" if a.get("tail").is_some() => {
+            if ["offset", "max_bytes", "line", "lines", "hex"]
+                .iter()
+                .any(|k| a.get(k).is_some())
+            {
+                return Err("fs.read with tail takes only path.".into());
+            }
+            ToolCall::ReadTail {
+                path: a.string("path")?.to_string(),
+                lines: a.opt_uint("tail", READ_LINES_DEFAULT, 1, READ_LINES_MAX)?,
+            }
+        }
+        "fs.read" if a.opt_bool("hex", false)? => {
+            if a.get("line").is_some() || a.get("lines").is_some() {
+                return Err(
+                    "fs.read with hex reads by bytes (offset, max_bytes), not by lines.".into(),
+                );
+            }
+            ToolCall::ReadHex {
+                path: a.string("path")?.to_string(),
+                offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+                max_bytes: a.opt_uint("max_bytes", HEX_DEFAULT, 1, HEX_MAX)?,
+            }
+        }
+        "fs.count" => ToolCall::Count {
+            path: a.string("path")?.to_string(),
+            pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
+            depth: a.opt_uint("depth", FIND_DEPTH_MAX, 1, FIND_DEPTH_MAX)?,
+            all: a.opt_bool("all", false)?,
+        },
+        "fs.hash" => ToolCall::Hash {
+            path: a.string("path")?.to_string(),
+            sha512: match a.opt_text("algorithm", 16)?.as_deref() {
+                None | Some("sha256") => false,
+                Some("sha512") => true,
+                Some(other) => {
+                    return Err(format!(
+                        "fs.hash knows sha256 and sha512, not `{}`.",
+                        quote(other, 16)
+                    ));
+                }
+            },
         },
         "fs.read" if a.get("line").is_some() || a.get("lines").is_some() => {
             if a.get("offset").is_some() || a.get("max_bytes").is_some() {

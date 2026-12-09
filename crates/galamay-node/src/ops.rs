@@ -40,6 +40,7 @@ impl Fail {
 type OpResult = Result<(String, Option<u32>), Fail>;
 
 mod gitops;
+mod reads;
 
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
@@ -393,6 +394,35 @@ impl Inner {
                 replace: true,
             } => self.op_overwrite(task, r, summary, &path, &content, None),
             Action::Rewrite { files } => self.op_rewrite(task, r, summary, &files),
+            Action::ReadMany { paths, max_bytes } => {
+                Ok((self.op_read_many(task, &paths, max_bytes), None))
+            }
+            Action::ReadTail { path, lines } => {
+                self.op_read_tail(task, &path, lines).map(|b| (b, None))
+            }
+            Action::ReadHex {
+                path,
+                offset,
+                max_bytes,
+            } => self
+                .op_read_hex(task, &path, offset, max_bytes)
+                .map(|b| (b, None)),
+            Action::Count {
+                path,
+                pattern,
+                depth,
+                all,
+            } => self
+                .op_count(
+                    &path,
+                    &find::Walk {
+                        pattern: pattern.as_deref(),
+                        depth,
+                        all,
+                    },
+                )
+                .map(|b| (b, None)),
+            Action::Hash { path, sha512 } => self.op_hash(&path, sha512).map(|b| (b, None)),
             Action::Diff {
                 path,
                 other,

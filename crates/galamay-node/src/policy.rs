@@ -66,6 +66,29 @@ pub(crate) enum Action {
         offset: u64,
         all: bool,
     },
+    ReadMany {
+        paths: Vec<PathBuf>,
+        max_bytes: u64,
+    },
+    ReadTail {
+        path: PathBuf,
+        lines: u64,
+    },
+    ReadHex {
+        path: PathBuf,
+        offset: u64,
+        max_bytes: u64,
+    },
+    Count {
+        path: PathBuf,
+        pattern: Option<String>,
+        depth: u64,
+        all: bool,
+    },
+    Hash {
+        path: PathBuf,
+        sha512: bool,
+    },
     Search {
         path: PathBuf,
         text: String,
@@ -234,6 +257,11 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::Find { .. }
         | ToolCall::Search { .. }
         | ToolCall::Tree { .. }
+        | ToolCall::ReadMany { .. }
+        | ToolCall::ReadTail { .. }
+        | ToolCall::ReadHex { .. }
+        | ToolCall::Count { .. }
+        | ToolCall::Hash { .. }
         | ToolCall::Diff { .. }
         | ToolCall::Git(
             tools::GitCall::Status { .. }
@@ -751,6 +779,107 @@ impl Inner {
                         depth: *depth,
                         all: *all,
                         offset: *offset,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::ReadMany { paths, max_bytes } => {
+                let mut ps: Vec<PathBuf> = Vec::new();
+                for path in paths {
+                    let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                    ps.push(c.res.path);
+                }
+                let summary = format!(
+                    "Read the start of {}",
+                    ps.iter().map(|p| display(p)).collect::<Vec<_>>().join(", ")
+                );
+                let eff = ps.iter().map(|p| effect("read", Some(p), None)).collect();
+                (
+                    Kind::Read,
+                    Action::ReadMany {
+                        paths: ps,
+                        max_bytes: *max_bytes,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::ReadTail { path, lines } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!(
+                    "Read the last {} lines of {}",
+                    thousands(*lines),
+                    display(&p)
+                );
+                let eff = vec![effect("read", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::ReadTail {
+                        path: p,
+                        lines: *lines,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::ReadHex {
+                path,
+                offset,
+                max_bytes,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Read bytes of {} as hex from offset {offset}", display(&p));
+                let eff = vec![effect("read", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::ReadHex {
+                        path: p,
+                        offset: *offset,
+                        max_bytes: *max_bytes,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Count {
+                path,
+                pattern,
+                depth,
+                all,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Count what is in {}", display(&p));
+                let eff = vec![effect("list", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::Count {
+                        path: p,
+                        pattern: pattern.clone(),
+                        depth: *depth,
+                        all: *all,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Hash { path, sha512 } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!(
+                    "Compute the {} checksum of {}",
+                    if *sha512 { "SHA-512" } else { "SHA-256" },
+                    display(&p)
+                );
+                let eff = vec![effect("stat", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::Hash {
+                        path: p,
+                        sha512: *sha512,
                     },
                     summary,
                     eff,
@@ -2211,6 +2340,10 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         | Action::Find { path, .. }
         | Action::Search { path, .. }
         | Action::Tree { path, .. }
+        | Action::ReadTail { path, .. }
+        | Action::ReadHex { path, .. }
+        | Action::Count { path, .. }
+        | Action::Hash { path, .. }
         | Action::Mkdir { path, .. }
         | Action::Write { path, .. }
         | Action::Delete { path } => vec![path.clone()],
@@ -2218,6 +2351,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
             vec![from.clone(), to.clone()]
         }
         Action::Run { cwd, .. } => vec![cwd.clone()],
+        Action::ReadMany { paths, .. } => paths.clone(),
         Action::Diff { path, other, .. } => {
             let mut v = vec![path.clone()];
             v.extend(other.clone());

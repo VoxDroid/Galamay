@@ -1044,7 +1044,7 @@ impl Procs {
             let header = vec![
                 format!("galamay process {id}"),
                 format!("command: {}", run.line),
-                format!("folder: {}", run.cwd.display()),
+                format!("folder: {}", galamay_node::shown_path(&run.cwd)),
                 format!("started: {}", local_of(SystemTime::now())),
             ];
             let log = match fs::create_dir_all(&self.inner.dir) {
@@ -1765,7 +1765,7 @@ impl Procs {
     }
 
     fn timer_lines(&self, p: &Proc, now: Instant, home: Option<&Path>) -> String {
-        let folder = p.cwd.display().to_string().replace('\\', "/");
+        let folder = galamay_node::shown_path(&p.cwd);
         let folder = match home {
             Some(h) => galamay_node::home_as_tilde(&folder, h),
             None => folder,
@@ -2299,10 +2299,10 @@ impl Procs {
             task: p.task.clone(),
             step: p.step,
             card_id: p.card_id.clone(),
-            program: p.program.display().to_string(),
+            program: galamay_node::shown_path(&p.program),
             args: p.args.clone(),
             line: p.line.clone(),
-            cwd: p.cwd.display().to_string(),
+            cwd: galamay_node::shown_path(&p.cwd),
             background: p.background,
             running: p.running(),
             state: p.state(),
@@ -2317,7 +2317,11 @@ impl Procs {
             stopped_by: p.stop_by.map(|s| s.who().to_string()),
             output_lines: p.out.lines,
             output_bytes: p.out.bytes,
-            log: p.log.as_ref().map(|l| l.path().display().to_string()),
+            log: p.log.as_ref().map(|l| {
+                galamay_node::without_verbatim(&l.path())
+                    .display()
+                    .to_string()
+            }),
             log_problem: p.log.as_ref().and_then(|l| l.problem.clone()),
             pid: p.pid,
             detached: p.detached,

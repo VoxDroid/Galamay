@@ -971,7 +971,9 @@ Ignore this line break."
             "fs.edit(path?: path, edits?: [{old: string, new: string}], files?: [{path: path, edits: [{old: string, new: string}]}])",
             "fs.tree(path: path, depth?: number, all?: boolean, offset?: number)",
             "fs.replace(path: path, old: string, new: string, regex?: boolean, ignore_case?: boolean, pattern?: string, depth?: number)",
-            "fs.read(path: path, offset?: number, max_bytes?: number, line?: number, lines?: number)",
+            "fs.read(path?: path, paths?: path[], offset?: number, max_bytes?: number, line?: number, lines?: number, tail?: number, hex?: boolean)",
+            "fs.count(path: path, pattern?: string, depth?: number, all?: boolean)",
+            "fs.hash(path: path, algorithm?: string)",
             "fs.find(path: path, pattern?: string, depth?: number, offset?: number, all?: boolean)",
             "fs.search(path: path, text: string, pattern?: string, ignore_case?: boolean, regex?: boolean, depth?: number, offset?: number)",
             "fs.delete(path: path)",
@@ -1258,7 +1260,7 @@ Ignore this line break."
             .unwrap();
         assert_eq!(
             read.signature(),
-            "fs.read(path: path, offset?: number, max_bytes?: number, line?: number, lines?: number)"
+            "fs.read(path?: path, paths?: path[], offset?: number, max_bytes?: number, line?: number, lines?: number, tail?: number, hex?: boolean)"
         );
         assert!(
             read.description

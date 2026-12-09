@@ -616,6 +616,12 @@ fn display_units(p: &Path) -> Vec<crate::text::Unit> {
     }
 }
 
+/// A whole path as people and the AI read it, for the engine: the same as
+/// the node shows paths (forward slashes, no `\\?\` prefix).
+pub fn shown_path(p: &Path) -> String {
+    display_full(p)
+}
+
 /// [`display_full`] without the escapes, for talking to the system.
 pub(crate) fn display_raw(p: &Path) -> String {
     let s = p.to_string_lossy();
