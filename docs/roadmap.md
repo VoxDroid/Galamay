@@ -130,8 +130,6 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Firefox build | next |
 | Site-change detection and a health check | next |
-| Site adapters as signed data files, fetched by the app, so a site fix needs no new release | next |
-| A site adapter the user can edit or add locally | later |
 | Reliable work in a background tab | next |
 | Qwen, Z.ai, Perplexity | later |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
