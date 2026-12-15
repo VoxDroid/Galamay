@@ -153,7 +153,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Installer and a first-run self-check | later |
 | Version check from release tags, then a signed updater | later |
 | Comparison document checked and published | later |
-| CI on every push, when the repository is public | later |
+| CI on every push, when the repository is public | done |
 | macOS and Linux builds | later |
 | `npx` install route | later |
 | Chrome Web Store and Firefox add-on listing, code signing (the only items with a fee) | later |

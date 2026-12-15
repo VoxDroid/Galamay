@@ -1,12 +1,10 @@
 name: CI
 
-# Runs only when started by hand for now. When the repository goes public,
-# replace the line below with:
-#   on:
-#     push:
-#       branches: [main]
-#     pull_request:
-on: workflow_dispatch
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

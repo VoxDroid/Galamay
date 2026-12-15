@@ -60,7 +60,7 @@ sides prove to each other that they share a key made when you paired them.
 | `design/` | The app icon and UI glyphs (Blender sources and exports), the fonts and `tokens.css`. |
 | `docs/protocol.md` | The contract between the parts. |
 | `docs/design.md` | The visual design guidelines. |
-| `Galamay — Concept v2.md`, `Galamay — Concept v3.md` | Earlier concept documents, kept as history. Where they differ from `docs/protocol.md`, the protocol is right. |
+| `docs/concept-v2.md`, `docs/concept-v3.md` | Earlier concept documents, kept as history. Where they differ from `docs/protocol.md`, the protocol is right. |
 
 ## State
 
