@@ -14,9 +14,20 @@
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
   import { groupByChat, todoListFor } from '../lib/chat.ts';
-  import { TASK_LOOK, browserText, plural } from '../lib/text.ts';
+  import { SITE_MODE_WORDS, TASK_LOOK, browserText, plural } from '../lib/text.ts';
+  import { onMount } from 'svelte';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
+
+  // Which mode a chat's site is in (Chat or Task), from what the page reported.
+  onMount(() => {
+    void app.loadSites();
+  });
+
+  function modeWord(tab: number | null): string | null {
+    const mode = app.chatOf(tab)?.mode;
+    return mode ? SITE_MODE_WORDS[mode] : null;
+  }
 
   const s = $derived(app.status);
   const paired = $derived(s?.paired_origin != null);
@@ -164,7 +175,10 @@
       {#each liveChats as g (g.key)}
         {@const todo = todoListFor(app.todoLists, g.chat)}
         <li class="chat-group" data-testid="live-chat">
-          <h3 class="chat-head"><ChatName chat={g.chat} tab={g.tab} /></h3>
+          <h3 class="chat-head">
+            <ChatName chat={g.chat} tab={g.tab} />
+            {#if modeWord(g.tab)}<span class="mode xs muted" data-testid="chat-mode">{modeWord(g.tab)}</span>{/if}
+          </h3>
           <SiteCheck {app} tab={g.tab} place="status" />
           <ul class="live">
             {#each g.rows as t (t.task)}
@@ -313,6 +327,10 @@
     font-size: var(--gm-size-md);
     font-weight: var(--gm-weight-regular);
     min-width: 0;
+  }
+
+  .mode {
+    margin-left: var(--gm-space-2);
   }
 
   .live,
