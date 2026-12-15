@@ -553,7 +553,10 @@ selectors, a spec can say:
   message comes after it, for a site that writes it under the refused
   message), a dialog that needs the user, and a design of the site that is
   not supported (`unsupported`). Words are matched in English only,
-  unconfirmed in other languages.
+  unconfirmed in other languages. A `messageCapText` notice that is a short
+  speed limit, not a quota, can say `retry: { afterMs, times, control }`: see
+  "A send again after a short speed limit" in
+  [docs/providers.md](../../docs/providers.md).
 
 When the composer or the message list of a supported site is not found, or
 the page is not a chat page of the site, or its design is not supported, the

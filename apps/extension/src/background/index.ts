@@ -7,7 +7,7 @@
  * in a top frame, panels only from the extension's own pages.
  */
 import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
-import { Pacer, pacingMs } from './pacing.ts';
+import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
 import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
 import {
@@ -209,12 +209,14 @@ const activities = new Map<number, string>();
 const typingIn = new Map<number, Set<string>>();
 /** tab -> send keys held there until the chat is free. */
 const heldIn = new Map<number, Set<string>>();
+/** tab -> the page waits to type Galamay's last message again after a short speed limit of the site. */
+const resendIn = new Map<number, { at: number; attempt: number; of: number }>();
 /** `task/card` -> when the card was first seen running. */
 const runningSince = new Map<string, number>();
 /** What Galamay is doing for the tab's chat now; the seconds of a running call tick where the line is shown. */
 function activityOf(tab: number): Activity | null {
   if (!activeIn(tab)) return null;
-  return tabActivity(state, tab, confirmed(), { typing: (typingIn.get(tab)?.size ?? 0) > 0, held: (heldIn.get(tab)?.size ?? 0) > 0, at: Date.now() }, runningSince);
+  return tabActivity(state, tab, confirmed(), { typing: (typingIn.get(tab)?.size ?? 0) > 0, held: (heldIn.get(tab)?.size ?? 0) > 0, at: Date.now(), resend: resendIn.get(tab) }, runningSince);
 }
 
 function markSend(map: Map<number, Set<string>>, tab: number, key: string, on: boolean): void {
@@ -897,7 +899,7 @@ function settleSend(key: string, ok: boolean, error?: string): void {
 }
 
 /** Holds Galamay's messages so each site gets the shortest time between them the user set. */
-const pacer = new Pacer((site) => pacingMs(state.settings.pacing[site]));
+const pacer = new Pacer((site) => pacingFor(site, state.settings.pacing[site]), Date.now, PACING_SPREAD);
 
 function onSendText(engineId: string, tab: number, task: string, seq: number, text: string, attachments: readonly Attachment[]): void {
   const gen = link.sessionGeneration;
@@ -1030,6 +1032,7 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
     activities.delete(tab);
     typingIn.delete(tab);
     heldIn.delete(tab);
+    resendIn.delete(tab);
     notSentUntil.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
     pageLeft(tab);
@@ -1253,6 +1256,10 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     case 'held':
       if (state.sendLog[m.key]?.tab !== tab) break;
       markSend(heldIn, tab, m.key, m.on);
+      break;
+    case 'resend':
+      if (m.at === null) resendIn.delete(tab);
+      else resendIn.set(tab, { at: m.at, attempt: m.attempt, of: m.of });
       break;
     case 'instructions_delivered':
       recordDelivered(t, m.chatId, m.hash);

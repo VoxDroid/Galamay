@@ -1102,6 +1102,41 @@ export class ChatAdapter {
     return 'ready';
   }
 
+  /**
+   * How the site's message limit is tried again after a speed limit (`states.messageCapText.retry`): the first wait in
+   * ms (doubled with each try) and the most tries; null when the spec says the limit is no short one (a quota).
+   */
+  capRetry(): { afterMs: number; times: number } | null {
+    const r = this.spec.states.messageCapText?.retry;
+    if (r === undefined) return null;
+    const afterMs = Math.min(600_000, Math.max(1000, Math.round(r.afterMs ?? 20_000)));
+    const times = Math.min(5, Math.max(1, Math.round(r.times ?? 3)));
+    return { afterMs, times };
+  }
+
+  /**
+   * What the page shows, for a send again after a speed limit: `cap` (the limit notice is shown), `clear` (it is
+   * not, and nothing else keeps a message back) or `other` (a bot check, a sign-in, a question of the site, an error,
+   * or a reply being written: not the speed limit, so nothing is sent again).
+   */
+  capSituation(): 'cap' | 'clear' | 'other' {
+    if (!this.onRoute()) return 'other';
+    const s = this.spec.states;
+    const loc = `${this.win.location.pathname}${this.win.location.search}`;
+    if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'other';
+    if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut)))) return 'other';
+    if ((s.messageCap && this.visible(this.one(s.messageCap))) || this.capNotice()) return 'cap';
+    if ((s.needsUser && this.visible(this.one(s.needsUser))) || (s.error && this.visible(this.one(s.error)))) return 'other';
+    if (this.stopEl() !== null) return 'other';
+    return 'clear';
+  }
+
+  /** Whether the site's own retry control (`retry.control`) is shown and enabled. It is only read, never pressed. */
+  capRetryOffered(): boolean {
+    const sel = this.spec.states.messageCapText?.retry?.control;
+    return sel !== undefined && this.enabled(this.one(sel));
+  }
+
   /** The message limit notice, told by its words (`states.messageCapText`); never one inside a message of the chat. */
   private capNotice(): boolean {
     const rule = this.spec.states.messageCapText;
@@ -1351,8 +1386,8 @@ export class ChatAdapter {
    * Types `text` into the composer and sends it. Calls run one after another.
    * `key` names the send (task and seq) the text belongs to.
    */
-  send(text: string, key: string | null = null, files: readonly File[] = []): Promise<SendResult> {
-    const run = this.sendChain.then(async () => this.sendResult(await this.sendNow(text, key, files)));
+  send(text: string, key: string | null = null, files: readonly File[] = [], resend = false): Promise<SendResult> {
+    const run = this.sendChain.then(async () => this.sendResult(await this.sendNow(text, key, files, resend)));
     this.sendChain = run.catch(() => undefined);
     return run;
   }
@@ -1772,13 +1807,13 @@ export class ChatAdapter {
     return r;
   }
 
-  private async sendNow(text: string, key: string | null, files: readonly File[]): Promise<SendResult> {
+  private async sendNow(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     if (!this.on) return { ok: false, error: this.offError };
     this.typing++;
     this.unmatched = new Set();
     try {
-      return this.sendEnded(await this.typeAndSend(text, key, files));
+      return this.sendEnded(await this.typeAndSend(text, key, files, resend));
     } finally {
       this.unmatched = null;
       this.sendWatch = null;
@@ -1877,9 +1912,10 @@ export class ChatAdapter {
     await this.waitFor(() => this.filesShown() === 0, 1000);
   }
 
-  private async typeAndSend(text: string, key: string | null, files: readonly File[]): Promise<SendResult> {
+  private async typeAndSend(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult> {
     const state = this.state();
-    if (state !== 'ready') return { ok: false, error: `provider_${state}` };
+    // `resend`: a send again after a speed limit (see `capRetry`). The page may still show the notice, or wait for a reply that never came.
+    if (resend ? this.capSituation() === 'other' : state !== 'ready') return { ok: false, error: `provider_${state}` };
     const max = this.spec.composer.maxChars;
     if (max !== undefined && text.length > max) {
       // Nothing is typed: the site would cut the text or refuse it.

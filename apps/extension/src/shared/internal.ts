@@ -188,6 +188,11 @@ export type ContentToBg =
   /** A send of Galamay's waits until the chat is free (the AI replying, or text in the message box): `on`, or typing it now. */
   | { k: 'held'; key: string; on: boolean }
   /**
+   * The page waits to type Galamay's last message again after a short speed limit of the site (`states.messageCapText.retry`):
+   * `at` is when (ms since 1970) it tries, `attempt` is which try of `of` this is; `at: null` means it waits no more.
+   */
+  | { k: 'resend'; at: number | null; attempt: number; of: number }
+  /**
    * The user's own message could not get the instruction block in front of
    * it as text (`not_inserted`), or the site made it an attachment
    * (`pasted_as_attachment`). Their text was put back; nothing was sent.
@@ -731,6 +736,11 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       return isStr(x['title'], 120) ? { k: 'title', title: x['title'] } : null;
     case 'held':
       return isStr(x['key'], MAX_KEY) && typeof x['on'] === 'boolean' ? { k: 'held', key: x['key'], on: x['on'] } : null;
+    case 'resend': {
+      const { at, attempt, of } = x;
+      const timeOk = at === null || (typeof at === 'number' && Number.isFinite(at) && at >= 0);
+      return timeOk && isCount(attempt) && isCount(of) && of >= 1 && of <= 10 && attempt <= of ? { k: 'resend', at, attempt, of } : null;
+    }
     default:
       return null;
   }

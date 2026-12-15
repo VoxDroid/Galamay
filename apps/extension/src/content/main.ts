@@ -15,10 +15,11 @@ import { CONTENT_PORT, NOT_IN_USE, SWITCHED_OFF, notTyped, parseBgToContent, typ
 import { StatusChip } from './chip.ts';
 import { TITLE_LOOK_MS, TitleWatch } from './title.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
-import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
+import { REPLY_MAX_CHARS, type AdapterState } from '../shared/protocol.ts';
 import { ATTACH_WORDS } from '../background/attachments.ts';
 import { pageTitle } from '../shared/client.ts';
 import { Holds } from './hold.ts';
+import { CapRetry } from './cap-retry.ts';
 import { PROBE_SELF_DELAY_MS, answerFrom } from '../shared/probe.ts';
 
 type SendOutcome = { ok: true } | { ok: false; error: string };
@@ -108,26 +109,41 @@ function run(spec: ProviderSpec): void {
     wasOnRoute = on;
   }
 
+  /**
+   * The page's state as shown: while Galamay waits to type its last message again after a short speed limit of the
+   * site (`cap-retry.ts`), the limit is not shown as needing the user; the chip and the panel say it is waiting.
+   */
+  const shownState = (state: AdapterState): AdapterState => (cap.holding() && state === 'message_cap' ? 'busy' : state);
+
   const adapter = new ChatAdapter(spec, window, {
     onState: (state) => {
-      chip.siteState(state);
-      post({ k: 'state', ...adapter.conv(), state, problems: adapter.problems(), notes: adapter.notes() });
+      cap.state(state);
+      const shown = shownState(state);
+      chip.siteState(shown);
+      post({ k: 'state', ...adapter.conv(), state: shown, problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
       // A page that cannot be read, or a reply that stopped moving.
       if (state === 'error' || state === 'needs_user') probeSelf();
     },
     onChatChanged: (previous, next, carried) => {
-      chip.siteState(adapter.state());
-      post({ k: 'state', ...adapter.conv(), state: adapter.state(), problems: adapter.problems(), notes: adapter.notes() });
+      cap.forget();
+      chip.siteState(shownState(adapter.state()));
+      post({ k: 'state', ...adapter.conv(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
       // The title on the page is the new chat's: told again once it holds.
       titles.reset();
       engage.chatChanged(previous, next, carried);
     },
-    onUserMessage: (text, turn) => report({ k: 'user_message', ...adapter.conv(), text, turn }),
+    onUserMessage: (text, turn) => {
+      // The user spoke: what Galamay sent last is no longer the last word in the chat.
+      cap.forget();
+      report({ k: 'user_message', ...adapter.conv(), text, turn });
+    },
     onExpect: (turn) => report({ k: 'expect', ...adapter.conv(), turn }),
     // A reply over the limit is not carried further than this page: only its length is.
-    onDone: (reply) =>
+    onDone: (reply) => {
+      // A reply came for the last message: it went through, and is never typed again.
+      cap.replyCame();
       report({
         k: 'assistant_done',
         ...adapter.conv(),
@@ -136,7 +152,8 @@ function run(spec: ProviderSpec): void {
         chars: reply.text.length,
         complete: reply.complete,
         ...(reply.again === true ? { again: true } : {}),
-      }),
+      });
+    },
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.
     onInstructionsUndone: (chatId) => report({ k: 'instructions_again', chatId }),
@@ -145,6 +162,16 @@ function run(spec: ProviderSpec): void {
       probeSelf();
     },
   }, { markUrls });
+
+  /** A short speed limit of the site (`states.messageCapText.retry`): Galamay's last message is typed again after a wait. */
+  const cap = new CapRetry(adapter, {
+    waiting: (w) => {
+      post({ k: 'resend', at: w?.at ?? null, attempt: w?.attempt ?? 0, of: w?.of ?? 0 });
+      // The page's own state shows again when the wait is over.
+      chip.siteState(shownState(adapter.state()));
+      post({ k: 'state', ...adapter.conv(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
+    },
+  });
 
   const engage = new Engagement(adapter, window, (on, chatId, remember) => post({ k: 'in_use', on, chatId, remember }));
 
@@ -277,6 +304,8 @@ function run(spec: ProviderSpec): void {
             }
           }
           post({ k: 'delivery', rid, key, ...result });
+          // The site may refuse it for a speed limit: then it is typed again after a wait.
+          if (r.ok) cap.sent({ text: m.text, key, files: ready });
           // A send that failed for a reason on the page, not because Galamay is off or the chat is busy.
           if (!r.ok && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy') probeSelf();
         });
@@ -287,7 +316,7 @@ function run(spec: ProviderSpec): void {
         break;
       case 'chip':
         // The adapter's state is read again: it may have been the same since before the chip had a word.
-        chip.siteState(adapter.state());
+        chip.siteState(shownState(adapter.state()));
         chip.show(m.word);
         break;
       case 'activity':
@@ -333,6 +362,7 @@ function run(spec: ProviderSpec): void {
     if (!extensionAlive()) {
       // The extension was reloaded or removed: this copy of the script is orphaned.
       adapter.dispose();
+      cap.dispose();
       engage.dispose();
       chip.dispose();
       return;
@@ -357,7 +387,7 @@ function run(spec: ProviderSpec): void {
       p.postMessage({
         k: 'hello',
         ...adapter.conv(),
-        state: adapter.state(),
+        state: shownState(adapter.state()),
         problems: adapter.problems(),
         notes: adapter.notes(),
         inflight: inflight(),

@@ -704,7 +704,7 @@ export function tabActivity(
   s: PersistedState,
   tab: number,
   session: string | null,
-  now: { typing: boolean; held: boolean; at: number },
+  now: { typing: boolean; held: boolean; at: number; resend?: { at: number; attempt: number; of: number } | undefined },
   runningSince: Map<string, number>,
 ): Activity | null {
   const t = latestTask(s, tab, session);
@@ -721,7 +721,7 @@ export function tabActivity(
     since.set(c.id, at);
   }
   // Plug-in point: the engine's activity value and per-call progress, once the app sends them, go in `engine`.
-  return deriveActivity({ state: t.state, reason: t.reason, cards: t.cards, runningSince: since, typing: now.typing, held: now.held, engine: t.activity });
+  return deriveActivity({ state: t.state, reason: t.reason, cards: t.cards, runningSince: since, typing: now.typing, held: now.held, engine: t.activity, resend: now.resend });
 }
 
 export function chipWord(s: PersistedState, tab: number, session: string | null = null): ChipWord {
