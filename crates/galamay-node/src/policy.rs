@@ -33,6 +33,10 @@ pub(crate) enum Action {
         server: String,
         offset: u64,
     },
+    /// `galamay.help`: answered from the help pages of the protocol crate.
+    Help {
+        topic: Option<String>,
+    },
     /// A command for the engine to start (section 6, "Commands").
     Run {
         program: PathBuf,
@@ -282,7 +286,8 @@ fn kind_of(call: &ToolCall) -> Kind {
             | tools::GitCall::Log { .. },
         )
         | ToolCall::Proc(_)
-        | ToolCall::ToolsList { .. } => Kind::Read,
+        | ToolCall::ToolsList { .. }
+        | ToolCall::Help { .. } => Kind::Read,
         ToolCall::Run(_) => Kind::Run,
         ToolCall::Delete { .. } => Kind::Delete,
         ToolCall::Edit { .. }
@@ -638,6 +643,17 @@ impl Inner {
                 };
                 (Kind::Read, Action::Proc, summary, Vec::new())
             }
+            ToolCall::Help { topic } => (
+                Kind::Read,
+                Action::Help {
+                    topic: topic.clone(),
+                },
+                match topic {
+                    Some(t) => format!("Read the help for {}", crate::text::quote(t, 64)),
+                    None => "Read the list of help topics".to_string(),
+                },
+                Vec::new(),
+            ),
             ToolCall::ToolsList { server, offset } => {
                 if !self.external.iter().any(|t| &t.server == server) {
                     let mut names: Vec<&str> =
@@ -2560,7 +2576,9 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         }
         Action::Git(g) => vec![g.shown_path()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
-        Action::Proc | Action::External { .. } | Action::ToolsList { .. } => Vec::new(),
+        Action::Proc | Action::External { .. } | Action::ToolsList { .. } | Action::Help { .. } => {
+            Vec::new()
+        }
     }
 }
 
