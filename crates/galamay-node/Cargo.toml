@@ -14,7 +14,7 @@ galamay-protocol = { path = "../galamay-protocol" }
 file-id = "0.2.3"
 regex = "1.13"
 similar = "2"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "hooks", "limits"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.0"

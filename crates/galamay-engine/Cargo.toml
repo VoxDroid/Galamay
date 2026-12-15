@@ -33,6 +33,10 @@ http-body-util = "0.1.5"
 base64 = "0.22"
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
+arboard = { version = "3.7", default-features = false }
+xcap = "0.10"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "8.2.2", default-features = false, features = ["tokio1", "job-object", "creation-flags", "kill-on-drop"] }

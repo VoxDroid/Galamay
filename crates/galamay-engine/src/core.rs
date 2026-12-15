@@ -172,6 +172,21 @@ pub(crate) enum Api {
     SetSafetySettings {
         settings: crate::safety::SafetySettings,
     },
+    /// The "Extra tools" switches changed.
+    ExtraToolsChanged {
+        settings: galamay_protocol::extras::ExtraTools,
+    },
+    /// The windows the user can choose from for `screen.capture`.
+    ListWindows {
+        reply: oneshot::Sender<Result<Vec<crate::extras::WindowChoice>, EngineError>>,
+    },
+    /// The user chose a window for a waiting `screen.capture` call.
+    ChooseWindow {
+        task: String,
+        call_id: String,
+        window: u32,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
     ProbeChat {
         tab: TabId,
         /// Whether to ask the page adapter for its trace too.
@@ -550,6 +565,9 @@ pub(crate) struct Core {
     attach_settings: crate::attach::AttachmentSettings,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
+    /// The extra tools the engine runs, and what is held for their
+    /// approvals.
+    extras: crate::extras::ExtraState,
     /// Probes sent and not yet answered, by the id of the `probe`.
     probes: HashMap<String, PendingProbe>,
     /// `say` messages sent and not yet answered, by the id of the `say`.
@@ -621,9 +639,16 @@ impl Core {
             attach_settings,
             safety,
             todos,
+            extras: crate::extras::ExtraState::new(crate::extras::ExtraBackends::unavailable()),
             probes: HashMap::new(),
             says: HashMap::new(),
         }
+    }
+
+    /// Gives the engine its extra tools' backends.
+    pub(crate) fn with_extras(mut self, extras: crate::extras::ExtraState) -> Self {
+        self.extras = extras;
+        self
     }
 
     pub(crate) async fn run(mut self) {
@@ -854,7 +879,16 @@ impl Core {
         });
         // One message, or numbered parts sent one right after another when
         // the calls do not fit one frame (section 3, "Frame size").
-        for message in frames::approval_messages(tab, task_id, &calls) {
+        // What only the desktop app may see (a clipboard's text, a picture
+        // of the screen) never goes to the extension.
+        let for_extension: Vec<CallPreview> = calls
+            .iter()
+            .map(|c| CallPreview {
+                extra: None,
+                ..c.clone()
+            })
+            .collect();
+        for message in frames::approval_messages(tab, task_id, &for_extension) {
             if self.send(message).is_none() {
                 break;
             }
@@ -1137,6 +1171,9 @@ impl Core {
             Phase::Idle | Phase::Delivering => {}
         }
         self.drop_send(task_id);
+        if phase != Phase::Running {
+            self.extras.forget_task(task_id);
+        }
         if let Some(t) = self.tasks.get_mut(task_id) {
             t.pause_after_send = None;
             if phase != Phase::Running {
@@ -1637,6 +1674,8 @@ impl Core {
         let mut card_ids = Vec::new();
         let mut any_offered = false;
         let user_spoke = batch.user_spoke;
+        let extras = self.extras.clone();
+        let ai_attachments = self.attach_settings.ai_attachments;
         let mut allowed_by_mode = 0usize;
         for (c, p) in batch.calls.iter_mut().zip(plans) {
             let mut card_update: Option<(CardStatus, Option<String>)> = None;
@@ -1663,32 +1702,43 @@ impl Core {
                             blocked_before = Some(c.call.id.as_str().to_owned());
                         }
                     }
-                    Verdict::NeedsApproval => match mapping::preview(&p, &c.card_id) {
-                        Some(pv) => {
-                            // Section 7, "Approval modes": a call the mode
-                            // allows is decided as allowed, once, as if the
-                            // user had allowed it; it runs with every check
-                            // of an approved call.
-                            by_mode = mode_allows(mode, &pv, &p);
-                            c.preview = Some(pv);
-                            c.offered = true;
-                            if by_mode {
-                                c.decision = Some((true, Remember::Once));
-                                c.by_mode = Some(mode);
-                                allowed_by_mode += 1;
-                            } else {
-                                any_offered = true;
+                    Verdict::NeedsApproval => {
+                        match extra_preview(&extras, ai_attachments, &c.card_id, &c.call)
+                            .map(|extra| mapping::preview_with(&p, &c.card_id, extra))
+                        {
+                            Err(why) => {
+                                card_update = Some((CardStatus::Blocked, Some(why.clone())));
+                                c.refused = Some(why);
+                                if blocked_before.is_none() {
+                                    blocked_before = Some(c.call.id.as_str().to_owned());
+                                }
+                            }
+                            Ok(Some(pv)) => {
+                                // Section 7, "Approval modes": a call the mode
+                                // allows is decided as allowed, once, as if the
+                                // user had allowed it; it runs with every check
+                                // of an approved call.
+                                by_mode = mode_allows(mode, &pv, &p);
+                                c.preview = Some(pv);
+                                c.offered = true;
+                                if by_mode {
+                                    c.decision = Some((true, Remember::Once));
+                                    c.by_mode = Some(mode);
+                                    allowed_by_mode += 1;
+                                } else {
+                                    any_offered = true;
+                                }
+                            }
+                            Ok(None) => {
+                                let why = "Galamay could not show this call for approval as it would run, so it was not run.".to_owned();
+                                card_update = Some((CardStatus::Blocked, Some(why.clone())));
+                                c.refused = Some(why);
+                                if blocked_before.is_none() {
+                                    blocked_before = Some(c.call.id.as_str().to_owned());
+                                }
                             }
                         }
-                        None => {
-                            let why = "Galamay could not show this call for approval as it would run, so it was not run.".to_owned();
-                            card_update = Some((CardStatus::Blocked, Some(why.clone())));
-                            c.refused = Some(why);
-                            if blocked_before.is_none() {
-                                blocked_before = Some(c.call.id.as_str().to_owned());
-                            }
-                        }
-                    },
+                    }
                     Verdict::Allowed => {}
                 }
             }
@@ -1861,6 +1911,16 @@ impl Core {
             if offered.map(|p| p.preview) != Some(d.preview) && mismatch.is_none() {
                 mismatch = Some(d.call_id.clone());
             }
+            if allow
+                && offered
+                    .and_then(|p| p.extra.as_ref())
+                    .is_some_and(|x| x.choose_window)
+            {
+                return Err(Undecided::bad(format!(
+                    "Call `{}` asks for a window, and none is chosen yet. Choose a window in the Galamay app first; nothing was decided.",
+                    quoted(&d.call_id, 40)
+                )));
+            }
             let asks_every_time = offered.is_some_and(|p| p.risk != Risk::Write)
                 || open
                     .plan
@@ -1918,6 +1978,75 @@ impl Core {
             }
         }
         self.after_decisions(task_id, &ids);
+        Ok(())
+    }
+
+    /// The first of `calls` that only the desktop app may allow (a clipboard
+    /// read, a screenshot), if any.
+    fn app_only_call(&self, task_id: &str, calls: &[DecidedCall]) -> Option<String> {
+        let batch = self.tasks.get(task_id)?.batch.as_ref()?;
+        calls
+            .iter()
+            .find(|d| {
+                batch.calls.iter().any(|c| {
+                    c.call.id.as_str() == d.call_id
+                        && galamay_protocol::extras::app_only(&c.call.tool)
+                })
+            })
+            .map(|d| d.call_id.clone())
+    }
+
+    /// The user chose `window` for the waiting `screen.capture` call
+    /// `call_id`: its picture is taken now and the approval is offered again
+    /// with it (the preview, and so its token, changes).
+    fn choose_window(
+        &mut self,
+        task_id: &str,
+        call_id: &str,
+        window: u32,
+    ) -> Result<(), EngineError> {
+        let extras = self.extras.clone();
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
+        };
+        let waiting = task.phase == Phase::Approving;
+        let Some(batch) = task.batch.as_mut().filter(|_| waiting) else {
+            return Err(EngineError::Refused(
+                "No approval is open for this task.".into(),
+            ));
+        };
+        let Some(c) = batch.calls.iter_mut().find(|c| {
+            c.call.id.as_str() == call_id
+                && c.offered
+                && c.decision.is_none()
+                && c.call.tool == "screen.capture"
+        }) else {
+            return Err(EngineError::Refused(
+                "That call is not a waiting request for a picture of a window.".into(),
+            ));
+        };
+        if c.preview
+            .as_ref()
+            .and_then(|p| p.extra.as_ref())
+            .is_none_or(|x| x.image.is_none() && !x.choose_window)
+        {
+            return Err(EngineError::Refused(
+                "That call asked for a screen, not a window.".into(),
+            ));
+        }
+        let extra = extras
+            .choose_window(&c.card_id, window)
+            .map_err(EngineError::Refused)?;
+        let Some(plan) = c.plan.as_ref() else {
+            return Err(EngineError::Refused("That call has no plan.".into()));
+        };
+        let Some(pv) = mapping::preview_with(plan, &c.card_id, Some(extra)) else {
+            return Err(EngineError::Refused(
+                "The preview could not be made.".into(),
+            ));
+        };
+        c.preview = Some(pv);
+        self.send_approval(task_id);
         Ok(())
     }
 
@@ -2180,6 +2309,7 @@ impl Core {
             procs: self.procs.clone(),
             mcp: self.mcp.clone(),
             attach: self.attach.clone(),
+            extras: self.extras.clone(),
             ai_attachments: self.attach_settings.ai_attachments,
             chat: self
                 .tabs
@@ -2316,6 +2446,10 @@ impl Core {
         if !task.batch.as_ref().is_some_and(|b| b.no == no) {
             return;
         }
+        self.extras.forget_task(task_id);
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return;
+        };
         if task.ended() {
             self.mark_not_run(
                 task_id,
@@ -3171,6 +3305,19 @@ impl Core {
                 allow,
                 remember,
             } => {
+                if allow {
+                    if let Some(call_id) = self.app_only_call(&task, &calls) {
+                        self.reply_error(
+                            &re,
+                            ErrorCode::NotWaiting,
+                            format!(
+                                "Call `{}` shows what only the Galamay app may see, so it can be allowed only in the Galamay app. Nothing was decided.",
+                                quoted(&call_id, 40)
+                            ),
+                        );
+                        return;
+                    }
+                }
                 if let Err(u) = self.decide(&task, &calls, allow, remember) {
                     self.reply_error(&re, u.code, u.error.to_string());
                 }
@@ -3561,6 +3708,26 @@ impl Core {
             Api::SetSafetySettings { settings } => {
                 self.safety = settings;
             }
+            Api::ExtraToolsChanged { settings } => {
+                if !settings.clipboard && !settings.screen {
+                    self.extras.forget_all();
+                }
+            }
+            Api::ListWindows { reply } => {
+                let r = self.extras.windows().map_err(|e| {
+                    EngineError::Refused(format!("Galamay could not list the windows: {e}."))
+                });
+                let _ = reply.send(r);
+            }
+            Api::ChooseWindow {
+                task,
+                call_id,
+                window,
+                reply,
+            } => {
+                let r = self.choose_window(&task, &call_id, window);
+                let _ = reply.send(r);
+            }
             Api::ProbeChat { tab, trace, reply } => self.start_probe(tab, trace, reply),
             Api::SetAttachmentSettings { settings } => {
                 self.attach_settings = settings;
@@ -3840,6 +4007,11 @@ fn mode_decides(mode: ApprovalMode, c: &BatchCall) -> bool {
 /// taint, where moving a whole folder counts as a delete, and where, in a
 /// tainted task, only Bypass lets a change into an auto-run place go ahead.
 fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> bool {
+    // The clipboard and screen tools ask in every mode, Bypass included
+    // (section 6, "Extra tools").
+    if galamay_protocol::extras::asks_always(&plan.tool) {
+        return false;
+    }
     if (plan.always_asks || plan.tainted && plan.auto_run.is_some()) && mode != ApprovalMode::Bypass
     {
         return false;
@@ -4053,8 +4225,14 @@ fn run_batch(
             }
             _ => None,
         };
+        let extra_call = match requests.as_slice() {
+            [r] if galamay_protocol::extras::runs_in_engine(&r.tool) => Some(r),
+            _ => None,
+        };
         let outcomes: Vec<Outcome> = if requests.is_empty() {
             Vec::new()
+        } else if let Some(r) = extra_call {
+            vec![run_extra_call(node, gate, ctx, task, runs[0], r, approvals)]
         } else if let Some(r) = server_call {
             vec![run_server_call(
                 node, gate, ctx, task, runs[0], r, approvals, stop,
@@ -4113,6 +4291,8 @@ pub(crate) struct ProcCtx {
     pub(crate) procs: Procs,
     pub(crate) mcp: crate::mcp::Mcp,
     pub(crate) attach: crate::attach::AttachStore,
+    /// The extra tools the engine runs.
+    pub(crate) extras: crate::extras::ExtraState,
     /// "Let the AI attach files to the chat".
     pub(crate) ai_attachments: bool,
     pub(crate) chat: String,
@@ -4127,6 +4307,81 @@ pub(crate) struct ProcCtx {
     pub(crate) batch: u64,
     /// For progress of running calls.
     pub(crate) tx: mpsc::UnboundedSender<JobMsg>,
+}
+
+/// What the desktop app shows of a clipboard or screen call beyond text,
+/// fixed before the call is offered; `Err` is why it cannot be offered.
+fn extra_preview(
+    extras: &crate::extras::ExtraState,
+    ai_attachments: bool,
+    card: &str,
+    call: &Call,
+) -> Result<Option<galamay_protocol::wire::ExtraPreview>, String> {
+    if !galamay_protocol::extras::is_extra_tool(&call.tool) {
+        return Ok(None);
+    }
+    if call.tool == "screen.capture" && !ai_attachments {
+        return Err("A picture is attached to the chat, and attachments are switched off in Galamay's settings, so nothing was offered. The user can switch them on.".to_owned());
+    }
+    extras.prepare(card, &call.tool, &call.args)
+}
+
+/// Runs one call of an extra tool the engine runs (`sys.info`, the
+/// clipboard, the screen): through the node (the switch, approval, the check
+/// against its preview, the journal), then the work, which gives back what
+/// the user was shown. A picture is attached to the chat.
+fn run_extra_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+) -> Outcome {
+    let started = {
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        node.execute_extra(task, req, approvals)
+    };
+    let (outcome, start) = match started {
+        Ok(v) => v,
+        Err(e) => return error_outcome(req, format!("Nothing was run: {e}")),
+    };
+    let Some(start) = start else {
+        return outcome;
+    };
+    let card = ctx.cards.get(index).cloned().unwrap_or_default();
+    // Folders a program is never taken from: every granted folder.
+    let skip: Vec<std::path::PathBuf> = node
+        .scopes()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| std::path::PathBuf::from(s.path))
+        .collect();
+    let out = ctx.extras.run(&card, &start.tool, &start.arguments, &skip);
+    let mut body = out.body;
+    let mut ok = out.ok;
+    if let Some(f) = out.file {
+        match ctx.attach.add(task, &card, f) {
+            Ok(a) => body.push_str(&format!(" It is attached to this message as {}.", a.name)),
+            Err(why) => {
+                ok = false;
+                body.push_str(&format!(" It could not be attached: {why}."));
+            }
+        }
+    }
+    let note = if ok { "answered" } else { body.as_str() };
+    let _ = node.external_ended(task, start.step, ok, note);
+    Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status: if ok { Status::Ok } else { Status::Error },
+        body,
+        step: outcome.step,
+        skipped_after: None,
+    }
 }
 
 /// Runs one call of a connected server's tool: through the node (approval,

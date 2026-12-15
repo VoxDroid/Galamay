@@ -48,6 +48,9 @@ pub enum ShownWhen {
     /// Only while some connected server offers tools (section 6,
     /// "Connected servers").
     ServersOn,
+    /// Only while the user switched this extra tool on (section 6, "Extra
+    /// tools"). The default instruction block lists none of them.
+    Extra(crate::extras::ExtraSwitch),
 }
 
 /// One tool in the registry.
@@ -128,7 +131,7 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
         .filter(|d| match d.shown_when {
             ShownWhen::Always => true,
             ShownWhen::CommandsOn => commands_on,
-            ShownWhen::ServersOn => false,
+            ShownWhen::ServersOn | ShownWhen::Extra(_) => false,
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -137,12 +140,27 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
 /// The tools the instruction block lists, also `tools.list` when
 /// `servers_on`: some connected server offers tools.
 pub fn shown_tools_for(commands_on: bool, servers_on: bool) -> Vec<ToolSpec> {
+    shown_tools_with(
+        commands_on,
+        servers_on,
+        &crate::extras::ExtraTools::default(),
+    )
+}
+
+/// The tools the instruction block lists: [`shown_tools_for`], and the extra
+/// tools whose switch is on in `extras`.
+pub fn shown_tools_with(
+    commands_on: bool,
+    servers_on: bool,
+    extras: &crate::extras::ExtraTools,
+) -> Vec<ToolSpec> {
     builtin_tools()
         .iter()
         .filter(|d| match d.shown_when {
             ShownWhen::Always => true,
             ShownWhen::CommandsOn => commands_on,
             ShownWhen::ServersOn => servers_on,
+            ShownWhen::Extra(s) => extras.on(s),
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -502,6 +520,9 @@ fn make_builtin() -> Vec<ToolDef> {
             d
         },
     ]
+    .into_iter()
+    .chain(crate::extras::tools())
+    .collect()
 }
 
 #[cfg(test)]
@@ -535,7 +556,7 @@ mod tests {
     fn only_content_tools_taint() {
         let tainting: Vec<&str> = builtin_tools()
             .iter()
-            .filter(|d| d.taints)
+            .filter(|d| d.taints && !matches!(d.shown_when, ShownWhen::Extra(_)))
             .map(ToolDef::name)
             .collect();
         assert_eq!(
@@ -564,19 +585,20 @@ mod tests {
             commands,
             ["proc.run", "proc.read", "proc.stop", "proc.list"]
         );
-        assert_eq!(
-            shown_tools(false).len(),
-            builtin_tools().len() - commands.len() - 1
-        );
-        assert_eq!(
-            shown_tools_for(false, true).len(),
-            builtin_tools().len() - commands.len()
-        );
-        assert_eq!(shown_tools(true).len(), builtin_tools().len() - 1);
-        assert_eq!(shown_tools_for(true, true).len(), builtin_tools().len());
+        // The extra tools are listed only while their switch is on.
+        let extras = builtin_tools()
+            .iter()
+            .filter(|d| matches!(d.shown_when, ShownWhen::Extra(_)))
+            .count();
+        let all = builtin_tools().len() - extras;
+        assert_eq!(shown_tools(false).len(), all - commands.len() - 1);
+        assert_eq!(shown_tools_for(false, true).len(), all - commands.len());
+        assert_eq!(shown_tools(true).len(), all - 1);
+        assert_eq!(shown_tools_for(true, true).len(), all);
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
-            let never = ["git.commit", "todo.write", "todo.read"].contains(&d.name());
+            let never = ["git.commit", "todo.write", "todo.read"].contains(&d.name())
+                || matches!(d.shown_when, ShownWhen::Extra(_));
             assert_eq!(
                 d.undoable,
                 d.shown_when != ShownWhen::CommandsOn && !never,

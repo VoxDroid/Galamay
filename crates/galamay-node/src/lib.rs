@@ -32,6 +32,7 @@ mod content;
 mod db;
 mod durable;
 mod error;
+mod extras;
 mod find;
 mod git;
 mod hash;
@@ -44,12 +45,15 @@ mod policy;
 pub use policy::auto_run_place;
 mod recovery;
 mod seen;
+mod sqlite;
 mod text;
 mod tools;
 mod types;
 mod undo;
 
 pub use error::NodeError;
+pub use extras::{ScreenTarget, parse_screen_target, shown_text};
+pub use galamay_protocol::extras::ExtraTools;
 pub use git::{GitOutput, GitRun, GitRunner};
 pub use node::{CheckpointHook, MAX_CALLS, Node, NodeOptions, skipped_outcome};
 pub use seen::{

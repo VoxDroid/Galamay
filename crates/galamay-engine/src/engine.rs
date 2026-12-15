@@ -78,6 +78,7 @@ pub(crate) fn instructions_for(
     scopes: &[Scope],
     home: Option<&Path>,
     servers: &[galamay_protocol::text::ServerCatalogue],
+    extras: &galamay_protocol::extras::ExtraTools,
 ) -> String {
     let folders: Vec<GrantedFolder> = scopes
         .iter()
@@ -95,7 +96,7 @@ pub(crate) fn instructions_for(
         .collect();
     let commands_on = folders.iter().any(|f| f.commands);
     galamay_protocol::text::instruction_block_with(
-        &galamay_protocol::tools::shown_tools_for(commands_on, !servers.is_empty()),
+        &galamay_protocol::tools::shown_tools_with(commands_on, !servers.is_empty(), extras),
         &folders,
         servers,
     )
@@ -151,6 +152,8 @@ impl Engine {
         let open_dir = dir.clone();
         let (node, recovery) = blocking(move || Node::open_with(open_dir, opts)).await??;
         let node = Arc::new(node);
+        let extra_settings = crate::extras::load(&dir);
+        node.set_extra_tools(extra_settings)?;
         let n = node.clone();
         let scopes = blocking(move || n.scopes()).await??;
         let ai_home = cfg
@@ -162,7 +165,12 @@ impl Engine {
         let attach_settings = AttachmentSettings::load(&dir);
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
-        let instructions = instructions_for(&scopes, ai_home.as_deref(), &mcp.catalogue());
+        let instructions = instructions_for(
+            &scopes,
+            ai_home.as_deref(),
+            &mcp.catalogue(),
+            &extra_settings,
+        );
 
         let (pairing, warning) = Pairing::load(&dir);
         let (task_store, task_warnings) = TaskStore::open(&dir);
@@ -213,6 +221,7 @@ impl Engine {
                     crate::todo::Todos::open(&dir),
                 ),
             )
+            .with_extras(crate::extras::ExtraState::new(cfg.extras.clone()))
             .run(),
         );
         // A change in the servers' tools: the node learns the new list, and
@@ -233,8 +242,13 @@ impl Engine {
                     let Ok(Ok(scopes)) = scopes else {
                         continue;
                     };
-                    let instructions =
-                        instructions_for(&scopes, shared.ai_home.as_deref(), &mcp.catalogue());
+                    let extras = node.extra_tools().unwrap_or_default();
+                    let instructions = instructions_for(
+                        &scopes,
+                        shared.ai_home.as_deref(),
+                        &mcp.catalogue(),
+                        &extras,
+                    );
                     let _ = core_tx
                         .send(CoreMsg::Api(Api::ScopesChanged {
                             instructions,
@@ -424,6 +438,7 @@ impl Engine {
             &scopes,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
+            &self.extra_tools(),
         );
         self.core_tx
             .send(CoreMsg::Api(Api::ScopesChanged {
@@ -458,6 +473,7 @@ impl Engine {
             &after,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
+            &self.extra_tools(),
         )
         .chars()
         .count()
@@ -664,6 +680,59 @@ impl Engine {
             .await
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// The "Extra tools" switches (section 6, "Extra tools"): all off until
+    /// the user turns them on.
+    pub fn extra_tools(&self) -> galamay_protocol::extras::ExtraTools {
+        self.node.extra_tools().unwrap_or_default()
+    }
+
+    /// Changes the "Extra tools" switches and keeps them. The node starts
+    /// answering the tools that are on and blocking the others, and the
+    /// instruction block, which lists only the tools that are on, is sent
+    /// again to every chat tab. This is the only way to change them: no
+    /// message from the extension and no control tool can.
+    pub async fn set_extra_tools(
+        &self,
+        settings: galamay_protocol::extras::ExtraTools,
+    ) -> Result<galamay_protocol::extras::ExtraTools, EngineError> {
+        let was = self.extra_tools();
+        crate::extras::save(&self.dir, &settings).map_err(EngineError::Io)?;
+        let n = self.node.clone();
+        blocking(move || n.set_extra_tools(settings)).await??;
+        if was != settings {
+            self.scopes_changed().await?;
+            self.core_tx
+                .send(CoreMsg::Api(Api::ExtraToolsChanged { settings }))
+                .await
+                .map_err(|_| EngineError::Stopped)?;
+        }
+        Ok(settings)
+    }
+
+    /// The windows the user can choose for a `screen.capture` of a window.
+    pub async fn capture_windows(&self) -> Result<Vec<crate::extras::WindowChoice>, EngineError> {
+        self.ask(|reply| Api::ListWindows { reply }).await?
+    }
+
+    /// The user's choice of `window` for the waiting `screen.capture` call
+    /// `call_id` of `task`: its picture is taken now, and the approval is
+    /// offered again with a small copy of exactly that picture.
+    pub async fn choose_window(
+        &self,
+        task: &str,
+        call_id: &str,
+        window: u32,
+    ) -> Result<(), EngineError> {
+        let (task, call_id) = (task.to_owned(), call_id.to_owned());
+        self.ask(|reply| Api::ChooseWindow {
+            task,
+            call_id,
+            window,
+            reply,
+        })
+        .await?
     }
 
     /// The control server's settings: both off until the user turns them on.

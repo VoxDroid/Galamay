@@ -22,6 +22,16 @@ pub(crate) const SUBTREE_LIMIT: usize = 100_000;
 /// A call with every path resolved to its real location, ready to run.
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
+    /// `sqlite.query` or `sqlite.schema` on a database file.
+    Sqlite(crate::extras::SqliteAction),
+    /// An extra tool the engine runs (`sys.info`, the clipboard, the
+    /// screen): `arguments` is what it needs, `note` what the journal keeps
+    /// of it.
+    Extra {
+        tool: String,
+        arguments: Value,
+        note: String,
+    },
     /// A call of a connected server's tool, for the engine to make.
     External {
         server: String,
@@ -198,7 +208,12 @@ struct Checked {
     scope_root: PathBuf,
 }
 
-fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -> PlanResult {
+pub(crate) fn blocked(
+    req: &Request,
+    kind: Option<Kind>,
+    summary: String,
+    reason: String,
+) -> PlanResult {
     PlanResult {
         planned: Planned {
             call_id: req.id.clone(),
@@ -256,7 +271,7 @@ fn refuse_hidden_new_names(c: &Checked) -> Result<(), String> {
     Ok(())
 }
 
-fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect {
+pub(crate) fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect {
     Effect {
         op: op.to_string(),
         from: from.map(display),
@@ -302,7 +317,7 @@ fn kind_of(call: &ToolCall) -> Kind {
 }
 
 /// A short, safe description of a call whose arguments could not be used.
-fn rough_summary(req: &Request) -> String {
+pub(crate) fn rough_summary(req: &Request) -> String {
     let path = match &req.args {
         Value::Object(m) => m
             .get("path")
@@ -425,6 +440,9 @@ impl Inner {
             .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
         {
             return self.plan_external(req, state);
+        }
+        if galamay_protocol::extras::is_extra_tool(&req.tool) {
+            return self.plan_extra(req, tainted);
         }
         let call = match tools::parse_call(&req.tool, &req.args) {
             Ok(c) => c,
@@ -1630,6 +1648,11 @@ impl Inner {
         })
     }
 
+    /// The real location of a path to read (section 7 items 1 to 5).
+    pub(crate) fn check_read_path(&self, input: &str) -> Result<PathBuf, String> {
+        self.check_path(input, false).map(|c| c.res.path)
+    }
+
     /// Section 7 items 1 to 5 for one path argument.
     fn check_path(&self, input: &str, need_write: bool) -> Result<Checked, String> {
         let parsed = paths::parse(input, self.opts.home.as_deref())?;
@@ -2576,9 +2599,12 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         }
         Action::Git(g) => vec![g.shown_path()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
-        Action::Proc | Action::External { .. } | Action::ToolsList { .. } | Action::Help { .. } => {
-            Vec::new()
-        }
+        Action::Sqlite(s) => vec![s.path().to_path_buf()],
+        Action::Proc
+        | Action::Extra { .. }
+        | Action::External { .. }
+        | Action::ToolsList { .. }
+        | Action::Help { .. } => Vec::new(),
     }
 }
 

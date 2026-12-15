@@ -17,6 +17,7 @@
 #![warn(missing_docs)]
 
 pub mod auth;
+pub mod extras;
 pub mod help;
 pub mod parse;
 pub mod text;

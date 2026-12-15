@@ -1,0 +1,976 @@
+//! `sqlite.query` and `sqlite.schema` (section 6, "Extra tools"): read-only
+//! access to a SQLite database file inside a granted folder.
+//!
+//! The file is opened strictly read-only, and every layer below must hold on
+//! its own:
+//!
+//! - the open flags are read-only, with no URI handling and no create, so a
+//!   name that looks like a URI is only a file name;
+//! - `PRAGMA query_only` is on;
+//! - an authorizer allows `SELECT`, reads, recursion and the read-only
+//!   pragmas, and denies everything else: `ATTACH`, writes, DDL,
+//!   transactions, `load_extension` and the functions that touch files;
+//! - the number of attached databases is limited to zero, the size of a
+//!   string or blob to 16 MiB, the length of a statement and the depth of an
+//!   expression to small numbers;
+//! - the schema is not trusted (a view cannot call an unsafe function) and
+//!   the connection is defensive;
+//! - a progress handler stops a query that runs longer than the time limit.
+//!
+//! A database in WAL mode would make SQLite create `-shm` and `-wal` files
+//! next to it, even for a reader. So it is copied (with its `-wal` file, if
+//! there is one) into a private temporary folder in Galamay's data folder,
+//! and the copy is queried; the original and its folder are never written.
+
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::limits::Limit;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags};
+
+use crate::find::{fill_page, join_page, page_room};
+use crate::paths::display;
+use crate::text::{bytes, cut_shown_end, io_text, shown_str, thousands};
+
+/// How long one query may run.
+pub(crate) const QUERY_TIME: Duration = Duration::from_secs(5);
+/// Largest database (with its `-wal` file) that is copied, in bytes.
+pub(crate) const COPY_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest string or blob SQLite handles for a query, in bytes.
+const LENGTH_LIMIT: i32 = 16 * 1024 * 1024;
+/// Longest cell shown, in characters.
+const CELL_CHARS: usize = 200;
+/// The folder, in the data folder, that holds the copies of WAL databases.
+const SNAPSHOT_FOLDER: &str = "sqlite-snapshots";
+/// A copy left by a run that died is removed after this long.
+const SNAPSHOT_MAX_AGE: Duration = Duration::from_secs(3_600);
+/// The header every SQLite file starts with.
+const HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+/// What a query is allowed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QueryLimits {
+    /// How long it may run.
+    pub time: Duration,
+}
+
+impl Default for QueryLimits {
+    fn default() -> Self {
+        Self { time: QUERY_TIME }
+    }
+}
+
+/// Pragmas that only read, whatever argument they are given.
+const READ_PRAGMAS: &[&str] = &[
+    "table_info",
+    "table_xinfo",
+    "table_list",
+    "index_list",
+    "index_info",
+    "index_xinfo",
+    "foreign_key_list",
+    "foreign_key_check",
+    "database_list",
+    "collation_list",
+    "function_list",
+    "module_list",
+    "pragma_list",
+    "compile_options",
+    "integrity_check",
+    "quick_check",
+    "data_version",
+    "freelist_count",
+    "page_count",
+];
+
+/// Pragmas that read when given no value and change something when given
+/// one.
+const READ_ONLY_WITHOUT_VALUE: &[&str] = &[
+    "user_version",
+    "application_id",
+    "schema_version",
+    "page_size",
+    "encoding",
+    "journal_mode",
+    "max_page_count",
+    "auto_vacuum",
+    "cache_size",
+    "foreign_keys",
+    "synchronous",
+    "query_only",
+];
+
+/// Functions that reach outside the database.
+const DENIED_FUNCTIONS: &[&str] = &[
+    "load_extension",
+    "fts3_tokenizer",
+    "readfile",
+    "writefile",
+    "edit",
+];
+
+/// Why the authorizer refused something, if it did.
+type Denied = Arc<Mutex<Option<String>>>;
+
+fn authorize(ctx: &AuthContext<'_>, denied: &Denied) -> Authorization {
+    let refuse = |what: String| {
+        let mut d = denied
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if d.is_none() {
+            *d = Some(what);
+        }
+        Authorization::Deny
+    };
+    match ctx.action {
+        AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => {
+            Authorization::Allow
+        }
+        AuthAction::Function { function_name } => {
+            let name = function_name.to_ascii_lowercase();
+            if DENIED_FUNCTIONS.contains(&name.as_str()) {
+                refuse(format!("the function {function_name}"))
+            } else {
+                Authorization::Allow
+            }
+        }
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value,
+        } => {
+            let name = pragma_name.to_ascii_lowercase();
+            if READ_PRAGMAS.contains(&name.as_str())
+                || (pragma_value.is_none() && READ_ONLY_WITHOUT_VALUE.contains(&name.as_str()))
+            {
+                Authorization::Allow
+            } else {
+                refuse(format!("PRAGMA {pragma_name}"))
+            }
+        }
+        AuthAction::Attach { .. } => refuse("ATTACH".into()),
+        AuthAction::Detach { .. } => refuse("DETACH".into()),
+        AuthAction::Insert { .. } => refuse("INSERT".into()),
+        AuthAction::Update { .. } => refuse("UPDATE".into()),
+        AuthAction::Delete { .. } => refuse("DELETE".into()),
+        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } => {
+            refuse("a transaction".into())
+        }
+        _ => refuse("a statement that changes the database".into()),
+    }
+}
+
+/// A private folder holding the copy of a WAL database, removed when it is
+/// dropped.
+struct Snapshot {
+    dir: PathBuf,
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+static SNAPSHOT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// An open database and what keeps it alive.
+struct Opened {
+    conn: Connection,
+    /// What the answer must say about how the file was opened.
+    note: Option<String>,
+    _snapshot: Option<Snapshot>,
+    denied: Denied,
+    timed_out: Arc<AtomicBool>,
+}
+
+fn remove_old_snapshots(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age > SNAPSHOT_MAX_AGE);
+        if old {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Reads the first 100 bytes and says whether the file is a SQLite database
+/// and whether it is in WAL mode.
+fn header_of(path: &Path) -> Result<bool, String> {
+    let shown = display(path);
+    let meta =
+        fs::metadata(path).map_err(|e| format!("Could not read {shown}: {}.", io_text(&e)))?;
+    if !meta.is_file() {
+        return Err(format!("{shown} is not a file."));
+    }
+    let mut head = [0u8; 100];
+    let mut f =
+        fs::File::open(path).map_err(|e| format!("Could not read {shown}: {}.", io_text(&e)))?;
+    let n = f
+        .read(&mut head)
+        .map_err(|e| format!("Could not read {shown}: {}.", io_text(&e)))?;
+    if n < 100 || &head[..16] != HEADER {
+        return Err(format!("{shown} is not a SQLite database."));
+    }
+    // Bytes 18 and 19 are the file format versions: 2 means WAL.
+    Ok(head[18] == 2 || head[19] == 2)
+}
+
+fn copy_snapshot(data_dir: &Path, path: &Path) -> Result<(Snapshot, PathBuf), String> {
+    let shown = display(path);
+    let root = data_dir.join(SNAPSHOT_FOLDER);
+    fs::create_dir_all(&root).map_err(|e| {
+        format!(
+            "Galamay could not make a folder for the copy: {}.",
+            io_text(&e)
+        )
+    })?;
+    remove_old_snapshots(&root);
+    let wal = {
+        let mut s = path.as_os_str().to_owned();
+        s.push("-wal");
+        PathBuf::from(s)
+    };
+    let main_len = fs::metadata(path).map_or(0, |m| m.len());
+    let wal_len = fs::metadata(&wal).map_or(0, |m| m.len());
+    if main_len.saturating_add(wal_len) > COPY_MAX_BYTES {
+        return Err(format!(
+            "{shown} is in WAL mode, so Galamay would copy it ({}) to read it without writing next to it, and that is more than the {} it copies.",
+            bytes(main_len.saturating_add(wal_len)),
+            bytes(COPY_MAX_BYTES)
+        ));
+    }
+    let id = SNAPSHOT_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = root.join(format!("{}-{nanos}-{id}", std::process::id()));
+    fs::create_dir(&dir).map_err(|e| {
+        format!(
+            "Galamay could not make a folder for the copy: {}.",
+            io_text(&e)
+        )
+    })?;
+    let snapshot = Snapshot { dir: dir.clone() };
+    let copy = dir.join("db.sqlite");
+    fs::copy(path, &copy)
+        .map_err(|e| format!("Could not copy {shown} to read it: {}.", io_text(&e)))?;
+    if wal_len > 0 {
+        fs::copy(&wal, dir.join("db.sqlite-wal"))
+            .map_err(|e| format!("Could not copy the -wal file of {shown}: {}.", io_text(&e)))?;
+    }
+    Ok((snapshot, copy))
+}
+
+fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, String> {
+    let shown = display(path);
+    let wal = header_of(path)?;
+    let (snapshot, file, note) = if wal {
+        let (s, copy) = copy_snapshot(data_dir, path)?;
+        (
+            Some(s),
+            copy,
+            Some("The database is in WAL mode, so Galamay read a temporary copy of it with its -wal file; the original was not touched.".to_owned()),
+        )
+    } else {
+        (None, path.to_path_buf(), None)
+    };
+    // Read-only, no URI handling, no create. The copy of a WAL database is
+    // opened read-only too; SQLite makes its -shm file in the private folder.
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(&file, flags)
+        .map_err(|e| format!("Could not open {shown}: {}.", sqlite_words(&e)))?;
+    let setup = |r: rusqlite::Result<()>| {
+        r.map_err(|e| {
+            format!(
+                "Could not set up the read-only connection: {}.",
+                sqlite_words(&e)
+            )
+        })
+    };
+    setup(conn.busy_timeout(Duration::from_millis(500)))?;
+    for (limit, value) in [
+        (Limit::SQLITE_LIMIT_LENGTH, LENGTH_LIMIT),
+        (Limit::SQLITE_LIMIT_SQL_LENGTH, 20_000),
+        (Limit::SQLITE_LIMIT_ATTACHED, 0),
+        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 100),
+        (Limit::SQLITE_LIMIT_COMPOUND_SELECT, 50),
+        (Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 1_000),
+        (Limit::SQLITE_LIMIT_FUNCTION_ARG, 32),
+    ] {
+        setup(conn.set_limit(limit, value).map(|_| ()))?;
+    }
+    use rusqlite::config::DbConfig::{
+        SQLITE_DBCONFIG_DEFENSIVE, SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER,
+        SQLITE_DBCONFIG_ENABLE_TRIGGER, SQLITE_DBCONFIG_TRUSTED_SCHEMA,
+    };
+    for (cfg, on) in [
+        (SQLITE_DBCONFIG_DEFENSIVE, true),
+        (SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+        (SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
+        (SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER, false),
+    ] {
+        setup(conn.set_db_config(cfg, on).map(|_| ()))?;
+    }
+    // The pragma first: the authorizer refuses pragmas that are not reads.
+    setup(conn.pragma_update(None, "query_only", true))?;
+    let denied: Denied = Arc::new(Mutex::new(None));
+    let d = denied.clone();
+    setup(conn.authorizer(Some(move |ctx: AuthContext<'_>| authorize(&ctx, &d))))?;
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let t = timed_out.clone();
+    let deadline = Instant::now() + limits.time;
+    setup(conn.progress_handler(
+        1_000,
+        Some(move || {
+            let over = Instant::now() >= deadline;
+            if over {
+                t.store(true, Ordering::SeqCst);
+            }
+            over
+        }),
+    ))?;
+    Ok(Opened {
+        conn,
+        note,
+        _snapshot: snapshot,
+        denied,
+        timed_out,
+    })
+}
+
+/// SQLite's own message, in plain text.
+fn sqlite_words(e: &rusqlite::Error) -> String {
+    let text = match e {
+        rusqlite::Error::SqliteFailure(_, Some(m)) => m.clone(),
+        rusqlite::Error::SqliteFailure(c, None) => c.to_string(),
+        other => other.to_string(),
+    };
+    cut_shown_end(&shown_str(&text), 300).0
+}
+
+fn explain(o: &Opened, e: &rusqlite::Error, limits: QueryLimits) -> String {
+    if o.timed_out.load(Ordering::SeqCst) {
+        return format!(
+            "The query ran longer than {} seconds and was stopped.",
+            limits.time.as_secs().max(1)
+        );
+    }
+    let denied = o
+        .denied
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(what) = denied {
+        return format!(
+            "{what} is not allowed. Galamay runs one read-only query: SELECT, WITH, or a PRAGMA that only reads. Nothing was changed."
+        );
+    }
+    format!("SQLite said: {}.", sqlite_words(e))
+}
+
+fn cell(v: ValueRef<'_>) -> String {
+    match v {
+        ValueRef::Null => "NULL".to_owned(),
+        ValueRef::Integer(i) => i.to_string(),
+        ValueRef::Real(f) => f.to_string(),
+        ValueRef::Text(t) => {
+            let text = String::from_utf8_lossy(t);
+            let head: String = text.chars().take(CELL_CHARS + 1).collect();
+            let (shown, cut) = cut_shown_end(&shown_str(&head), CELL_CHARS);
+            if cut || text.chars().count() > CELL_CHARS {
+                format!(
+                    "{}… ({} characters)",
+                    shown.trim_end_matches('…'),
+                    thousands(text.chars().count() as u64)
+                )
+            } else {
+                shown
+            }
+        }
+        ValueRef::Blob(b) => {
+            let first: String = b.iter().take(8).map(|x| format!("{x:02x}")).collect();
+            format!("<blob {}: {first}>", bytes(b.len() as u64))
+        }
+    }
+}
+
+/// `sqlite.query`: one read-only statement, a page of rows from `offset`.
+pub(crate) fn query(
+    data_dir: &Path,
+    path: &Path,
+    sql: &str,
+    offset: u64,
+    rows: u64,
+    limits: QueryLimits,
+) -> Result<String, String> {
+    let shown = display(path);
+    let o = open(data_dir, path, limits)?;
+    let mut stmt = match o.conn.prepare(sql) {
+        Ok(s) => s,
+        Err(rusqlite::Error::MultipleStatement) => {
+            return Err("Give one statement only. Nothing was run.".into());
+        }
+        Err(e) => return Err(explain(&o, &e, limits)),
+    };
+    if !stmt.readonly() {
+        return Err(
+            "That statement is not read-only. Galamay runs SELECT, WITH, or a PRAGMA that only reads. Nothing was changed."
+                .into(),
+        );
+    }
+    let names: Vec<String> = stmt
+        .column_names()
+        .iter()
+        .map(|n| cut_shown_end(&shown_str(n), 80).0)
+        .collect();
+    let width = names.len();
+    let mut result = stmt.query([]).map_err(|e| explain(&o, &e, limits))?;
+    let mut skipped = 0u64;
+    let mut lines: Vec<String> = Vec::new();
+    let mut more = false;
+    loop {
+        let row = match result.next() {
+            Ok(Some(r)) => r,
+            Ok(None) => break,
+            Err(e) => return Err(explain(&o, &e, limits)),
+        };
+        if skipped < offset {
+            skipped += 1;
+            continue;
+        }
+        if lines.len() as u64 >= rows {
+            more = true;
+            break;
+        }
+        let mut parts = Vec::with_capacity(width);
+        for i in 0..width {
+            match row.get_ref(i) {
+                Ok(v) => parts.push(cell(v)),
+                Err(e) => return Err(explain(&o, &e, limits)),
+            }
+        }
+        lines.push(format!(
+            "{}| {}",
+            thousands(offset + lines.len() as u64 + 1),
+            parts.join(" | ")
+        ));
+    }
+    drop(result);
+    if width == 0 {
+        let mut out = format!("{shown}: the statement ran and returns no columns.");
+        if let Some(n) = &o.note {
+            out.push('\n');
+            out.push_str(n);
+        }
+        return Ok(out);
+    }
+    if lines.is_empty() {
+        let mut out = if offset > 0 && skipped < offset {
+            format!(
+                "{shown}: offset {offset} is past the end: the query returns {} rows.",
+                thousands(skipped)
+            )
+        } else {
+            format!(
+                "{shown}: the query returned no rows. Columns: {}.",
+                names.join(", ")
+            )
+        };
+        if let Some(n) = &o.note {
+            out.push('\n');
+            out.push_str(n);
+        }
+        return Ok(out);
+    }
+    let notes: Vec<String> = o.note.iter().cloned().collect();
+    let head_for = |count: u64, at: u64| {
+        format!(
+            "{shown}: columns {}. This page shows {} rows, from row {}. Each row is its number, then | and its cells.",
+            names.join(", "),
+            thousands(count),
+            thousands(at + 1)
+        )
+    };
+    let tail_for = |next: u64| {
+        format!(
+            "There are more rows: call sqlite.query again with the same sql and \"offset\": {next} to see the next ones."
+        )
+    };
+    let big = offset.saturating_add(rows).saturating_add(1);
+    let room = page_room(&head_for(big, big), &tail_for(big), &notes);
+    let (page, n) = fill_page(&lines, room);
+    let next = offset + n as u64;
+    let tail = (more || n < lines.len()).then(|| tail_for(next));
+    Ok(join_page(
+        &head_for(n as u64, offset),
+        &page,
+        &notes,
+        tail.as_deref(),
+    ))
+}
+
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// `sqlite.schema`: the tables and views with their columns and indexes.
+pub(crate) fn schema(
+    data_dir: &Path,
+    path: &Path,
+    table: Option<&str>,
+    limits: QueryLimits,
+) -> Result<String, String> {
+    let shown = display(path);
+    let o = open(data_dir, path, limits)?;
+    let fail = |e: rusqlite::Error| explain(&o, &e, limits);
+    let mut objects: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = o
+            .conn
+            .prepare(
+                "SELECT name, type FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+            )
+            .map_err(fail)?;
+        let mut rs = stmt.query([]).map_err(fail)?;
+        while let Some(r) = rs.next().map_err(fail)? {
+            let name: String = r.get(0).map_err(fail)?;
+            let kind: String = r.get(1).map_err(fail)?;
+            if table.is_none_or(|t| t == name) {
+                objects.push((name, kind));
+            }
+        }
+    }
+    if let Some(t) = table {
+        if objects.is_empty() {
+            return Err(format!(
+                "{shown} has no table or view named {}.",
+                cut_shown_end(&shown_str(t), 100).0
+            ));
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for (name, kind) in &objects {
+        let mut cols: Vec<String> = Vec::new();
+        {
+            let mut stmt = o
+                .conn
+                .prepare(&format!("PRAGMA table_info({})", quote_ident(name)))
+                .map_err(fail)?;
+            let mut rs = stmt.query([]).map_err(fail)?;
+            while let Some(r) = rs.next().map_err(fail)? {
+                let cname: String = r.get(1).map_err(fail)?;
+                let ctype: String = r.get(2).map_err(fail)?;
+                let notnull: i64 = r.get(3).map_err(fail)?;
+                let pk: i64 = r.get(5).map_err(fail)?;
+                let mut c = format!(
+                    "  {} {}",
+                    cut_shown_end(&shown_str(&cname), 80).0,
+                    if ctype.is_empty() {
+                        "(no type)".to_owned()
+                    } else {
+                        cut_shown_end(&shown_str(&ctype), 40).0
+                    }
+                );
+                if pk > 0 {
+                    c.push_str(" primary key");
+                }
+                if notnull != 0 {
+                    c.push_str(" not null");
+                }
+                cols.push(c);
+            }
+        }
+        lines.push(format!(
+            "{} {} ({} columns)",
+            kind,
+            cut_shown_end(&shown_str(name), 120).0,
+            cols.len()
+        ));
+        lines.extend(cols);
+        if kind == "table" {
+            let mut idx: Vec<(String, bool)> = Vec::new();
+            {
+                let mut stmt = o
+                    .conn
+                    .prepare(&format!("PRAGMA index_list({})", quote_ident(name)))
+                    .map_err(fail)?;
+                let mut rs = stmt.query([]).map_err(fail)?;
+                while let Some(r) = rs.next().map_err(fail)? {
+                    let iname: String = r.get(1).map_err(fail)?;
+                    let unique: i64 = r.get(2).map_err(fail)?;
+                    idx.push((iname, unique != 0));
+                }
+            }
+            for (iname, unique) in idx {
+                let mut cols: Vec<String> = Vec::new();
+                let mut stmt = o
+                    .conn
+                    .prepare(&format!("PRAGMA index_info({})", quote_ident(&iname)))
+                    .map_err(fail)?;
+                let mut rs = stmt.query([]).map_err(fail)?;
+                while let Some(r) = rs.next().map_err(fail)? {
+                    let c: Option<String> = r.get(2).map_err(fail)?;
+                    cols.push(c.map_or_else(|| "(expression)".to_owned(), |c| shown_str(&c)));
+                }
+                lines.push(format!(
+                    "  index {}{} on ({})",
+                    cut_shown_end(&shown_str(&iname), 120).0,
+                    if unique { " (unique)" } else { "" },
+                    cols.join(", ")
+                ));
+            }
+        }
+    }
+    let notes: Vec<String> = o.note.iter().cloned().collect();
+    let tables = objects.iter().filter(|(_, k)| k == "table").count();
+    let views = objects.len() - tables;
+    let head = format!(
+        "{shown}: {} tables and {} views.",
+        thousands(tables as u64),
+        thousands(views as u64)
+    );
+    let tail = "The list is cut here. Ask for one table with the argument table.";
+    let room = page_room(&head, tail, &notes);
+    let (page, n) = fill_page(&lines, room);
+    Ok(join_page(
+        &head,
+        &page,
+        &notes,
+        (n < lines.len()).then_some(tail),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make(dir: &Path, wal: bool) -> PathBuf {
+        let p = dir.join("t.db");
+        let c = Connection::open(&p).unwrap();
+        if wal {
+            c.pragma_update(None, "journal_mode", "WAL").unwrap();
+        }
+        c.execute_batch(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, bio TEXT);
+             CREATE INDEX users_name ON users(name);
+             CREATE VIEW names AS SELECT name FROM users;
+             INSERT INTO users(name, bio) VALUES ('row-a', 'x'), ('row-b', NULL), ('row-c', 'y');",
+        )
+        .unwrap();
+        if wal {
+            // Keep the connection's WAL: leak it so the -wal file stays.
+            std::mem::forget(c);
+        }
+        p
+    }
+
+    fn q(data: &Path, p: &Path, sql: &str) -> Result<String, String> {
+        query(data, p, sql, 0, 50, QueryLimits::default())
+    }
+
+    #[test]
+    fn a_select_returns_rows_and_the_file_is_not_changed() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = make(d.path(), false);
+        let before = fs::read(&p).unwrap();
+        let out = q(
+            data.path(),
+            &p,
+            "SELECT id, name, bio FROM users ORDER BY id",
+        )
+        .unwrap();
+        assert!(out.contains("columns id, name, bio"), "{out}");
+        assert!(out.contains("1| 1 | row-a | x"), "{out}");
+        assert!(out.contains("2| 2 | row-b | NULL"), "{out}");
+        assert_eq!(fs::read(&p).unwrap(), before);
+        let names: Vec<String> = fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["t.db"], "no file was made next to the database");
+    }
+
+    #[test]
+    fn writes_ddl_attach_and_pragma_changes_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = make(d.path(), false);
+        let other = d.path().join("other.db");
+        for sql in [
+            "INSERT INTO users(name) VALUES ('z')",
+            "UPDATE users SET name='z'",
+            "DELETE FROM users",
+            "DROP TABLE users",
+            "CREATE TABLE t2(x)",
+            "ALTER TABLE users ADD COLUMN z",
+            "PRAGMA user_version = 5",
+            "PRAGMA journal_mode = WAL",
+            "PRAGMA writable_schema = 1",
+            "BEGIN",
+            "VACUUM",
+            "REINDEX",
+            "SELECT load_extension('x')",
+            &format!(
+                "ATTACH DATABASE '{}' AS o",
+                other.to_string_lossy().replace('\\', "/")
+            ),
+        ] {
+            let r = q(data.path(), &p, sql);
+            assert!(r.is_err(), "{sql}: {r:?}");
+        }
+        assert!(!other.exists(), "ATTACH made no file");
+        let n = q(data.path(), &p, "SELECT count(*) FROM users").unwrap();
+        assert!(n.contains("1| 3"), "{n}");
+    }
+
+    #[test]
+    fn two_statements_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = make(d.path(), false);
+        let e = q(data.path(), &p, "SELECT 1; DROP TABLE users").unwrap_err();
+        assert!(
+            e.contains("one statement") || e.contains("not allowed"),
+            "{e}"
+        );
+        let e = q(data.path(), &p, "SELECT 1; SELECT 2").unwrap_err();
+        assert!(e.contains("one statement"), "{e}");
+        assert!(q(data.path(), &p, "SELECT count(*) FROM users").is_ok());
+    }
+
+    #[test]
+    fn a_query_that_never_ends_is_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = make(d.path(), false);
+        let t = Instant::now();
+        let r = query(
+            data.path(),
+            &p,
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c",
+            0,
+            50,
+            QueryLimits {
+                time: Duration::from_millis(300),
+            },
+        );
+        let e = r.unwrap_err();
+        assert!(e.contains("was stopped"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_huge_blob_is_refused_and_a_small_one_is_shown_by_size() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("b.db");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE b(id INTEGER, data BLOB)")
+            .unwrap();
+        c.execute("INSERT INTO b VALUES (1, zeroblob(20000000))", [])
+            .unwrap();
+        c.execute("INSERT INTO b VALUES (2, x'0102030405')", [])
+            .unwrap();
+        drop(c);
+        let e = q(data.path(), &p, "SELECT data FROM b WHERE id = 1").unwrap_err();
+        assert!(e.to_lowercase().contains("too big"), "{e}");
+        let ok = q(data.path(), &p, "SELECT data FROM b WHERE id = 2").unwrap();
+        assert!(ok.contains("<blob 5 bytes: 0102030405>"), "{ok}");
+    }
+
+    #[test]
+    fn long_text_is_cut_and_control_characters_are_escaped() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.db");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE c(v TEXT)").unwrap();
+        c.execute("INSERT INTO c VALUES (?1)", [&"a".repeat(5_000)])
+            .unwrap();
+        c.execute("INSERT INTO c VALUES (?1)", ["x\u{202E}y\nz"])
+            .unwrap();
+        drop(c);
+        let out = q(data.path(), &p, "SELECT v FROM c").unwrap();
+        assert!(out.contains("(5,000 characters)"), "{out}");
+        assert!(out.chars().count() < 1_000, "{}", out.chars().count());
+        assert!(out.contains("x\\u{202E}y\\u{A}z"), "{out}");
+    }
+
+    #[test]
+    fn rows_are_paged_with_the_offset_to_ask_for() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("p.db");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE n(i INTEGER); WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM s WHERE x < 120) INSERT INTO n SELECT x FROM s;",
+        )
+        .unwrap();
+        drop(c);
+        let first = query(
+            data.path(),
+            &p,
+            "SELECT i FROM n ORDER BY i",
+            0,
+            50,
+            QueryLimits::default(),
+        )
+        .unwrap();
+        assert!(first.contains("1| 1\n"), "{first}");
+        assert!(first.contains("50| 50"), "{first}");
+        assert!(first.contains("\"offset\": 50"), "{first}");
+        let last = query(
+            data.path(),
+            &p,
+            "SELECT i FROM n ORDER BY i",
+            100,
+            50,
+            QueryLimits::default(),
+        )
+        .unwrap();
+        assert!(last.contains("120| 120"), "{last}");
+        assert!(!last.contains("There are more"), "{last}");
+        let past = query(
+            data.path(),
+            &p,
+            "SELECT i FROM n",
+            500,
+            50,
+            QueryLimits::default(),
+        )
+        .unwrap();
+        assert!(past.contains("past the end"), "{past}");
+    }
+
+    #[test]
+    fn a_wide_result_is_cut_after_a_whole_row_and_says_where_to_go_on() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("w.db");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE w(a TEXT)").unwrap();
+        for _ in 0..100 {
+            c.execute("INSERT INTO w VALUES (?1)", [&"z".repeat(190)])
+                .unwrap();
+        }
+        drop(c);
+        let out = query(
+            data.path(),
+            &p,
+            "SELECT a FROM w",
+            0,
+            100,
+            QueryLimits::default(),
+        )
+        .unwrap();
+        assert!(
+            out.chars().count() <= crate::tools::RESULT_BODY_CHARS,
+            "{}",
+            out.chars().count()
+        );
+        assert!(
+            out.contains("There are more rows"),
+            "{}",
+            &out[out.len() - 200..]
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_database_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.db");
+        fs::write(&p, "just text, not a database at all, padded to be longer than one hundred bytes of header size .........").unwrap();
+        let e = q(data.path(), &p, "SELECT 1").unwrap_err();
+        assert!(e.contains("not a SQLite database"), "{e}");
+        let tiny = d.path().join("tiny.db");
+        fs::write(&tiny, "x").unwrap();
+        assert!(
+            q(data.path(), &tiny, "SELECT 1")
+                .unwrap_err()
+                .contains("not a SQLite")
+        );
+    }
+
+    #[test]
+    fn a_wal_database_is_read_from_a_copy_and_nothing_appears_next_to_it() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = make(d.path(), true);
+        let listing = |dir: &Path| {
+            let mut v: Vec<(String, u64)> = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        e.metadata().unwrap().len(),
+                    )
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let before = listing(d.path());
+        assert!(before.iter().any(|(n, _)| n == "t.db-wal"), "{before:?}");
+        let out = q(data.path(), &p, "SELECT name FROM users ORDER BY id").unwrap();
+        assert!(
+            out.contains("1| row-a"),
+            "rows still in the -wal file are seen: {out}"
+        );
+        assert!(out.contains("WAL mode"), "{out}");
+        assert_eq!(
+            listing(d.path()),
+            before,
+            "the original folder is unchanged"
+        );
+        let left: Vec<_> = fs::read_dir(data.path().join(SNAPSHOT_FOLDER))
+            .unwrap()
+            .collect();
+        assert!(left.is_empty(), "the copy is removed");
+    }
+
+    #[test]
+    fn schema_lists_tables_columns_indexes_and_views() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = make(d.path(), false);
+        let out = schema(data.path(), &p, None, QueryLimits::default()).unwrap();
+        assert!(
+            out.contains("1 tables and 1 views") || out.contains("1 tables and 1 views."),
+            "{out}"
+        );
+        assert!(out.contains("table users (3 columns)"), "{out}");
+        assert!(out.contains("id INTEGER primary key"), "{out}");
+        assert!(out.contains("name TEXT not null"), "{out}");
+        assert!(out.contains("index users_name on (name)"), "{out}");
+        assert!(out.contains("view names"), "{out}");
+        let one = schema(data.path(), &p, Some("users"), QueryLimits::default()).unwrap();
+        assert!(!one.contains("view names"), "{one}");
+        assert!(schema(data.path(), &p, Some("nope"), QueryLimits::default()).is_err());
+    }
+
+    #[test]
+    fn a_pragma_that_only_reads_is_allowed() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = make(d.path(), false);
+        let out = q(data.path(), &p, "PRAGMA table_info(users)").unwrap();
+        assert!(out.contains("name"), "{out}");
+        assert!(q(data.path(), &p, "PRAGMA user_version").is_ok());
+    }
+}

@@ -32,6 +32,7 @@ mod core;
 mod engine;
 mod error;
 mod events;
+mod extras;
 mod frames;
 mod gitrun;
 pub mod link;
@@ -67,6 +68,11 @@ pub use core::{
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
 pub use events::{EngineEvent, ModeSource, PairingClosedCause};
+pub use extras::{
+    Clipboard, DiskFact, EXTRA_TOOLS_FILE, ExtraBackends, RawImage, ScreenSource, SystemFacts,
+    SystemSource, WindowChoice,
+};
+pub use galamay_protocol::extras::ExtraTools;
 pub use mcp::config::{MCP_SERVERS_FILE, McpConfig, ServerConfig, ToolSetting, Transport};
 pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
