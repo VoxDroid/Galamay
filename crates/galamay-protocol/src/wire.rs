@@ -274,6 +274,9 @@ pub const MAX_COMMAND_ARGS: usize = 100;
 /// together are at most this long too.
 pub const MAX_COMMAND_LINE_CHARS: usize = 8_191;
 
+/// Longest `command.class_why` of a call preview, in characters.
+pub const MAX_COMMAND_CLASS_WHY_CHARS: usize = 100;
+
 /// Longest server name (section 6, "Connected servers").
 pub const MAX_SERVER_NAME_CHARS: usize = 24;
 /// Longest server tool name in an `external` preview.
@@ -430,6 +433,42 @@ pub enum AtLimit {
     Stop,
 }
 
+/// How risky a command is, by what it runs (section 6, "Commands"). The
+/// order is the order of risk: a command line that chains several commands
+/// takes the highest class among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandClass {
+    /// Only reads, lists, prints or says its version or status.
+    Safe,
+    /// Changes something, or Galamay does not know the program. Also what
+    /// a command line is that Galamay could not read with confidence.
+    Caution,
+    /// Can destroy data, change the system or give away secrets, or runs
+    /// text it cannot show.
+    Dangerous,
+}
+
+impl CommandClass {
+    /// The class as it appears on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::Caution => "caution",
+            Self::Dangerous => "dangerous",
+        }
+    }
+
+    /// The class for people: "Safe", "Caution", "Dangerous".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Safe => "Safe",
+            Self::Caution => "Caution",
+            Self::Dangerous => "Dangerous",
+        }
+    }
+}
+
 /// The command a `run` call preview runs (section 3, `CallPreview`,
 /// `command`). Texts are escaped as section 7 item 11 says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +488,13 @@ pub struct CommandPreview {
     /// When it is stopped at the latest, in seconds after it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_secs: Option<u64>,
+    /// How risky the command is, by the program and its arguments. Absent
+    /// from an engine that does not classify commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<CommandClass>,
+    /// What made it that class, in a few plain words; only with `class`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_why: Option<String>,
 }
 
 /// The call an `external` call preview makes (section 3, `CallPreview`,
@@ -1315,6 +1361,12 @@ impl CallPreview {
                 return Err(format!(
                     "the arguments of a command have more than {MAX_COMMAND_LINE_CHARS} characters together"
                 ));
+            }
+            if c.class_why.is_some() && c.class.is_none() {
+                return Err("a command has `class_why` only together with `class`".into());
+            }
+            if let Some(why) = &c.class_why {
+                within("a command `class_why`", why, MAX_COMMAND_CLASS_WHY_CHARS)?;
             }
         }
         if let Some(c) = &self.content {

@@ -527,3 +527,427 @@ async fn a_token_in_a_commands_output_and_command_line_is_masked_on_both_paths()
     assert!(out.lines.iter().any(|l| l.contains(secret)), "{out:?}");
     env.stop().await;
 }
+
+/// A background command that prints `started`, then waits a minute.
+fn long_run(env: &Env, id: &str) -> serde_json::Value {
+    run(
+        env,
+        id,
+        json!({
+            "program": "cmd",
+            "args": ["/c", "echo started& ping -n 60 127.0.0.1 >nul"],
+            "background": true,
+            "wait_secs": 10,
+            "until": "started"
+        }),
+    )
+}
+
+#[tokio::test]
+async fn the_ai_restarts_a_background_process_as_the_same_process_with_its_log() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let st = c.step(1, 1, json!([long_run(&env, "r")])).await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "r"), "ok");
+    let before = env.engine().processes().await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(before[0].running && before[0].can_restart && before[0].restarts == 0);
+    let first_pid = before[0].pid.unwrap();
+    let log = before[0].log.clone().unwrap();
+
+    let st = c
+        .step(
+            1,
+            2,
+            json!([{"id": "x", "tool": "proc.restart", "args": {"id": "p1"}}]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "x"), "ok", "{text}");
+    assert!(result_of(text, "x").contains("process: p1"), "{text}");
+    // The same process: the same id, one entry, a new pid, the same log.
+    let after = env.engine().processes().await.unwrap();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].id, "p1");
+    assert!(after[0].running, "{:?}", after[0]);
+    assert_eq!(after[0].restarts, 1);
+    assert_ne!(after[0].pid.unwrap(), first_pid);
+    assert_eq!(after[0].log.as_deref(), Some(log.as_str()));
+    // The output goes on: the first run's line, the line that says it
+    // started again, and the second run's line.
+    let st = c
+        .step(
+            1,
+            3,
+            json!([{"id": "t", "tool": "proc.read", "args": {"id": "p1", "tail": 10}}]),
+        )
+        .await;
+    let body = result_of(st["text"].as_str().unwrap(), "t");
+    let started = body.matches("| started").count();
+    assert_eq!(started, 2, "{body}");
+    let at = body.find("restarted at").expect("a restarted line");
+    assert!(body[..at].contains("| started"), "{body}");
+    assert!(body[at..].contains("| started"), "{body}");
+    // The log file holds the same, with how the first run ended before it.
+    let file = std::fs::read_to_string(&log).unwrap();
+    let ended = file.find("# ended: stopped by you").expect("the first end");
+    let again = file.find("restarted at").expect("the restart line");
+    assert!(ended < again, "{file}");
+    assert!(file[again..].contains("| started"), "{file}");
+    let st = c
+        .step(
+            1,
+            4,
+            json!([{"id": "s", "tool": "proc.stop", "args": {"id": "p1"}}]),
+        )
+        .await;
+    assert!(result_of(st["text"].as_str().unwrap(), "s").contains("stopped by you"));
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_restart_asks_as_a_command_does_and_says_what_it_restarts() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    c.step(1, 1, json!([long_run(&env, "r")])).await;
+    env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
+    let before = env.engine().processes().await.unwrap()[0].pid.unwrap();
+    c.calls(
+        1,
+        2,
+        json!([{"id": "x", "tool": "proc.restart", "args": {"id": "p1"}}]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let call = &ap["calls"][0];
+    assert_eq!(call["tool"], "proc.restart", "{ap}");
+    assert_eq!(call["risk"], "run");
+    assert!(
+        call["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Restart p1: "),
+        "{call}"
+    );
+    assert!(call["command"]["line"].as_str().unwrap().contains("ping"));
+    // Nothing was stopped while it waits for an answer.
+    let now = env.engine().processes().await.unwrap();
+    assert!(now[0].running && now[0].pid.unwrap() == before);
+    let task = ap["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["x"], false, "once").await;
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "x"), "denied");
+    c.deliver(&st).await;
+    let now = env.engine().processes().await.unwrap();
+    assert!(now[0].running && now[0].pid.unwrap() == before && now[0].restarts == 0);
+    env.engine().stop_process("p1").await.unwrap();
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_process_that_cannot_be_restarted_is_blocked_with_the_reason() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    // A command that ran in the foreground and ended.
+    let st = c
+        .step(
+            1,
+            1,
+            json!([run(
+                &env,
+                "f",
+                json!({"program": "cmd", "args": ["/c", "echo hi"]})
+            )]),
+        )
+        .await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "f"), "ok");
+    c.step(1, 2, json!([long_run(&env, "r")])).await;
+    // A change that is blocked skips the changes after it, so one by one.
+    let blocked = [
+        ("a", json!({"id": "p1"}), "did not run in the background"),
+        ("b", json!({"id": "p9"}), "No process p9"),
+        ("c", json!({"id": "not-an-id"}), "not a process id"),
+        ("d", json!({}), "id"),
+    ];
+    for (turn, (id, args, why)) in (3u64..).zip(blocked) {
+        let st = c
+            .step(
+                1,
+                turn,
+                json!([{"id": id, "tool": "proc.restart", "args": args}]),
+            )
+            .await;
+        let text = st["text"].as_str().unwrap();
+        assert_eq!(status_of(text, id), "blocked", "{text}");
+        assert!(result_of(text, id).contains(why), "{text}");
+    }
+    // Another chat cannot restart a process of this one.
+    c.chat_ready(2).await;
+    let st = c
+        .step(
+            2,
+            1,
+            json!([{"id": "x", "tool": "proc.restart", "args": {"id": "p2"}}]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "x"), "blocked", "{text}");
+    assert!(
+        result_of(text, "x").contains("not a process of this chat"),
+        "{text}"
+    );
+    let list = env.engine().processes().await.unwrap();
+    assert!(list.iter().find(|p| p.id == "p2").unwrap().running);
+    env.engine().stop_process("p2").await.unwrap();
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_user_restarts_a_process_from_the_app_and_a_process_that_ended_too() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    c.step(1, 1, json!([long_run(&env, "r")])).await;
+    let first = env.engine().processes().await.unwrap()[0].pid.unwrap();
+    env.engine().restart_process("p1").await.unwrap();
+    let list = env.engine().processes().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].running);
+    assert_eq!(list[0].restarts, 1);
+    assert_ne!(list[0].pid.unwrap(), first);
+    // It was stopped by the user's click, and its journal row says so.
+    env.engine().stop_process("p1").await.unwrap();
+    for _ in 0..50 {
+        if !env.engine().processes().await.unwrap()[0].running {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let list = env.engine().processes().await.unwrap();
+    assert!(!list[0].running);
+    // A process that ended can be started again too.
+    env.engine().restart_process("p1").await.unwrap();
+    let list = env.engine().processes().await.unwrap();
+    assert!(list[0].running);
+    assert_eq!(list[0].restarts, 2);
+    // What is not known, or not a background process, is refused.
+    let e = env.engine().restart_process("p77").await.unwrap_err();
+    assert!(e.to_string().contains("No process p77"), "{e}");
+    // Without commands on for its folder, nothing starts again.
+    env.engine().stop_process("p1").await.unwrap();
+    env.engine().set_commands(&env.dir(), false).await.unwrap();
+    let e = env.engine().restart_process("p1").await.unwrap_err();
+    assert!(!e.to_string().is_empty());
+    let list = env.engine().processes().await.unwrap();
+    assert_eq!(list[0].restarts, 2);
+    env.stop().await;
+}
+
+/// A background command that listens on a free TCP port of this computer
+/// and prints `port N`. The program is `powershell` itself.
+fn listener_args() -> Vec<String> {
+    use base64::Engine as _;
+    let script = "$l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$l.Start();'port '+$l.LocalEndpoint.Port;Start-Sleep 120";
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    vec![
+        "-NoProfile".into(),
+        "-EncodedCommand".into(),
+        base64::engine::general_purpose::STANDARD.encode(utf16),
+    ]
+}
+
+fn listener(env: &Env, id: &str, through_cmd: bool) -> serde_json::Value {
+    let (program, args) = if through_cmd {
+        let mut a = vec!["/c".to_string(), "powershell".to_string()];
+        a.extend(listener_args());
+        ("cmd", a)
+    } else {
+        ("powershell", listener_args())
+    };
+    run(
+        env,
+        id,
+        json!({
+            "program": program,
+            "args": args,
+            "background": true,
+            "wait_secs": 30,
+            "until": "port "
+        }),
+    )
+}
+
+/// The port a listener printed, read with `proc.read`.
+fn printed_port(text: &str, id: &str) -> u16 {
+    let body = result_of(text, id);
+    let at = body.find("| port ").expect("a port line") + "| port ".len();
+    body[at..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_ai_lists_the_ports_of_its_processes_and_stops_the_one_on_a_port() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    // One listener is the process itself, one is what a process started.
+    c.step(1, 1, json!([listener(&env, "a", false)])).await;
+    c.step(1, 2, json!([listener(&env, "b", true)])).await;
+    let st = c
+        .step(
+            1,
+            3,
+            json!([
+                {"id": "r1", "tool": "proc.read", "args": {"id": "p1", "tail": 5}},
+                {"id": "r2", "tool": "proc.read", "args": {"id": "p2", "tail": 5}}
+            ]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    let (pa, pb) = (printed_port(text, "r1"), printed_port(text, "r2"));
+    assert_ne!(pa, pb);
+
+    // A program that is not Galamay's holds a port too.
+    let foreign = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let pf = foreign.local_addr().unwrap().port();
+
+    let st = c
+        .step(1, 4, json!([{"id": "l", "tool": "proc.ports"}]))
+        .await;
+    let text = st["text"].as_str().unwrap();
+    let body = result_of(text, "l");
+    assert_eq!(status_of(text, "l"), "ok", "{text}");
+    assert!(body.contains(&format!("port {pa} on 127.0.0.1")), "{body}");
+    assert!(body.contains("which is p1"), "{body}");
+    assert!(body.contains(&format!("port {pb} on 127.0.0.1")), "{body}");
+    assert!(body.contains("started by p2"), "{body}");
+    assert!(!body.contains(&format!("port {pf} ")), "{body}");
+
+    // The desktop app's list has the ports of each process.
+    let list = env.engine().processes().await.unwrap();
+    let ports_of = |id: &str| -> Vec<u16> {
+        list.iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .ports
+            .iter()
+            .map(|p| p.port)
+            .collect()
+    };
+    assert_eq!(ports_of("p1"), [pa]);
+    assert_eq!(ports_of("p2"), [pb]);
+    let child = &list.iter().find(|p| p.id == "p2").unwrap().ports[0];
+    assert_ne!(
+        Some(child.pid),
+        list.iter().find(|p| p.id == "p2").unwrap().pid
+    );
+
+    // The port of another program is reported, with its process, and
+    // nothing is stopped.
+    let st = c
+        .step(
+            1,
+            5,
+            json!([{"id": "f", "tool": "proc.ports", "args": {"stop": pf}}]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    let body = result_of(text, "f");
+    assert_eq!(status_of(text, "f"), "blocked", "{text}");
+    assert!(body.contains("held by another program"), "{body}");
+    assert!(
+        body.contains(&format!("(pid {})", std::process::id())),
+        "{body}"
+    );
+    assert!(std::net::TcpStream::connect(("127.0.0.1", pf)).is_ok());
+    assert!(
+        env.engine()
+            .processes()
+            .await
+            .unwrap()
+            .iter()
+            .all(|p| p.running)
+    );
+
+    // Another chat may not stop a process of this one by its port.
+    c.chat_ready(2).await;
+    let st = c
+        .step(
+            2,
+            1,
+            json!([{"id": "o", "tool": "proc.ports", "args": {"stop": pa}}]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "o"), "blocked", "{text}");
+    assert!(result_of(text, "o").contains("another chat"), "{text}");
+    let st = c
+        .step(2, 2, json!([{"id": "n", "tool": "proc.ports"}]))
+        .await;
+    assert!(result_of(st["text"].as_str().unwrap(), "n").contains("None of your processes"));
+    assert!(
+        env.engine()
+            .processes()
+            .await
+            .unwrap()
+            .iter()
+            .all(|p| p.running)
+    );
+
+    // The process that started the listener is stopped, with the listener.
+    let st = c
+        .step(
+            1,
+            6,
+            json!([{"id": "s", "tool": "proc.ports", "args": {"stop": pb}}]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    let body = result_of(text, "s");
+    assert_eq!(status_of(text, "s"), "ok", "{text}");
+    assert!(body.contains("started by p2"), "{body}");
+    assert!(body.contains("stopped by you"), "{body}");
+    let list = env.engine().processes().await.unwrap();
+    assert!(!list.iter().find(|p| p.id == "p2").unwrap().running);
+    assert!(list.iter().find(|p| p.id == "p1").unwrap().running);
+    // The port is free now, and asking for a port nobody holds says so.
+    let st = c
+        .step(
+            1,
+            7,
+            json!([{"id": "z", "tool": "proc.ports", "args": {"stop": pb}}]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "z"), "ok", "{text}");
+    assert!(result_of(text, "z").contains("Nothing listens"), "{text}");
+    // A bad port number is refused before anything is read.
+    let st = c
+        .step(
+            1,
+            8,
+            json!([{"id": "bad", "tool": "proc.ports", "args": {"stop": 70000}}]),
+        )
+        .await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "bad"), "blocked");
+    env.engine().stop_process("p1").await.unwrap();
+    drop(foreign);
+    env.stop().await;
+}

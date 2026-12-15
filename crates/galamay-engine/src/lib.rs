@@ -40,8 +40,10 @@ mod mask;
 pub mod mcp;
 mod modestore;
 mod pairing;
+mod ports;
 mod probe;
 mod procs;
+mod rules;
 mod safety;
 mod secure;
 mod shared;
@@ -81,12 +83,14 @@ pub use procs::{
     DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
+pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].
+pub use galamay_node::allow::{CommandRule, Offers as RuleOffers, RuleDraft, RuleScope};
 pub use galamay_node::{
     Access, AccessAfter, Checkpoint, CheckpointHook, FolderContents as NodeFolderContents,
     JournalEntry, NodeError, NodeOptions, RecoveredStep, RecoveryReport, RemovalChange, Scope,

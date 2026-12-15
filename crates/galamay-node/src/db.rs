@@ -96,6 +96,11 @@ pub(crate) enum OpRecord {
         detached: bool,
         #[serde(default)]
         end: Option<crate::types::RunEnd>,
+        /// How risky the command was judged to be when it was planned:
+        /// `safe`, `caution` or `dangerous`. Absent in a row written before
+        /// commands were classed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class: Option<String>,
     },
     /// An extracted archive (`fs.unzip`): the new folder `path`, built in
     /// `temp` and renamed into place; `fingerprint` of the folder as built,

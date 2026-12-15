@@ -460,6 +460,13 @@ fn make_builtin() -> Vec<ToolDef> {
             "Runs one program directly, with no shell, in cwd (a folder marked commands). For pipes, &&, redirection or variables, run a shell as the program, for example program \"powershell\" with args [\"-NoProfile\",\"-Command\",\"...\"]. A command is not limited to the granted folders and Galamay cannot undo it. stdin is closed: never run anything that waits for input. It waits up to wait_secs (default 120) for the program to end; if it still runs then, it goes on in the background and the result gives its process id (at_limit \"stop\" ends it instead). background true returns after up to wait_secs (default 5, at most 60) or as soon as a line contains until: use it for servers and watchers, with limit_secs (60 to 86400) to stop it at the latest. Exit code 0 is ok; any other is error. The result shows the first 2,000 and last 5,000 characters of output.",
         ),
         command_tool(
+            "proc.restart",
+            Run,
+            true,
+            vec![req("id", Text)],
+            "Restarts one of your processes that runs in the background: stops it, then starts it again with the same program, arguments and folder. It asks the user as proc.run does. Its output log goes on, and the result is as proc.run's for a background command.",
+        ),
+        command_tool(
             "proc.read",
             Read,
             true,
@@ -488,6 +495,13 @@ fn make_builtin() -> Vec<ToolDef> {
             false,
             vec![],
             "Your processes in this chat: state, how long they have run, time since their last output.",
+        ),
+        command_tool(
+            "proc.ports",
+            Control,
+            false,
+            vec![opt("stop", Number)],
+            "The TCP ports your processes, and what they started, listen on. With stop (a port number) it stops the process of yours that holds that port, with everything it started. A port held by another program is only reported, never stopped.",
         ),
         {
             let mut d = builtin(
@@ -547,6 +561,7 @@ mod tests {
                 "git.log",
                 "notes.read",
                 "proc.run",
+                "proc.restart",
                 "proc.read"
             ]
         );
@@ -561,7 +576,14 @@ mod tests {
             .collect();
         assert_eq!(
             commands,
-            ["proc.run", "proc.read", "proc.stop", "proc.list"]
+            [
+                "proc.run",
+                "proc.restart",
+                "proc.read",
+                "proc.stop",
+                "proc.list",
+                "proc.ports"
+            ]
         );
         assert_eq!(
             shown_tools(false).len(),

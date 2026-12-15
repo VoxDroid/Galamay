@@ -27,6 +27,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod allow;
 mod command;
 mod content;
 mod db;
@@ -43,6 +44,7 @@ pub use paths::{home_as_tilde, result_body_for_ai, shown_path};
 mod policy;
 pub use policy::auto_run_place;
 mod recovery;
+pub mod risk;
 mod seen;
 mod text;
 mod tools;
@@ -63,8 +65,8 @@ pub use tools::{
 pub use types::{
     Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, ExternalStart, ExternalTool,
     FolderContents, JournalEntry, Kind, OpenRun, Outcome, Planned, RecoveredStep, RecoveryReport,
-    Remember, RemovalChange, Request, RunEnd, RunStart, Scope, ScopeRemoval, Status, StepStatus,
-    TaskInfo, UndoFailure, UndoReport, Verdict,
+    Remember, RemovalChange, Request, RunEnd, RunFacts, RunStart, Scope, ScopeRemoval, Status,
+    StepStatus, TaskInfo, UndoFailure, UndoReport, Verdict,
 };
 
 /// Prefix of the temporary names Galamay creates next to user files while it

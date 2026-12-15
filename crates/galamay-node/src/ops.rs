@@ -950,6 +950,12 @@ impl Inner {
             log: None,
             detached: false,
             end: None,
+            class: Some(
+                crate::risk::classify(&s(&program), &args.args)
+                    .class
+                    .as_str()
+                    .to_string(),
+            ),
         };
         let (_, step) = self.begin(task, r, summary, &rec, None)?;
         self.db.set_tainted(task).map_err(|e| {

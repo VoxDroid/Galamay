@@ -213,6 +213,7 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             content: None,
             command: None,
             external: None,
+            run: None,
         },
         action: None,
     }
@@ -551,6 +552,7 @@ impl Inner {
                     read_only: t.read_only,
                     destructive: t.destructive,
                 }),
+                run: None,
             },
             action: Some(Action::External {
                 server: t.server.clone(),
@@ -569,6 +571,7 @@ impl Inner {
     ) -> Result<PlanResult, (String, String)> {
         let rough = || rough_summary(req);
         let mut command = None;
+        let mut run_facts = None;
         let (kind, action, summary, effects): (Kind, Action, String, Vec<Effect>) = match call {
             ToolCall::Run(a) => {
                 let c = self.check_path(&a.cwd, true).map_err(|e| (rough(), e))?;
@@ -608,6 +611,7 @@ impl Inner {
                 } else {
                     format!("Run {name} {shown_args}{how} in {}", display(&cwd))
                 };
+                run_facts = Some(self.run_facts(a, &program, &preview));
                 command = Some(preview);
                 let eff = vec![effect("run", Some(&cwd), None)];
                 (
@@ -622,13 +626,31 @@ impl Inner {
                     eff,
                 )
             }
+            ToolCall::Proc(crate::tools::ProcCall::Restart { id }) => {
+                // The engine runs a restart as a `proc.run` of what the
+                // process ran; a restart that reaches the node as it is
+                // has no process to restart.
+                return Err((
+                    format!("Restart process {id}"),
+                    format!(
+                        "{id} cannot be restarted: only a process of this chat that runs in the background can."
+                    ),
+                ));
+            }
             ToolCall::Proc(p) => {
                 let summary = match p {
                     crate::tools::ProcCall::Read { id, .. } => {
                         format!("Read the output of process {id}")
                     }
                     crate::tools::ProcCall::Stop { id } => format!("Stop process {id}"),
+                    crate::tools::ProcCall::Restart { id } => format!("Restart process {id}"),
                     crate::tools::ProcCall::List => "List your processes".to_string(),
+                    crate::tools::ProcCall::Ports { stop: None } => {
+                        "List the TCP ports your processes listen on".to_string()
+                    }
+                    crate::tools::ProcCall::Ports { stop: Some(n) } => {
+                        format!("Stop the process of yours that listens on TCP port {n}")
+                    }
                     crate::tools::ProcCall::TodoWrite { items } => format!(
                         "Update the task list: {} {}",
                         items.len(),
@@ -1585,6 +1607,18 @@ impl Inner {
         {
             summary.push_str(". The change is too large, or the file is not text, so it is not shown line by line");
         }
+        // A command's approval starts with how risky the command is.
+        if let Some(c) = &command {
+            if let Some(class) = c.class {
+                let why = c.class_why.as_deref().unwrap_or_default();
+                reason = format!("{}: {why}. {reason}", class.label());
+                if class == galamay_protocol::wire::CommandClass::Dangerous {
+                    reason.push_str(
+                        " A dangerous command asks in every approval mode except Bypass.",
+                    );
+                }
+            }
+        }
         if let (Some(name), true, Verdict::NeedsApproval) = (&auto_run, tainted, verdict) {
             reason = format!(
                 "{reason} It goes into {}, a place where programs run or load files by themselves, so it asks in every approval mode except Bypass.",
@@ -1609,6 +1643,7 @@ impl Inner {
                 content,
                 command,
                 external: None,
+                run: run_facts,
             },
             action: Some(action),
         })
