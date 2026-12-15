@@ -571,7 +571,7 @@ describe('frame-size bounds (section 3)', () => {
   it('keeps the cause of pairing_closed, a cause it does not know included, and nothing else carries one', () => {
     const err = (extra: Record<string, unknown>): ReturnType<typeof parseEngineMessage> =>
       parseEngineMessage(frame(env('error', { re: 'x3', code: 'pairing_closed', message: 'closed', ...extra })));
-    for (const cause of ['none_open', 'expired', 'replaced', 'cancelled', 'used', 'attempts', 'all_started', 'finishing', 'unfinished', 'not_yet_invented']) {
+    for (const cause of ['none_open', 'expired', 'replaced', 'cancelled', 'used', 'attempts', 'all_started', 'finishing', 'unfinished', 'locked', 'not_yet_invented']) {
       const r = err({ cause });
       expect(r.ok && r.value.type === 'error' && r.value.cause, cause).toBe(cause);
     }

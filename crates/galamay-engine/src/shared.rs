@@ -397,6 +397,12 @@ impl Shared {
                 cause: e.cause,
             });
         }
+        let locked = self.pairing().take_lock_notice();
+        if let Some(d) = locked {
+            self.emit(EngineEvent::PairingLocked {
+                remaining_secs: d.as_secs(),
+            });
+        }
     }
 
     pub(crate) fn conns(&self) -> MutexGuard<'_, ConnTable> {

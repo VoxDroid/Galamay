@@ -444,6 +444,8 @@ export function pairingClosedText(closed: { cause: string; reason: string }): st
       return 'The browser started pairing with this code but did not finish, so the code is used up. Any earlier pairing still works.';
     case 'attempts':
       return 'All five tries with this code failed or did not finish, so the code no longer works.';
+    case 'locked':
+      return 'Pairing was locked after several wrong codes, so this code no longer works.';
     case 'expired':
       return 'The code ran out of time.';
     case 'replaced':

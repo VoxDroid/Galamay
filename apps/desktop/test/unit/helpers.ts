@@ -284,6 +284,7 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     journal: vi.fn(() => Promise.resolve<JournalEntry[]>([])),
     startPairing: vi.fn(() => Promise.resolve({ code: '482913', expires_in_ms: 120_000, lifetime_ms: 120_000 })),
     cancelPairing: vi.fn(() => Promise.resolve(true)),
+    unlockPairing: vi.fn(() => Promise.resolve(true)),
     unpair: vi.fn(() => Promise.resolve(true)),
     renamePairing: vi.fn((name: string | null) => Promise.resolve(name)),
     todoLists: vi.fn(() => Promise.resolve(snap.todo_lists ?? [])),

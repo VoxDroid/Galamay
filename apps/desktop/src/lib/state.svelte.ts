@@ -79,6 +79,8 @@ export class AppState {
   status = $state<StatusView | null>(null);
   /** When the pairing code on screen was received (performance.now()). */
   pairingAt = $state(0);
+  /** When the status that shows the pairing lock was read, for its countdown. */
+  lockAt = $state(0);
   scopes = $state<ScopeView[]>([]);
   approvals = $state<PendingApproval[]>([]);
   history = $state<HistoryRow[]>([]);
@@ -310,6 +312,7 @@ export class AppState {
     const before = this.status?.pairing?.code;
     this.status = s;
     if (s?.pairing && s.pairing.code !== before) this.pairingAt = performance.now();
+    if (s?.pairing_lock) this.lockAt = performance.now();
   }
 
   private setApprovals(next: PendingApproval[]): void {
@@ -420,6 +423,8 @@ export class AppState {
       case 'listening':
       case 'connection':
       case 'pairing_opened':
+      case 'pairing_locked':
+      case 'pairing_unlocked':
       case 'unpaired':
         this.invalidate('status');
         return;
@@ -639,6 +644,25 @@ export class AppState {
       if (this.status) this.status = { ...this.status, pairing: null };
       this.invalidate('status');
     });
+  }
+
+  /** Ends the pairing lock early. Only this window can; nothing the AI or the browser sends reaches it. */
+  unlockPairing(): Promise<Result> {
+    return this.guarded('pairing', async () => {
+      await this.backend.unlockPairing();
+      this.gen.status += 1;
+      if (this.status) this.status = { ...this.status, pairing_lock: null };
+      this.invalidate('status');
+    });
+  }
+
+  /** The lock's time ran out: drop it, and read the status again. */
+  pairingLockEnded(): void {
+    if (this.status?.pairing_lock) {
+      this.gen.status += 1;
+      this.status = { ...this.status, pairing_lock: null };
+      this.invalidate('status');
+    }
   }
 
   /**

@@ -15,6 +15,7 @@ export const PAIRING_CAUSES = [
   'all_started',
   'finishing',
   'unfinished',
+  'locked',
 ] as const;
 export type PairingCause = (typeof PAIRING_CAUSES)[number];
 
@@ -68,6 +69,7 @@ const CAUSE_WORDS:Readonly<Record<PairingCause, string>> = {
   all_started: 'This code is being tried elsewhere and takes no more tries. Start pairing in the Galamay app again for a new code.',
   finishing: 'Another pairing with this code is finishing. If this extension is not paired within a few seconds, start pairing in the Galamay app again.',
   unfinished: INCOMPLETE,
+  locked: 'Pairing is locked after several wrong codes. Wait for the lock to end, then start pairing in the Galamay app again.',
 };
 
 /** A cause the extension does not know, or a missing one. */

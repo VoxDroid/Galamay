@@ -382,6 +382,7 @@ impl AppCore {
             paired_origin: s.paired_origin,
             paired: s.pairing,
             pairing,
+            pairing_lock: s.pairing_lock,
             open_tasks: s.open_tasks,
             mode: s.mode,
         })
@@ -559,6 +560,13 @@ impl AppCore {
         let engine = self.engine().await?;
         *lock(&self.pairing) = None;
         Ok(engine.cancel_pairing())
+    }
+
+    /// Ends a pairing lock early. Returns whether one was running. Only the
+    /// user in this window reaches it.
+    pub async fn unlock_pairing(&self) -> Result<bool, AppError> {
+        let engine = self.engine().await?;
+        Ok(engine.unlock_pairing())
     }
 
     /// Forgets the paired extension. A second call while one runs is refused.

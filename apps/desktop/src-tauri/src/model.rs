@@ -74,6 +74,8 @@ pub struct StatusView {
     pub paired: Option<PairingDetails>,
     /// The code on screen, while pairing.
     pub pairing: Option<PairingView>,
+    /// The pairing lock after several wrong codes, while there is one.
+    pub pairing_lock: Option<galamay_engine::PairingLockStatus>,
     /// Tasks that are not ended.
     pub open_tasks: usize,
     /// The approval mode in force.

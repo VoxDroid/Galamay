@@ -74,9 +74,11 @@
   let unpairButton = $state<HTMLButtonElement | null>(null);
 
   const left = $derived(pairing ? pairing.expires_in_ms - (now - app.pairingAt) : 0);
+  const lock = $derived(s?.pairing_lock ?? null);
+  const lockLeft = $derived(lock ? lock.remaining_secs * 1000 - (now - app.lockAt) : 0);
 
   $effect(() => {
-    if (!pairing) return;
+    if (!pairing && !lock) return;
     now = performance.now();
     const id = setInterval(() => {
       now = performance.now();
@@ -87,6 +89,15 @@
   $effect(() => {
     if (pairing && left <= 0) app.pairingExpired();
   });
+
+  $effect(() => {
+    if (lock && lockLeft <= 0) app.pairingLockEnded();
+  });
+
+  async function unlock(): Promise<void> {
+    const r = await app.unlockPairing();
+    error = r.ok ? null : r.error.message;
+  }
 
   async function start(): Promise<void> {
     const r = await app.startPairing();
@@ -115,6 +126,22 @@
   </p>
 
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} />{/if}
+
+  {#if lock && lockLeft > 0}
+    <div class="state" data-testid="pairing-lock">
+      <p class="strong">Pairing is locked after several wrong codes</p>
+      <p data-testid="pairing-lock-left">
+        It can be tried again in <span class="mono strong">{countdown(lockLeft)}</span>. The lock lasts longer each time it happens.
+      </p>
+      <p class="muted sm">
+        Several codes in a row were wrong or not finished. If these were your own typing mistakes you can end the lock now. If
+        you do not know where they came from, leave it locked: a program on this computer may be guessing.
+      </p>
+      <div>
+        <button type="button" class="btn btn-outline" data-testid="pairing-unlock" disabled={app.busy.has('pairing')} onclick={unlock}>End the lock now</button>
+      </div>
+    </div>
+  {/if}
 
   {#if !s}
     <p class="muted">Galamay is starting.</p>
@@ -260,7 +287,7 @@
       </ol>
     </div>
     <div>
-      <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing')} onclick={start}
+      <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lock !== null && lockLeft > 0)} onclick={start}
         ><Glyph name="pair" size={16} /> Start pairing</button
       >
     </div>

@@ -662,6 +662,9 @@ pub enum ClosedCause {
     /// A pairing with this code got its right tag but was dropped before
     /// its session exchange confirmed the new key: the code is used up.
     Unfinished,
+    /// Several wrong codes locked pairing for a while; no code works until
+    /// it ends.
+    Locked,
     /// A value this side does not know, received from a newer peer. Worded
     /// as a code that no longer works. The engine never sends it.
     NotKnown,
@@ -682,6 +685,7 @@ impl TryFrom<String> for ClosedCause {
             "all_started" => Self::AllStarted,
             "finishing" => Self::Finishing,
             "unfinished" => Self::Unfinished,
+            "locked" => Self::Locked,
             _ => Self::NotKnown,
         })
     }
@@ -2916,6 +2920,7 @@ mod tests {
             (ClosedCause::AllStarted, "all_started"),
             (ClosedCause::Finishing, "finishing"),
             (ClosedCause::Unfinished, "unfinished"),
+            (ClosedCause::Locked, "locked"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), s);
         }

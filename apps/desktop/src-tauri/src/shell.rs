@@ -434,6 +434,7 @@ pub fn run() {
             commands::journal,
             commands::start_pairing,
             commands::cancel_pairing,
+            commands::unlock_pairing,
             commands::unpair,
             commands::pick_folder,
             commands::add_folder,

@@ -384,6 +384,17 @@ impl Engine {
         })
     }
 
+    /// Ends a running pairing lock (after several wrong codes) early.
+    /// Returns whether one was running. Only the app calls this; the link
+    /// and the control server have no message for it.
+    pub fn unlock_pairing(&self) -> bool {
+        let was = self.shared.pairing().unlock(self.shared.now());
+        if was {
+            self.shared.emit(EngineEvent::PairingUnlocked);
+        }
+        was
+    }
+
     /// Voids the active pairing code. Returns whether one was active.
     pub fn cancel_pairing(&self) -> bool {
         let was = self.shared.pairing().cancel(self.shared.now());

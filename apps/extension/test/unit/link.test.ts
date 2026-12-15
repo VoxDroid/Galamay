@@ -1844,6 +1844,7 @@ describe('pending pairing and the two-key check (section 2)', () => {
       all_started: 'This code is being tried elsewhere and takes no more tries. Start pairing in the Galamay app again for a new code.',
       finishing: 'Another pairing with this code is finishing. If this extension is not paired within a few seconds, start pairing in the Galamay app again.',
       unfinished: INCOMPLETE,
+      locked: 'Pairing is locked after several wrong codes. Wait for the lock to end, then start pairing in the Galamay app again.',
       melted: 'Pairing is not open for this code. Start pairing in the Galamay app again for a new code.',
     };
     for (const [cause, message] of Object.entries(words)) {
