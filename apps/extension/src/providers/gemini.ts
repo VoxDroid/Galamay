@@ -106,6 +106,7 @@ export const geminiProvider: ProviderSpec = {
   matches: ['https://gemini.google.com/*'],
   origins: ['https://gemini.google.com'],
   paths: '^/(?:u/\\d+/)?app(?:/|$)',
+  newChatUrl: 'https://gemini.google.com/app',
   chatIdPattern: '^/(?:u/\\d+/)?app/([0-9a-f]{16})(?:[/?#]|$)',
   // Recorded live on 2026-12-09: the page title is "<conversation> - Google Gemini", or "Google Gemini" alone.
   titleNames: ['Google Gemini'],

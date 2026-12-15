@@ -148,9 +148,14 @@ export const PROGRESS_MESSAGE_CHARS = 200;
 /** What a task is doing now, in the app's own words (at most ACTIVITY_CHARS characters). */
 export const ENGINE_ACTIVITY_KINDS = ['planning', 'waiting_approval', 'running', 'typing_results', 'waiting_for_chat', 'waiting_for_ai', 'paused', 'ended'] as const;
 export type EngineActivityKind = (typeof ENGINE_ACTIVITY_KINDS)[number];
+/** Why an activity waits, besides its kind: `tab_hidden` is a chat whose tab is in the background (section 3, `task_state`). */
+export const ACTIVITY_WHYS = ['tab_hidden'] as const;
+export type ActivityWhy = (typeof ACTIVITY_WHYS)[number];
 export interface TaskActivity {
   kind: EngineActivityKind;
   text: string;
+  /** Absent when the engine gave none, or one this version does not know. */
+  why?: ActivityWhy;
 }
 export const ACTIVITY_CHARS = 300;
 
@@ -422,6 +427,39 @@ export interface ChatTitleMsg extends Base<'chat_title'> {
   chat: string;
   title: string;
 }
+/** The two modes of a site that has them (Gemini: Chat and Task). */
+export const SITE_MODES = ['chat', 'task'] as const;
+export type SiteMode = (typeof SITE_MODES)[number];
+/** What the page of a chat tab is like now: whether its tab is in the background, and the site's mode when it has modes. Told after `chat_ready` and on every change. */
+export interface ChatPageMsg extends Base<'chat_page'> {
+  tab: number;
+  chat: string;
+  hidden: boolean;
+  mode?: SiteMode;
+}
+/** The most sites in one `sites` message, origins of one site, and characters of an origin or address. */
+export const SITES_MAX = 32;
+export const SITE_ORIGINS_MAX = 4;
+export const SITE_URL_CHARS = 200;
+export interface SiteEntry {
+  id: string;
+  name: string;
+  origins: string[];
+  new_chat_url: string;
+}
+/** The chat sites this extension supports, with the address of a new chat on each; once per session, after `client_info`. */
+export interface SitesMsg extends Base<'sites'> {
+  sites: SiteEntry[];
+}
+/** The most characters of `page_mode_result.error`. */
+export const PAGE_MODE_ERROR_CHARS = 200;
+/** Answers `set_page_mode`: the mode the page shows after the switch was pressed, or why it was not changed. */
+export interface PageModeResultMsg extends Base<'page_mode_result'> {
+  re: string;
+  ok: boolean;
+  mode?: SiteMode;
+  error?: string;
+}
 /** `provider`: 1 to 32 of a-z 0-9 -. */
 export const PROVIDER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
 export const PROVIDER_NAME_CHARS = 64;
@@ -537,6 +575,9 @@ export type ExtensionMessage =
   | ChatReadyMsg
   | ChatClosedMsg
   | ChatTitleMsg
+  | ChatPageMsg
+  | SitesMsg
+  | PageModeResultMsg
   | UserMessageMsg
   | AssistantDoneMsg
   | DeliveryMsg
@@ -667,6 +708,12 @@ export interface SayMsg extends Base<'say'> {
   tab: number;
   text: string;
 }
+/** Asks the page of `tab` to press the site's mode switch; answered with `page_mode_result`. Without `any_chat`, only an empty new chat is switched. */
+export interface SetPageModeMsg extends Base<'set_page_mode'> {
+  tab: number;
+  mode: SiteMode;
+  any_chat?: boolean;
+}
 /** Asks whether the page of `tab` still looks the way its adapter expects; answered with `probe_result`. */
 export interface ProbeMsg extends Base<'probe'> {
   tab: number;
@@ -701,6 +748,7 @@ export type EngineMessage =
   | AttachmentPartMsg
   | SettingsMsg
   | ProbeMsg
+  | SetPageModeMsg
   | SayMsg
   | PongMsg
   | ErrorMsg;

@@ -178,11 +178,45 @@ export interface ControlEndpoint {
 export interface ControlSettings {
   enabled: boolean;
   allow_send: boolean;
+  /** "Let agents switch Gemini between Chat and Task": on by default. A change of the site's page, never of a Galamay permission. */
+  allow_mode_switch: boolean;
 }
 
 /** The control server's settings with, while it runs, where it is. */
 export interface ControlStatus extends ControlSettings {
   endpoint: ControlEndpoint | null;
+}
+
+/** The state a chat page reports (protocol section 3, `chat_ready`). */
+export type PageState = 'ready' | 'busy' | 'signed_out' | 'message_cap' | 'captcha' | 'needs_user' | 'error';
+
+/** The mode of a site that has two (Gemini: Chat and Task). */
+export type SiteMode = 'chat' | 'task';
+
+/** A site the extension supports. The address is not here: the window asks for a site by its id. */
+export interface SiteView {
+  id: string;
+  name: string;
+}
+
+/** A chat tab the extension reported (galamay-engine ChatView). No message text is in it. */
+export interface ChatView {
+  tab: number;
+  chat: ChatLabel;
+  state: PageState;
+  /** The tab is reported on the extension's session now. */
+  present: boolean;
+  /** The tab is in the background. */
+  hidden: boolean;
+  mode?: SiteMode;
+  task_live: boolean;
+}
+
+/** What the Sites screen shows: the sites the extension listed, the chat tabs, and the newest site check of each tab. */
+export interface SitesView {
+  sites: SiteView[];
+  chats: ChatView[];
+  probes: ProbeReport[];
 }
 
 /** What a site check looked for on a chat page. */
@@ -399,6 +433,8 @@ export interface Activity {
   kind: ActivityKind;
   /** In plain words, such as "Running call 2 of 3: Render the scene"; a paused text says why and what to do. */
   text: string;
+  /** Why it waits, besides its kind: `tab_hidden` is a chat whose tab is in the background. A reason this version does not know is ignored. */
+  why?: 'tab_hidden' | (string & {});
 }
 
 export type CardStatus = 'waiting' | 'needs_approval' | 'running' | 'done' | 'failed' | 'blocked' | 'denied' | 'skipped' | 'undone';
@@ -565,6 +601,7 @@ export type EngineEvent =
   | { event: 'process_output'; id: string; lines: number }
   | { event: 'process_notice'; id: string; what: string }
   | { event: 'servers_changed' }
+  | { event: 'chats_changed' }
   | { event: 'probe_report'; report: ProbeReport }
   | { event: 'warning'; message: string };
 

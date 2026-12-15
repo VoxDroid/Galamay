@@ -7,8 +7,9 @@
  * in a top frame, panels only from the extension's own pages.
  */
 import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
-import { Pacer, pacingMs } from './pacing.ts';
+import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
+import { siteList } from '../shared/sites.ts';
 import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
 import {
   CONTENT_PORT,
@@ -24,6 +25,7 @@ import {
   parseContentMessage,
   parsePanelMessage,
   cutUnits,
+  PAGE_MODE_WORDS,
   type AppSettings,
   type ApprovalView,
   type BgToContent,
@@ -41,7 +43,7 @@ import { ProbeRouter, TabTraces } from './probes.ts';
 import { joinNotes } from '../content/instructions.ts';
 import { shortId } from '../content/trace.ts';
 import { Announcer } from './announce.ts';
-import { REPLY_MAX_CHARS, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
+import { REPLY_MAX_CHARS, type SiteMode, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
 import {
   NOT_WAITING_WORDS,
@@ -56,6 +58,7 @@ import {
 } from '../shared/app-error-words.ts';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { PATHS } from '../manifest.ts';
+import { browserApi } from '../shared/browser.ts';
 import {
   addNotice,
   applyApproval,
@@ -211,12 +214,14 @@ const activities = new Map<number, string>();
 const typingIn = new Map<number, Set<string>>();
 /** tab -> send keys held there until the chat is free. */
 const heldIn = new Map<number, Set<string>>();
+/** tab -> the page waits to type Galamay's last message again after a short speed limit of the site. */
+const resendIn = new Map<number, { at: number; attempt: number; of: number }>();
 /** `task/card` -> when the card was first seen running. */
 const runningSince = new Map<string, number>();
 /** What Galamay is doing for the tab's chat now; the seconds of a running call tick where the line is shown. */
 function activityOf(tab: number): Activity | null {
   if (!activeIn(tab)) return null;
-  return tabActivity(state, tab, confirmed(), { typing: (typingIn.get(tab)?.size ?? 0) > 0, held: (heldIn.get(tab)?.size ?? 0) > 0, at: Date.now() }, runningSince);
+  return tabActivity(state, tab, confirmed(), { typing: (typingIn.get(tab)?.size ?? 0) > 0, held: (heldIn.get(tab)?.size ?? 0) > 0, at: Date.now(), resend: resendIn.get(tab) }, runningSince);
 }
 
 function markSend(map: Map<number, Set<string>>, tab: number, key: string, on: boolean): void {
@@ -554,8 +559,9 @@ const link = new LinkClient(
   {
     createSocket,
     extVersion: chrome.runtime.getManifest().version,
-    origin: `chrome-extension://${chrome.runtime.id}`,
+    origin: browserApi.ownOrigin(),
     pairing: pairingStore,
+    sites: () => siteList(PROVIDERS),
     log,
   },
   {
@@ -694,6 +700,31 @@ function onSay(engineId: string, tab: number, text: string): void {
   });
 }
 
+/** `set_page_mode` requests handed to a page and not answered yet, by request id. */
+const modeAsks = new Map<string, { engineId: string; gen: number; tab: number; mode: SiteMode }>();
+
+/** Answers a `set_page_mode` of the app (section 3, `page_mode_result`). */
+function replyMode(engineId: string, ok: boolean, mode: SiteMode | null, error?: string): void {
+  link.send({ type: 'page_mode_result', re: engineId, ok, ...(mode !== null ? { mode } : {}), ...(error !== undefined ? { error } : {}) });
+}
+
+/**
+ * The app asks for the site's own mode switch to be pressed (section 3,
+ * `set_page_mode`): routed to the page of `tab`, which presses only that
+ * switch, reads the mode again and answers. It is a change of the site's page,
+ * never of a Galamay permission or setting.
+ */
+function onSetPageMode(engineId: string, tab: number, mode: SiteMode, anyChat: boolean): void {
+  const gen = link.sessionGeneration;
+  if (state.tabs[String(tab)] === undefined) return replyMode(engineId, false, null, 'The extension does not know this tab.');
+  const rid = crypto.randomUUID();
+  modeAsks.set(rid, { engineId, gen, tab, mode });
+  if (!toTab(tab, { k: 'set_mode', rid, mode, anyChat })) {
+    modeAsks.delete(rid);
+    replyMode(engineId, false, null, 'The page of this tab is not available.');
+  }
+}
+
 /** The app asked whether the page of `tab` still looks as expected: answered with counts and a verdict, never page text. */
 function onProbe(engineId: string, tab: number, trace: boolean): void {
   const gen = link.sessionGeneration;
@@ -750,6 +781,9 @@ function onEngine(m: EngineMessage): void {
       return;
     case 'say':
       onSay(m.id, m.tab, m.text);
+      return;
+    case 'set_page_mode':
+      onSetPageMode(m.id, m.tab, m.mode, m.any_chat === true);
       return;
     case 'attachment_part': {
       const w = partWaiters.get(m.re);
@@ -901,7 +935,7 @@ function settleSend(key: string, ok: boolean, error?: string): void {
 }
 
 /** Holds Galamay's messages so each site gets the shortest time between them the user set. */
-const pacer = new Pacer((site) => pacingMs(state.settings.pacing[site]));
+const pacer = new Pacer((site) => pacingFor(site, state.settings.pacing[site]), Date.now, PACING_SPREAD);
 
 function onSendText(engineId: string, tab: number, task: string, seq: number, text: string, attachments: readonly Attachment[]): void {
   const gen = link.sessionGeneration;
@@ -1034,6 +1068,7 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
     activities.delete(tab);
     typingIn.delete(tab);
     heldIn.delete(tab);
+    resendIn.delete(tab);
     notSentUntil.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
     pageLeft(tab);
@@ -1041,6 +1076,11 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
       if (w.tab !== tab) continue;
       says.delete(rid);
       if (w.gen === link.sessionGeneration) reply(w.engineId, false, 'page_left_during_send');
+    }
+    for (const [rid, w] of modeAsks) {
+      if (w.tab !== tab) continue;
+      modeAsks.delete(rid);
+      if (w.gen === link.sessionGeneration) replyMode(w.engineId, false, null, 'The page was left before it answered.');
     }
     // A reload reconnects within moments; only a tab that stays away is closed.
     closeTimers.set(
@@ -1146,9 +1186,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       collapse: state.settings.collapse,
       skipCard: state.settings.skipCard,
     });
-    chrome.sidePanel
-      .setOptions({ tabId: tab, path: `${PATHS.sidePanel}?tab=${tab}`, enabled: true })
-      .catch(() => undefined);
+    browserApi.enablePanelFor(tab, `${PATHS.sidePanel}?tab=${tab}`);
     announce(t);
     changed();
     return;
@@ -1258,6 +1296,10 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       if (state.sendLog[m.key]?.tab !== tab) break;
       markSend(heldIn, tab, m.key, m.on);
       break;
+    case 'resend':
+      if (m.at === null) resendIn.delete(tab);
+      else resendIn.set(tab, { at: m.at, attempt: m.attempt, of: m.of });
+      break;
     case 'instructions_delivered':
       recordDelivered(t, m.chatId, m.hash);
       break;
@@ -1266,6 +1308,26 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       // Told only for a chat Galamay is used in, and only if it is not what the app has (see announce.ts).
       if (t.live) announce(t);
       break;
+    case 'page':
+      t.hidden = m.hidden;
+      if (m.mode === null) delete t.mode;
+      else t.mode = m.mode;
+      if (t.live) announce(t);
+      break;
+    case 'mode_result': {
+      const w = modeAsks.get(m.rid);
+      if (w === undefined || w.tab !== tab) break;
+      modeAsks.delete(m.rid);
+      if (m.mode === null) delete t.mode;
+      else t.mode = m.mode;
+      if (t.live) announce(t);
+      if (w.gen !== link.sessionGeneration) break;
+      // Said as ok only when the page shows the mode that was asked for.
+      if ((m.result === 'ok' || m.result === 'already') && m.mode === w.mode) replyMode(w.engineId, true, m.mode);
+      else if (m.result === 'ok' || m.result === 'already') replyMode(w.engineId, false, m.mode, PAGE_MODE_WORDS.not_available);
+      else replyMode(w.engineId, false, m.mode, PAGE_MODE_WORDS[m.result]);
+      break;
+    }
     case 'instructions_again':
       // Kept with the tab so a reload before the next message does not bring the old record back.
       delete t.delivered[m.chatId];
@@ -1538,7 +1600,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 });
 
-void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+browserApi.openPanelFromToolbar();
 void chrome.alarms.create(WAKE_ALARM, { periodInMinutes: 1 });
 void ready.then(() => {
   // Messages for the app kept from before the worker stopped.

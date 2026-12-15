@@ -29,6 +29,12 @@ import {
   PROBE_TRACE_MAX,
   PROBE_TRACE_TEXT_PATTERN,
   SAY_CHARS,
+  SITE_URL_CHARS,
+  ACTIVITY_WHYS,
+  PAGE_MODE_ERROR_CHARS,
+  SITE_MODES,
+  SITES_MAX,
+  SITE_ORIGINS_MAX,
   PROBE_COMPOSER_CHARS_MAX,
   PROBE_FOUND_MAX,
   PROVIDER_ID_PATTERN,
@@ -101,7 +107,9 @@ import {
   type FolderContents,
   type UndoFailure,
   type TaskStateMsg,
+  type ActivityWhy,
 } from './protocol.ts';
+import { newChatUrlOk, siteOriginOk } from './sites.ts';
 import { isB64Value, isTagValue } from './auth.ts';
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -562,6 +570,8 @@ function buildEngine(o: Obj): EngineMessage {
         const at = `${p}.activity`;
         const a = obj(o['activity'], at);
         activity = { kind: oneOf(a, 'kind', at, ENGINE_ACTIVITY_KINDS), text: chars(a, 'text', at, 0, ACTIVITY_CHARS) };
+        // A reason this version does not know is left out, not refused.
+        if (has(a, 'why') && (ACTIVITY_WHYS as readonly unknown[]).includes(a['why'])) activity.why = a['why'] as ActivityWhy;
       }
       return { ...m, ...(reason === undefined ? {} : { reason }), ...(activity === undefined ? {} : { activity }) };
     }
@@ -611,6 +621,14 @@ function buildEngine(o: Obj): EngineMessage {
       return { ...base, type, tab: tab(o, p), ...(has(o, 'trace') ? { trace: bool(o, 'trace', p) } : {}) };
     case 'say':
       return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, SAY_CHARS) };
+    case 'set_page_mode':
+      return {
+        ...base,
+        type,
+        tab: tab(o, p),
+        mode: oneOf(o, 'mode', p, SITE_MODES),
+        ...(has(o, 'any_chat') && bool(o, 'any_chat', p) ? { any_chat: true } : {}),
+      };
     default:
       fail('$.type', `unknown engine message type ${JSON.stringify(type.slice(0, 64))}`);
   }
@@ -693,6 +711,42 @@ function buildExtension(o: Obj): ExtensionMessage {
       return { ...base, type, tab: tab(o, p), chat: chat(o, p), title: chars(o, 'title', p, 0, CHAT_TITLE_CHARS) };
     case 'chat_closed':
       return { ...base, type, tab: tab(o, p) };
+    case 'chat_page':
+      return {
+        ...base,
+        type,
+        tab: tab(o, p),
+        chat: chat(o, p),
+        hidden: bool(o, 'hidden', p),
+        ...(has(o, 'mode') ? { mode: oneOf(o, 'mode', p, SITE_MODES) } : {}),
+      };
+    case 'sites': {
+      const sites = arr(o, 'sites', p, 0, SITES_MAX).map((e, i) => {
+        const at = `$.sites[${i}]`;
+        const x = obj(e, at);
+        const id = str(x, 'id', at, 1, 32);
+        if (!PROVIDER_ID_PATTERN.test(id)) fail(`${at}.id`, 'must be 1 to 32 of a-z 0-9 -');
+        const origins = arr(x, 'origins', at, 1, SITE_ORIGINS_MAX).map((v, k) => {
+          if (typeof v !== 'string' || !siteOriginOk(v)) fail(`${at}.origins[${k}]`, 'must be https://host, in lower case');
+          return v;
+        });
+        const new_chat_url = str(x, 'new_chat_url', at, 1, SITE_URL_CHARS);
+        if (!newChatUrlOk(new_chat_url, origins)) fail(`${at}.new_chat_url`, "must be an address on one of the site's own https origins");
+        return { id, name: chars(x, 'name', at, 1, PROVIDER_NAME_CHARS), origins, new_chat_url };
+      });
+      return { ...base, type, sites };
+    }
+    case 'page_mode_result': {
+      const error = has(o, 'error') ? chars(o, 'error', p, 0, PAGE_MODE_ERROR_CHARS) : undefined;
+      return {
+        ...base,
+        type,
+        re: requireRe(re),
+        ok: bool(o, 'ok', p),
+        ...(has(o, 'mode') ? { mode: oneOf(o, 'mode', p, SITE_MODES) } : {}),
+        ...(error !== undefined ? { error } : {}),
+      };
+    }
     case 'user_message':
       return { ...base, type, tab: tab(o, p), text: str(o, 'text', p, 0, LIMITS.longTextMax) };
     case 'assistant_done': {
@@ -836,6 +890,7 @@ const ENGINE_TYPES = new Set([
   'attachment_part',
   'settings',
   'probe',
+  'set_page_mode',
   'say',
   'pong',
   'error',

@@ -71,6 +71,7 @@ export const chatGptProvider: ProviderSpec = {
   matches: ['https://chatgpt.com/*'],
   origins: ['https://chatgpt.com'],
   paths: '^/(?:c/[^/]+/?)?$',
+  newChatUrl: 'https://chatgpt.com/',
   chatIdPattern: `^/c/(${UUID})(?:[/?#]|$)`,
   // 2026-12-15: only the page shown; the kept one has its own message box and old messages.
   root: '[data-app-shell-active-page="true"]',

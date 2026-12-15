@@ -547,3 +547,72 @@ describe('Gemini: setMode presses the switch on request', () => {
   });
 });
 
+describe('Gemini: setMode in a chat that has messages, when the user allowed it', () => {
+  /** A chat with an id and messages, with the switch on the page; the switch reads a press `later` ms after it. */
+  function chatWithSwitch(chosen: 'chat' | 'task', inCard = false): { clicks: () => number } {
+    load('gemini', 'finished-galamay', `/app/${ID}`);
+    const row = switchRow(chosen);
+    if (inCard) $('input-container').append(h('section', { 'data-test-id': 'confirmation-action-card' }, [row]));
+    else $('input-container').append(row);
+    let n = 0;
+    for (const [i, b] of Array.from(document.querySelectorAll('gem-segmented-button button')).entries()) {
+      b.addEventListener('click', () => {
+        n++;
+        setTimeout(() => pressButton(i === 0 ? 'chat' : 'task'), 100);
+      });
+    }
+    return { clicks: () => n };
+  }
+
+  it('without the allowance a chat with messages is never switched, as before', async () => {
+    const page = chatWithSwitch('chat');
+    const { a } = start();
+    await expect(a.setMode('task')).resolves.toBe('not_start_page');
+    expect(page.clicks()).toBe(0);
+  });
+
+  it('with the allowance an idle chat is switched: pressed once, read back, reported as the mode', async () => {
+    const page = chatWithSwitch('chat');
+    const { a, trace } = start();
+    const res = a.setMode('task', true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(res).resolves.toBe('ok');
+    expect(page.clicks()).toBe(1);
+    expect(a.pageMode()).toBe('task');
+    expect(trace()).toContain('mode set task result=ok any_chat=1');
+  });
+
+  it('already the mode: nothing is pressed', async () => {
+    const page = chatWithSwitch('task');
+    const { a } = start();
+    await expect(a.setMode('task', true)).resolves.toBe('already');
+    expect(page.clicks()).toBe(0);
+  });
+
+  it('a chat where the AI is writing is not ready: nothing is pressed', async () => {
+    load('gemini', 'streaming', `/app/${ID}`);
+    $('input-container').append(switchRow('chat'));
+    let clicks = 0;
+    for (const b of Array.from(document.querySelectorAll('gem-segmented-button button'))) b.addEventListener('click', () => clicks++);
+    const { a } = start();
+    expect(a.state()).toBe('busy');
+    await expect(a.setMode('task', true)).resolves.toBe('not_ready');
+    expect(clicks).toBe(0);
+  });
+
+  it('a switch inside the site\'s own permission card is never pressed', async () => {
+    const page = chatWithSwitch('chat', true);
+    const { a, trace } = start();
+    const res = a.setMode('task', true);
+    await vi.advanceTimersByTimeAsync(MODE_SET_WAIT_MS + 100);
+    await expect(res).resolves.toBe('not_available');
+    expect(page.clicks()).toBe(0);
+    expect(trace()).toContain('press refused why=never_press');
+  });
+
+  it('a page without a switch says not_available, with the allowance too', async () => {
+    load('gemini', 'finished-galamay', `/app/${ID}`);
+    const { a } = start();
+    await expect(a.setMode('task', true)).resolves.toBe('not_available');
+  });
+});

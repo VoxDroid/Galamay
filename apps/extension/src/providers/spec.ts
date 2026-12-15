@@ -30,6 +30,14 @@ export interface ProviderSpec {
    */
   paths?: string;
   /**
+   * The address that opens a new chat on the site: an `https` address on one
+   * of `origins`, taken from the site's own documented pages (docs/providers.md),
+   * never made up. The app lists it on its Sites screen and opens it in the
+   * user's browser; it must also match `paths`. Absent: the site is not listed
+   * (the mock chat).
+   */
+  newChatUrl?: string;
+  /**
    * Regular expression applied to `pathname + search + hash`. The first
    * capture group is the chat id. No match means a new chat without an id
    * yet. A temporary id that a site shows before the real one (for example
@@ -271,6 +279,18 @@ export interface ProviderSpec {
       pattern: string;
       /** The site writes the notice in the row of the message it refused, under the bubble: only the words of a message are left out, not its whole row. */
       inRow?: boolean;
+      /**
+       * The notice is a speed limit that passes in a short time (not a quota): when it shows right after a
+       * message of Galamay's own, Galamay waits `afterMs` (default 20 000, at most 10 minutes), the wait doubling
+       * with each try, and types the same message again, at most `times` times (default 3, at most 5). It does so
+       * only when the notice is gone, or when `control` (the site's own retry control) is shown and enabled; it
+       * never presses that control (see `neverPress`), it only reads that the site is ready. A reply that came
+       * for the first message, or a user message, ends it. After the last try the state is `message_cap`.
+       * `whileShown`: the notice stays in the row of the refused message until another message comes (DeepSeek,
+       * OpenRouter), so it would never be gone: the message is typed again at the end of each wait although the
+       * notice is still shown. Every other end condition holds as without it.
+       */
+      retry?: { afterMs?: number; times?: number; control?: string; whileShown?: boolean };
     };
     needsUser?: string;
     /**

@@ -53,6 +53,7 @@ export const aiStudioProvider: ProviderSpec = {
   matches: ['https://aistudio.google.com/*'],
   origins: ['https://aistudio.google.com'],
   paths: '^/(?:u/\\d+/)?prompts/',
+  newChatUrl: 'https://aistudio.google.com/prompts/new_chat',
   // Unconfirmed: the address of a prompt saved to Drive.
   chatIdPattern: '^/(?:u/\\d+/)?prompts/(?!new_chat)([A-Za-z0-9_-]{10,})(?:[/?#]|$)',
   // Unverified: the name these pages put after the conversation's title.

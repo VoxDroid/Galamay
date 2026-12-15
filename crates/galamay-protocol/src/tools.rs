@@ -175,18 +175,25 @@ fn make_builtin() -> Vec<ToolDef> {
     let opt = ParamSpec::optional;
     vec![
         builtin(
+            "galamay.help",
+            Read,
+            false,
+            vec![opt("topic", Text)],
+            "The long guidance for a tool or a topic (format, results, paging, limits). Without topic: the list.",
+        ),
+        builtin(
             "fs.list",
             Read,
             false,
             vec![req("path", Path), opt("offset", Number)],
-            "Lists a folder: type, size, modified time and name of each entry, sorted by name. Each result holds as many entries as fit; when more follow, its last line gives the exact offset to ask for next (offsets count from 0). Leave offset out to start at the beginning.",
+            "List a folder, a page at a time.",
         ),
         builtin(
             "fs.stat",
             Read,
             false,
             vec![req("path", Path)],
-            "Whether one entry exists, and its type, size, modified time and whether it is read-only. A missing entry is ok, with exists: no.",
+            "Whether an entry exists; its type, size and time.",
         ),
         builtin(
             "fs.read",
@@ -202,7 +209,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("tail", Number),
                 opt("hex", Boolean),
             ],
-            "Reads part of a text file as UTF-8. By bytes: from byte offset (default 0), at most max_bytes (default and most 6000); the result gives the file's total size, the byte range returned and, if more remains, the offset to ask for next. By lines: from line (counted from 1), at most lines lines (default 400, at most 2000); each line is shown as its number, | and a space, then the line, and those numbers are not part of the file. tail: the last tail lines (at most 2000), numbered the same way. paths (2 to 5 files, instead of path): the start of each, sharing max_bytes. hex: true shows bytes of any file as hex and text, from offset, at most max_bytes (default 512, at most 1024). A file that is not valid UTF-8 returns its metadata and an error, except with hex. An image (told by its content) is described and attached to the chat; a PDF returns its text by page, in parts by offset.",
+            "Read a text file by bytes or lines, the end of it, several files, or as hex; or a PDF or image. See help.",
         ),
         builtin(
             "fs.find",
@@ -215,7 +222,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("offset", Number),
                 opt("all", Boolean),
             ],
-            "Finds files and folders below a folder whose name matches pattern (* and ? as wildcards, letter case ignored; leave it out to find every entry), at most depth levels down (default 8, at most 32). Gives their paths relative to the folder, folders ending with /, a page at a time like fs.list. It does not look inside .git and node_modules unless all is true.",
+            "Find names matching pattern (* and ?) below a folder.",
         ),
         builtin(
             "fs.search",
@@ -230,7 +237,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("depth", Number),
                 opt("offset", Number),
             ],
-            "Finds the lines that contain text in one file, or in the files below a folder whose name matches pattern. text is plain text; with regex: true it is a regular expression (Rust syntax, matched within one line, ^ and $ at line ends). Each match is shown as path:line| text, a page at a time. Files larger than 4 MiB or not UTF-8 text are not searched, and it does not look inside .git and node_modules.",
+            "Find lines that contain text, in a file or below a folder.",
         ),
         builtin(
             "fs.tree",
@@ -242,14 +249,14 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("all", Boolean),
                 opt("offset", Number),
             ],
-            "Shows a folder as an indented tree, depth levels down (default 3, at most 8): folders end with /, files show their size. It does not look inside .git and node_modules unless all is true. A page at a time; the last line gives the offset to ask for next.",
+            "Show a folder as a tree.",
         ),
         builtin(
             "fs.mkdir",
             Change,
             false,
             vec![req("path", Path)],
-            "Creates a folder, and missing parents inside the granted folder.",
+            "Create a folder.",
         ),
         builtin(
             "fs.write",
@@ -261,7 +268,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("overwrite", Boolean),
                 opt("append", Boolean),
             ],
-            "Writes a text file. Its folder must exist. Fails if the file exists, unless overwrite is true. With append true it adds content to the end of an existing text file instead, with no line break of its own.",
+            "Create a text file; overwrite or append to replace or extend one.",
         ),
         builtin(
             "fs.edit",
@@ -272,7 +279,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("edits", Edits),
                 opt("files", FileEdits),
             ],
-            "Changes parts of an existing text file: each old text, copied exactly from the file without line numbers, is replaced by its new text. Each old must be found exactly once in the file as it is now, and all edits apply together; if one fails, nothing changes. In a file with CRLF line breaks, line breaks in old and new mean CRLF. At most 20 edits. Give path and edits for one file, or files (at most 5) to change several files with one approval and one undo.",
+            "Replace old text (copied exactly, found once) with new; files edits several files.",
         ),
         builtin(
             "fs.replace",
@@ -287,28 +294,28 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("pattern", Text),
                 opt("depth", Number),
             ],
-            "Replaces every occurrence of old with new in one file, or in the text files below a folder whose name matches pattern (walked as fs.search walks). With regex: true, old is a regular expression and new may use $1 or ${name} for its groups ($$ for a dollar). It may change at most 5 files in one call, with one approval and one undo; narrow path or pattern if more would change.",
+            "Replace every occurrence of old, in a file or below a folder.",
         ),
         builtin(
             "fs.copy",
             Change,
             false,
             vec![req("from", Path), req("to", Path)],
-            "Copies one file. Fails if to exists. Folders cannot be copied: a call whose from is a folder is refused.",
+            "Copy a file. Fails if to exists.",
         ),
         builtin(
             "fs.move",
             Change,
             false,
             vec![req("from", Path), req("to", Path)],
-            "Moves or renames a file or folder. Fails if to exists.",
+            "Move or rename. Fails if to exists.",
         ),
         builtin(
             "fs.delete",
             Change,
             false,
             vec![req("path", Path)],
-            "Moves a file or folder into Galamay's trash, where the user can restore it.",
+            "Move to Galamay's trash; the user can restore it.",
         ),
         builtin(
             "fs.count",
@@ -320,21 +327,21 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("depth", Number),
                 opt("all", Boolean),
             ],
-            "Counts without showing content. For a folder: the files whose name matches pattern and the folders below it (at most depth levels down, default 32), their total size, and the most common file types. For a text file: its size, lines, words and characters.",
+            "Count files, size, lines and words without showing content.",
         ),
         builtin(
             "fs.hash",
             Read,
             false,
             vec![req("path", Path), opt("algorithm", Text)],
-            "The checksum of a file: sha256 (default) or sha512, in hex, with its size.",
+            "sha256 (default) or sha512 of a file.",
         ),
         builtin(
             "fs.attach",
             Read,
             true,
             vec![req("path", Path)],
-            "Attaches one file (at most 10 MiB) to your next message in the chat, for the site to upload with it. The user approves it as a read; at most 4 files go with one message.",
+            "Attach a file to your next message. See help.",
         ),
         builtin(
             "fs.diff",
@@ -346,21 +353,21 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("before", Text),
                 opt("offset", Number),
             ],
-            "Shows how two text files differ, as a unified diff (- removed, + added lines). Without other it compares path as it is now with path as it was before Galamay first changed it in this task (before: \"last\" compares with the version before Galamay's latest change). A page at a time from line offset.",
+            "Unified diff of two files, or of a file now and before Galamay changed it.",
         ),
         builtin(
             "fs.restore",
             Change,
             false,
             vec![req("path", Path), opt("before", Text)],
-            "Puts back a text file as it was before Galamay first changed it in this task (before: \"last\" for the version before Galamay's latest change). It is one change the user can undo.",
+            "Put a file back as it was before Galamay changed it.",
         ),
         builtin(
             "git.status",
             Read,
             false,
             vec![req("path", Path)],
-            "Git status of path (a file or folder in a git repository): the branch, and each staged, changed and untracked file below path, with the codes of git status --short. Git runs with no shell, and hooks, pagers, filters and fsmonitor off.",
+            "Branch and changed files below path.",
         ),
         builtin(
             "git.diff",
@@ -372,7 +379,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("commit", Text),
                 opt("offset", Number),
             ],
-            "The changes below path as a git diff: by default the changes not yet staged; staged: true for the staged ones; commit (a commit, branch or tag) for the changes since it. A page at a time from line offset.",
+            "Changes below path: unstaged, staged, or since a commit.",
         ),
         builtin(
             "git.log",
@@ -383,7 +390,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("count", Number),
                 opt("offset", Number),
             ],
-            "The latest commits that touch path, newest first: short hash, date, author and subject, count of them (default 20, at most 100), skipping offset.",
+            "Latest commits that touch path.",
         ),
         {
             let mut d = builtin(
@@ -391,7 +398,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Change,
                 false,
                 vec![req("paths", Paths), req("message", Text)],
-                "Commits exactly these files (new, changed or deleted; at most 100) with message, in the repository they are in. Needs the user's approval every time, and Galamay cannot undo a commit. Hooks do not run and the commit is not signed.",
+                "Commit exactly these files. The user approves every time; it cannot be undone.",
             );
             d.undoable = false;
             d
@@ -402,19 +409,13 @@ fn make_builtin() -> Vec<ToolDef> {
                 Control,
                 false,
                 vec![req("items", Todos)],
-                "Replaces your task list for this chat: 1 to 50 items of at most 300 characters, each with status todo, doing or done. Keep it current as you work; the user sees it.",
+                "Replace your task list (status todo, doing or done). Keep it current; the user sees it.",
             );
             d.undoable = false;
             d
         },
         {
-            let mut d = builtin(
-                "todo.read",
-                Control,
-                false,
-                Vec::new(),
-                "Your task list for this chat, as you last wrote it.",
-            );
+            let mut d = builtin("todo.read", Control, false, Vec::new(), "Your task list.");
             d.undoable = false;
             d
         },
@@ -423,21 +424,21 @@ fn make_builtin() -> Vec<ToolDef> {
             Change,
             false,
             vec![req("paths", Paths), req("to", Path)],
-            "Makes the new zip archive to (it must not exist) from paths (1 to 4 files or folders; folders with everything in them, links left out). At most 10000 entries and 1 GiB before compression.",
+            "Make a new zip archive from paths.",
         ),
         builtin(
             "fs.unzip",
             Change,
             false,
             vec![req("path", Path), req("to", Path)],
-            "Extracts the zip archive path into the new folder to (it must not exist). Refuses archives with links, encryption, names that reach outside the folder or are protected, more than 10000 entries or more than 1 GiB.",
+            "Extract a zip archive into a new folder.",
         ),
         builtin(
             "notes.read",
             Read,
             true,
             vec![req("path", Path)],
-            "The notes kept for the granted folder that holds path: facts about that folder meant for every chat that works in it.",
+            "Notes kept for the granted folder that holds path.",
         ),
         builtin(
             "notes.write",
@@ -448,7 +449,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 req("content", Text),
                 opt("append", Boolean),
             ],
-            "Replaces the notes kept for the granted folder that holds path with content (at most 6000 bytes), or adds content to their end with append: true. Asks the user every time.",
+            "Replace those notes, or append. The user approves every time.",
         ),
         command_tool(
             "proc.run",
@@ -464,7 +465,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("at_limit", Text),
                 opt("limit_secs", Number),
             ],
-            "Runs one program directly, with no shell, in cwd (a folder marked commands). For pipes, &&, redirection or variables, run a shell as the program, for example program \"powershell\" with args [\"-NoProfile\",\"-Command\",\"...\"]. A command is not limited to the granted folders and Galamay cannot undo it. stdin is closed: never run anything that waits for input. It waits up to wait_secs (default 120) for the program to end; if it still runs then, it goes on in the background and the result gives its process id (at_limit \"stop\" ends it instead). background true returns after up to wait_secs (default 5, at most 60) or as soon as a line contains until: use it for servers and watchers, with limit_secs (60 to 86400) to stop it at the latest. Exit code 0 is ok; any other is error. The result shows the first 2,000 and last 5,000 characters of output.",
+            "Run one program in a folder marked commands, with no shell. See help.",
         ),
         command_tool(
             "proc.read",
@@ -480,21 +481,21 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("wait_secs", Number),
                 opt("until", Text),
             ],
-            "Output of one of your processes, from its log, one numbered line each: by default the new lines since you last read; tail gives the last lines; line and lines a range; search finds lines. Returns at once unless wait_secs is set: then it waits for a new line containing until, or for the process to end.",
+            "Output of one of your processes: new lines, tail, a range, or search.",
         ),
         command_tool(
             "proc.stop",
             Control,
             false,
             vec![req("id", Text)],
-            "Stops one of your processes and everything it started.",
+            "Stop one of your processes.",
         ),
         command_tool(
             "proc.list",
             Read,
             false,
             vec![],
-            "Your processes in this chat: state, how long they have run, time since their last output.",
+            "Your processes: state, run time, time since output.",
         ),
         {
             let mut d = builtin(
@@ -502,7 +503,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Read,
                 false,
                 vec![req("server", Text), opt("offset", Number)],
-                "The tools of one connected server, with their arguments and descriptions. Each result holds as many as fit; its last line gives the offset to ask for next.",
+                "The tools of one connected server, a page at a time.",
             );
             d.shown_when = ShownWhen::ServersOn;
             d
