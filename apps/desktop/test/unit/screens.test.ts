@@ -2001,6 +2001,46 @@ describe('About', () => {
     await settle();
     expect(backend.openProjectPage).toHaveBeenCalledTimes(1);
   });
+
+  it('says that a copy without a release behind it cannot look for updates', async () => {
+    const { app } = await started();
+    const { target } = render(AboutScreen, { app });
+    expect(byTestId(target, 'update-line').textContent).toContain('cannot look for updates');
+    expect(target.querySelector('[data-testid="update-look"]')).toBeNull();
+    expect(target.querySelector('[data-testid="look-for-updates"]')).toBeNull();
+  });
+
+  it('installs an update only after asking, and only the version that was shown', async () => {
+    const { app, backend } = await started();
+    const { target } = render(AboutScreen, { app });
+    app.onEvent({ kind: 'update', update: { state: 'available', version: '0.2.0', notes: 'Fixes. <b>x</b>' } });
+    await settle();
+    expect(byTestId(target, 'update-line').textContent).toBe('Galamay 0.2.0 is out.');
+    // The notes are text, never markup.
+    expect(byTestId(target, 'update-notes').querySelector('b')).toBeNull();
+    click(byTestId(target, 'update-install'));
+    await settle();
+    expect(backend.installUpdate).not.toHaveBeenCalled();
+    click(byTestId(target, 'update-confirm-yes'));
+    await settle();
+    expect(backend.installUpdate).toHaveBeenCalledWith('0.2.0');
+    app.onEvent({ kind: 'update', update: { state: 'failed', message: 'Nothing was installed.' } });
+    await settle();
+    expect(byTestId(target, 'update-failed').textContent).toContain('Nothing was installed.');
+  });
+
+  it('keeps whether Galamay looks by itself', async () => {
+    const { app, backend } = await started();
+    const { target } = render(AboutScreen, { app });
+    app.onEvent({ kind: 'update', update: { state: 'newest' } });
+    await settle();
+    const box = byTestId<HTMLInputElement>(target, 'look-for-updates');
+    expect(box.checked).toBe(true);
+    click(box);
+    await settle();
+    expect(backend.setLookForUpdates).toHaveBeenCalledWith(false);
+    expect(app.lookForUpdates).toBe(false);
+  });
 });
 
 describe('Tool servers', () => {

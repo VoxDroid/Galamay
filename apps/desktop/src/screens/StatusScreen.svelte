@@ -77,6 +77,13 @@
     {/if}
   </div>
 
+  {#if app.update.state === 'available'}
+    <div class="update" data-testid="update-note">
+      <p><span class="strong">Galamay <SafeText value={app.update.version} max={40} oneLine /> is out.</span> <span class="muted">You have {app.appVersion}.</span></p>
+      <button type="button" class="btn btn-outline" onclick={() => go('about')}>See what is new</button>
+    </div>
+  {/if}
+
   {#if app.notices.length > 0}
     <ul class="notices" data-testid="notices" aria-label="Notices">
       {#each app.notices as n (n.id)}
@@ -251,6 +258,18 @@
 </section>
 
 <style>
+  .update {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gm-space-3) var(--gm-space-5);
+    max-width: 760px;
+    padding: var(--gm-space-3) var(--gm-space-4);
+    border: var(--gm-border-hair) solid var(--gm-line-strong);
+    border-radius: var(--gm-radius-md);
+  }
+
   .screen {
     display: grid;
     gap: var(--gm-space-5);

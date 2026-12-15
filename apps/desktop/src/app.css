@@ -254,7 +254,8 @@ input:focus-visible,
 
 /* Inputs */
 input[type='text'],
-input[type='number'] {
+input[type='number'],
+textarea {
   font: inherit;
   font-family: var(--gm-font-mono);
   font-size: var(--gm-size-mono);

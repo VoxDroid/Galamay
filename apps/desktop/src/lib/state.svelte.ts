@@ -25,6 +25,7 @@ import type {
   EngineView,
   HistoryRow,
   Look,
+  UpdateView,
   WindowAction,
   Card,
   JournalEntry,
@@ -202,6 +203,10 @@ export class AppState {
    */
   changed = $state<Record<string, string>>({});
   screen = $state<Screen>('status');
+  /** Where an update of Galamay stands. */
+  update = $state<UpdateView>({ state: 'not_set_up' });
+  /** Whether Galamay looks for updates by itself. */
+  lookForUpdates = $state(true);
   /** How the window looks. */
   look = $state<Look>(DEFAULT_LOOK);
   /** The last answer given in this window: the arm takes it to History. */
@@ -299,6 +304,7 @@ export class AppState {
         this.onEvent(e);
       });
       await this.reload();
+      void this.loadUpdate();
     } catch (e) {
       this.loadError = AppFailure.from(e).message;
     }
@@ -337,6 +343,7 @@ export class AppState {
     this.startInTray = s.start_in_tray;
     this.notifyWhenHidden = s.notify_when_hidden;
     this.look = s.look;
+    this.lookForUpdates = s.look_for_updates;
     applyLook(s.look);
     this.bypassEnded = s.bypass_ended;
     this.recovery = s.recovery;
@@ -474,6 +481,9 @@ export class AppState {
         return;
       case 'show_processes':
         if (!this.closeAsked) this.screen = 'processes';
+        return;
+      case 'update':
+        this.update = e.update;
         return;
       case 'quit_requested':
         this.closeAsked = false;
@@ -979,6 +989,30 @@ export class AppState {
       applyLook(before);
     }
     return r;
+  }
+
+  /** Reads where an update stands; later news comes as events. */
+  async loadUpdate(): Promise<void> {
+    try {
+      this.update = await this.backend.updateState();
+    } catch {
+      // The page then says nothing about updates.
+    }
+  }
+
+  lookForUpdate(): Promise<Result> {
+    return this.guarded('update', () => this.backend.lookForUpdate());
+  }
+
+  installUpdate(version: string): Promise<Result> {
+    return this.guarded('update', () => this.backend.installUpdate(version));
+  }
+
+  setLookForUpdates(value: boolean): Promise<Result> {
+    return this.guarded('look-for-updates', async () => {
+      await this.backend.setLookForUpdates(value);
+      this.lookForUpdates = value;
+    });
   }
 
   /** The buttons and the empty part of the window's title bar. Returns whether the window fills the screen. */

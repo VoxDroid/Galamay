@@ -17,12 +17,12 @@ data folder (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
   the engine acts on no reply from the AI and says so in a start warning) and
   the node's journal. See `crates/galamay-engine/README.md`. A `pairing.json`
   written for an earlier wire version (1 or 2) is not carried over: the app
-  starts unpaired and says on the Status screen that the extension has to
+  starts unpaired and says on Home that the extension has to
   pair again.
 - `desktop-prefs.json`: what closing the window does, whether Galamay
   starts in the tray when Windows starts it, and whether it notifies while
   the window is closed, as
-  `{"close_window":"ask","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false}`
+  `{"close_window":"ask","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"look_for_updates":true}`
   (`close_window` is `"ask"`, `"tray"` or `"quit"`; see Closing the window,
   Starting with Windows, Notification and Approval mode below). A missing
   field reads as `"ask"`, `false`, `true` and `false`. A file that cannot be
@@ -36,6 +36,23 @@ data folder (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
   only that file knew show in the history without their goal and state if the
   journal still has them, and not at all otherwise. The file can be deleted by
   hand.
+
+## The window
+
+The window draws its own title bar and has five places: Home, Approvals,
+History, Folders and Settings. Everything else is a page behind Settings.
+The arm on Home and the tag it holds are `src/lib/components/Stage.svelte`
+(when it moves: `src/lib/stage.ts`; its shape: `design/arm`). Settings, Look
+sets the movement (lively, still, or simple without the arm), the text size,
+the colours and the spacing; see the Look section of `docs/design.md`.
+
+## Updates
+
+A build with `tauri.release.json` looks for a newer release on GitHub 30
+seconds after the start and then twice a day (`src-tauri/src/updates.rs`),
+unless that is turned off under Settings, About. It installs only when the
+user says so, and only an installer signed with the project's key. Every
+other build has no updater and says so. See `docs/releasing.md`.
 
 ## Closing the window
 

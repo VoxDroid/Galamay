@@ -5,6 +5,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   Look,
+  UpdateView,
   WindowAction,
   AccessLevel,
   ChatAccess,
@@ -97,6 +98,12 @@ export interface Backend {
   setLook(value: Look): Promise<void>;
   /** A button or a drag of the window's own title bar; returns whether the window now fills the screen. */
   windowControl(action: WindowAction): Promise<boolean>;
+  updateState(): Promise<UpdateView>;
+  /** Asks GitHub now whether a newer version exists. */
+  lookForUpdate(): Promise<void>;
+  /** Installs the version the user was shown: it closes Galamay, and the installer opens it again. */
+  installUpdate(version: string): Promise<void>;
+  setLookForUpdates(value: boolean): Promise<void>;
   /** Sets the approval mode; returns the mode in force. */
   setMode(mode: ApprovalMode): Promise<ApprovalMode>;
   /** The notice that Bypass ended with the last run was seen. */
@@ -258,6 +265,10 @@ export const tauriBackend: Backend = {
   setStartInTray: (value) => call('set_start_in_tray', { value }),
   setLook: (value) => call('set_look', { value }),
   windowControl: (action) => call('window_control', { action }),
+  updateState: () => call('update_state'),
+  lookForUpdate: () => call('look_for_update'),
+  installUpdate: (version) => call('install_update', { version }),
+  setLookForUpdates: (value) => call('set_look_for_updates', { value }),
   setNotifyWhenHidden: (value) => call('set_notify_when_hidden', { value }),
   setMode: (mode) => call('set_mode', { mode }),
   dismissBypassEnded: () => call('dismiss_bypass_ended'),

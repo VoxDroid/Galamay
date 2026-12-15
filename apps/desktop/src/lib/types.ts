@@ -756,6 +756,17 @@ export interface Look {
 /** What the window's own title bar asks of Windows. */
 export type WindowAction = 'minimize' | 'maximize' | 'close' | 'drag';
 
+/** Where an update of Galamay stands. */
+export type UpdateView =
+  | { state: 'not_set_up' }
+  | { state: 'not_looked' }
+  | { state: 'looking' }
+  | { state: 'newest' }
+  | { state: 'available'; version: string; notes: string }
+  | { state: 'downloading'; version: string; percent: number | null }
+  | { state: 'installing'; version: string }
+  | { state: 'failed'; message: string };
+
 export interface Snapshot {
   engine: EngineView;
   data_dir: string;
@@ -771,6 +782,7 @@ export interface Snapshot {
   start_in_tray: boolean;
   notify_when_hidden: boolean;
   look: Look;
+  look_for_updates: boolean;
   /** Bypass was on when Galamay last quit; the mode is back to Manual. */
   bypass_ended: boolean;
   path_style: PathStyle;
@@ -870,6 +882,7 @@ export type UiEvent =
   | { kind: 'close_requested' }
   | { kind: 'show_approvals' }
   | { kind: 'show_processes' }
-  | { kind: 'quit_requested' };
+  | { kind: 'quit_requested' }
+  | { kind: 'update'; update: UpdateView };
 
 export type ErrorCode = 'invalid' | 'engine_down' | 'changed' | 'busy' | 'refused' | 'failed';

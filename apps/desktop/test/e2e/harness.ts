@@ -230,8 +230,16 @@ export async function clickTestId(browser: Browser, id: string): Promise<void> {
   await el.click();
 }
 
+/** The places of the menu; every other page is a row of Settings. */
+const MENU = new Set(['status', 'approvals', 'history', 'folders', 'settings']);
+
 export async function tab(browser: Browser, name: string): Promise<void> {
+  if (!MENU.has(name)) await clickTestId(browser, 'tab-settings');
   await clickTestId(browser, `tab-${name}`);
+  // The page comes in over a third of a second, and an element that is still invisible reads as ''.
+  await until('the page to be in', () =>
+    browser.execute(() => !(document.querySelector('main')?.getAnimations({ subtree: true }) ?? []).some((a) => a instanceof CSSAnimation && a.animationName.endsWith('page-in') && a.playState === 'running')),
+  );
 }
 
 /** The text an element shows this moment, '' while it is not visible. */
@@ -503,9 +511,17 @@ export async function hold(browser: Browser, el: WebdriverIO.Element, ms = 900):
     .perform();
 }
 
-/** The port the app's engine listens on, read from the Status screen. */
+/** Opens the connection's details on Home, which are folded away. */
+export async function openDetails(browser: Browser): Promise<void> {
+  if ((await (await byTestId(browser, 'connection-details')).getAttribute('open')) === null) {
+    await browser.$('[data-testid="connection-details"] > summary').click();
+  }
+}
+
+/** The port the app's engine listens on, read from the connection's details on Home. */
 export async function enginePort(browser: Browser): Promise<number> {
   await tab(browser, 'status');
+  await openDetails(browser);
   const t = await textOf(browser, 'port');
   const n = Number(t.trim());
   if (!Number.isInteger(n) || n <= 0) throw new Error(`no port on screen: ${t}`);

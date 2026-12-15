@@ -153,7 +153,7 @@
             <span class="count" data-palette="approval" aria-label={plural(waiting, 'waiting', 'waiting')}>{waiting}</span>
           {/if}
           {#if p.id === 'settings' && runningCount > 0}
-            <span class="count" data-palette="running" aria-label={plural(runningCount, 'program running', 'programs running')}>{runningCount}</span>
+            <span class="count" data-palette="running" data-testid="menu-running" aria-label={plural(runningCount, 'program running', 'programs running')}>{runningCount}</span>
           {/if}
         </button>
       {/each}
@@ -394,7 +394,7 @@
 
   /* A page comes in from the side of the menu it was chosen from, one part after another. */
   .column > :global(section > *) {
-    animation: page-in var(--gm-dur-sheet) var(--gm-ease-reach) both;
+    animation: page-in var(--gm-dur-sheet) var(--gm-ease-reach) backwards;
   }
 
   .column > :global(section > *:nth-child(2)) {
