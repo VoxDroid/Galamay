@@ -45,8 +45,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Guard: refuse an edit when the file changed since the AI read it | next |
-| Guard: two chats changing the same file | next |
+| Guard: refuse an edit when the file changed since the AI read it | now |
+| Guard: two chats changing the same file | now |
 | Read images and PDFs | next |
 | The AI attaches a file to the chat | next |
 | Long results as an attached file (setting, off by default) | next |
@@ -61,7 +61,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Auto mode allow-list by program and arguments | next |
 | Restart a process | next |
-| Time left shown for a foreground command | next |
+| Time left shown for a foreground command | now |
 | Command risk classes: safe, caution, dangerous | next |
 | List and stop by port | next |
 | Input typed into a running process | later |
@@ -72,8 +72,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Browser details sent only after the connection is proven | next |
-| Secret masking in results | next |
+| Browser details sent only after the connection is proven | now |
+| Secret masking in results | now |
 | Per-site result size | next |
 | Access level per chat: read only, read and write, full | next |
 | Plan mode | next |
@@ -107,7 +107,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | SSE transport | later |
 | OAuth sign-in to remote servers | later |
 | WebSocket transport | later |
-| Galamay's tools offered as a tool server to other clients | later |
+| Control server for other agents: read chats, tasks and site checks, and send a message into a chat; local only, off by default, can never approve, grant or change the mode | now |
+| Galamay's file and command tools offered as a tool server to other clients | later |
 
 ## H. Working style
 
@@ -129,7 +130,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | Firefox build | next |
-| Site-change detection and a health check | next |
+| Site-change detection and a health check | now |
 | Reliable work in a background tab | next |
 | Qwen, Z.ai, Perplexity | later |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
