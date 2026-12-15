@@ -230,7 +230,7 @@
       {/key}
     </main>
     </div>
-    <Stage {app} {scrolled} onopen={() => go('approvals')} />
+    <Stage {app} {scrolled} scrollNow={() => page?.scrollTop ?? 0} onopen={() => go('approvals')} />
   </div>
 {/if}
 </div>

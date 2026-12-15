@@ -16,7 +16,9 @@
   import Pieces from './Pieces.svelte';
   import type { GlyphName } from '../../generated/glyphs.ts';
 
-  let { app, scrolled, onopen }: { app: AppState; scrolled: number; onopen: () => void } = $props();
+  // `scrolled` moves the picture; `scrollNow` is asked when places are measured, because the
+  // event that sets `scrolled` comes a moment after the page was scrolled or exchanged.
+  let { app, scrolled, scrollNow, onopen }: { app: AppState; scrolled: number; scrollNow: () => number; onopen: () => void } = $props();
 
   interface Item {
     key: string;
@@ -76,7 +78,7 @@
     if (screen === 'status') {
       const hero = document.querySelector('[data-hero]');
       if (!hero) return { kind: 'none' };
-      const top = rectOf(hero).y + scrolled;
+      const top = rectOf(hero).y + scrollNow();
       const right = Math.max(...[...hero.querySelectorAll('[data-clear]')].map(wordsRight), 0);
       // No room beside the words: the arm stays out of the window.
       if (right + (has ? TAG_WIDTH + 40 : 170) > width) return { kind: 'none' };

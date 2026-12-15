@@ -1945,6 +1945,14 @@ describe('Chats on several sites, the paired browser and the task list', () => {
     await tab(b, 'status');
     await until('the warning under the chat', async () => (await (await chatBlock()).$('[data-testid="site-check-warning"]').isExisting()));
     expect(await (await (await chatBlock()).$('[data-testid="site-check-warning"]')).getText()).toBe(WARNING);
+    // The page left was scrolled: the tag still hangs beside the headline, not over what is under it.
+    await until('the tag beside the headline', () =>
+      b.execute(() => {
+        const tag = document.querySelector('[data-testid="stage"] .tag');
+        const hero = document.querySelector('[data-hero]');
+        return tag !== null && hero !== null && tag.getBoundingClientRect().height > 0 && tag.getBoundingClientRect().bottom <= hero.getBoundingClientRect().bottom + 8;
+      }),
+    );
     await (await chatBlock()).scrollIntoView({ block: 'start' });
     await shots(b, '47-status-site-check');
 
