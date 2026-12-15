@@ -490,7 +490,7 @@ fn make_builtin() -> Vec<ToolDef> {
             Run,
             true,
             vec![req("id", Text)],
-            "Restarts one of your processes that runs in the background: stops it, then starts it again with the same program, arguments and folder. It asks the user as proc.run does. Its output log goes on, and the result is as proc.run's for a background command.",
+            "Restart a background process. See help.",
         ),
         command_tool(
             "proc.read",
@@ -527,7 +527,7 @@ fn make_builtin() -> Vec<ToolDef> {
             Control,
             false,
             vec![opt("stop", Number)],
-            "The TCP ports your processes, and what they started, listen on. With stop (a port number) it stops the process of yours that holds that port, with everything it started. A port held by another program is only reported, never stopped.",
+            "List the ports your processes use, or stop one. See help.",
         ),
         {
             let mut d = builtin(
@@ -538,6 +538,28 @@ fn make_builtin() -> Vec<ToolDef> {
                 "The tools of one connected server, a page at a time.",
             );
             d.shown_when = ShownWhen::ServersOn;
+            d
+        },
+        {
+            let mut d = builtin(
+                "plan.enter",
+                Control,
+                false,
+                Vec::new(),
+                "Turn on plan mode for this chat. See help.",
+            );
+            d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "plan.submit",
+                Control,
+                false,
+                vec![req("text", Text)],
+                "In plan mode: send your plan and wait for the user. See help.",
+            );
+            d.undoable = false;
             d
         },
         {
@@ -709,6 +731,8 @@ mod tests {
                 "skills.read",
                 "web.fetch",
                 "http.request",
+                "plan.enter",
+                "plan.submit",
             ]
             .contains(&d.name());
             assert_eq!(

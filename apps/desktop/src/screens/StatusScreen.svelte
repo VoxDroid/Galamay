@@ -14,6 +14,7 @@
   import InstructionUseView from '../lib/components/InstructionUseView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
+  import ChatAccessBlock from './ChatAccessBlock.svelte';
   import { groupByChat, instructionUseFor, todoListFor } from '../lib/chat.ts';
   import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, plural } from '../lib/text.ts';
   import { onMount } from 'svelte';
@@ -160,6 +161,8 @@
       </div>
     </dl>
   {/if}
+
+  <ChatAccessBlock {app} />
 
   {#if live.length > 0}
     <h2 class="display d1 sub">Running now</h2>

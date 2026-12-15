@@ -271,8 +271,10 @@ impl Node {
     /// report says what was found.
     pub fn open_with(
         data_dir: impl AsRef<Path>,
-        opts: NodeOptions,
+        mut opts: NodeOptions,
     ) -> Result<(Node, RecoveryReport), NodeError> {
+        // A home folder given by a short (8.3) name is used in its full form.
+        opts.home = opts.home.map(|h| paths::full_form(&h));
         let dir = data_dir.as_ref();
         fs::create_dir_all(dir).map_err(|e| data_err(dir, &e))?;
         let data = fs::canonicalize(dir).map_err(|e| data_err(dir, &e))?;
@@ -816,6 +818,7 @@ impl Node {
                 || r.tool.starts_with("todo.")
                 || r.tool == "project.instructions"
                 || r.tool.starts_with("skills.")
+                || r.tool.starts_with("plan.")
                 || ((r
                     .tool
                     .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)

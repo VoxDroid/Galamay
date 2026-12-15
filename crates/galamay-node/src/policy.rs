@@ -715,6 +715,10 @@ impl Inner {
                     crate::tools::ProcCall::SkillsRead { name } => {
                         format!("Read the skill {}", crate::text::quote(name, 64))
                     }
+                    crate::tools::ProcCall::PlanEnter => "Turn on plan mode".to_string(),
+                    crate::tools::ProcCall::PlanSubmit { .. } => {
+                        "Send a plan for the user to approve".to_string()
+                    }
                 };
                 (Kind::Read, Action::Proc, summary, Vec::new())
             }

@@ -61,9 +61,10 @@ pub use seen::{
     CHANGED_SINCE_READ, CODE_CHANGED_SINCE_READ, CODE_MASKED_TEXT, MASK_TEXT, MASKED_TEXT, code_of,
 };
 pub use tools::{
-    CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS, PREVIEW_TEXT_CHARS,
-    PROC_READ_LINES_MAX, ProcCall, READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS, ReadForm, TOOLS,
-    WAIT_MAX, WRITE_MAX, parse_proc_call, reads_only,
+    CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLAN_TEXT_MAX, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS,
+    PREVIEW_TEXT_CHARS, PROC_READ_LINES_MAX, ProcCall, READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS,
+    RESULT_BODY_MIN_CHARS, ReadForm, TOOLS, WAIT_MAX, WRITE_MAX, parse_proc_call, reads_only,
+    result_body_limit, with_result_limit,
 };
 pub use types::{
     Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, ExternalStart, ExternalTool,

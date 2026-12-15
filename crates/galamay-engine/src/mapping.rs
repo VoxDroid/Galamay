@@ -6,7 +6,7 @@ use galamay_node::{
 };
 use galamay_protocol::auth;
 use galamay_protocol::parse::Call;
-use galamay_protocol::text::{MAX_PREAMBLE_CHARS, ResultStatus, ToolResult, results_message_with};
+use galamay_protocol::text::{MAX_PREAMBLE_CHARS, ResultStatus, ToolResult};
 use galamay_protocol::wire::{
     ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp,
     FolderContents, MAX_CARD_PATH_CHARS, MAX_CARD_PATHS, Risk,
@@ -280,11 +280,30 @@ pub(crate) fn apply_outcome(card: &mut Card, o: &Outcome) {
 
 /// The results message of section 5 for a batch.
 /// `home`: the home folder to write as `~` in the bodies, if any.
+#[cfg(test)]
 pub(crate) fn results_text(
+    outcomes: &[Outcome],
+    home: Option<&std::path::Path>,
+    texts: (&str, &str),
+    mask_secrets: bool,
+) -> String {
+    results_text_sized(
+        outcomes,
+        home,
+        texts,
+        mask_secrets,
+        galamay_protocol::text::MAX_BODY_CHARS,
+    )
+}
+
+/// [`results_text`] with each body limited to `body_chars` characters, the
+/// size of the chat's site (section 5, "Result size per site").
+pub(crate) fn results_text_sized(
     outcomes: &[Outcome],
     home: Option<&std::path::Path>,
     (preamble, processes): (&str, &str),
     mask_secrets: bool,
+    body_chars: usize,
 ) -> String {
     // The one place where the text of every tool's result, and the news of
     // the processes, are made ready for the chat (section 5, "Masked
@@ -313,7 +332,7 @@ pub(crate) fn results_text(
             processes = m;
         }
     }
-    results_message_with(&blocks, preamble, &processes)
+    galamay_protocol::text::results_message_sized(&blocks, preamble, &processes, body_chars)
 }
 
 /// The text of one result as it is typed into the chat: the home folder as

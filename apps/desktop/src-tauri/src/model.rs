@@ -6,6 +6,7 @@ use galamay_engine::{
     PairingDetails, PathStyle, PendingApproval, ProbeReport, RecoveryReport, Remember, Risk,
     SafetySettings, TabId, TaskState, TodoList, UndoReport,
 };
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use serde::{Deserialize, Serialize};
 
 use crate::store::CloseWindow;
@@ -80,6 +81,11 @@ pub struct StatusView {
     pub open_tasks: usize,
     /// The approval mode in force.
     pub mode: ApprovalMode,
+    /// The access level of a chat that has none of its own (protocol
+    /// section 7, "Access level per chat").
+    pub default_access: AccessLevel,
+    /// How many chats are in plan mode.
+    pub plans_on: usize,
 }
 
 /// A granted folder.
@@ -228,6 +234,13 @@ pub struct Snapshot {
     /// How the engine's system writes paths, from the engine. Display only;
     /// paths sent to the engine are never rewritten.
     pub path_style: PathStyle,
+    /// Each chat with a tab, or with a level or plan switch of its own, and
+    /// what may run in it, while the engine runs.
+    pub chat_access: Vec<ChatAccess>,
+    /// Plans the AI sent that wait for the user's answer.
+    pub pending_plans: Vec<PendingPlan>,
+    /// The size of a result for each site, while the engine runs.
+    pub site_sizes: Vec<SiteSize>,
 }
 
 /// The control server as the window shows it. The token is the secret that

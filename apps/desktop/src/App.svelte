@@ -67,7 +67,7 @@
     });
   }
 
-  const waiting = $derived(app.waitingCount);
+  const waiting = $derived(app.waitingCount + app.pendingPlans.length);
   const runningCount = $derived(app.runningProcesses.length);
 </script>
 

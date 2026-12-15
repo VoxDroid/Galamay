@@ -4,6 +4,10 @@
 
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
+  AccessLevel,
+  ChatAccess,
+  PendingPlan,
+  SiteSize,
   ApprovalMode,
   AttachmentSettings,
   CommandRule,
@@ -130,6 +134,20 @@ export interface Backend {
   openUserInstructions(): Promise<void>;
   /** What each chat was given at its start from instruction files and skills. */
   instructionUses(): Promise<ChatInstructions[]>;
+  /** The chats and what may run in each. */
+  chatAccess(): Promise<ChatAccess[]>;
+  /** Plans that wait for the user's answer. */
+  pendingPlans(): Promise<PendingPlan[]>;
+  /** The size of a result for each site. */
+  siteSizes(): Promise<SiteSize[]>;
+  /** Sets the level of chats that have none of their own; a note comes back when it could not be kept. */
+  setDefaultAccess(level: AccessLevel): Promise<string | null>;
+  setChatAccess(chat: string, level: AccessLevel): Promise<string | null>;
+  setPlanMode(chat: string, on: boolean): Promise<string | null>;
+  /** Approves or rejects a plan; a rejection can carry a note for the AI. */
+  answerPlan(chat: string, seq: number, approve: boolean, note: string | null): Promise<string | null>;
+  /** Sets the size of a result for one site, or with null puts it back; returns every site's size. */
+  setSiteResultChars(site: string, chars: number | null): Promise<SiteSize[]>;
   /** The sites the extension supports and the chat tabs it reported. */
   sitesOverview(): Promise<SitesView>;
   /** Opens a new chat of a site in the default browser. Only the site's id is sent: the address is looked up and checked on the other side. */
@@ -251,6 +269,14 @@ export const tauriBackend: Backend = {
   setUserInstructions: (text) => call('set_user_instructions', { text }),
   openUserInstructions: () => call('open_user_instructions'),
   instructionUses: () => call('instruction_uses'),
+  chatAccess: () => call('chat_access'),
+  pendingPlans: () => call('pending_plans'),
+  siteSizes: () => call('site_sizes'),
+  setDefaultAccess: (level) => call('set_default_access', { level }),
+  setChatAccess: (chat, level) => call('set_chat_access', { chat, level }),
+  setPlanMode: (chat, on) => call('set_plan_mode', { chat, on }),
+  answerPlan: (chat, seq, approve, note) => call('answer_plan', { chat, seq, approve, note }),
+  setSiteResultChars: (site, chars) => call('set_site_result_chars', { site, chars }),
   sitesOverview: () => call('sites_overview'),
   openSite: (site) => call('open_site', { site }),
   commandRules: () => call('command_rules'),

@@ -12,6 +12,7 @@ use galamay_engine::{
     SafetySettings, ScopeRemoval, ServerStatus, TodoList,
 };
 use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _, State};
@@ -543,6 +544,67 @@ pub async fn open_user_instructions(core: Core<'_>) -> Result<(), AppError> {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn instruction_uses(core: Core<'_>) -> Result<Vec<ChatInstructions>, AppError> {
     core.instruction_uses().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn chat_access(core: Core<'_>) -> Result<Vec<ChatAccess>, AppError> {
+    core.chat_access().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pending_plans(core: Core<'_>) -> Result<Vec<PendingPlan>, AppError> {
+    core.pending_plans().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn site_sizes(core: Core<'_>) -> Result<Vec<SiteSize>, AppError> {
+    core.site_sizes().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_default_access(
+    core: Core<'_>,
+    level: AccessLevel,
+) -> Result<Option<String>, AppError> {
+    core.set_default_access(level).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_chat_access(
+    core: Core<'_>,
+    chat: String,
+    level: AccessLevel,
+) -> Result<Option<String>, AppError> {
+    core.set_chat_access(&chat, level).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_plan_mode(
+    core: Core<'_>,
+    chat: String,
+    on: bool,
+) -> Result<Option<String>, AppError> {
+    core.set_plan_mode(&chat, on).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn answer_plan(
+    core: Core<'_>,
+    chat: String,
+    seq: u64,
+    approve: bool,
+    note: Option<String>,
+) -> Result<Option<String>, AppError> {
+    core.answer_plan(&chat, seq, approve, note.as_deref()).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_site_result_chars(
+    core: Core<'_>,
+    site: String,
+    chars: Option<usize>,
+) -> Result<Vec<SiteSize>, AppError> {
+    core.set_site_result_chars(&site, chars).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

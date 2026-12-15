@@ -34,6 +34,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::callstore::{CallStore, Key};
+use crate::chatctl::{Ceiling, ChatControls, ChatGuard, PlanReply};
 use crate::config::{
     DELIVERY_TIMEOUT, MAX_FORMAT_ERRORS, MAX_GOAL_CHARS, MAX_STEPS, TAB_RETURN_TIMEOUT,
 };
@@ -45,6 +46,8 @@ use crate::modestore::ModeStore;
 use crate::procs::{Procs, RunContext, Waited};
 use crate::secure::{new_task_id, sha256};
 use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
+use crate::sites::SiteSettings;
+use galamay_protocol::access::AccessLevel;
 
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
@@ -93,6 +96,11 @@ pub struct LiveTask {
     pub chat: ChatLabel,
     /// What Galamay is doing for it now.
     pub activity: Activity,
+    /// What tools may run in its chat now: the chat's access level, or read
+    /// only while plan mode is on (section 7, "Access level per chat").
+    pub access: AccessLevel,
+    /// Whether plan mode is on in its chat.
+    pub plan: bool,
 }
 
 /// Calls of one task waiting for the user's decision.
@@ -106,6 +114,11 @@ pub struct PendingApproval {
     pub calls: Vec<CallPreview>,
     /// The chat it came from: site and title.
     pub chat: ChatLabel,
+    /// What tools may run in that chat now. A call above it is refused
+    /// whatever is decided here.
+    pub access: AccessLevel,
+    /// Whether plan mode is on in that chat.
+    pub plan: bool,
     /// For each of `calls`, what the approval may offer to remember in the
     /// Auto allow-list (section 6, "Auto allow-list"): nothing for a call
     /// that is not a command, a dangerous command, or a program the AI
@@ -141,6 +154,11 @@ pub struct EngineStatus {
     pub path_style: PathStyle,
     /// The approval mode in force (section 7, "Approval modes").
     pub mode: ApprovalMode,
+    /// The access level of a chat that has none of its own (section 7,
+    /// "Access level per chat").
+    pub default_access: AccessLevel,
+    /// How many chats are in plan mode.
+    pub plans_on: usize,
 }
 
 /// How to answer an undo.
@@ -184,6 +202,15 @@ pub(crate) enum Api {
     },
     SetSafetySettings {
         settings: crate::safety::SafetySettings,
+    },
+    /// The user's result sizes for the sites changed.
+    SetSiteSettings { settings: SiteSettings },
+    /// The access level or plan switch of a chat (`Some`), or the default
+    /// level (`None`), changed: calls that wait are looked at again.
+    AccessChanged { chat: Option<String> },
+    /// The chats with a tab, as the desktop app lists them.
+    OpenChats {
+        reply: oneshot::Sender<Vec<ChatLabel>>,
     },
     /// The user made a rule from a command waiting for approval ("Always
     /// allow ...").
@@ -305,6 +332,10 @@ pub(crate) enum JobMsg {
         known: bool,
         result: Result<(UndoReport, Vec<JournalEntry>), NodeError>,
         reply: UndoReply,
+    },
+    /// The AI turned plan mode on in this chat.
+    PlanEntered {
+        chat: String,
     },
     /// A process of this chat started, changed state or ended.
     ProcessesChanged {
@@ -659,6 +690,10 @@ pub(crate) struct Core {
     attach_settings: crate::attach::AttachmentSettings,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
+    /// The access level and plan switch of each chat.
+    chats: ChatControls,
+    /// The size of a result for each site.
+    sites: SiteSettings,
     /// The user's Auto allow-list (section 6, "Auto allow-list").
     rules: crate::rules::CommandRules,
     /// Probes sent and not yet answered, by the id of the `probe`.
@@ -742,11 +777,21 @@ impl Core {
             attach_settings,
             safety,
             todos,
+            chats: ChatControls::in_memory(),
+            sites: SiteSettings::default(),
             rules: crate::rules::CommandRules::empty(),
             probes: HashMap::new(),
             says: HashMap::new(),
             mode_asks: HashMap::new(),
         }
+    }
+
+    /// Gives the core the user's per-chat access levels and per-site result
+    /// sizes (the engine keeps both and changes them on the user's word).
+    pub(crate) fn with_controls(mut self, chats: ChatControls, sites: SiteSettings) -> Self {
+        self.chats = chats;
+        self.sites = sites;
+        self
     }
 
     /// Gives the core the user's allow-list.
@@ -1045,6 +1090,7 @@ impl Core {
             return;
         }
         let tab = task.tab;
+        let ceiling = self.ceiling_of_tab(tab);
         self.shared.note(
             "approval",
             Some(task_id),
@@ -1060,10 +1106,12 @@ impl Core {
             tab,
             calls: calls.clone(),
             chat: task.chat.clone(),
+            access: ceiling.access,
+            plan: ceiling.plan,
         });
         // One message, or numbered parts sent one right after another when
         // the calls do not fit one frame (section 3, "Frame size").
-        for message in frames::approval_messages(tab, task_id, &calls) {
+        for message in frames::approval_messages_for(tab, task_id, &calls, Some(ceiling.access)) {
             if self.send(message).is_none() {
                 break;
             }
@@ -1854,6 +1902,14 @@ impl Core {
 
     fn on_planned(&mut self, task_id: &str, no: u64, result: Result<Vec<Planned>, String>) {
         let mode = self.mode;
+        let ceiling = self
+            .tasks
+            .get(task_id)
+            .map(|t| self.ceiling_of_tab(t.tab))
+            .unwrap_or_else(|| Ceiling {
+                access: AccessLevel::ReadOnly,
+                plan: false,
+            });
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -1881,6 +1937,21 @@ impl Core {
                 return;
             }
         };
+        // Section 7, "Access level per chat": a call above what the chat
+        // may do is blocked here, as any call the node blocked, whatever
+        // the approval mode says. It is looked at again when the batch runs.
+        let mut plans = plans;
+        for (p, c) in plans.iter_mut().zip(&batch.calls) {
+            if p.verdict != Verdict::Blocked
+                && !ceiling.allows(
+                    &c.call.tool,
+                    &serde_json::Value::Object(c.call.args.clone()),
+                )
+            {
+                p.verdict = Verdict::Blocked;
+                p.reason = ceiling.refusal(&c.call.tool);
+            }
+        }
         // The first change blocked at planning: the changes after it are
         // not offered and will be skipped; reads are not held back.
         let mut blocked_before: Option<String> = None;
@@ -2032,11 +2103,13 @@ impl Core {
         }
         self.send_cards(task_id, &ids);
         let preamble = self.results_preamble(task_id);
-        let text = mapping::results_text(
+        let body_chars = self.body_chars_of_task(task_id);
+        let text = mapping::results_text_sized(
             &outcomes,
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
             self.safety.mask_secrets,
+            body_chars,
         );
         self.queue_send(task_id, text);
     }
@@ -2358,6 +2431,112 @@ impl Core {
         waiting
     }
 
+    /// The chat a tab shows (empty before the page has told it).
+    fn chat_id_of(&self, tab: TabId) -> String {
+        self.tabs
+            .get(&tab)
+            .map(|t| t.chat.clone())
+            .unwrap_or_default()
+    }
+
+    /// What may run in the chat a tab shows now (section 7, "Access level per
+    /// chat"): the chat's level, or read only in plan mode.
+    fn ceiling_of_tab(&self, tab: TabId) -> Ceiling {
+        self.chats.ceiling_of(&self.chat_id_of(tab))
+    }
+
+    /// The size of a result body for the site of a tab (section 5, "Result
+    /// size per site").
+    fn body_chars_of_tab(&self, tab: TabId) -> usize {
+        self.sites
+            .size_for(self.tabs.get(&tab).and_then(|t| t.site.as_deref()))
+    }
+
+    /// The size of a result body for the site of the chat a task belongs to.
+    fn body_chars_of_task(&self, task_id: &str) -> usize {
+        self.tasks
+            .get(task_id)
+            .map_or(galamay_protocol::text::MAX_BODY_CHARS, |t| {
+                self.body_chars_of_tab(t.tab)
+            })
+    }
+
+    /// The user lowered a chat's level or turned plan mode on: each call
+    /// still waiting for approval that is now above the limit is refused (it
+    /// is no longer offered), and what is left is sent again. A batch that
+    /// started running looks at the limit again before each call.
+    fn enforce_access(&mut self) {
+        for task_id in self.approving_tasks() {
+            let Some(tab) = self.tasks.get(&task_id).map(|t| t.tab) else {
+                continue;
+            };
+            let ceiling = self.ceiling_of_tab(tab);
+            let Some(task) = self.tasks.get_mut(&task_id) else {
+                continue;
+            };
+            let Some(batch) = task.batch.as_mut() else {
+                continue;
+            };
+            let mut ids = Vec::new();
+            let mut whys = Vec::new();
+            for c in batch.calls.iter_mut() {
+                if c.offered
+                    && c.decision.is_none()
+                    && !ceiling.allows(
+                        &c.call.tool,
+                        &serde_json::Value::Object(c.call.args.clone()),
+                    )
+                {
+                    let why = ceiling.refusal(&c.call.tool);
+                    c.refused = Some(why.clone());
+                    c.decision = Some((false, Remember::Once));
+                    ids.push(c.card_id.clone());
+                    whys.push(why);
+                }
+            }
+            if ids.is_empty() {
+                continue;
+            }
+            for (id, why) in ids.iter().zip(&whys) {
+                if let Some(card) = task.card_mut(id) {
+                    card.status = CardStatus::Blocked;
+                    card.detail = mapping::text_detail(DetailKind::Error, why);
+                }
+            }
+            self.after_decisions(&task_id, &ids);
+        }
+    }
+
+    /// Sends the instruction block to the tabs showing `chat`, with the line
+    /// about plan mode where it is on.
+    fn send_instructions_to_chat(&mut self, chat: &str) {
+        if chat.is_empty() {
+            return;
+        }
+        let tabs: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.present && !t.closed && t.chat == chat)
+            .map(|(id, _)| *id)
+            .collect();
+        for tab in tabs {
+            let text = self.instructions_for_tab(tab);
+            let notes = self.notes_section();
+            let _ = self.send(EngineMessage::Instructions { tab, text, notes });
+        }
+    }
+
+    /// The instruction block for a tab: the engine's, with one more line
+    /// while plan mode is on in the tab's chat.
+    fn instructions_for_tab(&self, tab: TabId) -> String {
+        let text = self.chat_instructions(tab);
+        if self.ceiling_of_tab(tab).plan {
+            galamay_protocol::text::with_plan_mode_line(&text)
+        } else {
+            text
+        }
+    }
+
     /// How many calls waiting for approval now `mode` would let run without
     /// asking: what a raise to it would decide. Changes nothing; the answer
     /// can be out of date a moment later, and nothing relies on it.
@@ -2421,6 +2600,11 @@ impl Core {
     }
 
     fn start_run(&mut self, task_id: &str) {
+        let (ceiling, body_chars) = match self.tasks.get(task_id) {
+            Some(t) => (self.ceiling_of_tab(t.tab), self.body_chars_of_tab(t.tab)),
+            None => return,
+        };
+        let chats = self.chats.view();
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -2430,13 +2614,30 @@ impl Core {
         task.phase = Phase::Running;
         let no = batch.no;
         let stop = batch.stop.clone();
+        // Section 7, "Access level per chat": the limit is looked at again
+        // as the batch starts, as the user may have lowered it since the
+        // calls were planned or approved.
+        let refusals: Vec<Option<String>> = batch
+            .calls
+            .iter()
+            .map(|c| {
+                c.refused.clone().or_else(|| {
+                    (!ceiling.allows(
+                        &c.call.tool,
+                        &serde_json::Value::Object(c.call.args.clone()),
+                    ))
+                    .then(|| ceiling.refusal(&c.call.tool))
+                })
+            })
+            .collect();
         let items: Vec<(Request, Option<String>)> = batch
             .calls
             .iter()
-            .map(|c| (request_of(&c.call), c.refused.clone()))
+            .zip(refusals)
+            .map(|(c, why)| (request_of(&c.call), why))
             .collect();
         let plans: Vec<Option<&Planned>> = batch.calls.iter().map(|c| c.plan.as_ref()).collect();
-        let refused: Vec<bool> = batch.calls.iter().map(|c| c.refused.is_some()).collect();
+        let refused: Vec<bool> = items.iter().map(|(_, why)| why.is_some()).collect();
         let groups = run_groups(&plans, &refused);
         let approvals: Vec<Approval> = batch
             .calls
@@ -2481,15 +2682,20 @@ impl Core {
             call_stops: batch.calls.iter().map(|c| c.call_stop.clone()).collect(),
             batch: no,
             tx: self.job_tx.clone(),
+            chats,
         };
         let node = self.node.clone();
         let gate = self.gate.clone();
         let tx = self.job_tx.clone();
         let task_name = task_id.to_owned();
         self.jobs.spawn_blocking(move || {
-            run_batch(
-                &node, &gate, &ctx, &task_name, no, &items, &groups, &approvals, &stop, &tx,
-            );
+            // Section 5, "Result size per site": every result of this batch
+            // is made to fit the size of the chat's site.
+            galamay_node::with_result_limit(body_chars, || {
+                run_batch(
+                    &node, &gate, &ctx, &task_name, no, &items, &groups, &approvals, &stop, &tx,
+                );
+            });
             let _ = tx.send(JobMsg::BatchDone {
                 task: task_name,
                 batch: no,
@@ -2637,21 +2843,24 @@ impl Core {
         }
         let spoke = batch.user_spoke_running;
         let preamble = self.results_preamble(task_id);
+        let body_chars = self.body_chars_of_task(task_id);
         // Long results may go as files (the user's setting); `shown` is
         // what the AI is told, `outcomes` the results in full.
         let (shown, converted) = self.long_results_to_files(task_id, &cards, &outcomes);
-        let mut text = mapping::results_text(
+        let mut text = mapping::results_text_sized(
             &shown,
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
             self.safety.mask_secrets,
+            body_chars,
         );
         let mut inline = (!converted.is_empty()).then(|| {
-            mapping::results_text(
+            mapping::results_text_sized(
                 &outcomes,
                 self.shared.ai_home.as_deref(),
                 (&preamble.0, &preamble.1),
                 self.safety.mask_secrets,
+                body_chars,
             )
         });
         if spoke {
@@ -2668,7 +2877,7 @@ impl Core {
                 let shown = mapping::shown_body(o, home, self.safety.mask_secrets);
                 (
                     c.card_id.clone(),
-                    galamay_protocol::text::result_body(&shown, None),
+                    galamay_protocol::text::result_body_within(&shown, None, body_chars),
                 )
             })
             .collect();
@@ -2866,7 +3075,7 @@ impl Core {
         // after `welcome` (`sync_session`); nothing is sent again here.
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
         if state == AdapterState::Ready {
-            let text = self.chat_instructions(tab_id);
+            let text = self.instructions_for_tab(tab_id);
             let notes = self.notes_section();
             let _ = self.send(EngineMessage::Instructions {
                 tab: tab_id,
@@ -3073,7 +3282,8 @@ impl Core {
             if task.phase == Phase::Approving {
                 let calls = Self::undecided_previews(task);
                 if !calls.is_empty() {
-                    out.extend(frames::approval_messages(tab, &id, &calls));
+                    let access = Some(self.ceiling_of_tab(tab).access);
+                    out.extend(frames::approval_messages_for(tab, &id, &calls, access));
                 }
             }
         }
@@ -4182,6 +4392,25 @@ impl Core {
             Api::SetSafetySettings { settings } => {
                 self.safety = settings;
             }
+            Api::SetSiteSettings { settings } => {
+                self.sites = settings;
+            }
+            Api::AccessChanged { chat } => {
+                self.enforce_access();
+                if let Some(chat) = chat {
+                    self.send_instructions_to_chat(&chat);
+                }
+            }
+            Api::OpenChats { reply } => {
+                let mut v: Vec<(TabId, ChatLabel)> = self
+                    .tabs
+                    .iter()
+                    .filter(|(id, t)| !t.closed && !t.chat.is_empty() && self.tabs.contains_key(id))
+                    .map(|(id, _)| (*id, self.label_of(*id)))
+                    .collect();
+                v.sort_by_key(|(id, _)| *id);
+                let _ = reply.send(v.into_iter().map(|(_, l)| l).collect());
+            }
             Api::AllowAlways {
                 task,
                 call,
@@ -4215,7 +4444,7 @@ impl Core {
                     .map(|(id, _)| *id)
                     .collect();
                 for tab in tabs {
-                    let text = self.chat_instructions(tab);
+                    let text = self.instructions_for_tab(tab);
                     let notes = self.notes_section();
                     let _ = self.send(EngineMessage::Instructions { tab, text, notes });
                 }
@@ -4282,6 +4511,8 @@ impl Core {
                         steps: t.steps,
                         chat: t.chat.clone(),
                         activity: self.activity_of(t),
+                        access: self.ceiling_of_tab(t.tab).access,
+                        plan: self.ceiling_of_tab(t.tab).plan,
                     })
                     .collect();
                 v.sort_by(|a, b| a.task.cmp(&b.task));
@@ -4298,6 +4529,8 @@ impl Core {
                         calls: Self::undecided_previews(t),
                         offers: Self::undecided_offers(t),
                         chat: t.chat.clone(),
+                        access: self.ceiling_of_tab(t.tab).access,
+                        plan: self.ceiling_of_tab(t.tab).plan,
                     })
                     .collect();
                 v.sort_by(|a, b| a.task.cmp(&b.task));
@@ -4328,6 +4561,8 @@ impl Core {
                     open_tasks: self.tasks.values().filter(|t| !t.ended()).count(),
                     path_style: PathStyle::native(),
                     mode: self.mode,
+                    default_access: self.chats.default_level(),
+                    plans_on: self.chats.plans_on(),
                 });
             }
             Api::Mode { reply } => {
@@ -4350,6 +4585,10 @@ impl Core {
 
     fn on_job(&mut self, job: JobMsg) {
         match job {
+            JobMsg::PlanEntered { chat } => {
+                self.send_instructions_to_chat(&chat);
+                self.enforce_access();
+            }
             JobMsg::Planned {
                 task,
                 batch,
@@ -4716,9 +4955,45 @@ fn run_batch(
             }
             continue;
         }
+        // The chat's limit may have been lowered since the batch started
+        // (section 7, "Access level per chat"): a call above it is not run.
+        let live = ctx.chats.ceiling_of(&ctx.chat);
+        let mut late: Vec<usize> = Vec::new();
+        for i in group.clone() {
+            let Some((req, _)) = items.get(i) else {
+                continue;
+            };
+            if live.allows(&req.tool, &req.args) {
+                continue;
+            }
+            late.push(i);
+            let change = !reads_only(&req.tool);
+            if change && failed.is_some() {
+                finish(
+                    i,
+                    skipped_outcome(req, failed.as_deref().unwrap_or_default()),
+                );
+                continue;
+            }
+            if change {
+                failed = Some(req.id.clone());
+            }
+            finish(
+                i,
+                Outcome {
+                    call_id: req.id.clone(),
+                    tool: req.tool.clone(),
+                    status: Status::Blocked,
+                    body: live.refusal(&req.tool),
+                    step: None,
+                    skipped_after: None,
+                },
+            );
+        }
         // After a failed change, only the reads of a group run.
         let runs: Vec<usize> = group
             .clone()
+            .filter(|i| !late.contains(i))
             .filter(|&i| failed.is_none() || items.get(i).is_some_and(|(r, _)| reads_only(&r.tool)))
             .collect();
         let requests: Vec<Request> = runs
@@ -4736,7 +5011,8 @@ fn run_batch(
             [r] if r.tool.starts_with("proc.")
                 || r.tool.starts_with("todo.")
                 || r.tool == "project.instructions"
-                || r.tool.starts_with("skills.") =>
+                || r.tool.starts_with("skills.")
+                || r.tool.starts_with("plan.") =>
             {
                 Some(r)
             }
@@ -4788,6 +5064,9 @@ fn run_batch(
         };
         let mut ran = runs.iter().copied().zip(outcomes).peekable();
         for index in group.clone() {
+            if late.contains(&index) {
+                continue;
+            }
             let Some((req, _)) = items.get(index) else {
                 continue;
             };
@@ -4901,6 +5180,9 @@ pub(crate) struct ProcCtx {
     pub(crate) batch: u64,
     /// For progress of running calls.
     pub(crate) tx: mpsc::UnboundedSender<JobMsg>,
+    /// What the AI's calls may do with the chat's access level and plan
+    /// mode: read the limit, enter plan mode, send a plan.
+    pub(crate) chats: ChatGuard,
 }
 
 /// Runs one call of a connected server's tool: through the node (approval,
@@ -5285,6 +5567,25 @@ fn run_proc_call(
             }
             Err(why) => done(Status::Error, why, None),
         },
+        ProcCall::PlanEnter => match ctx.chats.enter_plan(&ctx.chat, &ctx.label) {
+            PlanReply::Text(body) => {
+                // The chat's instructions now carry the plan mode line.
+                let _ = ctx.tx.send(JobMsg::PlanEntered {
+                    chat: ctx.chat.clone(),
+                });
+                done(Status::Ok, body, None)
+            }
+            PlanReply::Fail(why) => done(Status::Error, why, None),
+        },
+        ProcCall::PlanSubmit { text } => {
+            let call_stop = ctx.call_stops.get(index);
+            let mut stops: Vec<&AtomicBool> = vec![stop];
+            stops.extend(call_stop.map(|s| s.as_ref()));
+            match ctx.chats.submit_plan(&ctx.chat, &ctx.label, &text, &stops) {
+                PlanReply::Text(body) => done(Status::Ok, body, None),
+                PlanReply::Fail(why) => done(Status::Error, why, None),
+            }
+        }
         ProcCall::Stop { id } => match ctx.procs.ai_stop(&id, &ctx.chat, None) {
             Ok(body) => done(Status::Ok, body, None),
             Err(why) => done(Status::Error, why, None),

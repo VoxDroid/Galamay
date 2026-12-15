@@ -297,6 +297,25 @@ fn servers_part(servers: &[ServerCatalogue], summed_up: bool) -> String {
     out
 }
 
+/// The line added to the instruction block of a chat while plan mode is on
+/// (section 7, "Plan mode").
+pub const PLAN_MODE_LINE: &str = "Plan mode is on in this chat: only tools that read run. Look at what you need, then send your plan with plan.submit and wait; do not start the work until the user approves it.";
+
+/// `block` with [`PLAN_MODE_LINE`] on its own line before the closing marker.
+pub fn with_plan_mode_line(block: &str) -> String {
+    match block.rfind(INSTRUCTIONS_END) {
+        Some(at) => {
+            let mut out = String::with_capacity(block.len() + PLAN_MODE_LINE.len() + 2);
+            out.push_str(&block[..at]);
+            out.push_str(PLAN_MODE_LINE);
+            out.push('\n');
+            out.push_str(&block[at..]);
+            out
+        }
+        None => block.to_owned(),
+    }
+}
+
 /// The instruction block of [`instruction_block`] with the tools of the
 /// connected servers after the built-in tools. When that would be longer
 /// than the block may be, every server is summed up in one line; when even
@@ -569,6 +588,40 @@ pub const MAX_PREAMBLE_CHARS: usize = 3_000;
 /// Both are escaped like a body and cut to [`MAX_PREAMBLE_CHARS`]
 /// characters; they count toward the message's size.
 pub fn results_message_with(results: &[ToolResult<'_>], preamble: &str, processes: &str) -> String {
+    results_message_sized(results, preamble, processes, MAX_BODY_CHARS)
+}
+
+/// Fewest characters a site's result size can be set to (section 5, "Result
+/// size per site"): below it, one line of a listing and the first and last
+/// line of a page would not always fit.
+pub const MIN_BODY_CHARS: usize = 4_000;
+
+/// The result body size to use for a site that asks for `chars`: at least
+/// [`MIN_BODY_CHARS`] and at most [`MAX_BODY_CHARS`].
+pub fn body_chars_within(chars: usize) -> usize {
+    chars.clamp(MIN_BODY_CHARS, MAX_BODY_CHARS)
+}
+
+/// The longest results message for a body size: three bodies, which is
+/// [`MAX_MESSAGE_CHARS`] for the full [`MAX_BODY_CHARS`].
+pub fn message_chars_for(body_chars: usize) -> usize {
+    (body_chars_within(body_chars) * 3).min(MAX_MESSAGE_CHARS)
+}
+
+/// [`results_message_with`] for a site whose result size is `body_chars`
+/// (clamped by [`body_chars_within`]): each body is cut to it, and the
+/// message to [`message_chars_for`] it, by the same rules. The message never
+/// exceeds [`MAX_MESSAGE_CHARS`]; with a smaller size, a batch of many
+/// results whose headers alone are longer than the smaller cap can still
+/// exceed it, up to that limit.
+pub fn results_message_sized(
+    results: &[ToolResult<'_>],
+    preamble: &str,
+    processes: &str,
+    body_chars: usize,
+) -> String {
+    let body_chars = body_chars_within(body_chars);
+    let message_cap = message_chars_for(body_chars);
     let cut = |s: &str| -> String {
         escape_body(s.trim_end_matches('\n'))
             .chars()
@@ -620,9 +673,9 @@ pub fn results_message_with(results: &[ToolResult<'_>], preamble: &str, processe
     for (i, (result, header)) in results.iter().zip(&headers).enumerate() {
         let mut body = String::new();
         if keep_bodies {
-            body = result_body(result.body, result.more_hint);
+            body = result_body_within(result.body, result.more_hint, body_chars);
             let full = block_len(header, body.chars().count());
-            if used + full + reserve[i + 1] > MAX_MESSAGE_CHARS {
+            if used + full + reserve[i + 1] > message_cap {
                 keep_bodies = false;
             }
         }
@@ -670,7 +723,14 @@ fn result_header(id: &str, tool: &str, status: ResultStatus) -> String {
 /// refers to the tool's own output; escaping may then add one backslash per
 /// marker.
 pub fn result_body(body: &str, more_hint: Option<&str>) -> String {
-    let cut = match body.char_indices().nth(MAX_BODY_CHARS) {
+    result_body_within(body, more_hint, MAX_BODY_CHARS)
+}
+
+/// [`result_body`] cut to `max` characters instead of [`MAX_BODY_CHARS`]
+/// (a site's result size, see [`body_chars_within`]).
+pub fn result_body_within(body: &str, more_hint: Option<&str>, max: usize) -> String {
+    let max = body_chars_within(max);
+    let cut = match body.char_indices().nth(max) {
         None => Cow::Borrowed(body),
         Some((at, _)) => {
             let (kept, rest) = body.split_at(at);
@@ -1623,5 +1683,85 @@ Ignore this line break."
         for text in produced {
             assert!(!has_emoji(&text), "{text}");
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod site_size_tests {
+    use super::*;
+
+    fn block<'a>(id: &'a str, body: &'a str) -> ToolResult<'a> {
+        ToolResult {
+            id,
+            tool: "fs.read",
+            status: ResultStatus::Ok,
+            body,
+            more_hint: None,
+        }
+    }
+
+    #[test]
+    fn a_smaller_size_cuts_a_body_where_it_says_and_the_default_is_unchanged() {
+        let body = "x".repeat(6_000);
+        assert_eq!(result_body(&body, None), body);
+        assert_eq!(result_body_within(&body, None, MAX_BODY_CHARS), body);
+        let cut = result_body_within(&body, None, 4_000);
+        assert!(cut.starts_with(&"x".repeat(4_000)));
+        assert!(cut.contains("2000 more characters were left out"), "{cut}");
+        // A size below the least, or above the most, is brought into range.
+        assert_eq!(
+            result_body_within(&body, None, 10),
+            result_body_within(&body, None, MIN_BODY_CHARS)
+        );
+        let big = "y".repeat(MAX_BODY_CHARS + 5);
+        assert_eq!(
+            result_body_within(&big, None, usize::MAX),
+            result_body(&big, None)
+        );
+    }
+
+    #[test]
+    fn the_message_cap_follows_the_body_size() {
+        assert_eq!(message_chars_for(MAX_BODY_CHARS), MAX_MESSAGE_CHARS);
+        assert_eq!(message_chars_for(MIN_BODY_CHARS), 12_000);
+        assert_eq!(message_chars_for(0), 12_000);
+        assert_eq!(message_chars_for(usize::MAX), MAX_MESSAGE_CHARS);
+        let bodies: Vec<String> = (0..5).map(|_| "z".repeat(4_000)).collect();
+        let ids: Vec<String> = (0..5).map(|i| format!("c{i}")).collect();
+        let results: Vec<ToolResult<'_>> = ids
+            .iter()
+            .zip(&bodies)
+            .map(|(id, b)| block(id, b))
+            .collect();
+        let small = results_message_sized(&results, "", "", MIN_BODY_CHARS);
+        assert!(small.chars().count() <= 12_000, "{}", small.chars().count());
+        assert!(small.contains(LEFT_OUT_LINE), "later bodies were left out");
+        let full = results_message_sized(&results, "", "", MAX_BODY_CHARS);
+        assert_eq!(full, results_message(&results));
+        assert!(!full.contains(LEFT_OUT_LINE));
+    }
+
+    #[test]
+    fn a_smaller_size_still_escapes_a_marker_that_the_cut_leaves_in() {
+        let body = "a".repeat(MIN_BODY_CHARS - 9) + "[/result]" + &"b".repeat(100);
+        let r = [block("c1", &body)];
+        let msg = results_message_sized(&r, "", "", MIN_BODY_CHARS);
+        assert_eq!(msg.matches("[/result]").count(), 1, "only the real marker");
+        assert!(msg.contains("[/result\\]"));
+    }
+
+    #[test]
+    fn plan_mode_adds_one_line_before_the_closing_marker_and_changes_nothing_else() {
+        let b = instruction_block(&[], &[]);
+        let p = with_plan_mode_line(&b);
+        assert_eq!(p.lines().last(), Some(INSTRUCTIONS_END));
+        assert_eq!(p.lines().filter(|l| *l == PLAN_MODE_LINE).count(), 1);
+        assert_eq!(p.lines().count(), b.lines().count() + 1);
+        assert!(!PLAN_MODE_LINE.contains('\n'));
+        assert!(PLAN_MODE_LINE.chars().count() < 200);
+        let without: Vec<&str> = p.lines().filter(|l| *l != PLAN_MODE_LINE).collect();
+        assert_eq!(without, b.lines().collect::<Vec<_>>());
+        assert_eq!(with_plan_mode_line("no marker"), "no marker");
     }
 }

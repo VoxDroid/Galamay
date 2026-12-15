@@ -47,6 +47,8 @@ pub const TOOLS: &[&str] = &[
     "skills.read",
     "web.fetch",
     "http.request",
+    "plan.enter",
+    "plan.submit",
 ];
 
 /// Largest arguments of a call to a connected server's tool, as JSON.
@@ -139,6 +141,47 @@ pub const LIST_PAGE_SIZE: u64 = 200;
 /// `galamay_protocol::text::MAX_BODY_CHARS`; the engine, which depends on
 /// both crates, checks that when it is compiled.
 pub const RESULT_BODY_CHARS: usize = 8_000;
+/// Fewest characters a result body can be limited to for a site (section 5,
+/// "Result size per site"). It must equal
+/// `galamay_protocol::text::MIN_BODY_CHARS`; the engine checks that when it
+/// is compiled.
+pub const RESULT_BODY_MIN_CHARS: usize = 4_000;
+
+thread_local! {
+    static BODY_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(RESULT_BODY_CHARS) };
+}
+
+/// Runs `f` with every result body the node makes on this thread limited to
+/// `chars` characters instead of [`RESULT_BODY_CHARS`] (brought into the range
+/// [`RESULT_BODY_MIN_CHARS`] to [`RESULT_BODY_CHARS`]). A page of a listing,
+/// a search, a diff or a read is then made to fit, and its last line still
+/// gives the exact offset to ask for next: paging works as it does at the
+/// full size, only with shorter pages. The limit applies to the calls `f`
+/// makes, on this thread, and is put back when `f` ends, also by a panic.
+pub fn with_result_limit<R>(chars: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BODY_LIMIT.with(|c| c.set(self.0));
+        }
+    }
+    let was = BODY_LIMIT.with(|c| c.replace(chars.clamp(RESULT_BODY_MIN_CHARS, RESULT_BODY_CHARS)));
+    let _restore = Restore(was);
+    f()
+}
+
+/// The longest result body now being made on this thread, in characters:
+/// [`RESULT_BODY_CHARS`] unless [`with_result_limit`] says less.
+pub fn result_body_limit() -> usize {
+    BODY_LIMIT.with(std::cell::Cell::get)
+}
+
+/// The most bytes of a file one `fs.read` returns, for the limit in force:
+/// its header and notes take the rest. With the full size it is 6,200, so the
+/// most the tool allows ([`READ_MAX`]) is unchanged.
+pub(crate) fn read_bytes_cap() -> u64 {
+    result_body_limit().saturating_sub(1_800) as u64
+}
 /// Most entries named in [`crate::FolderContents::sample`].
 pub const CONTENTS_SAMPLE: usize = 20;
 /// Longest path shown in a plan, in characters: each effect path, each
@@ -548,6 +591,8 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "notes.write" => &["path", "content", "append"],
         "todo.write" => &["items"],
         "todo.read" => &[],
+        "plan.enter" => &[],
+        "plan.submit" => &["text"],
         "proc.run" => &[
             "program",
             "args",
@@ -848,6 +893,10 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "skills.read" => ToolCall::Proc(ProcCall::SkillsRead {
             name: a.text("name", SKILL_NAME_MAX)?,
         }),
+        "plan.enter" => ToolCall::Proc(ProcCall::PlanEnter),
+        "plan.submit" => ToolCall::Proc(ProcCall::PlanSubmit {
+            text: plan_text(&a)?,
+        }),
         "fs.diff" => ToolCall::Diff {
             path: a.string("path")?.to_string(),
             other: a.opt_text("other", 32_768)?,
@@ -1050,6 +1099,13 @@ pub enum ProcCall {
         /// The skill's name.
         name: String,
     },
+    /// `plan.enter`: turns on plan mode for the chat.
+    PlanEnter,
+    /// `plan.submit`: the plan text, for the user to approve or reject.
+    PlanSubmit {
+        /// The plan.
+        text: String,
+    },
 }
 
 /// A call of a git tool (section 6, "Git").
@@ -1085,6 +1141,8 @@ pub const TODO_TEXT_MAX: usize = 300;
 /// Longest skill name `skills.read` accepts, in characters (a longer one
 /// names no skill).
 pub const SKILL_NAME_MAX: usize = 64;
+/// Longest plan of `plan.submit`, in characters.
+pub const PLAN_TEXT_MAX: usize = 12_000;
 
 /// `before` of `fs.diff` and `fs.restore`: `first` (the default) or `last`.
 fn parse_before(a: &Args<'_>) -> Result<bool, String> {
@@ -1115,6 +1173,25 @@ fn check_revision(r: &str) -> Result<(), String> {
             quote(r, 64)
         ))
     }
+}
+
+/// The `text` of `plan.submit`: 1 to [`PLAN_TEXT_MAX`] characters; line
+/// breaks and tabs are fine, other control characters are not.
+fn plan_text(a: &Args<'_>) -> Result<String, String> {
+    let s = a.string("text")?;
+    let n = s.chars().count();
+    if s.trim().is_empty() || n > PLAN_TEXT_MAX {
+        return Err(format!(
+            "Argument `text` of plan.submit must be your plan, 1 to {} characters.",
+            thousands(PLAN_TEXT_MAX as u64)
+        ));
+    }
+    if s.chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err("The plan holds a control character, which is not allowed.".into());
+    }
+    Ok(s.to_owned())
 }
 
 /// The `items` of `todo.write`.

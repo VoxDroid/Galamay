@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 
 use crate::attach::{AttachStore, AttachmentSettings};
 use crate::callstore::CallStore;
+use crate::chatctl::{ChatAccess, ChatControls, PendingPlan};
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
 use crate::core::{Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
@@ -33,7 +34,9 @@ use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
 use crate::rules::CommandRules;
 use crate::safety::SafetySettings;
 use crate::shared::{KILL_UNPAIRED, Shared};
+use crate::sites::{SiteSettings, SiteSize};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
+use galamay_protocol::access::AccessLevel;
 
 /// A pairing code for the user to type into the extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +71,8 @@ pub struct Engine {
     rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
     control: Box<Control>,
+    chats: ChatControls,
+    site_settings: std::sync::Mutex<SiteSettings>,
 }
 
 /// Seconds since 1970.
@@ -228,6 +233,11 @@ impl Engine {
             blocking(move || Procs::open(&p_dir, p_shared, p_node, cfg_elevated)).await?;
         let (core_tx, core_rx) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
+        // The access level of each chat and the size of a result for each
+        // site (sections 5 and 7): the user's, changed only through the
+        // methods of this handle.
+        let (chats, chats_warning) = ChatControls::open(&dir, Some(shared.clone()));
+        let (site_settings, sites_warning) = SiteSettings::load(&dir);
 
         let core = tokio::spawn(
             Core::new(
@@ -246,6 +256,7 @@ impl Engine {
                     crate::todo::Todos::open(&dir),
                 ),
             )
+            .with_controls(chats.clone(), site_settings.clone())
             .with_rules(rules.clone())
             .run(),
         );
@@ -328,6 +339,8 @@ impl Engine {
             .chain(call_warnings)
             .chain(mode_warning)
             .chain(procs_warning)
+            .chain(chats_warning)
+            .chain(sites_warning)
             .chain(rules_warning)
             .chain(mcp_warning)
             .chain(control_warning)
@@ -357,6 +370,8 @@ impl Engine {
             rules,
             control_settings: control_settings_shared,
             control,
+            chats,
+            site_settings: std::sync::Mutex::new(site_settings),
         })
     }
 
@@ -872,6 +887,144 @@ impl Engine {
         self.shared.workstyle.uses()
     }
 
+    /// The size of a result for each site (section 5, "Result size per
+    /// site"): every known site, then any other the user set.
+    pub fn site_sizes(&self) -> Vec<SiteSize> {
+        self.site_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .list()
+    }
+
+    /// Sets the size of a result for one site, 4,000 to 8,000 characters,
+    /// or puts it back to the site's default with `None`, and keeps it.
+    /// This is the only way to change it: no message from the extension and
+    /// no tool of the control server can. It applies to results made from
+    /// now on.
+    pub async fn set_site_result_chars(
+        &self,
+        site: &str,
+        chars: Option<usize>,
+    ) -> Result<Vec<SiteSize>, EngineError> {
+        let next = {
+            let mut g = self
+                .site_settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut next = g.clone();
+            next.set(site, chars).map_err(EngineError::Refused)?;
+            next.save(&self.dir).map_err(EngineError::Io)?;
+            *g = next.clone();
+            next
+        };
+        self.core_tx
+            .send(CoreMsg::Api(Api::SetSiteSettings {
+                settings: next.clone(),
+            }))
+            .await
+            .map_err(|_| EngineError::Stopped)?;
+        Ok(next.list())
+    }
+
+    /// The access level of a chat that has none of its own (section 7,
+    /// "Access level per chat"). New chats start at full access.
+    pub fn default_access(&self) -> AccessLevel {
+        self.chats.default_level()
+    }
+
+    /// Sets the level of chats that have none of their own. The user's
+    /// choice, made in the desktop app: no call of the AI, tool result,
+    /// message of the extension or tool of the control server can. Returns a
+    /// note when the choice could not be kept past this run.
+    pub async fn set_default_access(
+        &self,
+        level: AccessLevel,
+    ) -> Result<Option<String>, EngineError> {
+        let note = self
+            .chats
+            .set_default(level)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(None).await?;
+        Ok(note)
+    }
+
+    /// Every chat with a tab or with a level or plan switch of its own, with
+    /// what may run in it.
+    pub async fn chat_access(&self) -> Result<Vec<ChatAccess>, EngineError> {
+        let open = self.ask(|reply| Api::OpenChats { reply }).await?;
+        Ok(self.chats.list(&open))
+    }
+
+    /// Sets the access level of one chat: read only, read and write, or
+    /// full. The user's choice, made in the desktop app. Calls waiting for
+    /// approval that the new level does not allow are refused at once; the
+    /// AI is told why in the results.
+    pub async fn set_chat_access(
+        &self,
+        chat: &str,
+        level: AccessLevel,
+    ) -> Result<Option<String>, EngineError> {
+        let label = self.label_of_chat(chat).await?;
+        let note = self
+            .chats
+            .set_level(chat, label, level)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(Some(chat.to_owned())).await?;
+        Ok(note)
+    }
+
+    /// Turns plan mode on or off in one chat. The user's switch, made in
+    /// the desktop app; the AI can only ask to turn it on (`plan.enter`).
+    /// While it is on, only tools that read run, and the AI is asked for a
+    /// plan first.
+    pub async fn set_plan_mode(&self, chat: &str, on: bool) -> Result<Option<String>, EngineError> {
+        let label = self.label_of_chat(chat).await?;
+        let note = self
+            .chats
+            .set_plan(chat, label, on)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(Some(chat.to_owned())).await?;
+        Ok(note)
+    }
+
+    /// The plans the AI sent that the user has not answered.
+    pub fn pending_plans(&self) -> Vec<PendingPlan> {
+        self.chats.pending_plans()
+    }
+
+    /// Answers the plan `seq` of `chat`. Approve ends plan mode (the chat is
+    /// back at its level); reject keeps it on and sends `note`, at most
+    /// [`crate::PLAN_NOTE_MAX`] characters, back to the AI.
+    pub async fn answer_plan(
+        &self,
+        chat: &str,
+        seq: u64,
+        approve: bool,
+        note: Option<&str>,
+    ) -> Result<Option<String>, EngineError> {
+        let kept = self
+            .chats
+            .answer_plan(chat, seq, approve, note)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(Some(chat.to_owned())).await?;
+        Ok(kept)
+    }
+
+    async fn label_of_chat(
+        &self,
+        chat: &str,
+    ) -> Result<Option<galamay_protocol::wire::ChatLabel>, EngineError> {
+        let open = self.ask(|reply| Api::OpenChats { reply }).await?;
+        Ok(open.into_iter().find(|l| l.chat == chat))
+    }
+
+    async fn access_changed(&self, chat: Option<String>) -> Result<(), EngineError> {
+        self.core_tx
+            .send(CoreMsg::Api(Api::AccessChanged { chat }))
+            .await
+            .map_err(|_| EngineError::Stopped)
+    }
+
     /// The control server's settings: both off until the user turns them on.
     pub fn control_settings(&self) -> ControlSettings {
         *self
@@ -1188,6 +1341,8 @@ impl Engine {
         self.servers.abort();
         self.mcp.shutdown();
         let _ = self.shutdown.send(true);
+        // A plan that waits for the user ends with the engine.
+        self.chats.close();
         let _ = self.accept.await;
         let _ = self.reaper.await;
         let (done, wait) = oneshot::channel();

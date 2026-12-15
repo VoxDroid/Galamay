@@ -20,6 +20,7 @@ use galamay_engine::{
     TodoList,
 };
 use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
 use crate::error::AppError;
@@ -388,6 +389,8 @@ impl AppCore {
             pairing_lock: s.pairing_lock,
             open_tasks: s.open_tasks,
             mode: s.mode,
+            default_access: s.default_access,
+            plans_on: s.plans_on,
         })
     }
 
@@ -551,6 +554,21 @@ impl AppCore {
             // Filled in by the command, which can ask Windows.
             start_at_login: false,
             path_style,
+            chat_access: if running {
+                self.chat_access().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            pending_plans: if running {
+                self.pending_plans().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            site_sizes: if running {
+                self.site_sizes().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -734,6 +752,79 @@ impl AppCore {
                 }
                 other => other.into(),
             })
+    }
+
+    // ------------------------------------------------------------------
+    // Access level per chat, plan mode and the size of a result per site
+    // (protocol sections 7 and 5). Set here and nowhere else: the user's
+    // choices.
+
+    /// Every chat with a tab or with a level or plan switch of its own.
+    pub async fn chat_access(&self) -> Result<Vec<ChatAccess>, AppError> {
+        Ok(self.engine().await?.chat_access().await?)
+    }
+
+    /// The plans the AI sent that wait for an answer.
+    pub async fn pending_plans(&self) -> Result<Vec<PendingPlan>, AppError> {
+        Ok(self.engine().await?.pending_plans())
+    }
+
+    /// The size of a result for each site.
+    pub async fn site_sizes(&self) -> Result<Vec<SiteSize>, AppError> {
+        Ok(self.engine().await?.site_sizes())
+    }
+
+    /// Sets the level of chats that have none of their own. Returns a note
+    /// when the choice could not be kept past this run.
+    pub async fn set_default_access(&self, level: AccessLevel) -> Result<Option<String>, AppError> {
+        Ok(self.engine().await?.set_default_access(level).await?)
+    }
+
+    /// Sets the level of one chat.
+    pub async fn set_chat_access(
+        &self,
+        chat: &str,
+        level: AccessLevel,
+    ) -> Result<Option<String>, AppError> {
+        let chat = validate::chat_id(chat)?;
+        Ok(self.engine().await?.set_chat_access(chat, level).await?)
+    }
+
+    /// Turns plan mode on or off in one chat.
+    pub async fn set_plan_mode(&self, chat: &str, on: bool) -> Result<Option<String>, AppError> {
+        let chat = validate::chat_id(chat)?;
+        Ok(self.engine().await?.set_plan_mode(chat, on).await?)
+    }
+
+    /// Approves or rejects a plan; a rejection can carry a note for the AI.
+    pub async fn answer_plan(
+        &self,
+        chat: &str,
+        seq: u64,
+        approve: bool,
+        note: Option<&str>,
+    ) -> Result<Option<String>, AppError> {
+        let chat = validate::chat_id(chat)?;
+        let note = validate::plan_note(note)?;
+        Ok(self
+            .engine()
+            .await?
+            .answer_plan(chat, seq, approve, note)
+            .await?)
+    }
+
+    /// Sets the size of a result for one site, or puts it back with `None`.
+    pub async fn set_site_result_chars(
+        &self,
+        site: &str,
+        chars: Option<usize>,
+    ) -> Result<Vec<SiteSize>, AppError> {
+        let site = validate::site_id(site)?;
+        Ok(self
+            .engine()
+            .await?
+            .set_site_result_chars(site, chars)
+            .await?)
     }
 
     /// The AI's task list of each chat (`todo.write`), the one written last

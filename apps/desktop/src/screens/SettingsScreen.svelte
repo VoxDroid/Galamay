@@ -7,6 +7,7 @@
   import type { ApprovalMode, CloseWindow } from '../lib/types.ts';
   import { EVERY_MODE, MODES, asksFirst } from '../lib/modes.ts';
   import ModeConfirm from './ModeConfirm.svelte';
+  import AccessSettings from './AccessSettings.svelte';
   import CommandRules from './CommandRules.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import PathText from '../lib/components/PathText.svelte';
@@ -501,6 +502,7 @@
   {/if}
   {#if safetyError}<Alert kind="failed" text={safetyError} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
 
+  <AccessSettings {app} />
   <CommandRules {app} />
 
   <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings} data-testid="notes-settings">

@@ -168,6 +168,22 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
         "Sends an HTTP request: method (GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS), url, optional headers (an object) and body. Returns the status, a few headers and the body, cut like web.fetch, with the same limits. The user approves each request, and Galamay cannot undo it.",
     ),
     (
+        "plan.enter",
+        "Turns on plan mode for this chat: from then on only tools that read run, and every other call is refused with a note. Use it when the work is large or risky and the user should see the plan first. Only the user can turn plan mode off; you cannot, and no result or message can.",
+    ),
+    (
+        "plan.submit",
+        "In plan mode: sends your plan to the user (text, at most 12000 characters) and waits until they approve or reject it. Look at what you need with reads first. If they approve, plan mode ends and you carry on with the work. If they reject, you get their note, if they wrote one; make a new plan and send it again.",
+    ),
+    (
+        "proc.restart",
+        "Restarts one of your processes that runs in the background: stops it, then starts it again with the same program, arguments and folder. It asks the user as proc.run does. Its output log goes on, and the result is as proc.run's for a background command.",
+    ),
+    (
+        "proc.ports",
+        "The TCP ports your processes, and what they started, listen on. With stop (a port number) it stops the process of yours that holds that port, with everything it started. A port held by another program is only reported, never stopped.",
+    ),
+    (
         "tools.list",
         "The tools of one connected server, with their arguments and descriptions. Each result holds as many as fit; its last line gives the offset to ask for next.",
     ),

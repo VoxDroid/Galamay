@@ -364,7 +364,12 @@ impl Inner {
                 offset,
                 max_bytes,
             } => self
-                .op_read(task, &path, offset, max_bytes)
+                .op_read(
+                    task,
+                    &path,
+                    offset,
+                    max_bytes.min(crate::tools::read_bytes_cap()),
+                )
                 .map(|b| (b, None)),
             Action::ReadLines { path, line, lines } => self
                 .op_read_lines(task, &path, line, lines)
@@ -424,6 +429,7 @@ impl Inner {
             } => self.op_overwrite(task, r, summary, &path, &content, None),
             Action::Rewrite { files } => self.op_rewrite(task, r, summary, &files),
             Action::ReadMany { paths, max_bytes } => {
+                let max_bytes = max_bytes.min(crate::tools::read_bytes_cap());
                 Ok((self.op_read_many(task, &paths, max_bytes), None))
             }
             Action::Zip { sources, to } => self.op_zip(task, r, summary, &sources, &to),
@@ -439,7 +445,12 @@ impl Inner {
                 offset,
                 max_bytes,
             } => self
-                .op_read_hex(task, &path, offset, max_bytes)
+                .op_read_hex(
+                    task,
+                    &path,
+                    offset,
+                    max_bytes.min(crate::tools::read_bytes_cap() / 4),
+                )
                 .map(|b| (b, None)),
             Action::Count {
                 path,
@@ -573,7 +584,7 @@ impl Inner {
         // last line and note this listing can have (every number in them
         // is at most `total + 1`).
         let big = total.saturating_add(1);
-        let room = RESULT_BODY_CHARS
+        let room = crate::tools::result_body_limit()
             .saturating_sub(chars(&list_head(&shown, total, big, big)))
             .saturating_sub(chars(&list_tail(big)) + 1)
             .saturating_sub(chars(LIST_CUT_NOTE) + 1);
@@ -606,7 +617,7 @@ impl Inner {
             out.push_str(&list_tail(next as u64));
         }
         let out = out.trim_end().to_string();
-        debug_assert!(chars(&out) <= RESULT_BODY_CHARS);
+        debug_assert!(chars(&out) <= crate::tools::result_body_limit());
         Ok(out)
     }
 
@@ -802,7 +813,9 @@ impl Inner {
             };
             let numbered = format!("{n}| {text}\n");
             let len = chars(&numbered);
-            if last >= line && used + len > READ_LINES_CHARS {
+            if last >= line
+                && used + len > READ_LINES_CHARS.min(crate::tools::result_body_limit() - 1_200)
+            {
                 break;
             }
             used += len;
@@ -836,7 +849,7 @@ impl Inner {
             body.push('\n');
         }
         let body = body.trim_end_matches('\n').to_string();
-        debug_assert!(chars(&body) <= RESULT_BODY_CHARS);
+        debug_assert!(chars(&body) <= crate::tools::result_body_limit());
         Ok(body)
     }
 
@@ -1083,7 +1096,7 @@ impl Inner {
                     t.signature
                 )
             };
-            if out.len() + line.len() > crate::tools::RESULT_BODY_CHARS - 200 && !out.is_empty() {
+            if out.len() + line.len() > crate::tools::result_body_limit() - 200 && !out.is_empty() {
                 next = Some(i);
                 break;
             }

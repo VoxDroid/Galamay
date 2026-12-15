@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pending-plans"
+description = "Enables the pending_plans command without any pre-configured scope."
+commands.allow = ["pending_plans"]
+
+[[permission]]
+identifier = "deny-pending-plans"
+description = "Denies the pending_plans command without any pre-configured scope."
+commands.deny = ["pending_plans"]

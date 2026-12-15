@@ -13,6 +13,8 @@
   import Alert from '../lib/components/Alert.svelte';
   import ModeLine from '../lib/components/ModeLine.svelte';
   import ChatName from '../lib/components/ChatName.svelte';
+  import PlanApprovals from './PlanApprovals.svelte';
+  import { accessLabel } from '../lib/access.ts';
   import { SvelteSet } from 'svelte/reactivity';
   import { ARM_DELAY_MS, REMEMBER_TEXT, canRememberForTask, fingerprint, needsHold } from '../lib/approval.ts';
   import { allowAllLabel, plural } from '../lib/text.ts';
@@ -73,7 +75,9 @@
     <Alert text={app.withdrawn} kind="note" ondismiss={() => (app.withdrawn = null)} testid="withdrawn" />
   {/if}
 
-  {#if app.approvals.length === 0}
+  <PlanApprovals {app} />
+
+  {#if app.approvals.length === 0 && app.pendingPlans.length === 0}
     <div class="empty" data-testid="no-approvals">
       <p class="display d3">Nothing is waiting for you.</p>
       <p class="lg muted">
@@ -81,7 +85,7 @@
         panel. Nothing changes until you answer.
       </p>
     </div>
-  {:else}
+  {:else if app.approvals.length > 0}
     <p class="lg lead">
       {app.waitingCount === 1 ? 'One request is waiting.' : `${String(app.waitingCount)} requests are waiting.`}
       Read what each one will change before you answer.
@@ -95,6 +99,12 @@
             <span class="muted">From the chat</span>
             <ChatName chat={p.chat?.chat ? p.chat : (app.task(p.task)?.chat ?? p.chat)} tab={p.tab} />
           </p>
+          {#if p.access}
+            <p class="sm" data-testid="approval-access">
+              <span class="muted">Access in this chat</span>
+              {accessLabel(p.access)}{p.plan ? ', plan mode on' : ''}
+            </p>
+          {/if}
           <p class="sm muted">For the request</p>
           <p class="goal">
             {#if goal}<SafeText value={goal} max={300} />{:else}<span class="muted">No request text was recorded for this task.</span>{/if}

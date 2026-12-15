@@ -437,6 +437,10 @@ export interface PendingApproval {
   offers?: RuleOffers[];
   /** The chat it came from. */
   chat?: ChatLabel | null;
+  /** What tools may run in that chat now; a call above it is refused whatever is decided. */
+  access?: AccessLevel;
+  /** Plan mode is on in that chat. */
+  plan?: boolean;
 }
 
 export type FailureKind = 'ports' | 'in_use' | 'data_folder' | 'journal' | 'other';
@@ -473,6 +477,46 @@ export interface StatusView {
   pairing_lock?: PairingLock | null;
   open_tasks: number;
   mode: ApprovalMode;
+  /** The level of a chat that has none of its own. */
+  default_access?: AccessLevel;
+  /** How many chats are in plan mode. */
+  plans_on?: number;
+}
+
+/** What tools may run in a chat (protocol section 7, "Access level per chat"). */
+export type AccessLevel = 'read_only' | 'read_write' | 'full';
+
+/** One chat with a tab, or with a level or plan switch of its own. */
+export interface ChatAccess {
+  chat: ChatLabel;
+  /** The level in force when plan mode is off. */
+  access: AccessLevel;
+  /** The user chose this level for the chat; else it follows the default. */
+  own: boolean;
+  /** Plan mode is on: only tools that read run. */
+  plan: boolean;
+  /** A chat tab shows this chat now. */
+  open: boolean;
+}
+
+/** A plan the AI sent that waits for the user's answer. */
+export interface PendingPlan {
+  chat: ChatLabel;
+  seq: number;
+  text: string;
+  /** When it was sent, in milliseconds since 1970. */
+  at: number;
+}
+
+/** The size of a result for one site (protocol section 5, "Result size per site"). */
+export interface SiteSize {
+  site: string;
+  name: string;
+  result_chars: number;
+  default_chars: number;
+  changed: boolean;
+  min_chars: number;
+  max_chars: number;
 }
 
 /** What removing a folder grant changes, or changed (protocol section 7 item 2). */
@@ -681,6 +725,12 @@ export interface Snapshot {
   workstyle_settings?: WorkStyleSettings | null;
   /** The cards of the calls running now, by task: what a window that opens or reloads while calls run starts from. */
   running_calls?: Record<string, Card[]>;
+  /** The chats and what may run in each, while the engine runs. */
+  chat_access?: ChatAccess[];
+  /** Plans that wait for the user's answer. */
+  pending_plans?: PendingPlan[];
+  /** The size of a result for each site, while the engine runs. */
+  site_sizes?: SiteSize[];
 }
 
 /** What closing the window does while the engine runs: ask, hide it in the tray, or quit. */
@@ -723,7 +773,11 @@ export type EngineEvent =
   | { event: 'task'; task: string; tab: number; state: TaskState; reason?: string; goal: string; chat?: ChatLabel }
   | { event: 'activity'; task: string; tab: number; activity: Activity }
   | { event: 'cards'; task: string; tab: number; cards: Card[] }
-  | { event: 'approval_pending'; task: string; tab: number; calls: CallPreview[]; chat?: ChatLabel }
+  | { event: 'approval_pending'; task: string; tab: number; calls: CallPreview[]; chat?: ChatLabel; access?: AccessLevel; plan?: boolean }
+  | { event: 'access_changed'; chat: string; access: AccessLevel; plan: boolean }
+  | { event: 'default_access_changed'; access: AccessLevel }
+  | { event: 'plan_submitted'; chat: ChatLabel; seq: number; text: string }
+  | { event: 'plan_closed'; chat: string; seq: number; approved: boolean }
   | { event: 'approval_closed'; task: string }
   | { event: 'undo_report'; task: string; restored: number; failed: UndoFailure[] }
   | { event: 'reply_ignored'; tab: number; turn: number; reason: string }
