@@ -16,6 +16,7 @@
   import Switches from '../components/Switches.svelte';
   import TaskPanel from '../components/TaskPanel.svelte';
   import ActivityLine from '../components/ActivityLine.svelte';
+  import SiteAccess from '../components/SiteAccess.svelte';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
 
@@ -162,6 +163,8 @@
     <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>Help</button>
     <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>About</button>
   </header>
+
+  <SiteAccess />
 
   {#if info !== null}
     <InfoView view={info} onback={() => (info = null)} />
