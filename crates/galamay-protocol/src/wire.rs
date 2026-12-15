@@ -239,6 +239,9 @@ pub const MAX_SAY_CHARS: usize = 8_000;
 /// Longest `text` of an `instructions`, in characters.
 pub const MAX_INSTRUCTIONS_CHARS: usize = 100_000;
 
+/// Longest `notes` of an `instructions`, in characters.
+pub const MAX_NOTES_CHARS: usize = 8_000;
+
 /// Longest `cause` of an `error`, in characters (section 2, "Why pairing is
 /// closed").
 pub const MAX_CAUSE_CHARS: usize = 32;
@@ -1905,6 +1908,11 @@ pub enum ExtensionMessage {
         /// (`chat_title`). Empty or absent means none yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// Whether Galamay has a way to attach files to a message on this
+        /// site: `false` when the site's spec has none. Absent: not said,
+        /// taken as yes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        can_attach: Option<bool>,
     },
     /// The title of a chat changed (section 3, `chat_title`).
     ChatTitle {
@@ -2131,6 +2139,12 @@ pub enum EngineMessage {
         /// The block. The extension ignores a text that does not start with
         /// `[galamay instructions]`.
         text: String,
+        /// The user's notes for the granted folders, to go once with the
+        /// first block of a new chat (section 6, "Folder notes"). The
+        /// extension ignores a `notes` that does not start with
+        /// `[galamay notes]`. Absent: none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
     },
     /// Type this into the composer and send it. Answer: `delivery`. The
     /// extension types each `(task, seq)` at most once, even across
@@ -2530,8 +2544,12 @@ impl WireMessage for EngineMessage {
 
     fn check(&self) -> Result<(), String> {
         match self {
-            Self::Instructions { text, .. } => {
-                within("`instructions` text", text, MAX_INSTRUCTIONS_CHARS)
+            Self::Instructions { text, notes, .. } => {
+                within("`instructions` text", text, MAX_INSTRUCTIONS_CHARS)?;
+                match notes {
+                    Some(n) => within("`instructions` notes", n, MAX_NOTES_CHARS),
+                    None => Ok(()),
+                }
             }
             Self::SendText {
                 text, attachments, ..

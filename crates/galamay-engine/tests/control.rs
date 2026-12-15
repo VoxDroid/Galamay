@@ -921,6 +921,7 @@ async fn tasks_task_results_and_masking() {
     env.engine()
         .set_safety_settings(SafetySettings {
             mask_secrets: false,
+            ..SafetySettings::default()
         })
         .await
         .unwrap();

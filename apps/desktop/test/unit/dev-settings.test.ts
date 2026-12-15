@@ -16,6 +16,39 @@ function text(el: Element): string {
   return el.textContent.replace(/\s+/g, ' ').trim();
 }
 
+describe('Folder notes: whether the notes go to the AI at the start of a new chat', () => {
+  it('is on by default, keeps the masking choice as it is, and saves its own choice', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const box = byTestId<HTMLInputElement>(target, 'notes-in-new-chats');
+    expect(box.checked).toBe(true);
+    expect(byTestId(target, 'notes-settings').querySelector('legend')?.textContent).toBe('Folder notes');
+    expect(text(byTestId(target, 'notes-in-new-chats-help'))).toContain('marked as your notes');
+    click(box);
+    await settle();
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: false });
+    expect(app.safetySettings).toEqual({ mask_secrets: true, notes_in_new_chats: false });
+    expect(box.checked).toBe(false);
+    // Turning it on asks nothing, and masking stays as it was.
+    click(box);
+    await settle();
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true });
+    expect(box.checked).toBe(true);
+  });
+
+  it('keeps the box as it was and shows the error line when saving fails', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const box = byTestId<HTMLInputElement>(target, 'notes-in-new-chats');
+    backend.setSafetySettings.mockRejectedValueOnce(fail('The safety settings could not be saved.'));
+    click(box);
+    await settle();
+    expect(box.checked).toBe(true);
+    expect(app.safetySettings?.notes_in_new_chats).toBe(true);
+    expect(byTestId(target, 'safety-error').textContent).toContain('The safety settings could not be saved.');
+  });
+});
+
 describe('Safety: masking values that look like secrets', () => {
   it('is on by default, says what it does in the quiet style, and asks before it is turned off', async () => {
     const { app, backend } = await started();
@@ -42,7 +75,7 @@ describe('Safety: masking values that look like secrets', () => {
     click(byTestId(target, 'mask-off-confirm-yes'));
     await settle();
     expect(backend.setSafetySettings).toHaveBeenCalledTimes(1);
-    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: false });
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: false, notes_in_new_chats: true });
     expect(target.querySelector('[data-testid="mask-off-confirm"]')).toBeNull();
     expect(box.checked).toBe(false);
     expect(app.safetySettings?.mask_secrets).toBe(false);
@@ -51,7 +84,7 @@ describe('Safety: masking values that look like secrets', () => {
     click(box);
     await settle();
     expect(target.querySelector('[data-testid="mask-off-confirm"]')).toBeNull();
-    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true });
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true });
     expect(box.checked).toBe(true);
   });
 

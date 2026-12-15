@@ -14,6 +14,7 @@ use crate::durable::{
 };
 use crate::find;
 use crate::hash::{self, hash_bytes, hash_file};
+use crate::media::Sniffed;
 use crate::node::{Inner, outcome};
 use crate::paths::{display, display_full, entry_order, is_within};
 use crate::policy::Action;
@@ -40,6 +41,7 @@ impl Fail {
 type OpResult = Result<(String, Option<u32>), Fail>;
 
 mod archive;
+mod files;
 mod gitops;
 mod reads;
 
@@ -331,7 +333,15 @@ impl Inner {
         action: Action,
     ) -> Outcome {
         let seen = self.seen_before(task, &action);
+        self.cur_files.borrow_mut().clear();
         let o = self.run_action(task, r, planned, action);
+        let files = std::mem::take(&mut *self.cur_files.borrow_mut());
+        if !files.is_empty() && o.status == Status::Ok {
+            self.out_files.push((r.id.clone(), files));
+            while self.out_files.len() > 16 {
+                self.out_files.remove(0);
+            }
+        }
         if let (Some(seen), Status::Ok) = (seen, o.status) {
             self.seen_after(seen);
         }
@@ -359,6 +369,7 @@ impl Inner {
             Action::ReadLines { path, line, lines } => self
                 .op_read_lines(task, &path, line, lines)
                 .map(|b| (b, None)),
+            Action::Attach { path } => self.op_attach(task, &path).map(|b| (b, None)),
             Action::Find {
                 path,
                 pattern,
@@ -627,6 +638,16 @@ impl Inner {
                 "Offset {offset} is past the end of {shown}, which has {size} bytes. Offsets go from 0 to {size}."
             )));
         }
+        // What the file is comes from its first bytes, not its name.
+        match self.sniff_file(&mut f).map_err(fail_io)? {
+            Some(Sniffed::Image(kind)) => {
+                return self.op_read_image(task, path, f, kind, offset, size);
+            }
+            Some(Sniffed::Pdf) => {
+                return self.op_read_pdf(task, path, f, offset, max_bytes, size);
+            }
+            _ => {}
+        }
         let lead_len = offset.min(3);
         f.seek(SeekFrom::Start(offset - lead_len))
             .map_err(fail_io)?;
@@ -716,6 +737,18 @@ impl Inner {
         }
         if !meta.is_file() {
             return Err(Fail::new(format!("{shown} is not a regular file.")));
+        }
+        if let Ok(head) = crate::media::head_of(path) {
+            if let Some(kind @ (Sniffed::Image(_) | Sniffed::Pdf)) = crate::media::sniff(&head) {
+                return Err(Fail::new(format!(
+                    "{shown} is {}, not a text file, so it has no lines. Call fs.read with just its path.",
+                    if kind == Sniffed::Pdf {
+                        "a PDF"
+                    } else {
+                        "an image"
+                    }
+                )));
+            }
         }
         if meta.len() > READ_LINES_FILE_MAX {
             return Err(Fail::new(format!(

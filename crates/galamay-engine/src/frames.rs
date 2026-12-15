@@ -138,7 +138,9 @@ const _: () = assert!(MAX_PREVIEW_BYTES < BUDGET);
 const _: () = assert!(MAX_CARD_BYTES < BUDGET);
 const _: () = assert!(MAX_UNDO_FAILURES_LISTED * (MAX_UNDO_FAILURE_BYTES + 1) <= BUDGET);
 const _: () = assert!(BYTES_PER_CHAR * MAX_MESSAGE_CHARS <= BUDGET);
-const _: () = assert!(BYTES_PER_CHAR * MAX_INSTRUCTIONS_CHARS <= BUDGET);
+const _: () = assert!(
+    BYTES_PER_CHAR * (MAX_INSTRUCTIONS_CHARS + galamay_protocol::wire::MAX_NOTES_CHARS) <= BUDGET
+);
 const _: () = assert!(BYTES_PER_CHAR * MAX_NOTE_CHARS <= BUDGET);
 
 /// Fewest previews that always fit one `approval` (section 3 states it).
@@ -531,6 +533,7 @@ mod tests {
             M::Instructions {
                 tab: i64::MIN,
                 text: String::new(),
+                notes: Some(String::new()),
             },
             M::Error {
                 re: Some(re()),
@@ -927,6 +930,7 @@ mod tests {
             let instructions = frame(M::Instructions {
                 tab: 1,
                 text: rep(c, MAX_INSTRUCTIONS_CHARS),
+                notes: Some(rep(c, galamay_protocol::wire::MAX_NOTES_CHARS)),
             });
             assert!(instructions.len() <= MAX_FRAME_BYTES);
         }

@@ -360,6 +360,9 @@ struct Tab {
     /// [`MAX_CHAT_READ_CHARS`], and when it arrived.
     last_assistant: Option<String>,
     last_assistant_at: Option<i64>,
+    /// Whether the site has a way to attach files (`chat_ready.can_attach`;
+    /// taken as yes when the extension did not say).
+    can_attach: bool,
     open_task: Option<String>,
     touched: Duration,
 }
@@ -459,6 +462,7 @@ impl Tab {
             last_user_at: None,
             last_assistant: None,
             last_assistant_at: None,
+            can_attach: true,
             open_task: None,
             touched: now,
         }
@@ -519,6 +523,10 @@ struct PendingSend {
     text: String,
     /// Files sent with the text (section 3, "Attachments").
     attachments: Vec<galamay_protocol::wire::Attachment>,
+    /// What to send instead, once, when the site cannot take the files: the
+    /// same results in full as text. Set only when long results were
+    /// turned into files.
+    inline: Option<(String, Vec<galamay_protocol::wire::Attachment>)>,
     /// Ids of every attempt, for matching `delivery`.
     ids: Vec<String>,
     /// The id of the latest attempt; failures of older attempts do not
@@ -605,6 +613,14 @@ const QUEUED_LINE: &str =
     "The calls of your later reply, sent while these ran, ran next. Their results follow.";
 /// The `delivery` error that says the chat was not free; never counted.
 pub const CHAT_BUSY: &str = "chat_busy";
+/// How every `delivery` error over files ends (section 9, "Delivery").
+const ATTACH_FAILED_END: &str = " Nothing was attached or sent.";
+/// Most files the AI may have attached to one message (`fs.attach` and
+/// images it reads), whatever the user's other settings.
+const AI_FILES_PER_MESSAGE: usize = 4;
+/// A result with a longer body than this goes as a file when the user turned
+/// "long results as a file" on.
+const LONG_RESULT_CHARS: usize = 3_000;
 /// Failed deliveries (other than `chat_busy`) before the task pauses.
 const MAX_SEND_FAILURES: u32 = 6;
 const NEW_CHAT_REASON: &str = "A new conversation started in this chat tab.";
@@ -1067,6 +1083,16 @@ impl Core {
         text: String,
         attachments: Vec<galamay_protocol::wire::Attachment>,
     ) {
+        self.queue_send_full(task_id, text, attachments, None);
+    }
+
+    fn queue_send_full(
+        &mut self,
+        task_id: &str,
+        text: String,
+        attachments: Vec<galamay_protocol::wire::Attachment>,
+        mut inline: Option<(String, Vec<galamay_protocol::wire::Attachment>)>,
+    ) {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -1075,6 +1101,8 @@ impl Core {
             text = format!("{before}\n\n{text}");
             files.append(&mut attachments);
             attachments = files;
+            // The text of the earlier results is not kept in full.
+            inline = None;
         }
         if !task.notes.is_empty() {
             text = format!("{text}\n\n{}", task.notes.join("\n"));
@@ -1087,6 +1115,7 @@ impl Core {
             retry_at: None,
             text,
             attachments,
+            inline,
             ids: Vec::new(),
             latest: None,
             sent_at: None,
@@ -1171,6 +1200,19 @@ impl Core {
         let Some(send) = task.send.as_mut() else {
             return;
         };
+        // The site could not take the files that stood for long results:
+        // the same results go as text instead, once.
+        if error.ends_with(ATTACH_FAILED_END) {
+            if let Some((text, files)) = send.inline.take() {
+                send.text = text;
+                send.attachments = files;
+                send.sent_at = None;
+                send.latest = None;
+                send.retry_at = None;
+                self.flush_send(task_id);
+                return;
+            }
+        }
         // Final errors: sending the same text again would not help (section
         // 9, "Delivery").
         let final_reason = match error {
@@ -2419,6 +2461,12 @@ impl Core {
             mcp: self.mcp.clone(),
             attach: self.attach.clone(),
             ai_attachments: self.attach_settings.ai_attachments,
+            can_attach: self.tabs.get(&task.tab).is_none_or(|t| t.can_attach),
+            site_name: self
+                .tabs
+                .get(&task.tab)
+                .and_then(|t| t.site_name.clone().or_else(|| t.site.clone()))
+                .unwrap_or_else(|| "The chat site".to_owned()),
             chat: self
                 .tabs
                 .get(&task.tab)
@@ -2586,21 +2634,33 @@ impl Core {
         }
         let spoke = batch.user_spoke_running;
         let preamble = self.results_preamble(task_id);
+        // Long results may go as files (the user's setting); `shown` is
+        // what the AI is told, `outcomes` the results in full.
+        let (shown, converted) = self.long_results_to_files(task_id, &cards, &outcomes);
         let mut text = mapping::results_text(
-            &outcomes,
+            &shown,
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
             self.safety.mask_secrets,
         );
+        let mut inline = (!converted.is_empty()).then(|| {
+            mapping::results_text(
+                &outcomes,
+                self.shared.ai_home.as_deref(),
+                (&preamble.0, &preamble.1),
+                self.safety.mask_secrets,
+            )
+        });
         if spoke {
             text = format!("{BEFORE_USER_LINE}\n\n{text}");
+            inline = inline.map(|t| format!("{BEFORE_USER_LINE}\n\n{t}"));
         }
         // What each result looked like as typed, for the control server.
         let home = self.shared.ai_home.as_deref();
         let typed: Vec<(String, String)> = batch
             .calls
             .iter()
-            .zip(&outcomes)
+            .zip(&shown)
             .map(|(c, o)| {
                 let shown = mapping::shown_body(o, home, self.safety.mask_secrets);
                 (
@@ -2618,6 +2678,14 @@ impl Core {
         }
         let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
         let attachments = self.attach.for_calls(task_id, &ids);
+        let inline = inline.map(|t| {
+            let files = attachments
+                .iter()
+                .filter(|a| !converted.contains(&a.name))
+                .cloned()
+                .collect();
+            (t, files)
+        });
         // Calls the AI sent while these ran go next; both results are
         // typed together once they end.
         if let Some(t) = self.tasks.get_mut(task_id) {
@@ -2628,7 +2696,93 @@ impl Core {
                 return;
             }
         }
-        self.queue_send_with(task_id, text, attachments);
+        self.queue_send_full(task_id, text, attachments, inline);
+    }
+
+    /// The user's notes of the granted folders for the start of a new chat,
+    /// as the block the extension puts once with the first instructions
+    /// (section 6, "Folder notes"): `None` when the user turned it off or no
+    /// folder has notes. Secrets are masked as in any result.
+    fn notes_section(&self) -> Option<String> {
+        if !self.safety.notes_in_new_chats {
+            return None;
+        }
+        let mut notes = self.node.folder_notes();
+        if self.safety.mask_secrets {
+            for (_, text) in &mut notes {
+                if let Some(m) =
+                    crate::mask::mask_for_chat(text, true, galamay_protocol::text::MAX_BODY_CHARS)
+                {
+                    *text = m;
+                }
+            }
+        }
+        crate::notes::notes_block(&notes)
+    }
+
+    /// With "long results as a file" on, a result whose text is longer than
+    /// [`LONG_RESULT_CHARS`] is attached as a text file and its place in the
+    /// message holds a short summary instead (what it is, its size, the
+    /// first lines). Returns the results as the AI will be told them and the
+    /// names of the files made. Nothing changes when the setting is off, the
+    /// site has no way to attach, the file is too big or the message is
+    /// full: the result stays in the message.
+    fn long_results_to_files(
+        &self,
+        task_id: &str,
+        cards: &[String],
+        outcomes: &[Outcome],
+    ) -> (Vec<Outcome>, Vec<String>) {
+        let mut out = outcomes.to_vec();
+        let mut names = Vec::new();
+        let can = self
+            .tasks
+            .get(task_id)
+            .and_then(|t| self.tabs.get(&t.tab))
+            .is_none_or(|t| t.can_attach);
+        if !self.attach_settings.long_results_as_file || !can {
+            return (out, names);
+        }
+        let home = self.shared.ai_home.as_deref();
+        let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
+        for (i, o) in outcomes.iter().enumerate() {
+            if matches!(o.status, Status::Blocked) {
+                continue;
+            }
+            let full = mapping::shown_body(o, home, self.safety.mask_secrets);
+            let chars = full.chars().count();
+            if chars <= LONG_RESULT_CHARS
+                || self.attach.count_for(task_id, &ids) >= galamay_protocol::wire::MAX_ATTACHMENTS
+            {
+                continue;
+            }
+            let stem = format!("{}-result", o.tool.replace('.', "-"));
+            let bytes = full.len() as u64;
+            let Ok(a) = self.attach.add(
+                task_id,
+                cards.get(i).map_or("", String::as_str),
+                crate::attach::NewFile {
+                    stem,
+                    mime: "text/plain".into(),
+                    ext: Some("txt".into()),
+                    bytes: full.clone().into_bytes(),
+                },
+            ) else {
+                continue;
+            };
+            let first: String = full.lines().take(6).collect::<Vec<_>>().join("\n");
+            let first: String = first.chars().take(600).collect();
+            if let Some(slot) = out.get_mut(i) {
+                slot.body = format!(
+                    "The result of {} is long ({chars} characters, {}). All of it is attached to this message as {}; read it there. The first lines:\n{first}",
+                    o.tool,
+                    crate::attach::size_words(bytes),
+                    a.name
+                );
+            }
+            names.push(a.name);
+        }
+        (out, names)
     }
 
     fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String) {
@@ -2710,7 +2864,12 @@ impl Core {
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
         if state == AdapterState::Ready {
             let text = self.instructions.clone();
-            let _ = self.send(EngineMessage::Instructions { tab: tab_id, text });
+            let notes = self.notes_section();
+            let _ = self.send(EngineMessage::Instructions {
+                tab: tab_id,
+                text,
+                notes,
+            });
         }
         if let Some(chat) = self.tabs.get(&tab_id).map(|t| t.chat.clone()) {
             self.send_processes(&chat, true);
@@ -3381,8 +3540,12 @@ impl Core {
                 provider,
                 provider_name,
                 title,
+                can_attach,
             } => {
                 self.on_chat_ready(tab, chat, state);
+                if let Some(t) = self.tabs.get_mut(&tab) {
+                    t.can_attach = can_attach.unwrap_or(true);
+                }
                 self.set_chat_label(tab, Some(provider), provider_name, title);
             }
             ExtensionMessage::ChatTitle { tab, chat, title } => {
@@ -4033,7 +4196,8 @@ impl Core {
                     .collect();
                 for tab in tabs {
                     let text = self.instructions.clone();
-                    let _ = self.send(EngineMessage::Instructions { tab, text });
+                    let notes = self.notes_section();
+                    let _ = self.send(EngineMessage::Instructions { tab, text, notes });
                 }
             }
             Api::TaskCards { task, reply } => {
@@ -4556,6 +4720,7 @@ fn run_batch(
             }
             _ => None,
         };
+        let from_node = !requests.is_empty() && server_call.is_none() && proc_call.is_none();
         let outcomes: Vec<Outcome> = if requests.is_empty() {
             Vec::new()
         } else if let Some(r) = server_call {
@@ -4595,6 +4760,7 @@ fn run_batch(
                 continue;
             };
             let outcome = match ran.next_if(|(i, _)| *i == index) {
+                Some((_, o)) if from_node => attach_node_files(node, ctx, task, index, o),
                 Some((_, o)) => o,
                 None => match &failed {
                     Some(id) => skipped_outcome(req, id),
@@ -4609,6 +4775,69 @@ fn run_batch(
     }
 }
 
+/// Files a call of the node brought (an image it read, `fs.attach`) go into
+/// the next message when the user lets the AI attach files, the site can
+/// take them and the message has room. The body says what became of each.
+/// A failed `fs.attach` is an error; a failed image attach leaves the read
+/// itself done.
+fn attach_node_files(
+    node: &Node,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    mut o: Outcome,
+) -> Outcome {
+    let files = node.take_files(&o.call_id);
+    if files.is_empty() || o.status != Status::Ok {
+        return o;
+    }
+    let card = ctx.cards.get(index).cloned().unwrap_or_default();
+    let ids: Vec<&str> = ctx.cards.iter().map(String::as_str).collect();
+    let attach_tool = o.tool == "fs.attach";
+    for f in files {
+        let refused = if !ctx.ai_attachments {
+            Some("the user switched off attachments in Galamay".to_owned())
+        } else if !ctx.can_attach {
+            Some(format!(
+                "{} has no way for Galamay to attach files",
+                ctx.site_name
+            ))
+        } else if ctx.attach.count_for(task, &ids) >= AI_FILES_PER_MESSAGE {
+            Some(format!(
+                "at most {AI_FILES_PER_MESSAGE} files go with one message"
+            ))
+        } else {
+            match ctx.attach.add(
+                task,
+                &card,
+                crate::attach::NewFile {
+                    stem: f.stem,
+                    mime: f.mime,
+                    ext: f.ext,
+                    bytes: f.bytes,
+                },
+            ) {
+                Ok(a) => {
+                    o.body
+                        .push_str(&format!("\nIt is attached to this message as {}.", a.name));
+                    None
+                }
+                Err(why) => Some(why),
+            }
+        };
+        if let Some(why) = refused {
+            if attach_tool {
+                o.status = Status::Error;
+                o.body = format!("It was not attached: {why}.");
+            } else {
+                o.body
+                    .push_str(&format!("\nThe image was not attached to the chat: {why}."));
+            }
+        }
+    }
+    o
+}
+
 /// What a batch needs to run the process tools: the table, and where the
 /// calls come from.
 pub(crate) struct ProcCtx {
@@ -4618,6 +4847,10 @@ pub(crate) struct ProcCtx {
     pub(crate) attach: crate::attach::AttachStore,
     /// "Let the AI attach files to the chat".
     pub(crate) ai_attachments: bool,
+    /// Whether the chat's site has a way to attach files.
+    pub(crate) can_attach: bool,
+    /// The site's name for messages.
+    pub(crate) site_name: String,
     pub(crate) chat: String,
     /// The chat as people read it, for processes and the task list.
     pub(crate) label: ChatLabel,

@@ -467,6 +467,26 @@ describe('frame-size bounds (section 3)', () => {
     expect(absent.ok && absent.value.type === 'cards' && absent.value.cards[0] && 'paths' in absent.value.cards[0]).toBe(false);
   });
 
+  it('takes folder notes with the instructions only when they start with their own marker', () => {
+    const block = { tab: 1, text: '[galamay instructions]\nx\n[/galamay instructions]' };
+    const notes = '[galamay notes]\nUse tabs.\n[/galamay notes]';
+    const ok = parseEngineMessage(frame(env('instructions', { ...block, notes })));
+    expect(ok.ok && ok.value.type === 'instructions' ? ok.value.notes : null).toBe(notes);
+    const none = parseEngineMessage(frame(env('instructions', block)));
+    expect(none.ok && none.value.type === 'instructions' && 'notes' in none.value).toBe(false);
+    for (const bad of ['Use tabs.', ' [galamay notes]\nx', '', 7, null]) {
+      expect(parseEngineMessage(frame(env('instructions', { ...block, notes: bad }))).ok, `notes ${JSON.stringify(bad)}`).toBe(false);
+    }
+  });
+
+  it('takes can_attach on a chat_ready as a boolean and nothing else', () => {
+    const ready = { tab: 3, provider: 'mock', chat: 'c1', state: 'ready' };
+    const r = parseExtensionMessage(frame(env('chat_ready', { ...ready, can_attach: false })));
+    expect(r.ok && r.value.type === 'chat_ready' ? r.value.can_attach : null).toBe(false);
+    expect(parseExtensionMessage(frame(env('chat_ready', ready))).ok).toBe(true);
+    expect(parseExtensionMessage(frame(env('chat_ready', { ...ready, can_attach: 'no' }))).ok).toBe(false);
+  });
+
   it('limits a summary and a reason to 2,048 characters, counted as characters', () => {
     const cards = (summary: string): string => frame(env('cards', { tab: 1, task: 't', cards: [{ ...card, summary }] }));
     expect(parseEngineMessage(cards('s'.repeat(2048))).ok).toBe(true);
@@ -500,6 +520,7 @@ describe('frame-size bounds (section 3)', () => {
     bound('raw', (s) => cards({ raw: s }), 4000);
     bound('send_text text', (s) => env('send_text', { tab: 1, task: 't', seq: 1, text: s }), 24_000, 1);
     bound('instructions text', (s) => env('instructions', { tab: 1, text: s }), 100_000, 1);
+    bound('instructions notes', (s) => env('instructions', { tab: 1, text: '[galamay instructions]\nx', notes: `[galamay notes]${s}` }), 7_985);
     const failure = (f: Record<string, unknown>): Record<string, unknown> =>
       env('undo_report', { re: 'x', task: 't', restored: 0, failed: [{ step: 1, path: 'C:/x', reason: 'r', ...f }] });
     bound('undo path', (s) => failure({ path: s }), 512);

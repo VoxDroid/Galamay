@@ -57,7 +57,11 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
     ),
     (
         "fs.read",
-        "Reads part of a text file as UTF-8. By bytes: from byte offset (default 0), at most max_bytes (default and most 6000); the result gives the file's total size, the byte range returned and, if more remains, the offset to ask for next. By lines: from line (counted from 1), at most lines lines (default 400, at most 2000); each line is shown as its number, | and a space, then the line, and those numbers are not part of the file. tail: the last tail lines (at most 2000), numbered the same way. paths (2 to 5 files, instead of path): the start of each, sharing max_bytes. hex: true shows bytes of any file as hex and text, from offset, at most max_bytes (default 512, at most 1024). A file that is not valid UTF-8 returns its metadata and an error, except with hex.",
+        "Reads part of a text file as UTF-8. By bytes: from byte offset (default 0), at most max_bytes (default and most 6000); the result gives the file's total size, the byte range returned and, if more remains, the offset to ask for next. By lines: from line (counted from 1), at most lines lines (default 400, at most 2000); each line is shown as its number, | and a space, then the line, and those numbers are not part of the file. tail: the last tail lines (at most 2000), numbered the same way. paths (2 to 5 files, instead of path): the start of each, sharing max_bytes. hex: true shows bytes of any file as hex and text, from offset, at most max_bytes (default 512, at most 1024). A file that is not valid UTF-8 returns its metadata and an error, except with hex. An image (told by its content, not its name: png, jpeg, gif, webp, bmp) is described by type and size and attached to your next message. A PDF returns its text by page, each page after a line --- page N ---, with the page count, in parts by offset and max_bytes; a PDF with no text says so, and a password-protected one is refused. line, tail and hex do not apply to them.",
+    ),
+    (
+        "fs.attach",
+        "Attaches one file (at most 10 MiB) of a granted folder to your next message, for the chat site to upload with it. It needs the same permission as a read, and the user sees it as a read. At most 4 files go with one message. It fails with a reason when the user switched attachments off or the site cannot take files. Use fs.read for a file's text.",
     ),
     (
         "fs.find",

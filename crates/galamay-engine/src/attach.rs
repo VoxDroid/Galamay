@@ -71,6 +71,9 @@ pub(crate) struct NewFile {
     pub stem: String,
     /// Its media type.
     pub mime: String,
+    /// The extension to give it (plain letters and digits, no dot), when the
+    /// media type's own is not wanted: a text file keeps `rs` or `md`.
+    pub ext: Option<String>,
     /// Its bytes.
     pub bytes: Vec<u8>,
 }
@@ -103,6 +106,8 @@ fn extension(mime: &str) -> &'static str {
         "image/gif" => "gif",
         "image/webp" => "webp",
         "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        "application/zip" => "zip",
         "audio/wav" | "audio/x-wav" => "wav",
         "audio/mpeg" => "mp3",
         "audio/ogg" => "ogg",
@@ -182,7 +187,14 @@ impl AttachStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         g.next += 1;
         let id = format!("a{}", g.next);
-        let name = format!("{stem}-{}.{}", g.next, extension(&mime));
+        let ext = file
+            .ext
+            .as_deref()
+            .filter(|e| {
+                !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+            .map_or_else(|| extension(&mime).to_owned(), str::to_ascii_lowercase);
+        let name = format!("{stem}-{}.{ext}", g.next);
         let info = Attachment {
             id,
             name,
@@ -221,6 +233,18 @@ impl AttachStore {
             .map(|h| h.info.clone())
             .take(galamay_protocol::wire::MAX_ATTACHMENTS)
             .collect()
+    }
+
+    /// How many files the calls `call_ids` of `task` have attached so far.
+    pub(crate) fn count_for(&self, task: &str, call_ids: &[&str]) -> usize {
+        let g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.held
+            .iter()
+            .filter(|h| h.task == task && call_ids.contains(&h.call_id.as_str()))
+            .count()
     }
 
     /// One part of a file: base64 of the bytes from `offset`, and whether
@@ -263,6 +287,7 @@ mod tests {
                 NewFile {
                     stem: "files shot".into(),
                     mime: "image/PNG".into(),
+                    ext: None,
                     bytes: bytes.clone(),
                 },
             )
@@ -283,6 +308,30 @@ mod tests {
         assert!(s.part("t1", &a.id, 5).is_none());
         assert!(s.part("t2", &a.id, 0).is_none());
         assert_eq!(clean_mime("bad mime"), "application/octet-stream");
+    }
+
+    #[test]
+    fn a_kept_extension_names_the_file_and_calls_are_counted() {
+        let s = AttachStore::default();
+        let add = |ext: Option<&str>| {
+            s.add(
+                "t1",
+                "c1",
+                NewFile {
+                    stem: "main".into(),
+                    mime: "text/plain".into(),
+                    ext: ext.map(Into::into),
+                    bytes: b"fn main() {}".to_vec(),
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(add(Some("RS")).name, "main-1.rs");
+        assert_eq!(add(Some("../x")).name, "main-2.txt");
+        assert_eq!(add(None).name, "main-3.txt");
+        assert_eq!(s.count_for("t1", &["c1"]), 3);
+        assert_eq!(s.count_for("t1", &["c2"]), 0);
+        assert_eq!(s.count_for("t2", &["c1"]), 0);
     }
 
     #[test]

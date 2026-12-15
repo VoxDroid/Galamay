@@ -16,6 +16,7 @@ pub const TOOLS: &[&str] = &[
     "fs.tree",
     "fs.count",
     "fs.hash",
+    "fs.attach",
     "fs.write",
     "fs.edit",
     "fs.replace",
@@ -274,6 +275,9 @@ pub(crate) enum ToolCall {
         path: String,
         sha512: bool,
     },
+    Attach {
+        path: String,
+    },
     Find {
         path: String,
         pattern: Option<String>,
@@ -491,7 +495,7 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let allowed: &[&str] = match tool {
         "galamay.help" => &["topic"],
         "fs.list" => &["path", "offset"],
-        "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
+        "fs.stat" | "fs.mkdir" | "fs.delete" | "fs.attach" => &["path"],
         "fs.read" => &[
             "path",
             "paths",
@@ -664,6 +668,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
             depth: a.opt_uint("depth", FIND_DEPTH_MAX, 1, FIND_DEPTH_MAX)?,
             all: a.opt_bool("all", false)?,
+        },
+        "fs.attach" => ToolCall::Attach {
+            path: a.string("path")?.to_string(),
         },
         "fs.hash" => ToolCall::Hash {
             path: a.string("path")?.to_string(),

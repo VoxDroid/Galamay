@@ -20,6 +20,12 @@ pub struct SafetySettings {
     /// holds `[masked by Galamay]` is still never written into a file.
     #[serde(default = "yes")]
     pub mask_secrets: bool,
+    /// "Show the notes of my folders to the AI at the start of a new chat".
+    /// On by default. The notes of the granted folders go once, with the
+    /// first instructions of a chat, inside a block marked as the user's
+    /// notes (section 6, "Folder notes").
+    #[serde(default = "yes")]
+    pub notes_in_new_chats: bool,
 }
 
 fn yes() -> bool {
@@ -28,7 +34,10 @@ fn yes() -> bool {
 
 impl Default for SafetySettings {
     fn default() -> Self {
-        Self { mask_secrets: true }
+        Self {
+            mask_secrets: true,
+            notes_in_new_chats: true,
+        }
     }
 }
 
@@ -62,12 +71,15 @@ mod tests {
         assert!(SafetySettings::load(dir.path()).mask_secrets);
         SafetySettings {
             mask_secrets: false,
+            notes_in_new_chats: false,
         }
         .save(dir.path())
         .unwrap();
         assert!(!SafetySettings::load(dir.path()).mask_secrets);
+        assert!(!SafetySettings::load(dir.path()).notes_in_new_chats);
         std::fs::write(dir.path().join(SAFETY_SETTINGS_FILE), "{}").unwrap();
         assert!(SafetySettings::load(dir.path()).mask_secrets);
+        assert!(SafetySettings::load(dir.path()).notes_in_new_chats);
         std::fs::write(dir.path().join(SAFETY_SETTINGS_FILE), "garbage").unwrap();
         assert!(SafetySettings::load(dir.path()).mask_secrets);
     }

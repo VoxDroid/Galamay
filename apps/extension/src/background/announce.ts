@@ -26,6 +26,8 @@ export interface AnnounceDeps {
   active(tab: number): boolean;
   /** The site's name as the extension shows it. */
   providerName(provider: string): string | undefined;
+  /** Whether the site has a way for files to be attached; told to the app only when it has none. */
+  canAttach?(provider: string): boolean;
 }
 
 export class Announcer {
@@ -54,7 +56,11 @@ export class Announcer {
     }
     const name = this.deps.providerName(t.provider);
     const title = t.title !== undefined && this.deps.active(t.tab) ? t.title : undefined;
-    const extra = { ...(name !== undefined ? { provider_name: name.slice(0, 64) } : {}), ...(title !== undefined ? { title } : {}) };
+    const extra = {
+      ...(name !== undefined ? { provider_name: name.slice(0, 64) } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(this.deps.canAttach?.(t.provider) === false ? { can_attach: false } : {}),
+    };
     if (this.deps.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state, ...extra }) !== null) {
       this.announced.set(t.tab, [gen, t.state, t.chat]);
       this.told.set(t.tab, { gen, chat: t.chat, title: title ?? '' });

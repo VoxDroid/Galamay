@@ -105,6 +105,10 @@ pub(crate) enum Action {
         path: PathBuf,
         sha512: bool,
     },
+    /// `fs.attach`: a file for the engine to attach to the next message.
+    Attach {
+        path: PathBuf,
+    },
     Search {
         path: PathBuf,
         text: String,
@@ -280,6 +284,7 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::ReadHex { .. }
         | ToolCall::Count { .. }
         | ToolCall::Hash { .. }
+        | ToolCall::Attach { .. }
         | ToolCall::Diff { .. }
         | ToolCall::Git(
             tools::GitCall::Status { .. }
@@ -1080,6 +1085,13 @@ impl Inner {
                     summary,
                     eff,
                 )
+            }
+            ToolCall::Attach { path } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Attach {} to the chat", display(&p));
+                let eff = vec![effect("read", Some(&p), None)];
+                (Kind::Read, Action::Attach { path: p }, summary, eff)
             }
             ToolCall::Diff {
                 path,
@@ -2590,6 +2602,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         | Action::ReadHex { path, .. }
         | Action::Count { path, .. }
         | Action::Hash { path, .. }
+        | Action::Attach { path }
         | Action::Mkdir { path, .. }
         | Action::Write { path, .. }
         | Action::Delete { path } => vec![path.clone()],

@@ -93,6 +93,27 @@ describe('Announcer: the app has the current title of the chat whenever the tab 
     return { a, sent, use, tab, titles };
   }
 
+  it('says only when a site has no way to attach files, so a site that has one sends nothing new', () => {
+    const sent: Outgoing[] = [];
+    const mk = (can: boolean | undefined): Announcer =>
+      new Announcer({
+        generation: () => 1,
+        send: (m) => {
+          sent.push(m);
+          return 'id';
+        },
+        active: () => false,
+        providerName: () => 'Some Site',
+        ...(can === undefined ? {} : { canAttach: () => can }),
+      });
+    const tab: AnnouncedTab = { tab: 7, provider: 'some', state: 'ready', chat: 'c-1' };
+    mk(true).announce(tab);
+    mk(undefined).announce({ ...tab, tab: 8 });
+    mk(false).announce({ ...tab, tab: 9 });
+    const flags = sent.map((m) => (m.type === 'chat_ready' ? ('can_attach' in m ? m.can_attach : 'absent') : 'other'));
+    expect(flags).toEqual(['absent', 'absent', false]);
+  });
+
   it('the lost case: the title is read before the chat is in use; when it becomes in use the app is told', () => {
     const { a, use, tab, titles } = setup();
     a.announce(tab);

@@ -64,6 +64,7 @@ async fn turning_masking_off_shows_everything_and_is_kept_across_restarts() {
         .engine()
         .set_safety_settings(SafetySettings {
             mask_secrets: false,
+            ..SafetySettings::default()
         })
         .await
         .unwrap();

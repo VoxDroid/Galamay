@@ -242,7 +242,7 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   processes: [],
   process_settings: processSettings(),
   attachment_settings: { long_results_as_file: false, ai_attachments: true },
-  safety_settings: { mask_secrets: true },
+  safety_settings: { mask_secrets: true, notes_in_new_chats: true },
   control: { enabled: false, allow_send: false, allow_mode_switch: true, endpoint: null },
   probes: [],
   ...over,

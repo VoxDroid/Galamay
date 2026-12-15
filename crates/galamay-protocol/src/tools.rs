@@ -209,7 +209,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("tail", Number),
                 opt("hex", Boolean),
             ],
-            "Read a text file by bytes or lines, the end of it, several files, or as hex. See help.",
+            "Read a text file by bytes or lines, the end of it, several files, or as hex; or a PDF or image. See help.",
         ),
         builtin(
             "fs.find",
@@ -335,6 +335,13 @@ fn make_builtin() -> Vec<ToolDef> {
             false,
             vec![req("path", Path), opt("algorithm", Text)],
             "sha256 (default) or sha512 of a file.",
+        ),
+        builtin(
+            "fs.attach",
+            Read,
+            true,
+            vec![req("path", Path)],
+            "Attach a file to your next message. See help.",
         ),
         builtin(
             "fs.diff",
@@ -557,6 +564,7 @@ mod tests {
             [
                 "fs.read",
                 "fs.search",
+                "fs.attach",
                 "fs.diff",
                 "git.diff",
                 "git.log",

@@ -1846,7 +1846,7 @@ export class ChatAdapter {
   /** Files the site shows as taken into the composer (`attach.added`). */
   private filesShown(): number {
     const a = this.spec.attach;
-    return a === 'generic' ? 0 : this.all(a.added).filter((el) => this.visible(el)).length;
+    return typeof a === 'string' ? 0 : this.all(a.added).filter((el) => this.visible(el)).length;
   }
 
   /**
@@ -1859,7 +1859,8 @@ export class ChatAdapter {
     const a = this.spec.attach;
     this.attachedRemove = null;
     const tried: string[] = [];
-    if (a !== 'generic' && typeof this.win.DataTransfer === 'function') {
+    if (a === 'none') return ATTACH_WORDS.notTaken(this.spec.name, []);
+    if (typeof a !== 'string' && typeof this.win.DataTransfer === 'function') {
       const refusedShown = (): boolean => a.refused !== undefined && this.all(a.refused).some((el) => this.visible(el));
       for (const way of a.via) {
         const before = this.filesShown();
@@ -1925,7 +1926,7 @@ export class ChatAdapter {
   /** Takes every file out of the composer again with the site's recorded remove control. */
   private async removeFiles(): Promise<void> {
     const a = this.spec.attach;
-    if (a === 'generic' || a.remove === undefined) return;
+    if (typeof a === 'string' || a.remove === undefined) return;
     for (const btn of this.all(a.remove).slice(0, 2 * ATTACHMENTS_MAX)) {
       if (btn instanceof this.win.HTMLElement) this.press(btn);
     }

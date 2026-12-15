@@ -461,6 +461,24 @@
 
   <CommandRules {app} />
 
+  <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings} data-testid="notes-settings">
+    <legend class="display d1">Folder notes</legend>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="notes-in-new-chats"
+        checked={app.safetySettings?.notes_in_new_chats ?? true}
+        onchange={(e) => void toggle(e, (on) => app.setSafetySettings({ notes_in_new_chats: on }), () => app.safetySettings?.notes_in_new_chats ?? true, (m) => (safetyError = m))}
+      />
+      <span>
+        <span class="strong">Show my notes to the AI at the start of a new chat</span>
+        <span class="muted" data-testid="notes-in-new-chats-help"
+          >The notes you keep for your granted folders are put once, with the first instructions of a new chat, marked as your notes. With this off the AI can still read them when it asks.</span
+        >
+      </span>
+    </label>
+  </fieldset>
+
   <h2 class="display d1 sub">Keyboard</h2>
   <dl class="facts keys" data-testid="settings-keys">
     {#each KEYS as k (k.keys)}
