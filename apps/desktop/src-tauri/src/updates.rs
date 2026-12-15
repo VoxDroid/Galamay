@@ -1,0 +1,320 @@
+//! Updates from the project's releases on GitHub.
+//!
+//! Only a release build knows where to look: the address and the public key
+//! are in `tauri.release.json`, which the release workflow adds to the
+//! configuration. Every other build (a checkout, the tests) has no updater
+//! at all and says so.
+//!
+//! Galamay looks by itself when the user lets it (Settings, About), and it
+//! never installs by itself: the user starts an update, because it closes
+//! Galamay and stops what runs. The installer is downloaded first and must
+//! carry a signature made with the project's key for exactly the version
+//! that was offered; only then is the engine stopped and the installer run.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, Config, Manager as _};
+use tauri_plugin_updater::{Update, UpdaterExt as _};
+
+use crate::commands::Hub;
+use crate::core::AppCore;
+use crate::error::AppError;
+use crate::model::UiEvent;
+
+/// How long after the start the first look happens.
+const FIRST_LOOK: Duration = Duration::from_secs(30);
+/// How often Galamay looks after that.
+const EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+/// How long one look may take.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest release note the window is given, in characters.
+const MAX_NOTES: usize = 4_000;
+
+/// Where an update stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UpdateView {
+    /// This build does not come from a release, so it cannot look.
+    NotSetUp,
+    /// Nothing is known yet.
+    NotLooked,
+    /// Galamay is asking GitHub.
+    Looking,
+    /// This is the newest version.
+    Newest,
+    /// A newer version can be installed.
+    Available {
+        /// Its version.
+        version: String,
+        /// What its release says, as plain text.
+        notes: String,
+    },
+    /// The installer is being downloaded and checked.
+    Downloading {
+        /// Its version.
+        version: String,
+        /// How much is here, when the server said how much there is.
+        percent: Option<u8>,
+    },
+    /// Galamay closes and the installer starts.
+    Installing {
+        /// Its version.
+        version: String,
+    },
+    /// The look or the download did not work.
+    Failed {
+        /// Why, in plain words.
+        message: String,
+    },
+}
+
+/// What the app keeps about updates.
+pub struct Updates {
+    view: Mutex<UpdateView>,
+    found: Mutex<Option<Update>>,
+    busy: AtomicBool,
+}
+
+impl Updates {
+    /// The start: nothing known, or no way to look.
+    pub fn new(set_up: bool) -> Self {
+        Self {
+            view: Mutex::new(if set_up {
+                UpdateView::NotLooked
+            } else {
+                UpdateView::NotSetUp
+            }),
+            found: Mutex::new(None),
+            busy: AtomicBool::new(false),
+        }
+    }
+
+    /// Where the update stands now.
+    pub fn view(&self) -> UpdateView {
+        lock(&self.view).clone()
+    }
+}
+
+/// Clears `busy` again however the work ends.
+struct Busy(AppHandle);
+
+impl Busy {
+    fn take(app: &AppHandle) -> Option<Self> {
+        (!app.state::<Updates>().busy.swap(true, Ordering::SeqCst)).then(|| Self(app.clone()))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0
+            .state::<Updates>()
+            .busy
+            .store(false, Ordering::SeqCst);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the configuration says where updates come from and which key signs them.
+pub fn set_up(config: &Config) -> bool {
+    config.plugins.0.get("updater").is_some_and(|u| {
+        u.get("pubkey")
+            .and_then(|k| k.as_str())
+            .is_some_and(|k| !k.trim().is_empty())
+    })
+}
+
+fn show(app: &AppHandle, view: UpdateView) {
+    *lock(&app.state::<Updates>().view) = view.clone();
+    app.state::<Hub>().send(UiEvent::Update { update: view });
+}
+
+fn notes(body: Option<&str>) -> String {
+    let all = body.unwrap_or_default().trim();
+    let mut cut: String = all.chars().take(MAX_NOTES).collect();
+    if cut.len() < all.len() {
+        cut.push_str("\n...");
+    }
+    cut
+}
+
+fn failed(app: &AppHandle, message: &str) -> AppError {
+    show(
+        app,
+        UpdateView::Failed {
+            message: message.into(),
+        },
+    );
+    AppError::Failed(message.into())
+}
+
+/// Asks GitHub whether a newer version exists. `quiet`: a look Galamay makes
+/// by itself, whose failure (no network, for one) is not worth a message.
+pub async fn look(app: &AppHandle, quiet: bool) -> Result<(), AppError> {
+    let updates = app.state::<Updates>();
+    if updates.view() == UpdateView::NotSetUp {
+        return Err(AppError::Refused(
+            "This copy of Galamay was not made by a release, so it cannot look for updates.".into(),
+        ));
+    }
+    let Some(_busy) = Busy::take(app) else {
+        return Err(AppError::Busy("Galamay is already at it.".into()));
+    };
+    let before = updates.view();
+    show(app, UpdateView::Looking);
+    let found = match app.updater_builder().timeout(LOOK_TIMEOUT).build() {
+        Ok(u) => u.check().await,
+        Err(e) => Err(e),
+    };
+    match found {
+        Ok(Some(update)) => {
+            let view = UpdateView::Available {
+                version: update.version.clone(),
+                notes: notes(update.body.as_deref()),
+            };
+            *lock(&updates.found) = Some(update);
+            show(app, view);
+            Ok(())
+        }
+        Ok(None) => {
+            *lock(&updates.found) = None;
+            show(app, UpdateView::Newest);
+            Ok(())
+        }
+        Err(_) if quiet => {
+            show(app, before);
+            Ok(())
+        }
+        Err(_) => Err(failed(
+            app,
+            "Galamay could not ask GitHub for the newest version. Check the internet connection and try again.",
+        )),
+    }
+}
+
+/// Downloads the version that was offered, checks its signature, stops the
+/// engine and hands over to the installer, which opens Galamay again.
+pub async fn install(app: &AppHandle, version: &str) -> Result<(), AppError> {
+    let updates = app.state::<Updates>();
+    let Some(_busy) = Busy::take(app) else {
+        return Err(AppError::Busy("Galamay is already at it.".into()));
+    };
+    // Only the version the user was shown.
+    let Some(update) = lock(&updates.found)
+        .clone()
+        .filter(|u| u.version == version)
+    else {
+        return Err(AppError::Changed(
+            "This update is no longer the one on offer. Look for updates again.".into(),
+        ));
+    };
+    let downloading = |percent| UpdateView::Downloading {
+        version: version.to_owned(),
+        percent,
+    };
+    show(app, downloading(None));
+    let mut have: u64 = 0;
+    let mut said = None;
+    let bytes = update
+        .download(
+            |chunk, total| {
+                have = have.saturating_add(chunk as u64);
+                let percent = percent(have, total);
+                if percent != said {
+                    said = percent;
+                    show(app, downloading(percent));
+                }
+            },
+            || {},
+        )
+        .await;
+    let Ok(bytes) = bytes else {
+        return Err(failed(
+            app,
+            "The update could not be downloaded, or its signature is not the project's. Nothing was installed.",
+        ));
+    };
+    show(
+        app,
+        UpdateView::Installing {
+            version: version.to_owned(),
+        },
+    );
+    let core = app.state::<Arc<AppCore>>().inner().clone();
+    core.shutdown().await;
+    // On Windows this starts the installer and ends this process.
+    if update.install(bytes).is_err() {
+        // The engine has stopped, so start afresh with the version that is here.
+        app.restart();
+    }
+    app.exit(0);
+    Ok(())
+}
+
+fn percent(have: u64, total: Option<u64>) -> Option<u8> {
+    let total = total.filter(|t| *t > 0)?;
+    u8::try_from((have.min(total) * 100) / total).ok()
+}
+
+/// Looks by itself, at the start and then twice a day, while the user lets it.
+pub async fn keep_looking(app: AppHandle) {
+    if app.state::<Updates>().view() == UpdateView::NotSetUp {
+        return;
+    }
+    tokio::time::sleep(FIRST_LOOK).await;
+    loop {
+        let core = app.state::<Arc<AppCore>>().inner().clone();
+        if core.is_quitting() {
+            return;
+        }
+        let offered = matches!(app.state::<Updates>().view(), UpdateView::Available { .. });
+        if core.look_for_updates() && !offered {
+            let _ = look(&app, true).await;
+        }
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_percentage_needs_a_size_and_never_passes_a_hundred() {
+        assert_eq!(percent(5, None), None);
+        assert_eq!(percent(5, Some(0)), None);
+        assert_eq!(percent(5, Some(10)), Some(50));
+        assert_eq!(percent(50, Some(10)), Some(100));
+    }
+
+    #[test]
+    fn long_release_notes_are_cut() {
+        assert_eq!(notes(None), "");
+        assert_eq!(notes(Some(" Fixes. \n")), "Fixes.");
+        let long = "a".repeat(MAX_NOTES + 1);
+        assert_eq!(notes(Some(&long)).chars().count(), MAX_NOTES + 4);
+    }
+
+    #[test]
+    fn the_checked_in_configuration_has_no_updater_and_the_release_one_wants_signed_versions() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+        };
+        assert!(read("tauri.conf.json")["plugins"]["updater"].is_null());
+        let release = &read("tauri.release.json")["plugins"]["updater"];
+        assert_eq!(release["requireSignedVersion"], true);
+        assert_eq!(
+            release["endpoints"],
+            serde_json::json!([
+                "https://github.com/VoxDroid/Galamay/releases/latest/download/latest.json"
+            ])
+        );
+        assert!(release["dangerousInsecureTransportProtocol"].is_null());
+    }
+}

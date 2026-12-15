@@ -568,6 +568,7 @@ impl AppCore {
             start_in_tray: self.start_in_tray(),
             notify_when_hidden: self.notify_when_hidden(),
             look: self.look(),
+            look_for_updates: self.look_for_updates(),
             bypass_ended: self.bypass_ended.load(Ordering::SeqCst),
             // Filled in by the command, which can ask Windows.
             start_at_login: false,
@@ -1025,6 +1026,25 @@ impl AppCore {
     pub fn set_notify_when_hidden(&self, value: bool) -> Result<(), AppError> {
         let mut p = lock(&self.prefs);
         p.prefs.notify_when_hidden = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
+    }
+
+    /// Whether Galamay looks for updates by itself.
+    pub fn look_for_updates(&self) -> bool {
+        lock(&self.prefs).prefs.look_for_updates
+    }
+
+    /// Sets [`Self::look_for_updates`] and saves it, as [`Self::set_close_window`] does.
+    pub fn set_look_for_updates(&self, value: bool) -> Result<(), AppError> {
+        let mut p = lock(&self.prefs);
+        p.prefs.look_for_updates = value;
         if p.save() {
             Ok(())
         } else {

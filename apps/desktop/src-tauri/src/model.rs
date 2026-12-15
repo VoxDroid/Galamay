@@ -203,6 +203,8 @@ pub struct Snapshot {
     pub notify_when_hidden: bool,
     /// How the window looks.
     pub look: Look,
+    /// Whether Galamay looks for updates by itself.
+    pub look_for_updates: bool,
     /// Bypass was on when Galamay last quit; the mode is back to Manual. Shown
     /// once, until the window says it was seen.
     pub bypass_ended: bool,
@@ -347,4 +349,9 @@ pub enum UiEvent {
     /// The user asked to quit while the AI's processes run: the window asks
     /// first.
     QuitRequested,
+    /// Looking for, downloading or installing an update went on.
+    Update {
+        /// Where it stands.
+        update: crate::updates::UpdateView,
+    },
 }

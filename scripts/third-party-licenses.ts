@@ -341,7 +341,7 @@ function toList(keys: Set<string>, packages: Tree): JsPackage[] {
  * links to its dependencies), and pnpm shortens the folder's name when it is
  * long, so each package.json is read for its name and version.
  */
-function installed(pnpmDir: string): Map<string, string> {
+export function installed(pnpmDir: string): Map<string, string> {
   const found = new Map<string, string>();
   for (const d of readdirSync(pnpmDir, { withFileTypes: true })) {
     if (!d.isDirectory() || d.name === 'node_modules') continue;

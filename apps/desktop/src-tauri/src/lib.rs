@@ -10,6 +10,7 @@
 //! - [`validate`]: checks on everything the window sends.
 //! - [`store`]: the app's own small file, its preferences (task goals and
 //!   states are the engine's).
+//! - `updates`: looking for a newer release and installing it.
 //! - `commands` and `shell`: the Tauri side (commands, window, tray, single
 //!   instance, quitting).
 
@@ -24,6 +25,7 @@ mod notify;
 mod shell;
 pub mod sites;
 pub mod store;
+mod updates;
 pub mod validate;
 
 pub use shell::{DATA_DIR_ENV, DATA_DIR_FLAG, run};

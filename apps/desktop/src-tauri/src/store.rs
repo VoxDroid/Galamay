@@ -134,6 +134,10 @@ pub struct Prefs {
     /// How the window looks.
     #[serde(default)]
     pub look: Look,
+    /// Galamay asks GitHub by itself whether a newer version exists. On
+    /// unless turned off; only a release build can look.
+    #[serde(default = "on")]
+    pub look_for_updates: bool,
 }
 
 const fn on() -> bool {
@@ -148,6 +152,7 @@ impl Default for Prefs {
             notify_when_hidden: true,
             bypass_on: false,
             look: Look::default(),
+            look_for_updates: true,
         }
     }
 }
@@ -232,7 +237,7 @@ mod tests {
         assert!(p.save());
         assert_eq!(
             fs::read_to_string(d.path().join(PREFS_FILE)).unwrap(),
-            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"}}"#
+            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"look_for_updates":true}"#
         );
         p.prefs.start_in_tray = true;
         assert!(p.save());

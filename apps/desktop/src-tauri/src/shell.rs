@@ -21,6 +21,7 @@ use crate::core::{AppCore, CoreOptions};
 use crate::model::{EngineView, UiEvent};
 use crate::notify::{self, Notified};
 use crate::store::CloseWindow;
+use crate::updates::{self, Updates};
 
 /// The main window's label.
 pub const MAIN: &str = "main";
@@ -434,12 +435,20 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 /// Starts the app. Returns when the app exits.
 pub fn run() {
-    let built = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let has_updates = updates::set_up(context.config());
+    let mut builder = tauri::Builder::default()
         // Must come first: a second launch only brings this window forward.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
         }))
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+    if has_updates {
+        // Used from Rust only: the window has no permission for it.
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let built = builder
+        .manage(Updates::new(has_updates))
         .manage({
             let (name, args) = autostart::entry(given_data_dir().as_deref(), DATA_DIR_FLAG);
             Autostart::new(&name, &args)
@@ -473,6 +482,10 @@ pub fn run() {
             commands::set_start_in_tray,
             commands::set_look,
             commands::window_control,
+            commands::update_state,
+            commands::look_for_update,
+            commands::install_update,
+            commands::set_look_for_updates,
             commands::set_notify_when_hidden,
             commands::set_mode,
             commands::mode_would_run,
@@ -555,6 +568,7 @@ pub fn run() {
                 build_tray(&handle)?;
             }
             let rx = core.subscribe();
+            tauri::async_runtime::spawn(updates::keep_looking(handle.clone()));
             tauri::async_runtime::spawn(pump(handle.clone(), core.clone(), rx));
             tauri::async_runtime::spawn(async move {
                 // A failure is kept in the core and shown by the window.
@@ -563,7 +577,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(on_window_event)
-        .build(tauri::generate_context!());
+        .build(context);
     let app = match built {
         Ok(app) => app,
         Err(e) => {

@@ -28,6 +28,7 @@ use crate::model::{
 };
 use crate::shell;
 use crate::store::{CloseWindow, Look};
+use crate::updates::{self, UpdateView, Updates};
 use crate::validate::MAX_PATH_CHARS;
 
 type Core<'a> = State<'a, Arc<AppCore>>;
@@ -324,6 +325,30 @@ pub fn set_start_in_tray(core: Core<'_>, value: bool) -> Result<(), AppError> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_look(core: Core<'_>, value: Look) -> Result<(), AppError> {
     core.set_look(value)
+}
+
+/// Where an update stands.
+#[tauri::command(rename_all = "snake_case")]
+pub fn update_state(updates: State<'_, Updates>) -> UpdateView {
+    updates.view()
+}
+
+/// Asks GitHub now whether a newer version exists.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn look_for_update(app: AppHandle) -> Result<(), AppError> {
+    updates::look(&app, false).await
+}
+
+/// Installs the update the user was shown. It closes Galamay.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn install_update(app: AppHandle, version: String) -> Result<(), AppError> {
+    updates::install(&app, &version).await
+}
+
+/// Sets whether Galamay looks for updates by itself.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_look_for_updates(core: Core<'_>, value: bool) -> Result<(), AppError> {
+    core.set_look_for_updates(value)
 }
 
 /// What the window's own title bar can ask for.
