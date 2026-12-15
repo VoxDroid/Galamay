@@ -10,6 +10,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
+  import ExtraToolsSettings from './ExtraToolsSettings.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
   import { CONTROL_WORDS, SAFETY_WORDS } from '../lib/text.ts';
@@ -457,6 +458,8 @@
     </Confirm>
   {/if}
   {#if safetyError}<Alert kind="failed" text={safetyError} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
+
+  <ExtraToolsSettings {app} />
 
   <h2 class="display d1 sub">Keyboard</h2>
   <dl class="facts keys" data-testid="settings-keys">

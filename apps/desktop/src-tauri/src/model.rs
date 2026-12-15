@@ -204,6 +204,8 @@ pub struct Snapshot {
     pub attachment_settings: Option<galamay_engine::AttachmentSettings>,
     /// The safety settings, while the engine runs.
     pub safety_settings: Option<SafetySettings>,
+    /// The extra tools' switches, while the engine runs.
+    pub extra_tools: Option<galamay_engine::ExtraTools>,
     /// The control server: whether it is on, whether it may send messages
     /// into chats, and where it is with its token while it runs.
     pub control: Option<ControlStatus>,

@@ -14,6 +14,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import ContentView from '../lib/components/ContentView.svelte';
   import CommandView from '../lib/components/CommandView.svelte';
+  import ExtraCallView from '../lib/components/ExtraCallView.svelte';
   import { ARM_DELAY_MS, COMMAND_SENTENCE, EXTERNAL_SENTENCE, REMEMBER_TEXT, canRememberForTask, needsHold } from '../lib/approval.ts';
   import { OP_WORDS, RISK_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
@@ -32,7 +33,10 @@
   const paths = $derived(call.effects.flatMap((e) => [e.path, e.from, e.to]));
   const contents = $derived(call.contents);
   const command = $derived(call.risk === 'run' ? call.command : undefined);
-  const external = $derived(call.risk === 'external' ? call.external : undefined);
+  const extra = $derived(call.risk === 'external' ? call.extra : undefined);
+  const external = $derived(call.risk === 'external' && !extra ? call.external : undefined);
+  // A screenshot of a window cannot be allowed until the user has picked the window here.
+  const needsWindow = $derived(extra?.choose_window === true);
   const runFolder = $derived(call.effects.find((e) => e.op === 'run')?.path ?? null);
   const changedNote = $derived(app.changedNote(task, call.call_id));
 
@@ -53,9 +57,10 @@
 
   const busy = $derived(app.busy.has(`decide:${task}`));
   const locked = $derived(!armed || sent || busy);
+  const allowLocked = $derived(locked || needsWindow);
 
   async function answer(allow: boolean): Promise<void> {
-    if (locked) return;
+    if (locked || (allow && needsWindow)) return;
     const r = await app.decide(task, [call], allow, allow && remember ? 'task' : 'once');
     if (r.ok) {
       sent = true;
@@ -81,7 +86,12 @@
     {/if}
     <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(call.summary, paths)} max={400} /></p>
 
-    {#if external}
+    {#if extra}
+      <div class="change" data-testid="extra-section">
+        <ExtraCallView {app} {task} {call} />
+        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+      </div>
+    {:else if external}
       <div class="change" data-testid="external-call">
         <p class="sm strong" data-testid="external-warning">{EXTERNAL_SENTENCE}</p>
         <dl class="facts sm">
@@ -176,7 +186,7 @@
 
     {#if rememberable}
       <label class="remember sm">
-        <input type="checkbox" bind:checked={remember} disabled={locked} data-testid="remember-task" />
+        <input type="checkbox" bind:checked={remember} disabled={allowLocked} data-testid="remember-task" />
         <span>{REMEMBER_TEXT}</span>
       </label>
     {/if}
@@ -186,12 +196,12 @@
         <HoldButton
           label={allowLabel(call)}
           glyph={call.risk === 'delete' ? 'delete' : 'write'}
-          disabled={locked}
+          disabled={allowLocked}
           testid="allow"
           onconfirm={() => void answer(true)}
         />
       {:else}
-        <button type="button" class="btn btn-accent" data-testid="allow" disabled={locked} onclick={() => void answer(true)}
+        <button type="button" class="btn btn-accent" data-testid="allow" disabled={allowLocked} onclick={() => void answer(true)}
           ><Glyph name="approve" size={16} /> {allowLabel(call)}</button
         >
       {/if}
@@ -200,6 +210,8 @@
       >
       {#if sent}
         <span class="muted sm" role="status">Answer sent.</span>
+      {:else if needsWindow}
+        <span class="muted sm" data-testid="window-hint">Choose a window above to be able to allow this.</span>
       {:else if !armed}
         <span class="muted sm" data-testid="locked-hint"
           >{long ? 'Scroll through the whole list to unlock the buttons.' : 'Read what will change first.'}</span

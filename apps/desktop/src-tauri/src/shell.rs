@@ -470,6 +470,9 @@ pub fn run() {
             commands::reconnect_mcp_server,
             commands::set_attachment_settings,
             commands::set_safety_settings,
+            commands::set_extra_tools,
+            commands::capture_windows,
+            commands::choose_window,
             commands::set_control_settings,
             commands::probe_chat,
             commands::rename_pairing,
@@ -480,7 +483,13 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            let core = AppCore::new(data_dir(&handle), CoreOptions::default());
+            let core = AppCore::new(
+                data_dir(&handle),
+                CoreOptions {
+                    extras: Some(galamay_engine::ExtraBackends::system()),
+                    ..CoreOptions::default()
+                },
+            );
             if std::env::args().any(|a| a == AUTOSTART_FLAG) && core.start_in_tray() {
                 handle
                     .state::<StartHidden>()

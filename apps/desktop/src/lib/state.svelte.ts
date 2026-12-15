@@ -29,6 +29,8 @@ import type {
   McpConfig,
   ProbeReport,
   SafetySettings,
+  ExtraTools,
+  WindowChoice,
   ServerStatus,
   RecoveryReport,
   Remember,
@@ -94,6 +96,7 @@ export class AppState {
   attachmentSettings = $state<AttachmentSettings | null>(null);
   /** Whether values that look like secrets are masked, while the engine runs. */
   safetySettings = $state<SafetySettings | null>(null);
+  extraTools = $state<ExtraTools | null>(null);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
   /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
@@ -292,6 +295,7 @@ export class AppState {
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
+    this.extraTools = s.extra_tools ?? null;
     this.control = s.control;
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
@@ -1012,6 +1016,26 @@ export class AppState {
     return this.guarded('safety', async () => {
       if (!this.safetySettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
       this.safetySettings = await this.backend.setSafetySettings({ ...this.safetySettings, ...change });
+    });
+  }
+
+  /** Turns optional tool groups on or off. Every group starts off. */
+  setExtraTools(change: Partial<ExtraTools>): Promise<Result> {
+    return this.guarded('extra-tools', async () => {
+      if (!this.extraTools) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.extraTools = await this.backend.setExtraTools({ ...this.extraTools, ...change });
+    });
+  }
+
+  /** The open windows to pick from for a screenshot. */
+  captureWindows(): Promise<WindowChoice[]> {
+    return this.backend.captureWindows();
+  }
+
+  /** Picks the window for a waiting screenshot call; the request then comes again with its picture. */
+  chooseWindow(task: string, callId: string, window: number): Promise<Result> {
+    return this.guarded(`window:${task}`, async () => {
+      await this.backend.chooseWindow(task, callId, window);
     });
   }
 

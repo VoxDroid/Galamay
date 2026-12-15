@@ -18,6 +18,7 @@ use galamay_engine::{
     PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport, Remember, Risk,
     SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary, TodoList,
 };
+use galamay_engine::{ExtraBackends, ExtraTools, WindowChoice};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
 use crate::error::AppError;
@@ -39,6 +40,9 @@ pub struct CoreOptions {
     /// Says whether Galamay runs with administrator rights instead of
     /// checking (for tests); `None` checks the real thing.
     pub elevated: Option<bool>,
+    /// Where the extra tools reach the clipboard, the screens and the
+    /// machine. `None` reaches nothing (tests); the app sets the real ones.
+    pub extras: Option<ExtraBackends>,
 }
 
 enum Slot {
@@ -271,6 +275,9 @@ impl AppCore {
         cfg.port = self.opts.port;
         cfg.node_options = self.opts.node_options.clone();
         cfg.elevated = self.opts.elevated;
+        if let Some(extras) = &self.opts.extras {
+            cfg.extras = extras.clone();
+        }
         cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
@@ -505,6 +512,11 @@ impl AppCore {
             },
             safety_settings: if running {
                 self.safety_settings().await.ok()
+            } else {
+                None
+            },
+            extra_tools: if running {
+                self.extra_tools().await.ok()
             } else {
                 None
             },
@@ -1064,7 +1076,38 @@ impl AppCore {
         Ok(self.engine().await?.set_safety_settings(settings).await?)
     }
 
-    /// The control server as it is now: its settings and, while it runs,
+    /// The extra tools' switches (all off until the user turns them on).
+    pub async fn extra_tools(&self) -> Result<ExtraTools, AppError> {
+        Ok(self.engine().await?.extra_tools())
+    }
+
+    /// Changes the extra tools' switches; returns those in force.
+    pub async fn set_extra_tools(&self, settings: ExtraTools) -> Result<ExtraTools, AppError> {
+        Ok(self.engine().await?.set_extra_tools(settings).await?)
+    }
+
+    /// The windows the user can pick for a screenshot.
+    pub async fn capture_windows(&self) -> Result<Vec<WindowChoice>, AppError> {
+        Ok(self.engine().await?.capture_windows().await?)
+    }
+
+    /// The user picked a window for the waiting screenshot call.
+    pub async fn choose_window(
+        &self,
+        task: &str,
+        call_id: &str,
+        window: u32,
+    ) -> Result<(), AppError> {
+        let task = validate::task_id(task)?.to_owned();
+        let call_id = validate::call_ids([call_id])?.remove(0);
+        Ok(self
+            .engine()
+            .await?
+            .choose_window(&task, &call_id, window)
+            .await?)
+    }
+
+    /// The control server as it is now: its settings and,
     /// where it is and its token.
     pub async fn control_status(&self) -> Result<ControlStatus, AppError> {
         let engine = self.engine().await?;

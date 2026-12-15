@@ -1,0 +1,149 @@
+<script lang="ts">
+  // What an approval of a clipboard or screen call shows: the text the AI
+  // would read or write, or the picture it would receive, and for a window the
+  // choice the user makes here. The engine hands over exactly what is shown.
+  import type { AppState } from '../state.svelte.ts';
+  import type { CallPreview, WindowChoice } from '../types.ts';
+  import SafeText from './SafeText.svelte';
+  import Alert from './Alert.svelte';
+  import { EXTRA_CALL_WORDS as W } from '../text.ts';
+
+  let { app, task, call }: { app: AppState; task: string; call: CallPreview } = $props();
+
+  const extra = $derived(call.extra);
+  const writes = $derived(extra?.kind === 'clipboard_write');
+  const reads = $derived(extra?.kind === 'clipboard_read');
+
+  let windows = $state<WindowChoice[] | null>(null);
+  let picked = $state<number | null>(null);
+  let error = $state<string | null>(null);
+
+  async function load(): Promise<void> {
+    error = null;
+    try {
+      windows = await app.captureWindows();
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'The windows could not be listed.';
+    }
+  }
+
+  async function choose(): Promise<void> {
+    if (picked === null) return;
+    error = null;
+    const r = await app.chooseWindow(task, call.call_id, picked);
+    if (!r.ok) error = r.error.message;
+  }
+
+  function size(n: number): string {
+    return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+</script>
+
+{#if extra}
+  <div class="extra" data-testid="extra-call" data-kind={extra.kind}>
+    {#if reads}
+      <p class="strong">{W.readTitle}</p>
+      <p class="sm muted">{W.readNote}</p>
+      {#if extra.text}
+        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={extra.text} max={4200} /></pre>
+        {#if !extra.text_complete}
+          <p class="sm strong" data-testid="extra-text-cut">
+            Only the start is shown here. The clipboard holds {(extra.text_chars ?? 0).toLocaleString('en')} characters; the AI receives at most the first 6,000.
+          </p>
+        {/if}
+      {:else}
+        <p class="sm" data-testid="extra-empty">{W.readEmpty}</p>
+      {/if}
+    {:else if writes}
+      <p class="strong">{W.writeTitle}</p>
+      <p class="sm muted">{W.writeNote}</p>
+      {#if call.external}
+        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={call.external.arguments} max={13000} /></pre>
+        {#if !call.external.complete}<p class="sm strong" data-testid="extra-text-cut">Not all of it is shown.</p>{/if}
+      {/if}
+      <p class="sm" data-testid="extra-size">{(extra.text_chars ?? 0).toLocaleString('en')} characters in all.</p>
+    {:else if extra.choose_window}
+      <p class="strong">{W.chooseTitle}</p>
+      <p class="sm muted">{W.chooseNote}</p>
+      {#if windows === null}
+        <div><button type="button" class="btn btn-outline" data-testid="windows-load" onclick={() => void load()}>{W.chooseLoad}</button></div>
+      {:else if windows.length === 0}
+        <p class="sm" data-testid="windows-none">{W.chooseNone}</p>
+      {:else}
+        <ul class="windows" data-testid="windows">
+          {#each windows as w (w.id)}
+            <li>
+              <label class="win">
+                <input type="radio" name={`win-${call.call_id}`} value={w.id} bind:group={picked} data-testid="window-option" />
+                <span><span class="strong"><SafeText value={w.app} max={80} oneLine /></span> <SafeText value={w.title} max={160} oneLine /></span>
+              </label>
+            </li>
+          {/each}
+        </ul>
+        <div>
+          <button type="button" class="btn btn-outline" data-testid="window-choose" disabled={picked === null} onclick={() => void choose()}>{W.chooseButton}</button>
+        </div>
+      {/if}
+    {:else if extra.image}
+      <p class="strong">{W.screenTitle}</p>
+      <p class="sm muted">{W.screenNote}</p>
+      <img
+        class="shot"
+        data-testid="extra-image"
+        src={`data:${extra.image.mime};base64,${extra.image.data}`}
+        alt={`Preview of ${extra.image.what}`}
+      />
+      <p class="sm" data-testid="extra-image-facts">
+        <SafeText value={extra.image.what} max={200} oneLine />: {extra.image.width} by {extra.image.height} pixels, {size(extra.image.bytes)}.
+      </p>
+    {/if}
+    {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="extra-error" />{/if}
+  </div>
+{/if}
+
+<style>
+  .extra {
+    display: grid;
+    gap: var(--gm-space-2);
+    min-width: 0;
+  }
+
+  .shown {
+    margin: 0;
+    padding: var(--gm-space-3);
+    max-height: 320px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--gm-sunk);
+    border-radius: var(--gm-radius-sm);
+  }
+
+  .shot {
+    max-width: 100%;
+    max-height: 280px;
+    object-fit: contain;
+    justify-self: start;
+    border: var(--gm-border-hair) solid var(--gm-line);
+    border-radius: var(--gm-radius-sm);
+  }
+
+  .windows {
+    list-style: none;
+    margin: 0;
+    padding: var(--gm-space-3) var(--gm-space-4);
+    display: grid;
+    gap: var(--gm-space-2);
+    max-height: 240px;
+    overflow-y: auto;
+    background: var(--gm-sunk);
+    border-radius: var(--gm-radius-sm);
+  }
+
+  .win {
+    display: flex;
+    gap: var(--gm-space-3);
+    align-items: baseline;
+    cursor: pointer;
+  }
+</style>

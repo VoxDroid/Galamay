@@ -433,6 +433,31 @@ pub async fn set_safety_settings(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn set_extra_tools(
+    core: Core<'_>,
+    settings: galamay_engine::ExtraTools,
+) -> Result<galamay_engine::ExtraTools, AppError> {
+    core.set_extra_tools(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn capture_windows(
+    core: Core<'_>,
+) -> Result<Vec<galamay_engine::WindowChoice>, AppError> {
+    core.capture_windows().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn choose_window(
+    core: Core<'_>,
+    task: String,
+    call_id: String,
+    window: u32,
+) -> Result<(), AppError> {
+    core.choose_window(&task, &call_id, window).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn set_control_settings(
     core: Core<'_>,
     settings: ControlSettings,

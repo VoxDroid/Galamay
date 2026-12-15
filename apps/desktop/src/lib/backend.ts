@@ -11,6 +11,8 @@ import type {
   McpConfig,
   ProbeReport,
   SafetySettings,
+  ExtraTools,
+  WindowChoice,
   ServerStatus,
   OutputPage,
   ProcessInfo,
@@ -96,6 +98,12 @@ export interface Backend {
   setAttachmentSettings(settings: AttachmentSettings): Promise<AttachmentSettings>;
   /** Sets whether values that look like secrets are masked; returns the settings in force. */
   setSafetySettings(settings: SafetySettings): Promise<SafetySettings>;
+  /** Sets which optional tool groups are on; returns those in force. */
+  setExtraTools(settings: ExtraTools): Promise<ExtraTools>;
+  /** The open windows the user can pick for a screenshot. */
+  captureWindows(): Promise<WindowChoice[]>;
+  /** The user's pick of a window for a waiting screenshot call. */
+  chooseWindow(task: string, callId: string, window: number): Promise<void>;
   /** Sets the control server; returns its status read again, with the endpoint while it runs. */
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
@@ -195,6 +203,9 @@ export const tauriBackend: Backend = {
   reconnectMcpServer: (name) => call('reconnect_mcp_server', { name }),
   setAttachmentSettings: (settings) => call('set_attachment_settings', { settings }),
   setSafetySettings: (settings) => call('set_safety_settings', { settings }),
+  setExtraTools: (settings) => call('set_extra_tools', { settings }),
+  captureWindows: () => call('capture_windows'),
+  chooseWindow: (task, callId, window) => call('choose_window', { task, call_id: callId, window }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
   probeChat: (tab) => call('probe_chat', { tab }),
 };
