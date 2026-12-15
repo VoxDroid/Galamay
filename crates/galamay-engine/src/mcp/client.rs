@@ -21,7 +21,8 @@ use super::config::Transport;
 /// The protocol version Galamay asks for.
 pub(crate) const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The versions Galamay accepts in a server's answer.
-const KNOWN_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const KNOWN_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// Largest message Galamay reads from a server.
 pub(crate) const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Lines of a program's error output kept to explain a failure.

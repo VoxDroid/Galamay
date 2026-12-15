@@ -24,8 +24,8 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use galamay_protocol::auth::{Keys, Party, Role as PairRole, is_code};
 use galamay_protocol::text::shown;
 use galamay_protocol::wire::{
-    Bytes32, Bytes64, EngineMessage, Envelope, ErrorCode, ExtensionMessage, MAX_FRAME_BYTES,
-    MessageId, PathStyle, WireMessage as _, decode,
+    Bytes32, Bytes64, ClientInfo, EngineMessage, Envelope, ErrorCode, ExtensionMessage,
+    MAX_FRAME_BYTES, MessageId, PathStyle, WireMessage as _, decode,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -352,7 +352,6 @@ enum Stage {
     HelloChallenged {
         ex: Exchange,
         ext_version: String,
-        client: Option<galamay_protocol::wire::ClientInfo>,
         pending: bool,
     },
     /// `welcome` sent: the session is open.
@@ -385,6 +384,8 @@ struct Conn {
     pair_used: bool,
     /// This connection has begun its one session exchange.
     hello_used: bool,
+    /// `client_info` was taken on this connection; a second one is ignored.
+    client_info_used: bool,
     /// The attempt its pairing exchange counted, while it is running.
     attempt: OpenAttempt,
 }
@@ -461,6 +462,7 @@ impl Conn {
     }
 
     fn error(&self, re: Option<MessageId>, code: ErrorCode, message: impl Into<String>) -> bool {
+        self.shared.note_refused(code);
         self.send(EngineMessage::Error {
             re,
             code,
@@ -471,6 +473,7 @@ impl Conn {
 
     /// `pairing_closed`, with its message and cause.
     fn closed(&self, re: MessageId, why: ClosedWhy) -> bool {
+        self.shared.note_refused(ErrorCode::PairingClosed);
         self.send(EngineMessage::Error {
             re: Some(re),
             code: ErrorCode::PairingClosed,
@@ -515,6 +518,26 @@ impl Conn {
             | ExtensionMessage::PairConfirm { .. }
             | ExtensionMessage::Hello { .. }
             | ExtensionMessage::Prove { .. }) => self.on_exchange(id, m).await,
+            // The browser's details: taken once, and only from a proven
+            // session. Before that it is refused like any other message
+            // that is not part of the exchanges.
+            ExtensionMessage::ClientInfo {
+                browser,
+                browser_version,
+                platform,
+            } if self.authed() => {
+                if !self.client_info_used {
+                    self.client_info_used = true;
+                    // Shown with the pairing; a record that cannot be
+                    // written keeps the pairing as it was.
+                    let _ = self.shared.pairing().note_client(ClientInfo {
+                        browser,
+                        browser_version,
+                        platform,
+                    });
+                }
+                Flow::Continue
+            }
             other => {
                 if !self.authed() {
                     // Answered before the close, like an exchange message
@@ -575,22 +598,22 @@ impl Conn {
             }
             (
                 Stage::Fresh,
+                // A `client` in `hello` is read and ignored: the browser's
+                // details are taken only from `client_info`, after the
+                // session is proven.
                 ExtensionMessage::Hello {
-                    nonce,
-                    ext_version,
-                    client,
+                    nonce, ext_version, ..
                 },
-            ) if !self.hello_used => self.on_hello(id, *nonce.bytes(), &ext_version, client),
+            ) if !self.hello_used => self.on_hello(id, *nonce.bytes(), &ext_version),
             (
                 Stage::HelloChallenged {
                     ex,
                     ext_version,
-                    client,
                     pending,
                 },
                 ExtensionMessage::Prove { proof },
             ) => {
-                self.on_prove(id, &ex, proof.bytes(), &ext_version, client, pending)
+                self.on_prove(id, &ex, proof.bytes(), &ext_version, pending)
                     .await
             }
             (Stage::Authed, m) => {
@@ -823,13 +846,7 @@ impl Conn {
     /// `hello`: answer with the engine's nonce and its proof of `K`, or
     /// `not_paired`. A connection whose pending pairing is gone by now is
     /// told how its code ended.
-    fn on_hello(
-        &mut self,
-        id: MessageId,
-        ne: [u8; 32],
-        ext_version: &str,
-        client: Option<galamay_protocol::wire::ClientInfo>,
-    ) -> Flow {
+    fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str) -> Flow {
         self.hello_used = true;
         if let Some(why) = self.pending_gone() {
             let _ = self.closed(id, why);
@@ -879,7 +896,6 @@ impl Conn {
         self.stage = Stage::HelloChallenged {
             ex,
             ext_version: clip(ext_version, 64),
-            client,
             pending,
         };
         self.set_phase(Phase::Exchange { since: now });
@@ -899,7 +915,6 @@ impl Conn {
         ex: &Exchange,
         proof: &[u8; 32],
         ext_version: &str,
-        client: Option<galamay_protocol::wire::ClientInfo>,
         pending: bool,
     ) -> Flow {
         // A pending pairing gone by now is told how its code ended.
@@ -963,7 +978,7 @@ impl Conn {
         let _ = self
             .shared
             .pairing()
-            .note_session(client, ext_version, crate::taskstore::now_ms());
+            .note_session(ext_version, crate::taskstore::now_ms());
         if !self.send(EngineMessage::Welcome {
             re: id,
             app_version: self.shared.app_version.clone(),
@@ -1055,6 +1070,7 @@ async fn serve(
         stage: Stage::Fresh,
         pair_used: false,
         hello_used: false,
+        client_info_used: false,
         attempt: OpenAttempt {
             shared: shared.clone(),
             conn: id,

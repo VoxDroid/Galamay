@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use galamay_protocol::wire::{ClosedCause, EngineMessage, decode};
+use galamay_protocol::wire::{ClosedCause, EngineMessage, ExtensionMessage, decode};
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
@@ -118,4 +118,36 @@ fn engine_messages_at_and_past_their_limits() {
         }
     }
     assert!(cases.len() >= 60, "{} cases", cases.len());
+}
+
+/// The same edits for the messages the extension sends to the engine
+/// (`fixtures/limits/extension_messages.json`). The engine refuses a
+/// message that breaks a limit as a whole, with `bad_message`.
+#[test]
+fn extension_messages_at_and_past_their_limits() {
+    let all = read(fixtures().join("limits").join("extension_messages.json"));
+    let cases = all["cases"].as_array().unwrap();
+    let mut names = BTreeSet::new();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        assert!(names.insert(name), "two cases named {name}");
+        let base = case["base"].as_str().unwrap();
+        let mut message = read(fixtures().join("wire").join(format!("{base}.json")));
+        for edit in case["edits"].as_array().unwrap() {
+            apply(&mut message, edit);
+        }
+        let frame = serde_json::to_string(&message).unwrap();
+        let got = decode::<ExtensionMessage>(&frame);
+        if case["valid"].as_bool().unwrap() {
+            got.unwrap_or_else(|e| panic!("{name}: refused: {e}"));
+        } else {
+            let e = got.expect_err(name);
+            assert_eq!(
+                e.code().map(|c| c.as_str()),
+                Some("bad_message"),
+                "{name}: {e}"
+            );
+        }
+    }
+    assert!(cases.len() >= 30, "{} cases", cases.len());
 }

@@ -6,7 +6,7 @@ use galamay_node::{
 };
 use galamay_protocol::auth;
 use galamay_protocol::parse::Call;
-use galamay_protocol::text::{ResultStatus, ToolResult, results_message_with};
+use galamay_protocol::text::{MAX_PREAMBLE_CHARS, ResultStatus, ToolResult, results_message_with};
 use galamay_protocol::wire::{
     ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp,
     FolderContents, MAX_CARD_PATH_CHARS, MAX_CARD_PATHS, Risk,
@@ -284,18 +284,14 @@ pub(crate) fn results_text(
     outcomes: &[Outcome],
     home: Option<&std::path::Path>,
     (preamble, processes): (&str, &str),
+    mask_secrets: bool,
 ) -> String {
-    let bodies: Vec<std::borrow::Cow<'_, str>> = outcomes
+    // The one place where the text of every tool's result, and the news of
+    // the processes, are made ready for the chat (section 5, "Masked
+    // values").
+    let bodies: Vec<String> = outcomes
         .iter()
-        .map(|o| match home {
-            Some(h) => std::borrow::Cow::Owned(galamay_node::result_body_for_ai(
-                &o.tool,
-                o.status == Status::Ok,
-                &o.body,
-                h,
-            )),
-            None => std::borrow::Cow::Borrowed(o.body.as_str()),
-        })
+        .map(|o| shown_body(o, home, mask_secrets))
         .collect();
     let blocks: Vec<ToolResult<'_>> = outcomes
         .iter()
@@ -308,11 +304,35 @@ pub(crate) fn results_text(
             more_hint: None,
         })
         .collect();
-    let processes = match home {
+    let mut processes = match home {
         Some(h) => galamay_node::home_as_tilde(processes, h),
         None => processes.to_owned(),
     };
+    if mask_secrets {
+        if let Some(m) = crate::mask::mask_for_chat(&processes, false, MAX_PREAMBLE_CHARS) {
+            processes = m;
+        }
+    }
     results_message_with(&blocks, preamble, &processes)
+}
+
+/// The text of one result as it is typed into the chat: the home folder as
+/// `~`, secrets masked (with the line that says so), before the cut and the
+/// escaping of section 5. The control server shows exactly this.
+pub(crate) fn shown_body(
+    o: &Outcome,
+    home: Option<&std::path::Path>,
+    mask_secrets: bool,
+) -> String {
+    let body = match home {
+        Some(h) => galamay_node::result_body_for_ai(&o.tool, o.status == Status::Ok, &o.body, h),
+        None => o.body.clone(),
+    };
+    if !mask_secrets {
+        return body;
+    }
+    let file = o.tool.starts_with("fs.");
+    crate::mask::mask_for_chat(&body, file, galamay_protocol::text::MAX_BODY_CHARS).unwrap_or(body)
 }
 
 #[cfg(test)]
@@ -584,5 +604,51 @@ mod tests {
         let d = card.detail.unwrap();
         assert_eq!(d.kind, DetailKind::Error);
         assert!(d.text.unwrap().chars().count() <= MAX_DETAIL_CHARS);
+    }
+
+    #[test]
+    fn a_result_that_is_cut_still_ends_with_the_masking_line() {
+        let body = format!(
+            "TOKEN=abcdefgh12345678\n{}",
+            "some more text\n".repeat(2_000)
+        );
+        let o = |tool: &str| Outcome {
+            call_id: "c1".into(),
+            tool: tool.into(),
+            status: Status::Ok,
+            body: body.clone(),
+            step: None,
+            skipped_after: None,
+        };
+        let text = results_text(&[o("fs.read")], None, ("", ""), true);
+        let block = &text[text.find("[result id=c1").unwrap()..text.find("[/result]").unwrap()];
+        assert!(
+            block.trim_end().ends_with("The file on disk is unchanged."),
+            "{block}"
+        );
+        assert!(block.contains("more characters were left out."), "{block}");
+        assert!(!block.contains("abcdefgh12345678"));
+        // Not about a file: no second sentence.
+        let text = results_text(&[o("proc.read")], None, ("", ""), true);
+        let block = &text[text.find("[result id=c1").unwrap()..text.find("[/result]").unwrap()];
+        assert!(
+            block
+                .trim_end()
+                .ends_with("Galamay masked 1 value that looks like a secret."),
+            "{block}"
+        );
+        // Off: nothing masked, cut as before.
+        let text = results_text(&[o("proc.read")], None, ("", ""), false);
+        assert!(text.contains("abcdefgh12345678"));
+        assert!(!text.contains("Galamay masked"));
+        // The news of processes is masked too.
+        let text = results_text(
+            &[],
+            None,
+            ("", "p1 echo TOKEN=abcdefgh12345678: running\n"),
+            true,
+        );
+        assert!(!text.contains("abcdefgh12345678"), "{text}");
+        assert!(text.contains("[masked by Galamay]"), "{text}");
     }
 }

@@ -43,6 +43,7 @@ pub use paths::{home_as_tilde, result_body_for_ai, shown_path};
 mod policy;
 pub use policy::auto_run_place;
 mod recovery;
+mod seen;
 mod text;
 mod tools;
 mod types;
@@ -51,6 +52,9 @@ mod undo;
 pub use error::NodeError;
 pub use git::{GitOutput, GitRun, GitRunner};
 pub use node::{CheckpointHook, MAX_CALLS, Node, NodeOptions, skipped_outcome};
+pub use seen::{
+    CHANGED_SINCE_READ, CODE_CHANGED_SINCE_READ, CODE_MASKED_TEXT, MASK_TEXT, MASKED_TEXT, code_of,
+};
 pub use tools::{
     CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS, PREVIEW_TEXT_CHARS,
     PROC_READ_LINES_MAX, ProcCall, READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS, ReadForm, TOOLS,

@@ -56,6 +56,11 @@ pub enum EngineEvent {
         /// What recovery found.
         report: RecoveryReport,
     },
+    /// The extension answered a site probe (section 3, `probe_result`).
+    ProbeReport {
+        /// What it found.
+        report: crate::probe::ProbeReport,
+    },
     /// The extension's session opened or closed.
     Connection {
         /// Whether a session is open now.

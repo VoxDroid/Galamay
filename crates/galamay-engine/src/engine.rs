@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
 use galamay_protocol::text::{FolderAccess, GrantedFolder};
-use galamay_protocol::wire::{ApprovalMode, Card, DecidedCall, PathStyle, Remember};
+use galamay_protocol::wire::{ApprovalMode, Card, DecidedCall, PathStyle, Remember, TabId};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
 use tokio::net::TcpListener;
@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::attach::{AttachStore, AttachmentSettings};
 use crate::callstore::CallStore;
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
+use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
 use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
@@ -24,7 +25,9 @@ use crate::mcp::config::McpConfig;
 use crate::mcp::{Mcp, ServerStatus};
 use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
+use crate::probe::ProbeReport;
 use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
+use crate::safety::SafetySettings;
 use crate::shared::{KILL_UNPAIRED, Shared};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
 
@@ -56,6 +59,9 @@ pub struct Engine {
     servers: JoinHandle<()>,
     dir: std::path::PathBuf,
     attach_settings: std::sync::Mutex<AttachmentSettings>,
+    safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
+    control_settings: Arc<std::sync::Mutex<ControlSettings>>,
+    control: Box<Control>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -154,6 +160,8 @@ impl Engine {
         let (changed_tx, mut changed_rx) = mpsc::unbounded_channel();
         let (mcp, mcp_warning) = Mcp::open(&dir, &cfg.app_version, changed_tx);
         let attach_settings = AttachmentSettings::load(&dir);
+        let safety_settings = SafetySettings::load(&dir);
+        let control_settings = ControlSettings::load(&dir);
         let instructions = instructions_for(&scopes, ai_home.as_deref(), &mcp.catalogue());
 
         let (pairing, warning) = Pairing::load(&dir);
@@ -179,11 +187,12 @@ impl Engine {
             )
             .with_ai_home(ai_home),
         );
+        let cfg_elevated = cfg.elevated;
         let p_dir = dir.clone();
         let p_shared = shared.clone();
         let p_node = node.clone();
         let (procs, procs_warning) =
-            blocking(move || Procs::open(&p_dir, p_shared, p_node)).await?;
+            blocking(move || Procs::open(&p_dir, p_shared, p_node, cfg_elevated)).await?;
         let (core_tx, core_rx) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
 
@@ -200,7 +209,7 @@ impl Engine {
                 (
                     mcp.clone(),
                     AttachStore::default(),
-                    attach_settings,
+                    (attach_settings, safety_settings),
                     crate::todo::Todos::open(&dir),
                 ),
             )
@@ -250,6 +259,27 @@ impl Engine {
                 report: recovery.clone(),
             });
         }
+        let safety_settings = Arc::new(std::sync::Mutex::new(safety_settings));
+        let control_settings_shared = Arc::new(std::sync::Mutex::new(control_settings));
+        let control = Box::new(Control::new(
+            Arc::new(ControlCtx::new(
+                shared.clone(),
+                node.clone(),
+                core_tx.clone(),
+                procs.clone(),
+                control_settings_shared.clone(),
+                safety_settings.clone(),
+            )),
+            dir.clone(),
+        ));
+        // A file left by an earlier run names a server that is gone.
+        control.remove_stale();
+        let mut control_warning = None;
+        if control_settings.enabled {
+            if let Err(e) = control.apply(true).await {
+                control_warning = Some(e.to_string());
+            }
+        }
         let warnings: Vec<String> = warning
             .into_iter()
             .chain(task_warnings)
@@ -257,6 +287,7 @@ impl Engine {
             .chain(mode_warning)
             .chain(procs_warning)
             .chain(mcp_warning)
+            .chain(control_warning)
             .collect();
         for message in &warnings {
             shared.emit(EngineEvent::Warning {
@@ -278,6 +309,9 @@ impl Engine {
             servers,
             dir,
             attach_settings: std::sync::Mutex::new(attach_settings),
+            safety_settings,
+            control_settings: control_settings_shared,
+            control,
         })
     }
 
@@ -577,6 +611,90 @@ impl Engine {
         Ok(settings)
     }
 
+    /// Asks a tab's page what the extension finds on it (section 3,
+    /// `probe`), and waits up to [`crate::PROBE_TIMEOUT`] for the answer.
+    /// An unknown tab is [`EngineError::UnknownTab`]; no answer in time, or
+    /// a session that ends first, is [`EngineError::NoAnswer`]. The report
+    /// is kept for [`Engine::last_probe`] and announced as
+    /// [`EngineEvent::ProbeReport`].
+    pub async fn probe_chat(&self, tab: TabId) -> Result<ProbeReport, EngineError> {
+        self.ask(|reply| Api::ProbeChat { tab, reply }).await?
+    }
+
+    /// The newest probe report of a tab, if the tab was probed.
+    pub fn last_probe(&self, tab: TabId) -> Option<ProbeReport> {
+        self.shared.last_probe(tab)
+    }
+
+    /// The safety settings (section 5, "Masked values").
+    pub fn safety_settings(&self) -> SafetySettings {
+        *self
+            .safety_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Changes the safety settings and keeps them. This is the only way to
+    /// change them: no message from the extension can.
+    pub async fn set_safety_settings(
+        &self,
+        settings: SafetySettings,
+    ) -> Result<SafetySettings, EngineError> {
+        settings.save(&self.dir).map_err(EngineError::Io)?;
+        *self
+            .safety_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
+        self.core_tx
+            .send(CoreMsg::Api(Api::SetSafetySettings { settings }))
+            .await
+            .map_err(|_| EngineError::Stopped)?;
+        Ok(settings)
+    }
+
+    /// The control server's settings: both off until the user turns them on.
+    pub fn control_settings(&self) -> ControlSettings {
+        *self
+            .control_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Changes the control server's settings and keeps them. Turning
+    /// `enabled` on starts the server, on a new port and with a new token;
+    /// turning it off stops it and drops the token. This is the only way to
+    /// change them: no message from the extension and no control tool can.
+    /// A server that cannot start leaves the settings as they were
+    /// ([`EngineError::Io`]).
+    pub async fn set_control_settings(
+        &self,
+        settings: ControlSettings,
+    ) -> Result<ControlSettings, EngineError> {
+        let was = self.control_settings();
+        if settings.enabled && !was.enabled {
+            self.control.apply(true).await?;
+        }
+        if let Err(e) = settings.save(&self.dir) {
+            if settings.enabled && !was.enabled {
+                let _ = self.control.apply(false).await;
+            }
+            return Err(EngineError::Io(e));
+        }
+        *self
+            .control_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
+        if !settings.enabled && was.enabled {
+            self.control.apply(false).await?;
+        }
+        Ok(settings)
+    }
+
+    /// Where the control server is and its token; `None` while it is off.
+    pub fn control_endpoint(&self) -> Option<ControlEndpoint> {
+        self.control.endpoint()
+    }
+
     /// The process settings.
     pub fn process_settings(&self) -> ProcessSettings {
         self.procs.settings()
@@ -773,6 +891,9 @@ impl Engine {
     /// running call finish, starts no further call, and releases the node's
     /// data folder before returning.
     pub async fn stop(self) {
+        self.control.stop().await;
+        // It holds the node and the process table.
+        drop(self.control);
         self.servers.abort();
         self.mcp.shutdown();
         let _ = self.shutdown.send(true);

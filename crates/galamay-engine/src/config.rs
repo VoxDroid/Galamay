@@ -109,6 +109,11 @@ pub struct EngineConfig {
     /// and every local record keep full paths. On by default; the home
     /// folder is [`NodeOptions::home`].
     pub home_as_tilde: bool,
+    /// Whether Galamay runs with administrator rights. `None` (the default,
+    /// and what every product caller uses) checks the real thing; `Some`
+    /// says it, so a test does not depend on who runs it. Commands are
+    /// refused while it is true.
+    pub elevated: Option<bool>,
 }
 
 impl EngineConfig {
@@ -124,6 +129,7 @@ impl EngineConfig {
             node_options: NodeOptions::default(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             home_as_tilde: true,
+            elevated: None,
         }
     }
 }

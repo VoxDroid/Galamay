@@ -82,7 +82,7 @@ fn every_message_type_has_a_fixture() {
         .map(|t| (*t).to_owned())
         .collect();
     assert_eq!(have, want);
-    assert_eq!(want.len(), 37);
+    assert_eq!(want.len(), 41);
 }
 
 #[test]
@@ -162,6 +162,17 @@ fn optional_fields_appear_in_fixtures() {
         (part["part"].as_u64(), part["parts"].as_u64()),
         (Some(2), Some(3))
     );
+    // The browser's details come in `client_info`; a `hello` that still
+    // carries a `client` is read and its content ignored.
+    assert!(read("client_info")["browser_version"].is_string());
+    assert!(read("client_info")["platform"].is_string());
+    assert!(read("client_info.minimal").get("browser_version").is_none());
+    assert!(read("client_info.minimal").get("platform").is_none());
+    assert!(read("hello.client")["client"].is_object());
+    assert!(read("hello").get("client").is_none());
+    assert_eq!(read("probe_result")["ok"], true);
+    assert_eq!(read("probe_result.failed")["ok"], false);
+    assert!(read("probe_result")["checks"].as_array().unwrap().len() <= 12);
     assert!(read("undo_report").get("more_failed").is_none());
     assert!(read("undo_report.more_failed")["more_failed"].is_number());
 }

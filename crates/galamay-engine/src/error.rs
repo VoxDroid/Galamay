@@ -46,6 +46,13 @@ pub enum EngineError {
     /// The operating system's random generator failed.
     #[error("the operating system's random generator failed: {0}")]
     Random(String),
+    /// No tab with this number has reported itself (`chat_ready`) in this
+    /// engine's run.
+    #[error("there is no chat tab {0}")]
+    UnknownTab(i64),
+    /// The extension did not answer in time, or the session ended first.
+    #[error("{0}")]
+    NoAnswer(String),
     /// The engine has stopped.
     #[error("the engine has stopped")]
     Stopped,

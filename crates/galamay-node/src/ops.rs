@@ -321,7 +321,24 @@ impl Inner {
         o
     }
 
+    /// Runs the action and keeps the chat's record of the files it showed
+    /// or wrote (section 6, "Files that changed since the AI read them").
     fn run_allowed(
+        &mut self,
+        task: &str,
+        r: &Request,
+        planned: &Planned,
+        action: Action,
+    ) -> Outcome {
+        let seen = self.seen_before(task, &action);
+        let o = self.run_action(task, r, planned, action);
+        if let (Some(seen), Status::Ok) = (seen, o.status) {
+            self.seen_after(seen);
+        }
+        o
+    }
+
+    fn run_action(
         &mut self,
         task: &str,
         r: &Request,

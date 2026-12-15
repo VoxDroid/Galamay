@@ -27,7 +27,7 @@ thiserror = "2.0.21"
 serde = { version = "1.0.229", features = ["derive"] }
 httparse = "1.10.1"
 jiff = "0.2.46"
-hyper = { version = "1.13", features = ["client", "http1"] }
+hyper = { version = "1.13", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
 http-body-util = "0.1.5"
 base64 = "0.22"

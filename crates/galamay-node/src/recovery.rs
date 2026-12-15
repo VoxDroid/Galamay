@@ -211,6 +211,7 @@ impl Inner {
                     )
                 }
             }
+            OpRecord::Note { .. } => done(rec, "Galamay stopped while it recorded this note."),
             OpRecord::GitCommit { .. } => failed(
                 rec,
                 "Galamay stopped while git was committing, so whether the commit was made is not known; git.log shows it.",
@@ -382,6 +383,7 @@ impl Inner {
             OpRecord::Run { .. } => done("A command is never undone."),
             OpRecord::External { .. } => done("A server call is never undone."),
             OpRecord::GitCommit { .. } => done("A commit is never undone by Galamay."),
+            OpRecord::Note { .. } => done("A note is never undone."),
             OpRecord::Extract { path, .. } => match &row.progress {
                 Some(Progress::Aside { aside, .. }) if exists(Path::new(aside)) => {
                     if exists(Path::new(path)) {

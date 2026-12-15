@@ -233,6 +233,9 @@ pub const MAX_NOTE_CHARS: usize = 2_000;
 /// section 5.
 pub const MAX_SEND_TEXT_CHARS: usize = crate::text::MAX_MESSAGE_CHARS;
 
+/// Longest `text` of a `say`, in characters.
+pub const MAX_SAY_CHARS: usize = 8_000;
+
 /// Longest `text` of an `instructions`, in characters.
 pub const MAX_INSTRUCTIONS_CHARS: usize = 100_000;
 
@@ -1373,14 +1376,15 @@ pub const MAX_PROVIDER_CHARS: usize = 32;
 pub const MAX_PROVIDER_NAME_CHARS: usize = 64;
 /// Most characters of a chat's title (`chat_ready.title`, `chat_title`).
 pub const MAX_CHAT_TITLE_CHARS: usize = 120;
-/// Most characters of `hello.client.browser`.
+/// Most characters of `client_info.browser`.
 pub const MAX_CLIENT_BROWSER_CHARS: usize = 32;
-/// Most characters of `hello.client.browser_version` and
-/// `hello.client.platform`.
+/// Most characters of `client_info.browser_version` and
+/// `client_info.platform`.
 pub const MAX_CLIENT_FIELD_CHARS: usize = 16;
 
-/// The browser the extension runs in (section 3, `hello.client`). Shown to
-/// the user with the pairing; never used to decide anything.
+/// The browser the extension runs in (section 3, `client_info`). Shown to
+/// the user with the pairing; never used to decide anything. The
+/// extension sends it only after the session is proven.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientInfo {
@@ -1413,6 +1417,71 @@ pub struct ChatLabel {
     pub title: Option<String>,
 }
 
+/// A provider's id: 1 to 32 characters of `a-z 0-9 -`.
+fn provider_id(provider: &str) -> Result<(), String> {
+    let id_ok = !provider.is_empty()
+        && provider.len() <= MAX_PROVIDER_CHARS
+        && provider
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if id_ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "`provider` must be 1 to {MAX_PROVIDER_CHARS} of a-z 0-9 -"
+        ))
+    }
+}
+
+/// Most entries of `probe_result.checks`.
+pub const MAX_PROBE_CHECKS: usize = 12;
+/// Most a `probe_result` check reports as found.
+pub const MAX_PROBE_FOUND: u32 = 999;
+/// Most `probe_result.composer_chars`.
+pub const MAX_PROBE_COMPOSER_CHARS: u32 = 100_000;
+
+/// What a probe looks for on a chat page (section 3, `probe_result`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeName {
+    /// The message box.
+    Composer,
+    /// The button that sends the message.
+    SendButton,
+    /// The button that stops an answer.
+    StopButton,
+    /// A message of the user.
+    UserMessage,
+    /// A message of the AI.
+    AssistantMessage,
+    /// 1 when the page address matches the adapter's chat pattern, else 0.
+    ChatId,
+}
+
+impl ProbeName {
+    /// The name as it appears on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Composer => "composer",
+            Self::SendButton => "send_button",
+            Self::StopButton => "stop_button",
+            Self::UserMessage => "user_message",
+            Self::AssistantMessage => "assistant_message",
+            Self::ChatId => "chat_id",
+        }
+    }
+}
+
+/// One thing a probe looked for and how many of it it found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeCheck {
+    /// What was looked for.
+    pub name: ProbeName,
+    /// How many were found, at most [`MAX_PROBE_FOUND`].
+    pub found: u32,
+}
+
 /// A short text for people: 1 to `max` characters, not blank, no control
 /// characters.
 fn label_text(what: &str, text: &str, max: usize) -> Result<(), String> {
@@ -1440,12 +1509,12 @@ fn title_text(text: &str) -> Result<(), String> {
 impl ClientInfo {
     /// The section 3 limits.
     pub fn check(&self) -> Result<(), String> {
-        label_text("`client.browser`", &self.browser, MAX_CLIENT_BROWSER_CHARS)?;
+        label_text("`browser`", &self.browser, MAX_CLIENT_BROWSER_CHARS)?;
         if let Some(v) = &self.browser_version {
-            label_text("`client.browser_version`", v, MAX_CLIENT_FIELD_CHARS)?;
+            label_text("`browser_version`", v, MAX_CLIENT_FIELD_CHARS)?;
         }
         if let Some(p) = &self.platform {
-            label_text("`client.platform`", p, MAX_CLIENT_FIELD_CHARS)?;
+            label_text("`platform`", p, MAX_CLIENT_FIELD_CHARS)?;
         }
         Ok(())
     }
@@ -1478,15 +1547,49 @@ pub enum ExtensionMessage {
         nonce: Bytes32,
         /// The extension's version.
         ext_version: String,
-        /// The browser it runs in, when the extension says.
+        /// Sent by extension builds that predate `client_info`. Read and
+        /// ignored: its content is never checked, used or stored. The
+        /// browser's details come in `client_info`, after the session is
+        /// proven.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        client: Option<ClientInfo>,
+        client: Option<Value>,
     },
     /// The extension's proof of the link key, right after a `challenge` whose
     /// proof it has checked.
     Prove {
         /// HMAC under `K`, label `galamay link extension v2`.
         proof: Bytes32,
+    },
+    /// The browser the extension runs in. Accepted once per session and
+    /// only after `welcome`; a second one is ignored.
+    ClientInfo {
+        /// The browser's name, such as `Chrome`: 1 to 32 characters.
+        browser: String,
+        /// The browser's major version, at most 16 characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browser_version: Option<String>,
+        /// The system, such as `Windows`, at most 16 characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        platform: Option<String>,
+    },
+    /// Answers `probe`: whether the chat page still looks the way the
+    /// site's adapter expects. No page text is in it.
+    ProbeResult {
+        /// The `probe` this answers.
+        re: MessageId,
+        /// Tab id.
+        tab: TabId,
+        /// The site's id, as in `chat_ready`.
+        provider: String,
+        /// The extension's own verdict.
+        ok: bool,
+        /// What was looked for and how many were found.
+        checks: Vec<ProbeCheck>,
+        /// Whether the page shows the AI answering.
+        busy: bool,
+        /// How many characters the composer holds, at most
+        /// [`MAX_PROBE_COMPOSER_CHARS`].
+        composer_chars: u32,
     },
     /// A supported chat page is open, or its adapter state changed. A new
     /// `chat` value in a tab means a new conversation.
@@ -1809,6 +1912,24 @@ pub enum EngineMessage {
         /// "Let the AI attach files to the chat". On by default.
         ai_attachments: bool,
     },
+    /// Type this into the composer of `tab` and send it, as a message the
+    /// user wrote themselves: it carries no `[galamay` marker. Sent only
+    /// when a control client of the engine asked for it and the user turned
+    /// that on. Answer: `delivery` with `re` naming this message. The
+    /// extension reports the message afterwards with `user_message`, like
+    /// any message the user typed.
+    Say {
+        /// Tab id.
+        tab: TabId,
+        /// The text, 1 to [`MAX_SAY_CHARS`] characters.
+        text: String,
+    },
+    /// Asks the extension whether the chat page of `tab` still looks the
+    /// way the site's adapter expects. Answer: `probe_result`.
+    Probe {
+        /// Tab id.
+        tab: TabId,
+    },
     /// Answers `ping`.
     Pong {
         /// The `ping` this answers.
@@ -1868,6 +1989,8 @@ impl WireMessage for ExtensionMessage {
         "pair_confirm",
         "hello",
         "prove",
+        "client_info",
+        "probe_result",
         "chat_ready",
         "chat_title",
         "chat_closed",
@@ -1891,6 +2014,8 @@ impl WireMessage for ExtensionMessage {
             Self::PairConfirm { .. } => "pair_confirm",
             Self::Hello { .. } => "hello",
             Self::Prove { .. } => "prove",
+            Self::ClientInfo { .. } => "client_info",
+            Self::ProbeResult { .. } => "probe_result",
             Self::ChatReady { .. } => "chat_ready",
             Self::ChatTitle { .. } => "chat_title",
             Self::ChatClosed { .. } => "chat_closed",
@@ -1914,25 +2039,47 @@ impl WireMessage for ExtensionMessage {
                 (Some(_), None) | (None, Some(_)) => Ok(()),
                 _ => Err("`assistant_done` must carry exactly one of `text` and `oversize`".into()),
             },
-            Self::Hello {
-                client: Some(c), ..
-            } => c.check(),
+            Self::ClientInfo {
+                browser,
+                browser_version,
+                platform,
+            } => ClientInfo {
+                browser: browser.clone(),
+                browser_version: browser_version.clone(),
+                platform: platform.clone(),
+            }
+            .check(),
+            Self::ProbeResult {
+                provider,
+                checks,
+                composer_chars,
+                ..
+            } => {
+                provider_id(provider)?;
+                if checks.len() > MAX_PROBE_CHECKS {
+                    return Err(format!(
+                        "`probe_result` lists more than {MAX_PROBE_CHECKS} checks"
+                    ));
+                }
+                if checks.iter().any(|c| c.found > MAX_PROBE_FOUND) {
+                    return Err(format!(
+                        "a `probe_result` check found more than {MAX_PROBE_FOUND}"
+                    ));
+                }
+                if *composer_chars > MAX_PROBE_COMPOSER_CHARS {
+                    return Err(format!(
+                        "`composer_chars` is more than {MAX_PROBE_COMPOSER_CHARS}"
+                    ));
+                }
+                Ok(())
+            }
             Self::ChatReady {
                 provider,
                 provider_name,
                 title,
                 ..
             } => {
-                let id_ok = !provider.is_empty()
-                    && provider.len() <= MAX_PROVIDER_CHARS
-                    && provider
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-                if !id_ok {
-                    return Err(format!(
-                        "`provider` must be 1 to {MAX_PROVIDER_CHARS} of a-z 0-9 -"
-                    ));
-                }
+                provider_id(provider)?;
                 if let Some(n) = provider_name {
                     label_text("`provider_name`", n, MAX_PROVIDER_NAME_CHARS)?;
                 }
@@ -1966,6 +2113,8 @@ impl WireMessage for EngineMessage {
         "processes",
         "attachment_part",
         "settings",
+        "probe",
+        "say",
         "error",
     ];
 
@@ -1988,6 +2137,8 @@ impl WireMessage for EngineMessage {
             Self::Processes { .. } => "processes",
             Self::AttachmentPart { .. } => "attachment_part",
             Self::Settings { .. } => "settings",
+            Self::Probe { .. } => "probe",
+            Self::Say { .. } => "say",
             Self::Error { .. } => "error",
         }
     }
@@ -2017,6 +2168,12 @@ impl WireMessage for EngineMessage {
                     ));
                 }
                 attachments.iter().try_for_each(Attachment::check)
+            }
+            Self::Say { text, .. } => {
+                if text.is_empty() {
+                    return Err("a `say` text is empty".into());
+                }
+                within("a `say` text", text, MAX_SAY_CHARS)
             }
             Self::AttachmentPart {
                 attachment, data, ..

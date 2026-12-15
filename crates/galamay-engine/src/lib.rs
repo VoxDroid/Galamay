@@ -27,6 +27,7 @@ mod attach;
 mod callstore;
 mod clock;
 mod config;
+mod control;
 mod core;
 mod engine;
 mod error;
@@ -35,10 +36,13 @@ mod frames;
 mod gitrun;
 pub mod link;
 mod mapping;
+mod mask;
 pub mod mcp;
 mod modestore;
 mod pairing;
+mod probe;
 mod procs;
+mod safety;
 mod secure;
 mod shared;
 mod taskstore;
@@ -50,6 +54,11 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use config::{
     DELIVERY_TIMEOUT, EngineConfig, FIRST_PORT, IDLE_TIMEOUT, LAST_PORT, Limits, MAX_FORMAT_ERRORS,
     MAX_GOAL_CHARS, MAX_STEPS, TAB_RETURN_TIMEOUT,
+};
+pub use control::{
+    CONTROL_FILE, CONTROL_SETTINGS_FILE, ControlEndpoint, ControlSettings, LOCKOUT_FAILURES,
+    LOCKOUT_FOR, LOCKOUT_WINDOW, LOG_SIZE, LogEvent, MAX_BODY_BYTES, MAX_IN_FLIGHT, SEND_EVERY,
+    SEND_WINDOW, SENDS_PER_HOUR,
 };
 pub use core::{
     EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
@@ -67,10 +76,12 @@ pub use pairing::{
     PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS, PAIRING_NAME_MAX_CHARS,
     PAIRING_PENDING_TTL, PairingDetails,
 };
+pub use probe::{PROBE_TIMEOUT, ProbeReport};
 pub use procs::{
     DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
+pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
 

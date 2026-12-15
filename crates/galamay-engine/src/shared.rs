@@ -281,6 +281,9 @@ pub(crate) struct Shared {
     conns: Mutex<ConnTable>,
     tasks: Mutex<TaskStore>,
     next_id: AtomicU64,
+    probes: Mutex<crate::probe::LastProbes>,
+    /// The notable events the control server reads.
+    log: Mutex<crate::control::EventLog>,
     /// The home folder to write as `~` in text for the AI, or `None` to
     /// write every path in full ([`crate::EngineConfig::home_as_tilde`]).
     pub ai_home: Option<PathBuf>,
@@ -314,8 +317,55 @@ impl Shared {
             conns: Mutex::new(ConnTable::default()),
             tasks: Mutex::new(tasks),
             next_id: AtomicU64::new(1),
+            probes: Mutex::new(crate::probe::LastProbes::default()),
+            log: Mutex::new(crate::control::EventLog::default()),
             ai_home: None,
         }
+    }
+
+    /// Keeps a tab's newest probe report.
+    pub(crate) fn set_probe(&self, report: crate::probe::ProbeReport) {
+        lock(&self.probes).set(report);
+    }
+
+    /// A tab's newest probe report.
+    pub(crate) fn last_probe(
+        &self,
+        tab: galamay_protocol::wire::TabId,
+    ) -> Option<crate::probe::ProbeReport> {
+        lock(&self.probes).get(tab)
+    }
+
+    /// Records a notable event for the control server (what, for which
+    /// task and tab, in a sentence).
+    pub(crate) fn note(
+        &self,
+        kind: &'static str,
+        task: Option<&str>,
+        tab: Option<i64>,
+        text: &str,
+    ) {
+        lock(&self.log).push(crate::taskstore::now_ms(), kind, task, tab, text);
+    }
+
+    /// Records that a wire message was refused, with its code only.
+    pub(crate) fn note_refused(&self, code: galamay_protocol::wire::ErrorCode) {
+        self.note(
+            "refused",
+            None,
+            None,
+            &format!("a wire message was refused with code {}", code.as_str()),
+        );
+    }
+
+    /// The recorded events after `after`, at most `limit`.
+    pub(crate) fn notes(
+        &self,
+        after: Option<u64>,
+        limit: usize,
+    ) -> (Vec<crate::control::LogEvent>, u64) {
+        let log = lock(&self.log);
+        (log.read(after, limit), log.newest())
     }
 
     /// Sets [`Shared::ai_home`].

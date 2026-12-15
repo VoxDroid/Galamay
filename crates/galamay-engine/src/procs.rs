@@ -917,9 +917,10 @@ impl Procs {
         data_dir: &Path,
         shared: Arc<Shared>,
         node: Arc<Node>,
+        elevated_override: Option<bool>,
     ) -> (Procs, Option<String>) {
         let (settings, warning) = load_settings(data_dir);
-        let _ = node.set_elevated(elevated());
+        let _ = node.set_elevated(elevated_override.unwrap_or_else(elevated));
         let dir = data_dir.join(PROCESS_LOG_FOLDER);
         let run_tag = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
         let mut earlier = node.open_runs(7 * 24 * 3600).unwrap_or_default();
@@ -973,7 +974,37 @@ impl Procs {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Tells the card of the call that started a running command when its
+    /// time is up (section 3, `Card`): for a command in the foreground the
+    /// moment its wait ends or its limit, whichever is first; for one in the
+    /// background its limit, if it has one.
+    fn send_card_end(&self, p: &Proc) {
+        if p.card_id.is_empty() || !p.running() {
+            return;
+        }
+        let now = Instant::now();
+        let ends = match (p.deadline, p.limit) {
+            (Some(d), Some(l)) => Some(d.min(l)),
+            (d, l) => d.or(l),
+        };
+        let at = ends.map(|e| {
+            let left = e.saturating_duration_since(now);
+            wall_ms(SystemTime::now())
+                .saturating_add(i64::try_from(left.as_millis()).unwrap_or(i64::MAX / 2))
+        });
+        if let Ok(g) = self.inner.job_tx.lock() {
+            if let Some(tx) = g.as_ref() {
+                let _ = tx.send(JobMsg::ProcEnds {
+                    task: p.task.clone(),
+                    card_id: p.card_id.clone(),
+                    ends_at: at,
+                });
+            }
+        }
+    }
+
     fn changed(&self, p: &Proc) {
+        self.send_card_end(p);
         self.inner.cv.notify_all();
         let info = Box::new(self.info_of(p, Instant::now()));
         self.inner.shared.emit(EngineEvent::ProcessChanged { info });
@@ -2220,6 +2251,7 @@ impl Procs {
             .as_mut()
             .ok_or_else(|| format!("{id} runs in the background; it has no wait."))?;
         *d += Duration::from_secs(secs.min(galamay_node::WAIT_MAX));
+        self.send_card_end(p);
         Ok(())
     }
 

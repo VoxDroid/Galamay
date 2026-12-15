@@ -169,12 +169,35 @@ pub(crate) enum Api {
     SetAttachmentSettings {
         settings: crate::attach::AttachmentSettings,
     },
+    SetSafetySettings {
+        settings: crate::safety::SafetySettings,
+    },
+    ProbeChat {
+        tab: TabId,
+        reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
+    },
     LiveTasks {
         reply: oneshot::Sender<Vec<LiveTask>>,
     },
     TaskCards {
         task: String,
         reply: oneshot::Sender<Result<Vec<Card>, EngineError>>,
+    },
+    /// The cards of a task and the results as typed into the chat, by card
+    /// id (the control server).
+    TaskResults {
+        task: String,
+        reply: oneshot::Sender<Result<TaskResults, EngineError>>,
+    },
+    /// Every chat tab reported (the control server).
+    Chats {
+        reply: oneshot::Sender<Vec<ChatInfo>>,
+    },
+    /// Type a message into a chat as the user's own (the control server).
+    Say {
+        tab: TabId,
+        text: String,
+        reply: oneshot::Sender<Result<(), EngineError>>,
     },
     Approvals {
         reply: oneshot::Sender<Vec<PendingApproval>>,
@@ -260,6 +283,13 @@ pub(crate) enum JobMsg {
         task: String,
         card_id: String,
     },
+    /// A running command's wait or limit changed: its card shows when its
+    /// time is up.
+    ProcEnds {
+        task: String,
+        card_id: String,
+        ends_at: Option<i64>,
+    },
     /// A running server call was sent (with its time limit) or reported
     /// progress.
     CallProgress {
@@ -287,8 +317,39 @@ struct Tab {
     site_name: Option<String>,
     title: Option<String>,
     last_user_message: Option<String>,
+    /// When the user's last message arrived, in milliseconds since 1970.
+    last_user_at: Option<i64>,
+    /// The last AI reply that ended complete, cut to
+    /// [`MAX_CHAT_READ_CHARS`], and when it arrived.
+    last_assistant: Option<String>,
+    last_assistant_at: Option<i64>,
     open_task: Option<String>,
     touched: Duration,
+}
+
+/// Most characters of a chat's last messages that the engine keeps for the
+/// control server.
+pub(crate) const MAX_CHAT_READ_CHARS: usize = 20_000;
+/// Most typed results kept per task for the control server.
+const MAX_TYPED_RESULTS: usize = 200;
+
+/// A task's cards and the results as typed into the chat, by card id.
+pub(crate) type TaskResults = (Vec<Card>, Vec<(String, String)>);
+
+/// A chat tab as the control server reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct ChatInfo {
+    pub tab: TabId,
+    pub chat: String,
+    pub site: Option<String>,
+    pub site_name: Option<String>,
+    pub title: Option<String>,
+    pub state: AdapterState,
+    pub present: bool,
+    /// The task that is live in this tab.
+    pub task: Option<String>,
+    pub last_user: Option<(String, i64)>,
+    pub last_assistant: Option<(String, i64)>,
 }
 
 impl Tab {
@@ -303,6 +364,9 @@ impl Tab {
             closed: false,
             lost_since: None,
             last_user_message: None,
+            last_user_at: None,
+            last_assistant: None,
+            last_assistant_at: None,
             open_task: None,
             touched: now,
         }
@@ -409,6 +473,9 @@ struct Task {
     cards: Vec<Card>,
     /// Journal step to card id.
     step_cards: HashMap<u32, String>,
+    /// What each finished call's result looked like as typed into the chat,
+    /// by card id (for the control server), the newest last.
+    typed: Vec<(String, String)>,
 }
 
 impl Task {
@@ -479,7 +546,26 @@ pub(crate) struct Core {
     mcp: crate::mcp::Mcp,
     attach: crate::attach::AttachStore,
     attach_settings: crate::attach::AttachmentSettings,
+    safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
+    /// Probes sent and not yet answered, by the id of the `probe`.
+    probes: HashMap<String, PendingProbe>,
+    /// `say` messages sent and not yet answered, by the id of the `say`.
+    says: HashMap<String, PendingSay>,
+}
+
+/// A `say` waiting for its `delivery`.
+struct PendingSay {
+    tab: TabId,
+    sent: Duration,
+    reply: oneshot::Sender<Result<(), EngineError>>,
+}
+
+/// A `probe` waiting for its `probe_result`.
+struct PendingProbe {
+    tab: TabId,
+    sent: Duration,
+    reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
 }
 
 impl Core {
@@ -493,10 +579,13 @@ impl Core {
         calls: CallStore,
         (modes, mode): (ModeStore, ApprovalMode),
         (procs, commands_on): (Procs, bool),
-        (mcp, attach, attach_settings, todos): (
+        (mcp, attach, (attach_settings, safety), todos): (
             crate::mcp::Mcp,
             crate::attach::AttachStore,
-            crate::attach::AttachmentSettings,
+            (
+                crate::attach::AttachmentSettings,
+                crate::safety::SafetySettings,
+            ),
             crate::todo::Todos,
         ),
     ) -> Self {
@@ -526,7 +615,10 @@ impl Core {
             mcp,
             attach,
             attach_settings,
+            safety,
             todos,
+            probes: HashMap::new(),
+            says: HashMap::new(),
         }
     }
 
@@ -617,6 +709,7 @@ impl Core {
     }
 
     fn reply_error(&mut self, re: &MessageId, code: ErrorCode, message: impl Into<String>) {
+        self.shared.note_refused(code);
         let _ = self.send(EngineMessage::Error {
             re: Some(re.clone()),
             code,
@@ -659,6 +752,18 @@ impl Core {
         task.reason = reason.clone();
         let (tab, goal, chat) = (task.tab, task.goal.clone(), task.chat.clone());
         self.record_task(task_id, tab, &goal, state, reason.as_deref(), Some(&chat));
+        let name = crate::control::snake(&state);
+        let (kind, text) = match (state, reason.as_deref()) {
+            (TaskState::Paused, Some(r)) => {
+                ("pause", format!("task {task_id} on tab {tab} paused: {r}"))
+            }
+            (_, Some(r)) => (
+                "task",
+                format!("task {task_id} on tab {tab} is now {name}: {r}"),
+            ),
+            (_, None) => ("task", format!("task {task_id} on tab {tab} is now {name}")),
+        };
+        self.shared.note(kind, Some(task_id), Some(tab), &text);
         if was == TaskState::WaitingApproval && state != TaskState::WaitingApproval {
             self.shared.emit(EngineEvent::ApprovalClosed {
                 task: task_id.to_owned(),
@@ -727,6 +832,16 @@ impl Core {
             return;
         }
         let tab = task.tab;
+        self.shared.note(
+            "approval",
+            Some(task_id),
+            Some(tab),
+            &format!(
+                "approval asked for {} call{} of task {task_id}",
+                calls.len(),
+                if calls.len() == 1 { "" } else { "s" }
+            ),
+        );
         self.shared.emit(EngineEvent::ApprovalPending {
             task: task_id.to_owned(),
             tab,
@@ -912,9 +1027,31 @@ impl Core {
     }
 
     fn on_delivery(&mut self, re: &MessageId, ok: bool, error: Option<String>) {
+        if let Some(say) = self.says.remove(re.as_str()) {
+            self.say_answered(say, ok, error);
+            return;
+        }
         let Some(task_id) = self.send_ids.get(re.as_str()).cloned() else {
             return; // late or unknown: nothing waits for it
         };
+        if let Some(task) = self.tasks.get(&task_id) {
+            let attempt = task
+                .send
+                .as_ref()
+                .and_then(|s| s.ids.iter().position(|i| i == re.as_str()))
+                .map_or(0, |p| p + 1);
+            let text = if ok {
+                format!("delivery {attempt} to tab {} succeeded", task.tab)
+            } else {
+                format!(
+                    "delivery {attempt} to tab {} failed: {}",
+                    task.tab,
+                    quoted(error.as_deref().unwrap_or("no reason given"), 120)
+                )
+            };
+            self.shared
+                .note("delivery", Some(&task_id), Some(task.tab), &text);
+        }
         let latest = self
             .tasks
             .get(&task_id)
@@ -1065,6 +1202,7 @@ impl Core {
                 pause_after_send: None,
                 cards: Vec::new(),
                 step_cards: HashMap::new(),
+                typed: Vec::new(),
             },
         );
         if let Some(t) = self.tabs.get_mut(&tab_id) {
@@ -1191,6 +1329,10 @@ impl Core {
         }
         tab.touched = now;
         tab.lost_since = None;
+        if let (true, Ok(text)) = (complete, reply) {
+            tab.last_assistant = Some(text.chars().take(MAX_CHAT_READ_CHARS).collect());
+            tab.last_assistant_at = Some(crate::taskstore::now_ms());
+        }
         let chat = chat.to_owned();
         let digest = match reply {
             Ok(text) => sha256(text.as_bytes()),
@@ -1491,6 +1633,7 @@ impl Core {
         let mut card_ids = Vec::new();
         let mut any_offered = false;
         let user_spoke = batch.user_spoke;
+        let mut allowed_by_mode = 0usize;
         for (c, p) in batch.calls.iter_mut().zip(plans) {
             let mut card_update: Option<(CardStatus, Option<String>)> = None;
             let mut by_mode = false;
@@ -1528,6 +1671,7 @@ impl Core {
                             if by_mode {
                                 c.decision = Some((true, Remember::Once));
                                 c.by_mode = Some(mode);
+                                allowed_by_mode += 1;
                             } else {
                                 any_offered = true;
                             }
@@ -1565,6 +1709,19 @@ impl Core {
                     card.detail = why.and_then(|w| mapping::text_detail(kind, &w));
                 }
             }
+        }
+        if allowed_by_mode > 0 {
+            let tab = self.tasks.get(task_id).map(|t| t.tab);
+            self.shared.note(
+                "approval",
+                Some(task_id),
+                tab,
+                &format!(
+                    "{allowed_by_mode} call{} of task {task_id} allowed by mode ({})",
+                    if allowed_by_mode == 1 { "" } else { "s" },
+                    mode.label()
+                ),
+            );
         }
         self.send_cards(task_id, &card_ids);
         // The user spoke before the batch started running (section 9, "The
@@ -1617,6 +1774,7 @@ impl Core {
             &outcomes,
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
+            self.safety.mask_secrets,
         );
         self.queue_send(task_id, text);
     }
@@ -1732,6 +1890,18 @@ impl Core {
                 ids.push(c.card_id.clone());
             }
         }
+        let tab_no = task.tab;
+        self.shared.note(
+            "approval",
+            Some(task_id),
+            Some(tab_no),
+            &format!(
+                "{} call{} of task {task_id} {} by user",
+                ids.len(),
+                if ids.len() == 1 { "" } else { "s" },
+                if allow { "allowed" } else { "denied" }
+            ),
+        );
         for id in &ids {
             if let Some(card) = task.card_mut(id) {
                 if allow {
@@ -1951,6 +2121,18 @@ impl Core {
                     mapping::allow_by_mode(card, mode);
                 }
             }
+            let tab = task.tab;
+            self.shared.note(
+                "approval",
+                Some(&task_id),
+                Some(tab),
+                &format!(
+                    "{} call{} of task {task_id} allowed by mode ({})",
+                    ids.len(),
+                    if ids.len() == 1 { "" } else { "s" },
+                    mode.label()
+                ),
+            );
             self.after_decisions(&task_id, &ids);
         }
     }
@@ -2041,6 +2223,24 @@ impl Core {
             card.started_at = Some(crate::taskstore::now_ms());
         }
         self.send_cards(task_id, &[id]);
+    }
+
+    /// The time left of a command changed: its card, if its call is still
+    /// running, shows the moment it ends.
+    fn on_proc_ends(&mut self, task_id: &str, card_id: &str, ends_at: Option<i64>) {
+        let Some(card) = self
+            .tasks
+            .get_mut(task_id)
+            .and_then(|t| t.card_mut(card_id))
+            .filter(|c| c.status == CardStatus::Running)
+        else {
+            return;
+        };
+        if card.ends_at == ends_at {
+            return;
+        }
+        card.ends_at = ends_at;
+        self.send_cards(task_id, &[card_id.to_owned()]);
     }
 
     /// A background command ended after its call finished: its card says
@@ -2148,9 +2348,31 @@ impl Core {
             &outcomes,
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
+            self.safety.mask_secrets,
         );
         if spoke {
             text = format!("{BEFORE_USER_LINE}\n\n{text}");
+        }
+        // What each result looked like as typed, for the control server.
+        let home = self.shared.ai_home.as_deref();
+        let typed: Vec<(String, String)> = batch
+            .calls
+            .iter()
+            .zip(&outcomes)
+            .map(|(c, o)| {
+                let shown = mapping::shown_body(o, home, self.safety.mask_secrets);
+                (
+                    c.card_id.clone(),
+                    galamay_protocol::text::result_body(&shown, None),
+                )
+            })
+            .collect();
+        if let Some(t) = self.tasks.get_mut(task_id) {
+            t.typed.extend(typed);
+            let n = t.typed.len();
+            if n > MAX_TYPED_RESULTS {
+                t.typed.drain(..n - MAX_TYPED_RESULTS);
+            }
         }
         let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
         let attachments = self.attach.for_calls(task_id, &ids);
@@ -2180,6 +2402,7 @@ impl Core {
         tab.touched = now;
         tab.lost_since = None;
         tab.last_user_message = Some(text);
+        tab.last_user_at = Some(crate::taskstore::now_ms());
         let Some(task_id) = tab.open_task.clone() else {
             return;
         };
@@ -2230,10 +2453,13 @@ impl Core {
         if tab.chat != chat {
             // A new conversation in this tab (section 3, `chat_ready`): the
             // open task ends, and with it any approval it waits for.
-            tab.chat = chat;
+            let left = std::mem::replace(&mut tab.chat, chat);
+            tab.last_assistant = None;
+            tab.last_assistant_at = None;
             if let Some(task_id) = tab.open_task.clone() {
                 self.end_task(&task_id, TaskState::Stopped, Some(NEW_CHAT_REASON.into()));
             }
+            self.release_chat(&left);
         }
         // The tab's task, its cards and any waiting approval went out right
         // after `welcome` (`sync_session`); nothing is sent again here.
@@ -2450,7 +2676,18 @@ impl Core {
         idle.sort();
         let extra = self.tabs.len() - MAX_TABS;
         for (_, id) in idle.into_iter().take(extra) {
-            self.tabs.remove(&id);
+            if let Some(t) = self.tabs.remove(&id) {
+                self.release_chat(&t.chat);
+            }
+        }
+    }
+
+    /// A chat that no tab shows any more: the node forgets which files the
+    /// chat last saw (section 6, "Files that changed since the AI read
+    /// them").
+    fn release_chat(&self, chat: &str) {
+        if !chat.is_empty() && !self.tabs.values().any(|t| t.chat == chat) {
+            self.node.forget_chat(chat);
         }
     }
 
@@ -2648,6 +2885,16 @@ impl Core {
             if let Some(t) = self.tasks.get_mut(&id) {
                 t.activity = Some(activity.clone());
             }
+            self.shared.note(
+                "activity",
+                Some(&id),
+                Some(tab),
+                &format!(
+                    "task {id} is {}: {}",
+                    crate::control::snake(&activity.kind),
+                    activity.text
+                ),
+            );
             self.shared.emit(EngineEvent::Activity {
                 task: id.clone(),
                 tab,
@@ -2787,6 +3034,13 @@ impl Core {
         if self.session.take().is_none() {
             return;
         }
+        self.shared
+            .note("link", None, None, "the extension disconnected");
+        self.expire_probes(
+            true,
+            "The extension disconnected before it answered the probe.",
+        );
+        self.expire_says(true);
         let now = self.now();
         for tab in self.tabs.values_mut() {
             tab.present = false;
@@ -2826,6 +3080,15 @@ impl Core {
                     tx,
                     ext_version: ext_version.clone(),
                 });
+                self.shared.note(
+                    "link",
+                    None,
+                    None,
+                    &format!(
+                        "the extension connected (version {})",
+                        quoted(&ext_version, 40)
+                    ),
+                );
                 self.shared.emit(EngineEvent::Connection {
                     connected: true,
                     ext_version: Some(ext_version),
@@ -2981,14 +3244,266 @@ impl Core {
                     self.reply_error(&re, ErrorCode::Internal, e.to_string());
                 }
             }
+            ExtensionMessage::ProbeResult {
+                re: target,
+                tab,
+                provider,
+                ok,
+                checks,
+                busy,
+                composer_chars,
+            } => self.on_probe_result(
+                target.as_str(),
+                tab,
+                provider,
+                (ok, checks, busy, composer_chars),
+            ),
             // Answered by the connection itself.
-            ExtensionMessage::Pair { .. }
+            ExtensionMessage::ClientInfo { .. }
+            | ExtensionMessage::Pair { .. }
             | ExtensionMessage::PairShare { .. }
             | ExtensionMessage::PairConfirm { .. }
             | ExtensionMessage::Hello { .. }
             | ExtensionMessage::Prove { .. }
             | ExtensionMessage::Ping {} => {}
         }
+    }
+
+    /// Asks a tab's page what the extension finds on it.
+    fn start_probe(
+        &mut self,
+        tab: TabId,
+        reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
+    ) {
+        if !self.tabs.get(&tab).is_some_and(|t| !t.closed) {
+            let _ = reply.send(Err(EngineError::UnknownTab(tab)));
+            return;
+        }
+        let sent = self.now();
+        match self.send(EngineMessage::Probe { tab }) {
+            Some(id) => {
+                self.probes.insert(id, PendingProbe { tab, sent, reply });
+            }
+            None => {
+                let _ = reply.send(Err(EngineError::NoAnswer(
+                    "The extension is not connected, so the chat could not be probed.".into(),
+                )));
+            }
+        }
+    }
+
+    fn on_probe_result(
+        &mut self,
+        target: &str,
+        tab: TabId,
+        provider: String,
+        (ok, checks, busy, composer_chars): (
+            bool,
+            Vec<galamay_protocol::wire::ProbeCheck>,
+            bool,
+            u32,
+        ),
+    ) {
+        // An answer to nothing asked (or asked too long ago) is dropped.
+        let Some(p) = self.probes.get(target).filter(|p| p.tab == tab) else {
+            return;
+        };
+        let took = self.now().saturating_sub(p.sent);
+        let Some(p) = self.probes.remove(target) else {
+            return;
+        };
+        let report = crate::probe::ProbeReport {
+            tab,
+            provider,
+            ok,
+            checks,
+            busy,
+            composer_chars,
+            took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            at_ms: crate::taskstore::now_ms(),
+        };
+        self.shared.set_probe(report.clone());
+        self.shared.note(
+            "probe",
+            None,
+            Some(tab),
+            &format!(
+                "probe of tab {tab} ({}): {}, {} of {} checks found something",
+                quoted(&report.provider, 40),
+                if report.ok { "ok" } else { "not ok" },
+                report.checks.iter().filter(|c| c.found > 0).count(),
+                report.checks.len()
+            ),
+        );
+        self.shared.emit(EngineEvent::ProbeReport {
+            report: report.clone(),
+        });
+        let _ = p.reply.send(Ok(report));
+    }
+
+    /// Ends every probe that has waited too long, or all of them.
+    fn expire_probes(&mut self, all: bool, why: &str) {
+        let now = self.now();
+        let due: Vec<String> = self
+            .probes
+            .iter()
+            .filter(|(_, p)| all || now.saturating_sub(p.sent) >= crate::probe::PROBE_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            if let Some(p) = self.probes.remove(&id) {
+                self.shared.note(
+                    "probe",
+                    None,
+                    Some(p.tab),
+                    &format!("probe of tab {} got no answer", p.tab),
+                );
+                let _ = p.reply.send(Err(EngineError::NoAnswer(why.to_owned())));
+            }
+        }
+    }
+
+    /// Ends every `say` that waited too long, or all of them.
+    fn expire_says(&mut self, all: bool) {
+        let now = self.now();
+        let due: Vec<String> = self
+            .says
+            .iter()
+            .filter(|(_, s)| all || now.saturating_sub(s.sent) >= DELIVERY_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            if let Some(s) = self.says.remove(&id) {
+                self.shared.note(
+                    "control",
+                    None,
+                    Some(s.tab),
+                    &format!(
+                        "the message a control client sent to tab {} got no answer",
+                        s.tab
+                    ),
+                );
+                let _ = s.reply.send(Err(EngineError::NoAnswer(
+                    "The extension did not answer, so it is not known whether the message was sent. Look at the chat before sending again."
+                        .into(),
+                )));
+            }
+        }
+    }
+
+    /// Types a message into a chat as the user's own, for the control
+    /// server. Nothing is sent when the chat is busy, not ready or typing
+    /// results.
+    fn start_say(
+        &mut self,
+        tab: TabId,
+        text: String,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    ) {
+        let refuse = |reply: oneshot::Sender<Result<(), EngineError>>, why: String| {
+            let _ = reply.send(Err(EngineError::Refused(why)));
+        };
+        if self.session.is_none() {
+            return refuse(
+                reply,
+                "The extension is not connected, so nothing was sent.".into(),
+            );
+        }
+        let Some(t) = self.tabs.get(&tab).filter(|t| t.present && !t.closed) else {
+            let _ = reply.send(Err(EngineError::UnknownTab(tab)));
+            return;
+        };
+        match t.state {
+            AdapterState::Ready => {}
+            AdapterState::Busy => {
+                return refuse(
+                    reply,
+                    "The chat is busy (chat_busy): the AI is still writing in this chat, so nothing was sent. Try again when it has finished.".into(),
+                );
+            }
+            other => {
+                return refuse(
+                    reply,
+                    format!(
+                        "The chat is not ready ({}), so nothing was sent.",
+                        crate::control::snake(&other)
+                    ),
+                );
+            }
+        }
+        // A message into a chat where a task works would reach the task as
+        // the user speaking: it would cancel calls waiting for approval,
+        // end a command's wait or let a paused task go on. A control client
+        // does none of that: it sends only while no task is open, or the
+        // open one waits for the AI's next reply.
+        let busy_task = t
+            .open_task
+            .as_ref()
+            .and_then(|id| self.tasks.get(id))
+            .filter(|task| !(task.state == TaskState::Running && task.phase == Phase::Idle));
+        if let Some(task) = busy_task {
+            let why = match (task.state, task.phase) {
+                (TaskState::Paused, _) => {
+                    "A task in this chat is paused; a message would let it go on, which only the user does.".to_owned()
+                }
+                (_, Phase::Approving) => {
+                    "Calls in this chat wait for the user's approval; a message would cancel them.".to_owned()
+                }
+                _ => "A task is working in this chat; a message would interrupt it.".to_owned(),
+            };
+            return refuse(reply, format!("{why} Nothing was sent."));
+        }
+        let chars = text.chars().count();
+        let sent = self.now();
+        match self.send(EngineMessage::Say { tab, text }) {
+            Some(id) => {
+                self.shared.note(
+                    "control",
+                    None,
+                    Some(tab),
+                    &format!("a control client sent {chars} characters into the chat of tab {tab}"),
+                );
+                self.says.insert(id, PendingSay { tab, sent, reply });
+            }
+            None => refuse(
+                reply,
+                "Galamay could not queue the message for the extension, so nothing was sent."
+                    .into(),
+            ),
+        }
+    }
+
+    fn say_answered(&mut self, say: PendingSay, ok: bool, error: Option<String>) {
+        let tab = say.tab;
+        if ok {
+            self.shared.note(
+                "control",
+                None,
+                Some(tab),
+                &format!("the message a control client sent to tab {tab} was typed and sent"),
+            );
+            let _ = say.reply.send(Ok(()));
+            return;
+        }
+        let error = error.unwrap_or_else(|| "no reason given".to_owned());
+        self.shared.note(
+            "control",
+            None,
+            Some(tab),
+            &format!(
+                "the message a control client sent to tab {tab} was not sent: {}",
+                quoted(&error, 120)
+            ),
+        );
+        let why = if error == CHAT_BUSY {
+            "The chat is busy (chat_busy): the AI is still writing in this chat, so nothing was sent. Try again when it has finished.".to_owned()
+        } else {
+            format!(
+                "The extension could not send the message ({}), so nothing was sent.",
+                quoted(&error, 120)
+            )
+        };
+        let _ = say.reply.send(Err(EngineError::Refused(why)));
     }
 
     fn on_api(&mut self, api: Api) {
@@ -3022,6 +3537,10 @@ impl Core {
             Api::Undo { task, step, reply } => {
                 self.start_undo(task, step, UndoReply::Api(reply));
             }
+            Api::SetSafetySettings { settings } => {
+                self.safety = settings;
+            }
+            Api::ProbeChat { tab, reply } => self.start_probe(tab, reply),
             Api::SetAttachmentSettings { settings } => {
                 self.attach_settings = settings;
                 if self.session.is_some() {
@@ -3056,6 +3575,38 @@ impl Core {
                     .ok_or_else(|| EngineError::UnknownTask(quoted(&task, 64)));
                 let _ = reply.send(r);
             }
+            Api::TaskResults { task, reply } => {
+                let r = self
+                    .tasks
+                    .get(&task)
+                    .map(|t| (t.cards.clone(), t.typed.clone()))
+                    .ok_or_else(|| EngineError::UnknownTask(quoted(&task, 64)));
+                let _ = reply.send(r);
+            }
+            Api::Chats { reply } => {
+                let mut v: Vec<ChatInfo> = self
+                    .tabs
+                    .iter()
+                    .filter(|(_, t)| !t.closed)
+                    .map(|(id, t)| ChatInfo {
+                        tab: *id,
+                        chat: t.chat.clone(),
+                        site: t.site.clone(),
+                        site_name: t.site_name.clone(),
+                        title: t.title.clone(),
+                        state: t.state,
+                        present: t.present,
+                        task: t.open_task.clone(),
+                        last_user: t.last_user_message.clone().zip(t.last_user_at).map(
+                            |(text, at)| (text.chars().take(MAX_CHAT_READ_CHARS).collect(), at),
+                        ),
+                        last_assistant: t.last_assistant.clone().zip(t.last_assistant_at),
+                    })
+                    .collect();
+                v.sort_by_key(|c| c.tab);
+                let _ = reply.send(v);
+            }
+            Api::Say { tab, text, reply } => self.start_say(tab, text, reply),
             Api::LiveTasks { reply } => {
                 let mut v: Vec<LiveTask> = self
                     .tasks
@@ -3158,6 +3709,11 @@ impl Core {
             } => self.on_undo_finished(&task, known, result, reply),
             JobMsg::ProcessesChanged { chat } => self.send_processes(&chat, false),
             JobMsg::ProcessEnded { task, card_id } => self.on_process_ended(&task, &card_id),
+            JobMsg::ProcEnds {
+                task,
+                card_id,
+                ends_at,
+            } => self.on_proc_ends(&task, &card_id, ends_at),
             JobMsg::CallProgress {
                 task,
                 batch,
@@ -3179,6 +3735,10 @@ impl Core {
         }
         self.shared.pairing().expire(now);
         self.shared.report_pairing_ends();
+        self.expire_probes(
+            false,
+            "The extension did not answer the probe within 5 seconds.",
+        );
         let mut lost = Vec::new();
         let mut late = Vec::new();
         let mut due = Vec::new();
@@ -3222,8 +3782,21 @@ impl Core {
             self.end_task(&id, TaskState::Failed, Some(TAB_LOST_REASON.into()));
         }
         for id in late {
+            if let Some(task) = self.tasks.get(&id) {
+                let attempt = task.send.as_ref().map_or(0, |s| s.ids.len());
+                self.shared.note(
+                    "delivery",
+                    Some(&id),
+                    Some(task.tab),
+                    &format!(
+                        "delivery {attempt} to tab {} failed: no answer within 30 seconds",
+                        task.tab
+                    ),
+                );
+            }
             self.send_failed(&id, "no delivery answer within 30 seconds");
         }
+        self.expire_says(false);
     }
 }
 

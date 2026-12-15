@@ -84,6 +84,19 @@ the short version.
   external diff programs, text conversion, filter drivers and signing off, so
   a repository's own settings cannot make them run another program. A commit
   asks every time and is never allowed for the rest of a task.
+- **A control server that gives nothing away.** A developer can let their own
+  agent look at what Galamay does, through a small local MCP server. It is
+  off by default and only the desktop app turns it on. While it runs, its
+  address and token are in `control.json` in Galamay's data folder, and any
+  program that runs as this user can read that file, as it can read the rest
+  of the folder. That gives it nothing the approvals protect: the server has
+  no tool that answers an approval, changes a folder, a setting or the
+  approval mode, turns commands on, stops or undoes anything. It listens on
+  `127.0.0.1` only, refuses requests from web pages, locks for 15 minutes
+  after five wrong tokens, masks secrets in what it shows, and sends a message
+  into a chat only when the user allowed that too, never into a chat where a
+  task waits for an approval (protocol
+  [section 10](docs/protocol.md#10-control-server)).
 - **Tight app permissions.** The desktop app's webview has a strict Content
   Security Policy, and the extension asks only for the `storage`, `sidePanel`
   and `alarms` permissions, plus access to the chat sites it supports (in the

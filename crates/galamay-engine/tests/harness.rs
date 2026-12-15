@@ -1923,7 +1923,10 @@ async fn a_folder_that_would_make_the_instruction_block_too_long_is_not_granted(
 #[tokio::test]
 async fn the_home_folder_is_written_as_tilde_for_the_ai_only() {
     let root_parent = tempfile::tempdir().unwrap();
-    let home = root_parent.path().to_path_buf();
+    // The canonical path, as the node writes it: a temporary folder may be
+    // reached by a short 8.3 name (a CI runner's `RUNNER~1`) or a link.
+    let home = std::fs::canonicalize(root_parent.path()).unwrap();
+    let home = std::path::PathBuf::from(fwd(&home).trim_start_matches("//?/"));
     let opts = NodeOptions {
         home: Some(home.clone()),
         ..NodeOptions::default()

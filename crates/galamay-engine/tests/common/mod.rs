@@ -95,6 +95,9 @@ pub fn config(
     c.node_options = opts;
     c.limits = limits;
     c.app_version = "9.9.9-test".into();
+    // Not the real check: a test must not depend on who runs it (a CI
+    // runner is an administrator). Tests of the refusal set `Some(true)`.
+    c.elevated = Some(false);
     c
 }
 

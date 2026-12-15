@@ -109,6 +109,9 @@ pub(crate) struct Inner {
     /// The chat of each task, as the engine last told it, for its journal
     /// rows.
     pub chats: ChatMap,
+    /// What each chat last saw of each file (section 6, "Files that changed
+    /// since the AI read them").
+    pub seen: Arc<crate::seen::Seen>,
     /// Commands journaled by the `execute` now running, for the engine.
     pub run_starts: Vec<crate::types::RunStart>,
     /// The tools of connected servers the engine registered.
@@ -223,6 +226,8 @@ pub struct Node {
     /// The chat of each task, shared with `Inner` and locked only briefly,
     /// so the engine can set it while a long change holds the node.
     chats: ChatMap,
+    /// What each chat last saw of each file, shared with `Inner`.
+    seen: Arc<crate::seen::Seen>,
 }
 
 /// The chat of each task, as the engine last told it.
@@ -283,6 +288,7 @@ impl Node {
             opts,
             allowing: None,
             chats: ChatMap::default(),
+            seen: Arc::default(),
             run_starts: Vec::new(),
             external: Vec::new(),
             external_starts: Vec::new(),
@@ -293,6 +299,7 @@ impl Node {
         Ok((
             Node {
                 chats: inner.chats.clone(),
+                seen: inner.seen.clone(),
                 inner: Mutex::new(inner),
             },
             report,
@@ -876,6 +883,41 @@ impl Node {
         }
         chats.insert(task.to_string(), chat);
         Ok(())
+    }
+
+    /// Writes a row that changed nothing into the journal, such as a
+    /// message a control client sent into a chat, so History shows it.
+    /// `task` need not exist yet. Returns the row's step.
+    pub fn record_note(&self, task: &str, tool: &str, summary: &str) -> Result<u32, NodeError> {
+        let chat = self
+            .chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(task)
+            .cloned();
+        let mut inner = self.lock()?;
+        let rec = crate::db::OpRecord::Note {
+            text: crate::text::cut_middle(summary, 500),
+        };
+        let (id, step) = inner.db.insert_pending(crate::db::NewRow {
+            task,
+            call_id: "note",
+            tool,
+            summary: &crate::text::cut_middle(summary, 500),
+            record: &rec,
+            progress: None,
+            allowed_by: None,
+            chat: chat.as_ref(),
+        })?;
+        inner.db.update(id, StepStatus::Done, &rec, None, None)?;
+        Ok(step)
+    }
+
+    /// Drops what the node remembers of the files `chat` has read (section
+    /// 6, "Files that changed since the AI read them"). The engine calls it
+    /// when it drops the chat's own state.
+    pub fn forget_chat(&self, chat: &str) {
+        self.seen.forget_chat(chat);
     }
 
     /// Every task the journal knows, newest first.

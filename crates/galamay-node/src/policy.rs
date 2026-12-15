@@ -359,6 +359,22 @@ fn replace_in(text: &str, re: Option<&regex::Regex>, old: &str, new: &str) -> (S
     }
 }
 
+/// Whether the text a call would write holds the text that stands in for a
+/// masked value (`fs.write`, `fs.edit` and `fs.replace`: the content, or
+/// the old and new text of each edit).
+fn holds_masked_text(call: &ToolCall) -> bool {
+    let masked = |s: &str| s.contains(crate::seen::MASK_TEXT);
+    match call {
+        ToolCall::Write { content, .. } => masked(content),
+        ToolCall::Edit { edits, .. } => edits.iter().any(|(o, n)| masked(o) || masked(n)),
+        ToolCall::EditMany { files } => files
+            .iter()
+            .any(|(_, edits)| edits.iter().any(|(o, n)| masked(o) || masked(n))),
+        ToolCall::Replace { old, new, .. } => masked(old) || masked(new),
+        _ => false,
+    }
+}
+
 /// The whole text of an existing file for `fs.edit` and `fs.write` with
 /// `append`: at most [`tools::WRITE_MAX`] bytes of valid UTF-8.
 fn read_text(p: &Path) -> Result<String, String> {
@@ -419,6 +435,15 @@ impl Inner {
             }
         };
         let kind = kind_of(&call);
+        // A value Galamay masked in a result is never written back.
+        if holds_masked_text(&call) {
+            return blocked(
+                req,
+                Some(kind),
+                rough_summary(req),
+                crate::seen::MASKED_TEXT.to_owned(),
+            );
+        }
         match self.plan_call(req, &call, state, tainted) {
             Ok(r) => r,
             Err((summary, reason)) => blocked(req, Some(kind), summary, reason),
@@ -1130,6 +1155,8 @@ impl Inner {
                         ));
                     }
                     let old = read_text(&p).map_err(|e| (rough(), e))?;
+                    self.stale(&state.task, &p, Some(&old))
+                        .map_err(|e| (rough(), e))?;
                     let new = crate::content::apply_edits(&old, edits)
                         .map_err(|e| (rough(), format!("In {}: {e}", display(&p))))?;
                     if new == old {
@@ -1204,6 +1231,10 @@ impl Inner {
                         *depth,
                     )
                     .map_err(|e| (rough_r.clone(), e))?;
+                for (f, _) in &found.files {
+                    self.stale(&state.task, f, None)
+                        .map_err(|e| (rough_r.clone(), e))?;
+                }
                 let mut summary = format!(
                     "Replace {what} in {}: {} {} in {} {}",
                     display(&p),
@@ -1283,6 +1314,8 @@ impl Inner {
                     display(&p)
                 );
                 let old = read_text(&p).map_err(|e| (summary.clone(), e))?;
+                self.stale(&state.task, &p, Some(&old))
+                    .map_err(|e| (summary.clone(), e))?;
                 let new = format!("{old}{content}");
                 if new.len() > tools::WRITE_MAX {
                     return Err((
@@ -1321,6 +1354,8 @@ impl Inner {
                     }
                 );
                 let old = read_text(&p).map_err(|e| (summary.clone(), e))?;
+                self.stale(&state.task, &p, Some(&old))
+                    .map_err(|e| (summary.clone(), e))?;
                 let new =
                     crate::content::apply_edits(&old, edits).map_err(|e| (summary.clone(), e))?;
                 if new == old {
@@ -1367,6 +1402,8 @@ impl Inner {
                 let n = bytes(content.len() as u64);
                 if replace {
                     let summary = format!("Replace the content of {} ({n})", display(&p));
+                    self.stale(&state.task, &p, None)
+                        .map_err(|e| (summary.clone(), e))?;
                     let eff = vec![effect("overwrite", None, Some(&p))];
                     (
                         Kind::Overwrite,
@@ -1429,6 +1466,10 @@ impl Inner {
                 refuse_hidden_new_names(&t).map_err(|e| (rough(), e))?;
                 let rough_move =
                     format!("Move {} to {}", display(&f.res.path), display(&t.res.path));
+                if fs::symlink_metadata(&f.res.path).is_ok_and(|m| m.is_file()) {
+                    self.stale(&state.task, &f.res.path, None)
+                        .map_err(|e| (rough_move.clone(), e))?;
+                }
                 self.check_subtree(&f.res.path)
                     .map_err(|e| (rough_move.clone(), e))?;
                 // A rename that only changes letter case: on Windows and macOS
@@ -1479,6 +1520,10 @@ impl Inner {
                 refuse_link(&c, "delete").map_err(|e| (rough(), e))?;
                 let p = c.res.path;
                 let summary = format!("Delete {} (move it to Galamay's trash)", display(&p));
+                if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+                    self.stale(&state.task, &p, None)
+                        .map_err(|e| (summary.clone(), e))?;
+                }
                 self.check_subtree(&p).map_err(|e| (summary.clone(), e))?;
                 let eff = vec![effect("delete", Some(&p), None)];
                 (Kind::Delete, Action::Delete { path: p }, summary, eff)

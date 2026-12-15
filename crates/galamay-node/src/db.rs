@@ -122,6 +122,12 @@ pub(crate) enum OpRecord {
         #[serde(default)]
         end: Option<String>,
     },
+    /// Something Galamay recorded that changed nothing in the files, such
+    /// as a message a control client sent into a chat: never undone.
+    Note {
+        /// What happened, in a sentence.
+        text: String,
+    },
 }
 
 impl OpRecord {
@@ -142,7 +148,7 @@ impl OpRecord {
             OpRecord::Copy { from, to, .. } | OpRecord::Move { from, to, .. } => vec![from, to],
             OpRecord::Delete { path, .. } | OpRecord::Extract { path, .. } => vec![path],
             OpRecord::Run { cwd, .. } => vec![cwd],
-            OpRecord::External { .. } => Vec::new(),
+            OpRecord::External { .. } | OpRecord::Note { .. } => Vec::new(),
             OpRecord::GitCommit { repo, .. } => vec![repo],
         }
     }

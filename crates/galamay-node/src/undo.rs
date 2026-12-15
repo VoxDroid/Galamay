@@ -104,6 +104,11 @@ impl Inner {
             failed: Vec::new(),
         };
         for row in targets {
+            // A note records something that changed nothing: there is
+            // nothing to undo, and it is no failure.
+            if matches!(row.record, OpRecord::Note { .. }) {
+                continue;
+            }
             if row.status != StepStatus::Done {
                 let path = row.record.paths().first().map(|p| display(Path::new(p)));
                 report.failed.push(UndoFailure {
@@ -191,6 +196,7 @@ impl Inner {
                 Path::new(server),
                 "a call to a connected server cannot be undone",
             )),
+            OpRecord::Note { .. } => Err(refuse(Path::new(""), "a note is not a change")),
             OpRecord::GitCommit { repo, .. } => Err(refuse(
                 Path::new(repo),
                 "Galamay cannot undo a commit; while it is the latest, git reset --soft HEAD~1 in the repository takes it back and keeps its changes",

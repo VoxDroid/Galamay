@@ -865,7 +865,7 @@ mod tests {
                     skipped_after: None,
                 })
                 .collect();
-            let text = mapping::results_text(&outcomes, None, ("", ""));
+            let text = mapping::results_text(&outcomes, None, ("", ""), false);
             assert!(text.chars().count() <= MAX_MESSAGE_CHARS);
             // With every attachment at its longest.
             let attachments = vec![

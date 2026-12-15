@@ -98,7 +98,7 @@ pub struct PairingDetails {
     /// The name the user gave this pairing, at most 40 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The browser, as the extension last said in `hello`.
+    /// The browser, as the extension last said in `client_info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<galamay_protocol::wire::ClientInfo>,
     /// The extension's version at its last session.
@@ -788,18 +788,27 @@ impl Pairing {
     /// A session opened: records the browser it named and the time.
     pub(crate) fn note_session(
         &mut self,
-        client: Option<galamay_protocol::wire::ClientInfo>,
         ext_version: &str,
         at_ms: i64,
     ) -> Result<(), EngineError> {
         let Some(r) = self.record.as_mut() else {
             return Ok(());
         };
-        if client.is_some() {
-            r.details.client = client;
-        }
         r.details.ext_version = Some(ext_version.chars().take(64).collect());
         r.details.last_connected_at = Some(at_ms);
+        let r = r.clone();
+        write_record(&self.path, &r)
+    }
+
+    /// The browser's details, from `client_info` of a proven session.
+    pub(crate) fn note_client(
+        &mut self,
+        client: galamay_protocol::wire::ClientInfo,
+    ) -> Result<(), EngineError> {
+        let Some(r) = self.record.as_mut() else {
+            return Ok(());
+        };
+        r.details.client = Some(client);
         let r = r.clone();
         write_record(&self.path, &r)
     }

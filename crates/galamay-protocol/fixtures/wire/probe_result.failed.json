@@ -1,0 +1,16 @@
+{
+  "v": 3,
+  "type": "probe_result",
+  "id": "x36",
+  "re": "e41",
+  "tab": 1742,
+  "provider": "gemini",
+  "ok": false,
+  "checks": [
+    { "name": "composer", "found": 0 },
+    { "name": "send_button", "found": 0 },
+    { "name": "chat_id", "found": 1 }
+  ],
+  "busy": false,
+  "composer_chars": 0
+}
