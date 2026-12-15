@@ -600,6 +600,37 @@ the page after the chat has gone on and must not hold the state. Without
 `inRow` the whole row of a message is left out (Mistral). The state is
 `message_cap`. English wording only, unconfirmed in other languages.
 
+**A send again after a short speed limit** (2026-12-15). Some limit notices
+pass in a short time: DeepSeek "Messages too frequent" and OpenRouter "Rate
+limit exceeded". Their specs say so with `states.messageCapText.retry`
+(`afterMs` 20,000, `times` 3; `control` optional). The quotas of Mistral,
+claude.ai and ChatGPT have no `retry` and are never tried again. The
+behaviour (`apps/extension/src/content/cap-retry.ts`):
+
+- The notice must show within 30 s of a message Galamay itself sent (a
+  result). A notice after the user's own message, or later, is left alone.
+- Galamay then waits `afterMs`, and twice as long for each further try (20 s,
+  40 s, 80 s: three tries at most). While it waits, the chip and the side
+  panel say how long ("Waiting to send the results again, in 18 s: the site
+  limits how fast messages come (try 1 of 3)") and the page is not reported as
+  needing the user.
+- At the end of each wait it types the same message again only when the page
+  no longer shows the notice, or when the site's own retry control
+  (`retry.control`, a selector; none is set for any site yet) is shown and
+  enabled. It never presses that control or any other of the site's controls
+  for this (`neverPress` stays). When the notice is still there and the site
+  offers nothing, it waits for the next try.
+- Nothing is typed again when a reply came for the message, when a reply is
+  being written, when the user spoke, when the chat changed, or when the page
+  shows a bot check, a sign-in, a question of the site or an error.
+- After the last try the state is `message_cap`, as without this.
+
+Not yet seen live: whether DeepSeek's and OpenRouter's notices go away by
+themselves. As the specs read them they stay under the refused message until
+another message comes, so for those two, without a `control`, the three
+waits may pass with nothing sent again. To be settled by a live run (the
+times, and the control's selector if the site offers a retry).
+
 **A bot check among hidden frames** (2026-12-15). `states.captcha` holds
 when any element it matches is shown. A site that keeps a hidden copy of the
 check for every message sent (T3 Chat) would otherwise be judged by the

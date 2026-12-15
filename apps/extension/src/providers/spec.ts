@@ -271,6 +271,15 @@ export interface ProviderSpec {
       pattern: string;
       /** The site writes the notice in the row of the message it refused, under the bubble: only the words of a message are left out, not its whole row. */
       inRow?: boolean;
+      /**
+       * The notice is a speed limit that passes in a short time (not a quota): when it shows right after a
+       * message of Galamay's own, Galamay waits `afterMs` (default 20 000, at most 10 minutes), the wait doubling
+       * with each try, and types the same message again, at most `times` times (default 3, at most 5). It does so
+       * only when the notice is gone, or when `control` (the site's own retry control) is shown and enabled; it
+       * never presses that control (see `neverPress`), it only reads that the site is ready. A reply that came
+       * for the first message, or a user message, ends it. After the last try the state is `message_cap`.
+       */
+      retry?: { afterMs?: number; times?: number; control?: string };
     };
     needsUser?: string;
     /**

@@ -79,7 +79,7 @@ export const openRouterProvider: ProviderSpec = {
   observe: ['aria-label'],
   // 2026-12-15, seen live: a free model's provider refuses a message sent too soon and the site writes this in the reply's row, which then
   // never finishes (English only; unconfirmed in other languages).
-  states: { messageCapText: { selector: 'div[data-dd-privacy="hidden"] span', pattern: 'rate limit exceeded', inRow: true } },
+  states: { messageCapText: { selector: 'div[data-dd-privacy="hidden"] span', pattern: 'rate limit exceeded', inRow: true, retry: { afterMs: 20_000, times: 3 } } },
   extract: 'markdown',
   // 2026-12-15, seen live: the words are drawn after the cost line shows, and a code box a moment after the words.
   settleMs: 1500,
