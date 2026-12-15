@@ -587,7 +587,7 @@ selectors, a spec can say:
   message), a dialog that needs the user, and a design of the site that is
   not supported (`unsupported`). Words are matched in English only,
   unconfirmed in other languages. A `messageCapText` notice that is a short
-  speed limit, not a quota, can say `retry: { afterMs, times, control }`: see
+  speed limit, not a quota, can say `retry: { afterMs, times, control, whileShown }`: see
   "A send again after a short speed limit" in
   [docs/providers.md](../../docs/providers.md).
 

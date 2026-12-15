@@ -11,7 +11,8 @@
  * (a result), Galamay waits (the spec's `afterMs`, doubled with each try, at
  * most `times` tries) and then types the same message again, but only when
  * the page no longer shows the notice, or the site offers its own enabled
- * retry control (`retry.control`). It never presses that control. Nothing is
+ * retry control (`retry.control`), or the spec says the notice stays in the
+ * refused message's row (`retry.whileShown`). It never presses a control. Nothing is
  * sent again when a reply came for the message, when a reply is being written,
  * when the user spoke, or when the page shows anything else that holds a
  * message back (a bot check, a sign-in). After the last try the page's state
@@ -28,7 +29,7 @@ export const RECENT_MS = 30_000;
 /** What the page's adapter gives the controller. */
 export interface CapRetryPage {
   /** The spec's rule: first wait in ms and most tries; null for a site whose limit is no short one. */
-  capRetry(): { afterMs: number; times: number } | null;
+  capRetry(): { afterMs: number; times: number; whileShown: boolean } | null;
   capSituation(): 'cap' | 'clear' | 'other';
   capRetryOffered(): boolean;
   send(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult>;
@@ -134,8 +135,9 @@ export class CapRetry {
     if (own === null || this.replied || rule === null) return this.stop();
     const seen = this.page.capSituation();
     if (seen === 'other') return this.stop();
-    if (seen === 'cap' && !this.page.capRetryOffered()) {
+    if (seen === 'cap' && !rule.whileShown && !this.page.capRetryOffered()) {
       // The notice is still there and the site offers nothing: the next try, or the end.
+      // (With `whileShown` the notice stays in the refused message's row, so it is typed again at once.)
       this.waiting = null;
       if (this.tries >= rule.times) return this.endWaiting();
       return this.begin();

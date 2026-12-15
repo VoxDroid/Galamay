@@ -278,8 +278,11 @@ export interface ProviderSpec {
        * only when the notice is gone, or when `control` (the site's own retry control) is shown and enabled; it
        * never presses that control (see `neverPress`), it only reads that the site is ready. A reply that came
        * for the first message, or a user message, ends it. After the last try the state is `message_cap`.
+       * `whileShown`: the notice stays in the row of the refused message until another message comes (DeepSeek,
+       * OpenRouter), so it would never be gone: the message is typed again at the end of each wait although the
+       * notice is still shown. Every other end condition holds as without it.
        */
-      retry?: { afterMs?: number; times?: number; control?: string };
+      retry?: { afterMs?: number; times?: number; control?: string; whileShown?: boolean };
     };
     needsUser?: string;
     /**
