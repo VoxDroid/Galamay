@@ -428,6 +428,18 @@ impl Engine {
         self.ask(|reply| Api::TodoLists { reply }).await
     }
 
+    /// The AI's running watches on files and folders (`fs.watch`), with the
+    /// chat's site and title, the newest first.
+    pub async fn watches(&self) -> Result<Vec<crate::watch::WatchInfo>, EngineError> {
+        self.ask(|reply| Api::WatchList { reply }).await
+    }
+
+    /// The user's Stop for one watch.
+    pub async fn stop_watch(&self, id: &str) -> Result<(), EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::WatchStop { id, reply }).await?
+    }
+
     /// Starts pairing (section 2): a new six-digit code valid for 120
     /// seconds and one use. Any earlier code is void: its `pairing_closed`
     /// event (cause `replaced`) comes before this code's `pairing_opened`.

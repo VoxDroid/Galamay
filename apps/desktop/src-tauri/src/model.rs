@@ -4,7 +4,7 @@
 use galamay_engine::{
     Access, Activity, ApprovalMode, Card, ChatLabel, ControlEndpoint, EngineEvent, JournalEntry,
     PairingDetails, PathStyle, PendingApproval, ProbeReport, RecoveryReport, Remember, Risk,
-    SafetySettings, TabId, TaskState, TodoList, UndoReport,
+    SafetySettings, TabId, TaskState, TodoList, UndoReport, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use serde::{Deserialize, Serialize};
@@ -227,6 +227,8 @@ pub struct Snapshot {
     pub instruction_uses: Vec<galamay_engine::ChatInstructions>,
     /// The settings for instruction files and skills, while the engine runs.
     pub workstyle_settings: Option<galamay_engine::WorkStyleSettings>,
+    /// The AI's running watches on files and folders, the newest first.
+    pub watches: Vec<WatchInfo>,
     /// The cards of the calls running now, by task, with when each started,
     /// when Galamay stops waiting and its progress: for a window that opens
     /// or reloads while calls run. Later changes come as card events.

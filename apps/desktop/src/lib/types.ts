@@ -116,6 +116,18 @@ export interface SkillInfo {
   broken: boolean;
 }
 
+/** One of the AI's watches on a file or folder (galamay-engine WatchInfo). */
+export interface WatchInfo {
+  id: string;
+  chat: ChatLabel;
+  path: string;
+  recursive: boolean;
+  entries: number;
+  waiting: number;
+  age_secs: number;
+  ends_in_secs: number;
+}
+
 export interface Effect {
   op: EffectOp;
   path?: string;
@@ -723,6 +735,8 @@ export interface Snapshot {
   instruction_uses?: ChatInstructions[];
   /** The settings for instruction files and skills, while the engine runs. */
   workstyle_settings?: WorkStyleSettings | null;
+  /** The AI's running watches on files and folders, the newest first. */
+  watches?: WatchInfo[];
   /** The cards of the calls running now, by task: what a window that opens or reloads while calls run starts from. */
   running_calls?: Record<string, Card[]>;
   /** The chats and what may run in each, while the engine runs. */

@@ -50,6 +50,9 @@ pub enum ShownWhen {
     ServersOn,
     /// Only while the user has web access switched on (the web tools).
     WebOn,
+    /// Never listed: the tool is named in another tool's line and help page
+    /// and stays callable.
+    Folded,
 }
 
 /// One tool in the registry.
@@ -130,7 +133,7 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
         .filter(|d| match d.shown_when {
             ShownWhen::Always => true,
             ShownWhen::CommandsOn => commands_on,
-            ShownWhen::ServersOn | ShownWhen::WebOn => false,
+            ShownWhen::ServersOn | ShownWhen::WebOn | ShownWhen::Folded => false,
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -145,7 +148,7 @@ pub fn shown_tools_for(commands_on: bool, servers_on: bool) -> Vec<ToolSpec> {
             ShownWhen::Always => true,
             ShownWhen::CommandsOn => commands_on,
             ShownWhen::ServersOn => servers_on,
-            ShownWhen::WebOn => false,
+            ShownWhen::WebOn | ShownWhen::Folded => false,
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -161,6 +164,7 @@ pub fn shown_tools_with(commands_on: bool, servers_on: bool, web_on: bool) -> Ve
             ShownWhen::CommandsOn => commands_on,
             ShownWhen::ServersOn => servers_on,
             ShownWhen::WebOn => web_on,
+            ShownWhen::Folded => false,
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -186,7 +190,8 @@ fn command_tool(
 
 fn make_builtin() -> Vec<ToolDef> {
     use ParamKind::{
-        Boolean, Edits, FileEdits, Number, Object, Path, Paths, String as Text, Strings, Todos,
+        Array, Boolean, Edits, FileEdits, Number, Object, Path, Paths, String as Text, Strings,
+        Todos,
     };
     use ToolKind::{Change, Control, Read, Run};
     let req = ParamSpec::required;
@@ -227,7 +232,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("tail", Number),
                 opt("hex", Boolean),
             ],
-            "Read a text file by bytes or lines, the end of it, several files, or as hex; or a PDF or image. See help.",
+            "Read a text file (bytes, lines, tail, several files, hex), a PDF or an image. See help.",
         ),
         builtin(
             "fs.find",
@@ -359,7 +364,7 @@ fn make_builtin() -> Vec<ToolDef> {
             Read,
             true,
             vec![req("path", Path)],
-            "Attach a file to your next message. See help.",
+            "Attach a file to your next message.",
         ),
         builtin(
             "fs.diff",
@@ -469,6 +474,61 @@ fn make_builtin() -> Vec<ToolDef> {
             ],
             "Replace those notes, or append. The user approves every time.",
         ),
+        builtin(
+            "fs.patch",
+            Change,
+            false,
+            vec![opt("root", Path), req("patch", Text)],
+            "Apply a unified diff to files.",
+        ),
+        builtin(
+            "notebook.read",
+            Read,
+            true,
+            vec![
+                req("path", Path),
+                opt("offset", Number),
+                opt("cell", Number),
+            ],
+            "Read a notebook as cells.",
+        ),
+        builtin(
+            "notebook.edit",
+            Change,
+            false,
+            vec![req("path", Path), req("edits", Array)],
+            "Edit notebook cells.",
+        ),
+        builtin(
+            "fs.watch",
+            Read,
+            false,
+            vec![req("path", Path), opt("recursive", Boolean)],
+            "Watch a path; fs.watch.read and fs.watch.stop use its id.",
+        ),
+        {
+            let mut d = builtin(
+                "fs.watch.read",
+                Read,
+                false,
+                vec![req("id", Text)],
+                "Changes since the last read.",
+            );
+            d.shown_when = ShownWhen::Folded;
+            d
+        },
+        {
+            let mut d = builtin(
+                "fs.watch.stop",
+                Control,
+                false,
+                vec![req("id", Text)],
+                "Stop a watch.",
+            );
+            d.undoable = false;
+            d.shown_when = ShownWhen::Folded;
+            d
+        },
         command_tool(
             "proc.run",
             Run,
@@ -549,6 +609,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 "Turn on plan mode for this chat. See help.",
             );
             d.undoable = false;
+            d.shown_when = ShownWhen::Folded;
             d
         },
         {
@@ -557,7 +618,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Control,
                 false,
                 vec![req("text", Text)],
-                "In plan mode: send your plan and wait for the user. See help.",
+                "Send your plan for approval; plan.enter() starts plan mode.",
             );
             d.undoable = false;
             d
@@ -568,7 +629,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Read,
                 true,
                 vec![opt("path", Path)],
-                "The user's instruction files, read again.",
+                "The user's instruction files.",
             );
             d.undoable = false;
             d
@@ -582,6 +643,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 "The skills the user installed.",
             );
             d.undoable = false;
+            d.shown_when = ShownWhen::Folded;
             d
         },
         {
@@ -590,7 +652,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Read,
                 true,
                 vec![req("name", Text)],
-                "One skill's instructions.",
+                "One skill's instructions; skills.list() names them.",
             );
             d.undoable = false;
             d
@@ -601,7 +663,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Read,
                 true,
                 vec![req("url", Text), opt("offset", Number)],
-                "Fetch a web page as text. See help.",
+                "Fetch a web page. See help.",
             );
             d.undoable = false;
             d.shown_when = ShownWhen::WebOn;
@@ -671,6 +733,7 @@ mod tests {
                 "git.diff",
                 "git.log",
                 "notes.read",
+                "notebook.read",
                 "proc.run",
                 "proc.restart",
                 "proc.read",
@@ -707,14 +770,18 @@ mod tests {
             .collect();
         assert_eq!(web, ["web.fetch", "http.request"]);
         // The web tools are listed only while web access is on.
-        let plain = builtin_tools().len() - commands.len() - web.len();
+        let folded = builtin_tools()
+            .iter()
+            .filter(|d| d.shown_when == ShownWhen::Folded)
+            .count();
+        let plain = builtin_tools().len() - commands.len() - web.len() - folded;
         assert_eq!(shown_tools(false).len(), plain - 1);
         assert_eq!(shown_tools_for(false, true).len(), plain);
         assert_eq!(shown_tools(true).len(), plain + commands.len() - 1);
         assert_eq!(shown_tools_for(true, true).len(), plain + commands.len());
         assert_eq!(
             shown_tools_with(true, true, true).len(),
-            builtin_tools().len()
+            builtin_tools().len() - folded
         );
         assert_eq!(
             shown_tools_with(false, false, true).len(),
@@ -733,6 +800,7 @@ mod tests {
                 "http.request",
                 "plan.enter",
                 "plan.submit",
+                "fs.watch.stop",
             ]
             .contains(&d.name());
             assert_eq!(

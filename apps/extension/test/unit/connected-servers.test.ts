@@ -271,6 +271,10 @@ describe("the engine's latest tools", () => {
     expect(allowLabel(edit)).toBe('Change files');
     expect(allowLabel({ ...edit, effects: [{ op: 'overwrite', path: 'C:/p/a.ts' }] })).toBe('Change file');
     expect(allowLabel({ ...edit, tool: 'fs.write' })).toBe('Replace file');
+    expect(allowLabel({ ...edit, tool: 'fs.patch' })).toBe('Change files');
+    expect(allowLabel({ ...edit, tool: 'notebook.edit', effects: [{ op: 'overwrite', path: 'C:/p/a.ipynb' }] })).toBe('Change file');
+    expect(toolInfo('fs.patch')).toMatchObject({ words: 'Apply a patch', known: true });
+    expect(toolInfo('fs.watch.stop')).toMatchObject({ known: true });
   });
 
   it('shows a change across files once, each file under its own heading', () => {

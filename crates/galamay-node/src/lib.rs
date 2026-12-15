@@ -38,7 +38,9 @@ mod git;
 mod hash;
 mod media;
 mod node;
+mod notebook;
 mod ops;
+mod patch;
 mod paths;
 mod pdf;
 pub use git::plain as without_verbatim;
@@ -52,6 +54,7 @@ mod text;
 mod tools;
 mod types;
 mod undo;
+pub mod watch;
 pub mod web;
 
 pub use error::NodeError;
@@ -63,8 +66,8 @@ pub use seen::{
 pub use tools::{
     CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLAN_TEXT_MAX, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS,
     PREVIEW_TEXT_CHARS, PROC_READ_LINES_MAX, ProcCall, READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS,
-    RESULT_BODY_MIN_CHARS, ReadForm, TOOLS, WAIT_MAX, WRITE_MAX, parse_proc_call, reads_only,
-    result_body_limit, with_result_limit,
+    RESULT_BODY_MIN_CHARS, ReadForm, TOOLS, WAIT_MAX, WRITE_MAX, WatchCall, parse_proc_call,
+    parse_watch_call, reads_only, result_body_limit, with_result_limit,
 };
 pub use types::{
     Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, ExternalStart, ExternalTool,

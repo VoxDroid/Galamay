@@ -56,6 +56,7 @@ mod skills;
 mod sites;
 mod taskstore;
 mod todo;
+mod watch;
 mod web;
 mod workstyle;
 
@@ -117,6 +118,10 @@ pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
 pub use web::{WEB_SETTINGS_FILE, WebSettings};
 pub use workstyle::{ChatInstructions, WORKSTYLE_SETTINGS_FILE, WorkStyleSettings};
+pub use watch::{
+    WATCH_IDLE_STOP, WATCH_LIFETIME, WATCH_PENDING_MAX, WATCH_POLL_EVERY, WATCH_READ_MAX,
+    WATCHES_PER_CHAT, WATCHES_TOTAL, WatchInfo,
+};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].

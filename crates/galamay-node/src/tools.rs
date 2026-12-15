@@ -33,6 +33,12 @@ pub const TOOLS: &[&str] = &[
     "fs.unzip",
     "notes.read",
     "notes.write",
+    "fs.patch",
+    "notebook.read",
+    "notebook.edit",
+    "fs.watch",
+    "fs.watch.read",
+    "fs.watch.stop",
     "todo.write",
     "todo.read",
     "proc.run",
@@ -399,6 +405,48 @@ pub(crate) enum ToolCall {
     Delete {
         path: String,
     },
+    /// `fs.patch`: a unified diff, already parsed. `root` is the folder its
+    /// relative paths start from.
+    Patch {
+        root: Option<String>,
+        files: Vec<crate::patch::FilePatch>,
+    },
+    /// `notebook.read`.
+    NotebookRead {
+        path: String,
+        offset: u64,
+        cell: Option<u64>,
+    },
+    /// `notebook.edit`.
+    NotebookEdit {
+        path: String,
+        edits: Vec<crate::notebook::CellEdit>,
+    },
+    /// `fs.watch`, `fs.watch.read` and `fs.watch.stop`, which the engine runs.
+    Watch(WatchCall),
+}
+
+/// A call of a watch tool (section 6, "Watching"): the engine keeps the
+/// watches, the node only checks the path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchCall {
+    /// `fs.watch`.
+    Start {
+        /// The file or folder, as given.
+        path: String,
+        /// Whether everything below a folder is watched.
+        recursive: bool,
+    },
+    /// `fs.watch.read`.
+    Read {
+        /// The watch id, such as w3.
+        id: String,
+    },
+    /// `fs.watch.stop`.
+    Stop {
+        /// The watch id.
+        id: String,
+    },
 }
 
 fn type_name(v: &Value) -> &'static str {
@@ -589,6 +637,11 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "fs.unzip" => &["path", "to"],
         "notes.read" => &["path"],
         "notes.write" => &["path", "content", "append"],
+        "fs.patch" => &["root", "patch"],
+        "notebook.read" => &["path", "offset", "cell"],
+        "notebook.edit" => &["path", "edits"],
+        "fs.watch" => &["path", "recursive"],
+        "fs.watch.read" | "fs.watch.stop" => &["id"],
         "todo.write" => &["items"],
         "todo.read" => &[],
         "plan.enter" => &[],
@@ -871,6 +924,28 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
                 append,
             }
         }
+        "fs.patch" => {
+            let text = a.string("patch")?;
+            ToolCall::Patch {
+                root: a.opt_text("root", 32_768)?,
+                files: crate::patch::parse(text)?,
+            }
+        }
+        "notebook.read" => ToolCall::NotebookRead {
+            path: a.string("path")?.to_string(),
+            offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+            cell: a.maybe_uint("cell", 0, OFFSET_MAX)?,
+        },
+        "notebook.edit" => ToolCall::NotebookEdit {
+            path: a.string("path")?.to_string(),
+            edits: crate::notebook::parse_edits(a.get("edits"))?,
+        },
+        "fs.watch" => ToolCall::Watch(WatchCall::Start {
+            path: a.string("path")?.to_string(),
+            recursive: a.opt_bool("recursive", false)?,
+        }),
+        "fs.watch.read" => ToolCall::Watch(WatchCall::Read { id: watch_id(&a)? }),
+        "fs.watch.stop" => ToolCall::Watch(WatchCall::Stop { id: watch_id(&a)? }),
         "proc.run" => ToolCall::Run(run_args(&a)?),
         "galamay.help" => ToolCall::Help {
             topic: a.opt_text("topic", 64)?,
@@ -986,6 +1061,28 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             path: a.string("path")?.to_string(),
         },
     })
+}
+
+/// The `id` of `fs.watch.read` and `fs.watch.stop`: w and a number.
+fn watch_id(a: &Args<'_>) -> Result<String, String> {
+    let id = a.text("id", 16)?;
+    let valid = id.len() >= 2 && id.starts_with('w') && id[1..].bytes().all(|b| b.is_ascii_digit());
+    if !valid {
+        return Err(format!(
+            "`{}` is not a watch id. Watch ids look like w2; fs.watch returns them.",
+            quote(&id, 16)
+        ));
+    }
+    Ok(id)
+}
+
+/// Checks the arguments of a watch tool, as the node does when it plans the
+/// call.
+pub fn parse_watch_call(tool: &str, args: &Value) -> Result<WatchCall, String> {
+    match parse_call(tool, args)? {
+        ToolCall::Watch(w) => Ok(w),
+        _ => Err(format!("{} is not a watch tool.", quote(tool, 64))),
+    }
 }
 
 /// Longest `program` of `proc.run`, in characters.

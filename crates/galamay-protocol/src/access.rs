@@ -124,6 +124,12 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("skills.read", AccessLevel::ReadOnly),
     ("web.fetch", AccessLevel::ReadOnly),
     ("http.request", AccessLevel::Full),
+    ("fs.patch", AccessLevel::ReadWrite),
+    ("notebook.read", AccessLevel::ReadOnly),
+    ("notebook.edit", AccessLevel::ReadWrite),
+    ("fs.watch", AccessLevel::ReadOnly),
+    ("fs.watch.read", AccessLevel::ReadOnly),
+    ("fs.watch.stop", AccessLevel::ReadOnly),
 ];
 
 /// The lowest level at which `tool` may run. A tool of a connected server

@@ -87,6 +87,7 @@ impl Inner {
             path: s(to),
             hash: String::new(),
             temp: s(&temp),
+            part_of: None,
         };
         let (id, step) = self.begin(task, r, summary, &rec, None)?;
         if let Err(e) = write_zip(&temp, &items) {
@@ -117,6 +118,7 @@ impl Inner {
             path: s(to),
             hash,
             temp: s(&temp),
+            part_of: None,
         };
         if let Err(e) = self.db.update(id, StepStatus::Pending, &rec, None, None) {
             remove_temp(&temp);

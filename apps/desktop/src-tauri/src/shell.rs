@@ -522,6 +522,8 @@ pub fn run() {
             commands::set_user_instructions,
             commands::open_user_instructions,
             commands::instruction_uses,
+            commands::watches,
+            commands::stop_watch,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

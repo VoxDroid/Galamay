@@ -79,6 +79,8 @@
     "allow-user-instructions",
     "allow-set-user-instructions",
     "allow-open-user-instructions",
-    "allow-instruction-uses"
+    "allow-instruction-uses",
+    "allow-watches",
+    "allow-stop-watch"
   ]
 }

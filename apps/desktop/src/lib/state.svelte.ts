@@ -48,6 +48,7 @@ import type {
   ChatInstructions,
   SkillInfo,
   WorkStyleSettings,
+  WatchInfo,
   UiEvent,
   UndoReport,
 } from './types.ts';
@@ -65,7 +66,7 @@ export type Screen =
   | 'settings'
   | 'about'
   | 'help';
-type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'uses' | 'access';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'uses' | 'access' | 'watches';
 
 export interface Notice {
   id: number;
@@ -109,6 +110,8 @@ export class AppState {
   /** The skill folders found; null until the Skills screen first loads them. */
   skills = $state<SkillInfo[] | null>(null);
   skillsError = $state<string | null>(null);
+  /** The AI's running watches on files and folders, the newest first. */
+  watches = $state<WatchInfo[]>([]);
   /** The process settings, while the engine runs. */
   processSettings = $state<ProcessSettings | null>(null);
   /** Output lines so far, by process id, from the engine's output events. */
@@ -200,6 +203,7 @@ export class AppState {
     todos: 0,
     uses: 0,
     access: 0,
+    watches: 0,
   };
   // Bookkeeping below is never rendered, so it need not be reactive.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -287,7 +291,7 @@ export class AppState {
 
   /** Loads everything again. */
   async reload(): Promise<void> {
-    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos', 'uses', 'access']);
+    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos', 'uses', 'access', 'watches']);
     this.callsSinceReload.clear();
     this.endedSinceReload.clear();
     const s = await this.backend.snapshot();
@@ -333,6 +337,7 @@ export class AppState {
       this.pendingPlans = s.pending_plans ?? [];
       this.siteSizes = s.site_sizes ?? [];
     }
+    if (g.watches === this.gen.watches) this.watches = s.watches ?? [];
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
@@ -633,6 +638,9 @@ export class AppState {
             this.chatAccess = chats;
             this.pendingPlans = plans;
           });
+          break;
+        case 'watches':
+          take(s, this.backend.watches(), (v) => (this.watches = v));
           break;
       }
     }
@@ -1016,6 +1024,15 @@ export class AppState {
     return this.guarded(`process:${id}`, async () => {
       await f();
       this.invalidate('processes');
+      await this.flush();
+    });
+  }
+
+  /** Stops one of the AI's watches, then reloads the list. */
+  stopWatch(id: string): Promise<Result> {
+    return this.guarded(`watch:${id}`, async () => {
+      await this.backend.stopWatch(id);
+      this.invalidate('watches');
       await this.flush();
     });
   }

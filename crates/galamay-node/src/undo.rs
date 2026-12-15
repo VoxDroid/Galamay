@@ -239,6 +239,7 @@ impl Inner {
                 trash,
                 is_dir,
                 fingerprint,
+                ..
             } => self.undo_delete(
                 row,
                 Path::new(path),
