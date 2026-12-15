@@ -724,7 +724,7 @@ export const EXTRA_TOOL_WORDS = {
     {
       key: 'screen',
       label: 'Screenshots',
-      help: 'Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it.',
+      help: 'Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. Screenshots work on Windows only for now; on other systems the AI is told they are not available.',
     },
   ],
 } as const;

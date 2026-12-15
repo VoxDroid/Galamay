@@ -36,9 +36,30 @@ impl Clipboard for OsClipboard {
     }
 }
 
-/// The screens and windows, by the `xcap` crate.
+/// The screens and windows, by the `xcap` crate. Only Windows builds have it.
 struct OsScreen;
 
+/// What every screen call answers where there is no capture backend.
+#[cfg(not(windows))]
+const NO_SCREEN: &str = "screen capture is not available on this system";
+
+#[cfg(not(windows))]
+impl ScreenSource for OsScreen {
+    fn screen_count(&self) -> Result<u32, String> {
+        Err(NO_SCREEN.into())
+    }
+    fn capture_screen(&self, _: u32) -> Result<RawImage, String> {
+        Err(NO_SCREEN.into())
+    }
+    fn windows(&self) -> Result<Vec<WindowChoice>, String> {
+        Err(NO_SCREEN.into())
+    }
+    fn capture_window(&self, _: u32) -> Result<RawImage, String> {
+        Err(NO_SCREEN.into())
+    }
+}
+
+#[cfg(windows)]
 fn raw(img: xcap::image::RgbaImage) -> RawImage {
     RawImage {
         width: img.width(),
@@ -47,11 +68,13 @@ fn raw(img: xcap::image::RgbaImage) -> RawImage {
     }
 }
 
+#[cfg(windows)]
 fn shown(s: &str, max: usize) -> String {
     let p = plain(s, max);
     crate::extras::escape_for_display(&p)
 }
 
+#[cfg(windows)]
 impl ScreenSource for OsScreen {
     fn screen_count(&self) -> Result<u32, String> {
         let n = xcap::Monitor::all().map_err(|e| e.to_string())?.len();
@@ -235,6 +258,21 @@ fn first_line_of(program: &Path, arg: &str) -> Option<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Without a capture backend every screen call says so plainly.
+    #[cfg(not(windows))]
+    #[test]
+    fn screen_capture_is_not_available_off_windows() {
+        let s = OsScreen;
+        for e in [
+            s.screen_count().unwrap_err(),
+            s.windows().unwrap_err(),
+            s.capture_screen(1).unwrap_err(),
+            s.capture_window(1).unwrap_err(),
+        ] {
+            assert!(e.contains("not available on this system"), "{e}");
+        }
+    }
 
     #[test]
     fn a_name_with_a_folder_or_a_dot_is_never_looked_up() {
