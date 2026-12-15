@@ -20,6 +20,7 @@ import type {
   ControlSettings,
   ControlStatus,
   ProbeReport,
+  SitesView,
   SafetySettings,
   WebSettings,
   McpConfig,
@@ -238,7 +239,7 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   process_settings: processSettings(),
   attachment_settings: { long_results_as_file: false, ai_attachments: true },
   safety_settings: { mask_secrets: true },
-  control: { enabled: false, allow_send: false, endpoint: null },
+  control: { enabled: false, allow_send: false, allow_mode_switch: true, endpoint: null },
   probes: [],
   ...over,
 });
@@ -339,6 +340,8 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     setSafetySettings: vi.fn((s: SafetySettings) => Promise.resolve(s)),
     setControlSettings: vi.fn((s: ControlSettings) => Promise.resolve<ControlStatus>({ ...s, allow_send: s.enabled && s.allow_send, endpoint: s.enabled ? ENDPOINT : null })),
     probeChat: vi.fn((tab: number) => Promise.resolve<ProbeReport | null>(probe({ tab }))),
+    sitesOverview: vi.fn((): Promise<SitesView> => Promise.resolve({ sites: [], chats: [], probes: [] })),
+    openSite: vi.fn(() => Promise.resolve()),
     emit: (e: UiEvent) => {
       if (!handler) throw new Error('not subscribed');
       handler(e);

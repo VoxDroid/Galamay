@@ -33,6 +33,11 @@ export interface Activity {
   canContinue?: boolean;
   /** `paused`: Galamay's text is still in the message box and goes out with one press. */
   sendNow?: boolean;
+  /**
+   * `held`: Galamay waits to send its last message again because the site limits how fast messages come: when it
+   * tries (ms since 1970), which try of how many. Numbers only, so the page may show it.
+   */
+  resend?: { at: number; attempt: number; of: number };
 }
 
 /** The app's activity kinds as the line knows them. */
@@ -59,6 +64,8 @@ export interface ActivityInput {
   held: boolean;
   /** The app's own activity for the task (`task_state.activity`), when it sends one. */
   engine?: TaskActivity | undefined;
+  /** The page waits to send Galamay's last message again after a short speed limit of the site. */
+  resend?: { at: number; attempt: number; of: number } | undefined;
 }
 
 /**
@@ -101,6 +108,8 @@ export function deriveActivity(i: ActivityInput): Activity | null {
     };
   }
   if (i.state !== 'running' && i.state !== 'waiting_approval') return null;
+  // The site refused the last message for a speed limit: the wait before it is typed again is what Galamay is doing.
+  if (i.resend !== undefined && i.state === 'running') return { kind: 'held', resend: i.resend };
   const running = i.cards.find((c) => c.status === 'running');
   const call = running === undefined ? {} : runningOf(running, i.runningSince);
   if (e !== undefined) {
@@ -153,6 +162,8 @@ export function pageActivity(a: Activity | null): Activity | null {
       };
     case 'paused':
       return { kind: 'paused', reason: a.sendNow === true ? NOT_SENT_WORDS : PAUSED_PAGE_WORDS };
+    case 'held':
+      return { kind: 'held', ...(a.resend !== undefined ? { resend: a.resend } : {}) };
     default:
       return { kind: a.kind };
   }
@@ -171,6 +182,7 @@ export function elapsedText(ms: number): string {
 
 /** The activity in words; `now` for the running call's seconds. */
 export function activityText(a: Activity, now: number): string {
+  if (a.resend !== undefined && a.kind === 'held') return resendText(a, now);
   if (a.text !== undefined && a.kind !== 'running' && a.kind !== 'paused') return a.text;
   switch (a.kind) {
     case 'approval':
@@ -198,8 +210,16 @@ export function activityText(a: Activity, now: number): string {
   }
 }
 
+/** The wait before Galamay sends its last message again after a speed limit of the site, with the time left. */
+function resendText(a: Activity, now: number): string {
+  const r = a.resend;
+  if (r === undefined) return '';
+  return `Waiting to send the results again, in ${elapsedText(Math.max(0, r.at - now))}: the site limits how fast messages come (try ${String(r.attempt)} of ${String(r.of)})`;
+}
+
 /** Whether the line ticks (shows seconds). */
 export function ticks(a: Activity | null): boolean {
+  if (a?.kind === 'held') return a.resend !== undefined;
   return a?.kind === 'running' && (a.since !== undefined || a.endsAt !== undefined);
 }
 
@@ -229,6 +249,16 @@ export function readActivity(x: unknown): Activity | null {
   if (typeof endsAt === 'number' && Number.isFinite(endsAt)) out.endsAt = endsAt;
   const reason = o['reason'];
   if (typeof reason === 'string' && reason.length <= REASON_CHARS) out.reason = reason;
+  const resend = o['resend'];
+  if (typeof resend === 'object' && resend !== null && kind === 'held') {
+    const r = resend as Record<string, unknown>;
+    const at = r['at'];
+    const attempt = r['attempt'];
+    const of = r['of'];
+    if (typeof at === 'number' && Number.isFinite(at) && at >= 0 && typeof attempt === 'number' && Number.isSafeInteger(attempt) && attempt >= 0 && typeof of === 'number' && Number.isSafeInteger(of) && of >= 1 && of <= 10) {
+      out.resend = { at, attempt, of };
+    }
+  }
   if (o['canContinue'] === true) out.canContinue = true;
   if (o['sendNow'] === true) out.sendNow = true;
   return out;

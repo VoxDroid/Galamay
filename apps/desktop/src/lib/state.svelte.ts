@@ -10,6 +10,7 @@ import { fingerprint } from './approval.ts';
 import { replyTooLargeText, setPathStyle } from './text.ts';
 import { modeInfo } from './modes.ts';
 import type {
+  ChatView,
   ApprovalMode,
   Access,
   CallPreview,
@@ -28,6 +29,7 @@ import type {
   ControlStatus,
   McpConfig,
   ProbeReport,
+  SitesView,
   SafetySettings,
   WebSettings,
   ServerStatus,
@@ -49,6 +51,7 @@ export type Screen =
   | 'history'
   | 'processes'
   | 'servers'
+  | 'sites'
   | 'settings'
   | 'about'
   | 'help';
@@ -105,6 +108,8 @@ export class AppState {
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
   serversError = $state<string | null>(null);
+  /** The sites the extension supports and the chat tabs it reported; null until Status or Sites first loads them. */
+  sites = $state<SitesView | null>(null);
   /** The user asked to quit while the AI's processes run, and the question is open. */
   quitAsked = $state(false);
   recovery = $state<RecoveryReport>({ steps: [] });
@@ -299,6 +304,7 @@ export class AppState {
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
     void this.loadWebSettings();
+    if (this.sites !== null) void this.loadSites();
     // A running engine whose status could not be read in this snapshot
     // would leave the window saying it is starting; ask for it again.
     if (s.engine.state === 'running' && s.status === null) this.invalidate('status');
@@ -503,6 +509,9 @@ export class AppState {
         return;
       case 'servers_changed':
         if (this.servers !== null) void this.loadServers();
+        return;
+      case 'chats_changed':
+        if (this.sites !== null) void this.loadSites();
         return;
       case 'probe_report':
         // The report is all there is to know: nothing is fetched again.
@@ -988,6 +997,31 @@ export class AppState {
     }
   }
 
+  /** Reads the sites the extension supports and the chat tabs it reported, with the newest site check of each tab. */
+  async loadSites(): Promise<void> {
+    try {
+      const view = await this.backend.sitesOverview();
+      this.sites = view;
+      this.takeProbes(view.probes);
+    } catch {
+      // Nothing to show without an engine: the screen says no browser is connected.
+      this.sites ??= { sites: [], chats: [], probes: [] };
+    }
+  }
+
+  /** Opens a new chat of a site in the user's browser. Only the site's id goes to the app; the address is the app's own. */
+  openSite(site: string): Promise<Result> {
+    return this.guarded(`open-site:${site}`, async () => {
+      await this.backend.openSite(site);
+    });
+  }
+
+  /** The chat tab as the extension last reported it, or null. */
+  chatOf(tab: number | null | undefined): ChatView | null {
+    if (tab === null || tab === undefined) return null;
+    return this.sites?.chats.find((c) => c.tab === tab && c.present) ?? null;
+  }
+
   /** Saves the whole set of tool servers; the engine checks it first. */
   saveServers(config: McpConfig): Promise<Result> {
     return this.guarded('servers', async () => {
@@ -1043,8 +1077,8 @@ export class AppState {
   setControlSettings(change: Partial<ControlSettings>): Promise<Result> {
     return this.guarded('control', async () => {
       if (!this.control) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
-      const { enabled, allow_send } = this.control;
-      this.control = await this.backend.setControlSettings({ enabled, allow_send, ...change });
+      const { enabled, allow_send, allow_mode_switch } = this.control;
+      this.control = await this.backend.setControlSettings({ enabled, allow_send, allow_mode_switch, ...change });
     });
   }
 

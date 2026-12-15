@@ -333,7 +333,7 @@ impl AppCore {
         self.slot.read().await.view()
     }
 
-    async fn engine(&self) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
+    pub(crate) async fn engine(&self) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
         let guard = self.slot.read().await;
         RwLockReadGuard::try_map(guard, |s| match s {
             Slot::Running(e) => Some(e),
@@ -1085,6 +1085,7 @@ impl AppCore {
         Ok(ControlStatus {
             enabled: s.enabled,
             allow_send: s.enabled && s.allow_send,
+            allow_mode_switch: s.allow_mode_switch,
             endpoint: engine.control_endpoint(),
         })
     }
@@ -1100,6 +1101,7 @@ impl AppCore {
         let settings = ControlSettings {
             enabled: settings.enabled,
             allow_send: settings.enabled && settings.allow_send,
+            allow_mode_switch: settings.allow_mode_switch,
         };
         self.engine().await?.set_control_settings(settings).await?;
         self.control_status().await

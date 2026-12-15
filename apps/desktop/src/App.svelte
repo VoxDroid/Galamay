@@ -14,6 +14,7 @@
   import SettingsScreen from './screens/SettingsScreen.svelte';
   import ProcessesScreen from './screens/ProcessesScreen.svelte';
   import ServersScreen from './screens/ServersScreen.svelte';
+  import SitesScreen from './screens/SitesScreen.svelte';
   import AboutScreen from './screens/AboutScreen.svelte';
   import HelpScreen from './screens/HelpScreen.svelte';
   import QuitNotice from './screens/QuitNotice.svelte';
@@ -33,6 +34,7 @@
     { id: 'history', label: 'History', key: 5 },
     { id: 'processes', label: 'Processes', key: 7 },
     { id: 'servers', label: 'Tool servers', key: null },
+    { id: 'sites', label: 'Sites', key: null },
     { id: 'settings', label: 'Settings', key: 6 },
     { id: 'help', label: 'Help', key: 8 },
     { id: 'about', label: 'About', key: 9 },
@@ -175,6 +177,8 @@
           <ProcessesScreen {app} />
         {:else if app.screen === 'servers'}
           <ServersScreen {app} />
+        {:else if app.screen === 'sites'}
+          <SitesScreen {app} />
         {:else if app.screen === 'help'}
           <HelpScreen />
         {:else if app.screen === 'about'}

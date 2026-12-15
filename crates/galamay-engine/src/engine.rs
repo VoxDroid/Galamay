@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
 use galamay_protocol::text::{FolderAccess, GrantedFolder};
-use galamay_protocol::wire::{ApprovalMode, Card, DecidedCall, PathStyle, Remember, TabId};
+use galamay_protocol::wire::{
+    ApprovalMode, Card, DecidedCall, PathStyle, Remember, SiteEntry, TabId,
+};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
 use tokio::net::TcpListener;
@@ -17,7 +19,7 @@ use crate::attach::{AttachStore, AttachmentSettings};
 use crate::callstore::CallStore;
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
-use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
+use crate::core::{Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
@@ -79,6 +81,7 @@ pub(crate) fn instructions_for(
     scopes: &[Scope],
     home: Option<&Path>,
     servers: &[galamay_protocol::text::ServerCatalogue],
+    web_on: bool,
 ) -> String {
     let folders: Vec<GrantedFolder> = scopes
         .iter()
@@ -96,7 +99,7 @@ pub(crate) fn instructions_for(
         .collect();
     let commands_on = folders.iter().any(|f| f.commands);
     galamay_protocol::text::instruction_block_with(
-        &galamay_protocol::tools::shown_tools_for(commands_on, !servers.is_empty()),
+        &galamay_protocol::tools::shown_tools_with(commands_on, !servers.is_empty(), web_on),
         &folders,
         servers,
     )
@@ -163,7 +166,12 @@ impl Engine {
         let attach_settings = AttachmentSettings::load(&dir);
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
-        let instructions = instructions_for(&scopes, ai_home.as_deref(), &mcp.catalogue());
+        let instructions = instructions_for(
+            &scopes,
+            ai_home.as_deref(),
+            &mcp.catalogue(),
+            crate::web::WebSettings::load(&dir).enabled,
+        );
 
         let (pairing, warning) = Pairing::load(&dir);
         let (task_store, task_warnings) = TaskStore::open(&dir);
@@ -239,8 +247,13 @@ impl Engine {
                     let Ok(Ok(scopes)) = scopes else {
                         continue;
                     };
-                    let instructions =
-                        instructions_for(&scopes, shared.ai_home.as_deref(), &mcp.catalogue());
+                    let web_on = shared.web.get().is_none_or(|w| w.settings().enabled);
+                    let instructions = instructions_for(
+                        &scopes,
+                        shared.ai_home.as_deref(),
+                        &mcp.catalogue(),
+                        web_on,
+                    );
                     let _ = core_tx
                         .send(CoreMsg::Api(Api::ScopesChanged {
                             instructions,
@@ -431,6 +444,7 @@ impl Engine {
             &scopes,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
+            self.web.settings().enabled,
         );
         self.core_tx
             .send(CoreMsg::Api(Api::ScopesChanged {
@@ -465,6 +479,7 @@ impl Engine {
             &after,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
+            self.web.settings().enabled,
         )
         .chars()
         .count()
@@ -620,10 +635,15 @@ impl Engine {
             self.shared.note("settings", None, None, l);
         }
         new.save(&self.dir).map_err(EngineError::Io)?;
+        let was_on = self.web.settings().enabled;
         self.web.set_settings(new.clone());
         let n = self.node.clone();
         let policy = new.policy();
         blocking(move || n.set_web_policy(policy)).await??;
+        if was_on != new.enabled {
+            // The instruction block lists the web tools only while they are on.
+            self.scopes_changed().await?;
+        }
         Ok(new)
     }
 
@@ -827,6 +847,22 @@ impl Engine {
         let journal = blocking(move || n.tasks()).await??;
         let records = self.shared.task_store().all();
         Ok(summaries(records, journal))
+    }
+
+    /// The chat tabs the extension reported and has not closed, by tab
+    /// number: site, title, state, whether the tab is in the background and
+    /// the site's mode. No message text. Changes come as
+    /// [`EngineEvent::ChatsChanged`](crate::EngineEvent).
+    pub async fn chats(&self) -> Result<Vec<ChatView>, EngineError> {
+        let list = self.ask(|reply| Api::Chats { reply }).await?;
+        Ok(list.into_iter().map(ChatView::from).collect())
+    }
+
+    /// The sites the extension listed on its session (section 3, `sites`);
+    /// empty while it is not connected. The app opens a new chat only at an
+    /// address from this list.
+    pub fn sites(&self) -> Vec<SiteEntry> {
+        self.shared.sites()
     }
 
     /// Tasks that are not ended.

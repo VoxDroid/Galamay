@@ -35,6 +35,7 @@ export const openRouterProvider: ProviderSpec = {
   matches: ['https://openrouter.ai/*'],
   origins: ['https://openrouter.ai'],
   paths: '^/chat/?$',
+  newChatUrl: 'https://openrouter.ai/chat',
   chatIdPattern: '^/chat/?\\?(?:[^#]*&)?room=(orc-\\d+-[A-Za-z0-9]+)(?:[&#]|$)',
   // 2026-12-15, seen live: the page's own name was told as the title of a chat.
   noTitle: ['AI Chat Playground - Compare AI Models Side by Side'],
@@ -79,7 +80,7 @@ export const openRouterProvider: ProviderSpec = {
   observe: ['aria-label'],
   // 2026-12-15, seen live: a free model's provider refuses a message sent too soon and the site writes this in the reply's row, which then
   // never finishes (English only; unconfirmed in other languages).
-  states: { messageCapText: { selector: 'div[data-dd-privacy="hidden"] span', pattern: 'rate limit exceeded', inRow: true } },
+  states: { messageCapText: { selector: 'div[data-dd-privacy="hidden"] span', pattern: 'rate limit exceeded', inRow: true, retry: { afterMs: 20_000, times: 3, whileShown: true } } },
   extract: 'markdown',
   // 2026-12-15, seen live: the words are drawn after the cost line shows, and a code box a moment after the words.
   settleMs: 1500,

@@ -297,6 +297,7 @@ pub(crate) fn bounded(message: EngineMessage) -> EngineMessage {
             activity: activity.map(|a| galamay_protocol::wire::Activity {
                 kind: a.kind,
                 text: clip(&a.text, galamay_protocol::wire::MAX_ACTIVITY_CHARS),
+                why: a.why,
             }),
         },
         M::Error {
@@ -513,6 +514,7 @@ mod tests {
                 activity: Some(galamay_protocol::wire::Activity {
                     kind: galamay_protocol::wire::ActivityKind::WaitingForChat,
                     text: String::new(),
+                    why: None,
                 }),
             },
             M::SendText {
@@ -904,6 +906,7 @@ mod tests {
                 activity: Some(galamay_protocol::wire::Activity {
                     kind: galamay_protocol::wire::ActivityKind::Paused,
                     text: rep(c, 1_000_000),
+                    why: None,
                 }),
             });
             assert!(state.len() <= MAX_FRAME_BYTES);

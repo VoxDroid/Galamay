@@ -9,7 +9,7 @@
 // in the browser extension (apps/extension/src/ui/lib/visible.ts); the table
 // in test/fixtures/visible-table.json holds both apps to them.
 
-import type { CallPreview, EffectOp, HistoryState, PathStyle, Risk, StepStatus } from './types.ts';
+import type { CallPreview, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
 
 const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
@@ -737,6 +737,52 @@ export const CONTROL_WORDS = {
   sendConfirm: 'Allow sending',
   turnedOff: 'The control server is off.',
   turnedOffSending: 'The control server is off. Sending messages into chats is off too.',
+} as const;
+
+/** What Settings says about letting an agent switch a site's two modes. */
+export const CONTROL_MODE_WORDS = {
+  label: 'Let agents switch Gemini between Chat and Task',
+  help: "A program using the control server can then ask a Gemini chat to switch, also when the chat already has messages. Galamay presses Gemini's own mode switch only when it is asked, and never Gemini's Allow button. With this off, only an empty new chat is switched. It changes the site's page, not anything in Galamay.",
+} as const;
+
+/** The two modes of a site that has them, as the chat's name is followed by. */
+export const SITE_MODE_WORDS: Record<SiteMode, string> = { chat: 'Chat', task: 'Task' };
+
+/**
+ * A chat tab that waits because it is in the background. One sentence, for
+ * Status, the task's page and the Sites screen, worded as the extension's
+ * own page note is.
+ */
+export const TAB_HIDDEN_WORDS = "This chat's tab is in the background. Open it so the site goes on.";
+
+/**
+ * A chat page's state in the words the page's chip uses: ready, working,
+ * needs you with the reason, and the limit reached. `needs` is the reason the
+ * site needs the user; null when it does not.
+ */
+export const CHAT_STATE_WORDS: Record<PageState, { word: string; needs: string | null }> = {
+  ready: { word: 'ready', needs: null },
+  busy: { word: 'working', needs: null },
+  signed_out: { word: 'needs you', needs: 'Signed out of the site' },
+  message_cap: { word: 'needs you', needs: "The site's message limit is reached" },
+  captcha: { word: 'needs you', needs: 'The site is checking that you are a person' },
+  needs_user: { word: 'needs you', needs: 'The site is asking something' },
+  error: { word: 'not readable', needs: 'Galamay could not read the page' },
+};
+
+/** What the Sites screen says. */
+export const SITES_WORDS = {
+  title: 'Sites',
+  lead: 'The chat sites Galamay works on, and the chats open on them now. Galamay works in the browser where the extension is installed: open a site there, or press Open to start a new chat in your default browser.',
+  noExtension: 'No browser is connected.',
+  noExtensionDetail:
+    'Galamay works in the browser where the extension is installed. Open that browser with the Galamay extension; the sites it supports are listed here once it connects.',
+  noChat: 'No chat is open on this site.',
+  open: 'Open',
+  openLabel: (name: string): string => `Open a new chat on ${name}`,
+  opens: 'Opens a new chat in your default browser. You sign in on the site yourself.',
+  lastCheck: (fine: boolean, when: string): string => `Last check ${when}: ${fine ? 'the page looks as expected.' : "the page does not look the way Galamay expects."}`,
+  noCheck: 'Not checked yet.',
 } as const;
 
 /** What the site check says about a chat's page. */

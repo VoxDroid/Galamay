@@ -6,6 +6,7 @@ use crate::text::{quote, thousands};
 
 /// Every tool, in the order the instructions list them.
 pub const TOOLS: &[&str] = &[
+    "galamay.help",
     "fs.list",
     "fs.stat",
     "fs.read",
@@ -210,6 +211,10 @@ pub(crate) enum ToolCall {
     ToolsList {
         server: String,
         offset: u64,
+    },
+    /// `galamay.help`: the long guidance for a tool or a topic.
+    Help {
+        topic: Option<String>,
     },
     List {
         path: String,
@@ -444,11 +449,47 @@ impl<'a> Args<'a> {
     }
 }
 
+/// Names a model was seen to use for the arguments of `fs.copy` and
+/// `fs.move`: each is read as the argument named first.
+const ALIASES: &[(&str, &[&str])] = &[
+    ("from", &["source", "src"]),
+    ("to", &["destination", "dst"]),
+];
+
+/// The arguments of `fs.copy` or `fs.move` with an alias (`source`, `src`,
+/// `destination`, `dst`) read as `from` or `to`. A value given under two
+/// names that differ is refused instead of choosing one: the call could
+/// otherwise copy or move to a place the AI did not mean.
+fn rename_aliases(tool: &str, map: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    let mut out = map.clone();
+    for (name, aliases) in ALIASES {
+        let mut given: Vec<(&str, &Value)> = Vec::new();
+        for key in std::iter::once(name).chain(aliases.iter()) {
+            if let Some(v) = map.get(*key).filter(|v| !v.is_null()) {
+                given.push((*key, v));
+            }
+        }
+        for alias in *aliases {
+            out.remove(*alias);
+        }
+        if let Some((first_key, first)) = given.first() {
+            if let Some((other_key, _)) = given.iter().find(|(_, v)| v != first) {
+                return Err(format!(
+                    "{tool} got `{first_key}` and `{other_key}` with different values. They name the same argument: give `{name}` once."
+                ));
+            }
+            out.insert((*name).to_string(), (*first).clone());
+        }
+    }
+    Ok(out)
+}
+
 /// Checks a tool name and its arguments. Unknown tools, unknown or missing
 /// arguments and wrong types are refused with a plain message that never
 /// echoes more than a short piece of the input.
 pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let allowed: &[&str] = match tool {
+        "galamay.help" => &["topic"],
         "fs.list" => &["path", "offset"],
         "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
         "fs.read" => &[
@@ -538,6 +579,14 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
                 type_name(other)
             ));
         }
+    };
+    let renamed;
+    let map = match map {
+        Some(m) if matches!(tool, "fs.copy" | "fs.move") => {
+            renamed = rename_aliases(tool, m)?;
+            Some(&renamed)
+        }
+        other => other,
     };
     if let Some(m) = map {
         if tool == "fs.list" && m.contains_key("page") {
@@ -762,6 +811,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             }
         }
         "proc.run" => ToolCall::Run(run_args(&a)?),
+        "galamay.help" => ToolCall::Help {
+            topic: a.opt_text("topic", 64)?,
+        },
         "tools.list" => ToolCall::ToolsList {
             server: a.string("server")?.to_string(),
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,

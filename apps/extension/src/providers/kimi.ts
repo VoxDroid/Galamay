@@ -44,6 +44,7 @@ export const kimiProvider: ProviderSpec = {
   origins: ['https://www.kimi.ai'],
   // 2026-12-15, seen live: the start page can sit under a language part, /en.
   paths: `^/(?:${LANG}/?)?(?:chat/[^/]+/?)?$`,
+  newChatUrl: 'https://www.kimi.ai/',
   chatIdPattern: `^/(?:${LANG}/)?chat/(${UUID})(?:[/?#]|$)`,
   // 2026-12-15, seen live: the site's own page name, a long marketing line that starts "Kimi AI Official Site" and changes after that.
   noTitlePattern: '^Kimi AI Official Site',
