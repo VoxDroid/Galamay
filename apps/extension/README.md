@@ -1,6 +1,6 @@
 # Galamay browser extension
 
-A Manifest V3 extension for Chrome and Edge (116 or later). It connects a
+A Manifest V3 extension for Chrome and Edge (116 or later) and, in a separate build, Firefox (128 or later; nothing has been run in a real Firefox yet, see "Firefox" below). It connects a
 chat page to the Galamay desktop app over the local link
 (`ws://127.0.0.1`, ports 47615 to 47624, `docs/protocol.md`): it passes the
 user's messages and the AI's replies to the app, types the app's results
@@ -44,6 +44,7 @@ The development build also has the mock chat the tests use.
 | `pnpm assets` | Copies the design tokens, glyphs, fonts and icons from `design/` into `src/generated` (not committed). The other scripts run it first. |
 | `pnpm build` | The production build, into `dist/production`. |
 | `pnpm build:dev` | The development build, into `dist/development`. |
+| `pnpm build:firefox` | The production build for Firefox, into `dist/firefox`. |
 | `pnpm typecheck` | TypeScript and svelte-check, failing on any warning. |
 | `pnpm lint` | ESLint, failing on any warning. |
 | `pnpm test` | The unit tests and the build tests (Vitest). The build tests make both builds in a temporary folder and check them. |
@@ -73,6 +74,38 @@ When a build is loaded, the browser's extensions page lists a line under
 'ids'; nothing will be able to connect`. It is a notice, not a fault: the
 manifest gives an empty list on purpose so that no other extension or website
 can connect to Galamay.
+
+## Firefox
+
+`pnpm build:firefox` makes `dist/firefox` from the same sources as the production build (the same sites, the same content script, the same side panel page). **Nothing of it has been run in a real Firefox**: it is built and its manifest and files are tested, nothing more. Do the manual check below before trusting it.
+
+What differs, and where it is kept: the manifest is made from the Chrome one by `buildFirefoxManifest` (`src/manifest.ts`), and every difference in what the code calls is in one small module, `src/shared/browser.ts`, tested with both shapes of the API mocked. The rest of the code uses `chrome.*`, which Firefox also has in Manifest V3, with promises.
+
+| Chrome | Firefox |
+| --- | --- |
+| `background.service_worker` | `background.scripts` (an event page, a module), with the same listeners registered at the start |
+| `side_panel`, `sidePanel` permission, one panel per tab opened by the toolbar button | `sidebar_action`: one sidebar per window that follows the active tab (the side panel page without `?tab=`, which it already supports); the toolbar button toggles it |
+| content script patterns are enough, no `host_permissions` | the same sites in `host_permissions`, which Firefox treats as optional and user-granted; the sidebar shows a note and one button, "Allow the chat sites", that asks for them from the click, and says to reload the chat page afterwards |
+| `externally_connectable: { ids: [] }` | no such key in Firefox. No web page can message a Firefox extension, and the background has no listener for messages or connections from other extensions (`onMessageExternal`, `onConnectExternal`); a test checks the source and the build for both |
+| `minimum_chrome_version` 116, `use_dynamic_url` | `browser_specific_settings.gecko`: the add-on id, `strict_min_version` 128.0 and `data_collection_permissions: none`; no `use_dynamic_url` (Firefox's `moz-extension://` address holds an id made for each install that a page cannot learn) |
+| origin `chrome-extension://<id>` | origin `moz-extension://<uuid>`, read from the extension's own address, not from `runtime.id` (that is the add-on id) |
+
+- **Oldest Firefox: 128.** Event pages that are modules (112), `storage.session` (115), `sidebarAction.toggle` (109), host permissions shown and grantable at install (127), constructable style sheets (101). 128 is the extended support release of 2024.
+- **The add-on id is a placeholder**, `galamay@example.invalid`. Set `GALAMAY_FIREFOX_ID` to the release id when building a release; the build warns while the placeholder is in use. Storage, and so the pairing, belongs to the id.
+- **The link to the app** is the same WebSocket to `127.0.0.1`, and the content security policy is the same. Firefox sends `Origin: moz-extension://<uuid>`, so the engine accepts that form too (`docs/protocol.md` section 2): a UUID of lower-case hexadecimal digits. The uuid is different on each install, so a reinstalled Firefox extension is unpaired in the app and paired again. The app pairs with one origin at a time, so Chrome and Firefox are not paired together.
+- **The event page can be stopped by Firefox** when it has been idle for a while; unlike Chrome, an open WebSocket may not keep it alive. The state is kept in `storage.session` and `storage.local` as in Chrome, and the once-a-minute alarm and the pings connect again, so the effect is a short gap, not a lost task. Not verified.
+- **Content script.** The same code. The things most likely to differ, and so to look at first when trying a site: text insertion with `execCommand` and `beforeinput` in a rich editor, attaching files with `DataTransfer`, and the chip's and the collapsed text's styles (a constructed style sheet in a shadow root, with a `<style>` element as the fallback the code already has, which a site's own content security policy can block). The status chip's font and mark come from `moz-extension://` addresses, which a site's policy can also block.
+- **The browser name** sent to the app (`client_info`) is "Firefox" with its major version.
+
+### Trying the Firefox build by hand
+
+1. `pnpm build:firefox`.
+2. In Firefox, open `about:debugging#/runtime/this-firefox`, choose "Load Temporary Add-on" and pick `dist/firefox/manifest.json`.
+3. Open the sidebar (the Galamay button in the toolbar, or View, Sidebar). It shows "Galamay is not allowed on the chat sites yet." Press "Allow the chat sites" and accept. (Or grant them in `about:addons`, Galamay, Permissions.) Reload any open chat page.
+4. Start the Galamay desktop app, choose Pairing in the sidebar and pair with the six-digit code. The app should show Firefox, and the sidebar the link as connected.
+5. Open one supported chat site, signed in, and in the sidebar choose "Use Galamay in this chat". Send one message that asks for a folder listing. Check that: the chip shows on the page, the instruction block goes in front of the message and is collapsed, the AI's request is collapsed, a result is typed into the chat, and the sidebar shows the steps and, for a change, the approval.
+6. Switch tabs: the sidebar follows the active tab. Close the sidebar and open it again: the state is the same.
+7. Take a site's permission back in `about:addons`: the sidebar lists the site again.
 
 ## Where Galamay works: every chat, only when asked, or off
 

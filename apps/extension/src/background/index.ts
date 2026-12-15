@@ -55,6 +55,7 @@ import {
 } from '../shared/app-error-words.ts';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { PATHS } from '../manifest.ts';
+import { browserApi } from '../shared/browser.ts';
 import {
   addNotice,
   applyApproval,
@@ -552,7 +553,7 @@ const link = new LinkClient(
   {
     createSocket,
     extVersion: chrome.runtime.getManifest().version,
-    origin: `chrome-extension://${chrome.runtime.id}`,
+    origin: browserApi.ownOrigin(),
     pairing: pairingStore,
     log,
   },
@@ -1142,9 +1143,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       collapse: state.settings.collapse,
       skipCard: state.settings.skipCard,
     });
-    chrome.sidePanel
-      .setOptions({ tabId: tab, path: `${PATHS.sidePanel}?tab=${tab}`, enabled: true })
-      .catch(() => undefined);
+    browserApi.enablePanelFor(tab, `${PATHS.sidePanel}?tab=${tab}`);
     announce(t);
     changed();
     return;
@@ -1534,7 +1533,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 });
 
-void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+browserApi.openPanelFromToolbar();
 void chrome.alarms.create(WAKE_ALARM, { periodInMinutes: 1 });
 void ready.then(() => {
   // Messages for the app kept from before the worker stopped.

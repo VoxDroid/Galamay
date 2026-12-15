@@ -3,7 +3,8 @@
  * has) come only from the providers of the build, so the build asks for
  * access to those chat sites and no other; a build without providers asks
  * for no host access at all. No host_permissions: content script match
- * patterns are enough to inject, and nothing else needs access to a site.
+ * patterns are enough to inject, and nothing else needs access to a site
+ * (in Chrome; the Firefox manifest, further down, lists them, as Firefox needs).
  * Web accessible resources likewise exist only when there are providers:
  * PAGE_RESOURCES (the chip's font file and the two sizes of the Galamay
  * mark), for the provider origins only.
@@ -89,4 +90,75 @@ export function warMatches(matches: readonly string[]): string[] {
     out.add(`${at[1]}/*`);
   }
   return [...out];
+}
+
+/**
+ * The add-on id in the Firefox manifest until a release. It is a placeholder
+ * on a name that can never exist (`.invalid`): replace it with the id of the
+ * add-on made for the release, with `GALAMAY_FIREFOX_ID` at build time. A
+ * Firefox build keeps the browser's own data for the extension (its storage,
+ * its pairing) under this id.
+ */
+export const FIREFOX_ID_PLACEHOLDER = 'galamay@example.invalid';
+
+/**
+ * Firefox 128 (the extended support release of 2024) is the oldest version
+ * the build is written for. What it uses: a Manifest V3 event page that is a
+ * module (112); `storage.session` (115); the sites in `host_permissions` are
+ * shown, and can be allowed, when the add-on is installed (127);
+ * constructable style sheets in a shadow root (101); `sidebarAction.toggle`
+ * (109). Nothing needs more.
+ */
+export const FIREFOX_MIN_VERSION = '128.0';
+
+/**
+ * The Firefox (Manifest V3) manifest, made from the Chrome one so the two
+ * cannot drift apart. What differs, and why:
+ * - `browser_specific_settings.gecko`: the add-on id and the oldest Firefox,
+ *   and the statement that Galamay collects no data (nothing leaves the
+ *   computer; the link goes to 127.0.0.1 only).
+ * - `background.scripts` (an event page) in place of `service_worker`.
+ * - `sidebar_action` (the side panel page, once per window) in place of
+ *   `side_panel`, and no `sidePanel` permission.
+ * - `host_permissions`: the same sites as the content script. Firefox treats
+ *   them as optional and user-granted; the side panel asks for them.
+ * - No `externally_connectable` (Firefox has no such key): no web page can
+ *   message a Firefox extension, and the background has no listener for
+ *   messages or connections from other extensions (a test checks both the
+ *   source and the build).
+ * - No `minimum_chrome_version`, and no `use_dynamic_url` on the web
+ *   accessible resources: Firefox's `moz-extension://` address already holds
+ *   an id made for each install that a page cannot learn.
+ * The CSP is the same.
+ */
+export function buildFirefoxManifest(
+  providers: readonly ProviderSpec[],
+  version: string,
+  id: string = FIREFOX_ID_PLACEHOLDER,
+): Record<string, unknown> {
+  // An id Firefox accepts: an address, or a GUID in braces.
+  if (!/^[^@\s{}]+@[^@\s{}]+$/.test(id) && !/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i.test(id)) {
+    throw new Error(`not a Firefox add-on id: ${id}`);
+  }
+  const m = buildManifest(providers, version);
+  const matches = [...new Set(providers.flatMap((p) => p.matches))];
+  delete m['minimum_chrome_version'];
+  delete m['externally_connectable'];
+  delete m['side_panel'];
+  m['browser_specific_settings'] = {
+    gecko: { id, strict_min_version: FIREFOX_MIN_VERSION, data_collection_permissions: { required: ['none'] } },
+  };
+  m['background'] = { scripts: [PATHS.background], type: 'module' };
+  m['sidebar_action'] = {
+    default_title: 'Galamay',
+    default_panel: PATHS.sidePanel,
+    default_icon: { '16': iconPath(16), '32': iconPath(32) },
+    open_at_install: true,
+  };
+  m['permissions'] = ['storage', 'alarms'];
+  if (matches.length > 0) {
+    m['host_permissions'] = matches;
+    m['web_accessible_resources'] = [{ resources: [...PAGE_RESOURCES], matches: warMatches(matches) }];
+  }
+  return m;
 }
