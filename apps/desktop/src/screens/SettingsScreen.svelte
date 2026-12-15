@@ -12,6 +12,7 @@
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
+  import InstructionFiles from './InstructionFiles.svelte';
   import { refocus } from '../lib/focus.ts';
   import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS } from '../lib/text.ts';
   import type { ProcessSettings } from '../lib/types.ts';
@@ -478,6 +479,8 @@
       </span>
     </label>
   </fieldset>
+
+  <InstructionFiles {app} />
 
   <h2 class="display d1 sub">Keyboard</h2>
   <dl class="facts keys" data-testid="settings-keys">

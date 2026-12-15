@@ -2456,6 +2456,8 @@ impl Core {
             })
             .collect();
         let ctx = ProcCtx {
+            workstyle: self.shared.workstyle.clone(),
+            mask_secrets: self.safety.mask_secrets,
             todos: self.todos.clone(),
             procs: self.procs.clone(),
             mcp: self.mcp.clone(),
@@ -2863,7 +2865,7 @@ impl Core {
         // after `welcome` (`sync_session`); nothing is sent again here.
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
         if state == AdapterState::Ready {
-            let text = self.instructions.clone();
+            let text = self.chat_instructions(tab_id);
             let notes = self.notes_section();
             let _ = self.send(EngineMessage::Instructions {
                 tab: tab_id,
@@ -2879,6 +2881,23 @@ impl Core {
         }
         self.evict_tabs();
         self.shared.emit(EngineEvent::ChatsChanged {});
+    }
+
+    /// The instruction block for the chat the tab shows: the block every
+    /// chat gets, with the user's instruction files and the list of skills
+    /// in a block of their own before its last line.
+    fn chat_instructions(&self, tab: TabId) -> String {
+        let chat = self
+            .tabs
+            .get(&tab)
+            .map(|t| t.chat.clone())
+            .unwrap_or_default();
+        self.shared.workstyle.text_for_chat(
+            &self.instructions,
+            &chat,
+            &self.label_of(tab),
+            self.safety.mask_secrets,
+        )
     }
 
     /// Which chat the tab shows, as people read it.
@@ -4195,7 +4214,7 @@ impl Core {
                     .map(|(id, _)| *id)
                     .collect();
                 for tab in tabs {
-                    let text = self.instructions.clone();
+                    let text = self.chat_instructions(tab);
                     let notes = self.notes_section();
                     let _ = self.send(EngineMessage::Instructions { tab, text, notes });
                 }
@@ -4708,7 +4727,13 @@ fn run_batch(
             });
         }
         let proc_call = match requests.as_slice() {
-            [r] if r.tool.starts_with("proc.") || r.tool.starts_with("todo.") => Some(r),
+            [r] if r.tool.starts_with("proc.")
+                || r.tool.starts_with("todo.")
+                || r.tool == "project.instructions"
+                || r.tool.starts_with("skills.") =>
+            {
+                Some(r)
+            }
             _ => None,
         };
         let server_call = match requests.as_slice() {
@@ -4841,6 +4866,10 @@ fn attach_node_files(
 /// What a batch needs to run the process tools: the table, and where the
 /// calls come from.
 pub(crate) struct ProcCtx {
+    /// The user's instruction files and skills.
+    pub(crate) workstyle: crate::workstyle::WorkStyle,
+    /// Whether values that look like secrets are masked in what is read.
+    pub(crate) mask_secrets: bool,
     pub(crate) todos: crate::todo::Todos,
     pub(crate) procs: Procs,
     pub(crate) mcp: crate::mcp::Mcp,
@@ -5204,6 +5233,30 @@ fn run_proc_call(
             None,
         ),
         ProcCall::TodoRead => done(Status::Ok, ctx.todos.read(&ctx.chat), None),
+        ProcCall::ProjectInstructions { path } => {
+            match ctx
+                .workstyle
+                .project_instructions(node, path.as_deref(), ctx.mask_secrets)
+            {
+                Ok((body, content)) => {
+                    // The text of a file is content from outside: the calls
+                    // after it are planned as tainted (section 7 item 8).
+                    if content {
+                        let _ = node.set_tainted(task);
+                    }
+                    done(Status::Ok, body, None)
+                }
+                Err(why) => done(Status::Error, why, None),
+            }
+        }
+        ProcCall::SkillsList => done(Status::Ok, ctx.workstyle.skills_list(node), None),
+        ProcCall::SkillsRead { name } => match ctx.workstyle.skills_read(node, &name) {
+            Ok(body) => {
+                let _ = node.set_tainted(task);
+                done(Status::Ok, body, None)
+            }
+            Err(why) => done(Status::Error, why, None),
+        },
         ProcCall::Stop { id } => match ctx.procs.ai_stop(&id, &ctx.chat, None) {
             Ok(body) => done(Status::Ok, body, None),
             Err(why) => done(Status::Error, why, None),

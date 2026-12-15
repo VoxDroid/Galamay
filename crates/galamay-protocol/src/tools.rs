@@ -522,6 +522,39 @@ fn make_builtin() -> Vec<ToolDef> {
             d.shown_when = ShownWhen::ServersOn;
             d
         },
+        {
+            let mut d = builtin(
+                "project.instructions",
+                Read,
+                true,
+                vec![opt("path", Path)],
+                "The user's instruction files, read again.",
+            );
+            d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "skills.list",
+                Read,
+                false,
+                vec![],
+                "The skills the user installed.",
+            );
+            d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "skills.read",
+                Read,
+                true,
+                vec![req("name", Text)],
+                "One skill's instructions.",
+            );
+            d.undoable = false;
+            d
+        },
     ]
 }
 
@@ -571,7 +604,9 @@ mod tests {
                 "notes.read",
                 "proc.run",
                 "proc.restart",
-                "proc.read"
+                "proc.read",
+                "project.instructions",
+                "skills.read"
             ]
         );
     }
@@ -606,7 +641,15 @@ mod tests {
         assert_eq!(shown_tools_for(true, true).len(), builtin_tools().len());
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
-            let never = ["git.commit", "todo.write", "todo.read"].contains(&d.name());
+            let never = [
+                "git.commit",
+                "todo.write",
+                "todo.read",
+                "project.instructions",
+                "skills.list",
+                "skills.read",
+            ]
+            .contains(&d.name());
             assert_eq!(
                 d.undoable,
                 d.shown_when != ShownWhen::CommandsOn && !never,

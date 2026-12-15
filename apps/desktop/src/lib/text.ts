@@ -764,6 +764,36 @@ export function ruleText(r: { program: string; scope: 'exact' | 'prefix' | 'any'
   }
 }
 
+/** What Settings says about instruction files, and what the status shows of them. */
+export const INSTRUCTION_WORDS = {
+  legend: 'Instruction files',
+  label: 'Give the AI my instruction files at the start of a chat',
+  help: 'A file named GALAMAY.md, AGENTS.md or .galamay/instructions.md in a folder you gave Galamay, and in the folders above it up to that folder, is read as text and given to the AI once, marked as your instructions. At most 12,000 characters go in; the rest is cut. A file can ask the AI for things, but cannot widen what Galamay allows. Includes with @ are not followed. Chats that start later use this setting.',
+  userLabel: 'Instructions for every chat',
+  userHelp: 'Kept in Galamay\'s own folder and given first, before any file of a folder. At most 12,000 characters.',
+  saved: 'The instructions were saved. New chats get them.',
+  opened: 'The file is open in Notepad. Save it there; new chats then get the change.',
+  useTitle: 'Instructions this chat was given',
+  userWide: 'Your own:',
+  cut: ', cut at the limit',
+  masked: (n: number): string => `, ${plural(n, 'secret', 'secrets')} masked`,
+  skillsListed: (n: number): string => `${plural(n, 'skill', 'skills')} listed by name.`,
+} as const;
+
+/** What the Skills screen says. */
+export const SKILL_WORDS = {
+  explain:
+    'A skill is a folder with a SKILL.md file of instructions for one kind of task. The AI is told each skill\'s name and one line, and reads the rest only when a task fits.',
+  trust:
+    'A skill is text instructions that can ask the AI to run commands. Commands still need your approval as usual, but only add skills you trust.',
+  where: 'Skills in a granted folder are found in its .galamay/skills folder.',
+  none: 'No skills yet. Put a folder with a SKILL.md file in the skills folder.',
+  userSource: 'Yours, for every chat',
+  projectSource: 'From a granted folder',
+  broken: 'Broken, not offered',
+  on: 'On',
+} as const;
+
 /** What Settings says about the control server, for developers. */
 export const CONTROL_WORDS = {
   legend: 'For developers',

@@ -216,6 +216,11 @@ pub struct Snapshot {
     pub probes: Vec<ProbeReport>,
     /// The AI's task list of each chat, the one written last first.
     pub todo_lists: Vec<TodoList>,
+    /// What each chat was given at its start from the user's instruction
+    /// files and skills, the newest chat first.
+    pub instruction_uses: Vec<galamay_engine::ChatInstructions>,
+    /// The settings for instruction files and skills, while the engine runs.
+    pub workstyle_settings: Option<galamay_engine::WorkStyleSettings>,
     /// The cards of the calls running now, by task, with when each started,
     /// when Galamay stops waiting and its progress: for a window that opens
     /// or reloads while calls run. Later changes come as card events.

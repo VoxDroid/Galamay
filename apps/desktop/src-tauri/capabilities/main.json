@@ -63,6 +63,14 @@
     "allow-command-rules",
     "allow-add-command-rule",
     "allow-remove-command-rule",
-    "allow-allow-command-always"
+    "allow-allow-command-always",
+    "allow-set-workstyle-settings",
+    "allow-skills",
+    "allow-open-skills-folder",
+    "allow-open-skill-folder",
+    "allow-user-instructions",
+    "allow-set-user-instructions",
+    "allow-open-user-instructions",
+    "allow-instruction-uses"
   ]
 }

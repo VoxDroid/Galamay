@@ -16,7 +16,8 @@ use galamay_desktop::store::{CloseWindow, OLD_TASKS_FILE};
 use galamay_engine::{
     Access, ApprovalMode, CONTROL_FILE, CONTROL_SETTINGS_FILE, CallPreview, ControlSettings,
     EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle, Remember, Risk, SAFETY_SETTINGS_FILE,
-    SafetySettings, StepStatus, TASKS_FILE, TaskState,
+    SafetySettings, StepStatus, TASKS_FILE, TaskState, USER_FILE_MAX_CHARS,
+    WORKSTYLE_SETTINGS_FILE, WorkStyleSettings,
 };
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -1704,6 +1705,114 @@ async fn the_auto_allow_list_is_set_in_the_app_shown_in_the_snapshot_and_kept() 
         .await
         .unwrap_err();
     assert!(matches!(e, AppError::Invalid(_)), "{e:?}");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instruction_files_are_on_by_default_and_what_a_chat_was_given_is_listed() {
+    let mut env = Env::new().await;
+    std::fs::write(env.path("GALAMAY.md"), "Run the tests first.").unwrap();
+    env.grant(Access::ReadWrite).await;
+    let on = WorkStyleSettings {
+        project_instructions: true,
+        disabled_skills: vec![],
+    };
+    assert_eq!(env.core.workstyle_settings().await.unwrap(), on);
+    assert_eq!(env.core.snapshot().await.workstyle_settings, Some(on));
+    assert_eq!(env.core.user_instructions().await.unwrap(), "");
+
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    let uses = env.core.instruction_uses().await.unwrap();
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0].chat.chat, "chat1");
+    assert_eq!(uses[0].files.len(), 1);
+    assert!(uses[0].files[0].path.ends_with("/GALAMAY.md"));
+    assert_eq!(env.core.snapshot().await.instruction_uses, uses);
+
+    // The user-wide file: kept by the engine, at most 12,000 characters.
+    env.core.set_user_instructions("Be brief.").await.unwrap();
+    assert_eq!(env.core.user_instructions().await.unwrap(), "Be brief.");
+    let file = env.core.user_instructions_file().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Be brief.");
+    assert!(matches!(
+        env.core
+            .set_user_instructions(&"x".repeat(USER_FILE_MAX_CHARS + 1))
+            .await,
+        Err(AppError::Invalid(_))
+    ));
+    assert_eq!(env.core.user_instructions().await.unwrap(), "Be brief.");
+
+    // Off is kept by the engine across a restart.
+    let off = WorkStyleSettings {
+        project_instructions: false,
+        disabled_skills: vec!["b".into(), "a".into()],
+    };
+    let kept = env.core.set_workstyle_settings(off).await.unwrap();
+    assert!(!kept.project_instructions);
+    assert_eq!(kept.disabled_skills, ["a", "b"]);
+    let saved = std::fs::read_to_string(env.data.path().join(WORKSTYLE_SETTINGS_FILE)).unwrap();
+    assert!(saved.contains("\"project_instructions\": false"), "{saved}");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skills_are_listed_and_only_a_listed_folder_can_be_opened() {
+    let env = Env::new().await;
+    let dir = env.data.path().join("skills").join("review");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: review\ndescription: How to review.\n---\nCheck the tests.\n",
+    )
+    .unwrap();
+    let broken = env.data.path().join("skills").join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("SKILL.md"), "no front matter").unwrap();
+
+    let skills = env.core.skills().await.unwrap();
+    assert_eq!(skills.len(), 2);
+    let good = skills.iter().find(|s| s.name == "review").unwrap();
+    assert!(good.enabled && !good.broken && good.problem.is_none());
+    assert_eq!(good.description, "How to review.");
+    let bad = skills.iter().find(|s| s.name == "broken").unwrap();
+    assert!(bad.broken && bad.problem.is_some());
+
+    assert!(env.core.skills_folder().await.unwrap().ends_with("skills"));
+    let folder = env.core.skill_folder(&good.folder).await.unwrap();
+    assert!(folder.ends_with("review"));
+    for bad in [
+        fwd(env.data.path()),
+        fwd(env.root.path()),
+        format!("{}/skills/..", fwd(env.data.path())),
+        String::new(),
+        "x".repeat(40_000),
+    ] {
+        assert!(env.core.skill_folder(&bad).await.is_err(), "{bad}");
+    }
+
+    // Switching one off is a setting the engine keeps and reports.
+    let set = env
+        .core
+        .set_workstyle_settings(WorkStyleSettings {
+            project_instructions: true,
+            disabled_skills: vec!["review".into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(set.disabled_skills, ["review"]);
+    let again = env.core.skills().await.unwrap();
+    assert!(!again.iter().find(|s| s.name == "review").unwrap().enabled);
+    // A list too long, or a name too long, is refused before the engine.
+    assert!(matches!(
+        env.core
+            .set_workstyle_settings(WorkStyleSettings {
+                project_instructions: true,
+                disabled_skills: vec!["x".repeat(65)],
+            })
+            .await,
+        Err(AppError::Invalid(_))
+    ));
     env.stop().await;
 }
 

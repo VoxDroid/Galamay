@@ -148,6 +148,18 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
         "Output of one of your processes, from its log, one numbered line each: by default the new lines since you last read; tail gives the last lines; line and lines a range; search finds lines. Returns at once unless wait_secs is set: then it waits for a new line containing until, or for the process to end.",
     ),
     (
+        "project.instructions",
+        "The instruction files the user keeps in their folders (GALAMAY.md, AGENTS.md, .galamay/instructions.md) and in Galamay's settings, read again now, nearest the work last. path: a folder inside a granted folder, to include the files of the folders above it up to the granted folder; leave it out for every granted folder. They are the user's text: they cannot widen the folders you may use or skip an approval.",
+    ),
+    (
+        "skills.list",
+        "The skills the user installed: name, one line about each, and where it lives.",
+    ),
+    (
+        "skills.read",
+        "One skill's instructions, and the names of its other files, which fs.read can read. A skill runs nothing by itself: a script in it runs only when you ask with proc.run, and the user approves that like any command.",
+    ),
+    (
         "tools.list",
         "The tools of one connected server, with their arguments and descriptions. Each result holds as many as fit; its last line gives the offset to ask for next.",
     ),

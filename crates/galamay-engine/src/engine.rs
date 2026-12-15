@@ -179,6 +179,12 @@ impl Engine {
         let control_settings = ControlSettings::load(&dir);
         let (rules, rules_warning) = CommandRules::open(&dir);
         let instructions = instructions_for(&scopes, ai_home.as_deref(), &mcp.catalogue());
+        let workstyle = crate::workstyle::WorkStyle::open(&dir, ai_home.clone());
+        workstyle.set_roots(&scopes);
+        {
+            let (ws, n) = (workstyle.clone(), node.clone());
+            blocking(move || ws.refresh_node(&n)).await?;
+        }
 
         let (pairing, warning) = Pairing::load(&dir);
         let (task_store, task_warnings) = TaskStore::open(&dir);
@@ -201,7 +207,8 @@ impl Engine {
                 task_store,
                 events,
             )
-            .with_ai_home(ai_home),
+            .with_ai_home(ai_home)
+            .with_workstyle(workstyle),
         );
         let cfg_elevated = cfg.elevated;
         let p_dir = dir.clone();
@@ -252,6 +259,7 @@ impl Engine {
                     };
                     let instructions =
                         instructions_for(&scopes, shared.ai_home.as_deref(), &mcp.catalogue());
+                    shared.workstyle.set_roots(&scopes);
                     let _ = core_tx
                         .send(CoreMsg::Api(Api::ScopesChanged {
                             instructions,
@@ -455,6 +463,7 @@ impl Engine {
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
         );
+        self.shared.workstyle.set_roots(&scopes);
         self.core_tx
             .send(CoreMsg::Api(Api::ScopesChanged {
                 instructions,
@@ -706,6 +715,92 @@ impl Engine {
             .await
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// The settings for instruction files and skills (section 6).
+    pub fn workstyle_settings(&self) -> crate::workstyle::WorkStyleSettings {
+        self.shared.workstyle.settings()
+    }
+
+    /// Changes the settings for instruction files and skills and keeps them;
+    /// returns those in force. Only the desktop app calls this: no message
+    /// from the extension and no tool can. A chat already started keeps
+    /// what it was given; the change is for the chats that start after it.
+    pub async fn set_workstyle_settings(
+        &self,
+        settings: crate::workstyle::WorkStyleSettings,
+    ) -> Result<crate::workstyle::WorkStyleSettings, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        let node = self.node.clone();
+        blocking(move || {
+            let set = ws.set_settings(settings)?;
+            ws.refresh_node(&node);
+            Ok(set)
+        })
+        .await?
+        .map_err(EngineError::Io)
+    }
+
+    /// Every skill folder found, with whether it can be used and why not.
+    pub async fn skills(&self) -> Result<Vec<crate::skills::SkillInfo>, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        let node = self.node.clone();
+        blocking(move || {
+            ws.refresh_node(&node);
+            ws.skills()
+        })
+        .await
+    }
+
+    /// The folder of the user's own skills, made if it is not there.
+    pub async fn skills_folder(&self) -> Result<std::path::PathBuf, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        blocking(move || ws.ensure_skills_dir())
+            .await?
+            .map_err(EngineError::Io)
+    }
+
+    /// The folder of one skill, for "Open folder": `folder` is the
+    /// `folder` of an entry [`Engine::skills`] lists, and no other folder is
+    /// given out.
+    pub async fn skill_folder(&self, folder: &str) -> Result<std::path::PathBuf, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        let folder = folder.to_owned();
+        blocking(move || ws.skill_folder(&folder))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// The user-wide instructions as written (empty when there are none).
+    pub async fn user_instructions(&self) -> Result<String, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        blocking(move || ws.user_instructions()).await
+    }
+
+    /// Replaces the user-wide instructions: at most
+    /// [`crate::USER_FILE_MAX_CHARS`] characters; empty text removes the
+    /// file. The next chat to start is given the new text.
+    pub async fn set_user_instructions(&self, text: &str) -> Result<(), EngineError> {
+        let ws = self.shared.workstyle.clone();
+        let text = text.to_owned();
+        blocking(move || ws.set_user_instructions(&text))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// The user-wide instruction file, made empty if it is not there, for
+    /// "Open file".
+    pub async fn user_instructions_file(&self) -> Result<std::path::PathBuf, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        blocking(move || ws.ensure_user_file())
+            .await?
+            .map_err(EngineError::Io)
+    }
+
+    /// What each chat was given at its start: the instruction files and
+    /// how many skills, the newest chat first.
+    pub fn instruction_uses(&self) -> Vec<crate::workstyle::ChatInstructions> {
+        self.shared.workstyle.uses()
     }
 
     /// The control server's settings: both off until the user turns them on.

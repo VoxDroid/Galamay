@@ -11,6 +11,7 @@ use galamay_engine::{
     McpConfig, OutputPage, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RuleDraft,
     SafetySettings, ScopeRemoval, ServerStatus, TodoList,
 };
+use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _, State};
@@ -475,6 +476,60 @@ pub async fn set_control_settings(
     settings: ControlSettings,
 ) -> Result<ControlStatus, AppError> {
     core.set_control_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_workstyle_settings(
+    core: Core<'_>,
+    settings: WorkStyleSettings,
+) -> Result<WorkStyleSettings, AppError> {
+    core.set_workstyle_settings(settings).await
+}
+
+/// Every skill folder found, with whether it can be used and why not.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn skills(core: Core<'_>) -> Result<Vec<SkillInfo>, AppError> {
+    core.skills().await
+}
+
+/// Opens the folder of the user's own skills in Explorer, making it first.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_skills_folder(core: Core<'_>) -> Result<(), AppError> {
+    let folder = core.skills_folder().await?;
+    shell::open_folder(&folder)
+}
+
+/// Opens the folder of one listed skill in Explorer.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_skill_folder(core: Core<'_>, folder: String) -> Result<(), AppError> {
+    let folder = core.skill_folder(&folder).await?;
+    shell::open_folder(&folder)
+}
+
+/// The user-wide instructions as written.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn user_instructions(core: Core<'_>) -> Result<String, AppError> {
+    core.user_instructions().await
+}
+
+/// Replaces the user-wide instructions; empty text removes the file.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_user_instructions(core: Core<'_>, text: String) -> Result<(), AppError> {
+    core.set_user_instructions(&text).await
+}
+
+/// Opens the user-wide instruction file in Notepad, making it first.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_user_instructions(core: Core<'_>) -> Result<(), AppError> {
+    let file = core.user_instructions_file().await?;
+    shell::open_text_file(&file)
+}
+
+/// What each chat was given at its start from the instruction files and
+/// skills.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn instruction_uses(core: Core<'_>) -> Result<Vec<ChatInstructions>, AppError> {
+    core.instruction_uses().await
 }
 
 #[tauri::command(rename_all = "snake_case")]

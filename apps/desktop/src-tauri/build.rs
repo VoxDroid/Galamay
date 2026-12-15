@@ -62,6 +62,14 @@ fn main() {
         "add_command_rule",
         "remove_command_rule",
         "allow_command_always",
+        "set_workstyle_settings",
+        "skills",
+        "open_skills_folder",
+        "open_skill_folder",
+        "user_instructions",
+        "set_user_instructions",
+        "open_user_instructions",
+        "instruction_uses",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)) {
         // Build scripts report failure by panicking; there is no other channel.

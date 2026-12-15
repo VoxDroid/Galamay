@@ -29,6 +29,9 @@ import type {
   PairingView,
   PendingApproval,
   TodoList,
+  ChatInstructions,
+  SkillInfo,
+  WorkStyleSettings,
   ScopeView,
   Snapshot,
   StatusView,
@@ -107,6 +110,22 @@ export interface Backend {
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
   probeChat(tab: number): Promise<ProbeReport | null>;
+  /** Sets the instruction files and skills settings; returns those in force. */
+  setWorkstyleSettings(settings: WorkStyleSettings): Promise<WorkStyleSettings>;
+  /** Every skill folder found, with whether it can be used and why not. */
+  skills(): Promise<SkillInfo[]>;
+  /** Opens the folder of the user's own skills in Explorer. */
+  openSkillsFolder(): Promise<void>;
+  /** Opens the folder of one listed skill in Explorer. */
+  openSkillFolder(folder: string): Promise<void>;
+  /** The user-wide instructions as written. */
+  userInstructions(): Promise<string>;
+  /** Replaces the user-wide instructions; empty text removes the file. */
+  setUserInstructions(text: string): Promise<void>;
+  /** Opens the user-wide instruction file in Notepad. */
+  openUserInstructions(): Promise<void>;
+  /** What each chat was given at its start from instruction files and skills. */
+  instructionUses(): Promise<ChatInstructions[]>;
   /** The sites the extension supports and the chat tabs it reported. */
   sitesOverview(): Promise<SitesView>;
   /** Opens a new chat of a site in the default browser. Only the site's id is sent: the address is looked up and checked on the other side. */
@@ -218,6 +237,14 @@ export const tauriBackend: Backend = {
   setSafetySettings: (settings) => call('set_safety_settings', { settings }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
   probeChat: (tab) => call('probe_chat', { tab }),
+  setWorkstyleSettings: (settings) => call('set_workstyle_settings', { settings }),
+  skills: () => call('skills'),
+  openSkillsFolder: () => call('open_skills_folder'),
+  openSkillFolder: (folder) => call('open_skill_folder', { folder }),
+  userInstructions: () => call('user_instructions'),
+  setUserInstructions: (text) => call('set_user_instructions', { text }),
+  openUserInstructions: () => call('open_user_instructions'),
+  instructionUses: () => call('instruction_uses'),
   sitesOverview: () => call('sites_overview'),
   openSite: (site) => call('open_site', { site }),
   commandRules: () => call('command_rules'),

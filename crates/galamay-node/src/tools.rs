@@ -42,6 +42,9 @@ pub const TOOLS: &[&str] = &[
     "proc.list",
     "proc.ports",
     "tools.list",
+    "project.instructions",
+    "skills.list",
+    "skills.read",
 ];
 
 /// Largest arguments of a call to a connected server's tool, as JSON.
@@ -567,6 +570,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "proc.list" => &[],
         "proc.ports" => &["stop"],
         "tools.list" => &["server", "offset"],
+        "project.instructions" => &["path"],
+        "skills.list" => &[],
+        "skills.read" => &["name"],
         _ => {
             return Err(format!(
                 "There is no tool named `{}`. The tools are: {}.",
@@ -833,6 +839,13 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             items: parse_todos(a.get("items"))?,
         }),
         "todo.read" => ToolCall::Proc(ProcCall::TodoRead),
+        "project.instructions" => ToolCall::Proc(ProcCall::ProjectInstructions {
+            path: a.opt_text("path", 32_768)?,
+        }),
+        "skills.list" => ToolCall::Proc(ProcCall::SkillsList),
+        "skills.read" => ToolCall::Proc(ProcCall::SkillsRead {
+            name: a.text("name", SKILL_NAME_MAX)?,
+        }),
         "fs.diff" => ToolCall::Diff {
             path: a.string("path")?.to_string(),
             other: a.opt_text("other", 32_768)?,
@@ -1022,6 +1035,19 @@ pub enum ProcCall {
     },
     /// `todo.read`.
     TodoRead,
+    /// `project.instructions`: the instruction files of a folder inside a
+    /// granted folder, or of every granted folder.
+    ProjectInstructions {
+        /// The folder, as the AI wrote it.
+        path: Option<String>,
+    },
+    /// `skills.list`.
+    SkillsList,
+    /// `skills.read`.
+    SkillsRead {
+        /// The skill's name.
+        name: String,
+    },
 }
 
 /// A call of a git tool (section 6, "Git").
@@ -1054,6 +1080,9 @@ pub const COMMIT_PATHS_MAX: usize = 100;
 pub const TODO_ITEMS_MAX: usize = 50;
 /// Longest text of one `todo.write` item, in characters.
 pub const TODO_TEXT_MAX: usize = 300;
+/// Longest skill name `skills.read` accepts, in characters (a longer one
+/// names no skill).
+pub const SKILL_NAME_MAX: usize = 64;
 
 /// `before` of `fs.diff` and `fs.restore`: `first` (the default) or `last`.
 fn parse_before(a: &Args<'_>) -> Result<bool, String> {
