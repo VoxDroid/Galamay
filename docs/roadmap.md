@@ -72,11 +72,11 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Auto mode allow-list by program and arguments | next |
-| Restart a process | next |
+| Auto mode allow-list by program and arguments | done |
+| Restart a process | done |
 | Time left shown for a foreground command | done |
-| Command risk classes: safe, caution, dangerous | next |
-| List and stop by port | next |
+| Command risk classes: safe, caution, dangerous | done |
+| List and stop by port | done |
 | Input typed into a running process | later |
 | Terminal sessions that keep their state | later |
 | Shell choice | later |
