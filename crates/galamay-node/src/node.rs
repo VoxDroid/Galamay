@@ -118,6 +118,11 @@ pub(crate) struct Inner {
     pub external: Vec<crate::types::ExternalTool>,
     /// Server calls journaled in the current `execute`, for the engine.
     pub external_starts: Vec<crate::types::ExternalStart>,
+    /// Files the call now running brings for the chat.
+    pub cur_files: RefCell<Vec<crate::types::OutFile>>,
+    /// Files brought by finished calls, by call id, until the engine takes
+    /// them ([`Node::take_files`]).
+    pub out_files: Vec<(String, Vec<crate::types::OutFile>)>,
 }
 
 /// What `plan` showed for one call (section 7 item 12).
@@ -292,6 +297,8 @@ impl Node {
             run_starts: Vec::new(),
             external: Vec::new(),
             external_starts: Vec::new(),
+            cur_files: RefCell::new(Vec::new()),
+            out_files: Vec::new(),
             elevated: true,
         };
         inner.load_scopes()?;
@@ -604,6 +611,42 @@ impl Node {
             .pop()
             .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
         Ok((o, start))
+    }
+
+    /// The notes kept for each granted folder that has any, with the
+    /// folder's path as shown: for the start of a new chat (section 6,
+    /// "Folder notes"). Each text is cut at the most notes may hold. A
+    /// notes file that cannot be read is left out.
+    pub fn folder_notes(&self) -> Vec<(String, String)> {
+        let Ok(inner) = self.lock() else {
+            return Vec::new();
+        };
+        inner
+            .scopes
+            .iter()
+            .filter_map(|s| {
+                let bytes = fs::read(inner.notes_file(&s.root)).ok()?;
+                let text: String = String::from_utf8_lossy(&bytes)
+                    .chars()
+                    .take(crate::tools::NOTES_MAX)
+                    .collect();
+                (!text.trim().is_empty()).then(|| (display(&s.root), text))
+            })
+            .collect()
+    }
+
+    /// The files the finished call `call_id` brought for the chat, once: the
+    /// image an `fs.read` read, or the file an `fs.attach` named. The node
+    /// only reads them; whether they are attached is the engine's to decide.
+    /// At most 16 calls' files are kept; the oldest go first.
+    pub fn take_files(&self, call_id: &str) -> Vec<crate::types::OutFile> {
+        let Ok(mut inner) = self.lock() else {
+            return Vec::new();
+        };
+        match inner.out_files.iter().position(|(c, _)| c == call_id) {
+            Some(i) => inner.out_files.remove(i).1,
+            None => Vec::new(),
+        }
     }
 
     /// Records how a server call ended: `ok`, or failed with `note`.

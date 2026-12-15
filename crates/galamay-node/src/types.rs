@@ -669,6 +669,23 @@ pub struct ExternalStart {
     pub arguments: serde_json::Value,
 }
 
+/// A file a call brought for the chat: the image `fs.read` read, or the file
+/// `fs.attach` named. The engine attaches it to the next message, if the user
+/// lets the AI attach files and the site can take it. See
+/// [`crate::Node::take_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutFile {
+    /// A name without extension, such as `photo`.
+    pub stem: String,
+    /// The extension to give the attached file, without the dot, when it
+    /// differs from the one the media type has.
+    pub ext: Option<String>,
+    /// The media type, such as `image/png`.
+    pub mime: String,
+    /// The bytes.
+    pub bytes: Vec<u8>,
+}
+
 /// A command the node approved and journaled, for the engine to start
 /// (section 6, "Commands"). Paths are real locations.
 #[derive(Debug, Clone, PartialEq, Eq)]

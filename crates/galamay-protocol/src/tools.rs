@@ -202,7 +202,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("tail", Number),
                 opt("hex", Boolean),
             ],
-            "Reads part of a text file as UTF-8. By bytes: from byte offset (default 0), at most max_bytes (default and most 6000); the result gives the file's total size, the byte range returned and, if more remains, the offset to ask for next. By lines: from line (counted from 1), at most lines lines (default 400, at most 2000); each line is shown as its number, | and a space, then the line, and those numbers are not part of the file. tail: the last tail lines (at most 2000), numbered the same way. paths (2 to 5 files, instead of path): the start of each, sharing max_bytes. hex: true shows bytes of any file as hex and text, from offset, at most max_bytes (default 512, at most 1024). A file that is not valid UTF-8 returns its metadata and an error, except with hex.",
+            "Reads part of a text file as UTF-8. By bytes: from byte offset (default 0), at most max_bytes (default and most 6000); the result gives the file's total size, the byte range returned and, if more remains, the offset to ask for next. By lines: from line (counted from 1), at most lines lines (default 400, at most 2000); each line is shown as its number, | and a space, then the line, and those numbers are not part of the file. tail: the last tail lines (at most 2000), numbered the same way. paths (2 to 5 files, instead of path): the start of each, sharing max_bytes. hex: true shows bytes of any file as hex and text, from offset, at most max_bytes (default 512, at most 1024). A file that is not valid UTF-8 returns its metadata and an error, except with hex. An image (told by its content) is described and attached to the chat; a PDF returns its text by page, in parts by offset.",
         ),
         builtin(
             "fs.find",
@@ -328,6 +328,13 @@ fn make_builtin() -> Vec<ToolDef> {
             false,
             vec![req("path", Path), opt("algorithm", Text)],
             "The checksum of a file: sha256 (default) or sha512, in hex, with its size.",
+        ),
+        builtin(
+            "fs.attach",
+            Read,
+            true,
+            vec![req("path", Path)],
+            "Attaches one file (at most 10 MiB) to your next message in the chat, for the site to upload with it. The user approves it as a read; at most 4 files go with one message.",
         ),
         builtin(
             "fs.diff",
@@ -542,6 +549,7 @@ mod tests {
             [
                 "fs.read",
                 "fs.search",
+                "fs.attach",
                 "fs.diff",
                 "git.diff",
                 "git.log",

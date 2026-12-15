@@ -1282,6 +1282,7 @@ name = "galamay-node"
 version = "0.1.0"
 dependencies = [
  "file-id",
+ "flate2",
  "galamay-protocol",
  "proptest",
  "regex",

@@ -35,9 +35,11 @@ mod error;
 mod find;
 mod git;
 mod hash;
+mod media;
 mod node;
 mod ops;
 mod paths;
+mod pdf;
 pub use git::plain as without_verbatim;
 pub use paths::{home_as_tilde, result_body_for_ai, shown_path};
 mod policy;
@@ -62,9 +64,9 @@ pub use tools::{
 };
 pub use types::{
     Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, ExternalStart, ExternalTool,
-    FolderContents, JournalEntry, Kind, OpenRun, Outcome, Planned, RecoveredStep, RecoveryReport,
-    Remember, RemovalChange, Request, RunEnd, RunStart, Scope, ScopeRemoval, Status, StepStatus,
-    TaskInfo, UndoFailure, UndoReport, Verdict,
+    FolderContents, JournalEntry, Kind, OpenRun, OutFile, Outcome, Planned, RecoveredStep,
+    RecoveryReport, Remember, RemovalChange, Request, RunEnd, RunStart, Scope, ScopeRemoval,
+    Status, StepStatus, TaskInfo, UndoFailure, UndoReport, Verdict,
 };
 
 /// Prefix of the temporary names Galamay creates next to user files while it
