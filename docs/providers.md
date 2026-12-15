@@ -13,16 +13,16 @@ known not to work, and how to check a site by hand.
 
 | Site | Address | Chat pages | Level of testing | Attaching files |
 | --- | --- | --- | --- | --- |
-| Google AI Studio | `https://aistudio.google.com` | `/prompts/...`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand on 2026-12-09; failed when run live that day, fixed since, not run live again | Generic (not yet confirmed live) |
-| Gemini | `https://gemini.google.com` | `/app`, `/app/<id>`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 | Generic (not yet confirmed live) |
+| Google AI Studio | `https://aistudio.google.com` | `/prompts/...`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand on 2026-12-09; failed when run live that day, fixed since; the long live test passed on 2026-12-15 | Generic (not yet confirmed live) |
+| Gemini | `https://gemini.google.com` | `/app`, `/app/<id>`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand and run live on 2026-12-09; the long live test passed on 2026-12-15 | Generic (not yet confirmed live) |
 | ChatGPT | `https://chatgpt.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 | Generic (not yet confirmed live) |
 | Grok | `https://grok.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 | Generic (not yet confirmed live) |
-| claude.ai | `https://claude.ai` | `/new`, `/chat/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 | Recorded (paste; not yet confirmed live), then generic |
-| DeepSeek | `https://chat.deepseek.com` | `/`, `/a/chat/s/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Generic (not yet confirmed live) |
-| Mistral Le Chat | `https://chat.mistral.ai` | `/work`, `/work/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Generic (not yet confirmed live) |
-| Kimi | `https://www.kimi.ai` | `/`, `/chat/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Generic (not yet confirmed live) |
-| OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Recorded (paste; not yet confirmed live), then generic |
-| T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
+| claude.ai | `https://claude.ai` | `/new`, `/chat/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09; the long live test passed on 2026-12-15 | Recorded (paste; not yet confirmed live), then generic |
+| DeepSeek | `https://chat.deepseek.com` | `/`, `/a/chat/s/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
+| Mistral Le Chat | `https://chat.mistral.ai` | `/work`, `/work/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
+| Kimi | `https://www.kimi.ai` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
+| OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Recorded (paste; not yet confirmed live), then generic |
+| T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; the long live test passed on 2026-12-15 | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
 
 **New-chat addresses.** Each site's spec names one address that starts a new
 chat, `newChatUrl`, taken only from the paths in the table above. The
@@ -67,8 +67,8 @@ was at capacity and gave no reply). Not recorded: Microsoft Copilot.
   claude.ai it worked. On AI Studio it did not: the user's message was never
   recognised as sent (see the AI Studio section), so the instruction block
   went in front of every message and no reply was passed on. That is fixed
-  and covered by tests built from what the live page did, but AI Studio has
-  not been run live again since.
+  and covered by tests built from what the live page did, and the long live
+  test of 2026-12-15 passed on AI Studio too.
 - **Fixtures.** Pages under `apps/extension/test/fixtures/providers/<site>/`
   rebuilt from that structure, with every private detail removed and every
   id made up. Unit tests (jsdom) read them: the exact text of each code block
@@ -340,7 +340,7 @@ Known limits:
 ## DeepSeek
 
 Observed by hand on 2026-12-09 in one new chat with six messages, on the
-free default model. Galamay has **not been run live** on DeepSeek.
+free default model. What was seen live is marked below.
 
 **Terms and data.** Read DeepSeek's terms of use and privacy policy before
 using Galamay there. Everything Galamay types into the chat (the
@@ -390,7 +390,7 @@ Known limits:
 Observed by hand on 2026-12-09 on a free account, in one new chat with four
 messages, and once more on the new-chat page. The site had just been
 renamed and reworked (it calls itself "Vibe", with "Work" and "Code"), so
-it may change again soon. Galamay has **not been run live** on it.
+it may change again soon. What was seen live is marked below.
 
 **Terms and data.** Read Mistral's terms of use and privacy policy before
 using Galamay there. Everything Galamay types into the chat (the
@@ -432,8 +432,7 @@ Known limits:
 ## Kimi
 
 Observed by hand on 2026-12-09 on www.kimi.ai with a free account, in one
-new chat with four messages, and once more on the new-chat page. Galamay
-has **not been run live** on it. Only `www.kimi.ai` is supported:
+new chat with four messages, and once more on the new-chat page. What was seen live is marked below. Only `www.kimi.ai` is supported:
 `www.kimi.com` runs the same app with a session of its own and was seen
 only signed out, and the regional hosts are left out.
 
@@ -470,8 +469,7 @@ privacy policy.
 
 Observed by hand on 2026-12-09 at `openrouter.ai/chat` with a signed-in
 account: first the composer alone, then one room with a free model ("Muse
-Ember 1.1 (free)") and four messages, and the new-room page. Galamay has
-**not been run live** on it.
+Ember 1.1 (free)") and four messages, and the new-room page. What was seen live is marked below.
 
 **Cost.** OpenRouter charges per token against the account's credits. Each
 message Galamay types (the instructions, and results with file content in
@@ -510,8 +508,7 @@ privacy policy.
 ## T3 Chat
 
 Observed by hand on 2026-12-09 at `t3.chat` with a free account, in one new
-chat with four messages, and once more on the new-chat page. Galamay has
-**not been run live** on it.
+chat with four messages, and once more on the new-chat page. What was seen live is marked below.
 
 **Model replies.** With the default model, two of the four test replies
 were partly refusals: one wrapped the requested code block in a warning

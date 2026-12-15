@@ -65,7 +65,8 @@ node --test scripts/third-party-licenses.test.ts
 
 The browser and end-to-end tests use fixed local ports (47615 to 47624, 47690
 and 47691), so run one suite at a time and close a running Galamay app first.
-There is no CI yet: run the checks yourself before opening a pull request.
+GitHub runs the quick checks on every pull request (`.github/workflows/ci.yml`)
+but not these browser suites: run them yourself.
 
 ## Third-party licences
 

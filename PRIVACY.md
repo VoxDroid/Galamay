@@ -1,10 +1,13 @@
 # Privacy
 
 Galamay has no accounts, no analytics, no tracking and no advertising. The
-desktop app and the engine connect to nothing on the internet: the engine
-listens on `127.0.0.1` for the extension, and the desktop app's window may
-talk only to its own process. The extension's pages may connect only to the
-engine's ports on `127.0.0.1`.
+engine listens on `127.0.0.1` for the extension, and the desktop app's window
+may talk only to its own process. The extension's pages may connect only to
+the engine's ports on `127.0.0.1`.
+
+The desktop app connects to the internet for three things only: to look for
+a newer version of itself, for a web request of the AI that you allow, and to
+a tool server you connected. Each is described below.
 
 ## What leaves your computer
 
@@ -38,6 +41,20 @@ Galamay reads and sends only what the AI asks for, and only inside the
 folders you granted, with keys, credentials and browser profiles blocked (see
 [SECURITY.md](SECURITY.md)). Still, grant only folders whose contents you
 are willing to share with the provider.
+
+**Looking for updates.** An installed Galamay asks GitHub twice a day
+whether a newer version exists, and downloads the installer from GitHub when
+you start an update. GitHub then sees your internet address, as it does when
+you open a page there; Galamay sends nothing about you, your files or your
+chats. Turn it off under Settings, About. A copy you built yourself never
+looks.
+
+**Web requests of the AI.** The AI can ask to read a web page or to send a
+web request. You see the whole address, and what is sent, before it goes out,
+and nothing goes out without your answer, except to hosts you put on the list
+in Settings (in Auto mode) and in Bypass mode. The site it reaches sees your
+internet address and what the request holds; what it answers goes to the
+provider in the results. Turn it off under Settings, Privacy and web.
 
 **Files attached to the chat.** When a server you connected returns an image
 or another file from a call, the extension attaches it to the results
@@ -79,7 +96,7 @@ the desktop app (or the folder given with `--data-dir=` or
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
 | Files and folders that Galamay deleted | `trash` in the data folder | Undo of a delete |
-| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
+| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, how the window looks, whether it looks for updates, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
 | The approval mode (Manual, Accept edits or Auto; Bypass is never kept) | `engine-mode.json` in the data folder | So Galamay starts in the mode you chose, changed in the desktop app's Settings |
 | When you turn on "Start Galamay when you sign in to Windows": the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
 | For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |

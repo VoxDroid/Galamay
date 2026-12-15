@@ -8,7 +8,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/tested%20on-Windows-5aa9ff" alt="Tested on Windows" />
   <img src="https://img.shields.io/badge/Tauri%202%20%2B%20Rust%20%2B%20Svelte%205-8b7cf6" alt="Tauri 2, Rust and Svelte 5" />
-  <img src="https://img.shields.io/badge/release-none%20yet-lightgrey" alt="No release yet" />
+  <img src="https://img.shields.io/github/v/release/VoxDroid/Galamay" alt="Newest release" />
 </p>
 
 Galamay lets an AI chat that runs in the browser work on files on your
@@ -23,9 +23,30 @@ its node runs the file tools inside the granted folders, asking you first
 where the rules say so and journaling every change, and the extension types
 the results back into the chat as the next message.
 
-The project is early. It supports ten chat sites; five of them were run by
-hand on the live site once, and DeepSeek, Mistral Le Chat, Kimi, OpenRouter
-and T3 Chat not yet. See "State" below.
+The project is young. It supports ten chat sites, and every one of them was run
+live at least once; see "State" below for how far.
+
+## Install
+
+Windows 10 or 11, with Chrome or Edge.
+
+1. Download `Galamay-<version>-windows-setup.exe` from the
+   [newest release](https://github.com/VoxDroid/Galamay/releases/latest) and
+   run it. It installs for your account only and needs no administrator
+   rights. Windows may say that it protected your PC, because the installer
+   has no paid signing certificate: choose "More info", then "Run anyway".
+   `SHA256SUMS.txt` beside it lets you check the file first.
+2. Download `galamay-extension-<version>-chrome-edge.zip` and unpack it into
+   a folder that stays. Open `chrome://extensions` or `edge://extensions`,
+   turn on developer mode, choose "Load unpacked" and pick that folder.
+3. Start Galamay. Its Home page leads through pairing the extension and
+   granting the first folder.
+
+The app looks for newer versions by itself and installs one when you say so
+(Settings, About). The extension is not in a store yet, so it does not update
+by itself: unpack the new one over the old folder and press Reload on the
+extensions page. Firefox is built and not tried yet; see the
+[extension's README](apps/extension/README.md#firefox).
 
 ## How the parts fit
 
@@ -75,46 +96,38 @@ What works, and is covered by tests:
   `fs.copy`, `fs.move` and `fs.delete`, the scope and sensitive-path rules,
   the journal, undo and recovery after a crash.
 - The desktop app: pairing, granted folders, approvals, task history and undo
-  of a task or a single step.
+  of a task or a single step, and how it looks: lively, still or simple, text
+  size, colours and spacing.
 
 Chat sites:
 
-- **Five real chat sites:** Google AI Studio, Gemini, ChatGPT, Grok and
-  claude.ai. Their pages were observed by hand in a signed-in browser on
-  2026-12-09 (structure, timings, how the composer takes text). The tests
-  use fixtures rebuilt from that structure: unit tests read them, and
-  browser tests serve them at the sites' real addresses. Galamay was run by
-  hand on the live sites once, the same day: it worked on Gemini, ChatGPT,
-  Grok and claude.ai; on AI Studio it failed, which is fixed but not yet
-  checked live again. Some points the recordings could not show are marked
-  unconfirmed. See [docs/providers.md](docs/providers.md) for what
-  is supported, the known limits, the sites' terms and a list for checking a
-  site by hand.
-- **DeepSeek**, recorded by hand on 2026-12-09 and added the same day, with
-  fixtures and unit tests; its browser tests are written but not run yet,
-  and Galamay has not been run on the live site. The side panel says while
-  DeepSeek's own web search is on.
-- **Mistral Le Chat**, the same: recorded on 2026-12-09, fixtures and unit
-  tests, browser tests written but not run, not run on the live site.
-- **Kimi** (`www.kimi.ai`), the same.
+- **Ten real chat sites:** Google AI Studio, Gemini, ChatGPT, Grok,
+  claude.ai, DeepSeek, Mistral Le Chat, Kimi, OpenRouter and T3 Chat. The
+  tests use fixtures rebuilt from the structure of each site's page: unit
+  tests read them, and browser tests serve them at the sites' real addresses.
+- On the live sites, a long test (ten files one step at a time, a 600-line
+  read, five calls in one reply, an exact copy, an edit and its undo) passed
+  in full on 2026-12-15 on Gemini, AI Studio, T3 Chat and claude.ai. On
+  DeepSeek, Kimi, Mistral and OpenRouter it was stopped by the limit the site
+  puts on free use, which Galamay reports. ChatGPT and Grok were run by hand
+  on 2026-12-09 and not with the long test. The tools added after that have
+  been tested with the mock chat only.
+- [docs/providers.md](docs/providers.md) says for each site what is
+  supported, the known limits, the site's terms and how to check it by hand.
+  A site can change its page at any time, so Galamay checks the page and says
+  when something is not where it expects it.
 - **Qwen** was recorded and is left out: its code blocks are redrawn as an
   editor that shows only part of a long line, so a request could not be read
-  in full (see `docs/providers.md`).
-- **OpenRouter** (`openrouter.ai/chat`), the same. Messages there are billed
-  per token at the price of the room's model; with the free model used for
-  the recording, each reply cost $0.
-- **T3 Chat** (`t3.chat`), the same.
-- Perplexity is recorded and follows.
+  in full.
+- OpenRouter bills messages at the price of the room's model.
 
 What does not exist yet:
+
 - **Windows only.** It has been built and tested on Windows and nowhere else.
   Parts of the code handle other systems, but they have never been built or
   run there.
-- **No releases.** There are no installers and no store listing. Everything
-  is built from source.
-- Galamay version 1, the first release, covers one desktop computer and file
-  tools only. (Its link protocol is wire version 3; `docs/protocol.md` keeps
-  the two numbers apart.)
+- **No store listing.** The extension is loaded by hand.
+- What comes next is in the [roadmap](docs/roadmap.md).
 
 ## Safety model
 
@@ -253,6 +266,8 @@ app on one of them gets in the way.
 - [docs/protocol.md](docs/protocol.md) is the contract: the link and pairing,
   every wire message, the call format, the text put into the chat, the tools,
   the scope rules, the journal and the task rules. Code follows it.
+- [docs/roadmap.md](docs/roadmap.md) says what is being built and what waits.
+- [docs/releasing.md](docs/releasing.md) is how a version is released.
 - [docs/design.md](docs/design.md) covers the icon, colour and type tokens,
   motion, components and glyphs.
 - `design/tokens.css` holds the design tokens both apps use.

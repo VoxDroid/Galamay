@@ -169,7 +169,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | Firefox build (built, add-on id `galamay@voxdroid`; not run in a real Firefox yet) | now |
-| Firefox release by one command: build, send to Mozilla for signing, fetch the signed file | next |
+| Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (needs the Mozilla keys once; not run yet) | now |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Reliable work in a background tab | next |
@@ -194,9 +194,11 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Protocol document brought up to date with the newest fields | done |
 | Licence review of third-party libraries (list generated; the entries under "Needs a decision" wait for the user) | now |
-| Installer and a first-run self-check | next |
-| Release by tag: a version tag runs the checks, builds the installer and both extensions, and publishes them on GitHub Releases | next |
-| Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | next |
+| A new window: own title bar, five places, the arm that holds up what waits, a Look page with a simple mode | done |
+| Installer for Windows | done |
+| First-run self-check | next |
+| Release by tag: a version tag runs the checks, builds the installer and both extensions, and publishes them on GitHub Releases (written; runs for the first time with the first tag) | now |
+| Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | done |
 | Comparison document checked and published | later |
 | CI on every push, when the repository is public | done |
 | macOS and Linux builds | later |
