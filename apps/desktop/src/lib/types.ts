@@ -745,6 +745,17 @@ export interface RecoveryReport {
   steps: RecoveredStep[];
 }
 
+/** How the window looks: how much moves, the size of the text, the colours and the room between things. */
+export interface Look {
+  style: 'lively' | 'still' | 'simple';
+  text: 'medium' | 'large' | 'larger';
+  theme: 'system' | 'light' | 'dark';
+  spacing: 'roomy' | 'compact';
+}
+
+/** What the window's own title bar asks of Windows. */
+export type WindowAction = 'minimize' | 'maximize' | 'close' | 'drag';
+
 export interface Snapshot {
   engine: EngineView;
   data_dir: string;
@@ -759,6 +770,7 @@ export interface Snapshot {
   start_at_login: boolean;
   start_in_tray: boolean;
   notify_when_hidden: boolean;
+  look: Look;
   /** Bypass was on when Galamay last quit; the mode is back to Manual. */
   bypass_ended: boolean;
   path_style: PathStyle;

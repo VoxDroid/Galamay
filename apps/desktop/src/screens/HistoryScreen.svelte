@@ -133,7 +133,7 @@
     <div class="filter" role="search" aria-label="Filter the history">
       <label class="field">
         <span class="muted sm">Find</span>
-        <input type="text" class="words" data-testid="history-find" placeholder="Words in the request, the reason or the chat's title" autocomplete="off" spellcheck="false" bind:value={words} oninput={refilter} />
+        <input type="text" class="words find" data-testid="history-find" placeholder="Words in the request, the reason or the chat's title" autocomplete="off" spellcheck="false" bind:value={words} oninput={refilter} />
       </label>
       <label class="field">
         <span class="muted sm">State</span>
@@ -257,7 +257,7 @@
   .empty {
     display: grid;
     gap: var(--gm-space-4);
-    max-width: 620px;
+    max-width: 760px;
     padding-top: var(--gm-space-5);
   }
 
@@ -275,7 +275,7 @@
   .row-btn {
     width: 100%;
     display: grid;
-    grid-template-columns: 100px minmax(0, 1fr) auto 16px;
+    grid-template-columns: 9.6em minmax(0, 1fr) auto 16px;
     align-items: start;
     gap: var(--gm-space-4);
     padding: var(--gm-space-3) 0;

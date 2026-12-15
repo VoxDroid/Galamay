@@ -503,7 +503,7 @@
   }
 
   .explain {
-    max-width: 660px;
+    max-width: 760px;
   }
 
   .list,
@@ -539,14 +539,14 @@
   .find {
     display: grid;
     gap: var(--gm-space-2);
-    max-width: 560px;
+    max-width: 760px;
     overflow-wrap: anywhere;
   }
 
   .form label {
     display: grid;
     gap: var(--gm-space-1);
-    max-width: 560px;
+    max-width: 760px;
   }
 
   .kind {

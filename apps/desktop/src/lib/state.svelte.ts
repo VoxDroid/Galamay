@@ -7,8 +7,9 @@
 import { SvelteSet } from 'svelte/reactivity';
 import { AppFailure, type Backend } from './backend.ts';
 import { fingerprint } from './approval.ts';
-import { replyTooLargeText, setPathStyle } from './text.ts';
+import { nativePathsIn, replyTooLargeText, setPathStyle } from './text.ts';
 import { modeInfo } from './modes.ts';
+import { DEFAULT_LOOK, applyLook } from './look.ts';
 import type {
   AccessLevel,
   ChatAccess,
@@ -23,6 +24,8 @@ import type {
   EngineEvent,
   EngineView,
   HistoryRow,
+  Look,
+  WindowAction,
   Card,
   JournalEntry,
   PairingClosed,
@@ -66,6 +69,11 @@ export type Screen =
   | 'skills'
   | 'sites'
   | 'settings'
+  | 'look'
+  | 'general'
+  | 'commands'
+  | 'privacy'
+  | 'developers'
   | 'about'
   | 'help';
 type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'uses' | 'access' | 'watches';
@@ -194,6 +202,10 @@ export class AppState {
    */
   changed = $state<Record<string, string>>({});
   screen = $state<Screen>('status');
+  /** How the window looks. */
+  look = $state<Look>(DEFAULT_LOOK);
+  /** The last answer given in this window: the arm takes it to History. */
+  answered = $state<{ calls: string[]; allow: boolean; text: string } | null>(null);
   /** Actions in flight, such as `unpair` or `undo:<task>`. */
   readonly busy = new SvelteSet<string>();
 
@@ -324,6 +336,8 @@ export class AppState {
     this.startAtLogin = s.start_at_login;
     this.startInTray = s.start_in_tray;
     this.notifyWhenHidden = s.notify_when_hidden;
+    this.look = s.look;
+    applyLook(s.look);
     this.bypassEnded = s.bypass_ended;
     this.recovery = s.recovery;
     for (const w of s.warnings) this.notice(w);
@@ -843,6 +857,8 @@ export class AppState {
       try {
         await this.backend.decide({ task, calls, allow, remember });
         for (const c of calls) this.dismissChanged(task, c.call_id);
+        const c = calls[0];
+        if (c) this.answered = { calls: calls.map((x) => x.call_id), allow, text: nativePathsIn(c.summary, c.effects.flatMap((e) => [e.path, e.from, e.to])) };
       } catch (e) {
         failure = AppFailure.from(e);
       }
@@ -950,6 +966,29 @@ export class AppState {
       await this.backend.setStartInTray(value);
       this.startInTray = value;
     });
+  }
+
+  /** Changes how the window looks. It changes at once, and goes back if it could not be saved. */
+  async setLook(change: Partial<Look>): Promise<Result> {
+    const before = this.look;
+    this.look = { ...before, ...change };
+    applyLook(this.look);
+    const r = await this.guarded('look', () => this.backend.setLook(this.look));
+    if (!r.ok) {
+      this.look = before;
+      applyLook(before);
+    }
+    return r;
+  }
+
+  /** The buttons and the empty part of the window's title bar. Returns whether the window fills the screen. */
+  async windowControl(action: WindowAction): Promise<boolean> {
+    try {
+      return await this.backend.windowControl(action);
+    } catch (e) {
+      this.notice(AppFailure.from(e).message);
+      return false;
+    }
   }
 
   /** The approval mode in force, or null while the engine is not running. */

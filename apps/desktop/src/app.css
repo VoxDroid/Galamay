@@ -253,7 +253,8 @@ input:focus-visible,
 }
 
 /* Inputs */
-input[type='text'] {
+input[type='text'],
+input[type='number'] {
   font: inherit;
   font-family: var(--gm-font-mono);
   font-size: var(--gm-size-mono);
@@ -477,6 +478,10 @@ input::placeholder {
   }
 }
 
+:root:is([data-motion='still'], [data-motion='simple']) .card[data-palette='running']::after {
+  display: none;
+}
+
 /* Things entering grow from their root. */
 @keyframes gm-reach {
   from {
@@ -522,6 +527,13 @@ input::placeholder {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* The page changes colour as one spreading blot of ink (lib/ink.ts). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
 ::selection {

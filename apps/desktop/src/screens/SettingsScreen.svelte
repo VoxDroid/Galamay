@@ -1,9 +1,13 @@
 <script lang="ts">
-  // Settings: the engine's approval mode, kept by the engine; what closing
+  // Settings: the approval mode and the rows that lead to every other page,
+  // and the pages Window and startup, Commands, Privacy and web, and For
+  // developers. What they hold: the engine's approval mode, kept by the engine; what closing
   // the window does and whether Galamay starts in the tray, kept in
   // desktop-prefs.json; whether Windows starts Galamay,
   // kept by Windows; the keys; and the facts about this copy of Galamay.
-  import type { AppState } from '../lib/state.svelte.ts';
+  import type { AppState, Screen } from '../lib/state.svelte.ts';
+  import { SETTINGS_PLACES } from '../lib/places.ts';
+  import Glyph from '../lib/components/Glyph.svelte';
   import type { ApprovalMode, CloseWindow } from '../lib/types.ts';
   import { EVERY_MODE, MODES, asksFirst } from '../lib/modes.ts';
   import ModeConfirm from './ModeConfirm.svelte';
@@ -16,10 +20,16 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import InstructionFiles from './InstructionFiles.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS, WEB_WORDS } from '../lib/text.ts';
+  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS, WEB_WORDS, plural } from '../lib/text.ts';
   import type { ProcessSettings } from '../lib/types.ts';
 
-  let { app }: { app: AppState } = $props();
+  let { app, go, part }: { app: AppState; go?: (s: Screen) => void; part?: Screen } = $props();
+
+  /** The titles of the pages made from this screen. */
+  const TITLES: Partial<Record<Screen, string>> = Object.fromEntries(SETTINGS_PLACES.map((p) => [p.id, p.label]));
+  /** Without a part, every part is shown. */
+  const shows = (id: Screen): boolean => part === undefined || part === id;
+  const running = $derived(app.runningProcesses.length);
 
   const CHOICES: { value: CloseWindow; label: string; detail: string }[] = [
     { value: 'ask', label: 'Ask every time', detail: 'Choose between the tray and quitting each time you close the window.' },
@@ -221,7 +231,7 @@
   }
 
   const KEYS: { keys: string; does: string }[] = [
-    { keys: 'Ctrl+1 to Ctrl+6', does: 'Open Status, Pairing, Folders, Approvals, History or Settings' },
+    { keys: 'Ctrl+1 to Ctrl+6', does: 'Open Home, Pairing, Folders, Approvals, History or Settings' },
     { keys: 'Ctrl+7, Ctrl+8, Ctrl+9', does: 'Open Processes, Help or About' },
     { keys: 'Tab, Shift+Tab', does: 'Move to the next or the previous control' },
     { keys: 'Enter or Space', does: 'Press the button that has the focus' },
@@ -283,8 +293,9 @@
 </script>
 
 <section aria-labelledby="settings-title" class="screen" data-testid="settings">
-  <h1 id="settings-title" class="display d2">Settings</h1>
+  <h1 id="settings-title" class="display d2">{TITLES[part ?? 'settings'] ?? 'Settings'}</h1>
 
+  {#if shows('settings')}
   <fieldset class="choices" disabled={modeBusy || app.mode === null} data-testid="mode-choices">
     <legend class="display d1">Approval mode</legend>
     <p class="muted sm">Which changes a chat may make without asking you first.</p>
@@ -299,16 +310,40 @@
           bind:this={modeRadios[m.value]}
           onchange={(e) => void pickMode(e, m.value)}
         />
-        <span><span class="strong">{m.label}</span> <span class="muted">{m.does}</span></span>
+        <span><span class="strong">{m.label}</span> <span class="muted">{m.short}</span></span>
       </label>
     {/each}
     <p class="muted sm">{EVERY_MODE}</p>
+    <details class="exact" data-testid="mode-rules">
+      <summary class="strong">The exact rules</summary>
+      <dl class="facts">
+        {#each MODES as m (m.value)}
+          <div><dt>{m.label}</dt><dd>{m.does}</dd></div>
+        {/each}
+      </dl>
+    </details>
     {#if app.mode === null}<p class="muted sm">The mode can be changed while Galamay's engine runs.</p>{/if}
     {#if app.modeNote}<p class="sm muted" role="status" data-testid="settings-mode-note">{app.modeNote}</p>{/if}
   </fieldset>
   {#if modeError}<Alert kind="failed" text={modeError} ondismiss={() => (modeError = null)} testid="mode-error" />{/if}
   {#if raising}<ModeConfirm {app} to={raising} onclose={closeRaise} />{/if}
 
+  <ul class="places">
+    {#each SETTINGS_PLACES as p (p.id)}
+      <li>
+        <button type="button" class="place-row row-btn" data-testid={`tab-${p.id}`} onclick={() => go?.(p.id)}>
+          <Glyph name={p.glyph} size={24} />
+          <span class="words"><span class="strong">{p.label}</span> <span class="muted sm">{p.detail}</span></span>
+          {#if p.id === 'processes' && running > 0}
+            <span class="count" data-palette="running" data-testid="processes-count" aria-label={plural(running, 'running', 'running')}>{running}</span>
+          {/if}
+          <span class="chev muted"><Glyph name="expand" size={16} /></span>
+        </button>
+      </li>
+    {/each}
+  </ul>
+  {/if}
+  {#if shows('general')}
   <fieldset class="choices sub" disabled={busy}>
     <legend class="display d1">When you close the window</legend>
     {#each CHOICES as c (c.value)}
@@ -370,10 +405,34 @@
   </fieldset>
   {#if notifyError}<Alert kind="failed" text={notifyError} ondismiss={() => (notifyError = null)} testid="notify-error" />{/if}
 
+  <h2 class="display d1 sub">Keyboard</h2>
+  <dl class="facts keys" data-testid="settings-keys">
+    {#each KEYS as k (k.keys)}
+      <div>
+        <dt class="mono sm">{k.keys}</dt>
+        <dd>{k.does}</dd>
+      </div>
+    {/each}
+  </dl>
+
+  <h2 class="display d1 sub">About</h2>
+  <dl class="facts">
+    <div>
+      <dt class="muted">Version</dt>
+      <dd data-testid="settings-version">Galamay {app.appVersion}</dd>
+    </div>
+    <div>
+      <dt class="muted">Data folder</dt>
+      <dd data-testid="settings-data-dir"><PathText value={app.dataDir} raw copy="Copy the data folder path" copyTestid="data-dir-copy" /></dd>
+    </div>
+  </dl>
+
+  {/if}
+  {#if shows('commands')}
   <fieldset class="choices sub" disabled={procBusy || !ps} data-testid="commands-settings">
-    <legend class="display d1">Commands</legend>
+    <legend class="visually-hidden">Commands</legend>
     {#if !ps}<p class="muted sm">These can be changed while Galamay's engine runs.</p>{/if}
-    <p class="strong sm">When Galamay quits</p>
+    <p class="strong lead">When Galamay quits</p>
     <label class="choice">
       <input type="radio" name="on-quit" data-testid="on-quit-stop" checked={ps?.on_quit !== 'leave_running'} onchange={() => void setProc({ on_quit: 'stop' })} />
       <span><span class="strong">Stop the AI's processes</span> <span class="muted">Everything the AI started stops with Galamay.</span></span>
@@ -388,7 +447,7 @@
         ></span
       >
     </label>
-    <p class="strong sm">Local time in results</p>
+    <p class="strong lead">Local time in results</p>
     <label class="choice">
       <input type="radio" name="local-time" data-testid="local-time-on" checked={ps?.local_time !== 'off'} onchange={() => void setProc({ local_time: 'while_commands_on' })} />
       <span><span class="strong">While commands are on</span> <span class="muted">Results tell the AI your local time and time zone while commands are on for a folder.</span></span>
@@ -397,7 +456,7 @@
       <input type="radio" name="local-time" data-testid="local-time-off" checked={ps?.local_time === 'off'} onchange={() => void setProc({ local_time: 'off' })} />
       <span><span class="strong">Never</span> <span class="muted">The AI is not told your local time or time zone.</span></span>
     </label>
-    <p class="strong sm">Process logs</p>
+    <p class="strong lead">Process logs</p>
     <label class="choice">
       <input type="radio" name="logs" data-testid="logs-seven-days" checked={ps?.log_retention !== 'forever'} onchange={() => void setProc({ log_retention: 'seven_days' })} />
       <span><span class="strong">Keep for 7 days</span> <span class="muted">A log is deleted 7 days after it was last written.</span></span>
@@ -439,6 +498,9 @@
   {#if procError}<Alert kind="failed" text={procError} ondismiss={() => (procError = null)} testid="commands-settings-error" />{/if}
   {#if procNote && !procError}<Alert kind="done" text={procNote} ondismiss={() => (procNote = null)} testid="commands-settings-note" />{/if}
 
+  <CommandRules {app} />
+  {/if}
+  {#if shows('privacy')}
   <fieldset class="boxes" disabled={app.busy.has('attachments') || !app.attachmentSettings} data-testid="attachment-settings">
     <legend class="display d1">Attachments</legend>
     <label class="box">
@@ -504,8 +566,6 @@
   {#if safetyError}<Alert kind="failed" text={safetyError} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
 
   <AccessSettings {app} />
-  <CommandRules {app} />
-
   <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings} data-testid="notes-settings">
     <legend class="display d1">Folder notes</legend>
     <label class="box">
@@ -577,32 +637,12 @@
   {/if}
   {#if webError}<Alert kind="failed" text={webError} ondismiss={() => (webError = null)} testid="web-error" />{/if}
 
+  {/if}
+  {#if shows('developers')}
   <ExtraToolsSettings {app} />
 
-  <h2 class="display d1 sub">Keyboard</h2>
-  <dl class="facts keys" data-testid="settings-keys">
-    {#each KEYS as k (k.keys)}
-      <div>
-        <dt class="mono sm">{k.keys}</dt>
-        <dd>{k.does}</dd>
-      </div>
-    {/each}
-  </dl>
-
-  <h2 class="display d1 sub">About</h2>
-  <dl class="facts">
-    <div>
-      <dt class="muted">Version</dt>
-      <dd data-testid="settings-version">Galamay {app.appVersion}</dd>
-    </div>
-    <div>
-      <dt class="muted">Data folder</dt>
-      <dd data-testid="settings-data-dir"><PathText value={app.dataDir} raw copy="Copy the data folder path" copyTestid="data-dir-copy" /></dd>
-    </div>
-  </dl>
-
   <fieldset class="boxes" data-testid="control-settings">
-    <legend class="display d1">{CONTROL_WORDS.legend}</legend>
+    <legend class="display d1">Control server</legend>
     <label class="box">
       <input
         type="checkbox"
@@ -703,6 +743,7 @@
   {/if}
   {#if controlError}<Alert kind="failed" text={controlError} ondismiss={() => (controlError = null)} testid="control-error" />{/if}
   {#if controlNote && !controlError}<Alert kind="note" text={controlNote} ondismiss={() => (controlNote = null)} testid="control-note" />{/if}
+  {/if}
 </section>
 
 <style>
@@ -711,12 +752,78 @@
     gap: var(--gm-space-5);
   }
 
+  .exact > summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--gm-hit-min);
+    width: fit-content;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+
+  .places {
+    list-style: none;
+    margin: var(--gm-space-3) 0 0;
+    padding: 0;
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .place-row {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-5);
+    width: 100%;
+    min-height: 64px;
+    padding: var(--gm-space-3) var(--gm-space-3);
+    border: 0;
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+    background: none;
+    color: var(--gm-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color var(--gm-dur-tap) var(--gm-ease-reach),
+      padding-left var(--gm-dur-reach) var(--gm-ease-reach);
+  }
+
+  .place-row:hover {
+    background: var(--gm-sunk);
+    padding-left: var(--gm-space-5);
+  }
+
+  .words {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .chev {
+    display: grid;
+    transform: rotate(-90deg);
+  }
+
+  .count {
+    display: inline-grid;
+    place-items: center;
+    min-width: var(--gm-chip-height);
+    height: var(--gm-chip-height);
+    padding: 0 var(--gm-space-2);
+    border-radius: var(--gm-radius-sm);
+    background: var(--st-bg);
+    color: var(--st-fg);
+    font-size: var(--gm-size-xs);
+    font-weight: var(--gm-weight-strong);
+  }
+
   .wait {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--gm-space-3);
-    max-width: 640px;
+    max-width: 760px;
   }
 
   .wait input {
@@ -729,7 +836,6 @@
     padding: 0;
     display: grid;
     gap: var(--gm-space-3);
-    max-width: 640px;
   }
 
   .choices legend {
@@ -737,11 +843,15 @@
     margin-bottom: var(--gm-space-3);
   }
 
+  .choices .lead:not(legend + .lead) {
+    margin-top: var(--gm-space-4);
+  }
+
   .choice {
     display: flex;
     align-items: flex-start;
     gap: var(--gm-space-3);
-    padding: var(--gm-space-3);
+    padding: var(--gm-space-4);
     border: var(--gm-border-hair) solid var(--gm-line-strong);
     border-radius: var(--gm-radius-sm);
     cursor: pointer;
@@ -762,7 +872,7 @@
     padding: 0;
     display: grid;
     gap: var(--gm-space-3);
-    max-width: 640px;
+    max-width: 760px;
   }
 
   .boxes legend {

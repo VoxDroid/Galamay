@@ -1,0 +1,314 @@
+<script lang="ts">
+  // The arm and the tag it holds, drawn over the window. On Home the arm holds
+  // up the question that waits; on the other pages the tag waits under the
+  // menu; on Approvals it opens into the question's card and is gone. After
+  // the last answer the arm takes the card into History.
+  //
+  // It is a picture of what waits, never a control that answers: it lets
+  // every click through, except the tag itself, which opens Approvals. It
+  // never crosses a question that is still open.
+  import { onMount, tick, untrack } from 'svelte';
+  import type { AppState } from '../state.svelte.ts';
+  import { Stage, TAG_WIDTH, type Rect, type Rest } from '../stage.ts';
+  import { hasArm } from '../look.ts';
+  import { cutEnd, nativePathsIn, proseParts, toolInfo } from '../text.ts';
+  import Glyph from './Glyph.svelte';
+  import Pieces from './Pieces.svelte';
+  import type { GlyphName } from '../../generated/glyphs.ts';
+
+  let { app, scrolled, onopen }: { app: AppState; scrolled: number; onopen: () => void } = $props();
+
+  interface Item {
+    key: string;
+    glyph: GlyphName;
+    text: string;
+    tone: 'ask' | 'yes' | 'no';
+  }
+
+  const waiting = $derived.by((): Item | null => {
+    const calls = app.approvals.flatMap((p) => p.calls.map((c) => ({ task: p.task, c })));
+    const plans = app.pendingPlans.length;
+    const first = calls[0];
+    if (calls.length + plans > 1) {
+      return { key: `many:${String(calls.length + plans)}`, glyph: 'needs-approval', text: `${String(calls.length + plans)} questions are waiting`, tone: 'ask' };
+    }
+    if (first) {
+      const paths = first.c.effects.flatMap((e) => [e.path, e.from, e.to]);
+      return { key: `${first.task}:${first.c.call_id}`, glyph: toolInfo(first.c.tool).glyph, text: nativePathsIn(first.c.summary, paths), tone: 'ask' };
+    }
+    return plans === 1 ? { key: 'plan', glyph: 'needs-approval', text: 'A plan is waiting for your answer', tone: 'ask' } : null;
+  });
+
+  let root = $state<HTMLElement | null>(null);
+  let back = $state<HTMLCanvasElement | null>(null);
+  let front = $state<HTMLCanvasElement | null>(null);
+  let tag = $state<HTMLElement | null>(null);
+  let shade = $state<SVGPathElement | null>(null);
+  let body = $state<SVGPathElement | null>(null);
+  let eyelet = $state<SVGGElement | null>(null);
+  let label = $state<HTMLElement | null>(null);
+  let shown = $state<Item | null>(null);
+  let stage: Stage | null = null;
+  let reduced = $state(false);
+  /** Where the arm rests, for the pages that scroll under it. */
+  let onHome = $state(false);
+
+  /** The words on the tag, with hidden characters shown as everywhere else. */
+  const words = $derived(cutEnd(proseParts(shown?.text ?? '', true), 140));
+  const calm = $derived(reduced || app.look.style === 'still');
+
+  function rectOf(el: Element): Rect {
+    const a = el.getBoundingClientRect();
+    const b = root?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height };
+  }
+
+  /** The right edge of the words of an element, not of its box. */
+  function wordsRight(el: Element): number {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    return r.getBoundingClientRect().right - (root?.getBoundingClientRect().left ?? 0);
+  }
+
+  function restFor(screen: string, has: boolean): Rest {
+    if (!root) return { kind: 'none' };
+    const width = root.clientWidth;
+    if (screen === 'status') {
+      const hero = document.querySelector('[data-hero]');
+      if (!hero) return { kind: 'none' };
+      const top = rectOf(hero).y + scrolled;
+      const right = Math.max(...[...hero.querySelectorAll('[data-clear]')].map(wordsRight), 0);
+      // No room beside the words: the arm stays out of the window.
+      if (right + (has ? TAG_WIDTH + 40 : 170) > width) return { kind: 'none' };
+      if (!has) return { kind: 'coil', y: top + 212 };
+      return { kind: 'hold', x: Math.min(Math.max(width - 270, right + 26 + TAG_WIDTH / 2), width - TAG_WIDTH / 2 - 14), y: top + 40 };
+    }
+    if (screen === 'approvals' || !has) return { kind: 'none' };
+    const last = document.querySelector('[data-rail-end]');
+    const y = root.clientHeight - (stage?.waitHeight ?? 110) - 18;
+    // Under the menu, when there is room there.
+    if (!last || rectOf(last).y + 46 > y) return { kind: 'none' };
+    return { kind: 'wait', x: 15, y };
+  }
+
+  function settle(): void {
+    if (!stage || !root) return;
+    const item = waiting;
+    onHome = app.screen === 'status';
+    if (item) shown = item;
+    // The words are drawn first: the tag's height comes from them.
+    void tick().then(() => {
+      if (!stage) return;
+      const rest = restFor(app.screen, item !== null);
+      stage.settle(rest, item !== null && (rest.kind === 'hold' || rest.kind === 'wait'));
+    });
+  }
+
+  onMount(() => {
+    if (!root || !back || !front || !tag || !shade || !body || !eyelet || !label) return undefined;
+    const s = new Stage({ back, front, tag, shade, body, eyelet, label });
+    stage = s;
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const motion = (): void => {
+      reduced = query.matches;
+    };
+    motion();
+    query.addEventListener('change', motion);
+    const size = new ResizeObserver(() => {
+      if (!root) return;
+      s.resize(root.clientWidth, root.clientHeight);
+      settle();
+    });
+    size.observe(root);
+    const move = (e: PointerEvent): void => {
+      const b = root?.getBoundingClientRect();
+      if (b) s.pointer(e.clientX - b.left, e.clientY - b.top + scrolled);
+    };
+    window.addEventListener('pointermove', move, { passive: true });
+    return () => {
+      query.removeEventListener('change', motion);
+      window.removeEventListener('pointermove', move);
+      size.disconnect();
+      s.stop();
+      stage = null;
+    };
+  });
+
+  let before: { screen: string; key: string | null } = { screen: '', key: null };
+
+  // The page or what waits changed. The page's own content is drawn first, so its places can be measured.
+  // Another look moves those places too.
+  const now = $derived({ screen: app.screen, key: waiting?.key ?? null, calm, text: app.look.text, spacing: app.look.spacing });
+  $effect(() => {
+    const { screen, key } = now;
+    void tick().then(() => {
+      if (!stage) return;
+      stage.calm = calm;
+      const was = before;
+      before = { screen, key };
+      if (screen === 'approvals') {
+        onHome = false;
+        const card = document.querySelector('[data-testid="approval-call"], [data-testid="plan"]');
+        if (was.screen !== 'approvals' && key !== null && card && stage.hasTag) stage.open(rectOf(card));
+        else if (key !== null) stage.clear();
+        else if (was.screen !== 'approvals') stage.settle({ kind: 'none' }, false);
+        return;
+      }
+      settle();
+    });
+  });
+
+  // The last open question was answered here: the arm takes the card away.
+  $effect(() => {
+    const a = app.answered;
+    if (!a) return;
+    untrack(() => {
+      const ids = new Set(a.calls);
+      const open = app.approvals.flatMap((p) => p.calls).filter((c) => !ids.has(c.call_id)).length + app.pendingPlans.length;
+      const card = document.querySelector(`[data-call="${CSS.escape(a.calls[0] ?? '')}"]`);
+      if (!stage || app.screen !== 'approvals' || open > 0 || !card) return;
+      const from = rectOf(card);
+      const into = document.querySelector('[data-testid="tab-history"]');
+      const what = a.calls.length > 1 ? `${String(a.calls.length)} changes` : a.text;
+      shown = { key: 'answered', glyph: a.allow ? 'approve' : 'deny', text: `${a.allow ? 'Allowed' : 'Denied'}: ${what}`, tone: a.allow ? 'yes' : 'no' };
+      void tick().then(() => {
+        if (!stage || !root) return;
+        stage.carry(from, a.allow && into ? rectOf(into) : null, () => {
+          into?.classList.remove('bump');
+          requestAnimationFrame(() => into?.classList.add('bump'));
+        });
+      });
+    });
+  });
+</script>
+
+{#if hasArm(app.look)}
+  <div class="stage" bind:this={root} aria-hidden="true" data-testid="stage">
+    <div class="layers" style:transform={onHome ? `translateY(${-scrolled}px)` : null}>
+      <canvas bind:this={back}></canvas>
+      <button type="button" class="tag" tabindex="-1" data-tone={shown?.tone} bind:this={tag} hidden onclick={onopen}>
+        <svg class="shape" aria-hidden="true">
+          <path class="shade" bind:this={shade} />
+          <path class="body" bind:this={body} />
+          <g bind:this={eyelet}>
+            <circle class="ring" r="7.5" />
+            <circle class="hole" r="2.6" />
+          </g>
+        </svg>
+        <span class="label" bind:this={label}>
+          {#if shown}
+            <Glyph name={shown.glyph} size={24} />
+            <span class="words untrusted"><Pieces pieces={words.shown} />{#if words.cut}{'\u{2026}'}{/if}</span>
+          {/if}
+        </span>
+      </button>
+      <canvas bind:this={front}></canvas>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .stage {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .layers {
+    position: absolute;
+    inset: 0;
+  }
+
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .tag {
+    position: absolute;
+    left: 0;
+    top: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--gm-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .tag[hidden] {
+    display: none;
+  }
+
+  .tag[data-tone='yes'] {
+    color: var(--gm-status-done-fg);
+  }
+
+  .tag[data-tone='no'] {
+    color: var(--gm-text-muted);
+  }
+
+  .shape {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1px;
+    height: 1px;
+    overflow: visible;
+  }
+
+  .shade {
+    fill: var(--gm-plate);
+    transform: translateY(5px);
+  }
+
+  .body {
+    fill: var(--gm-surface);
+    stroke: var(--gm-keyline);
+    stroke-width: 2;
+    stroke-linejoin: round;
+  }
+
+  /* Only a tag that asks can be clicked; one on its way to History cannot. */
+  .tag[data-tone='ask'] .body {
+    pointer-events: auto;
+  }
+
+  .ring {
+    fill: var(--gm-pigment-madder);
+    stroke: var(--gm-pigment-ink);
+    stroke-width: 1.8;
+  }
+
+  .hole {
+    fill: var(--gm-pigment-sucker);
+  }
+
+  .label {
+    position: relative;
+    display: grid;
+    gap: var(--gm-space-3);
+    width: 216px;
+    padding: 15px 18px 14px;
+    transform-origin: 0 0;
+    font-weight: var(--gm-weight-strong);
+    pointer-events: none;
+  }
+
+  .words {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+</style>

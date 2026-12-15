@@ -153,15 +153,17 @@ The fallbacks are only there for a broken install. The bundled faces are the des
 
 | Token (size / leading) | Value | Face, weight | Use |
 | --- | --- | --- | --- |
-| `--gm-size-xs` / `--gm-leading-xs` | 12px / 16px | Text 600 | chips, counts, timestamps |
-| `--gm-size-sm` / `--gm-leading-sm` | 13px / 18px | Text 400 and 600 | card summaries, secondary rows |
-| `--gm-size-md` / `--gm-leading-md` | 14px / 20px | Text 400 | default UI text, buttons (600) |
-| `--gm-size-lg` / `--gm-leading-lg` | 16px / 24px | Text 400 | the one-sentence approval question, notice headlines |
-| `--gm-size-mono` / `--gm-leading-mono` | 13px / 20px | Mono 400 | paths, diffs, terminal, raw view |
-| `--gm-size-d1` / `--gm-leading-d1` | 20px / 26px | Display 620 | section titles in the app window, the Galamay wordmark |
-| `--gm-size-d2` / `--gm-leading-d2` | 26px / 32px | Display 620 | page titles (Approvals, Folders, History, Pairing; the extension's pairing page) |
-| `--gm-size-d3` / `--gm-leading-d3` | 34px / 40px | Display 620 | the status headline, empty states, start-failure titles |
+| `--gm-size-xs` / `--gm-leading-xs` | 14px / 18px | Text 600 | chips, counts, timestamps |
+| `--gm-size-sm` / `--gm-leading-sm` | 15px / 21px | Text 400 and 600 | card summaries, secondary rows |
+| `--gm-size-md` / `--gm-leading-md` | 16px / 23px | Text 400 | default UI text, buttons (600) |
+| `--gm-size-lg` / `--gm-leading-lg` | 18px / 26px | Text 400 | the one-sentence approval question, notice headlines |
+| `--gm-size-mono` / `--gm-leading-mono` | 15px / 22px | Mono 400 | paths, diffs, terminal, raw view |
+| `--gm-size-d1` / `--gm-leading-d1` | 22px / 28px | Display 620 | section titles in the app window, the Galamay wordmark |
+| `--gm-size-d2` / `--gm-leading-d2` | 34px / 40px | Display 620 | page titles (Approvals, Folders, History, Pairing; the extension's pairing page) |
+| `--gm-size-d3` / `--gm-leading-d3` | 38px / 44px | Display 620 | the status headline, empty states, start-failure titles |
 | `--gm-size-d4` / `--gm-leading-d4` | 48px / 52px | Mono 600 | the pairing code (the only use; set in Mono, not Display) |
+
+These are the Medium sizes. In the desktop app the user can choose Large or Larger (Look, below), which raise every size by about 2 px and 4 px, and the hit target and the chips with them.
 
 Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-display` 620.
 
@@ -171,7 +173,7 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 
 ## Shape, space, borders, elevation
 
-**Space** is a 4 px grid with one half step: `--gm-space-1` 2px, `--gm-space-2` 4px, `--gm-space-3` 8px, `--gm-space-4` 12px, `--gm-space-5` 16px, `--gm-space-6` 24px, `--gm-space-7` 32px, `--gm-space-8` 48px. Card padding is `--gm-space-4`, the gap between cards is `--gm-space-3`, and section gaps are `--gm-space-5`. Minimum hit target is `--gm-hit-min` (28px). Glyphs come in `--gm-icon-sm` 16px, `--gm-icon-md` 20px and `--gm-icon-lg` 24px.
+**Space** is a 4 px grid with one half step: `--gm-space-1` 2px, `--gm-space-2` 4px, `--gm-space-3` 8px, `--gm-space-4` 12px, `--gm-space-5` 16px, `--gm-space-6` 24px, `--gm-space-7` 32px, `--gm-space-8` 48px. Card padding is `--gm-space-4`, the gap between cards is `--gm-space-3`, and section gaps are `--gm-space-5`. Minimum hit target is `--gm-hit-min` (36px). Glyphs come in `--gm-icon-sm` 16px, `--gm-icon-md` 20px and `--gm-icon-lg` 24px.
 
 **Radius.** `--gm-radius-sm` 4px for chips, inputs and buttons. `--gm-radius-md` 10px for cards. `--gm-radius-lg` 16px for sheets (none is built yet); dialogs use `--gm-radius-md`. A card's top-left corner is `--gm-radius-root` 2px, because that is where the arm's spine is rooted, so cards are `border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md)`. No pill shapes: circles are kept for status glyphs and for a radio, the choice of one ("Check boxes and choices").
 
@@ -200,19 +202,52 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 | `--gm-dur-tap` | 120ms | hover, press, chip colour change |
 | `--gm-dur-reach` | 200ms | a card arriving, a row expanding |
 | `--gm-dur-undo` | 240ms | an undo playing the original motion backwards (reserved; not used yet) |
-| `--gm-dur-sheet` | 320ms | the batch-preview sheet (reserved; not used yet) |
+| `--gm-dur-sheet` | 320ms | a page of the desktop app coming in |
 | `--gm-dur-hold` | 600ms | press-and-hold to approve a delete |
 | `--gm-dur-wave` | 1600ms | one pass of the running wave down a spine |
 | `--gm-ease-reach` | `cubic-bezier(0.2, 0, 0, 1)` | anything entering: quick start, long settle |
 | `--gm-ease-return` | `cubic-bezier(0.4, 0, 1, 1)` | anything leaving or drawing back |
 
-- **Reach and settle.** Things enter with a short fade and a 4 px drop into place (the `gm-reach` animation, `--gm-dur-reach`, `--gm-ease-reach`). There is no bounce or overshoot: careful hands don't wobble.
-- **Running** is a wave, not a spinner: a band of `--gm-status-running-bg` travels down the spine from root to tip every `--gm-dur-wave`, like a contraction moving along an arm. It is the only looping animation in the product.
+- **Reach and settle.** Things enter with a short fade and a 4 px drop into place (the `gm-reach` animation, `--gm-dur-reach`, `--gm-ease-reach`). There is no bounce or overshoot: careful hands don't wobble. (A tag hanging from the arm does swing, because it hangs; see The arm.)
+- **Running** is a wave, not a spinner: a band of `--gm-status-running-bg` travels down the spine from root to tip every `--gm-dur-wave`, like a contraction moving along an arm. It is the only looping animation in the product. At rest nothing moves and nothing is drawn.
 - **Undo** (not built yet: undo has no motion of its own so far) is to reverse whatever happened. A moved row slides back to where it came from, a deleted row reappears from where it left, and the card's spine retracts and re-extends in the `done` colour.
 - **Hold to approve deletes.** For deletes and overwrites the approve button fills from left to right in `--gm-accent-strong` over `--gm-dur-hold` while it is held, and releasing early cancels. Keyboard: hold Enter or Space for the same time. It stands for the grip of the suckers: a delete needs a deliberate hold, not a twitch.
+- **The menu and the pages** (desktop). The marker beside the menu stretches towards the new place and draws in behind it; the page's parts come in one after another from the side of the menu they were chosen from, and from the other side on the way back.
+- **Ink** (desktop). Changing between light and dark spreads the new colours from the button as a blot with an uneven edge (`apps/desktop/src/lib/ink.ts`).
 - **Reduced motion.** `tokens.css` sets every animation duration to 0. `--gm-dur-hold` stays, because it is a safety delay, not an animation. The running wave becomes a static spine in `--gm-status-running-mark`, and the word "running" stays.
 
+## The arm
+
+In the desktop window Galamay is a living arm: the icon's arm, drawn again for every frame. The geometry is `design/arm/arm.js`; when it moves is `apps/desktop/src/lib/stage.ts`.
+
+- **What it does.** On Home it rests as a loose coil when nothing waits. When a question comes it brings a tag with the question's words and holds it up. Opening the question opens the tag into the card and the arm leaves. After the last answer it takes the card, as a tag that says what was answered ("Allowed: ..."), into History; a denied one it takes away. On the other pages a waiting tag leans under the menu.
+- **The tag** is a paper label with a raised tab and an eyelet: one outline (`tagTop`), never two shapes laid over each other, with a 2 px keyline and the hard plate under it.
+- **The grip.** The arm comes from behind the tag, turns over its tab and lays its tip on the front. The grip has one fixed curve whatever the pose, so every turn is the same; the tip opens before it lets go and closes once it stands over the tab. Suckers are always on the inside of the curl.
+- **It hangs.** The tag is a pendulum driven by how the grip moves, at most 14 degrees either way.
+- **It is a picture, not a control that answers.** It lets every click through except on the tag, which opens Approvals. The tag shows the engine's own sentence, hidden characters escaped, and says "Allowed", never "Moved", because the work has only begun. Nothing may lie over an open question once it can be answered: the opening tag is gone well before the buttons unlock, and a question that comes while the arm carries an answer clears the arm away at once.
+- **It keeps clear.** It rests only where no text is under it, and stays out of the window where there is no room beside the words. While it moves it may pass over them.
+- **It sleeps.** One clock runs while something moves and stops when nothing does.
+
+## Look
+
+The desktop app's Look page (Settings, Look) sets how the window looks. Each choice is applied at once and kept in the app's settings file.
+
+| Setting | Choices | What it does |
+| --- | --- | --- |
+| Movement | Lively, Still, Simple | Still draws the arm and moves nothing. Simple has no arm and no movement. Both set every duration to 0. |
+| Text size | Medium, Large, Larger | the type sizes, the hit target and the chips |
+| Colours | Same as Windows, Light, Dark | the theme; the half-inked disc in the title bar changes it too |
+| Spacing | Roomy, Compact | the larger steps of the space grid and the height of the menu |
+
+They are the attributes `data-motion`, `data-text`, `data-theme` and `data-spacing` on the page's root; `design/tokens.css` holds their values. Reduced motion in Windows wins over Lively.
+
 ## Components
+
+### The desktop window
+
+- The window has its own title bar, 50 px high: the mark and the name, the connection in words, light or dark, and the minimize, maximize and close drawings from the glyph set. Its empty part moves the window and a double click fills the screen. The close button does what Alt+F4 does.
+- The menu has five places: Home, Approvals, History, Folders and Settings. Everything that is set once or looked up now and then is a row on Settings, with a sentence on what is there, and its page has a way back at the top. A count beside Approvals says what waits; one beside Settings says which programs run.
+- Home answers one question, "is something waiting for me?", in its headline, with one button when there is. Under it: what runs now, the last three tasks, each chat's access, and the connection's details folded away.
 
 ### Tool card
 
@@ -258,7 +293,7 @@ Not built yet.
 
 ### Status chips
 
-Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-space-3) 0 var(--gm-space-2)`, `--gm-size-xs` Text 600, `-fg` on `-bg`. The glyph (`--gm-icon-sm`, the 16 px drawing) comes first, then the word. States still in progress sit in the brush ring; settled states are a solid seal with their mark carved out (see Icons below).
+Height `--gm-chip-height` (28px), radius `--gm-radius-sm`, padding `0 var(--gm-space-3) 0 var(--gm-space-2)`, `--gm-size-xs` Text 600, `-fg` on `-bg`. The glyph (`--gm-icon-sm`, the 16 px drawing) comes first, then the word. States still in progress sit in the brush ring; settled states are a solid seal with their mark carved out (see Icons below).
 
 | Status | Glyph file | Glyph | Word |
 | --- | --- | --- | --- |
@@ -269,6 +304,8 @@ Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-s
 | failed | `failed` | uneven ink blot with "!" carved out | failed |
 | blocked | `blocked` | seal with a road bar carved across (in blue) | blocked |
 | paused | `paused` | brush ring with two cut bars | paused |
+
+The side panel puts the task first: how Galamay works here is one row of choices, and what is set once is folded under "More settings".
 
 Other words use these palettes: "stopped", "skipped" and "ended" use the `stop` glyph on the `paused` palette; "denied" and "undone" use their own glyphs on the `waiting` palette; "undoing" uses the `running` palette and "not finished" the `waiting` palette.
 
@@ -309,7 +346,7 @@ A question that stops the user, such as what closing the window should do, is a 
 - It always has a way back: a **Cancel** text button at the end of the button row, and Escape, both of which close the question and change nothing.
 - The buttons name what happens (**Keep running in the tray**, **Quit Galamay**). The first is the one that can be undone, in ink, and takes the focus; the other is an outline button.
 - Keeping the answer is a separate choice that is never pre-selected: an unticked box ("Remember my choice and stop asking"), which says where the choice can be changed later.
-- Every answer kept across restarts has a control in Settings, the last of the sections, so nothing the user chose once is out of reach.
+- Every answer kept across restarts has a control in Settings, the last place of the menu, so nothing the user chose once is out of reach.
 
 The same way back holds for the smaller questions in the desktop app (an inline confirmation, the folder grant panel): Escape, while the focus is in the question, is the same as its Cancel, and the focus then goes back to the button that asked. A question that opens takes the focus on its safe choice, or on its first choice when nothing is chosen yet.
 
@@ -321,10 +358,10 @@ The same way back holds for the smaller questions in the desktop app (an inline 
 
 ### Approval mode in the desktop app
 
-- Settings lists the four modes as choices, strictest first, each with its one line saying what goes ahead without asking, and one line under them on what holds in every mode.
+- Settings lists the four modes as choices, strictest first, each with one short line, and one line under them on what holds in every mode. "The exact rules" opens the full wording of each, and the question before a raise shows it too.
 - Going down applies at once, and so does going up to Accept edits while nothing waits. Going up to Auto or Bypass, or to Accept edits while changes wait, asks first in the style of the close question, with the focus on **Cancel**, an ink button, and the raise as an outline button: nothing that asks less is the default. When changes wait, the question says how many of them will run at once.
 - The Approvals screen always shows the mode in force in one hairline-bordered line under its heading, with a **Change** text button.
-- While Bypass is on, a raised band on the `running` palette (madder: the arm works on its own) with the `running` glyph sits under the sections on every screen and offers **Back to Manual**. After a restart, a band on the `paused` palette says once that the mode is back to Manual, with **Dismiss**.
+- While Bypass is on, a raised band on the `running` palette (madder: the arm works on its own) with the `running` glyph sits above the page on every screen and offers **Back to Manual**. After a restart, a band on the `paused` palette says once that the mode is back to Manual, with **Dismiss**.
 
 ### Notifications
 
@@ -347,7 +384,7 @@ Notices about the AI's processes follow the same rule: the engine's sentence, wh
 
 ### Keyboard in the desktop app
 
-Ctrl+1 to Ctrl+6 open Status to Settings, Ctrl+7 Processes, Ctrl+8 Help and Ctrl+9 About, with the focus on the section's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
+Ctrl+1 opens Home, Ctrl+2 Pairing, Ctrl+3 Folders, Ctrl+4 Approvals, Ctrl+5 History, Ctrl+6 Settings, Ctrl+7 Processes, Ctrl+8 Help and Ctrl+9 About, with the focus on the page's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
 
 ### Fields and drop-down lists
 
@@ -416,7 +453,10 @@ To change a glyph, edit `design/icons/author_icons.py`, then run:
 ```
 blender -b --factory-startup --python design/icons/author_icons.py -- design/icons/galamay-icons.blend
 blender -b design/icons/galamay-icons.blend --python design/icons/export_icons.py
+python design/icon/strip_metadata.py design/icons/galamay-icons.blend
 ```
+
+The last line takes your folder names out of the file.
 
 Look at the result at 16, 20 and 24 px on both grounds before using it. Do not hand-edit the SVGs.
 

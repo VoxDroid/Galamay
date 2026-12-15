@@ -67,7 +67,7 @@
   }
 
   .lead {
-    max-width: 640px;
+    max-width: 760px;
   }
 
   .chats {

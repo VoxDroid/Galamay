@@ -926,7 +926,8 @@ describe('Status, start failure and the window', () => {
   it('says when all is set up', async () => {
     const { app } = await started(snapshot({ scopes: [scope()] }));
     const { target } = render(StatusScreen, { app, go: vi.fn() });
-    expect(byTestId(target, 'status-headline').textContent).toBe('Galamay is connected to your browser.');
+    expect(byTestId(target, 'status-headline').textContent).toBe('All clear');
+    expect(target.querySelector('[data-testid="read-it"]')).toBeNull();
   });
 
   it('explains a start failure and tries again', async () => {
@@ -1158,6 +1159,10 @@ describe('Status, start failure and the window', () => {
   it('shows a band when a request waits on another screen', async () => {
     const { app } = await started(snapshot({ approvals: [approval(T1, [preview(), preview({ call_id: 'c2' })])] }));
     const { target } = render(App, { app });
+    // Home itself says what waits; the band is for the other pages.
+    expect(byTestId(target, 'status-headline').textContent).toBe('2 questions for you');
+    expect(target.querySelector('[data-testid="approval-band"]')).toBeNull();
+    click(byTestId(target, 'tab-folders'));
     expect(byTestId(target, 'approval-band').textContent).toContain('2 requests need your answer.');
     expect(byTestId(target, 'tab-approvals').textContent).toContain('2');
     click(byTestId(target, 'tab-approvals'));

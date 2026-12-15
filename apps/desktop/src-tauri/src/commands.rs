@@ -27,7 +27,7 @@ use crate::model::{
     StatusView, UiEvent, UndoOutcome,
 };
 use crate::shell;
-use crate::store::CloseWindow;
+use crate::store::{CloseWindow, Look};
 use crate::validate::MAX_PATH_CHARS;
 
 type Core<'a> = State<'a, Arc<AppCore>>;
@@ -318,6 +318,45 @@ pub fn set_start_at_login(autostart: State<'_, Autostart>, on: bool) -> Result<b
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_start_in_tray(core: Core<'_>, value: bool) -> Result<(), AppError> {
     core.set_start_in_tray(value)
+}
+
+/// Sets how the window looks (the Look page).
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_look(core: Core<'_>, value: Look) -> Result<(), AppError> {
+    core.set_look(value)
+}
+
+/// What the window's own title bar can ask for.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowAction {
+    /// Down to the taskbar.
+    Minimize,
+    /// Fill the screen, or go back to the size before.
+    Maximize,
+    /// Close, exactly as Alt+F4 does: the choice about the tray still holds.
+    Close,
+    /// Follow the pointer while its button is held.
+    Drag,
+}
+
+/// The buttons and the empty part of the window's own title bar. Returns
+/// whether the window now fills the screen.
+#[tauri::command(rename_all = "snake_case")]
+pub fn window_control(
+    window: tauri::WebviewWindow,
+    action: WindowAction,
+) -> Result<bool, AppError> {
+    let failed = |e: tauri::Error| AppError::Failed(format!("Windows refused: {e}"));
+    let full = window.is_maximized().map_err(failed)?;
+    match action {
+        WindowAction::Minimize => window.minimize().map_err(failed)?,
+        WindowAction::Maximize if full => window.unmaximize().map_err(failed)?,
+        WindowAction::Maximize => window.maximize().map_err(failed)?,
+        WindowAction::Close => window.close().map_err(failed)?,
+        WindowAction::Drag => window.start_dragging().map_err(failed)?,
+    }
+    Ok(full != matches!(action, WindowAction::Maximize))
 }
 
 /// Sets the engine's approval mode. Returns the mode in force.

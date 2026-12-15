@@ -147,7 +147,7 @@ describe('For developers: the control server', () => {
     const section = byTestId(target, 'settings');
     const group = byTestId(target, 'control-settings');
     expect(section.lastElementChild).toBe(group);
-    expect(group.querySelector('legend')?.textContent).toBe('For developers');
+    expect(group.querySelector('legend')?.textContent).toBe('Control server');
     const server = byTestId<HTMLInputElement>(target, 'control-server');
     const send = byTestId<HTMLInputElement>(target, 'control-send');
     expect(server.checked).toBe(false);

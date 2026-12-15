@@ -16,7 +16,8 @@
   import SiteCheck from '../lib/components/SiteCheck.svelte';
   import ChatAccessBlock from './ChatAccessBlock.svelte';
   import { groupByChat, instructionUseFor, todoListFor } from '../lib/chat.ts';
-  import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, plural } from '../lib/text.ts';
+  import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, plural, when } from '../lib/text.ts';
+  import { hasArm } from '../lib/look.ts';
   import { onMount } from 'svelte';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
@@ -40,15 +41,20 @@
   const pairedName = $derived(s?.paired?.name ?? null);
   const pairedBrowser = $derived(browserText(s?.paired?.client));
 
+  const waiting = $derived(app.waitingCount + app.pendingPlans.length);
+  const lately = $derived(app.history.filter((h) => !h.live).slice(0, 3));
+
   const headline = $derived.by(() => {
+    if (waiting > 0) return waiting === 1 ? 'One question for you' : `${String(waiting)} questions for you`;
     if (app.engine.state !== 'running' || !s) return 'Galamay is starting.';
     if (!paired) return 'Pair your browser to begin.';
     if (!connected) return 'Paired, but your browser is not connected.';
     if (folders === 0) return 'Connected. Now grant a folder.';
-    return 'Galamay is connected to your browser.';
+    return 'All clear';
   });
 
   const lead = $derived.by(() => {
+    if (waiting > 0) return 'Nothing changes until you answer.';
     if (app.engine.state !== 'running' || !s) return 'This takes a moment.';
     if (!paired)
       return 'Galamay lets an AI chat in your browser work with files on this computer, inside folders you choose. First, connect the Galamay extension in your browser to this app.';
@@ -56,15 +62,20 @@
       return 'Open Chrome or Edge with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.';
     if (folders === 0)
       return 'Galamay can only work inside folders you grant. Until you grant one, a chat can ask but nothing on this computer can be read or changed.';
-    return 'Ask for something in a supported AI chat. Requests to change files appear under Approvals and in the browser side panel, and everything Galamay changed is listed under History.';
+    return 'Galamay is connected and nothing is waiting for you.';
   });
 
   let stopError = $state<string | null>(null);
 </script>
 
 <section aria-labelledby="status-title" class="screen">
-  <h1 id="status-title" class="display d3" data-testid="status-headline">{headline}</h1>
-  <p class="lg lead">{lead}</p>
+  <div class="hero" class:arm={hasArm(app.look)} data-hero>
+    <h1 id="status-title" class="display d3" data-testid="status-headline" data-clear>{headline}</h1>
+    <p class="lg lead" data-clear>{lead}</p>
+    {#if waiting > 0}
+      <div><button type="button" class="btn btn-ink big" data-testid="read-it" onclick={() => go('approvals')}>{waiting === 1 ? 'Read it' : 'Read them'}</button></div>
+    {/if}
+  </div>
 
   {#if app.notices.length > 0}
     <ul class="notices" data-testid="notices" aria-label="Notices">
@@ -113,7 +124,10 @@
     </ol>
   {/if}
 
+  {#snippet details()}
   {#if s}
+    <details class="more" data-testid="connection-details">
+    <summary class="strong">Connection details</summary>
     <dl class="facts">
       <div>
         <dt class="muted">Browser extension</dt>
@@ -160,9 +174,9 @@
         <dd><PathText value={app.dataDir} raw /></dd>
       </div>
     </dl>
+    </details>
   {/if}
-
-  <ChatAccessBlock {app} />
+  {/snippet}
 
   {#if live.length > 0}
     <h2 class="display d1 sub">Running now</h2>
@@ -211,6 +225,28 @@
     </ul>
   {/if}
 
+  {#if lately.length > 0}
+    <div>
+      <h2 class="display d1">Lately</h2>
+      <ul class="lately" data-testid="lately">
+        {#each lately as h (h.task)}
+          <li>
+            <button type="button" class="row-btn late" onclick={() => go('history')}>
+              <span class="late-words">
+                {#if h.goal}<span class="one"><SafeText value={h.goal} max={90} oneLine /></span>{:else}<span class="muted">No request was recorded</span>{/if}
+                <span class="muted sm">{when(h.started_at)}</span>
+              </span>
+              <Chip look={TASK_LOOK[h.state]} />
+            </button>
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
+
+  <ChatAccessBlock {app} />
+  {@render details()}
+
   <p class="faint xs version">Galamay {app.appVersion}</p>
 </section>
 
@@ -220,9 +256,79 @@
     gap: var(--gm-space-5);
   }
 
+  .hero {
+    display: grid;
+    align-content: start;
+    gap: var(--gm-space-3);
+  }
+
+  /* Room for the arm at the right, and under it. */
+  .hero.arm {
+    min-height: 236px;
+    padding-right: 276px;
+  }
+
+  .hero h1 {
+    max-width: 12em;
+  }
+
   .lead {
-    max-width: 640px;
+    max-width: 26em;
     color: var(--gm-text-muted);
+  }
+
+  .big {
+    margin-top: var(--gm-space-4);
+    min-height: 46px;
+    padding: 0 var(--gm-space-6);
+  }
+
+  .lately {
+    list-style: none;
+    margin: var(--gm-space-3) 0 0;
+    padding: 0;
+  }
+
+  .lately li {
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .late {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gm-space-5);
+    /* The words stay in line with the heading; the hover colour reaches past them. */
+    width: calc(100% + 2 * var(--gm-space-3));
+    margin: 0 calc(-1 * var(--gm-space-3));
+    padding: var(--gm-space-4) var(--gm-space-3);
+    border: 0;
+    border-radius: var(--gm-radius-sm);
+    background: none;
+    color: var(--gm-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--gm-dur-tap) var(--gm-ease-reach);
+  }
+
+  .late:hover {
+    background: var(--gm-sunk);
+  }
+
+  .late-words {
+    display: grid;
+    min-width: 0;
+  }
+
+  .more > summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--gm-hit-min);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
   }
 
   .steps {

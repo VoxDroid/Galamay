@@ -197,6 +197,10 @@
     }
   }
 
+  :global(:root:is([data-motion='still'], [data-motion='simple'])) .spinner {
+    animation: none;
+  }
+
   .call {
     display: grid;
     gap: var(--gm-space-2);
@@ -229,6 +233,10 @@
     background: var(--gm-text-muted);
     transform-origin: left center;
     transition: transform 250ms linear;
+  }
+
+  :global(:root:is([data-motion='still'], [data-motion='simple'])) .bar-fill {
+    transition: none;
   }
 
   @media (prefers-reduced-motion: reduce) {

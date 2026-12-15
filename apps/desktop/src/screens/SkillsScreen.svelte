@@ -99,7 +99,7 @@
   }
 
   .explain {
-    max-width: 660px;
+    max-width: 760px;
   }
 
   .list {

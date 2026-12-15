@@ -1,17 +1,22 @@
 <script lang="ts">
-  // The window: a masthead with the connection line, a row of sections, and
-  // one page at a time on the paper. A band under the sections says when a
-  // request waits for an answer, wherever the user is.
+  // The window: its own title bar, a menu of five places, and one page at a
+  // time. Everything that is set once lives behind Settings, one click
+  // further. A band over the page says when something waits, wherever the
+  // user is, and the arm holds it up (Stage).
   import type { AppState, Screen } from './lib/state.svelte.ts';
   import Glyph from './lib/components/Glyph.svelte';
   import Mark from './lib/components/Mark.svelte';
+  import TitleBar from './lib/components/TitleBar.svelte';
+  import Stage from './lib/components/Stage.svelte';
   import { plural } from './lib/text.ts';
+  import type { GlyphName } from './generated/glyphs.ts';
   import StatusScreen from './screens/StatusScreen.svelte';
   import PairingScreen from './screens/PairingScreen.svelte';
   import FoldersScreen from './screens/FoldersScreen.svelte';
   import ApprovalsScreen from './screens/ApprovalsScreen.svelte';
   import HistoryScreen from './screens/HistoryScreen.svelte';
   import SettingsScreen from './screens/SettingsScreen.svelte';
+  import LookScreen from './screens/LookScreen.svelte';
   import ProcessesScreen from './screens/ProcessesScreen.svelte';
   import ServersScreen from './screens/ServersScreen.svelte';
   import SkillsScreen from './screens/SkillsScreen.svelte';
@@ -22,25 +27,57 @@
   import StartFailure from './screens/StartFailure.svelte';
   import CloseNotice from './screens/CloseNotice.svelte';
   import { refocus } from './lib/focus.ts';
+  import { tick } from 'svelte';
+  import { IN_SETTINGS } from './lib/places.ts';
 
   let { app }: { app: AppState } = $props();
 
-  // In the order shown; `key` is the number that opens it with Ctrl. The
-  // first six keep the numbers they had before Processes came.
-  const SECTIONS: { id: Screen; label: string; key: number | null }[] = [
-    { id: 'status', label: 'Status', key: 1 },
-    { id: 'pairing', label: 'Pairing', key: 2 },
-    { id: 'folders', label: 'Folders', key: 3 },
-    { id: 'approvals', label: 'Approvals', key: 4 },
-    { id: 'history', label: 'History', key: 5 },
-    { id: 'processes', label: 'Processes', key: 7 },
-    { id: 'servers', label: 'Tool servers', key: null },
-    { id: 'skills', label: 'Skills', key: null },
-    { id: 'sites', label: 'Sites', key: null },
-    { id: 'settings', label: 'Settings', key: 6 },
-    { id: 'help', label: 'Help', key: 8 },
-    { id: 'about', label: 'About', key: 9 },
+  const PLACES: { id: Screen; label: string; glyph: GlyphName }[] = [
+    { id: 'status', label: 'Home', glyph: 'home' },
+    { id: 'approvals', label: 'Approvals', glyph: 'needs-approval' },
+    { id: 'history', label: 'History', glyph: 'history' },
+    { id: 'folders', label: 'Folders', glyph: 'folder' },
+    { id: 'settings', label: 'Settings', glyph: 'settings' },
   ];
+  /** Ctrl and a number open a page; the numbers are those of earlier versions. */
+  const KEYS: Record<string, Screen | undefined> = {
+    1: 'status',
+    2: 'pairing',
+    3: 'folders',
+    4: 'approvals',
+    5: 'history',
+    6: 'settings',
+    7: 'processes',
+    8: 'help',
+    9: 'about',
+  };
+
+  /** The place of the menu a page belongs to. */
+  const place = $derived(IN_SETTINGS.has(app.screen) ? 'settings' : app.screen);
+  let scrolled = $state(0);
+  /** Whether the page comes from below in the menu, so it moves the other way. */
+  let back = $state(false);
+  let lastPlace = 0;
+  $effect.pre(() => {
+    const now = PLACES.findIndex((p) => p.id === place);
+    back = now < lastPlace;
+    lastPlace = now;
+  });
+
+  // The marker beside the menu stretches to the new place and draws in after.
+  let marker = $state({ top: 0, bottom: 0, down: true });
+  let rail = $state<HTMLElement | null>(null);
+  // Another text size or spacing moves the places too.
+  const placed = $derived({ at: place, text: app.look.text, spacing: app.look.spacing });
+  $effect(() => {
+    const { at } = placed;
+    void tick().then(() => {
+      const b = rail?.querySelector<HTMLElement>(`[data-place="${at}"]`);
+      if (!rail || !b) return;
+      const top = b.offsetTop;
+      marker = { top, bottom: rail.clientHeight - top - b.offsetHeight, down: top > marker.top };
+    });
+  });
 
   let page = $state<HTMLElement | null>(null);
 
@@ -50,16 +87,16 @@
     page?.scrollTo({ top: 0 });
   }
 
-  // Ctrl+1 to Ctrl+9 open the sections by their numbers; the focus goes to
-  // the section's heading, so the next Tab starts at the top of its page.
+  // Ctrl+1 to Ctrl+9 open the pages by their numbers; the focus goes to
+  // the page's heading, so the next Tab starts at the top of its page.
   function onkeydown(e: KeyboardEvent): void {
     if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
     if (!app.ready || app.engine.state === 'failed' || app.closeAsked || app.quitAsked) return;
     const n = /^[1-9]$/.test(e.key) ? Number(e.key) : 0;
-    const section = SECTIONS.find((s) => s.key === n);
-    if (!section) return;
+    const to = KEYS[n];
+    if (!to) return;
     e.preventDefault();
-    go(section.id);
+    go(to);
     refocus(() => {
       const h = page?.querySelector('h1');
       h?.setAttribute('tabindex', '-1');
@@ -73,6 +110,8 @@
 
 <svelte:window {onkeydown} />
 
+<div class="window">
+<TitleBar {app} />
 {#if !app.ready && app.loadError === null}
   <div class="boot" aria-busy="true">
     <Mark size={48} />
@@ -90,47 +129,38 @@
   <StartFailure {app} />
 {:else}
   <div class="shell">
-    <header class="masthead">
-      <div class="brand">
-        <Mark size={32} />
-        <span class="display d1 wordmark">Galamay</span>
-      </div>
-      <div class="link" data-testid="connection">
-        {#if app.engine.state === 'starting'}
-          <span class="muted">Starting</span>
-        {:else if app.engine.state === 'stopped'}
-          <span class="muted">Quitting</span>
-        {:else if app.status?.connected}
-          <span class="on"><Glyph name="connected" size={16} /> Connected</span>
-          <span class="faint sm">port {app.status.port}</span>
-        {:else}
-          <span class="off"><Glyph name="disconnected" size={16} /> Not connected</span>
-          {#if app.status}<span class="faint sm">port {app.status.port}</span>{/if}
-        {/if}
-      </div>
-    </header>
-
-    <nav class="tabs" aria-label="Sections">
-      {#each SECTIONS as s (s.id)}
+    <nav class="rail" aria-label="Places" bind:this={rail}>
+      <span
+        class="marker"
+        class:down={marker.down}
+        aria-hidden="true"
+        style:top={`${String(marker.top)}px`}
+        style:bottom={`${String(marker.bottom)}px`}
+      ></span>
+      {#each PLACES as p (p.id)}
         <button
           type="button"
-          class="tab"
-          aria-current={app.screen === s.id ? 'page' : undefined}
-          data-testid={`tab-${s.id}`}
-          onclick={() => go(s.id)}
+          class="place"
+          aria-current={place === p.id ? 'page' : undefined}
+          data-place={p.id}
+          data-testid={`tab-${p.id}`}
+          data-rail-end={p.id === 'settings' ? '' : undefined}
+          onclick={() => go(p.id)}
         >
-          {s.label}
-          {#if s.id === 'approvals' && waiting > 0}
+          <Glyph name={p.glyph} size={20} />
+          <span>{p.label}</span>
+          {#if p.id === 'approvals' && waiting > 0}
             <span class="count" data-palette="approval" aria-label={plural(waiting, 'waiting', 'waiting')}>{waiting}</span>
           {/if}
-          {#if s.id === 'processes' && runningCount > 0}
-            <span class="count" data-palette="running" data-testid="processes-count" aria-label={plural(runningCount, 'running', 'running')}>{runningCount}</span>
+          {#if p.id === 'settings' && runningCount > 0}
+            <span class="count" data-palette="running" aria-label={plural(runningCount, 'program running', 'programs running')}>{runningCount}</span>
           {/if}
         </button>
       {/each}
     </nav>
 
-    {#if waiting > 0 && app.screen !== 'approvals'}
+    <div class="slot">
+    {#if waiting > 0 && app.screen !== 'approvals' && app.screen !== 'status'}
       <div class="band raised reach" role="status" data-palette="approval" data-testid="approval-band">
         <Glyph name="needs-approval" size={20} />
         <p>
@@ -163,8 +193,12 @@
       </div>
     {/if}
 
-    <main class="page" bind:this={page}>
-      <div class="column">
+    <main class="page" bind:this={page} onscroll={() => (scrolled = page?.scrollTop ?? 0)}>
+      {#key app.screen}
+      <div class="column" class:back>
+        {#if place === 'settings' && app.screen !== 'settings'}
+          <button type="button" class="text-btn up" data-testid="back-to-settings" onclick={() => go('settings')}><span class="left"><Glyph name="expand" size={16} /></span> Settings</button>
+        {/if}
         {#if app.screen === 'status'}
           <StatusScreen {app} {go} />
         {:else if app.screen === 'pairing'}
@@ -187,13 +221,19 @@
           <HelpScreen />
         {:else if app.screen === 'about'}
           <AboutScreen {app} />
+        {:else if app.screen === 'look'}
+          <LookScreen {app} />
         {:else}
-          <SettingsScreen {app} />
+          <SettingsScreen {app} {go} part={app.screen} />
         {/if}
       </div>
+      {/key}
     </main>
+    </div>
+    <Stage {app} {scrolled} onopen={() => go('approvals')} />
   </div>
 {/if}
+</div>
 
 {#if app.closeAsked}
   <CloseNotice {app} />
@@ -221,101 +261,173 @@
     max-width: 720px;
   }
 
-  .shell {
+  /* The window's edge: Windows draws none round a window with its own title bar. */
+  .window {
+    position: relative;
     height: 100%;
     display: grid;
-    grid-template-rows: auto auto auto 1fr;
-    min-width: 0;
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
-  .masthead {
+  .shell {
+    min-height: 0;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .slot {
+    min-height: 0;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--gm-space-5);
-    padding: var(--gm-space-5) var(--gm-space-7) var(--gm-space-3);
+    flex-direction: column;
   }
 
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: var(--gm-space-3);
-  }
-
-  .wordmark {
-    padding-top: 2px;
-  }
-
-  .link {
-    display: flex;
-    align-items: baseline;
-    gap: var(--gm-space-3);
-    font-weight: var(--gm-weight-strong);
-  }
-
-  .on {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gm-space-2);
-    color: var(--gm-status-done-fg);
-    align-self: center;
-  }
-
-  .off {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gm-space-2);
-    color: var(--gm-text-muted);
-    align-self: center;
-  }
-
-  .tabs {
-    display: flex;
-    gap: var(--gm-space-6);
-    padding: 0 var(--gm-space-7);
-    border-bottom: var(--gm-border-hair) solid var(--gm-line);
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
-
-  .tab {
+  .rail {
     position: relative;
-    display: inline-flex;
+    display: flex;
+    flex-direction: column;
+    gap: var(--gm-space-2);
+    width: 216px;
+    padding: 17px 12px;
+    border-right: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  :global(:root[data-text='large']) .rail {
+    width: 232px;
+  }
+
+  :global(:root[data-text='larger']) .rail {
+    width: 250px;
+  }
+
+  .place {
+    position: relative;
+    display: flex;
     align-items: center;
-    gap: var(--gm-space-3);
-    min-height: 40px;
-    padding: 0;
+    gap: var(--gm-space-4);
+    min-height: 50px;
+    padding: 0 var(--gm-space-4);
     border: 0;
+    border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md);
     background: none;
     color: var(--gm-text-muted);
     font: inherit;
+    font-size: calc(var(--gm-size-md) + 1px);
     font-weight: var(--gm-weight-strong);
+    text-align: left;
     cursor: pointer;
-    white-space: nowrap;
+    transition: color var(--gm-dur-tap) var(--gm-ease-reach);
   }
 
-  .tab:hover {
+  :global(:root[data-spacing='compact']) .place {
+    min-height: 42px;
+  }
+
+  .place:hover,
+  .place[aria-current='page'] {
     color: var(--gm-text);
   }
 
-  .tab[aria-current='page'] {
-    color: var(--gm-text);
+  .place:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: -2px;
   }
 
-  .tab[aria-current='page']::after {
+  .place .count {
+    margin-left: auto;
+  }
+
+  .place :global(.glyph) {
+    transition: transform var(--gm-dur-reach) var(--gm-ease-reach);
+  }
+
+  .place:active :global(.glyph) {
+    transform: scale(0.88);
+  }
+
+  /* The arm put an answer in here. */
+  :global(.place.bump .glyph) {
+    animation: bump 420ms var(--gm-ease-reach);
+  }
+
+  @keyframes bump {
+    35% {
+      transform: scale(1.35) rotate(-14deg);
+    }
+  }
+
+  /* A tapered bar, like the spine of a card. Its leading edge moves first. */
+  .marker {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    background: var(--gm-sunk);
+    border-radius: var(--gm-radius-root) var(--gm-radius-md) var(--gm-radius-md) var(--gm-radius-md);
+    transition:
+      top calc(var(--gm-dur-reach) * 0.8) var(--gm-ease-reach),
+      bottom calc(var(--gm-dur-reach) * 1.7) var(--gm-ease-reach);
+  }
+
+  .marker.down {
+    transition:
+      top calc(var(--gm-dur-reach) * 1.7) var(--gm-ease-reach),
+      bottom calc(var(--gm-dur-reach) * 0.8) var(--gm-ease-reach);
+  }
+
+  .marker::before {
     content: '';
     position: absolute;
-    left: 0;
-    right: 0;
-    bottom: -1px;
-    height: 3px;
-    background: var(--gm-text);
+    inset: 0 auto 0 0;
+    width: 5px;
+    background: var(--gm-accent);
+    clip-path: polygon(0 0, 100% 0, 30% 100%, 0 100%);
+  }
+
+  .left {
+    display: inline-grid;
+    transform: rotate(90deg);
+  }
+
+  .up {
+    margin-left: -6px;
+    margin-bottom: var(--gm-space-3);
+  }
+
+  /* A page comes in from the side of the menu it was chosen from, one part after another. */
+  .column > :global(section > *) {
+    animation: page-in var(--gm-dur-sheet) var(--gm-ease-reach) both;
+  }
+
+  .column > :global(section > *:nth-child(2)) {
+    animation-delay: calc(var(--gm-dur-reach) * 0.12);
+  }
+
+  .column > :global(section > *:nth-child(3)) {
+    animation-delay: calc(var(--gm-dur-reach) * 0.24);
+  }
+
+  .column > :global(section > *:nth-child(n + 4)) {
+    animation-delay: calc(var(--gm-dur-reach) * 0.36);
+  }
+
+  .column {
+    --page-from: -16px;
+  }
+
+  .column.back {
+    --page-from: 16px;
+  }
+
+  @keyframes page-in {
+    from {
+      opacity: 0;
+      transform: translateX(var(--page-from));
+    }
   }
 
   .count {
     display: inline-grid;
     place-items: center;
-    min-width: 20px;
+    min-width: var(--gm-chip-height);
     height: var(--gm-chip-height);
     padding: 0 var(--gm-space-2);
     border-radius: var(--gm-radius-sm);
@@ -329,9 +441,8 @@
     display: flex;
     align-items: center;
     gap: var(--gm-space-4);
-    margin: var(--gm-space-4) var(--gm-space-7) 0;
+    margin: var(--gm-space-4) 38px 0;
     padding: var(--gm-space-3) var(--gm-space-4);
-    max-width: 780px;
     color: var(--gm-text);
   }
 
@@ -347,13 +458,15 @@
   }
 
   .page {
+    position: relative;
+    flex: 1;
     overflow-y: auto;
     min-height: 0;
     scroll-padding: var(--gm-space-6);
   }
 
   .column {
-    max-width: 780px;
-    padding: var(--gm-space-7) var(--gm-space-7) var(--gm-space-8);
+    max-width: 1080px;
+    padding: var(--gm-space-7) 38px var(--gm-space-8);
   }
 </style>

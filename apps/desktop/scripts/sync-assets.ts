@@ -1,6 +1,7 @@
 // Copies the design assets into the app at build time, without changing them:
 //
 // - design/tokens.css            -> src/generated/tokens.css
+// - design/arm/arm.{js,d.ts}   -> src/generated/arm/ (the arm's movement)
 // - design/fonts/<family>/*      -> public/fonts/<family>/ (woff2 and OFL.txt)
 // - design/icon/out/galamay-*.png -> public/mark/
 // - design/icons/out/*.svg       -> src/generated/glyphs.ts (the path data of
@@ -25,6 +26,8 @@ rmSync(PUB, { recursive: true, force: true });
 mkdirSync(GEN, { recursive: true });
 
 copyFileSync(path.join(DESIGN, 'tokens.css'), path.join(GEN, 'tokens.css'));
+mkdirSync(path.join(GEN, 'arm'), { recursive: true });
+for (const f of ['arm.js', 'arm.d.ts']) copyFileSync(path.join(DESIGN, 'arm', f), path.join(GEN, 'arm', f));
 
 const FAMILIES: Record<string, string[]> = {
   fraunces: ['Fraunces-VF.woff2', 'OFL.txt'],

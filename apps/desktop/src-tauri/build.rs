@@ -26,6 +26,8 @@ fn main() {
         "set_close_window",
         "set_start_at_login",
         "set_start_in_tray",
+        "set_look",
+        "window_control",
         "set_notify_when_hidden",
         "set_mode",
         "mode_would_run",

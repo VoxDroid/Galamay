@@ -746,7 +746,7 @@ export const RULE_WORDS = {
   anyWarning: 'With any arguments, Auto mode runs this program with whatever arguments the AI gives it.',
   offerExact: 'Always allow this program with these arguments',
   offerAny: 'Always allow this program with any arguments',
-  offerNote: 'Auto mode will then run it without asking. You can remove the rule in Settings, under Safety.',
+  offerNote: 'Auto mode will then run it without asking. You can remove the rule in Settings, under Commands.',
   offerDangerous: 'A dangerous command always asks, so no rule can allow it.',
   offerNone:
     'No rule is offered for this program: it runs code the AI can write, or it lies in a folder the AI can change.',

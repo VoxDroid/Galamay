@@ -129,6 +129,7 @@ describe('The Sites screen', () => {
     backend.sitesOverview.mockResolvedValue(view());
     const { target } = render(App, { app });
     await settle();
+    click(byTestId(target, 'tab-settings'));
     click(byTestId(target, 'tab-sites'));
     await settle();
     expect(app.screen).toBe('sites');

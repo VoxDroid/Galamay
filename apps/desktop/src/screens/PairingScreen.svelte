@@ -301,7 +301,7 @@
   }
 
   .lead {
-    max-width: 640px;
+    max-width: 760px;
     color: var(--gm-text-muted);
   }
 
@@ -311,7 +311,7 @@
     padding: var(--gm-space-6) var(--gm-space-6) var(--gm-space-5);
     background: var(--gm-surface);
     border-radius: var(--gm-radius-md);
-    max-width: 560px;
+    max-width: 760px;
   }
 
   .code {
@@ -358,13 +358,13 @@
   .state {
     display: grid;
     gap: var(--gm-space-3);
-    max-width: 640px;
+    max-width: 760px;
   }
 
   .facts {
     margin: 0;
     display: grid;
-    max-width: 640px;
+    max-width: 760px;
     border-top: var(--gm-border-hair) solid var(--gm-line);
   }
 

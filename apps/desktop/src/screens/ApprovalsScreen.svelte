@@ -168,7 +168,7 @@
   .empty {
     display: grid;
     gap: var(--gm-space-4);
-    max-width: 620px;
+    max-width: 760px;
     padding-top: var(--gm-space-5);
   }
 

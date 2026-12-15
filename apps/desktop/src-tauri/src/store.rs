@@ -5,7 +5,7 @@
 //! notification when changes wait for an answer while the window is hidden
 //! (`notify_when_hidden`, on unless turned off), and whether the approval
 //! mode was Bypass (`bypass_on`), so the next start can say that it is back
-//! to Manual. The mode itself is the engine's, in `engine-mode.json`.
+//! to Manual, and how the window looks (`look`). The mode itself is the engine's, in `engine-mode.json`.
 //! Whether Windows starts it at all
 //! is not kept here: that is the Run entry in the user's registry, which
 //! Settings turns on and off.
@@ -44,6 +44,73 @@ pub enum CloseWindow {
     Quit,
 }
 
+/// How much the window moves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookStyle {
+    /// The arm brings questions and takes the answers away.
+    #[default]
+    Lively,
+    /// The arm is drawn, and nothing moves.
+    Still,
+    /// No arm and no movement.
+    Simple,
+}
+
+/// The size of the text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSize {
+    /// 16 px.
+    #[default]
+    Medium,
+    /// 18 px.
+    Large,
+    /// 20 px.
+    Larger,
+}
+
+/// The colours of the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// As Windows is set.
+    #[default]
+    System,
+    /// Ink on paper.
+    Light,
+    /// Paper on ink.
+    Dark,
+}
+
+/// The room between things.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Spacing {
+    /// The usual room.
+    #[default]
+    Roomy,
+    /// Less room, so more fits.
+    Compact,
+}
+
+/// How the window looks (the Look page).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    /// How much moves.
+    #[serde(default)]
+    pub style: LookStyle,
+    /// The size of the text.
+    #[serde(default)]
+    pub text: TextSize,
+    /// The colours.
+    #[serde(default)]
+    pub theme: Theme,
+    /// The room between things.
+    #[serde(default)]
+    pub spacing: Spacing,
+}
+
 /// User preferences. Fields this version does not know, such as the
 /// `close_notice_seen` that earlier versions wrote, are ignored and dropped
 /// at the next save.
@@ -64,6 +131,9 @@ pub struct Prefs {
     /// next start says that the mode is back to Manual.
     #[serde(default)]
     pub bypass_on: bool,
+    /// How the window looks.
+    #[serde(default)]
+    pub look: Look,
 }
 
 const fn on() -> bool {
@@ -77,6 +147,7 @@ impl Default for Prefs {
             start_in_tray: false,
             notify_when_hidden: true,
             bypass_on: false,
+            look: Look::default(),
         }
     }
 }
@@ -161,7 +232,7 @@ mod tests {
         assert!(p.save());
         assert_eq!(
             fs::read_to_string(d.path().join(PREFS_FILE)).unwrap(),
-            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false}"#
+            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"}}"#
         );
         p.prefs.start_in_tray = true;
         assert!(p.save());
@@ -171,6 +242,15 @@ mod tests {
         p.prefs.notify_when_hidden = false;
         assert!(p.save());
         assert!(!PrefsFile::open(d.path()).prefs.notify_when_hidden);
+        let look = Look {
+            style: LookStyle::Simple,
+            text: TextSize::Larger,
+            theme: Theme::Dark,
+            spacing: Spacing::Compact,
+        };
+        p.prefs.look = look;
+        assert!(p.save());
+        assert_eq!(PrefsFile::open(d.path()).prefs.look, look);
     }
 
     #[test]
@@ -181,6 +261,7 @@ mod tests {
         assert_eq!(p.prefs.close_window, CloseWindow::Quit);
         assert!(!p.prefs.start_in_tray);
         assert!(p.prefs.notify_when_hidden);
+        assert_eq!(p.prefs.look, Look::default());
         // No file at all reads the same way.
         let e = tempfile::tempdir().unwrap();
         assert!(PrefsFile::open(e.path()).prefs.notify_when_hidden);

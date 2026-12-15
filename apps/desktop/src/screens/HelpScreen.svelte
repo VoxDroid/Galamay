@@ -8,8 +8,8 @@
   <section aria-labelledby="help-pairing">
     <h2 id="help-pairing" class="display d1">Pairing</h2>
     <p>
-      Galamay works with its browser extension. Open the extension's side panel, choose "Pair with the app", then choose Pair on the
-      Pairing screen here and type the six digits on the extension's page. A code lasts two minutes and works once. Unpair here to
+      Galamay works with its browser extension. Open the extension's side panel, choose "Pair with the app", then choose Pair under
+      Settings, Pairing here and type the six digits on the extension's page. A code lasts two minutes and works once. Unpair here to
       cut the link at any time.
     </p>
   </section>
@@ -36,14 +36,14 @@
     <p>
       Commands are off until you turn them on for a read and write folder on the Folders screen. A command runs a program with your
       rights: it is not limited to your granted folders, can use the network, and Galamay cannot undo what it does. Each command asks
-      first, except in Bypass. The Processes screen shows what runs, with its output, and stops any of them.
+      first, except in Bypass. Settings, Processes shows what runs, with its output, and stops any of them.
     </p>
   </section>
 
   <section aria-labelledby="help-servers">
     <h2 id="help-servers" class="display d1">Tool servers</h2>
     <p>
-      A tool server is a program on this computer, or an address, that gives the AI more tools. Add one on the Tool servers screen;
+      A tool server is a program on this computer, or an address, that gives the AI more tools. Add one under Settings, Tool servers;
       a program is started with your rights. Galamay cannot limit those tools to your folders or undo what they do, so each call asks
       first unless you chose "Allow without asking" for that tool. You can switch off any tool, or the whole server.
     </p>
@@ -71,7 +71,7 @@
   .screen {
     display: grid;
     gap: var(--gm-space-5);
-    max-width: 680px;
+    max-width: 760px;
   }
 
   section > section {

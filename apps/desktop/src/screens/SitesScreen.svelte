@@ -103,13 +103,13 @@
   }
 
   .explain {
-    max-width: 660px;
+    max-width: 760px;
   }
 
   .none {
     display: grid;
     gap: var(--gm-space-2);
-    max-width: 660px;
+    max-width: 760px;
   }
 
   .list,

@@ -99,7 +99,7 @@
   .block {
     display: grid;
     gap: var(--gm-space-3);
-    max-width: 640px;
+    max-width: 760px;
     margin-top: var(--gm-space-4);
   }
 

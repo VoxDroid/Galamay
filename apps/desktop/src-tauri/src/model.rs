@@ -9,7 +9,7 @@ use galamay_engine::{
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use serde::{Deserialize, Serialize};
 
-use crate::store::CloseWindow;
+use crate::store::{CloseWindow, Look};
 
 /// Why the engine could not start, sorted so the window can say what to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -201,6 +201,8 @@ pub struct Snapshot {
     /// Whether a Windows notification says, while the window is hidden, how
     /// many changes wait for an answer.
     pub notify_when_hidden: bool,
+    /// How the window looks.
+    pub look: Look,
     /// Bypass was on when Galamay last quit; the mode is back to Manual. Shown
     /// once, until the window says it was seen.
     pub bypass_ended: bool,

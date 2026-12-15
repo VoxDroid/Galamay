@@ -29,7 +29,7 @@ use crate::model::{
     ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
     ScopeView, Snapshot, StatusView, UiEvent, UndoOutcome,
 };
-use crate::store::{CloseWindow, PrefsFile};
+use crate::store::{CloseWindow, Look, PrefsFile};
 use crate::validate;
 use crate::validate::MAX_PATH_CHARS;
 
@@ -567,6 +567,7 @@ impl AppCore {
             close_window: self.close_window(),
             start_in_tray: self.start_in_tray(),
             notify_when_hidden: self.notify_when_hidden(),
+            look: self.look(),
             bypass_ended: self.bypass_ended.load(Ordering::SeqCst),
             // Filled in by the command, which can ask Windows.
             start_at_login: false,
@@ -1024,6 +1025,25 @@ impl AppCore {
     pub fn set_notify_when_hidden(&self, value: bool) -> Result<(), AppError> {
         let mut p = lock(&self.prefs);
         p.prefs.notify_when_hidden = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
+    }
+
+    /// How the window looks.
+    pub fn look(&self) -> Look {
+        lock(&self.prefs).prefs.look
+    }
+
+    /// Sets [`Self::look`] and saves it, as [`Self::set_close_window`] does.
+    pub fn set_look(&self, value: Look) -> Result<(), AppError> {
+        let mut p = lock(&self.prefs);
+        p.prefs.look = value;
         if p.save() {
             Ok(())
         } else {

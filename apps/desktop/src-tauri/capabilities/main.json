@@ -28,6 +28,8 @@
     "allow-set-close-window",
     "allow-set-start-at-login",
     "allow-set-start-in-tray",
+    "allow-set-look",
+    "allow-window-control",
     "allow-set-notify-when-hidden",
     "allow-set-mode",
     "allow-mode-would-run",

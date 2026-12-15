@@ -204,8 +204,12 @@ fn allowed(url: &Url) -> bool {
 fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Galamay")
-        .inner_size(1040.0, 760.0)
-        .min_inner_size(720.0, 560.0)
+        .inner_size(1120.0, 820.0)
+        .min_inner_size(860.0, 600.0)
+        // The page draws its own title bar; Windows still gives the window its
+        // shadow, its edges to resize by, and its place in Win+arrow snapping.
+        .decorations(false)
+        .shadow(true)
         // Shown by the page once it has drawn, so it never flashes blank.
         .visible(false)
         .on_navigation(allowed)
@@ -467,6 +471,8 @@ pub fn run() {
             commands::set_close_window,
             commands::set_start_at_login,
             commands::set_start_in_tray,
+            commands::set_look,
+            commands::window_control,
             commands::set_notify_when_hidden,
             commands::set_mode,
             commands::mode_would_run,

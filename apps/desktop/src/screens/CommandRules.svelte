@@ -92,7 +92,7 @@
   .rules {
     display: grid;
     gap: var(--gm-space-4);
-    max-width: 640px;
+    max-width: 760px;
   }
 
   .explain {

@@ -33,6 +33,20 @@ Element.prototype.scrollIntoView = function scrollIntoView(): void {};
 
 Object.defineProperty(globalThis, 'IntersectionObserver', { value: FakeIntersectionObserver, writable: true });
 
+// Nor does it measure, paint, or know the user's Windows settings.
+class NoResizeObserver {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+Object.defineProperty(globalThis, 'ResizeObserver', { value: NoResizeObserver, writable: true });
+Object.defineProperty(window, 'matchMedia', {
+  value: (media: string) => ({ media, matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }),
+  writable: true,
+});
+Range.prototype.getBoundingClientRect = (): DOMRect => new DOMRect();
+HTMLCanvasElement.prototype.getContext = () => null;
+
 /** Marks every observed element as on screen. */
 export function showAll(): void {
   for (const e of observed) {
@@ -43,5 +57,6 @@ export function showAll(): void {
 afterEach(() => {
   observed.length = 0;
   document.body.replaceChildren();
+  for (const k of ['motion', 'text', 'spacing', 'theme']) document.documentElement.removeAttribute(`data-${k}`);
   setPathStyle('posix');
 });

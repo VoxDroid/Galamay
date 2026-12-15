@@ -33,7 +33,7 @@ export const ACCESS_WORDS = {
   legend: 'Access and result size',
   defaultLabel: 'New chats start with',
   defaultHelp:
-    'A chat can be given its own level under Chats on the Status screen. Where a level and the approval mode differ, the stricter one holds. Only you can change a level, here.',
+    'A chat can be given its own level under Chats on Home. Where a level and the approval mode differ, the stricter one holds. Only you can change a level, here.',
   sitesLead: 'The most characters of one result Galamay types into a chat of each site. A longer result is read in parts.',
   noEngine: 'These can be changed while Galamay runs.',
   chatsHeading: 'Chats',

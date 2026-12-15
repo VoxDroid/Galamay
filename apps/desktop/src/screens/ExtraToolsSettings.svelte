@@ -46,7 +46,7 @@
     padding: 0;
     display: grid;
     gap: var(--gm-space-3);
-    max-width: 640px;
+    max-width: 760px;
   }
 
   .boxes legend {

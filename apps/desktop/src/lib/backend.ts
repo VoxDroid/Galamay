@@ -4,6 +4,8 @@
 
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
+  Look,
+  WindowAction,
   AccessLevel,
   ChatAccess,
   PendingPlan,
@@ -91,6 +93,10 @@ export interface Backend {
   setStartAtLogin(on: boolean): Promise<boolean>;
   setStartInTray(value: boolean): Promise<void>;
   setNotifyWhenHidden(value: boolean): Promise<void>;
+  /** Sets how the window looks. */
+  setLook(value: Look): Promise<void>;
+  /** A button or a drag of the window's own title bar; returns whether the window now fills the screen. */
+  windowControl(action: WindowAction): Promise<boolean>;
   /** Sets the approval mode; returns the mode in force. */
   setMode(mode: ApprovalMode): Promise<ApprovalMode>;
   /** The notice that Bypass ended with the last run was seen. */
@@ -250,6 +256,8 @@ export const tauriBackend: Backend = {
   setCloseWindow: (value) => call('set_close_window', { value }),
   setStartAtLogin: (on) => call('set_start_at_login', { on }),
   setStartInTray: (value) => call('set_start_in_tray', { value }),
+  setLook: (value) => call('set_look', { value }),
+  windowControl: (action) => call('window_control', { action }),
   setNotifyWhenHidden: (value) => call('set_notify_when_hidden', { value }),
   setMode: (mode) => call('set_mode', { mode }),
   dismissBypassEnded: () => call('dismiss_bypass_ended'),
