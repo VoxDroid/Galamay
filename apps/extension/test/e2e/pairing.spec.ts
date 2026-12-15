@@ -25,9 +25,19 @@ test.describe('pairing', () => {
     expect(confirm.confirm).toMatch(/^[A-Za-z0-9_-]{86}$/);
     expect(engine.pairLog).toEqual(['share: taken', 'confirm: right']);
     const hello = await engine.waitFor('hello');
-    expect(Object.keys(hello).sort()).toEqual(['client', 'ext_version', 'id', 'nonce', 'type', 'v']);
+    // Nothing about the browser until the engine has proven that it holds the key (`client_info`, below).
+    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
     expect(hello.ext_version).toBe('0.1.0');
     await engine.waitSession();
+    // The browser's details come once the session is open, before anything else the extension sends in it.
+    const info = await engine.waitFor('client_info');
+    expect(Object.keys(info).sort()).toEqual(['browser', 'browser_version', 'id', 'platform', 'type', 'v']);
+    expect(info.browser.length).toBeGreaterThan(0);
+    expect(info.browser.length).toBeLessThanOrEqual(32);
+    const order = engine.received.map((m) => m.type);
+    expect(order.indexOf('client_info')).toBe(order.indexOf('prove') + 1);
+    expect(engine.all('client_info')).toHaveLength(1);
+    expect(JSON.stringify(engine.received.filter((m) => m.type !== 'client_info'))).not.toContain(info.browser);
     // The session exchange on the same connection confirmed the pending key: the code ended as paired.
     expect(engine.codeEnds).toEqual(['paired']);
     expect(engine.pairingPending).toBe(false);

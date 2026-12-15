@@ -28,6 +28,10 @@
  *   to say removes it.
  * - Sends `ping` every 20 seconds once the session is open and treats a
  *   silent engine as gone. Reconnects with exponential backoff and jitter.
+ * - `hello` carries only a nonce and the extension's version. The browser's
+ *   name, version and platform go in `client_info`, sent once per session,
+ *   right after `welcome` (the engine has proven it holds the key by then) and
+ *   before anything else the extension sends in that session.
  * - Sends nothing about tabs, chats or tasks before `welcome`. Every outgoing
  *   message is written to one open socket or kept in the outbox, never both;
  *   the outbox is flushed once after the next `welcome`.
@@ -46,6 +50,7 @@ import {
   MAX_FRAME_BYTES,
   PING_INTERVAL_MS,
   PROTOCOL_VERSION,
+  type ClientInfo,
   type EngineMessage,
   type ExtensionMessage,
   type Outgoing,
@@ -125,6 +130,11 @@ export interface LinkOptions {
    * pairing exchange (section 2, `O`). Never taken from a peer.
    */
   origin: string;
+  /**
+   * The browser's details for `client_info`. Read only once a session is
+   * proven open, never while pairing or before the engine's proof is checked.
+   */
+  client?: () => ClientInfo;
   random?: () => number;
   now?: () => number;
   /** A fresh 32-byte nonce for each exchange. */
@@ -412,6 +422,7 @@ export class LinkClient {
 
   constructor(options: LinkOptions, events: LinkEvents = {}) {
     this.o = {
+      client: () => clientInfo(navigator),
       random: Math.random,
       now: Date.now,
       nonce: randomNonce,
@@ -742,7 +753,7 @@ export class LinkClient {
    */
   private async session(socket: SocketLike, reader: Reader, port: number, keys: SessionKeys): Promise<SessionOutcome> {
     const ne = this.o.nonce();
-    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion, client: clientInfo(navigator) });
+    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
     if (helloId === null) return next('could not send');
     const challenge = await this.answer(reader, helloId);
     if (this.socket !== socket) return { kind: 'superseded' };
@@ -861,7 +872,7 @@ export class LinkClient {
    */
   private async confirmPairing(socket: SocketLike, reader: Reader, port: number, key: Bytes): Promise<ConfirmOutcome> {
     const ne = this.o.nonce();
-    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion, client: clientInfo(navigator) });
+    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
     if (helloId === null) return failed('could not send hello');
     const challenge = await this.answer(reader, helloId);
     if (this.socket !== socket) return { kind: 'superseded' };
@@ -1090,6 +1101,9 @@ export class LinkClient {
       if (this.socket === socket) this.lost();
     };
     this.startPing(socket);
+    // The browser's details go first, before anything else the extension originates in this session:
+    // the engine has proven that it holds the key, so only now is it told which browser this is.
+    this.write(socket, { type: 'client_info', ...this.o.client() });
     this.onlyUnconfirmed = false;
     const kept = this.keptAfterCut;
     this.keptAfterCut = false;

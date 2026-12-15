@@ -1,7 +1,7 @@
 /**
- * The engine's additive fields (fixtures chat_title, chat_ready.named,
- * hello.client): the browser named in `hello`, a conversation's title read
- * from the page's title, and the limits on them.
+ * The engine's additive fields (fixtures chat_title, chat_ready.named) and
+ * `client_info`: the browser named in `client_info` (never in `hello`), a
+ * conversation's title read from the page's title, and the limits on them.
  */
 import { describe, expect, it } from 'vitest';
 import { clientInfo, titleFrom } from '../../src/shared/client.ts';
@@ -12,7 +12,7 @@ import { parseContentMessage } from '../../src/shared/internal.ts';
 
 const base = { v: 3, id: 'x1' };
 
-describe('the browser in hello', () => {
+describe('the browser in client_info', () => {
   it('Brave by its own marker, with the Chromium major version', () => {
     expect(
       clientInfo({
@@ -46,12 +46,37 @@ describe('the browser in hello', () => {
     });
   });
 
-  it('the fixture form is valid; fields past 64 characters are not', () => {
+  it('leaves out a version or platform the browser does not give', () => {
+    expect(clientInfo({})).toEqual({ browser: 'Chromium' });
+  });
+
+  it('fits the limits of client_info: 32, 16 and 16 characters', () => {
+    const long = clientInfo({ userAgentData: { brands: [{ brand: 'B'.repeat(50), version: '1'.repeat(30) }], platform: 'P'.repeat(40) } });
+    expect(long.browser).toHaveLength(32);
+    expect(long.browser_version).toHaveLength(16);
+    expect(long.platform).toHaveLength(16);
+    expect(validateExtensionMessage({ ...base, type: 'client_info', ...long }).ok).toBe(true);
+  });
+
+  it('client_info is valid with its limits kept, and not past them', () => {
+    const info = { ...base, type: 'client_info', browser: 'Brave', browser_version: '131', platform: 'Windows' };
+    expect(validateExtensionMessage(info).ok).toBe(true);
+    expect(validateExtensionMessage({ ...base, type: 'client_info', browser: 'Brave' }).ok).toBe(true);
+    expect(validateExtensionMessage({ ...info, browser: 'B'.repeat(32) }).ok).toBe(true);
+    expect(validateExtensionMessage({ ...info, browser: 'B'.repeat(33) }).ok).toBe(false);
+    expect(validateExtensionMessage({ ...info, browser: '' }).ok).toBe(false);
+    expect(validateExtensionMessage({ ...info, browser_version: '1'.repeat(17) }).ok).toBe(false);
+    expect(validateExtensionMessage({ ...info, platform: 'P'.repeat(17) }).ok).toBe(false);
+    expect(validateExtensionMessage({ ...base, type: 'client_info' }).ok).toBe(false);
+  });
+
+  it('hello names no browser: a client field is not carried', () => {
     const hello = { ...base, type: 'hello', nonce: 'YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8', ext_version: '0.1.0' };
     expect(validateExtensionMessage(hello).ok).toBe(true);
-    expect(validateExtensionMessage({ ...hello, client: { browser: 'Brave', browser_version: '131', platform: 'Windows' } }).ok).toBe(true);
-    expect(validateExtensionMessage({ ...hello, client: { browser: 'B'.repeat(65), browser_version: '131', platform: 'Windows' } }).ok).toBe(false);
-    expect(validateExtensionMessage({ ...hello, client: { browser: 'Brave', platform: 'Windows' } }).ok).toBe(false);
+    // An older form of the message still validates, and the browser's name is dropped from it.
+    const r = validateExtensionMessage({ ...hello, client: { browser: 'Brave', browser_version: '131', platform: 'Windows' } });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(Object.keys(r.value).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
   });
 });
 

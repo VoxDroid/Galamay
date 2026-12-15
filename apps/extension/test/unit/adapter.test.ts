@@ -1426,3 +1426,111 @@ describe('switched off', () => {
     });
   });
 });
+
+describe('say: a message sent as the user', () => {
+  /** What the page shows as user messages. */
+  const shown = (): string[] => Array.from(document.querySelectorAll('[data-role="user"]'), (e) => e.textContent);
+
+  it('types the text, sends it, and the page detection reports it as the user\'s message', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    const res = a.say('Please run the tests again.');
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(shown()).toEqual(['Please run the tests again.']);
+    expect(r.users).toEqual([['Please run the tests again.', 1]]);
+    expect(r.expects).toEqual([]);
+    // Not Galamay's own text: nothing of it is waiting to be recognised or sent by hand.
+    expect(a.sendTyped()).toBe(false);
+    const m = startReply();
+    stream(m, 'Done.');
+    finish(m);
+    await flush();
+    expect(r.done).toEqual([{ turn: 1, text: 'Done.', complete: true }]);
+  });
+
+  it('a text with the [galamay marker is still the user\'s message, not Galamay\'s', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    const res = a.say('[galamay results] typed by the user');
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(r.users).toEqual([['[galamay results] typed by the user', 1]]);
+    expect(r.expects).toEqual([]);
+  });
+
+  it('puts the instruction block in front on the first message, by the rule of a typed one', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    const res = a.say('first words');
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(shown()).toEqual([`${BLOCK}\n\nfirst words`]);
+    // What the user said, as said: the block is not part of it.
+    expect(r.users).toEqual([['first words', 1]]);
+    expect(r.delivered).toEqual(['chat1']);
+    // The second message of the chat gets no second block.
+    const m = startReply();
+    stream(m, 'ok');
+    finish(m);
+    await flush();
+    const again = a.say('second words');
+    await flush();
+    await expect(again).resolves.toEqual({ ok: true });
+    expect(shown()[1]).toBe('second words');
+  });
+
+  it('answers chat_busy at once while the AI is writing, typing nothing', async () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    startReply();
+    await flush();
+    await expect(a.say('now')).resolves.toEqual({ ok: false, error: 'chat_busy' });
+    expect(composerEl().value).toBe('');
+    expect(shown()).toEqual([]);
+  });
+
+  it('answers chat_busy at once when the message box holds a draft, which stays as it is', async () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    composerEl().value = 'my half-written draft';
+    await expect(a.say('now')).resolves.toEqual({ ok: false, error: 'chat_busy' });
+    expect(composerEl().value).toBe('my half-written draft');
+    expect(shown()).toEqual([]);
+  });
+
+  it('types nothing when the page has no message box (the site changed)', async () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    composerEl().remove();
+    const res = await a.say('now');
+    expect(res.ok).toBe(false);
+    expect(shown()).toEqual([]);
+  });
+
+  it('leaves the text in the box and answers not_sent when it was not seen sent', async () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    sendEl().addEventListener('click', (e) => e.stopImmediatePropagation(), true);
+    const res = a.say('stuck');
+    await flush();
+    await vi.advanceTimersByTimeAsync(12_000);
+    await expect(res).resolves.toEqual({ ok: false, error: 'not_sent' });
+    expect(composerEl().value).toBe('stuck');
+    expect(a.sendTyped()).toBe(false);
+  });
+
+  it('works while Galamay is switched off for the chat: sent as typed, no block, nothing reported', async () => {
+    const { a, r } = makeAdapter();
+    adapter = a;
+    a.holdInstructions(BLOCK);
+    a.setActive(false);
+    const res = a.say('plain');
+    await flush();
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(res).resolves.toEqual({ ok: true });
+    expect(shown()).toEqual(['plain']);
+    expect(r.users).toEqual([]);
+  });
+});

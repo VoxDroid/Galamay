@@ -1,9 +1,10 @@
 /**
  * Small facts the extension tells the app about itself and the page:
- * which browser it runs in (`hello.client`), and a conversation's title
+ * which browser it runs in (`client_info`, sent only after the engine has
+ * proven itself), and a conversation's title
  * read from the page's own title (`chat_title`, `chat_ready.title`).
  */
-import { CHAT_TITLE_CHARS, CLIENT_FIELD_CHARS, type ClientInfo } from './protocol.ts';
+import { CHAT_TITLE_CHARS, CLIENT_BROWSER_CHARS, CLIENT_PLATFORM_CHARS, CLIENT_VERSION_CHARS, type ClientInfo } from './protocol.ts';
 
 interface NavLike {
   userAgent?: string;
@@ -30,10 +31,12 @@ export function clientInfo(nav: NavLike): ClientInfo {
   else if (browser === 'Microsoft Edge') browser = 'Edge';
   const version = (nav.brave !== undefined ? chromium?.version : named?.version) ?? fromAgent;
   const platform = nav.userAgentData?.platform ?? nav.platform ?? '';
+  const major = cut(version.split('.')[0] ?? '', CLIENT_VERSION_CHARS);
+  const where = cut(platform, CLIENT_PLATFORM_CHARS);
   return {
-    browser: cut(browser, CLIENT_FIELD_CHARS),
-    browser_version: cut(version.split('.')[0] ?? '', CLIENT_FIELD_CHARS),
-    platform: cut(platform, CLIENT_FIELD_CHARS),
+    browser: cut(browser, CLIENT_BROWSER_CHARS),
+    ...(major !== '' ? { browser_version: major } : {}),
+    ...(where !== '' ? { platform: where } : {}),
   };
 }
 

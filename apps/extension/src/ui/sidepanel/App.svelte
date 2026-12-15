@@ -3,7 +3,7 @@
   import type { ApprovalMode, CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
   import { EARLIER_TASKS_SHOWN, newerFirst, type BgToPanel, type Mode, type Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, plural } from '../lib/text.ts';
+  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, plural, PROBE_PROBLEM_TEXT } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
@@ -136,6 +136,10 @@
     bg?.post({ k: 'collapse', on });
   }
 
+  function checkAgain(): void {
+    if (activeTab !== null) bg?.post({ k: 'probe', tab: activeTab });
+  }
+
   function openPairing(): void {
     void chrome.runtime.openOptionsPage();
   }
@@ -167,6 +171,12 @@
       </p>
       {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
         <p class="sm" data-testid="page-problem">{pageProblemText(tabInfo.problems)}</p>
+      {/if}
+      {#if tabInfo.live && tabInfo.probeFailed === true && !tabInfo.problems.includes('off_route')}
+        <p class="sm muted" data-testid="probe-problem">
+          {PROBE_PROBLEM_TEXT}
+          <button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>Check again</button>
+        </p>
       {/if}
       {#if tabInfo.live}
         {#each tabInfo.notes as note (note)}

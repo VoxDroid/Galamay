@@ -62,6 +62,8 @@ export interface TabRecord {
   problems?: PageProblem[];
   /** What the user should know about the page, as the page last said. */
   notes?: PageNote[];
+  /** The page's last probe said it does not look the way the site's adapter expects (see src/shared/probe.ts). */
+  probeFailed?: boolean;
   chatId: string | null;
   /** Session token of the conversation the page shows (see `Conv`). */
   session: string;

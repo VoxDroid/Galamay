@@ -21,7 +21,14 @@ import {
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
   CHAT_TITLE_CHARS,
-  CLIENT_FIELD_CHARS,
+  CLIENT_BROWSER_CHARS,
+  CLIENT_PLATFORM_CHARS,
+  CLIENT_VERSION_CHARS,
+  PROBE_CHECK_NAMES,
+  PROBE_CHECKS_MAX,
+  SAY_CHARS,
+  PROBE_COMPOSER_CHARS_MAX,
+  PROBE_FOUND_MAX,
   PROVIDER_ID_PATTERN,
   PROVIDER_NAME_CHARS,
   AT_LIMIT,
@@ -451,6 +458,13 @@ function undoFailure(v: unknown, path: string): UndoFailure {
   };
 }
 
+/** A name the browser gives (browser, version, platform): no control characters; the browser's own name not blank either. */
+function plainName(v: string, path: string, notBlank: boolean): string {
+  if (/\p{Cc}/u.test(v)) fail(path, 'must have no control characters');
+  if (notBlank && v.trim() === '') fail(path, 'must not be blank');
+  return v;
+}
+
 /** Checks the envelope shared by every message and returns its parts. */
 function envelope(o: Obj): { type: string; id: string; re?: string } {
   const v = own(o, 'v');
@@ -576,6 +590,10 @@ function buildEngine(o: Obj): EngineMessage {
       return { ...base, type, tasks: int(o, 'tasks', p, 0) };
     case 'mode':
       return { ...base, type, mode: oneOf(o, 'mode', p, APPROVAL_MODES) };
+    case 'probe':
+      return { ...base, type, tab: tab(o, p) };
+    case 'say':
+      return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, SAY_CHARS) };
     default:
       fail('$.type', `unknown engine message type ${JSON.stringify(type.slice(0, 64))}`);
   }
@@ -592,18 +610,37 @@ function buildExtension(o: Obj): ExtensionMessage {
       return { ...base, type, share: b64(o, 'share', p) };
     case 'pair_confirm':
       return { ...base, type, confirm: tag(o, 'confirm', p) };
-    case 'hello': {
-      const m = { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128) };
-      if (!has(o, 'client')) return m;
-      const at = `${p}.client`;
-      const c = obj(o['client'], at);
+    case 'hello':
+      // Nothing about the browser here: it goes in `client_info`, once the engine has proven itself.
+      return { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128) };
+    case 'client_info':
       return {
-        ...m,
-        client: {
-          browser: chars(c, 'browser', at, 1, CLIENT_FIELD_CHARS),
-          browser_version: chars(c, 'browser_version', at, 0, CLIENT_FIELD_CHARS),
-          platform: chars(c, 'platform', at, 0, CLIENT_FIELD_CHARS),
-        },
+        ...base,
+        type,
+        browser: plainName(chars(o, 'browser', p, 1, CLIENT_BROWSER_CHARS), `${p}.browser`, true),
+        ...(has(o, 'browser_version') ? { browser_version: plainName(chars(o, 'browser_version', p, 0, CLIENT_VERSION_CHARS), `${p}.browser_version`, false) } : {}),
+        ...(has(o, 'platform') ? { platform: plainName(chars(o, 'platform', p, 0, CLIENT_PLATFORM_CHARS), `${p}.platform`, false) } : {}),
+      };
+    case 'probe_result': {
+      const provider = str(o, 'provider', p, 1, 32);
+      if (!PROVIDER_ID_PATTERN.test(provider)) fail(`${p}.provider`, 'must be 1 to 32 of a-z 0-9 -');
+      const checks = arr(o, 'checks', p, 0, PROBE_CHECKS_MAX).map((c, i) => {
+        const at = `$.checks[${i}]`;
+        const x = obj(c, at);
+        // Counts only: a check with any other field is refused as a whole.
+        if (Object.keys(x).some((k) => k !== 'name' && k !== 'found')) fail(at, 'must have only name and found');
+        return { name: oneOf(x, 'name', at, PROBE_CHECK_NAMES), found: intUpTo(x, 'found', at, 0, PROBE_FOUND_MAX) };
+      });
+      return {
+        ...base,
+        type,
+        re: requireRe(re),
+        tab: tab(o, p),
+        provider,
+        ok: bool(o, 'ok', p),
+        checks,
+        busy: bool(o, 'busy', p),
+        composer_chars: intUpTo(o, 'composer_chars', p, 0, PROBE_COMPOSER_CHARS_MAX),
       };
     }
     case 'prove':
@@ -768,6 +805,8 @@ const ENGINE_TYPES = new Set([
   'processes',
   'attachment_part',
   'settings',
+  'probe',
+  'say',
   'pong',
   'error',
 ]);

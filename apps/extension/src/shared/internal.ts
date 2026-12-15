@@ -12,6 +12,9 @@ import {
   ATTACHMENT_BYTES_MAX,
   ATTACHMENT_MIME_CHARS,
   ATTACHMENT_NAME_CHARS,
+  PROBE_CHECK_NAMES,
+  PROBE_COMPOSER_CHARS_MAX,
+  PROBE_FOUND_MAX,
   REMEMBER,
   REPLY_MAX_CHARS,
   type AdapterState,
@@ -20,6 +23,7 @@ import {
   type Card,
   type DecidedCall,
   type PathStyle,
+  type ProbeCheck,
   type ProcessEntry,
   type Remember,
   type TaskState,
@@ -184,7 +188,15 @@ export type ContentToBg =
    * this conversation, or a chat chosen before it had an id just got one, so
    * the background keeps (or drops) the id for the browser session.
    */
-  | { k: 'in_use'; on: boolean; chatId: string | null; remember: boolean };
+  | { k: 'in_use'; on: boolean; chatId: string | null; remember: boolean }
+  /**
+   * What a probe of the page found (see src/shared/probe.ts): counts and a
+   * verdict, never page text. `rid` names the background's `probe` it
+   * answers; null for a probe the page ran by itself.
+   */
+  | { k: 'probe_result'; rid: string | null; ok: boolean; checks: ProbeCheck[]; busy: boolean; composerChars: number }
+  /** The outcome of a `say` (see `BgToContent`): sent as the user's message, or why not. */
+  | { k: 'say_result'; rid: string; ok: boolean; error?: string };
 
 export const SEND_BLOCKED = ['not_inserted', 'pasted_as_attachment'] as const;
 export type SendBlocked = (typeof SEND_BLOCKED)[number];
@@ -234,7 +246,11 @@ export type BgToContent =
   /** What Galamay is doing for this chat now, for the chip's live line; null: nothing. */
   | { k: 'activity'; a: Activity | null }
   /** "Send now" in the side panel: Galamay's text typed but not sent goes out with the send button. */
-  | { k: 'send_typed' };
+  | { k: 'send_typed' }
+  /** Look at the page and answer with `probe_result` and the same `rid`. Reads only: nothing on the page changes. */
+  | { k: 'probe'; rid: string }
+  /** Type `text` into the message box and send it as the user's own message (the app's `say`); answered with `say_result`. */
+  | { k: 'say'; rid: string; text: string };
 
 // ---- side panel and pairing page -> background ------------------------------
 
@@ -267,7 +283,9 @@ export type PanelToBg =
   /** "Continue" for a paused task, where the app allows it. */
   | { k: 'continue'; task: string }
   /** "Stop" on a running call of a server the user connected. */
-  | { k: 'stop_call'; task: string; callId: string };
+  | { k: 'stop_call'; task: string; callId: string }
+  /** "Check again": probes the page of `tab` here, without asking the app. */
+  | { k: 'probe'; tab: number };
 
 // ---- background -> side panel ------------------------------------------------
 
@@ -441,6 +459,8 @@ export interface TabView {
   problems: PageProblem[];
   /** What the user should know about the page while Galamay works on it. */
   notes: PageNote[];
+  /** The last probe of the page said it does not look the way the site's adapter expects. */
+  probeFailed?: boolean;
   /** Galamay is used in the conversation the page shows (mode `ask`: the user chose it). */
   inUse: boolean;
   /**
@@ -579,6 +599,22 @@ function noteList(x: unknown): PageNote[] | null {
   return out;
 }
 
+/** The checks of a probe from a content script: at most one per name, counts in range; null when anything else. */
+function probeChecks(x: unknown): ProbeCheck[] | null {
+  if (!Array.isArray(x) || x.length > PROBE_CHECK_NAMES.length) return null;
+  const out: ProbeCheck[] = [];
+  for (const c of x as unknown[]) {
+    if (!isObj(c)) return null;
+    const name = c['name'];
+    const found = c['found'];
+    if (typeof name !== 'string' || !(PROBE_CHECK_NAMES as readonly string[]).includes(name)) return null;
+    if (typeof found !== 'number' || !Number.isSafeInteger(found) || found < 0 || found > PROBE_FOUND_MAX) return null;
+    if (out.some((o) => o.name === name)) return null;
+    out.push({ name: name as ProbeCheck['name'], found });
+  }
+  return out;
+}
+
 /** A session token: random, and already in the form of a wire `chat` value. */
 export const SESSION_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
@@ -655,6 +691,20 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       return typeof x['on'] === 'boolean' && isChatId(x['chatId']) && typeof x['remember'] === 'boolean'
         ? { k: 'in_use', on: x['on'], chatId: x['chatId'], remember: x['remember'] }
         : null;
+    case 'probe_result': {
+      const rid = x['rid'];
+      const checks = probeChecks(x['checks']);
+      const chars = x['composerChars'];
+      if (rid !== null && !isStr(rid, 128)) return null;
+      if (checks === null || typeof x['ok'] !== 'boolean' || typeof x['busy'] !== 'boolean') return null;
+      if (typeof chars !== 'number' || !Number.isSafeInteger(chars) || chars < 0 || chars > PROBE_COMPOSER_CHARS_MAX) return null;
+      return { k: 'probe_result', rid, ok: x['ok'], checks, busy: x['busy'], composerChars: chars };
+    }
+    case 'say_result': {
+      if (!isStr(x['rid'], 128) || x['rid'] === '' || typeof x['ok'] !== 'boolean') return null;
+      if (x['error'] === undefined) return { k: 'say_result', rid: x['rid'], ok: x['ok'] };
+      return isStr(x['error'], 512) ? { k: 'say_result', rid: x['rid'], ok: x['ok'], error: x['error'] } : null;
+    }
     case 'title':
       return isStr(x['title'], 120) ? { k: 'title', title: x['title'] } : null;
     case 'held':
@@ -713,6 +763,8 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     }
     case 'again':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'again', tab: x['tab'] } : null;
+    case 'probe':
+      return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'probe', tab: x['tab'] } : null;
     case 'send_now':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'send_now', tab: x['tab'] } : null;
     case 'continue':
@@ -812,6 +864,11 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       return x['a'] === null ? { k: 'activity', a: null } : ((a) => (a === null ? null : { k: 'activity' as const, a }))(readActivity(x['a']));
     case 'send_typed':
       return { k: 'send_typed' };
+    case 'probe':
+      return isStr(x['rid'], 128) && x['rid'] !== '' ? { k: 'probe', rid: x['rid'] } : null;
+    case 'say':
+      // At most 8,000 characters, 16,000 UTF-16 units: the app's own limit.
+      return isStr(x['rid'], 128) && x['rid'] !== '' && isStr(x['text'], 16_000) && x['text'] !== '' ? { k: 'say', rid: x['rid'], text: x['text'] } : null;
     default:
       return null;
   }

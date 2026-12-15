@@ -691,6 +691,8 @@ export class FakeEngine {
           'stop',
           'undo',
           'ping',
+          'client_info',
+          'probe_result',
         ];
         error(id, typeof type === 'string' && !known.includes(type) ? 'unknown_type' : 'bad_message', r.error);
         if (!session) close(1008);

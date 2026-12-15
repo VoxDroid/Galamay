@@ -162,6 +162,9 @@ export function pageProblemText(problems: readonly PageProblem[]): string | null
   return `Galamay cannot find ${parts.join(' or ')} on this page. The site may have changed; Galamay does nothing here until it is updated.`;
 }
 
+/** The quiet line shown when the last probe of the page said it does not look the way the site's adapter expects. */
+export const PROBE_PROBLEM_TEXT = "This site's page does not look the way Galamay expects. Sending or reading may fail until Galamay is updated.";
+
 /** What the user should know about the chat page, in plain words, by the site's name. */
 export function pageNoteText(note: PageNote, site: string): string {
   const words: Record<PageNote, string> = {

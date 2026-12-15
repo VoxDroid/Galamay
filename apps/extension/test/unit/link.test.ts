@@ -429,7 +429,7 @@ function setup(opts: { paired?: boolean | 'old'; random?: () => number } = {}) {
   /** The `tasks` of every `synced`, apart from the other messages. */
   const syncs: number[] = [];
   const link = new LinkClient(
-    { createSocket: net.create, pairing, extVersion: '0.1.0', origin: ORIGIN, random: opts.random ?? (() => 0.5), now: () => Date.now() },
+    { createSocket: net.create, pairing, extVersion: '0.1.0', origin: ORIGIN, client: () => BROWSER, random: opts.random ?? (() => 0.5), now: () => Date.now() },
     {
       status: (s) => statuses.push(s),
       message: (m) => (m.type === 'synced' ? syncs.push(m.tasks) : messages.push(m)),
@@ -440,6 +440,9 @@ function setup(opts: { paired?: boolean | 'old'; random?: () => number } = {}) {
   );
   return { net, key, pairing, link, statuses, messages, invalid, welcomes, lost, syncs };
 }
+
+/** The browser the tests' links report in `client_info`. */
+const BROWSER = { browser: 'Brave', browser_version: '131', platform: 'Windows' } as const;
 
 const types = (s: FakeSocket | undefined): string[] => (s?.sent ?? []).map((m) => m.type);
 
@@ -479,12 +482,10 @@ describe('session exchange', () => {
     expect(t.link.connectedPort).toBe(47618);
     const s = t.net.sockets[3];
     expect(s?.url).toBe('ws://127.0.0.1:47618/link');
-    expect(types(s)).toEqual(['hello', 'prove']);
-    // hello carries a fresh nonce and the version, nothing else.
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info']);
+    // hello carries a fresh nonce and the version, nothing else: nothing about the browser.
     const hello = JSON.parse(s?.raw[0] ?? '{}') as Record<string, unknown>;
-    expect(Object.keys(hello).sort()).toEqual(['client', 'ext_version', 'id', 'nonce', 'type', 'v']);
-    // The browser it runs in goes with the hello, for the app's list of connected browsers.
-    expect(Object.keys((hello as { client: object }).client).sort()).toEqual(['browser', 'browser_version', 'platform']);
+    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
     expect(hello).toMatchObject({ v: 3, type: 'hello', ext_version: '0.1.0' });
     expect(t.statuses.at(-1)).toEqual({ kind: 'connected', port: 47618, appVersion: '9.9', pathStyle: 'windows' });
     t.link.dispose();
@@ -501,6 +502,95 @@ describe('session exchange', () => {
     const nonces = t.net.sockets.flatMap((s) => s.sent.flatMap((m) => (m.type === 'hello' ? [m.nonce] : [])));
     expect(nonces).toHaveLength(2);
     expect(new Set(nonces).size).toBe(2);
+    t.link.dispose();
+  });
+
+  it('sends client_info once, right after welcome and before anything else the extension sends', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    // Queued before any session: it goes out after client_info, never before.
+    t.link.send({ type: 'chat_ready', tab: 7, provider: 'mock', chat: 'c1', state: 'ready' }, true);
+    await settle();
+    const s = t.net.on(47615)[0];
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info', 'chat_ready']);
+    expect(t.link.isReady).toBe(true);
+    const raw = JSON.parse(s?.raw[2] ?? '{}') as Record<string, unknown>;
+    expect(Object.keys(raw).sort()).toEqual(['browser', 'browser_version', 'id', 'platform', 'type', 'v']);
+    expect(raw).toMatchObject({ v: 3, type: 'client_info', ...BROWSER });
+    // Sent again by nothing else: one per session, also when more messages follow.
+    t.link.send({ type: 'user_message', tab: 7, text: 'hello' });
+    await settle();
+    expect(s?.sent.filter((m) => m.type === 'client_info')).toHaveLength(1);
+    t.link.dispose();
+  });
+
+  it('leaves out a browser version or platform it could not read', async () => {
+    const net = new FakeNet();
+    const key = new Uint8Array(32).map((_, i) => 0xa0 + i);
+    net.engine(47615, { key });
+    const link = new LinkClient({ createSocket: net.create, pairing: new MemoryPairing({ kind: 'key', key }), extVersion: '0.1.0', origin: ORIGIN, client: () => ({ browser: 'Chromium' }) });
+    void link.ensureConnected();
+    await settle();
+    const raw = JSON.parse(net.on(47615)[0]?.raw[2] ?? '{}') as Record<string, unknown>;
+    expect(Object.keys(raw).sort()).toEqual(['browser', 'id', 'type', 'v']);
+    link.dispose();
+  });
+
+  it('never sends client_info, or the browser, to an engine that does not prove itself', async () => {
+    const wrongProof = async (_a: Record<string, unknown>, to: ExtensionMessage): Promise<Record<string, unknown> | null> => {
+      if (to.type !== 'hello') return null;
+      const ne = decodeB64(to.nonce);
+      const ng = randomNonce();
+      // Right label and port, but a key the extension does not hold.
+      return { type: 'challenge', re: to.id, nonce: encodeB64(ng), proof: encodeB64(await proof(randomNonce(), LABELS.linkEngine, 47615, ne ?? ng, ng)) };
+    };
+    const cases: Array<[string, Partial<Engine>]> = [
+      ['a wrong proof', { key: null, tamper: wrongProof }],
+      ['welcome in answer to hello', { key: null, tamper: (_a, to) => (to.type === 'hello' ? { type: 'welcome', re: to.id, app_version: '6.6.6', path_style: 'posix' } : null) }],
+      ['not_paired', { key: null }],
+      ['garbage', { kind: 'garbage' }],
+      ['silence', { kind: 'silent' }],
+    ];
+    for (const [name, engine] of cases) {
+      const t = setup({ random: () => 0 });
+      t.net.engine(47615, engine);
+      void t.link.ensureConnected();
+      await settle();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+      const sent = t.net.sockets.flatMap((s) => s.sent);
+      expect(sent.some((m) => m.type === 'client_info'), name).toBe(false);
+      expect(t.net.sockets.map((s) => s.raw.join('')).join(''), name).not.toContain('Brave');
+      expect(t.link.isReady, name).toBe(false);
+      t.link.dispose();
+    }
+  });
+
+  it('an engine that proves itself but never sends welcome is not told the browser either', async () => {
+    const t = setup();
+    const e = t.net.engine(47615, { key: t.key });
+    e.tamper = (a, to) => (to.type === 'prove' ? null : a);
+    void t.link.ensureConnected();
+    await settle();
+    expect(types(t.net.on(47615)[0])).toEqual(['hello', 'prove']);
+    expect(t.link.isReady).toBe(false);
+    t.link.dispose();
+  });
+
+  it('sends client_info again in the next session after a reconnect', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    t.net.current()?.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(t.link.isReady).toBe(true);
+    const first = t.net.on(47615)[0];
+    const second = t.net.on(47615)[1];
+    expect(types(first)).toEqual(['hello', 'prove', 'client_info']);
+    expect(types(second)).toEqual(['hello', 'prove', 'client_info']);
+    expect(second?.sent[2]).toMatchObject({ type: 'client_info', ...BROWSER });
     t.link.dispose();
   });
 
@@ -587,7 +677,7 @@ describe('peers that are not the paired engine', () => {
 
     expect(fake?.raw.join('')).not.toContain(toHex(t.key));
     expect(t.link.connectedPort).toBe(47616);
-    expect(types(t.net.on(47616)[0])).toEqual(['hello', 'prove', 'chat_ready', 'user_message']);
+    expect(types(t.net.on(47616)[0])).toEqual(['hello', 'prove', 'client_info', 'chat_ready', 'user_message']);
     t.link.dispose();
   });
 
@@ -731,7 +821,7 @@ describe('keepalive', () => {
     void t.link.ensureConnected();
     await settle();
     const s = t.net.current();
-    expect(types(s)).toEqual(['hello', 'prove']);
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info']);
     await vi.advanceTimersByTimeAsync(60_000);
     await settle(5);
     expect(s?.sent.filter((m) => m.type === 'ping')).toHaveLength(3);
@@ -807,11 +897,11 @@ describe('reconnect and no duplicate sends', () => {
     const texts = (s: FakeSocket | undefined): string[] => (s?.sent ?? []).flatMap((m) => (m.type === 'user_message' ? [m.text] : []));
     expect(texts(first)).toEqual(['one']);
     expect(texts(second)).toEqual(['two']);
-    expect(types(second)).toEqual(['hello', 'prove', 'user_message', 'assistant_done']);
+    expect(types(second)).toEqual(['hello', 'prove', 'client_info', 'user_message', 'assistant_done']);
     second?.drop();
     await vi.advanceTimersByTimeAsync(1000);
     await settle();
-    expect(types(t.net.current())).toEqual(['hello', 'prove']);
+    expect(types(t.net.current())).toEqual(['hello', 'prove', 'client_info']);
     t.link.dispose();
   });
 
@@ -827,7 +917,7 @@ describe('reconnect and no duplicate sends', () => {
     expect(t.link.pending.map((m) => m.type)).toEqual(['user_message', 'assistant_done', 'user_message']);
     await settle();
     const s = t.net.current();
-    expect(types(s)).toEqual(['hello', 'prove', 'user_message', 'assistant_done', 'user_message']);
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info', 'user_message', 'assistant_done', 'user_message']);
     expect(t.link.pending).toHaveLength(0);
     t.link.dispose();
   });
@@ -882,7 +972,7 @@ describe('reconnect and no duplicate sends', () => {
     await settle();
     expect(t.link.send({ type: 'user_message', tab: 1, text: 'x'.repeat(1024 * 1024) })).toBeNull();
     expect(t.lost).toEqual(['user_message:too_large']);
-    expect(types(t.net.current())).toEqual(['hello', 'prove']);
+    expect(types(t.net.current())).toEqual(['hello', 'prove', 'client_info']);
     expect(t.link.isReady).toBe(true);
     t.link.dispose();
   });
@@ -940,7 +1030,7 @@ describe('after welcome, until synced (section 3)', () => {
     expect(t.link.isReady).toBe(true);
     expect(t.link.isSynced).toBe(false);
     // Everything else goes out at once; the stops wait.
-    expect(types(s)).toEqual(['hello', 'prove', 'user_message']);
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info', 'user_message']);
     expect(t.link.pending.map((m) => m.type)).toEqual(['stop', 'stop']);
     // Not queued: refused outright. Queued: kept.
     expect(t.link.send(decision)).toBeNull();
@@ -948,15 +1038,15 @@ describe('after welcome, until synced (section 3)', () => {
     expect(t.link.send({ type: 'chat_closed', tab: 2 })).not.toBeNull();
     // Releasing before synced does nothing.
     t.link.releaseHeld(() => true);
-    expect(types(s)).toEqual(['hello', 'prove', 'user_message', 'chat_closed']);
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info', 'user_message', 'chat_closed']);
     // The engine restates a task, then ends with synced.
     t.net.reply(s, { type: 'task_state', tab: 1, task: 't', state: 'running' });
     t.net.reply(s, { type: 'synced', tasks: 1 });
     expect(t.syncs).toEqual([1]);
     expect(t.link.isSynced).toBe(true);
-    expect(types(s)).toEqual(['hello', 'prove', 'user_message', 'chat_closed']);
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info', 'user_message', 'chat_closed']);
     t.link.releaseHeld((m) => m.type !== 'stop' || m.task !== 'gone');
-    expect(s.sent.slice(4)).toMatchObject([{ type: 'stop', task: 't' }]);
+    expect(s.sent.slice(5)).toMatchObject([{ type: 'stop', task: 't' }]);
     expect(t.link.pending).toHaveLength(0);
     // From now on they go out at once.
     expect(t.link.send(decision)).not.toBeNull();
@@ -1052,7 +1142,7 @@ describe('pairing', () => {
     const pairMsg = JSON.parse(t.net.on(47615)[0]?.raw[0] ?? '{}') as Record<string, unknown>;
     // `pair` carries only a nonce: nothing derived from the code.
     expect(Object.keys(pairMsg).sort()).toEqual(['id', 'nonce', 'type', 'v']);
-    expect(types(t.net.on(47616)[0])).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello', 'prove']);
+    expect(types(t.net.on(47616)[0])).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello', 'prove', 'client_info']);
     // Both sides computed the same K; only K is stored, never the code.
     expect(target.key).not.toBeNull();
     expect(t.pairing.hex()).toBe(toHex(target.key ?? new Uint8Array()));
@@ -1463,7 +1553,7 @@ describe('pending pairing and the two-key check (section 2)', () => {
     expect(seen['prove']).toEqual({ kind: 'key', key: t.key, unconfirmed: [newKey] });
     // `welcome`: the new key alone.
     expect(t.pairing.stored).toEqual({ kind: 'key', key: newKey });
-    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello', 'prove']);
+    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello', 'prove', 'client_info']);
     expect(e.ended).toBe('used');
     expect(t.link.connectedPort).toBe(47615);
     t.link.dispose();
@@ -1560,7 +1650,7 @@ describe('pending pairing and the two-key check (section 2)', () => {
       if (kept === 'new') expect(t.link.status, how).toMatchObject({ kind: 'connected', keptAfterCut: true });
       else expect(t.link.status, how).not.toHaveProperty('keptAfterCut');
       // The settling took no extra message: one hello and one prove on that connection.
-      expect(types(t.net.sockets.at(-1)), how).toEqual(['hello', 'prove']);
+      expect(types(t.net.sockets.at(-1)), how).toEqual(['hello', 'prove', 'client_info']);
       t.link.dispose();
     }
   });

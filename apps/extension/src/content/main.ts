@@ -11,13 +11,14 @@ import { PROVIDERS } from '#providers';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { ChatAdapter } from './adapter.ts';
 import { Engagement } from './engage.ts';
-import { CONTENT_PORT, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
+import { CONTENT_PORT, NOT_IN_USE, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
 import { StatusChip } from './chip.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
 import { ATTACH_WORDS } from '../background/attachments.ts';
 import { titleFrom } from '../shared/client.ts';
 import { Holds } from './hold.ts';
+import { PROBE_SELF_DELAY_MS, answerFrom } from '../shared/probe.ts';
 
 type SendOutcome = { ok: true } | { ok: false; error: string };
 
@@ -68,10 +69,43 @@ function run(spec: ProviderSpec): void {
     else if (early.length < 100) early.push(m);
   }
 
+  /**
+   * The site probe (src/shared/probe.ts): the adapter looks at the page and
+   * counts what it finds. Only the background and the panel hear of it, as
+   * numbers and a verdict, never page text; nothing is sent to the app from
+   * here. `rid` names the background's request, null for the page's own.
+   */
+  function runProbe(rid: string | null): void {
+    const a = answerFrom(adapter.probe());
+    post({ k: 'probe_result', rid, ok: a.ok, checks: a.checks, busy: a.busy, composerChars: a.composerChars });
+  }
+  /** The page looks at itself: once, shortly after it starts, and again when a send or a read fails. At most one look in 5 s. */
+  let lastSelfProbe = Number.NEGATIVE_INFINITY;
+  function probeSelf(): void {
+    const now = Date.now();
+    // Not one of the site's chat pages: nothing is expected there.
+    if (now - lastSelfProbe < 5000 || !adapter.onRoute()) return;
+    lastSelfProbe = now;
+    runProbe(null);
+  }
+  /** The page moved from elsewhere on the site to a chat page: it looks at itself once it has drawn. */
+  let wasOnRoute = true;
+  function routeChecked(): void {
+    const on = adapter.onRoute();
+    if (on && !wasOnRoute) setTimeout(probeSelf, PROBE_SELF_DELAY_MS);
+    wasOnRoute = on;
+  }
+
   const adapter = new ChatAdapter(spec, window, {
-    onState: (state) => post({ k: 'state', ...adapter.conv(), state, problems: adapter.problems(), notes: adapter.notes() }),
+    onState: (state) => {
+      post({ k: 'state', ...adapter.conv(), state, problems: adapter.problems(), notes: adapter.notes() });
+      routeChecked();
+      // A page that cannot be read, or a reply that stopped moving.
+      if (state === 'error' || state === 'needs_user') probeSelf();
+    },
     onChatChanged: (previous, next, carried) => {
       post({ k: 'state', ...adapter.conv(), state: adapter.state(), problems: adapter.problems(), notes: adapter.notes() });
+      routeChecked();
       engage.chatChanged(previous, next, carried);
     },
     onUserMessage: (text, turn) => report({ k: 'user_message', ...adapter.conv(), text, turn }),
@@ -88,7 +122,10 @@ function run(spec: ProviderSpec): void {
         ...(reply.again === true ? { again: true } : {}),
       }),
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
-    onUserSendFailed: (reason) => report({ k: 'send_blocked', reason }),
+    onUserSendFailed: (reason) => {
+      report({ k: 'send_blocked', reason });
+      probeSelf();
+    },
   }, { markUrls });
 
   const engage = new Engagement(adapter, window, (on, chatId, remember) => post({ k: 'in_use', on, chatId, remember }));
@@ -218,6 +255,8 @@ function run(spec: ProviderSpec): void {
             }
           }
           post({ k: 'delivery', rid, key, ...result });
+          // A send that failed for a reason on the page, not because Galamay is off or the chat is busy.
+          if (!r.ok && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy') probeSelf();
         });
         break;
       }
@@ -233,6 +272,15 @@ function run(spec: ProviderSpec): void {
       case 'send_typed':
         adapter.sendTyped();
         break;
+      case 'probe':
+        runProbe(m.rid);
+        break;
+      case 'say': {
+        // The app's message as the user: never held, never a result, no record of a send of Galamay's.
+        const { rid } = m;
+        void adapter.say(m.text).then((r) => post(r.ok ? { k: 'say_result', rid, ok: true } : { k: 'say_result', rid, ok: false, error: r.error.slice(0, 500) }));
+        break;
+      }
     }
   }
 
@@ -300,7 +348,9 @@ function run(spec: ProviderSpec): void {
   }
 
   adapter.start();
+  wasOnRoute = adapter.onRoute();
   connect();
+  setTimeout(probeSelf, PROBE_SELF_DELAY_MS);
   window.addEventListener('pageshow', () => connect());
 }
 

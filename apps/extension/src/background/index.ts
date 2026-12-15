@@ -36,6 +36,8 @@ import {
   type TaskView,
 } from '../shared/internal.ts';
 import { pageActivity, type Activity } from '../shared/activity.ts';
+import { UNKNOWN_PROVIDER } from '../shared/probe.ts';
+import { ProbeRouter } from './probes.ts';
 import { REPLY_MAX_CHARS, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
 import {
@@ -456,6 +458,7 @@ function snapshot(): Snapshot {
       live: t.live,
       problems: t.live ? (t.problems ?? []) : [],
       notes: t.live ? (t.notes ?? []) : [],
+      ...(t.live && t.probeFailed === true ? { probeFailed: true } : {}),
       inUse: t.live && t.inUse === true,
       // Only the processes of the chat the tab shows now.
       processes: t.live && t.processes !== undefined && t.processes.chat === t.chat ? { list: t.processes.list, at: t.processes.at } : null,
@@ -635,6 +638,48 @@ function toTab(tab: number, msg: BgToContent): boolean {
   return p !== undefined && safePost(p, msg);
 }
 
+/** Probes asked of chat pages and not answered yet (see probes.ts). */
+const probes = new ProbeRouter((tab, rid) => toTab(tab, { k: 'probe', rid }));
+
+/** `say` messages handed to a page and not answered yet, by request id. */
+const says = new Map<string, { engineId: string; gen: number; tab: number }>();
+
+/**
+ * The app asks for a message to be typed and sent as the user's own (protocol
+ * section 3, `say`). Routed to the page of `tab` like a `send_text`, at the
+ * pace the user set for the site, but with no send record, no task and no
+ * status of Galamay typing: the page reports the message as the user's.
+ * Answered with `delivery`.
+ */
+function onSay(engineId: string, tab: number, text: string): void {
+  const gen = link.sessionGeneration;
+  const t = state.tabs[String(tab)];
+  if (t === undefined) return reply(engineId, false, 'unknown_tab');
+  if (!contentPorts.has(tab)) return reply(engineId, false, 'tab_not_available');
+  pacer.run(t.provider, () => {
+    // A new session meanwhile: the app that asked is gone.
+    if (link.sessionGeneration !== gen) return false;
+    const rid = crypto.randomUUID();
+    says.set(rid, { engineId, gen, tab });
+    if (toTab(tab, { k: 'say', rid, text })) return true;
+    says.delete(rid);
+    reply(engineId, false, 'tab_not_available');
+    return false;
+  });
+}
+
+/** The app asked whether the page of `tab` still looks as expected: answered with counts and a verdict, never page text. */
+function onProbe(engineId: string, tab: number): void {
+  const gen = link.sessionGeneration;
+  // The site the tab was last known on, or "unknown" for a tab the extension never saw.
+  const provider = state.tabs[String(tab)]?.provider ?? UNKNOWN_PROVIDER;
+  probes.ask(tab, (a) => {
+    // A new session meanwhile: the app that asked is gone.
+    if (link.sessionGeneration !== gen) return;
+    link.send({ type: 'probe_result', re: engineId, tab, provider, ok: a.ok, checks: a.checks, busy: a.busy, composer_chars: a.composerChars });
+  });
+}
+
 function onEngine(m: EngineMessage): void {
   if (trace?.on) trace.engineMessages++;
   // Between `welcome` and `synced` the app restates what it knows. That is no news of a task:
@@ -665,6 +710,12 @@ function onEngine(m: EngineMessage): void {
     }
     case 'send_text':
       onSendText(m.id, m.tab, m.task, m.seq, m.text, m.attachments ?? []);
+      return;
+    case 'probe':
+      onProbe(m.id, m.tab);
+      return;
+    case 'say':
+      onSay(m.id, m.tab, m.text);
       return;
     case 'attachment_part': {
       const w = partWaiters.get(m.re);
@@ -949,6 +1000,11 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
     notSentUntil.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
     pageLeft(tab);
+    for (const [rid, w] of says) {
+      if (w.tab !== tab) continue;
+      says.delete(rid);
+      if (w.gen === link.sessionGeneration) reply(w.engineId, false, 'page_left_during_send');
+    }
     // A reload reconnects within moments; only a tab that stays away is closed.
     closeTimers.set(
       tab,
@@ -1021,6 +1077,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     t.state = m.state;
     t.problems = m.problems ?? [];
     t.notes = m.notes ?? [];
+    // A page just loaded has not been looked at yet; it probes itself a moment after it starts.
+    t.probeFailed = false;
     // A page that says hello uses Galamay in no chat until it says otherwise.
     t.inUse = false;
     follow(t, m);
@@ -1133,6 +1191,19 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       markSend(heldIn, tab, m.key, false);
       settleSend(m.key, m.ok, m.error);
       break;
+    case 'say_result': {
+      const w = says.get(m.rid);
+      if (w === undefined || w.tab !== tab) break;
+      says.delete(m.rid);
+      if (w.gen === link.sessionGeneration) reply(w.engineId, m.ok, m.error);
+      break;
+    }
+    case 'probe_result': {
+      // The page's own look or an answer to a request: either way the panel's line follows the newest.
+      t.probeFailed = !m.ok;
+      if (m.rid !== null) probes.answered(tab, m.rid, { ok: m.ok, checks: m.checks, busy: m.busy, composerChars: m.composerChars });
+      break;
+    }
     case 'held':
       if (state.sendLog[m.key]?.tab !== tab) break;
       markSend(heldIn, tab, m.key, m.on);
@@ -1300,6 +1371,10 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
     case 'again':
       // The page knows which chat it shows; it forgets the block went there and tells the background to forget it too.
       toTab(m.tab, { k: 'again' });
+      return;
+    case 'probe':
+      // Local: the page looks at itself and the panel's line follows; nothing goes to the app.
+      probes.ask(m.tab, () => undefined);
       return;
     case 'send_now':
       // The page sends Galamay's text only if it is still exactly in the message box.

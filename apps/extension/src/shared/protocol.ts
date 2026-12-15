@@ -373,19 +373,28 @@ export interface PairShareMsg extends Base<'pair_share'> {
 export interface PairConfirmMsg extends Base<'pair_confirm'> {
   confirm: string;
 }
-/** The browser the extension runs in, for the app's list of connected browsers. */
+/**
+ * The browser the extension runs in, for the app's list of connected
+ * browsers. Sent in `client_info`, once per session and only after the
+ * engine has proven that it holds the pairing key, never in `hello`.
+ */
 export interface ClientInfo {
+  /** 1 to `CLIENT_BROWSER_CHARS` characters. */
   browser: string;
-  /** The major version only. */
-  browser_version: string;
-  platform: string;
+  /** The major version only; at most `CLIENT_VERSION_CHARS` characters. */
+  browser_version?: string;
+  /** At most `CLIENT_PLATFORM_CHARS` characters. */
+  platform?: string;
 }
-export const CLIENT_FIELD_CHARS = 64;
+export const CLIENT_BROWSER_CHARS = 32;
+export const CLIENT_VERSION_CHARS = 16;
+export const CLIENT_PLATFORM_CHARS = 16;
 export interface HelloMsg extends Base<'hello'> {
   nonce: string;
   ext_version: string;
-  client?: ClientInfo;
 }
+/** The browser's details, the first message of a session after `welcome` (see `ClientInfo`). */
+export interface ClientInfoMsg extends Base<'client_info'>, ClientInfo {}
 /** The proof of `K`, only after the engine's proof in `challenge` was checked. */
 export interface ProveMsg extends Base<'prove'> {
   proof: string;
@@ -466,6 +475,29 @@ export interface UndoMsg extends Base<'undo'> {
   step?: number;
 }
 export type PingMsg = Base<'ping'>;
+
+/** The names of the six parts a probe looks for, in the order `probe_result.checks` lists them. */
+export const PROBE_CHECK_NAMES = ['composer', 'send_button', 'stop_button', 'user_message', 'assistant_message', 'chat_id'] as const;
+export type ProbeCheckName = (typeof PROBE_CHECK_NAMES)[number];
+/** How many elements of the page a part matched right now, at most `PROBE_FOUND_MAX`; for `chat_id`, 1 or 0. */
+export interface ProbeCheck {
+  name: ProbeCheckName;
+  found: number;
+}
+export const PROBE_FOUND_MAX = 999;
+/** The most checks a receiver takes in one `probe_result` (the extension sends six). */
+export const PROBE_CHECKS_MAX = 12;
+export const PROBE_COMPOSER_CHARS_MAX = 100_000;
+/** Answers `probe`: whether the chat page still looks the way the site's adapter expects. Counts only, never page text. */
+export interface ProbeResultMsg extends Base<'probe_result'> {
+  re: string;
+  tab: number;
+  provider: string;
+  ok: boolean;
+  checks: ProbeCheck[];
+  busy: boolean;
+  composer_chars: number;
+}
 /** The user lowered the approval mode in the side panel; the engine refuses a higher one (`mode_refused`). */
 export interface SetModeMsg extends Base<'set_mode'> {
   mode: ApprovalMode;
@@ -496,7 +528,9 @@ export type ExtensionMessage =
   | UndoMsg
   | PingMsg
   | SetModeMsg
-  | GetAttachmentMsg;
+  | GetAttachmentMsg
+  | ClientInfoMsg
+  | ProbeResultMsg;
 
 // ---- Engine to extension -------------------------------------------------
 
@@ -605,6 +639,17 @@ export interface ModeMsg extends Base<'mode'> {
   re?: string;
   mode: ApprovalMode;
 }
+/** The most characters of a `say` text. */
+export const SAY_CHARS = 8000;
+/** Type `text` into the message box of `tab` and send it as a message the user wrote (section 3 and 10). Answered with `delivery`. */
+export interface SayMsg extends Base<'say'> {
+  tab: number;
+  text: string;
+}
+/** Asks whether the page of `tab` still looks the way its adapter expects; answered with `probe_result`. */
+export interface ProbeMsg extends Base<'probe'> {
+  tab: number;
+}
 export interface PongMsg extends Base<'pong'> {
   re: string;
 }
@@ -632,6 +677,8 @@ export type EngineMessage =
   | ProcessesMsg
   | AttachmentPartMsg
   | SettingsMsg
+  | ProbeMsg
+  | SayMsg
   | PongMsg
   | ErrorMsg;
 

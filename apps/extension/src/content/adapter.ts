@@ -42,6 +42,7 @@ import { specRegExp, type Insertion, type ProviderSpec } from '../providers/spec
 import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
 import type { MarkUrls } from './mark.ts';
+import { orderedChecks, type PageReading } from '../shared/probe.ts';
 import {
   InstructionGate,
   composeWithInstructions,
@@ -576,6 +577,39 @@ export class ChatAdapter {
     return on ? ['web_search'] : [];
   }
 
+  /**
+   * Looks at the page the way sending and reading do and counts what it
+   * finds, for the site probe (src/shared/probe.ts). It only reads: no
+   * focus, no typing, no scrolling, and it works while Galamay is switched
+   * off or not used in this chat. The counts come from the same lookups the
+   * adapter uses (`all` with the spec's selectors, `stopEls`, `chatId`), so
+   * the probe tests exactly what sending and reading rely on. The message
+   * box's text is measured, never returned.
+   */
+  probe(): PageReading {
+    const spec = this.spec;
+    const composers = this.all(spec.composer.selector);
+    // The same control is not a send button while its text says stop (see `sendEl`).
+    const sends = this.all(spec.sendButton).filter((el) => this.stopTextRe === null || !this.stopTextRe.test(el.textContent));
+    const first = composers[0];
+    // Counted as `composerEmpty` counts: white space alone is an empty box.
+    const composerChars = first === undefined ? 0 : this.readComposer(first).trim().length;
+    const checks = orderedChecks({
+      composer: composers.length,
+      send_button: sends.length,
+      stop_button: this.stopEls().length,
+      user_message: this.all(spec.userMessage).length,
+      assistant_message: this.all(spec.assistantMessage).length,
+      chat_id: this.chatId() === null ? 0 : 1,
+    });
+    return {
+      checks,
+      busy: this.generating(),
+      composerChars,
+      hasMessages: this.all(spec.messageList).some((el) => el.childElementCount > 0 || el.textContent.trim() !== ''),
+    };
+  }
+
   // ---- actions -------------------------------------------------------------
 
   /**
@@ -654,16 +688,22 @@ export class ChatAdapter {
     return el.getAttribute('aria-disabled') !== 'true';
   }
 
-  /** The stop control while it is shown (and, where the spec says so, while its text says stop). */
-  private stopEl(): Element | null {
+  /** The stop controls while they are shown (and, where the spec says so, while their text says stop). */
+  private stopEls(): Element[] {
+    const out: Element[] = [];
     for (const el of this.all(this.spec.stopButton)) {
       if (!this.visible(el)) continue;
       if (this.stopTextRe !== null && !this.stopTextRe.test(el.textContent)) continue;
       // One control for send and stop: it is the send control while text waits in the composer.
       if (this.spec.stopOnlyWhileComposerEmpty === true && !this.composerEmpty()) continue;
-      return el;
+      out.push(el);
     }
-    return null;
+    return out;
+  }
+
+  /** The stop control while it is shown. */
+  private stopEl(): Element | null {
+    return this.stopEls()[0] ?? null;
   }
 
   /** The send control; never the same control while it is the stop button. */
@@ -877,7 +917,8 @@ export class ChatAdapter {
 
   /**
    * Resolves true as soon as `cond` holds, false after `timeoutMs`. Checked
-   * after every DOM change the adapter observes (see `evaluate`).
+   * after every DOM change the adapter observes (see `evaluate`), and every
+   * 100 ms for when the page is let go and nothing is observed.
    */
   private waitFor(cond: () => boolean, timeoutMs: number): Promise<boolean> {
     if (cond()) return Promise.resolve(true);
@@ -887,11 +928,14 @@ export class ChatAdapter {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        clearInterval(poll);
         this.waiters.delete(waiter);
         resolve(v);
       };
       const waiter = { check: (): void => (cond() ? finish(true) : undefined), cancel: (): void => finish(false) };
       const timer = setTimeout(() => finish(cond()), timeoutMs);
+      // While the page is let go (no observer) nothing calls `check`: look now and then, too.
+      const poll = setInterval(waiter.check, 100);
       this.waiters.add(waiter);
     });
   }
@@ -1078,7 +1122,7 @@ export class ChatAdapter {
    * on, the button is pressed again, at most `SEND_PRESSES` times in all. Text
    * that went out empties the composer, so a press never sends twice.
    */
-  private async pressUntilSent(own: OwnText): Promise<boolean> {
+  private async pressUntilSent(own: { readonly text: string; readonly sent: boolean }): Promise<boolean> {
     const end = Date.now() + 10_000;
     for (let press = 1; ; press++) {
       const wait = Math.min(SEND_REPRESS_MS, end - Date.now());
@@ -1215,12 +1259,16 @@ export class ChatAdapter {
     this.intents = this.intents.filter((i) => now - i.at <= USER_INTENT_MS).slice(-20);
   }
 
-  /** A trusted send action by the user. Puts the held instruction block in front if needed. */
-  private userSendIntent(e: Event, composer: Element): void {
-    const userText = this.readComposer(composer);
-    if (userText.trim() === '') return;
-    // Galamay's own text waiting in the composer: the page sends it as it is, and it is that send.
-    if (this.ownText(userText) !== null) return;
+  /**
+   * What a send of the user's `userText` in the chat shown now needs, and the
+   * record that lets the page's detection report the message once it is seen
+   * (`claim`). Both ways of sending as the user go through here: the user's
+   * own trusted Enter or click on send (`userSendIntent`) and the app's `say`
+   * (`say`), so the instruction block is added by one rule for both.
+   * `composed` is the text to put in the composer instead (the block in
+   * front), or null when `userText` goes out as it is.
+   */
+  private planUserSend(userText: string): { intent: Intent; composed: string | null } {
     const now = Date.now();
     this.pruneIntents(now);
     const chat = this.chatId();
@@ -1228,21 +1276,34 @@ export class ChatAdapter {
     // A message with the block is on its way in this chat: one copy is enough.
     const blockOnItsWay = this.intents.some((i) => i.block !== null && i.chatId === chat);
     if (block === null || blockOnItsWay) {
-      this.intents.push({ at: now, chatId: chat, text: userText, sent: userText, block: null });
-      return;
+      const intent: Intent = { at: now, chatId: chat, text: userText, sent: userText, block: null };
+      this.intents.push(intent);
+      return { intent, composed: null };
     }
     // The exact block is already at the start (the user sends again what Galamay put in): it goes
     // out with this message, so no second copy is put in. Text that only looks like a block does
     // not count, so the real block still goes in front of it.
     if (startsWithBlock(userText, block)) {
-      this.intents.push({ at: now, chatId: chat, text: stripInstructions(userText, block), sent: userText, block });
-      return;
+      const intent: Intent = { at: now, chatId: chat, text: stripInstructions(userText, block), sent: userText, block };
+      this.intents.push(intent);
+      return { intent, composed: null };
     }
-    e.preventDefault();
-    e.stopImmediatePropagation();
     const composed = composeWithInstructions(block, userText);
     const intent: Intent = { at: now, chatId: chat, text: userText, sent: composed, block };
     this.intents.push(intent);
+    return { intent, composed };
+  }
+
+  /** A trusted send action by the user. Puts the held instruction block in front if needed. */
+  private userSendIntent(e: Event, composer: Element): void {
+    const userText = this.readComposer(composer);
+    if (userText.trim() === '') return;
+    // Galamay's own text waiting in the composer: the page sends it as it is, and it is that send.
+    if (this.ownText(userText) !== null) return;
+    const { intent, composed } = this.planUserSend(userText);
+    if (composed === null) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
     const drop = (): void => {
       this.intents = this.intents.filter((i) => i !== intent);
     };
@@ -1268,6 +1329,91 @@ export class ChatAdapter {
         this.typing--;
         this.maybeHalt();
       });
+  }
+
+  /**
+   * The app's `say`: types `text` into the message box and sends it as a
+   * message the user wrote. It is not Galamay's own text anywhere: no
+   * `ownTexts` entry, so the page's detection takes the message as the
+   * user's and reports it like one typed by hand, with the instruction block
+   * in front where the user's own send would get it (`planUserSend`). While
+   * Galamay is not used in this chat nothing is observed, so the block is not
+   * added and nothing is reported; the send is confirmed by the message
+   * showing on the page.
+   *
+   * Never over the chat's busy state: while the AI writes, or the message box
+   * holds anything (a draft, an attachment), nothing is typed and the answer
+   * is `chat_busy` at once. Not held, not retried here.
+   */
+  async say(text: string): Promise<SendResult> {
+    if (!this.started) return { ok: false, error: 'adapter_stopped' };
+    if (this.typing > 0) return { ok: false, error: 'chat_busy' };
+    const state = this.state();
+    if (state === 'busy') return { ok: false, error: 'chat_busy' };
+    if (state !== 'ready') return { ok: false, error: `provider_${state}` };
+    const max = this.spec.composer.maxChars;
+    if (max !== undefined && text.length > max) {
+      return { ok: false, error: `The message is ${String(text.length)} characters long; ${this.spec.name} takes at most ${String(max)} in one message. Nothing was typed.` };
+    }
+    const composer = this.one(this.spec.composer.selector);
+    if (!composer) return { ok: false, error: 'composer_not_found' };
+    if (this.readComposer(composer).trim() !== '' || this.attachmentShown() || this.filesShown() > 0) return { ok: false, error: 'chat_busy' };
+    this.typing++;
+    try {
+      return await this.saySend(composer, text);
+    } finally {
+      this.typing--;
+      this.maybeHalt();
+    }
+  }
+
+  private async saySend(composer: Element, text: string): Promise<SendResult> {
+    // In use: the same plan as the user's own send. Not in use: nothing is observed, nothing planned.
+    const planned = this.on ? this.planUserSend(text) : null;
+    const intent = planned?.intent ?? null;
+    const typed = planned?.composed ?? text;
+    const dropIntent = (): void => {
+      if (intent !== null) this.intents = this.intents.filter((i) => i !== intent);
+    };
+    const usersBefore = this.all(this.spec.userMessage).length;
+    // Seen sent: the page's detection took the intent (in use), or the message shows on the page (not in use).
+    const sent = (): boolean => {
+      if (intent !== null) return !this.intents.includes(intent);
+      const users = this.all(this.spec.userMessage);
+      const last = users.at(-1);
+      return users.length > usersBefore && last !== undefined && this.textKey(this.userTextOf(last)) === this.textKey(text);
+    };
+    /** Typed but not seen sent: left in the message box as it is; final. */
+    const notSent = (): SendResult => ({ ok: false, error: 'not_sent' });
+
+    const written = await this.writeComposer(composer, typed);
+    if (written !== 'ok') {
+      // The text did not arrive as text; the composer was emptied again and nothing went out.
+      dropIntent();
+      return { ok: false, error: written === 'attachment' ? 'pasted_as_attachment' : 'not_inserted' };
+    }
+    const canSend = await this.waitFor(() => sent() || this.enabled(this.sendEl()), 3000);
+    if (sent()) return { ok: true };
+    const now = this.one(this.spec.composer.selector);
+    if (now === null || normalize(this.readComposer(now)) !== normalize(typed)) {
+      if (now !== null && this.readComposer(now).trim() !== '') {
+        // The user changed the message box meanwhile: their text is left alone.
+        dropIntent();
+        return { ok: false, error: 'composer_changed' };
+      }
+      // The box emptied: the page may be sending it. Only seeing it sent counts.
+      return (await this.waitFor(sent, 10_000)) ? { ok: true } : notSent();
+    }
+    const btn = this.sendEl();
+    if (!canSend || !this.enabled(btn)) {
+      await this.clearComposer();
+      dropIntent();
+      return { ok: false, error: 'send_button_unavailable' };
+    }
+    if (intent !== null) intent.at = Date.now();
+    btn.click();
+    const press = { text: typed, get sent(): boolean { return sent(); } };
+    return (await this.pressUntilSent(press)) ? { ok: true } : notSent();
   }
 
   /** Records that this block went into the chat shown now, with message `msg`. */
