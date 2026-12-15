@@ -8,6 +8,33 @@ Status words: `now` (being built), `next` (ordered, not started), `later` (agree
 
 Order of work: A, B, then C to I in the order written, J, K. Items inside a group are in build order.
 
+## Built on the night of 2026-12-15
+
+Marked `done` below means built and covered by the quick checks (Rust, extension and desktop unit and
+integration tests). None of it has been used on a live chat site yet, so each item still needs a try in
+the real app.
+
+Not seen working outside tests:
+
+- The Firefox build in a real Firefox.
+- The real clipboard, screen capture and system information (tests use stand-ins).
+- A fetch over https (the tests use plain http).
+- Attaching an image or a file on each site.
+- The resend after a speed limit on DeepSeek and OpenRouter.
+- Gemini's Chat and Task switch in a chat that already has messages.
+
+Known gaps:
+
+- The side panel does not show a chat's access level or plan mode; the tray count leaves out waiting plans.
+- A write that fails halfway through a patch over several files has no test.
+- Some tests for links that lead out of a folder are skipped where the system cannot make a link.
+
+To decide:
+
+- A command classed dangerous asks in every mode except Bypass. Should it ask in Bypass too?
+- The licences listed under "Needs a decision" in `THIRD-PARTY-LICENSES.md`.
+- The add-on id for the Firefox release.
+
 ## A. Fixes from live use
 
 Built and tested; each still needs the user's own try on the real site (see B).
@@ -37,9 +64,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Limit notices read by their words: Mistral, DeepSeek, OpenRouter; Kimi's dialog; T3 Chat's bot check. English wording only | done |
 | DeepSeek and Kimi: the new notices seen on the live site | next |
 | ChatGPT: the "start a new session" notice (a saved page is needed) | next |
-| Gemini's Chat and Task switch pressed when an agent asks for a mode (a control tool, a wire field) | next |
-| A send taken in a hidden tab answers "sent, waiting for the tab" to a control client, not "not sent" | next |
-| The app says when a chat waits because its tab is hidden (a wire field) | next |
+| Gemini's Chat and Task switch pressed when an agent asks for a mode (a control tool, a wire field) | done |
+| A send taken in a hidden tab answers "sent, waiting for the tab" to a control client, not "not sent" | done |
+| The app says when a chat waits because its tab is hidden (a wire field) | done |
 | ChatGPT: a saved page holds two message boxes; a look at the live page | next |
 | ChatGPT: Skip pressed on the 'which reply is better' card, seen on the live site | next |
 | A table in a reply is read with its cells apart | next |
@@ -60,13 +87,13 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Guard: refuse an edit when the file changed since the AI read it | done |
 | Guard: two chats changing the same file | done |
-| Read images and PDFs | next |
-| The AI attaches a file to the chat | next |
-| Long results as an attached file (setting, off by default) | next |
-| Folder notes shown at the start of a new chat | next |
-| Edit by unified diff patch | later |
-| Watch a file or folder for changes | later |
-| Notebook editing | later |
+| Read images and PDFs | done |
+| The AI attaches a file to the chat | done |
+| Long results as an attached file (setting, off by default) | done |
+| Folder notes shown at the start of a new chat | done |
+| Edit by unified diff patch | done |
+| Watch a file or folder for changes | done |
+| Notebook editing | done |
 
 ## D. Commands and processes
 
@@ -79,7 +106,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | List and stop by port | done |
 | Input typed into a running process | later |
 | Terminal sessions that keep their state | later |
-| Shell choice | later |
+| Shell choice (nothing to choose today: Galamay runs programs directly, never through a shell) | later |
 
 ## E. Control and safety
 
@@ -87,23 +114,23 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Browser details sent only after the connection is proven | done |
 | Secret masking in results | done |
-| Folder names compared in their full form, so a short 8.3 name matches its folder | next |
-| Per-site result size | next |
-| Access level per chat: read only, read and write, full | next |
-| Plan mode | next |
+| Folder names compared in their full form, so a short 8.3 name matches its folder | done |
+| Per-site result size | done |
+| Access level per chat: read only, read and write, full | done |
+| Plan mode | done |
 | Tool picker per chat | later |
-| Lockout after repeated wrong pairing codes | later |
+| Lockout after repeated wrong pairing codes | done |
 
 ## F. Other tools
 
 | Item | Status |
 | --- | --- |
-| Web fetch and HTTP requests, local addresses guarded | next |
+| Web fetch and HTTP requests, local addresses guarded | done |
 | Web search | later |
-| Screenshot of the screen or a window | later |
-| System information | later |
-| SQLite read-only queries | later |
-| Clipboard read and write, asks every time | later |
+| Screenshot of the screen or a window (Windows only) | done |
+| System information | done |
+| SQLite read-only queries | done |
+| Clipboard read and write, asks every time | done |
 | Batch script tool | later |
 | User-defined script tools, locked until approved | later |
 | Code intelligence (symbol navigation) | later |
@@ -116,7 +143,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Allow, ask or block per server | next |
+| Allow, ask or block per server | done |
 | Resources and prompts | later |
 | SSE transport | later |
 | OAuth sign-in to remote servers | later |
@@ -128,8 +155,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Project instruction files | next |
-| Skills | next |
+| Project instruction files | done |
+| Skills | done |
 | Editable instructions and a prompt library | later |
 | Slash shortcuts | later |
 | Resume a task; hand a long chat off to a new one | later |
@@ -143,13 +170,13 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Firefox build | next |
+| Firefox build (built; not run in a real Firefox yet) | now |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Reliable work in a background tab | next |
-| A slower default pace on sites that refuse fast sends (DeepSeek, Kimi, T3 Chat), and a resend after a short speed limit | next |
-| Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | next |
-| Much shorter instructions for the AI (about 13,000 characters now) | next |
+| A slower default pace on sites that refuse fast sends (DeepSeek, Kimi, T3 Chat), and a resend after a short speed limit | done |
+| Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | done |
+| Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |
 | Qwen, Z.ai, Perplexity | later |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
 | Public compatibility table | later |
@@ -166,8 +193,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Protocol document brought up to date with the newest fields | next |
-| Licence review of third-party libraries | later |
+| Protocol document brought up to date with the newest fields | done |
+| Licence review of third-party libraries (list generated; the entries under "Needs a decision" wait for the user) | now |
 | Installer and a first-run self-check | later |
 | Version check from release tags, then a signed updater | later |
 | Comparison document checked and published | later |
