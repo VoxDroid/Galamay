@@ -126,6 +126,11 @@ pub(crate) struct Inner {
     /// The skill folders in the data folder that tools may read (never
     /// write): each a real path directly under `<data folder>/skills`.
     pub skill_roots: Vec<PathBuf>,
+    /// Servers the user set to Block: their tools are not registered, and a
+    /// call of one says why it is refused.
+    pub blocked_servers: Vec<String>,
+    /// What the user set for the web tools.
+    pub web: crate::web::WebPolicy,
 }
 
 /// What `plan` showed for one call (section 7 item 12).
@@ -303,6 +308,8 @@ impl Node {
             cur_files: RefCell::new(Vec::new()),
             out_files: Vec::new(),
             skill_roots: Vec::new(),
+            blocked_servers: Vec::new(),
+            web: crate::web::WebPolicy::default(),
             elevated: true,
         };
         inner.load_scopes()?;
@@ -643,9 +650,10 @@ impl Node {
         if !request
             .tool
             .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+            && !crate::web::is_web_tool(&request.tool)
         {
             return Err(NodeError::Invalid(
-                "execute_external runs tools of connected servers only".into(),
+                "execute_external runs tools of connected servers and the web tools only".into(),
             ));
         }
         let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
@@ -762,6 +770,20 @@ impl Node {
         Ok(c)
     }
 
+    /// Registers the servers the user set to Block (section 6, "Connected
+    /// servers"), replacing the earlier list.
+    pub fn set_blocked_servers(&self, servers: Vec<String>) -> Result<(), NodeError> {
+        self.lock()?.blocked_servers = servers;
+        Ok(())
+    }
+
+    /// Sets what the user allows the web tools (section 6, "Web tools"),
+    /// replacing the earlier policy. Until it is set, the tools are refused.
+    pub fn set_web_policy(&self, policy: crate::web::WebPolicy) -> Result<(), NodeError> {
+        self.lock()?.web = policy;
+        Ok(())
+    }
+
     fn execute_inner(
         &self,
         task: &str,
@@ -794,9 +816,10 @@ impl Node {
                 || r.tool.starts_with("todo.")
                 || r.tool == "project.instructions"
                 || r.tool.starts_with("skills.")
-                || (r
+                || ((r
                     .tool
                     .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+                    || crate::web::is_web_tool(&r.tool))
                     && !engine_run);
             let o = if by_engine_only {
                 outcome(
@@ -1114,6 +1137,7 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         tainted: false,
         moves_folder: false,
         always_asks: false,
+        auto_allow: false,
         auto_run: None,
         content: None,
         command: None,

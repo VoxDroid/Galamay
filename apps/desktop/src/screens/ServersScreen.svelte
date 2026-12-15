@@ -5,7 +5,7 @@
   // words (its name for itself, its tools' descriptions) are shown as its
   // words, in plain text.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { McpConfig, ServerConfig, ServerStatus, ServerTool } from '../lib/types.ts';
+  import type { McpConfig, ServerConfig, ServerRule, ServerStatus, ServerTool } from '../lib/types.ts';
   import SafeText from '../lib/components/SafeText.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
@@ -23,6 +23,17 @@
   const START_SENTENCE = 'Galamay will start this program with your rights each time it runs.';
   const ALLOW_TEXT =
     'Its calls then run without your approval in every approval mode. They are not limited to your folders and cannot be undone.';
+  const RULES: readonly { value: ServerRule; label: string; detail: string }[] = [
+    { value: 'ask', label: 'Ask', detail: 'Every call of its tools asks you first.' },
+    {
+      value: 'allow',
+      label: 'Allow',
+      detail: 'Its tools run without asking in Auto mode. In Manual and Accept edits they still ask. A tool you switched off stays off.',
+    },
+    { value: 'block', label: 'Block', detail: 'Galamay does not start it, the AI is not told about its tools, and any call is refused.' },
+  ];
+  const ALLOW_RULE_TEXT =
+    'In Auto mode every call of its tools will run without your approval. Galamay cannot limit them to your folders or undo them.';
   const TOKEN_NOTE = "The token is stored unprotected in Galamay's data folder, in mcp-servers.json.";
 
   const config = $derived<McpConfig>(app.mcpConfig ?? { servers: [] });
@@ -32,6 +43,8 @@
   let removing = $state<string | null>(null);
   let allowing = $state<{ server: string; tool: string } | null>(null);
   let openTools = $state<string | null>(null);
+  /** A server whose rule is about to become Allow, waiting for the answer. */
+  let ruling = $state<string | null>(null);
 
   // ---- the form --------------------------------------------------------
   interface Form {
@@ -127,13 +140,14 @@
         transport: { kind: 'stdio', program: f.program.trim(), args: lines(f.args), ...(cwd ? { cwd } : {}), env },
         tools: old?.tools ?? {},
         call_secs: secs,
+        rule: old?.rule ?? 'ask',
       };
     }
     if (f.url.trim() === '') return 'Type the address of the server, starting with https://.';
     const headers: Record<string, string> = old?.transport.kind === 'http' ? { ...old.transport.headers } : {};
     if (f.token.trim() === '') delete headers['Authorization'];
     else headers['Authorization'] = `Bearer ${f.token.trim()}`;
-    return { name, enabled: old?.enabled ?? true, transport: { kind: 'http', url: f.url.trim(), headers }, tools: old?.tools ?? {}, call_secs: secs };
+    return { name, enabled: old?.enabled ?? true, transport: { kind: 'http', url: f.url.trim(), headers }, tools: old?.tools ?? {}, call_secs: secs, rule: old?.rule ?? 'ask' };
   }
 
   /** Whether saving this starts a program that was not set to start before. */
@@ -181,6 +195,15 @@
     }
   }
 
+  /** Sets the rule for a whole server; only a rule that lets calls run without asking is confirmed first. */
+  function setRule(name: string, rule: ServerRule): void {
+    if (rule === 'allow') {
+      ruling = name;
+      return;
+    }
+    void change(name, (s) => ({ ...s, rule }), rule === 'block' ? `${name} is blocked. Its tools are no longer offered to the AI.` : `${name} asks before each call.`);
+  }
+
   function setTool(name: string, tool: string, set: Partial<{ enabled: boolean; allow: boolean }>, done: string): Promise<void> {
     return change(
       name,
@@ -219,6 +242,8 @@
         return 'Failed';
       case 'off':
         return 'Off';
+      case 'blocked':
+        return 'Blocked';
     }
   }
 
@@ -263,6 +288,44 @@
             {/if}
             {#if st?.server_name}. It calls itself <SafeText value={`${st.server_name} ${st.server_version}`.trim()} max={200} />{/if}
           </p>
+
+          <fieldset class="rule sm" disabled={busy} data-testid="server-rule" data-rule={s.rule}>
+            <legend class="strong sm">When the AI calls its tools</legend>
+            {#each RULES as r (r.value)}
+              <label
+                ><input
+                  type="radio"
+                  name={`rule-${s.name}`}
+                  value={r.value}
+                  data-testid={`server-rule-${r.value}`}
+                  checked={s.rule === r.value}
+                  onchange={(e) => {
+                    // The buttons show the rule in force until it is saved.
+                    for (const b of e.currentTarget.closest('fieldset')?.querySelectorAll('input') ?? []) {
+                      b.checked = b.value === s.rule;
+                    }
+                    setRule(s.name, r.value);
+                  }}
+                /> {r.label}</label
+              >
+            {/each}
+            <span class="muted" data-testid="server-rule-detail">{RULES.find((r) => r.value === s.rule)?.detail}</span>
+          </fieldset>
+          {#if ruling === s.name}
+            <Confirm
+              question={`Let ${s.name} run without asking in Auto mode?`}
+              confirmLabel="Allow in Auto mode"
+              {busy}
+              testid="server-rule-confirm"
+              onconfirm={() => {
+                ruling = null;
+                void change(s.name, (x) => ({ ...x, rule: 'allow' }), `${s.name} now runs without asking in Auto mode.`);
+              }}
+              oncancel={() => (ruling = null)}
+            >
+              {ALLOW_RULE_TEXT}
+            </Confirm>
+          {/if}
 
           {#if removing === s.name}
             <Confirm
@@ -494,6 +557,23 @@
     gap: var(--gm-space-2);
   }
 
+  .rule {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-2) var(--gm-space-3);
+    align-items: center;
+  }
+
+  .rule legend {
+    float: left;
+    margin-right: var(--gm-space-3);
+    padding: 0;
+  }
+
+  .rule label,
   .kind label,
   .switches label {
     display: flex;

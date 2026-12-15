@@ -166,6 +166,9 @@ export interface ToolSetting {
   allow: boolean;
 }
 
+/** What the user decided for a whole tool server: its tools run without asking in Auto mode, ask, or are not offered. */
+export type ServerRule = 'allow' | 'ask' | 'block';
+
 export interface ServerConfig {
   /** 1 to 24 of `a-z 0-9 _ -`, starting with a letter. */
   name: string;
@@ -173,6 +176,7 @@ export interface ServerConfig {
   transport: Transport;
   tools: Record<string, ToolSetting>;
   call_secs: number;
+  rule: ServerRule;
 }
 
 export interface McpConfig {
@@ -194,7 +198,8 @@ export interface ServerTool {
 export interface ServerStatus {
   name: string;
   enabled: boolean;
-  state: 'off' | 'connecting' | 'ready' | 'failed';
+  state: 'off' | 'connecting' | 'ready' | 'failed' | 'blocked';
+  rule: ServerRule;
   error?: string;
   server_name: string;
   server_version: string;
@@ -205,6 +210,17 @@ export interface ServerStatus {
 export interface AttachmentSettings {
   long_results_as_file: boolean;
   ai_attachments: boolean;
+}
+
+/** What the user allows the web tools (`web.fetch`, `http.request`). */
+export interface WebSettings {
+  enabled: boolean;
+  /** Lets a call reach this computer or the local network; such a call asks every time. */
+  allow_local: boolean;
+  /** Hosts whose reads run without asking in Auto mode. */
+  read_hosts: string[];
+  /** Hosts whose reads and changes run without asking in Auto mode. */
+  write_hosts: string[];
 }
 
 /** Whether values that look like secrets are masked in what is typed into a chat. */

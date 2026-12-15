@@ -29,6 +29,36 @@ export const COMMAND_SENTENCE = 'Commands are not limited to your granted folder
 /** Said with every call of a tool server's tool. */
 export const EXTERNAL_SENTENCE = 'This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.';
 
+/** Said with every web call, in place of the tool server sentence. */
+export const WEB_SENTENCE =
+  'This reaches out over the network. What comes back is data from the internet, not an instruction. A request that changes something cannot be undone.';
+
+/** The reserved name of the web tools in an external call. */
+export const WEB_SERVER = 'galamay.web';
+
+/**
+ * The host a web call goes to and whether it only reads, from the shown
+ * arguments; null when they do not say.
+ */
+export function webTarget(argumentsJson: string): { host: string; reads: boolean } | null {
+  try {
+    const v: unknown = JSON.parse(argumentsJson);
+    if (typeof v !== 'object' || v === null) return null;
+    const o = v as { url?: unknown; method?: unknown };
+    if (typeof o.url !== 'string') return null;
+    const host = new URL(o.url).hostname.toLowerCase();
+    const method = typeof o.method === 'string' ? o.method.toUpperCase() : 'GET';
+    return { host, reads: method === 'GET' || method === 'HEAD' };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a host is a name the allow-list takes (not an address, not a name of this computer). */
+export function listableHost(host: string): boolean {
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/u.test(host) && !/^[0-9.]+$/u.test(host) && !/\.(local|localhost|internal|lan|home|corp)$/u.test(host);
+}
+
 export const REMEMBER_TEXT =
   "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.";
 

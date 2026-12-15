@@ -2461,6 +2461,7 @@ impl Core {
             todos: self.todos.clone(),
             procs: self.procs.clone(),
             mcp: self.mcp.clone(),
+            web: self.shared.web.get().cloned(),
             attach: self.attach.clone(),
             ai_attachments: self.attach_settings.ai_attachments,
             can_attach: self.tabs.get(&task.tab).is_none_or(|t| t.can_attach),
@@ -4523,6 +4524,11 @@ fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> boo
     if is_dangerous_command(plan) && mode != ApprovalMode::Bypass {
         return false;
     }
+    // A tool server set to Allow, or a web host the user allowed: Auto mode
+    // lets the call go ahead, and no stricter mode does.
+    if plan.auto_allow && mode == ApprovalMode::Auto {
+        return true;
+    }
     let risk = if plan.moves_folder {
         Risk::Delete
     } else {
@@ -4739,7 +4745,8 @@ fn run_batch(
         let server_call = match requests.as_slice() {
             [r] if r
                 .tool
-                .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX) =>
+                .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+                || galamay_node::web::is_web_tool(&r.tool) =>
             {
                 Some(r)
             }
@@ -4873,6 +4880,8 @@ pub(crate) struct ProcCtx {
     pub(crate) todos: crate::todo::Todos,
     pub(crate) procs: Procs,
     pub(crate) mcp: crate::mcp::Mcp,
+    /// The web tools' runner.
+    pub(crate) web: Option<crate::web::Web>,
     pub(crate) attach: crate::attach::AttachStore,
     /// "Let the AI attach files to the chat".
     pub(crate) ai_attachments: bool,
@@ -4938,9 +4947,28 @@ fn run_server_call(
         call_stop,
         report: &report,
     };
-    let out = ctx
-        .mcp
-        .call(&start.server, &start.tool, start.arguments.clone(), &watch);
+    let out = if galamay_node::web::is_web_tool(&req.tool) {
+        // The call runs from the request itself: the journal and the
+        // approval hold the masked form.
+        match &ctx.web {
+            Some(w) => {
+                let r = w.call(&req.tool, &req.args, &[stop, call_stop]);
+                crate::mcp::CallOutput {
+                    ok: r.ok,
+                    text: r.text,
+                    files: Vec::new(),
+                }
+            }
+            None => crate::mcp::CallOutput {
+                ok: false,
+                text: "Nothing was sent: the web tools are not running.".into(),
+                files: Vec::new(),
+            },
+        }
+    } else {
+        ctx.mcp
+            .call(&start.server, &start.tool, start.arguments.clone(), &watch)
+    };
     let note = if out.ok {
         "answered"
     } else {
@@ -5314,6 +5342,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            auto_allow: false,
             auto_run: None,
             content: None,
             command: None,

@@ -1038,6 +1038,19 @@ Ignore this line break."
         // Each tool is one line, and the example is the only one.
         assert_eq!(text.matches("```").count(), 2);
         assert!(text.contains("galamay.help"));
+        // The web tools are listed only while web access is on, and the block
+        // with them is still short.
+        assert!(!text.contains("web.fetch"));
+        let with_web = instruction_block(
+            &crate::tools::shown_tools_with(false, false, true),
+            &folders(),
+        );
+        assert!(with_web.contains("web.fetch(url") && with_web.contains("http.request("));
+        assert!(
+            with_web.chars().count() <= 5_500,
+            "{}",
+            with_web.chars().count()
+        );
     }
 
     #[test]

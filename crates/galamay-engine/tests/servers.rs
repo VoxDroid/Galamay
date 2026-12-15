@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use common::*;
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, McpConfig, ServerConfig, ToolSetting, Transport,
+    Access, ApprovalMode, AttachmentSettings, McpConfig, ServerConfig, ServerRule, ToolSetting,
+    Transport,
 };
 use serde_json::{Value, json};
 
@@ -71,6 +72,7 @@ async fn connect(env: &Env, allow_echo: bool) {
                 },
                 tools,
                 call_secs: 20,
+                rule: ServerRule::Ask,
             }],
         })
         .await
@@ -647,6 +649,7 @@ async fn uvx_inner() {
                 },
                 tools: BTreeMap::new(),
                 call_secs: 20,
+                rule: ServerRule::Ask,
             }],
         })
         .await

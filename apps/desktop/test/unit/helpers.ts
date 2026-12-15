@@ -27,6 +27,7 @@ import type {
   ChatInstructions,
   SkillInfo,
   WorkStyleSettings,
+  WebSettings,
   McpConfig,
   ServerStatus,
   ScopeView,
@@ -255,6 +256,7 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
 export const serverStatus = (over: Partial<ServerStatus> = {}): ServerStatus => ({
   name: 'notes',
   enabled: true,
+  rule: 'ask',
   state: 'ready',
   server_name: 'Notes server',
   server_version: '1.0',
@@ -344,6 +346,8 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     mcpServers: vi.fn((): Promise<ServerStatus[]> => Promise.resolve([])),
     reconnectMcpServer: vi.fn(() => Promise.resolve()),
     setAttachmentSettings: vi.fn((s: AttachmentSettings) => Promise.resolve(s)),
+    webSettings: vi.fn(() => Promise.resolve<WebSettings>({ enabled: true, allow_local: false, read_hosts: [], write_hosts: [] })),
+    setWebSettings: vi.fn((s: WebSettings) => Promise.resolve(s)),
     setSafetySettings: vi.fn((s: SafetySettings) => Promise.resolve(s)),
     commandRules: vi.fn(() => Promise.resolve<CommandRule[]>([])),
     addCommandRule: vi.fn((d: RuleDraft) =>

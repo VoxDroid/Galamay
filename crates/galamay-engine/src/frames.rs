@@ -584,6 +584,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            auto_allow: false,
             auto_run: None,
             content: Some(worst_content(c)),
             command: None,

@@ -2005,6 +2005,7 @@ describe('Tool servers', () => {
     transport: { kind: 'stdio' as const, program: 'C:/Tools/notes-server.exe', args: ['--stdio'], env: {} },
     tools: {},
     call_secs: 120,
+    rule: 'ask' as const,
   };
 
   async function screen(over: { config?: typeof local[]; status?: ReturnType<typeof serverStatus>[]; windows?: boolean } = {}) {
@@ -2256,7 +2257,7 @@ describe('Tool servers', () => {
     await settle();
     expect(target.querySelector('[data-testid="server-start-confirm"]')).toBeNull();
     expect(backend.setMcpConfig).toHaveBeenCalledWith({
-      servers: [{ name: 'github', enabled: true, transport: { kind: 'http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer tok' } }, tools: {}, call_secs: 120 }],
+      servers: [{ name: 'github', enabled: true, transport: { kind: 'http', url: 'https://example.test/mcp', headers: { Authorization: 'Bearer tok' } }, tools: {}, call_secs: 120, rule: 'ask' }],
     });
   });
 

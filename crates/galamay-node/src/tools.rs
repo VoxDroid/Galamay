@@ -45,6 +45,8 @@ pub const TOOLS: &[&str] = &[
     "project.instructions",
     "skills.list",
     "skills.read",
+    "web.fetch",
+    "http.request",
 ];
 
 /// Largest arguments of a call to a connected server's tool, as JSON.

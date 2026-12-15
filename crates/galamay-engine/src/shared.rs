@@ -291,6 +291,8 @@ pub(crate) struct Shared {
     pub ai_home: Option<PathBuf>,
     /// The user's instruction files and skills.
     pub workstyle: crate::workstyle::WorkStyle,
+    /// The web tools' runner, set once when the engine starts.
+    pub web: std::sync::OnceLock<crate::web::Web>,
 }
 
 /// Locks a mutex, recovering the data if a thread panicked while holding
@@ -326,6 +328,7 @@ impl Shared {
             log: Mutex::new(crate::control::EventLog::default()),
             ai_home: None,
             workstyle: crate::workstyle::WorkStyle::default(),
+            web: std::sync::OnceLock::new(),
         }
     }
 

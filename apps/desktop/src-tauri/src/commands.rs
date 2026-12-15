@@ -436,6 +436,19 @@ pub async fn set_attachment_settings(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn web_settings(core: Core<'_>) -> Result<galamay_engine::WebSettings, AppError> {
+    core.web_settings().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_web_settings(
+    core: Core<'_>,
+    settings: galamay_engine::WebSettings,
+) -> Result<galamay_engine::WebSettings, AppError> {
+    core.set_web_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn set_safety_settings(
     core: Core<'_>,
     settings: SafetySettings,

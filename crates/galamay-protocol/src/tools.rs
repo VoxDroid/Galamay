@@ -48,6 +48,8 @@ pub enum ShownWhen {
     /// Only while some connected server offers tools (section 6,
     /// "Connected servers").
     ServersOn,
+    /// Only while the user has web access switched on (the web tools).
+    WebOn,
 }
 
 /// One tool in the registry.
@@ -128,7 +130,7 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
         .filter(|d| match d.shown_when {
             ShownWhen::Always => true,
             ShownWhen::CommandsOn => commands_on,
-            ShownWhen::ServersOn => false,
+            ShownWhen::ServersOn | ShownWhen::WebOn => false,
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -143,6 +145,22 @@ pub fn shown_tools_for(commands_on: bool, servers_on: bool) -> Vec<ToolSpec> {
             ShownWhen::Always => true,
             ShownWhen::CommandsOn => commands_on,
             ShownWhen::ServersOn => servers_on,
+            ShownWhen::WebOn => false,
+        })
+        .map(|d| d.spec.clone())
+        .collect()
+}
+
+/// The tools the instruction block lists, also the web tools when `web_on`:
+/// the user has web access switched on.
+pub fn shown_tools_with(commands_on: bool, servers_on: bool, web_on: bool) -> Vec<ToolSpec> {
+    builtin_tools()
+        .iter()
+        .filter(|d| match d.shown_when {
+            ShownWhen::Always => true,
+            ShownWhen::CommandsOn => commands_on,
+            ShownWhen::ServersOn => servers_on,
+            ShownWhen::WebOn => web_on,
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -168,7 +186,7 @@ fn command_tool(
 
 fn make_builtin() -> Vec<ToolDef> {
     use ParamKind::{
-        Boolean, Edits, FileEdits, Number, Path, Paths, String as Text, Strings, Todos,
+        Boolean, Edits, FileEdits, Number, Object, Path, Paths, String as Text, Strings, Todos,
     };
     use ToolKind::{Change, Control, Read, Run};
     let req = ParamSpec::required;
@@ -555,6 +573,35 @@ fn make_builtin() -> Vec<ToolDef> {
             d.undoable = false;
             d
         },
+        {
+            let mut d = builtin(
+                "web.fetch",
+                Read,
+                true,
+                vec![req("url", Text), opt("offset", Number)],
+                "Fetch a web page as text. See help.",
+            );
+            d.undoable = false;
+            d.shown_when = ShownWhen::WebOn;
+            d
+        },
+        {
+            let mut d = builtin(
+                "http.request",
+                Run,
+                true,
+                vec![
+                    req("method", Text),
+                    req("url", Text),
+                    opt("headers", Object),
+                    opt("body", Text),
+                ],
+                "Send an HTTP request. See help.",
+            );
+            d.undoable = false;
+            d.shown_when = ShownWhen::WebOn;
+            d
+        },
     ]
 }
 
@@ -606,7 +653,9 @@ mod tests {
                 "proc.restart",
                 "proc.read",
                 "project.instructions",
-                "skills.read"
+                "skills.read",
+                "web.fetch",
+                "http.request"
             ]
         );
     }
@@ -629,16 +678,26 @@ mod tests {
                 "proc.ports"
             ]
         );
+        let web: Vec<&str> = builtin_tools()
+            .iter()
+            .filter(|d| d.shown_when == ShownWhen::WebOn)
+            .map(ToolDef::name)
+            .collect();
+        assert_eq!(web, ["web.fetch", "http.request"]);
+        // The web tools are listed only while web access is on.
+        let plain = builtin_tools().len() - commands.len() - web.len();
+        assert_eq!(shown_tools(false).len(), plain - 1);
+        assert_eq!(shown_tools_for(false, true).len(), plain);
+        assert_eq!(shown_tools(true).len(), plain + commands.len() - 1);
+        assert_eq!(shown_tools_for(true, true).len(), plain + commands.len());
         assert_eq!(
-            shown_tools(false).len(),
-            builtin_tools().len() - commands.len() - 1
+            shown_tools_with(true, true, true).len(),
+            builtin_tools().len()
         );
         assert_eq!(
-            shown_tools_for(false, true).len(),
-            builtin_tools().len() - commands.len()
+            shown_tools_with(false, false, true).len(),
+            plain - 1 + web.len()
         );
-        assert_eq!(shown_tools(true).len(), builtin_tools().len() - 1);
-        assert_eq!(shown_tools_for(true, true).len(), builtin_tools().len());
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
             let never = [
@@ -648,6 +707,8 @@ mod tests {
                 "project.instructions",
                 "skills.list",
                 "skills.read",
+                "web.fetch",
+                "http.request",
             ]
             .contains(&d.name());
             assert_eq!(

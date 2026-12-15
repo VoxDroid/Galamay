@@ -60,6 +60,7 @@ pub struct Engine {
     warnings: Vec<String>,
     procs: Procs,
     mcp: Mcp,
+    web: crate::web::Web,
     servers: JoinHandle<()>,
     dir: std::path::PathBuf,
     attach_settings: std::sync::Mutex<AttachmentSettings>,
@@ -93,6 +94,7 @@ pub(crate) fn instructions_for(
     scopes: &[Scope],
     home: Option<&Path>,
     servers: &[galamay_protocol::text::ServerCatalogue],
+    web_on: bool,
 ) -> String {
     let folders: Vec<GrantedFolder> = scopes
         .iter()
@@ -110,7 +112,7 @@ pub(crate) fn instructions_for(
         .collect();
     let commands_on = folders.iter().any(|f| f.commands);
     galamay_protocol::text::instruction_block_with(
-        &galamay_protocol::tools::shown_tools_for(commands_on, !servers.is_empty()),
+        &galamay_protocol::tools::shown_tools_with(commands_on, !servers.is_empty(), web_on),
         &folders,
         servers,
     )
@@ -178,7 +180,12 @@ impl Engine {
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
         let (rules, rules_warning) = CommandRules::open(&dir);
-        let instructions = instructions_for(&scopes, ai_home.as_deref(), &mcp.catalogue());
+        let instructions = instructions_for(
+            &scopes,
+            ai_home.as_deref(),
+            &mcp.catalogue(),
+            crate::web::WebSettings::load(&dir).enabled,
+        );
         let workstyle = crate::workstyle::WorkStyle::open(&dir, ai_home.clone());
         workstyle.set_roots(&scopes);
         {
@@ -210,6 +217,9 @@ impl Engine {
             .with_ai_home(ai_home)
             .with_workstyle(workstyle),
         );
+        let web = crate::web::Web::new(crate::web::WebSettings::load(&dir), &cfg.app_version);
+        let _ = shared.web.set(web.clone());
+        node.set_web_policy(web.policy())?;
         let cfg_elevated = cfg.elevated;
         let p_dir = dir.clone();
         let p_shared = shared.clone();
@@ -248,17 +258,24 @@ impl Engine {
                 while changed_rx.recv().await.is_some() {
                     while changed_rx.try_recv().is_ok() {}
                     let tools = mcp.external_tools();
+                    let blocked = mcp.blocked_servers();
                     let n = node.clone();
                     let scopes = blocking(move || {
                         n.set_external_tools(tools)?;
+                        n.set_blocked_servers(blocked)?;
                         n.scopes()
                     })
                     .await;
                     let Ok(Ok(scopes)) = scopes else {
                         continue;
                     };
-                    let instructions =
-                        instructions_for(&scopes, shared.ai_home.as_deref(), &mcp.catalogue());
+                    let web_on = shared.web.get().is_none_or(|w| w.settings().enabled);
+                    let instructions = instructions_for(
+                        &scopes,
+                        shared.ai_home.as_deref(),
+                        &mcp.catalogue(),
+                        web_on,
+                    );
                     shared.workstyle.set_roots(&scopes);
                     let _ = core_tx
                         .send(CoreMsg::Api(Api::ScopesChanged {
@@ -332,6 +349,7 @@ impl Engine {
             warnings,
             procs,
             mcp,
+            web,
             servers,
             dir,
             attach_settings: std::sync::Mutex::new(attach_settings),
@@ -462,6 +480,7 @@ impl Engine {
             &scopes,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
+            self.web.settings().enabled,
         );
         self.shared.workstyle.set_roots(&scopes);
         self.core_tx
@@ -497,6 +516,7 @@ impl Engine {
             &after,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
+            self.web.settings().enabled,
         )
         .chars()
         .count()
@@ -615,8 +635,20 @@ impl Engine {
     }
 
     /// Replaces the connected servers and saves them. Only the desktop app
-    /// calls this; nothing from the link can.
+    /// calls this; nothing from the link can. A change of a server's rule
+    /// (Allow, Ask or Block) is written to the settings record first, and a
+    /// change that loosens one is refused if it cannot be written.
     pub async fn set_mcp_config(&self, config: McpConfig) -> Result<(), EngineError> {
+        config.check().map_err(EngineError::Refused)?;
+        let (lines, loosens) = rule_changes(&self.mcp.config(), &config);
+        if let Err(e) = crate::settings_log::append(&self.dir, crate::taskstore::now_ms(), &lines) {
+            if loosens {
+                return Err(EngineError::Io(e));
+            }
+        }
+        for l in &lines {
+            self.shared.note("settings", None, None, l);
+        }
         let m = self.mcp.clone();
         let handle = tokio::runtime::Handle::current();
         blocking(move || {
@@ -625,6 +657,43 @@ impl Engine {
         })
         .await?
         .map_err(EngineError::Refused)
+    }
+
+    /// The web settings (section 6, "Web tools").
+    pub fn web_settings(&self) -> crate::web::WebSettings {
+        self.web.settings()
+    }
+
+    /// Changes the web settings and keeps them. This is the only way to
+    /// change them: no message from the extension, no tool result and no
+    /// control tool can. A host entry that is not a host name is refused
+    /// and nothing changes. The change is written to the settings record
+    /// first; a change that allows more is refused if that fails.
+    pub async fn set_web_settings(
+        &self,
+        settings: crate::web::WebSettings,
+    ) -> Result<crate::web::WebSettings, EngineError> {
+        let new = settings.cleaned().map_err(EngineError::Refused)?;
+        let (lines, loosens) = web_changes(&self.web.settings(), &new);
+        if let Err(e) = crate::settings_log::append(&self.dir, crate::taskstore::now_ms(), &lines) {
+            if loosens {
+                return Err(EngineError::Io(e));
+            }
+        }
+        for l in &lines {
+            self.shared.note("settings", None, None, l);
+        }
+        new.save(&self.dir).map_err(EngineError::Io)?;
+        let was_on = self.web.settings().enabled;
+        self.web.set_settings(new.clone());
+        let n = self.node.clone();
+        let policy = new.policy();
+        blocking(move || n.set_web_policy(policy)).await??;
+        if was_on != new.enabled {
+            // The instruction block lists the web tools only while they are on.
+            self.scopes_changed().await?;
+        }
+        Ok(new)
     }
 
     /// How each connected server is doing, with its tools.
@@ -1139,4 +1208,76 @@ impl Engine {
         }
         drop(node);
     }
+}
+
+/// What changed between two sets of servers in what the AI may do: each
+/// server's rule, as a sentence for the settings record, and whether any
+/// change lets more run without asking (a server set to Allow, or a Block
+/// lifted).
+fn rule_changes(old: &McpConfig, new: &McpConfig) -> (Vec<String>, bool) {
+    use crate::mcp::config::ServerRule;
+    let mut lines = Vec::new();
+    let mut loosens = false;
+    for s in &new.servers {
+        let was = old.servers.iter().find(|o| o.name == s.name);
+        let before = was.map_or(ServerRule::Ask, |o| o.rule);
+        if was.is_none() && s.rule == ServerRule::Ask {
+            continue;
+        }
+        if before != s.rule {
+            lines.push(format!(
+                "The rule of tool server {} was set to {} (it was {}).",
+                s.name,
+                s.rule.as_str(),
+                before.as_str()
+            ));
+            loosens |= s.rule == ServerRule::Allow || before == ServerRule::Block;
+        }
+    }
+    (lines, loosens)
+}
+
+/// What changed between two web settings, as sentences for the settings
+/// record, and whether any change allows more.
+fn web_changes(
+    old: &crate::web::WebSettings,
+    new: &crate::web::WebSettings,
+) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut loosens = false;
+    if old.enabled != new.enabled {
+        lines.push(format!(
+            "The web tools were switched {}.",
+            if new.enabled { "on" } else { "off" }
+        ));
+        loosens |= new.enabled;
+    }
+    if old.allow_local != new.allow_local {
+        lines.push(format!(
+            "Local addresses for the web tools were {}.",
+            if new.allow_local {
+                "allowed"
+            } else {
+                "no longer allowed"
+            }
+        ));
+        loosens |= new.allow_local;
+    }
+    for (what, before, after) in [
+        ("reading", &old.read_hosts, &new.read_hosts),
+        ("changing", &old.write_hosts, &new.write_hosts),
+    ] {
+        for h in after.iter().filter(|h| !before.contains(h)) {
+            lines.push(format!(
+                "The host {h} was allowed for {what} without asking in Auto mode."
+            ));
+            loosens = true;
+        }
+        for h in before.iter().filter(|h| !after.contains(h)) {
+            lines.push(format!(
+                "The host {h} is no longer allowed for {what} without asking."
+            ));
+        }
+    }
+    (lines, loosens)
 }

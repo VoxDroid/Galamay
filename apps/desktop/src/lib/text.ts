@@ -568,6 +568,8 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'proc.read': { words: "Read a process's output", glyph: 'read' },
   'proc.stop': { words: 'Stop a process', glyph: 'stop' },
   'proc.list': { words: 'List processes', glyph: 'list' },
+  'web.fetch': { words: 'Read a web page', glyph: 'read' },
+  'http.request': { words: 'Send a web request', glyph: 'running' },
 };
 
 /** Whether a tool runs a command, whose effects Galamay cannot undo. */
@@ -792,6 +794,21 @@ export const SKILL_WORDS = {
   projectSource: 'From a granted folder',
   broken: 'Broken, not offered',
   on: 'On',
+} as const;
+
+/** What Settings says about the web tools. */
+export const WEB_WORDS = {
+  legend: 'Web access',
+  label: 'Let the AI read web pages and send web requests',
+  help: 'Every call asks first, with the full address shown. Galamay refuses addresses on this computer and your network unless you allow them below, and never reaches the cloud metadata address.',
+  localLabel: 'Allow addresses on this computer and network',
+  localHelp: 'Such a call asks every time, in every mode except Bypass, and an allowed host below never covers it.',
+  localQuestion: 'Allow web calls to this computer and your network?',
+  localDetail: 'A page the AI reads could point it at your router, a local service or a program on this computer. Each call still asks, with the address shown.',
+  localConfirm: 'Allow local addresses',
+  readLabel: 'Hosts that may be read without asking in Auto mode',
+  writeLabel: 'Hosts that may also be changed without asking in Auto mode',
+  hostHelp: 'Host names such as docs.rs, one per line. *.docs.rs means every host below docs.rs.',
 } as const;
 
 /** What Settings says about the control server, for developers. */

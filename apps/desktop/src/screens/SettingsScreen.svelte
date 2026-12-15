@@ -14,7 +14,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import InstructionFiles from './InstructionFiles.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS } from '../lib/text.ts';
+  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS, WEB_WORDS } from '../lib/text.ts';
   import type { ProcessSettings } from '../lib/types.ts';
 
   let { app }: { app: AppState } = $props();
@@ -112,6 +112,47 @@
     maskAsk = false;
     safetyError = r.ok ? null : r.error.message;
     refocus(() => maskBox);
+  }
+
+  // Web access: whether the web tools exist, local addresses, and the hosts Auto mode may call without asking.
+  const web = $derived(app.webSettings);
+  let webError = $state<string | null>(null);
+  let localAsk = $state(false);
+  let localBox = $state<HTMLInputElement | null>(null);
+  let readText = $state<string | null>(null);
+  let writeText = $state<string | null>(null);
+  const hostLines = (s: string): string[] => s.split(/\r?\n/u).map((l) => l.trim()).filter((l) => l !== '');
+
+  function changeLocal(e: Event): void {
+    const box = e.currentTarget as HTMLInputElement;
+    if (!box.checked) {
+      void toggle(e, (on) => app.setWebSettings({ allow_local: on }), () => app.webSettings?.allow_local ?? false, (m) => (webError = m));
+      return;
+    }
+    // The box shows what is in force until the question is answered.
+    box.checked = false;
+    webError = null;
+    localAsk = true;
+  }
+
+  async function allowLocal(): Promise<void> {
+    const r = await app.setWebSettings({ allow_local: true });
+    localAsk = false;
+    webError = r.ok ? null : r.error.message;
+    refocus(() => localBox);
+  }
+
+  async function saveHosts(): Promise<void> {
+    if (!web) return;
+    const r = await app.setWebSettings({
+      read_hosts: hostLines(readText ?? web.read_hosts.join('\n')),
+      write_hosts: hostLines(writeText ?? web.write_hosts.join('\n')),
+    });
+    webError = r.ok ? null : r.error.message;
+    if (r.ok) {
+      readText = null;
+      writeText = null;
+    }
   }
 
   // For developers: the control server, and whether a program may send messages into chats. Both ask first when turned on.
@@ -482,6 +523,57 @@
 
   <InstructionFiles {app} />
 
+  <fieldset class="boxes" disabled={app.busy.has('web') || !web || localAsk} data-testid="web-settings">
+    <legend class="display d1">{WEB_WORDS.legend}</legend>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="web-enabled"
+        checked={web?.enabled ?? true}
+        onchange={(e) => void toggle(e, (on) => app.setWebSettings({ enabled: on }), () => app.webSettings?.enabled ?? true, (m) => (webError = m))}
+      />
+      <span>
+        <span class="strong">{WEB_WORDS.label}</span>
+        <span class="muted" data-testid="web-enabled-help">{WEB_WORDS.help}</span>
+      </span>
+    </label>
+    <label class="box">
+      <input type="checkbox" data-testid="web-allow-local" bind:this={localBox} checked={web?.allow_local ?? false} onchange={changeLocal} />
+      <span>
+        <span class="strong">{WEB_WORDS.localLabel}</span>
+        <span class="muted">{WEB_WORDS.localHelp}</span>
+      </span>
+    </label>
+    <label class="hosts">
+      <span class="strong">{WEB_WORDS.readLabel}</span>
+      <textarea rows="3" data-testid="web-read-hosts" value={readText ?? web?.read_hosts.join('\n') ?? ''} oninput={(e) => (readText = e.currentTarget.value)}></textarea>
+    </label>
+    <label class="hosts">
+      <span class="strong">{WEB_WORDS.writeLabel}</span>
+      <textarea rows="3" data-testid="web-write-hosts" value={writeText ?? web?.write_hosts.join('\n') ?? ''} oninput={(e) => (writeText = e.currentTarget.value)}></textarea>
+    </label>
+    <p class="sm muted">{WEB_WORDS.hostHelp}</p>
+    <div>
+      <button type="button" class="btn btn-outline" data-testid="web-hosts-save" disabled={readText === null && writeText === null} onclick={() => void saveHosts()}>Save hosts</button>
+    </div>
+  </fieldset>
+  {#if localAsk}
+    <Confirm
+      question={WEB_WORDS.localQuestion}
+      confirmLabel={WEB_WORDS.localConfirm}
+      busy={app.busy.has('web')}
+      testid="web-local-confirm"
+      onconfirm={() => void allowLocal()}
+      oncancel={() => {
+        localAsk = false;
+        refocus(() => localBox);
+      }}
+    >
+      {WEB_WORDS.localDetail}
+    </Confirm>
+  {/if}
+  {#if webError}<Alert kind="failed" text={webError} ondismiss={() => (webError = null)} testid="web-error" />{/if}
+
   <h2 class="display d1 sub">Keyboard</h2>
   <dl class="facts keys" data-testid="settings-keys">
     {#each KEYS as k (k.keys)}
@@ -682,6 +774,11 @@
 
   .box > span {
     display: grid;
+  }
+
+  .hosts {
+    display: grid;
+    gap: var(--gm-space-2);
   }
 
   .endpoint dd {

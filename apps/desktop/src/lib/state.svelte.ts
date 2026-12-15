@@ -33,6 +33,7 @@ import type {
   SitesView,
   RuleDraft,
   SafetySettings,
+  WebSettings,
   ServerStatus,
   RecoveryReport,
   Remember,
@@ -114,6 +115,8 @@ export class AppState {
   safetySettings = $state<SafetySettings | null>(null);
   /** The rules of the Auto allow-list, while the engine runs. */
   commandRules = $state<CommandRule[]>([]);
+  /** What the user allows the web tools; read when the Settings screen opens. */
+  webSettings = $state<WebSettings | null>(null);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
   /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
@@ -321,6 +324,7 @@ export class AppState {
     this.control = s.control;
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
+    void this.loadWebSettings();
     if (this.sites !== null) void this.loadSites();
     // A running engine whose status could not be read in this snapshot
     // would leave the window saying it is starting; ask for it again.
@@ -1141,6 +1145,23 @@ export class AppState {
 
   openUserInstructions(): Promise<Result> {
     return this.guarded('user-instructions', () => this.backend.openUserInstructions());
+  }
+
+  /** Reads the web settings. */
+  async loadWebSettings(): Promise<void> {
+    try {
+      this.webSettings = await this.backend.webSettings();
+    } catch {
+      // Keep what was shown.
+    }
+  }
+
+  /** Changes the web settings. Only this window can; the engine refuses an entry that is not a host name. */
+  setWebSettings(change: Partial<WebSettings>): Promise<Result> {
+    return this.guarded('web', async () => {
+      if (!this.webSettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.webSettings = await this.backend.setWebSettings({ ...this.webSettings, ...change });
+    });
   }
 
   /** Sets whether values that look like secrets are masked in what is typed into a chat. */
