@@ -19,7 +19,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, type InlineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { buildFirefoxManifest, buildManifest, FIREFOX_ID_PLACEHOLDER, PATHS } from '../src/manifest.ts';
+import { buildFirefoxManifest, buildManifest, PATHS } from '../src/manifest.ts';
 import { PUBLIC_DIR, syncSources } from './sync-assets.ts';
 import type { ProviderSpec } from '../src/providers/spec.ts';
 
@@ -36,7 +36,7 @@ export async function buildExtension(
   mode: BuildMode,
   outDirOrNothing?: string,
   target: BuildTarget = 'chrome',
-  /** The Firefox add-on id; the placeholder of the manifest when not given. */
+  /** The Firefox add-on id; the one of the manifest when not given. */
   firefoxId?: string,
 ): Promise<string> {
   const outDir = outDirOrNothing ?? path.join(ROOT, 'dist', target === 'firefox' ? (mode === 'production' ? 'firefox' : 'firefox-development') : mode);
@@ -143,11 +143,8 @@ function parseMode(argv: string[]): BuildMode {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const mode = parseMode(process.argv.slice(2));
   const target = parseTarget(process.argv.slice(2));
-  // Only a Firefox build has an add-on id; a release sets its own (GALAMAY_FIREFOX_ID).
+  // Only a Firefox build has an add-on id; GALAMAY_FIREFOX_ID sets another than the one in the manifest.
   const firefoxId = process.env['GALAMAY_FIREFOX_ID'] || undefined;
   const out = await buildExtension(mode, undefined, target, firefoxId);
   console.log(`built ${mode} ${target} extension in ${path.relative(process.cwd(), out) || '.'}`);
-  if (target === 'firefox' && (firefoxId ?? FIREFOX_ID_PLACEHOLDER) === FIREFOX_ID_PLACEHOLDER) {
-    console.warn(`warning: the Firefox add-on id is the placeholder ${FIREFOX_ID_PLACEHOLDER}; set GALAMAY_FIREFOX_ID to the release id before publishing`);
-  }
 }

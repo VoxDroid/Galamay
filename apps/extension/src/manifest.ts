@@ -93,13 +93,12 @@ export function warMatches(matches: readonly string[]): string[] {
 }
 
 /**
- * The add-on id in the Firefox manifest until a release. It is a placeholder
- * on a name that can never exist (`.invalid`): replace it with the id of the
- * add-on made for the release, with `GALAMAY_FIREFOX_ID` at build time. A
- * Firefox build keeps the browser's own data for the extension (its storage,
- * its pairing) under this id.
+ * The add-on id in the Firefox manifest. It never changes: Firefox matches
+ * updates and the extension's own data (its storage, its pairing) by it, so
+ * another id is another add-on. `GALAMAY_FIREFOX_ID` sets another one at
+ * build time, for a copy someone publishes as their own.
  */
-export const FIREFOX_ID_PLACEHOLDER = 'galamay@example.invalid';
+export const FIREFOX_ID = 'galamay@voxdroid';
 
 /**
  * Firefox 128 (the extended support release of 2024) is the oldest version
@@ -134,7 +133,7 @@ export const FIREFOX_MIN_VERSION = '128.0';
 export function buildFirefoxManifest(
   providers: readonly ProviderSpec[],
   version: string,
-  id: string = FIREFOX_ID_PLACEHOLDER,
+  id: string = FIREFOX_ID,
 ): Record<string, unknown> {
   // An id Firefox accepts: an address, or a GUID in braces.
   if (!/^[^@\s{}]+@[^@\s{}]+$/.test(id) && !/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i.test(id)) {

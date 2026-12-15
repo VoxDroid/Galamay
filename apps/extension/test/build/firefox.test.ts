@@ -18,7 +18,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildExtension } from '../../scripts/build.ts';
 import { FONT_FILES } from '../../scripts/sync-assets.ts';
-import { buildFirefoxManifest, buildManifest, FIREFOX_ID_PLACEHOLDER, FIREFOX_MIN_VERSION } from '../../src/manifest.ts';
+import { buildFirefoxManifest, buildManifest, FIREFOX_ID, FIREFOX_MIN_VERSION } from '../../src/manifest.ts';
 import { PROVIDERS } from '../../src/providers/registry.prod.ts';
 import { MOCK_CHAT_NOID_PORT, MOCK_CHAT_PORT } from '../../src/providers/mock.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../../src/shared/assets.ts';
@@ -82,9 +82,9 @@ describe('firefox build: the manifest', () => {
     expect(m['background']).toEqual({ scripts: ['background.js'], type: 'module' });
     expect(m['sidebar_action']).toMatchObject({ default_panel: 'sidepanel/index.html', default_title: 'Galamay' });
     expect(m['browser_specific_settings']).toEqual({
-      gecko: { id: FIREFOX_ID_PLACEHOLDER, strict_min_version: FIREFOX_MIN_VERSION, data_collection_permissions: { required: ['none'] } },
+      gecko: { id: FIREFOX_ID, strict_min_version: FIREFOX_MIN_VERSION, data_collection_permissions: { required: ['none'] } },
     });
-    expect(FIREFOX_ID_PLACEHOLDER).toMatch(/\.invalid$/);
+    expect(FIREFOX_ID).toBe('galamay@voxdroid');
     expect(Number.parseInt(FIREFOX_MIN_VERSION, 10)).toBeGreaterThanOrEqual(128);
     expect(m['options_ui']).toEqual({ page: 'pair/index.html', open_in_tab: true });
   });
@@ -136,7 +136,7 @@ describe('firefox build: the manifest', () => {
     expect(m['permissions']).toEqual(['storage', 'sidePanel', 'alarms']);
   });
 
-  it('the release add-on id replaces the placeholder, and an id Firefox would not take is refused', () => {
+  it('another add-on id can be set at build time, and an id Firefox would not take is refused', () => {
     const m = buildFirefoxManifest(PROVIDERS, '1.0.0', 'galamay@example.org');
     expect(m['browser_specific_settings']).toMatchObject({ gecko: { id: 'galamay@example.org' } });
     expect(buildFirefoxManifest(PROVIDERS, '1.0.0', '{6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90}')['browser_specific_settings']).toMatchObject({

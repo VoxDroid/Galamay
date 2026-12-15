@@ -32,7 +32,6 @@ Known gaps:
 To decide:
 
 - The licences listed under "Needs a decision" in `THIRD-PARTY-LICENSES.md`.
-- The add-on id for the Firefox release.
 
 ## A. Fixes from live use
 
@@ -169,7 +168,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Firefox build (built; not run in a real Firefox yet) | now |
+| Firefox build (built, add-on id `galamay@voxdroid`; not run in a real Firefox yet) | now |
+| Firefox release by one command: build, send to Mozilla for signing, fetch the signed file | next |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Reliable work in a background tab | next |
