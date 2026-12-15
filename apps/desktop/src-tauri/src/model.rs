@@ -2,9 +2,9 @@
 //! mirrored by `src/lib/types.ts`.
 
 use galamay_engine::{
-    Access, Activity, ApprovalMode, Card, ChatLabel, EngineEvent, JournalEntry, PairingDetails,
-    PathStyle, PendingApproval, RecoveryReport, Remember, Risk, TabId, TaskState, TodoList,
-    UndoReport,
+    Access, Activity, ApprovalMode, Card, ChatLabel, ControlEndpoint, EngineEvent, JournalEntry,
+    PairingDetails, PathStyle, PendingApproval, ProbeReport, RecoveryReport, Remember, Risk,
+    SafetySettings, TabId, TaskState, TodoList, UndoReport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -202,6 +202,14 @@ pub struct Snapshot {
     pub process_settings: Option<galamay_engine::ProcessSettings>,
     /// The attachment settings, while the engine runs.
     pub attachment_settings: Option<galamay_engine::AttachmentSettings>,
+    /// The safety settings, while the engine runs.
+    pub safety_settings: Option<SafetySettings>,
+    /// The control server: whether it is on, whether it may send messages
+    /// into chats, and where it is with its token while it runs.
+    pub control: Option<ControlStatus>,
+    /// The newest site check of each chat tab of the history that has one.
+    /// Later reports come as events.
+    pub probes: Vec<ProbeReport>,
     /// The AI's task list of each chat, the one written last first.
     pub todo_lists: Vec<TodoList>,
     /// The cards of the calls running now, by task, with when each started,
@@ -211,6 +219,20 @@ pub struct Snapshot {
     /// How the engine's system writes paths, from the engine. Display only;
     /// paths sent to the engine are never rewritten.
     pub path_style: PathStyle,
+}
+
+/// The control server as the window shows it. The token is the secret that
+/// a local program needs; the window shows it only when the user asks, and
+/// never writes it anywhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ControlStatus {
+    /// Whether the server runs.
+    pub enabled: bool,
+    /// Whether a program may type a message into a chat. Never on while the
+    /// server is off.
+    pub allow_send: bool,
+    /// Where the server is and its token; `None` while it is off.
+    pub endpoint: Option<ControlEndpoint>,
 }
 
 /// A decision the user made on calls they were shown.

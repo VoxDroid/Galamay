@@ -21,6 +21,32 @@ export const WAIT = 20_000;
 
 export type Browser = WebdriverIO.Browser;
 
+/**
+ * The Edge WebDriver starts the WebView2 browser process with
+ * `--enable-logging` (any value but `handle`), and that process then opens a
+ * console window, titled with the path of msedgewebview2.exe, on the user's
+ * screen. `--enable-logging=handle` replaces it and opens none. (The driver
+ * sets the environment variable WebView2 reads for such arguments itself, so
+ * it has to go through the session's `webviewOptions`.)
+ */
+const WEBVIEW_ARGS = ['--enable-logging=handle'];
+
+/**
+ * The environment every copy of the app is started with. The app puts its
+ * window far outside every monitor, without the focus, out of the taskbar and
+ * with no tray icon, so a run never shows on the user's screen (it honours
+ * this only together with the data folder the tests give it). The window is
+ * not hidden or minimized: a page that is may stop drawing, and the
+ * screenshots would be blank. `GALAMAY_E2E_VISIBLE=1` puts the window where a
+ * person can watch it, to look at a failing test.
+ */
+export function appEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (process.env['GALAMAY_E2E_VISIBLE'] === '1') delete env['GALAMAY_TEST_OFFSCREEN'];
+  else env['GALAMAY_TEST_OFFSCREEN'] = '1';
+  return env;
+}
+
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -145,7 +171,7 @@ export async function launch(dataDir: string, theme: 'light' | 'dark' = 'light',
   const driver: ChildProcess = spawn(
     tauriDriverPath(),
     ['--port', String(port), '--native-port', String(nativePort), '--native-driver', edgeDriverPath(webview2Version())],
-    { stdio: 'ignore', windowsHide: true },
+    { stdio: 'ignore', windowsHide: true, env: appEnv() },
   );
   try {
     await waitForPort(port, 15_000);
@@ -156,7 +182,11 @@ export async function launch(dataDir: string, theme: 'light' | 'dark' = 'light',
       connectionRetryCount: 0,
       capabilities: {
         // tauri-driver turns this into the Edge WebDriver's WebView2 options.
-        'tauri:options': { application: appPath(), args: [`--data-dir=${dataDir}`, ...extra] },
+        'tauri:options': {
+          application: appPath(),
+          args: [`--data-dir=${dataDir}`, ...extra],
+          webviewOptions: { additionalBrowserArguments: WEBVIEW_ARGS },
+        },
       } as WebdriverIO.Capabilities,
     });
     await browser.setTimeout({ implicit: 0 });
@@ -328,7 +358,7 @@ $n
  * second copy hands over to the running one, which shows its window.
  */
 export async function showAgain(dataDir: string): Promise<void> {
-  execFileSync(appPath(), [`--data-dir=${dataDir}`], { stdio: 'ignore', windowsHide: true, timeout: WAIT });
+  execFileSync(appPath(), [`--data-dir=${dataDir}`], { stdio: 'ignore', windowsHide: true, timeout: WAIT, env: appEnv() });
   await until('the window to show again', () => windowShown(dataDir));
 }
 
@@ -662,10 +692,14 @@ export class Extension {
     await this.close();
   }
 
-  /** Opens a session with the link key from pairing; `client` is the browser the extension says it runs in. */
+  /**
+   * Opens a session with the link key from pairing. `client` is the browser
+   * the extension says it runs in: it comes in `client_info`, once the
+   * session is proven (protocol section 3), not in `hello`.
+   */
   async hello(key: Uint8Array, client?: { browser: string; browser_version?: string; platform?: string }): Promise<void> {
     const ne = new Uint8Array(randomBytes(32));
-    const ch = await this.answerTo(this.send({ type: 'hello', nonce: b64(ne), ext_version: '0.1.0-test', ...(client ? { client } : {}) }));
+    const ch = await this.answerTo(this.send({ type: 'hello', nonce: b64(ne), ext_version: '0.1.0-test' }));
     if (ch['type'] !== 'challenge') throw new Error(`session refused: ${JSON.stringify(ch)}`);
     const ng = raw(ch['nonce'], 32);
     if (!timingSafeEqual(raw(ch['proof'], 32), sessionProof(key, 'galamay link engine v2', this.port, ne, ng))) {
@@ -673,6 +707,7 @@ export class Extension {
     }
     const w = await this.answerTo(this.send({ type: 'prove', proof: b64(sessionProof(key, 'galamay link extension v2', this.port, ne, ng)) }));
     if (w['type'] !== 'welcome') throw new Error(`session refused: ${JSON.stringify(w)}`);
+    if (client) this.send({ type: 'client_info', ...client });
   }
 
   /** A reply too large to send: no text, only its length (protocol section 3). */
@@ -708,6 +743,35 @@ export class Extension {
     const st = await this.expect('send_text', (x) => x['type'] === 'send_text' && x['tab'] === tab);
     this.send({ type: 'delivery', re: st['id'], ok: true });
     return String(st['text']);
+  }
+
+  /**
+   * Answers the next `probe` for a tab as the extension does. With `ok` false
+   * it is a page that does not look the way the site's adapter expects: no
+   * message box found. Returns once the answer is sent.
+   */
+  async answerProbe(tab: number, ok: boolean, provider = 'grok'): Promise<void> {
+    const p = await this.expect('probe', (x) => x['type'] === 'probe' && x['tab'] === tab);
+    this.send({
+      type: 'probe_result',
+      re: p['id'],
+      tab,
+      provider,
+      ok,
+      checks: ok
+        ? [
+            { name: 'composer', found: 1 },
+            { name: 'send_button', found: 1 },
+            { name: 'chat_id', found: 1 },
+          ]
+        : [
+            { name: 'composer', found: 0 },
+            { name: 'send_button', found: 0 },
+            { name: 'chat_id', found: 1 },
+          ],
+      busy: false,
+      composer_chars: 0,
+    });
   }
 
   async close(): Promise<void> {

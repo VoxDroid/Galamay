@@ -13,6 +13,7 @@
   import ChatName from '../lib/components/ChatName.svelte';
   import TodoListView from '../lib/components/TodoListView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
+  import SiteCheck from '../lib/components/SiteCheck.svelte';
   import { todoListFor } from '../lib/chat.ts';
   import { refocus } from '../lib/focus.ts';
   import StepCard from './StepCard.svelte';
@@ -72,6 +73,7 @@
   {#if chat || row.tab != null}
     <p class="sm" data-testid="task-chat"><span class="muted">From the chat</span> <ChatName {chat} tab={row.tab ?? null} max={120} /></p>
   {/if}
+  <SiteCheck {app} tab={row.tab ?? null} place="detail" />
   <p class="faint xs">Started {when(row.started_at)} <span class="mono task-id">{row.task}</span></p>
   {#if todo}<TodoListView list={todo} />{/if}
 

@@ -170,6 +170,8 @@ pub fn core_at(dir: &Path) -> Arc<AppCore> {
         dir,
         CoreOptions {
             port: Some(0),
+            // Not the real check: a CI runner is an administrator.
+            elevated: Some(false),
             ..CoreOptions::default()
         },
     )

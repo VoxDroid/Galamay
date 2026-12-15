@@ -1442,18 +1442,37 @@ describe('Commands, processes, About and Help', () => {
   it('still counts the time of a call that was running when the window loaded again', async () => {
     await chat(5, 'Wait for the build');
     ext.calls(5, 1, [
-      { id: 'w1', tool: 'proc.run', args: { program: NODE, args: ['-e', 'setTimeout(()=>{},9000)'], cwd: fwd(dirs.root), wait_secs: 60 } },
+      { id: 'w1', tool: 'proc.run', args: { program: NODE, args: ['-e', 'setTimeout(()=>{},15000)'], cwd: fwd(dirs.root), wait_secs: 60 } },
     ]);
     await tab(b, 'approvals');
     await answer(b, await groupFor(b, 'Wait for the build'), 'w1', 'allow');
     await tab(b, 'status');
     await byTestId(b, 'live-elapsed');
+    // A command waiting in the foreground says how long Galamay still waits for it.
+    const LEFT = /^Galamay stops waiting for it in (?:(\d+) min )?(\d+) s$/u;
+    const seconds = (t: string): number => {
+      const m = LEFT.exec(t);
+      return m ? Number(m[1] ?? 0) * 60 + Number(m[2]) : -1;
+    };
+    await until('the time left', async () => seconds(await textOf(b, 'live-left')) > 0);
+    expect(seconds(await textOf(b, 'live-left'))).toBeLessThanOrEqual(60);
     // The window starts over: no card event tells it of the call, the snapshot does.
     await b.refresh();
     await tab(b, 'status');
     const call = await byTestId(b, 'live-call');
     expect(await call.getAttribute('data-call')).toBe('w1');
     expect(await textOf(b, 'live-elapsed')).toMatch(/^running for \d/u);
+    expect(seconds(await textOf(b, 'live-left'))).toBeGreaterThan(0);
+    // Five more minutes from the Processes screen: the live line counts to the new end.
+    await tab(b, 'processes');
+    // The one that runs comes first; the one stopped earlier is below it.
+    await until('the process rows', async () => (await b.$$('[data-testid="process-row"]')).length > 0);
+    const proc = (await b.$$('[data-testid="process-row"]'))[0];
+    if (!proc) throw new Error('no process row');
+    if (!(await b.$('[data-testid="process-more-time"]').isExisting())) await proc.$('.row-btn').click();
+    await clickTestId(b, 'process-more-time');
+    await tab(b, 'status');
+    await until('the new end', async () => seconds(await textOf(b, 'live-left')) > 240);
     await ext.deliverNext(5);
     await until('the call to end', async () => !(await b.$('[data-testid="live-call"]').isExisting()));
     ext.send({ type: 'assistant_done', tab: 5, chat: 'chat5', turn: 2, text: 'Done.', complete: true });
@@ -1872,6 +1891,71 @@ describe('Chats on several sites, the paired browser and the task list', () => {
     expect(await (await rowFor(b, 'Write the summary')).getText()).toContain('Grok: Summary of the quarter');
   });
 
+  it("checks a chat's page, and says on Status when it does not look the way Galamay expects", async () => {
+    const WARNING = "This site's page does not look the way Galamay expects. Sending or reading may fail until Galamay is updated.";
+    await ext.chatReady(5, { provider: 'grok', name: 'Grok', title: 'Check the page' });
+    ext.user(5, 'Write the page check');
+    ext.calls(5, 1, [{ id: 'c5', tool: 'fs.write', args: { path: at('page-check.txt'), content: 'x' } }]);
+    await tab(b, 'status');
+    const chatBlock = async (): Promise<WebdriverIO.Element> => {
+      const end = Date.now() + WAIT;
+      for (;;) {
+        for (const c of await b.$$('[data-testid="live-chat"]')) {
+          if ((await c.getText()).includes('Check the page')) return c;
+        }
+        if (Date.now() > end) throw new Error('no chat block for the page check');
+        await sleep(100);
+      }
+    };
+    // Nothing is said while nothing is known.
+    expect(await (await chatBlock()).$('[data-testid="site-check"]').isExisting()).toBe(false);
+
+    // The opened task offers the check, and the page does not look as expected.
+    await tab(b, 'history');
+    await (await rowFor(b, 'Write the page check')).$('.row-btn').click();
+    expect(await textOf(b, 'site-check-run')).toBe("Check this site's page");
+    expect(await b.$('[data-testid="site-check-warning"]').isExisting()).toBe(false);
+    let answered = ext.answerProbe(5, false);
+    await clickTestId(b, 'site-check-run');
+    await answered;
+    await untilText(b, 'site-check-warning', WARNING);
+    expect(await textOf(b, 'site-check-run')).toBe('Check again');
+
+    // The warning is one quiet line under the chat's name on Status, from the engine's event.
+    await tab(b, 'status');
+    await until('the warning under the chat', async () => (await (await chatBlock()).$('[data-testid="site-check-warning"]').isExisting()));
+    expect(await (await (await chatBlock()).$('[data-testid="site-check-warning"]')).getText()).toBe(WARNING);
+    await (await chatBlock()).scrollIntoView({ block: 'start' });
+    await shots(b, '47-status-site-check');
+
+    // Still wrong: the warning stays and nothing says the page is fine.
+    answered = ext.answerProbe(5, false);
+    await clickTestId(b, 'site-check-run');
+    await answered;
+    await sleep(500);
+    expect(await b.$('[data-testid="site-check-answer"]').isExisting()).toBe(false);
+    expect(await textOf(b, 'site-check-warning')).toBe(WARNING);
+
+    // No answer from the browser: the question is read and left unanswered.
+    await clickTestId(b, 'site-check-run');
+    await ext.expect('the probe', (x) => x['type'] === 'probe' && x['tab'] === 5);
+    await untilText(b, 'site-check-answer', "The browser did not answer. Is the chat's tab still open?");
+
+    // The page is as expected again.
+    answered = ext.answerProbe(5, true);
+    await clickTestId(b, 'site-check-run');
+    await answered;
+    await untilText(b, 'site-check-answer', 'Checked just now: the page looks as expected.');
+    expect(await b.$('[data-testid="site-check-warning"]').isExisting()).toBe(false);
+    await shots(b, '47b-status-site-check-fine');
+
+    await tab(b, 'approvals');
+    await answer(b, await groupFor(b, 'Write the page check'), 'c5', 'deny');
+    await ext.deliverNext(5);
+    ext.send({ type: 'assistant_done', tab: 5, chat: 'chat5', turn: 2, text: 'Done.', complete: true });
+    await byTestId(b, 'no-approvals');
+  });
+
   it('draws a choice of one round and a check box square', async () => {
     await tab(b, 'settings');
     const radius = (id: string): Promise<string> =>
@@ -1885,5 +1969,163 @@ describe('Chats on several sites, the paired browser and the task list', () => {
     const boxes = await b.execute(() => [...document.querySelectorAll('input[type="checkbox"]')].map((el) => getComputedStyle(el).borderTopLeftRadius));
     expect(boxes.length).toBeGreaterThan(0);
     expect(new Set(boxes)).toEqual(new Set(['4px']));
+  });
+});
+
+describe('Safety and the control server', () => {
+  const dirs = tempDirs();
+  let app: App;
+  let b: Browser;
+  const kept = (name: string): Record<string, unknown> | null => {
+    const f = path.join(dirs.data, name);
+    return existsSync(f) ? (JSON.parse(readFileSync(f, 'utf8')) as Record<string, unknown>) : null;
+  };
+  const endpointFile = (): { url: string; token: string } | null => {
+    const f = kept('control.json');
+    return f && typeof f['url'] === 'string' && typeof f['token'] === 'string' ? { url: f['url'], token: f['token'] } : null;
+  };
+  /** Whether the page, its markup included, holds the token anywhere: it must not until Show. */
+  const tokenInPage = async (token: string): Promise<boolean> => {
+    const text = (await b.$('body').getText()).includes(token);
+    const markup = await b.execute((t: string) => new XMLSerializer().serializeToString(document).includes(t), token);
+    return text || markup;
+  };
+  const activeTestId = (): Promise<string | null> => b.execute(() => document.activeElement?.getAttribute('data-testid') ?? null);
+  const MASK_HELP =
+    'Before results are typed into a chat, Galamay replaces values that look like passwords, keys or tokens with [masked by Galamay]. The files on your computer are not changed. It works by pattern and can miss a secret of an unusual shape.';
+
+  beforeAll(async () => {
+    app = await launch(dirs.data);
+    b = app.browser;
+    await tab(b, 'settings');
+    await recordCopies(b);
+  });
+
+  afterAll(async () => {
+    await app.close();
+    dirs.cleanup();
+  });
+
+  it('masks values that look like secrets at first, and asks before that is turned off', async () => {
+    await tab(b, 'settings');
+    expect(await (await byTestId(b, 'mask-secrets')).isSelected()).toBe(true);
+    expect(await textOf(b, 'mask-secrets-help')).toBe(MASK_HELP);
+    await (await byTestId(b, 'mask-secrets')).scrollIntoView({ block: 'center' });
+    await clickTestId(b, 'mask-secrets');
+    const q = await byTestId(b, 'mask-off-confirm');
+    expect(await q.getText()).toContain('Turn masking off?');
+    expect(await q.getText()).toContain('Results typed into a chat can then contain passwords, keys and tokens from your files and command output.');
+    expect(await (await byTestId(b, 'mask-secrets')).isSelected()).toBe(true);
+    expect(kept('safety-settings.json')).toBeNull();
+    await shots(b, '48-settings-mask-question');
+    // Escape is Cancel: nothing changes and the focus goes back to the box.
+    await b.keys('Escape');
+    await until('the question to close', async () => !(await b.$('[data-testid="mask-off-confirm"]').isExisting()));
+    expect(await activeTestId()).toBe('mask-secrets');
+    expect(await (await byTestId(b, 'mask-secrets')).isSelected()).toBe(true);
+    expect(kept('safety-settings.json')).toBeNull();
+
+    await clickTestId(b, 'mask-secrets');
+    await clickTestId(b, 'mask-off-confirm-yes');
+    await until('masking off in the file', () => kept('safety-settings.json')?.['mask_secrets'] === false);
+    expect(await (await byTestId(b, 'mask-secrets')).isSelected()).toBe(false);
+    // Turning it on again asks nothing.
+    await clickTestId(b, 'mask-secrets');
+    await until('masking on in the file', () => kept('safety-settings.json')?.['mask_secrets'] === true);
+    expect(await b.$('[data-testid="mask-off-confirm"]').isExisting()).toBe(false);
+    expect(await (await byTestId(b, 'mask-secrets')).isSelected()).toBe(true);
+  });
+
+  it('keeps the control server off until it is turned on after a question, then shows the address with the token hidden', async () => {
+    await tab(b, 'settings');
+    const group = await byTestId(b, 'control-settings');
+    await group.scrollIntoView({ block: 'end' });
+    expect(await (await byTestId(b, 'control-server')).isSelected()).toBe(false);
+    expect(await (await byTestId(b, 'control-send')).isEnabled()).toBe(false);
+    expect(await b.$('[data-testid="control-endpoint"]').isExisting()).toBe(false);
+    expect(endpointFile()).toBeNull();
+
+    await clickTestId(b, 'control-server');
+    const q = await byTestId(b, 'control-on-confirm');
+    expect(await q.getText()).toContain('Turn the control server on?');
+    expect(await q.getText()).toContain(
+      'Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.',
+    );
+    expect(await b.execute(() => document.activeElement?.textContent.trim() ?? '')).toBe('Cancel');
+    expect(endpointFile()).toBeNull();
+    await shots(b, '49-settings-control-question');
+
+    await clickTestId(b, 'control-on-confirm-yes');
+    await byTestId(b, 'control-endpoint');
+    const file = endpointFile();
+    if (!file) throw new Error('the control server wrote no control.json');
+    expect(file.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/u);
+    expect(await textOf(b, 'control-address')).toBe(file.url);
+    expect(await listening(Number(new URL(file.url).port))).toBe(true);
+    expect(await textOf(b, 'control-token')).toMatch(/^•+$/u);
+    expect(await textOf(b, 'control-token-note')).toBe('The token changes every time the control server starts.');
+    expect(await textOf(b, 'control-token-toggle')).toBe('Show');
+    expect(await tokenInPage(file.token)).toBe(false);
+    expect(kept('control-settings.json')?.['enabled']).toBe(true);
+    await group.scrollIntoView({ block: 'end' });
+    // Taken with the token hidden, and the page checked above to hold it nowhere.
+    await shots(b, '50-settings-control-server');
+  });
+
+  it('shows the token only after Show, and copies it without showing it', async () => {
+    const file = endpointFile();
+    if (!file) throw new Error('no control.json');
+    await clickTestId(b, 'control-token-toggle');
+    await until('the token', async () => (await textOf(b, 'control-token')) === file.token);
+    expect(await textOf(b, 'control-token-toggle')).toBe('Hide');
+    await clickTestId(b, 'control-token-toggle');
+    await until('the dots', async () => /^•+$/u.test(await textOf(b, 'control-token')));
+    expect(await tokenInPage(file.token)).toBe(false);
+
+    await clickTestId(b, 'control-token-copy');
+    await untilText(b, 'control-token-copy-said', 'Copied');
+    expect((await copied(b)).at(-1) === file.token).toBe(true);
+    expect(await tokenInPage(file.token)).toBe(false);
+    await clickTestId(b, 'control-address-copy');
+    await until('the address copied', async () => (await copied(b)).at(-1) === file.url);
+  });
+
+  it('asks before sending is allowed, and turning the server off turns sending off and says so', async () => {
+    const first = endpointFile();
+    if (!first) throw new Error('no control.json');
+    expect(await (await byTestId(b, 'control-send')).isEnabled()).toBe(true);
+    await clickTestId(b, 'control-send');
+    const q = await byTestId(b, 'control-send-confirm');
+    expect(await q.getText()).toContain('Allow sending?');
+    expect(await q.getText()).toContain('A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.');
+    expect(await (await byTestId(b, 'control-send')).isSelected()).toBe(false);
+    expect(kept('control-settings.json')?.['allow_send']).toBe(false);
+    await shots(b, '51-settings-control-send-question');
+    await clickTestId(b, 'control-send-confirm-yes');
+    await until('sending in the file', () => kept('control-settings.json')?.['allow_send'] === true);
+    expect(await (await byTestId(b, 'control-send')).isSelected()).toBe(true);
+    expect(await tokenInPage(first.token)).toBe(false);
+
+    await clickTestId(b, 'control-server');
+    await until('the server to stop', () => endpointFile() === null);
+    const settings = kept('control-settings.json');
+    expect(settings?.['enabled']).toBe(false);
+    expect(settings?.['allow_send']).toBe(false);
+    expect(await listening(Number(new URL(first.url).port))).toBe(false);
+    expect(await (await byTestId(b, 'control-send')).isSelected()).toBe(false);
+    expect(await (await byTestId(b, 'control-send')).isEnabled()).toBe(false);
+    expect(await b.$('[data-testid="control-endpoint"]').isExisting()).toBe(false);
+    expect(await textOf(b, 'control-note')).toContain('The control server is off. Sending messages into chats is off too.');
+    await (await byTestId(b, 'control-settings')).scrollIntoView({ block: 'end' });
+    await shots(b, '52-settings-control-off');
+
+    // Turned on again, it listens on a new token.
+    await clickTestId(b, 'control-server');
+    await clickTestId(b, 'control-on-confirm-yes');
+    await byTestId(b, 'control-endpoint');
+    const second = endpointFile();
+    expect(second !== null && second.token !== first.token).toBe(true);
+    await clickTestId(b, 'control-server');
+    await until('the server to stop', () => endpointFile() === null);
   });
 });

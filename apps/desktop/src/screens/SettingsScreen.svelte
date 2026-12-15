@@ -10,7 +10,9 @@
   import Alert from '../lib/components/Alert.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
+  import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
+  import { CONTROL_WORDS, SAFETY_WORDS } from '../lib/text.ts';
   import type { ProcessSettings } from '../lib/types.ts';
 
   let { app }: { app: AppState } = $props();
@@ -84,6 +86,93 @@
     const r = await set(box.checked);
     box.checked = saved();
     if (!r.ok) failed(r.error.message);
+  }
+
+  // Safety: whether values that look like secrets are masked. Turning it off asks first.
+  let safetyError = $state<string | null>(null);
+  let maskAsk = $state(false);
+  let maskBox = $state<HTMLInputElement | null>(null);
+
+  function changeMask(e: Event): void {
+    const box = e.currentTarget as HTMLInputElement;
+    if (box.checked) {
+      void toggle(e, (on) => app.setSafetySettings({ mask_secrets: on }), () => app.safetySettings?.mask_secrets ?? true, (m) => (safetyError = m));
+      return;
+    }
+    // The box shows what is in force until the question is answered.
+    box.checked = true;
+    safetyError = null;
+    maskAsk = true;
+  }
+
+  async function turnMaskingOff(): Promise<void> {
+    const r = await app.setSafetySettings({ mask_secrets: false });
+    maskAsk = false;
+    safetyError = r.ok ? null : r.error.message;
+    refocus(() => maskBox);
+  }
+
+  // For developers: the control server, and whether a program may send messages into chats. Both ask first when turned on.
+  const control = $derived(app.control);
+  const controlBusy = $derived(app.busy.has('control'));
+  let controlError = $state<string | null>(null);
+  let controlNote = $state<string | null>(null);
+  let controlAsk = $state<'on' | 'send' | null>(null);
+  let controlBox = $state<HTMLInputElement | null>(null);
+  let sendBox = $state<HTMLInputElement | null>(null);
+  let tokenShown = $state(false);
+  /** The token hidden: the same number of dots whatever the token is. */
+  const DOTS = '\u2022'.repeat(24);
+
+  function changeControl(e: Event): void {
+    const box = e.currentTarget as HTMLInputElement;
+    controlError = null;
+    controlNote = null;
+    if (box.checked) {
+      box.checked = false;
+      controlAsk = 'on';
+      return;
+    }
+    void turnControlOff(box);
+  }
+
+  async function turnControlOff(box: HTMLInputElement): Promise<void> {
+    const hadSending = control?.allow_send === true;
+    const r = await app.setControlSettings({ enabled: false, allow_send: false });
+    box.checked = control?.enabled ?? false;
+    if (r.ok) {
+      tokenShown = false;
+      controlNote = hadSending ? CONTROL_WORDS.turnedOffSending : CONTROL_WORDS.turnedOff;
+    } else {
+      controlError = r.error.message;
+    }
+  }
+
+  async function turnControlOn(): Promise<void> {
+    const r = await app.setControlSettings({ enabled: true, allow_send: false });
+    controlAsk = null;
+    tokenShown = false;
+    controlError = r.ok ? null : r.error.message;
+    refocus(() => controlBox);
+  }
+
+  function changeSend(e: Event): void {
+    const box = e.currentTarget as HTMLInputElement;
+    controlError = null;
+    controlNote = null;
+    if (box.checked) {
+      box.checked = false;
+      controlAsk = 'send';
+      return;
+    }
+    void toggle(e, (on) => app.setControlSettings({ allow_send: on }), () => app.control?.allow_send ?? false, (m) => (controlError = m));
+  }
+
+  async function allowSending(): Promise<void> {
+    const r = await app.setControlSettings({ allow_send: true });
+    controlAsk = null;
+    controlError = r.ok ? null : r.error.message;
+    refocus(() => sendBox);
   }
 
   const KEYS: { keys: string; does: string }[] = [
@@ -336,6 +425,39 @@
   </fieldset>
   {#if attachError}<Alert kind="failed" text={attachError} ondismiss={() => (attachError = null)} testid="attach-error" />{/if}
 
+  <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings || maskAsk} data-testid="safety-settings">
+    <legend class="display d1">Safety</legend>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="mask-secrets"
+        bind:this={maskBox}
+        checked={app.safetySettings?.mask_secrets ?? true}
+        onchange={changeMask}
+      />
+      <span>
+        <span class="strong">{SAFETY_WORDS.label}</span>
+        <span class="muted" data-testid="mask-secrets-help">{SAFETY_WORDS.help}</span>
+      </span>
+    </label>
+  </fieldset>
+  {#if maskAsk}
+    <Confirm
+      question={SAFETY_WORDS.offQuestion}
+      confirmLabel={SAFETY_WORDS.offConfirm}
+      busy={app.busy.has('safety')}
+      testid="mask-off-confirm"
+      onconfirm={() => void turnMaskingOff()}
+      oncancel={() => {
+        maskAsk = false;
+        refocus(() => maskBox);
+      }}
+    >
+      {SAFETY_WORDS.offDetail}
+    </Confirm>
+  {/if}
+  {#if safetyError}<Alert kind="failed" text={safetyError} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
+
   <h2 class="display d1 sub">Keyboard</h2>
   <dl class="facts keys" data-testid="settings-keys">
     {#each KEYS as k (k.keys)}
@@ -357,6 +479,96 @@
       <dd data-testid="settings-data-dir"><PathText value={app.dataDir} raw copy="Copy the data folder path" copyTestid="data-dir-copy" /></dd>
     </div>
   </dl>
+
+  <fieldset class="boxes" data-testid="control-settings">
+    <legend class="display d1">{CONTROL_WORDS.legend}</legend>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="control-server"
+        bind:this={controlBox}
+        checked={control?.enabled ?? false}
+        disabled={controlBusy || !control || controlAsk !== null}
+        onchange={changeControl}
+      />
+      <span>
+        <span class="strong">{CONTROL_WORDS.label}</span>
+        <span class="muted" data-testid="control-server-help">{CONTROL_WORDS.help}</span>
+      </span>
+    </label>
+    {#if control?.enabled && control.endpoint}
+      {@const endpoint = control.endpoint}
+      <dl class="facts endpoint" data-testid="control-endpoint">
+        <div>
+          <dt class="muted">{CONTROL_WORDS.address}</dt>
+          <dd>
+            <span class="mono untrusted-path" data-testid="control-address">{endpoint.url}</span>
+            <CopyButton text={endpoint.url} what="Copy the control server's address" testid="control-address-copy" />
+          </dd>
+        </div>
+        <div>
+          <dt class="muted">{CONTROL_WORDS.token}</dt>
+          <dd>
+            <span class="mono" data-testid="control-token">{tokenShown ? endpoint.token : DOTS}</span>
+            <button
+              type="button"
+              class="text-btn sm"
+              data-testid="control-token-toggle"
+              aria-pressed={tokenShown}
+              onclick={() => (tokenShown = !tokenShown)}>{tokenShown ? 'Hide' : 'Show'}</button
+            >
+            <CopyButton text={endpoint.token} what="Copy the control server's token" testid="control-token-copy" />
+          </dd>
+        </div>
+      </dl>
+      <p class="muted sm" data-testid="control-token-note">{CONTROL_WORDS.tokenChanges}</p>
+    {/if}
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="control-send"
+        bind:this={sendBox}
+        checked={control?.allow_send ?? false}
+        disabled={controlBusy || !control?.enabled || controlAsk !== null}
+        onchange={changeSend}
+      />
+      <span>
+        <span class="strong">{CONTROL_WORDS.sendLabel}</span>
+        <span class="muted" data-testid="control-send-help">{CONTROL_WORDS.sendHelp}</span>
+      </span>
+    </label>
+  </fieldset>
+  {#if controlAsk === 'on'}
+    <Confirm
+      question={CONTROL_WORDS.onQuestion}
+      confirmLabel={CONTROL_WORDS.onConfirm}
+      busy={controlBusy}
+      testid="control-on-confirm"
+      onconfirm={() => void turnControlOn()}
+      oncancel={() => {
+        controlAsk = null;
+        refocus(() => controlBox);
+      }}
+    >
+      {CONTROL_WORDS.onDetail}
+    </Confirm>
+  {:else if controlAsk === 'send'}
+    <Confirm
+      question={CONTROL_WORDS.sendQuestion}
+      confirmLabel={CONTROL_WORDS.sendConfirm}
+      busy={controlBusy}
+      testid="control-send-confirm"
+      onconfirm={() => void allowSending()}
+      oncancel={() => {
+        controlAsk = null;
+        refocus(() => sendBox);
+      }}
+    >
+      {CONTROL_WORDS.sendDetail}
+    </Confirm>
+  {/if}
+  {#if controlError}<Alert kind="failed" text={controlError} ondismiss={() => (controlError = null)} testid="control-error" />{/if}
+  {#if controlNote && !controlError}<Alert kind="note" text={controlNote} ondismiss={() => (controlNote = null)} testid="control-note" />{/if}
 </section>
 
 <style>
@@ -433,6 +645,13 @@
 
   .box > span {
     display: grid;
+  }
+
+  .endpoint dd {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--gm-space-3);
   }
 
   .facts {

@@ -6,7 +6,11 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   ApprovalMode,
   AttachmentSettings,
+  ControlSettings,
+  ControlStatus,
   McpConfig,
+  ProbeReport,
+  SafetySettings,
   ServerStatus,
   OutputPage,
   ProcessInfo,
@@ -90,6 +94,12 @@ export interface Backend {
   mcpServers(): Promise<ServerStatus[]>;
   reconnectMcpServer(name: string): Promise<void>;
   setAttachmentSettings(settings: AttachmentSettings): Promise<AttachmentSettings>;
+  /** Sets whether values that look like secrets are masked; returns the settings in force. */
+  setSafetySettings(settings: SafetySettings): Promise<SafetySettings>;
+  /** Sets the control server; returns its status read again, with the endpoint while it runs. */
+  setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
+  /** Asks a chat's page whether it looks as expected; null when no answer came. */
+  probeChat(tab: number): Promise<ProbeReport | null>;
 }
 
 const CODES: readonly ErrorCode[] = ['invalid', 'engine_down', 'changed', 'busy', 'refused', 'failed'];
@@ -184,4 +194,7 @@ export const tauriBackend: Backend = {
   mcpServers: () => call('mcp_servers'),
   reconnectMcpServer: (name) => call('reconnect_mcp_server', { name }),
   setAttachmentSettings: (settings) => call('set_attachment_settings', { settings }),
+  setSafetySettings: (settings) => call('set_safety_settings', { settings }),
+  setControlSettings: (settings) => call('set_control_settings', { settings }),
+  probeChat: (tab) => call('probe_chat', { tab }),
 };

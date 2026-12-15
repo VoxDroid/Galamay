@@ -10,12 +10,13 @@ use std::time::Duration;
 use common::{Client, Env, ORIGIN, core_at, fwd};
 use galamay_desktop::error::AppError;
 use galamay_desktop::model::{
-    DecideInput, EngineView, FailureKind, HistoryState, ShownCall, UiEvent,
+    ControlStatus, DecideInput, EngineView, FailureKind, HistoryState, ShownCall, UiEvent,
 };
 use galamay_desktop::store::{CloseWindow, OLD_TASKS_FILE};
 use galamay_engine::{
-    Access, ApprovalMode, CallPreview, EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle,
-    Remember, Risk, StepStatus, TASKS_FILE, TaskState,
+    Access, ApprovalMode, CONTROL_FILE, CONTROL_SETTINGS_FILE, CallPreview, ControlSettings,
+    EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle, Remember, Risk, SAFETY_SETTINGS_FILE,
+    SafetySettings, StepStatus, TASKS_FILE, TaskState,
 };
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -1595,5 +1596,170 @@ async fn a_program_is_found_by_name_alone_and_nothing_else_is_looked_up() {
     }
     assert!(env.core.mcp_config().await.unwrap().servers.is_empty());
     assert!(env.core.snapshot().await.running_calls.is_empty());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn masking_is_on_by_default_and_the_choice_is_kept_by_the_engine() {
+    let env = Env::new().await;
+    assert_eq!(
+        env.core.safety_settings().await.unwrap(),
+        SafetySettings { mask_secrets: true }
+    );
+    assert_eq!(
+        env.core.snapshot().await.safety_settings,
+        Some(SafetySettings { mask_secrets: true })
+    );
+    let off = SafetySettings {
+        mask_secrets: false,
+    };
+    assert_eq!(env.core.set_safety_settings(off).await.unwrap(), off);
+    assert_eq!(env.core.snapshot().await.safety_settings, Some(off));
+    let kept = std::fs::read_to_string(env.data.path().join(SAFETY_SETTINGS_FILE)).unwrap();
+    assert!(kept.contains("\"mask_secrets\": false"), "{kept}");
+    let on = SafetySettings { mask_secrets: true };
+    assert_eq!(env.core.set_safety_settings(on).await.unwrap(), on);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_while_it_runs() {
+    let env = Env::new().await;
+    let off = env.core.control_status().await.unwrap();
+    assert_eq!(
+        off,
+        ControlStatus {
+            enabled: false,
+            allow_send: false,
+            endpoint: None
+        }
+    );
+    assert_eq!(env.core.snapshot().await.control, Some(off));
+    assert!(!env.data.path().join(CONTROL_FILE).exists());
+
+    let on = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: false,
+        })
+        .await
+        .unwrap();
+    assert!(on.enabled && !on.allow_send);
+    let first = on.endpoint.clone().expect("an endpoint while it runs");
+    assert!(first.url.starts_with("http://127.0.0.1:"), "{}", first.url);
+    assert!(!first.token.is_empty());
+    assert_eq!(env.core.snapshot().await.control, Some(on.clone()));
+    assert!(env.data.path().join(CONTROL_FILE).exists());
+    // Showing the status in a log never shows the token.
+    assert!(!format!("{on:?}").contains(&first.token));
+    assert!(!format!("{:?}", env.core.snapshot().await).contains(&first.token));
+
+    // Sending is its own choice, kept while the server runs.
+    let sending = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: true,
+        })
+        .await
+        .unwrap();
+    assert!(sending.enabled && sending.allow_send);
+    assert_eq!(sending.endpoint, Some(first.clone()));
+    let kept = std::fs::read_to_string(env.data.path().join(CONTROL_SETTINGS_FILE)).unwrap();
+    assert!(kept.contains("\"allow_send\": true"), "{kept}");
+
+    // Turning the server off turns sending off with it, and drops the endpoint.
+    let stopped = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: false,
+            allow_send: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        stopped,
+        ControlStatus {
+            enabled: false,
+            allow_send: false,
+            endpoint: None
+        }
+    );
+    assert!(!env.data.path().join(CONTROL_FILE).exists());
+    assert_eq!(env.core.snapshot().await.control, Some(stopped));
+
+    // Sending cannot be on while the server is off, whatever the window sends.
+    let still_off = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: false,
+            allow_send: true,
+        })
+        .await
+        .unwrap();
+    assert!(!still_off.allow_send && still_off.endpoint.is_none());
+
+    // The next start has a new token.
+    let again = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: false,
+        })
+        .await
+        .unwrap();
+    assert_ne!(again.endpoint.expect("an endpoint").token, first.token);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_check_reaches_the_window_and_no_answer_is_not_an_error() {
+    let mut env = Env::new().await;
+    // A tab the engine has never heard of, and one that cannot exist.
+    assert_eq!(env.core.probe_chat(7).await.unwrap(), None);
+    assert!(matches!(
+        env.core.probe_chat(-1).await,
+        Err(AppError::Invalid(_))
+    ));
+
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Write the notes").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.write", "args": {"path": env.at("notes.txt"), "content": "x"}}]),
+    )
+    .await;
+    env.pending_task().await;
+    let core = env.core.clone();
+    let asked = tokio::spawn(async move { core.probe_chat(1).await });
+    let probe = c.expect_type("probe").await;
+    assert_eq!(probe["tab"], 1);
+    c.send(json!({
+        "type": "probe_result", "re": probe["id"], "tab": 1, "provider": "chatgpt", "ok": false,
+        "checks": [{"name": "composer", "found": 0}, {"name": "chat_id", "found": 1}],
+        "busy": false, "composer_chars": 0
+    }))
+    .await;
+    let report = asked.await.unwrap().unwrap().expect("the answer");
+    assert!(!report.ok);
+    assert_eq!(report.tab, 1);
+    assert_eq!(report.provider, "chatgpt");
+    match env
+        .engine_event(|e| matches!(e, EngineEvent::ProbeReport { .. }))
+        .await
+    {
+        EngineEvent::ProbeReport { report: r } => assert_eq!(r, report),
+        _ => unreachable!(),
+    }
+    // A window that opens or reloads starts from the report of each chat it lists.
+    let snap = env.core.snapshot().await;
+    assert_eq!(snap.probes, vec![report]);
+
+    // After the browser is gone, nothing answers: that is "no answer", not a failure.
+    c.close().await;
+    until(async || !env.core.status().await.unwrap().connected).await;
+    assert_eq!(env.core.probe_chat(1).await.unwrap(), None);
     env.stop().await;
 }

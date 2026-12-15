@@ -71,6 +71,10 @@ pub fn show(identifier: &str, waiting: usize, opened: impl Fn() + Send + 'static
 #[cfg(windows)]
 pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'static) {
     use tauri_winrt_notification::Toast;
+    // A test run shows nothing on the user's screen.
+    if crate::shell::offscreen() {
+        return;
+    }
     // A copy that is not installed has no Start menu entry under its own id,
     // and Windows shows nothing for it; it borrows PowerShell's, as the
     // Tauri notification plugin does.

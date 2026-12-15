@@ -691,3 +691,43 @@ export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {
   failed: 'This task failed.',
   unknown: 'This task ended before Galamay could record how.',
 };
+
+/** What Settings says about masking values that look like secrets. */
+export const SAFETY_WORDS = {
+  label: 'Mask values that look like secrets',
+  help: 'Before results are typed into a chat, Galamay replaces values that look like passwords, keys or tokens with [masked by Galamay]. The files on your computer are not changed. It works by pattern and can miss a secret of an unusual shape.',
+  offQuestion: 'Turn masking off?',
+  offDetail: 'Results typed into a chat can then contain passwords, keys and tokens from your files and command output.',
+  offConfirm: 'Turn masking off',
+} as const;
+
+/** What Settings says about the control server, for developers. */
+export const CONTROL_WORDS = {
+  legend: 'For developers',
+  label: 'Control server',
+  help: "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events to help find faults. It cannot approve a request, grant a folder, change the mode or change any setting.",
+  onQuestion: 'Turn the control server on?',
+  onDetail: "Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.",
+  onConfirm: 'Turn on the control server',
+  address: 'Address',
+  token: 'Token',
+  tokenChanges: 'The token changes every time the control server starts.',
+  sendLabel: 'Allow sending messages into chats',
+  sendHelp:
+    'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it for testing, on chats you do not mind it writing in.',
+  sendQuestion: 'Allow sending?',
+  sendDetail: 'A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.',
+  sendConfirm: 'Allow sending',
+  turnedOff: 'The control server is off.',
+  turnedOffSending: 'The control server is off. Sending messages into chats is off too.',
+} as const;
+
+/** What the site check says about a chat's page. */
+export const SITE_CHECK_WORDS = {
+  warning: "This site's page does not look the way Galamay expects. Sending or reading may fail until Galamay is updated.",
+  again: 'Check again',
+  start: "Check this site's page",
+  checking: 'Checking the page.',
+  fine: 'Checked just now: the page looks as expected.',
+  noAnswer: "The browser did not answer. Is the chat's tab still open?",
+} as const;

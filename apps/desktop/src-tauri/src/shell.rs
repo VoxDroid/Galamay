@@ -31,6 +31,42 @@ pub const DATA_DIR_ENV: &str = "GALAMAY_DATA_DIR";
 /// The command-line flag that does the same: `--data-dir=<folder>`.
 pub const DATA_DIR_FLAG: &str = "--data-dir=";
 
+/// Set by the window tests: the window is created far outside every monitor,
+/// without taking the focus, out of the taskbar, and no tray icon is made, so
+/// a test run never appears on the user's screen. It is honoured only with a
+/// data folder that was given (as the tests always do), never in a normal
+/// start, and only when its value is exactly `1`.
+pub const OFFSCREEN_ENV: &str = "GALAMAY_TEST_OFFSCREEN";
+/// Where such a window is put, in pixels on the virtual screen.
+const OFFSCREEN_AT: f64 = -20_000.0;
+
+pub(crate) fn offscreen() -> bool {
+    offscreen_with(
+        given_data_dir().is_some(),
+        std::env::var_os(OFFSCREEN_ENV).as_deref(),
+    )
+}
+
+fn offscreen_with(data_dir_given: bool, value: Option<&std::ffi::OsStr>) -> bool {
+    data_dir_given && value.is_some_and(|v| v == "1")
+}
+
+#[cfg(test)]
+mod offscreen_tests {
+    use super::offscreen_with;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_test_switch_needs_a_given_data_folder_and_the_exact_value() {
+        assert!(offscreen_with(true, Some(OsStr::new("1"))));
+        assert!(!offscreen_with(false, Some(OsStr::new("1"))));
+        assert!(!offscreen_with(true, None));
+        assert!(!offscreen_with(true, Some(OsStr::new("0"))));
+        assert!(!offscreen_with(true, Some(OsStr::new(""))));
+        assert!(!offscreen_with(true, Some(OsStr::new("true"))));
+    }
+}
+
 /// The data folder when one was given: `--data-dir=`, then
 /// `GALAMAY_DATA_DIR`.
 fn given_data_dir() -> Option<PathBuf> {
@@ -75,7 +111,10 @@ pub fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.show();
         let _ = w.unminimize();
-        let _ = w.set_focus();
+        // A test run keeps the user's focus where it is.
+        if !offscreen() {
+            let _ = w.set_focus();
+        }
     }
 }
 
@@ -144,16 +183,31 @@ fn allowed(url: &Url) -> bool {
 }
 
 fn build_window(app: &AppHandle) -> tauri::Result<()> {
-    WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Galamay")
         .inner_size(1040.0, 760.0)
         .min_inner_size(720.0, 560.0)
-        .center()
         // Shown by the page once it has drawn, so it never flashes blank.
         .visible(false)
         .on_navigation(allowed)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build()?;
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    let builder = if offscreen() {
+        // Not hidden and not minimized: such a page may stop drawing, and the
+        // tests take screenshots of it. (The window system drops a position
+        // outside every monitor when it creates a window, so the window is
+        // moved out below, before it is ever shown.)
+        builder
+            .focused(false)
+            .focusable(false)
+            .always_on_top(false)
+            .skip_taskbar(true)
+    } else {
+        builder.center()
+    };
+    let window = builder.build()?;
+    if offscreen() {
+        let _ = window.set_position(tauri::LogicalPosition::new(OFFSCREEN_AT, OFFSCREEN_AT));
+    }
     // If the page never asks to be shown, show the window anyway, so a
     // broken page is visible rather than an invisible app. A page that did
     // ask (it subscribed) may since have been hidden in the tray on purpose,
@@ -415,6 +469,9 @@ pub fn run() {
             commands::mcp_servers,
             commands::reconnect_mcp_server,
             commands::set_attachment_settings,
+            commands::set_safety_settings,
+            commands::set_control_settings,
+            commands::probe_chat,
             commands::rename_pairing,
             commands::todo_lists,
             commands::resume_task,
@@ -432,7 +489,9 @@ pub fn run() {
             }
             app.manage(core.clone());
             build_window(&handle)?;
-            build_tray(&handle)?;
+            if !offscreen() {
+                build_tray(&handle)?;
+            }
             let rx = core.subscribe();
             tauri::async_runtime::spawn(pump(handle.clone(), core.clone(), rx));
             tauri::async_runtime::spawn(async move {

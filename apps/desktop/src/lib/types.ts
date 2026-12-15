@@ -161,6 +161,46 @@ export interface AttachmentSettings {
   ai_attachments: boolean;
 }
 
+/** Whether values that look like secrets are masked in what is typed into a chat. */
+export interface SafetySettings {
+  mask_secrets: boolean;
+}
+
+/** Where the control server is and the token a program needs for it. The token is a secret. */
+export interface ControlEndpoint {
+  url: string;
+  token: string;
+}
+
+/** What the user chose for the control server; sending is never on while the server is off. */
+export interface ControlSettings {
+  enabled: boolean;
+  allow_send: boolean;
+}
+
+/** The control server's settings with, while it runs, where it is. */
+export interface ControlStatus extends ControlSettings {
+  endpoint: ControlEndpoint | null;
+}
+
+/** What a site check looked for on a chat page. */
+export type ProbeName = 'composer' | 'send_button' | 'stop_button' | 'user_message' | 'assistant_message' | 'chat_id';
+
+/** What the extension found on a chat page when Galamay asked (galamay-engine ProbeReport). No page text is in it. */
+export interface ProbeReport {
+  tab: number;
+  /** The site's id, such as `chatgpt`. */
+  provider: string;
+  /** The extension's verdict: whether the page looks the way the site's adapter expects. */
+  ok: boolean;
+  checks: { name: ProbeName; found: number }[];
+  busy: boolean;
+  composer_chars: number;
+  took_ms: number;
+  /** When the answer arrived, in milliseconds since 1970. */
+  at_ms: number;
+}
+
 /** What one line of a content preview is. */
 export type LineOp = 'same' | 'add' | 'del' | 'gap';
 
@@ -463,6 +503,11 @@ export interface Snapshot {
   processes: ProcessInfo[];
   process_settings: ProcessSettings | null;
   attachment_settings: AttachmentSettings | null;
+  safety_settings: SafetySettings | null;
+  /** The control server, while the engine runs; its token is in it while it is on. */
+  control: ControlStatus | null;
+  /** The newest site check of each chat of the history that has one. */
+  probes: ProbeReport[];
   /** The AI's task list of each chat, the one written last first. */
   todo_lists?: TodoList[];
   /** The cards of the calls running now, by task: what a window that opens or reloads while calls run starts from. */
@@ -518,6 +563,7 @@ export type EngineEvent =
   | { event: 'process_output'; id: string; lines: number }
   | { event: 'process_notice'; id: string; what: string }
   | { event: 'servers_changed' }
+  | { event: 'probe_report'; report: ProbeReport }
   | { event: 'warning'; message: string };
 
 export type UiEvent =

@@ -12,18 +12,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, Bytes32, Card, CardStatus, DecidedCall, Engine,
-    EngineConfig, EngineError, EngineEvent, JournalEntry, LiveTask, McpConfig, NodeError,
-    NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER, PathStyle, PendingApproval,
-    ProcessInfo, ProcessSettings, RecoveryReport, Remember, Risk, ScopeRemoval, ServerStatus,
-    TaskSummary, TodoList,
+    Access, ApprovalMode, AttachmentSettings, Bytes32, Card, CardStatus, ControlSettings,
+    DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry, LiveTask, McpConfig,
+    NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER, PathStyle,
+    PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport, Remember, Risk,
+    SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary, TodoList,
 };
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
 use crate::error::AppError;
 use crate::model::{
-    DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView, ScopeView,
-    Snapshot, StatusView, UiEvent, UndoOutcome,
+    ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
+    ScopeView, Snapshot, StatusView, UiEvent, UndoOutcome,
 };
 use crate::store::{CloseWindow, PrefsFile};
 use crate::validate;
@@ -36,6 +36,9 @@ pub struct CoreOptions {
     pub port: Option<u16>,
     /// Options for the node, such as the home folder for `~`.
     pub node_options: NodeOptions,
+    /// Says whether Galamay runs with administrator rights instead of
+    /// checking (for tests); `None` checks the real thing.
+    pub elevated: Option<bool>,
 }
 
 enum Slot {
@@ -267,6 +270,7 @@ impl AppCore {
         let mut cfg = EngineConfig::new(&self.data_dir);
         cfg.port = self.opts.port;
         cfg.node_options = self.opts.node_options.clone();
+        cfg.elevated = self.opts.elevated;
         cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
@@ -455,6 +459,14 @@ impl AppCore {
             // engine would report the style of this same system.
             Err(_) => (Vec::new(), RecoveryReport::default(), PathStyle::native()),
         };
+        let history = if running {
+            self.history().await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let probes = self
+            .last_probes(&history.iter().filter_map(|h| h.tab).collect::<Vec<_>>())
+            .await;
         Snapshot {
             engine,
             data_dir: self.data_dir.display().to_string(),
@@ -474,11 +486,8 @@ impl AppCore {
             } else {
                 Vec::new()
             },
-            history: if running {
-                self.history().await.unwrap_or_default()
-            } else {
-                Vec::new()
-            },
+            history,
+            probes,
             processes: if running {
                 self.processes().await.unwrap_or_default()
             } else {
@@ -491,6 +500,16 @@ impl AppCore {
             },
             attachment_settings: if running {
                 self.attachment_settings().await.ok()
+            } else {
+                None
+            },
+            safety_settings: if running {
+                self.safety_settings().await.ok()
+            } else {
+                None
+            },
+            control: if running {
+                self.control_status().await.ok()
             } else {
                 None
             },
@@ -1030,6 +1049,75 @@ impl AppCore {
             .await?
             .set_attachment_settings(settings)
             .await?)
+    }
+
+    /// The safety settings.
+    pub async fn safety_settings(&self) -> Result<SafetySettings, AppError> {
+        Ok(self.engine().await?.safety_settings())
+    }
+
+    /// Changes the safety settings; returns those in force.
+    pub async fn set_safety_settings(
+        &self,
+        settings: SafetySettings,
+    ) -> Result<SafetySettings, AppError> {
+        Ok(self.engine().await?.set_safety_settings(settings).await?)
+    }
+
+    /// The control server as it is now: its settings and, while it runs,
+    /// where it is and its token.
+    pub async fn control_status(&self) -> Result<ControlStatus, AppError> {
+        let engine = self.engine().await?;
+        let s = engine.control_settings();
+        Ok(ControlStatus {
+            enabled: s.enabled,
+            allow_send: s.enabled && s.allow_send,
+            endpoint: engine.control_endpoint(),
+        })
+    }
+
+    /// Changes the control server's settings and reads its status again. The
+    /// server starts, on a new port and with a new token, when `enabled`
+    /// turns on, and stops when it turns off; sending messages is never on
+    /// while the server is off.
+    pub async fn set_control_settings(
+        &self,
+        settings: ControlSettings,
+    ) -> Result<ControlStatus, AppError> {
+        let settings = ControlSettings {
+            enabled: settings.enabled,
+            allow_send: settings.enabled && settings.allow_send,
+        };
+        self.engine().await?.set_control_settings(settings).await?;
+        self.control_status().await
+    }
+
+    /// Asks a chat's page whether it still looks the way Galamay expects.
+    /// `None` when no answer came: the browser did not answer in time, is
+    /// not connected, or the tab is not one Galamay knows.
+    pub async fn probe_chat(&self, tab: TabId) -> Result<Option<ProbeReport>, AppError> {
+        if tab < 0 {
+            return Err(AppError::Invalid(
+                "That is not a chat Galamay knows.".into(),
+            ));
+        }
+        match self.engine().await?.probe_chat(tab).await {
+            Ok(report) => Ok(Some(report)),
+            Err(EngineError::NoAnswer(_) | EngineError::UnknownTab(_)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The newest site check of each of these tabs that has one.
+    pub async fn last_probes(&self, tabs: &[TabId]) -> Vec<ProbeReport> {
+        let Ok(engine) = self.engine().await else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        tabs.iter()
+            .filter(|t| seen.insert(**t))
+            .filter_map(|t| engine.last_probe(*t))
+            .collect()
     }
 
     /// The log file of the process of a task's step, for "Open log". Only a

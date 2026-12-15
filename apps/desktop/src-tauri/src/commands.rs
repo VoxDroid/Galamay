@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, JournalEntry, McpConfig, OutputPage, PendingApproval,
-    ProcessInfo, ProcessSettings, ScopeRemoval, ServerStatus, TodoList,
+    Access, ApprovalMode, AttachmentSettings, ControlSettings, JournalEntry, McpConfig, OutputPage,
+    PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, SafetySettings, ScopeRemoval,
+    ServerStatus, TodoList,
 };
 use serde::Deserialize;
 use tauri::ipc::Channel;
@@ -20,8 +21,8 @@ use crate::autostart::Autostart;
 use crate::core::AppCore;
 use crate::error::AppError;
 use crate::model::{
-    DecideInput, EngineView, HistoryRow, PairingView, ScopeView, Snapshot, StatusView, UiEvent,
-    UndoOutcome,
+    ControlStatus, DecideInput, EngineView, HistoryRow, PairingView, ScopeView, Snapshot,
+    StatusView, UiEvent, UndoOutcome,
 };
 use crate::shell;
 use crate::store::CloseWindow;
@@ -421,6 +422,27 @@ pub async fn set_attachment_settings(
     settings: AttachmentSettings,
 ) -> Result<AttachmentSettings, AppError> {
     core.set_attachment_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_safety_settings(
+    core: Core<'_>,
+    settings: SafetySettings,
+) -> Result<SafetySettings, AppError> {
+    core.set_safety_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_control_settings(
+    core: Core<'_>,
+    settings: ControlSettings,
+) -> Result<ControlStatus, AppError> {
+    core.set_control_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn probe_chat(core: Core<'_>, tab: i64) -> Result<Option<ProbeReport>, AppError> {
+    core.probe_chat(tab).await
 }
 
 /// The project's page, opened by About. Fixed here: the window cannot pass

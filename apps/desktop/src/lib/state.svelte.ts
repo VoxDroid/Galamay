@@ -24,7 +24,11 @@ import type {
   ProcessInfo,
   ProcessSettings,
   AttachmentSettings,
+  ControlSettings,
+  ControlStatus,
   McpConfig,
+  ProbeReport,
+  SafetySettings,
   ServerStatus,
   RecoveryReport,
   Remember,
@@ -88,6 +92,12 @@ export class AppState {
   outputLines = $state<Record<string, number>>({});
   /** The attachment settings, while the engine runs. */
   attachmentSettings = $state<AttachmentSettings | null>(null);
+  /** Whether values that look like secrets are masked, while the engine runs. */
+  safetySettings = $state<SafetySettings | null>(null);
+  /** The control server's settings and, while it runs, its address and token. */
+  control = $state<ControlStatus | null>(null);
+  /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
+  probes = $state<Record<number, ProbeReport>>({});
   /** The tool servers as set, and how each is doing; null until the screen first loads them. */
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
@@ -281,10 +291,19 @@ export class AppState {
     if (g.todos === this.gen.todos) this.todoLists = s.todo_lists ?? [];
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
+    this.safetySettings = s.safety_settings;
+    this.control = s.control;
+    this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
     // A running engine whose status could not be read in this snapshot
     // would leave the window saying it is starting; ask for it again.
     if (s.engine.state === 'running' && s.status === null) this.invalidate('status');
+  }
+
+  /** Keeps the newer of each tab's report: an event may have come while the snapshot was read. */
+  private takeProbes(listed: readonly ProbeReport[]): void {
+    const fresh = listed.filter((p) => (this.probes[p.tab]?.at_ms ?? -1) < p.at_ms);
+    if (fresh.length > 0) this.probes = { ...this.probes, ...Object.fromEntries(fresh.map((p) => [p.tab, p])) };
   }
 
   private setStatus(s: StatusView | null): void {
@@ -480,6 +499,10 @@ export class AppState {
         return;
       case 'servers_changed':
         if (this.servers !== null) void this.loadServers();
+        return;
+      case 'probe_report':
+        // The report is all there is to know: nothing is fetched again.
+        this.takeProbes([e.report]);
         return;
     }
   }
@@ -982,6 +1005,39 @@ export class AppState {
       if (!this.attachmentSettings) throw new AppFailure('engine_down', 'These can be changed while Galamay runs.');
       this.attachmentSettings = await this.backend.setAttachmentSettings({ ...this.attachmentSettings, ...change });
     });
+  }
+
+  /** Sets whether values that look like secrets are masked in what is typed into a chat. */
+  setSafetySettings(change: Partial<SafetySettings>): Promise<Result> {
+    return this.guarded('safety', async () => {
+      if (!this.safetySettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.safetySettings = await this.backend.setSafetySettings({ ...this.safetySettings, ...change });
+    });
+  }
+
+  /**
+   * Changes the control server. The status that comes back, with its address
+   * and token while the server runs, is what the window then shows.
+   */
+  setControlSettings(change: Partial<ControlSettings>): Promise<Result> {
+    return this.guarded('control', async () => {
+      if (!this.control) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      const { enabled, allow_send } = this.control;
+      this.control = await this.backend.setControlSettings({ enabled, allow_send, ...change });
+    });
+  }
+
+  /**
+   * Asks a chat's page whether it looks the way Galamay expects. `report` is
+   * the answer, or null when none came; it is also kept as the tab's newest.
+   */
+  async checkSite(tab: number): Promise<{ ok: true; report: ProbeReport | null } | { ok: false; error: AppFailure }> {
+    let report: ProbeReport | null = null;
+    const r = await this.guarded(`probe:${String(tab)}`, async () => {
+      report = await this.backend.probeChat(tab);
+      if (report) this.takeProbes([report]);
+    });
+    return r.ok ? { ok: true, report } : r;
   }
 
   /** Quits after the question about running processes. */

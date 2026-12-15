@@ -169,6 +169,36 @@ describe('The live line on screen', () => {
     expect(byTestId(target, 'live-left').textContent).toBe('Galamay stops waiting for it now');
   });
 
+  it('counts the time left of a command waiting in the foreground, and counts again when the user gives it more time', async () => {
+    const command = (over: Partial<Card> = {}): Card =>
+      running({ id: `${T1}:1:w1`, call_id: 'w1', tool: 'proc.run', summary: 'Run the build', started_at: NOW - 5_000, ...over });
+    const { app, backend } = await started(snapshot({ history: [live()] }));
+    backend.emit(cards(T1, [command({ ends_at: NOW + 55_000 })]));
+    const { target } = render(LiveLine, { app, row: app.history[0] as HistoryRow });
+    expect(byTestId(target, 'live-elapsed').textContent).toBe('running for 5 s');
+    expect(byTestId(target, 'live-left').textContent).toBe('Galamay stops waiting for it in 55 s');
+    // Galamay's own tool: nothing to stop with a question, the process screen does that.
+    expect(target.querySelector('[data-testid="call-stop"]')).toBeNull();
+    vi.advanceTimersByTime(20_000);
+    flushSync();
+    expect(byTestId(target, 'live-left').textContent).toBe('Galamay stops waiting for it in 35 s');
+
+    // "More time" moves the end: the engine sends the card again with the new time.
+    backend.emit(cards(T1, [command({ ends_at: NOW + 20_000 + 300_000 })]));
+    flushSync();
+    expect(byTestId(target, 'live-left').textContent).toBe('Galamay stops waiting for it in 5 min 0 s');
+    expect(app.runningCalls[T1]).toHaveLength(1);
+    vi.advanceTimersByTime(10_000);
+    flushSync();
+    expect(byTestId(target, 'live-left').textContent).toBe('Galamay stops waiting for it in 4 min 50 s');
+
+    // A card without an end shows no time left.
+    backend.emit(cards(T1, [command({ ends_at: null })]));
+    flushSync();
+    expect(target.querySelector('[data-testid="live-left"]')).toBeNull();
+    expect(byTestId(target, 'live-elapsed').textContent).toBe('running for 35 s');
+  });
+
   it("shows a server's progress as a bar with the count and its message, and as a count alone without a total", async () => {
     const { app, backend } = await started(snapshot({ history: [live()] }));
     backend.emit(cards(T1, [running({ progress: { done: 3, total: 10, message: `Frame 3 ${HOSTILE.html}` } })]));

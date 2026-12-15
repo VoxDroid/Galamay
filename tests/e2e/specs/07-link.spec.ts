@@ -41,8 +41,8 @@ async function engineKey(h: Harness): Promise<Buffer> {
   return Buffer.from(rec.link_key as string, 'hex');
 }
 
-// `client` names the browser, its major version and the platform: nothing a program on this computer cannot see.
-const HELLO_KEYS = ['client', 'ext_version', 'id', 'nonce', 'type', 'v'];
+// The browser's name and version are not in the hello: they travel in `client_info`, after the engine has proven itself.
+const HELLO_KEYS = ['ext_version', 'id', 'nonce', 'type', 'v'];
 
 /** What the extension tells the user (section 2, "If no port pairs" and "Why pairing is closed"). */
 const WORDS = {

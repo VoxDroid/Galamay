@@ -17,6 +17,10 @@ import type {
   TodoList,
   ProcessSettings,
   AttachmentSettings,
+  ControlSettings,
+  ControlStatus,
+  ProbeReport,
+  SafetySettings,
   McpConfig,
   ServerStatus,
   ScopeView,
@@ -194,6 +198,25 @@ export const processSettings = (over: Partial<ProcessSettings> = {}): ProcessSet
   ...over,
 });
 
+/** A token that must never show on a screen until the user asks. */
+export const TOKEN = 'tk-4f1c9a7e2b6d4035a8e1c0b7d92f6a53';
+export const ENDPOINT = { url: 'http://127.0.0.1:50321/mcp', token: TOKEN };
+
+export const probe = (over: Partial<ProbeReport> = {}): ProbeReport => ({
+  tab: 1,
+  provider: 'grok',
+  ok: true,
+  checks: [
+    { name: 'composer', found: 1 },
+    { name: 'chat_id', found: 1 },
+  ],
+  busy: false,
+  composer_chars: 0,
+  took_ms: 12,
+  at_ms: 1_765_180_800_000,
+  ...over,
+});
+
 export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   engine: { state: 'running' },
   data_dir: 'C:/Users/me/AppData/Local/com.galamay.desktop/engine',
@@ -213,6 +236,9 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   processes: [],
   process_settings: processSettings(),
   attachment_settings: { long_results_as_file: false, ai_attachments: true },
+  safety_settings: { mask_secrets: true },
+  control: { enabled: false, allow_send: false, endpoint: null },
+  probes: [],
   ...over,
 });
 
@@ -306,6 +332,9 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     mcpServers: vi.fn((): Promise<ServerStatus[]> => Promise.resolve([])),
     reconnectMcpServer: vi.fn(() => Promise.resolve()),
     setAttachmentSettings: vi.fn((s: AttachmentSettings) => Promise.resolve(s)),
+    setSafetySettings: vi.fn((s: SafetySettings) => Promise.resolve(s)),
+    setControlSettings: vi.fn((s: ControlSettings) => Promise.resolve<ControlStatus>({ ...s, allow_send: s.enabled && s.allow_send, endpoint: s.enabled ? ENDPOINT : null })),
+    probeChat: vi.fn((tab: number) => Promise.resolve<ProbeReport | null>(probe({ tab }))),
     emit: (e: UiEvent) => {
       if (!handler) throw new Error('not subscribed');
       handler(e);

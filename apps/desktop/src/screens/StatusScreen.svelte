@@ -12,6 +12,7 @@
   import ChatName from '../lib/components/ChatName.svelte';
   import TodoListView from '../lib/components/TodoListView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
+  import SiteCheck from '../lib/components/SiteCheck.svelte';
   import { groupByChat, todoListFor } from '../lib/chat.ts';
   import { TASK_LOOK, browserText, plural } from '../lib/text.ts';
 
@@ -164,6 +165,7 @@
         {@const todo = todoListFor(app.todoLists, g.chat)}
         <li class="chat-group" data-testid="live-chat">
           <h3 class="chat-head"><ChatName chat={g.chat} tab={g.tab} /></h3>
+          <SiteCheck {app} tab={g.tab} place="status" />
           <ul class="live">
             {#each g.rows as t (t.task)}
               <li class="card" data-testid="live-task" data-palette={TASK_LOOK[t.state].palette}>
