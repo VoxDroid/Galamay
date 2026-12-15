@@ -218,10 +218,21 @@ pub(crate) fn pack<T: Serialize + Clone>(items: &[T]) -> Vec<Vec<T>> {
 
 /// The `approval` messages for the waiting calls of one step: one without
 /// part numbers when they fit, otherwise numbered parts in order.
+#[cfg(test)]
 pub(crate) fn approval_messages(
     tab: TabId,
     task: &str,
     calls: &[CallPreview],
+) -> Vec<EngineMessage> {
+    approval_messages_for(tab, task, calls, None)
+}
+
+/// [`approval_messages`], each carrying the access level of the task's chat.
+pub(crate) fn approval_messages_for(
+    tab: TabId,
+    task: &str,
+    calls: &[CallPreview],
+    access: Option<galamay_protocol::access::AccessLevel>,
 ) -> Vec<EngineMessage> {
     let groups = pack(calls);
     if groups.len() <= 1 {
@@ -231,6 +242,7 @@ pub(crate) fn approval_messages(
             calls: groups.into_iter().next().unwrap_or_default(),
             part: None,
             parts: None,
+            access,
         }];
     }
     let parts = groups.len() as u64;
@@ -243,6 +255,7 @@ pub(crate) fn approval_messages(
             calls,
             part: Some(part),
             parts: Some(parts),
+            access,
         })
         .collect()
 }
@@ -492,6 +505,7 @@ mod tests {
                 calls: vec![],
                 part: Some(u64::MAX),
                 parts: Some(u64::MAX),
+                access: Some(galamay_protocol::access::AccessLevel::ReadWrite),
             },
             M::Cards {
                 tab: i64::MIN,

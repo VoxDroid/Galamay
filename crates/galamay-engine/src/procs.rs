@@ -2615,7 +2615,9 @@ fn thousands(n: u64) -> String {
 
 /// A body within what one result may hold.
 fn cut_body(body: String) -> String {
-    let max = galamay_node::RESULT_BODY_CHARS;
+    // The size of a result for the chat's site (section 5), as set for the
+    // thread that runs the call.
+    let max = galamay_node::result_body_limit();
     if body.chars().count() <= max {
         return body;
     }

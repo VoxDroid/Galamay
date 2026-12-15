@@ -677,6 +677,7 @@ impl Node {
             let by_engine_only = (r.tool.starts_with("proc.")
                 && !(engine_run && r.tool == "proc.run"))
                 || r.tool.starts_with("todo.")
+                || r.tool.starts_with("plan.")
                 || (r
                     .tool
                     .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)

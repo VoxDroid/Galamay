@@ -138,6 +138,11 @@ pub enum EngineEvent {
         calls: Vec<CallPreview>,
         /// The chat it came from: site and title.
         chat: galamay_protocol::wire::ChatLabel,
+        /// What tools may run in that chat now. A call above it is refused
+        /// whatever is decided.
+        access: galamay_protocol::access::AccessLevel,
+        /// Whether plan mode is on in that chat.
+        plan: bool,
     },
     /// The task no longer waits for approval (decided, cancelled by the
     /// user's message, or ended).
@@ -186,6 +191,43 @@ pub enum EngineEvent {
         previous: ApprovalMode,
         /// Who changed it.
         by: ModeSource,
+    },
+    /// The access level or plan switch of a chat changed (section 7,
+    /// "Access level per chat" and "Plan mode"). Only the user's choices in
+    /// the desktop app and the AI's `plan.enter` cause it.
+    AccessChanged {
+        /// The chat's id.
+        chat: String,
+        /// What tools may run in it now: its level, or read only in plan
+        /// mode.
+        access: galamay_protocol::access::AccessLevel,
+        /// Whether plan mode is on.
+        plan: bool,
+    },
+    /// The level of a chat that has none of its own changed.
+    DefaultAccessChanged {
+        /// The new default level.
+        access: galamay_protocol::access::AccessLevel,
+    },
+    /// The AI sent a plan and waits for the user to approve or reject it.
+    /// Answer with [`crate::Engine::answer_plan`].
+    PlanSubmitted {
+        /// The chat: site and title.
+        chat: galamay_protocol::wire::ChatLabel,
+        /// Which plan of the chat this is.
+        seq: u64,
+        /// The plan.
+        text: String,
+    },
+    /// A plan is no longer waiting: answered, taken back, replaced by a
+    /// newer one, or its task stopped.
+    PlanClosed {
+        /// The chat's id.
+        chat: String,
+        /// Which plan it was.
+        seq: u64,
+        /// Whether the user approved it.
+        approved: bool,
     },
     /// Something the user should know that is not an error of a request.
     Warning {

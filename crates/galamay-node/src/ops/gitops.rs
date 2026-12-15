@@ -214,7 +214,7 @@ impl Inner {
                 ));
                 let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
                 let room =
-                    crate::tools::RESULT_BODY_CHARS.saturating_sub(body.chars().count() + 200);
+                    crate::tools::result_body_limit().saturating_sub(body.chars().count() + 200);
                 let (shown, n) = find::fill_page(&lines, room);
                 for l in shown {
                     body.push('\n');
@@ -319,7 +319,7 @@ impl Inner {
                     "Commits that touch {shown}, newest first, from offset {offset}: hash, date, author, subject."
                 );
                 let room =
-                    crate::tools::RESULT_BODY_CHARS.saturating_sub(body.chars().count() + 200);
+                    crate::tools::result_body_limit().saturating_sub(body.chars().count() + 200);
                 let (page_lines, n) = find::fill_page(&lines, room);
                 for l in page_lines {
                     body.push('\n');

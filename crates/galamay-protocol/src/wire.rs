@@ -1903,6 +1903,11 @@ pub enum EngineMessage {
         /// How many parts there are (2 or more), when sent in parts.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parts: Option<u64>,
+        /// The access level of the task's chat, which the user set in the
+        /// desktop app (section 7, "Access level per chat"): shown with the
+        /// approval. Absent from an engine that does not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        access: Option<crate::access::AccessLevel>,
     },
     /// The task changed state.
     TaskState {

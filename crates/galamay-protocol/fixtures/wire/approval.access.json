@@ -1,0 +1,20 @@
+{
+  "v": 3,
+  "type": "approval",
+  "id": "e7",
+  "tab": 1742,
+  "task": "t2",
+  "access": "read_write",
+  "calls": [
+    {
+      "call_id": "c1",
+      "tool": "fs.mkdir",
+      "summary": "Create the folder Reports",
+      "risk": "write",
+      "reversible": true,
+      "reason": "Creating a folder changes your folders.",
+      "effects": [{ "op": "mkdir", "path": "C:/Users/me/Documents/Reports" }],
+      "preview": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8"
+    }
+  ]
+}

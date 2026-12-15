@@ -635,6 +635,10 @@ impl Inner {
                         if items.len() == 1 { "item" } else { "items" }
                     ),
                     crate::tools::ProcCall::TodoRead => "Read the task list".to_string(),
+                    crate::tools::ProcCall::PlanEnter => "Turn on plan mode".to_string(),
+                    crate::tools::ProcCall::PlanSubmit { .. } => {
+                        "Send a plan for the user to approve".to_string()
+                    }
                 };
                 (Kind::Read, Action::Proc, summary, Vec::new())
             }

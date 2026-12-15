@@ -25,6 +25,7 @@
 
 mod attach;
 mod callstore;
+mod chatctl;
 mod clock;
 mod config;
 mod control;
@@ -45,11 +46,13 @@ mod procs;
 mod safety;
 mod secure;
 mod shared;
+mod sites;
 mod taskstore;
 mod todo;
 
 pub use attach::{ATTACHMENT_SETTINGS_FILE, AttachmentSettings};
 pub use callstore::{CALLS_FILE, MAX_KEPT_CALLS};
+pub use chatctl::{CHAT_ACCESS_FILE, ChatAccess, ChatControls, PLAN_NOTE_MAX, PendingPlan};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use config::{
     DELIVERY_TIMEOUT, EngineConfig, FIRST_PORT, IDLE_TIMEOUT, LAST_PORT, Limits, MAX_FORMAT_ERRORS,
@@ -82,6 +85,9 @@ pub use procs::{
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
+pub use sites::{
+    MAX_RESULT_CHARS, MIN_RESULT_CHARS, SITE_SETTINGS_FILE, SITES, SiteSettings, SiteSize,
+};
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
 
@@ -94,6 +100,7 @@ pub use galamay_node::{
 };
 /// Re-exports of the wire types that appear in the API: approvals and their
 /// decisions, the approval mode, cards and task states.
+pub use galamay_protocol::access::AccessLevel;
 pub use galamay_protocol::wire::{
     Activity, ActivityKind, ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardProgress,
     CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect, EffectOp, FolderContents,

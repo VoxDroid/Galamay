@@ -500,6 +500,28 @@ fn make_builtin() -> Vec<ToolDef> {
             d.shown_when = ShownWhen::ServersOn;
             d
         },
+        {
+            let mut d = builtin(
+                "plan.enter",
+                Control,
+                false,
+                Vec::new(),
+                "Turns on plan mode for this chat: only reads run until the user approves a plan you send with plan.submit. Only the user can turn it off.",
+            );
+            d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "plan.submit",
+                Control,
+                false,
+                vec![req("text", Text)],
+                "In plan mode: sends your plan (at most 12000 characters) to the user and waits for them to approve or reject it.",
+            );
+            d.undoable = false;
+            d
+        },
     ]
 }
 
@@ -575,7 +597,14 @@ mod tests {
         assert_eq!(shown_tools_for(true, true).len(), builtin_tools().len());
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
-            let never = ["git.commit", "todo.write", "todo.read"].contains(&d.name());
+            let never = [
+                "git.commit",
+                "todo.write",
+                "todo.read",
+                "plan.enter",
+                "plan.submit",
+            ]
+            .contains(&d.name());
             assert_eq!(
                 d.undoable,
                 d.shown_when != ShownWhen::CommandsOn && !never,
