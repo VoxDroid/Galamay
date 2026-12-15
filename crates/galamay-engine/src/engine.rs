@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
 use galamay_protocol::text::{FolderAccess, GrantedFolder};
-use galamay_protocol::wire::{ApprovalMode, Card, DecidedCall, PathStyle, Remember, TabId};
+use galamay_protocol::wire::{
+    ApprovalMode, Card, DecidedCall, PathStyle, Remember, SiteEntry, TabId,
+};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
 use tokio::net::TcpListener;
@@ -17,7 +19,7 @@ use crate::attach::{AttachStore, AttachmentSettings};
 use crate::callstore::CallStore;
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
-use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
+use crate::core::{Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
@@ -776,6 +778,22 @@ impl Engine {
         let journal = blocking(move || n.tasks()).await??;
         let records = self.shared.task_store().all();
         Ok(summaries(records, journal))
+    }
+
+    /// The chat tabs the extension reported and has not closed, by tab
+    /// number: site, title, state, whether the tab is in the background and
+    /// the site's mode. No message text. Changes come as
+    /// [`EngineEvent::ChatsChanged`](crate::EngineEvent).
+    pub async fn chats(&self) -> Result<Vec<ChatView>, EngineError> {
+        let list = self.ask(|reply| Api::Chats { reply }).await?;
+        Ok(list.into_iter().map(ChatView::from).collect())
+    }
+
+    /// The sites the extension listed on its session (section 3, `sites`);
+    /// empty while it is not connected. The app opens a new chat only at an
+    /// address from this list.
+    pub fn sites(&self) -> Vec<SiteEntry> {
+        self.shared.sites()
     }
 
     /// Tasks that are not ended.

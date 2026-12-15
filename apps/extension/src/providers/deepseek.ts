@@ -54,6 +54,7 @@ export const deepSeekProvider: ProviderSpec = {
   matches: ['https://chat.deepseek.com/*'],
   origins: ['https://chat.deepseek.com'],
   paths: '^/(?:a/chat/s/[^/]+/?)?$',
+  newChatUrl: 'https://chat.deepseek.com/',
   chatIdPattern: `^/a/chat/s/(${UUID})(?:[/?#]|$)`,
   // 2026-12-15, seen live: this was told as the title of a chat, also once the chat had its id.
   noTitle: ['DeepSeek - Into the Unknown'],

@@ -24,6 +24,30 @@ known not to work, and how to check a site by hand.
 | OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Recorded (paste; not yet confirmed live), then generic |
 | T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
 
+**New-chat addresses.** Each site's spec names one address that starts a new
+chat, `newChatUrl`, taken only from the paths in the table above. The
+extension sends the list (`id`, name, origins, address) to the app once the
+link is proven (protocol section 3, `sites`), and the Sites screen of the app
+opens a new chat there in the default browser. The app asks by site id only
+and keeps no list of its own. The extension and the app both refuse an
+address that is not `https` on one of the site's own origins.
+
+| Site | New-chat address |
+| --- | --- |
+| Google AI Studio | `https://aistudio.google.com/prompts/new_chat` |
+| Gemini | `https://gemini.google.com/app` |
+| ChatGPT | `https://chatgpt.com/` |
+| Grok | `https://grok.com/` |
+| claude.ai | `https://claude.ai/new` |
+| DeepSeek | `https://chat.deepseek.com/` |
+| Mistral Le Chat | `https://chat.mistral.ai/work` |
+| Kimi | `https://www.kimi.ai/` |
+| OpenRouter | `https://openrouter.ai/chat` |
+| T3 Chat | `https://t3.chat/` |
+
+Opening the address signs nothing in and chooses no model: the site does
+what it does for a visitor, and the user signs in and picks a model there.
+
 Attaching files (files a connected server returns, protocol section 3, "Attachments"): a **recorded** way is one a recording shows, tried first; **generic** is the chain in `src/content/attach.ts` (the site's file input, then a paste, then a drop, each once; a file counts only when the page shows it next to the composer and no error turns it down). The chain is tried on every site, after a recorded way that did not work. When nothing takes every file, nothing is sent and the app is told what was tried. No site's attaching has been confirmed live yet.
 
 Recorded, not yet in the build: Perplexity.
@@ -196,15 +220,33 @@ Answer it in the chat." An answered card stays in the page with both buttons
 disabled (recorded: two answered cards and one waiting), so it no longer
 counts. The card's text is left out of the reply Galamay reads.
 
-**The mode.** The page side reports which mode a chat is in (`chat` or
-`task`: the design picked, and on the start page the button of the switch
-that reads pressed). It does not go on the wire yet: it would need a field on
-`chat_ready` or in the probe answer, and a matching change in the engine's
-validation. `adapter.setMode` can press the switch on the start page of an
-empty new chat and wait for it to read pressed; nothing calls it yet. Which
-composer the page shows right after Task is pressed on the Chat design's
-start page is **unconfirmed**, and the Task start page that was saved has no
-switch, so pressing Chat again from there may not be possible.
+**The mode.** The page reports which mode a chat is in (`chat` or `task`:
+the design picked, and on the start page the button of the switch that reads
+pressed). It goes to the app as `chat_page` `mode` (protocol section 3) and is
+shown on Status and on the Sites screen beside the site's name as "Chat" or
+"Task". A site without two modes sends none. The page looks every 2 s, and
+sends only a change.
+
+**Switching it on request.** The control tool `galamay_chat_mode`, or the
+`mode` option of `galamay_chat_send` (protocol section 10), makes the engine
+send `set_page_mode`. The page presses the site's mode switch
+(`adapter.setMode`) and waits for it to read pressed, then reports
+`page_mode_result` with the mode it reads. It presses nothing but that switch:
+the press goes through the same single place as every press, which refuses
+anything inside the site's permission card (`neverPress`), so Gemini's Allow
+button is never pressed. In an empty new chat it works as before. In a chat
+that has messages it is done only when the request carries `any_chat`, which
+the engine writes only while the user's setting "Let agents switch Gemini
+between Chat and Task" is on (on by default), the chat is ready and nothing
+is being typed or awaited, and the switch is on the page; otherwise the page
+answers in a sentence and presses nothing. A switch that is not found, a chat
+that is not ready, or a mode that does not read pressed after the press is
+reported as a failure in words. It is a change of the site's page and no
+permission of Galamay's. Which composer the page shows right after Task is
+pressed on the Chat design's start page is **unconfirmed**, the Task start
+page that was saved has no switch, so pressing Chat again from there may not
+be possible, and the press in a chat that has messages was tried only on
+hand-made pages, not live.
 
 On a design that is neither (a Lexical editor that is not the Task
 composer) Galamay does not find its composer, does nothing, and names the
@@ -552,8 +594,19 @@ drawn meanwhile (the recheck, not its timer, a second reading 0.3 s later)
 and the state is judged again. The side panel says "This chat's tab is in the
 background. Open it so the site goes on." while something waits for the page.
 Nothing keeps the site awake: no sound, no pretended focus, no tab switching.
-The app is told nothing more than before: its states are unchanged, and a
-reason for it would need a field on the wire (not added).
+The app is told that the tab is hidden (`chat_page` `hidden`, protocol section
+3): while a task waits for the AI or the chat in such a tab, its activity
+carries `why: tab_hidden` and Status and the task's page say "This chat's tab
+is in the background. Open it so the site goes on." with the same words as the
+side panel. The states themselves are unchanged.
+
+**A message sent into a hidden tab.** When the control tool `galamay_chat_send`
+types a message and the page takes it, the page waits up to 28 s to see the
+message appear. In a hidden tab it may not. The page then answers `delivery`
+with `taken_tab_hidden` instead of `not_sent`: the text was sent or is on its
+way, and the control tool answers `sent: true` with `waiting: tab_hidden`. The
+text is never typed again, by the extension or the engine, when the tab is
+shown.
 
 **A reply is not reported while it is still being drawn.** A site may show a
 reply as finished (the stop control gone, the action bar there) while a code

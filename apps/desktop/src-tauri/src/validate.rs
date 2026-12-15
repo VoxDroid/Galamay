@@ -44,6 +44,21 @@ pub fn process_id(s: &str) -> Result<&str, AppError> {
     Ok(s)
 }
 
+/// A site id as the extension lists it: 1 to 32 characters from `a-z 0-9 -`
+/// (protocol section 3, `sites`).
+pub fn site_id(s: &str) -> Result<&str, AppError> {
+    let ok = !s.is_empty()
+        && s.len() <= 32
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !ok {
+        return Err(AppError::Invalid(
+            "That is not a site Galamay knows.".into(),
+        ));
+    }
+    Ok(s)
+}
+
 /// A call id: 1 to 32 characters from `A-Z a-z 0-9 _ -`.
 pub fn call_id(s: &str) -> Result<&str, AppError> {
     let n = s.chars().count();
@@ -212,6 +227,23 @@ lines"
             &"a".repeat(256),
         ] {
             assert!(program_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn site_ids() {
+        assert_eq!(site_id("chatgpt").ok(), Some("chatgpt"));
+        assert_eq!(site_id("t3-chat").ok(), Some("t3-chat"));
+        for bad in [
+            "",
+            "ChatGPT",
+            "a b",
+            "a/b",
+            "https://chatgpt.com/",
+            "a\nb",
+            &"a".repeat(33),
+        ] {
+            assert!(site_id(bad).is_err(), "{bad:?}");
         }
     }
 

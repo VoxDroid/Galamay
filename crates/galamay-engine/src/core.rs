@@ -26,8 +26,8 @@ use galamay_protocol::text::{format_error_message, reply_too_large_message};
 use galamay_protocol::wire::{
     Activity, ActivityKind, AdapterState, ApprovalMode, CallPreview, Card, CardProgress,
     CardStatus, ChatLabel, DecidedCall, DetailKind, EngineMessage, Envelope, ErrorCode,
-    ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk, TabId,
-    TaskState, WireMessage as _, utf16_len,
+    ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk, SiteMode,
+    TabId, TaskState, WireMessage as _, utf16_len,
 };
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -57,6 +57,11 @@ pub const NOT_RECORDED: &str = "not_recorded";
 /// Delivery error: no way of inserting put the text into the composer as
 /// text; nothing was sent. Sent once more (section 9).
 pub const NOT_INSERTED: &str = "not_inserted";
+
+/// The `delivery` error of a `say` that the page took but could not show yet
+/// because its tab is in the background: the message is in the chat, and it
+/// is not sent again (section 3, `delivery`).
+pub const TAKEN_TAB_HIDDEN: &str = "taken_tab_hidden";
 
 /// Most tabs remembered; closed tabs without a task are forgotten first.
 const MAX_TABS: usize = 256;
@@ -199,7 +204,15 @@ pub(crate) enum Api {
     Say {
         tab: TabId,
         text: String,
-        reply: oneshot::Sender<Result<(), EngineError>>,
+        reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+    },
+    /// Ask a chat's page to press its mode switch (the control server).
+    SetPageMode {
+        tab: TabId,
+        mode: SiteMode,
+        /// The user's setting lets it happen in a chat with messages.
+        any_chat: bool,
+        reply: oneshot::Sender<Result<SiteMode, EngineError>>,
     },
     Approvals {
         reply: oneshot::Sender<Vec<PendingApproval>>,
@@ -318,6 +331,10 @@ struct Tab {
     site: Option<String>,
     site_name: Option<String>,
     title: Option<String>,
+    /// Whether the tab is in the background, from `chat_page`.
+    hidden: bool,
+    /// The site's mode, from `chat_page`.
+    mode: Option<SiteMode>,
     last_user_message: Option<String>,
     /// When the user's last message arrived, in milliseconds since 1970.
     last_user_at: Option<i64>,
@@ -348,10 +365,63 @@ pub(crate) struct ChatInfo {
     pub title: Option<String>,
     pub state: AdapterState,
     pub present: bool,
+    /// The tab is in the background (`chat_page`).
+    pub hidden: bool,
+    /// The site's mode (`chat_page`).
+    pub mode: Option<SiteMode>,
     /// The task that is live in this tab.
     pub task: Option<String>,
     pub last_user: Option<(String, i64)>,
     pub last_assistant: Option<(String, i64)>,
+}
+
+/// What a `say` came to once the page answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SayOutcome {
+    /// The page saw the message sent.
+    Sent,
+    /// The page took the message but could not show it yet, because the tab
+    /// is in the background. It is in the chat; it is not sent again.
+    TabHidden,
+}
+
+/// A chat tab as the desktop app reads it: no message text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatView {
+    /// The browser tab.
+    pub tab: TabId,
+    /// The chat: site and title.
+    pub chat: ChatLabel,
+    /// The page's state, as the chip words it.
+    pub state: AdapterState,
+    /// Whether the tab is reported on the extension's session now.
+    pub present: bool,
+    /// Whether the tab is in the background.
+    pub hidden: bool,
+    /// The site's mode (Gemini: `chat` or `task`), when it has modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<SiteMode>,
+    /// Whether a task is open in this chat.
+    pub task_live: bool,
+}
+
+impl From<ChatInfo> for ChatView {
+    fn from(c: ChatInfo) -> Self {
+        ChatView {
+            tab: c.tab,
+            chat: ChatLabel {
+                chat: c.chat,
+                site: c.site,
+                site_name: c.site_name,
+                title: c.title,
+            },
+            state: c.state,
+            present: c.present,
+            hidden: c.hidden,
+            mode: c.mode,
+            task_live: c.task.is_some(),
+        }
+    }
 }
 
 impl Tab {
@@ -365,6 +435,8 @@ impl Tab {
             present: false,
             closed: false,
             lost_since: None,
+            hidden: false,
+            mode: None,
             last_user_message: None,
             last_user_at: None,
             last_assistant: None,
@@ -554,13 +626,23 @@ pub(crate) struct Core {
     probes: HashMap<String, PendingProbe>,
     /// `say` messages sent and not yet answered, by the id of the `say`.
     says: HashMap<String, PendingSay>,
+    /// `set_page_mode` messages sent and not yet answered, by id.
+    mode_asks: HashMap<String, PendingMode>,
 }
 
 /// A `say` waiting for its `delivery`.
 struct PendingSay {
     tab: TabId,
     sent: Duration,
-    reply: oneshot::Sender<Result<(), EngineError>>,
+    reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+}
+
+/// A `set_page_mode` waiting for its `page_mode_result`.
+struct PendingMode {
+    tab: TabId,
+    mode: SiteMode,
+    sent: Duration,
+    reply: oneshot::Sender<Result<SiteMode, EngineError>>,
 }
 
 /// A `probe` waiting for its `probe_result`.
@@ -623,6 +705,7 @@ impl Core {
             todos,
             probes: HashMap::new(),
             says: HashMap::new(),
+            mode_asks: HashMap::new(),
         }
     }
 
@@ -2458,6 +2541,8 @@ impl Core {
             // A new conversation in this tab (section 3, `chat_ready`): the
             // open task ends, and with it any approval it waits for.
             let left = std::mem::replace(&mut tab.chat, chat);
+            tab.mode = None;
+            tab.hidden = false;
             tab.last_assistant = None;
             tab.last_assistant_at = None;
             if let Some(task_id) = tab.open_task.clone() {
@@ -2479,6 +2564,7 @@ impl Core {
             self.flush_send(task_id);
         }
         self.evict_tabs();
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     /// Which chat the tab shows, as people read it.
@@ -2509,6 +2595,7 @@ impl Core {
         tab.site = site;
         tab.site_name = site_name;
         tab.title = title.filter(|t| !t.trim().is_empty());
+        self.shared.emit(EngineEvent::ChatsChanged {});
         let label = self.label_of(tab_id);
         let Some(task_id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone()) else {
             return;
@@ -2706,6 +2793,7 @@ impl Core {
         };
         tab.closed = true;
         tab.present = false;
+        tab.hidden = false;
         tab.lost_since = None;
         if let Some(task_id) = tab.open_task.clone() {
             self.end_task(
@@ -2714,6 +2802,7 @@ impl Core {
                 Some("The chat tab was closed.".into()),
             );
         }
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     /// Stops one running call of a connected server: it is cancelled, the
@@ -2802,7 +2891,11 @@ impl Core {
 
     /// What Galamay is doing for `t` now, in plain words.
     fn activity_of(&self, t: &Task) -> Activity {
-        let a = |kind, text: String| Activity { kind, text };
+        let a = |kind, text: String| Activity {
+            kind,
+            text,
+            why: None,
+        };
         if t.ended() {
             return a(
                 ActivityKind::Ended,
@@ -2823,7 +2916,7 @@ impl Core {
         } else {
             ""
         };
-        match t.phase {
+        let activity = match t.phase {
             Phase::Planning => a(ActivityKind::Planning, "Checking the AI's calls.".into()),
             Phase::Approving => {
                 a(ActivityKind::WaitingApproval, "Waiting for your approval.".into())
@@ -2866,7 +2959,8 @@ impl Core {
                 ),
             },
             Phase::Idle => a(ActivityKind::WaitingForAi, "Waiting for the AI's reply.".into()),
-        }
+        };
+        activity.with_tab_hidden(self.tabs.get(&t.tab).is_some_and(|tab| tab.hidden))
     }
 
     /// Tells both surfaces when what Galamay does for a task changed.
@@ -3045,9 +3139,14 @@ impl Core {
             "The extension disconnected before it answered the probe.",
         );
         self.expire_says(true);
+        self.expire_mode_asks(true);
+        // Nothing of a chat page is known any more; the sites the extension
+        // listed were for that session.
+        self.shared.set_sites(Vec::new());
         let now = self.now();
         for tab in self.tabs.values_mut() {
             tab.present = false;
+            tab.hidden = false;
             if tab.open_task.is_some() && tab.lost_since.is_none() {
                 tab.lost_since = Some(now);
             }
@@ -3064,6 +3163,7 @@ impl Core {
             connected: false,
             ext_version: None,
         });
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     fn handle(&mut self, msg: CoreMsg) {
@@ -3140,6 +3240,19 @@ impl Core {
                     self.set_chat_label(tab, site, name, Some(title));
                 }
             }
+            ExtensionMessage::ChatPage {
+                tab,
+                chat,
+                hidden,
+                mode,
+            } => self.on_chat_page(tab, &chat, hidden, mode),
+            ExtensionMessage::Sites { sites } => self.on_sites(sites),
+            ExtensionMessage::PageModeResult {
+                re: target,
+                ok,
+                mode,
+                error,
+            } => self.on_page_mode_result(&target, ok, mode, error),
             ExtensionMessage::ChatClosed { tab } => self.on_chat_closed(&re, tab),
             ExtensionMessage::UserMessage { tab, text } => self.on_user_message(&re, tab, text),
             ExtensionMessage::AssistantDone {
@@ -3412,51 +3525,36 @@ impl Core {
         }
     }
 
-    /// Types a message into a chat as the user's own, for the control
-    /// server. Nothing is sent when the chat is busy, not ready or typing
-    /// results.
-    fn start_say(
-        &mut self,
-        tab: TabId,
-        text: String,
-        reply: oneshot::Sender<Result<(), EngineError>>,
-    ) {
-        let refuse = |reply: oneshot::Sender<Result<(), EngineError>>, why: String| {
-            let _ = reply.send(Err(EngineError::Refused(why)));
-        };
+    /// Why a control client may not act on the chat of `tab` now: no
+    /// session, an unknown tab, a chat that is busy or not ready, or a task
+    /// that a message or a press would disturb. `nothing` finishes the
+    /// sentence ("nothing was sent"). A message into a chat where a task
+    /// works would reach the task as the user speaking: it would cancel
+    /// calls waiting for approval, end a command's wait or let a paused task
+    /// go on. A control client does none of that: it acts only while no task
+    /// is open, or the open one waits for the AI's next reply.
+    fn control_blocked(&self, tab: TabId, nothing: &str, what: &str) -> Option<EngineError> {
+        let refused = |why: String| Some(EngineError::Refused(why));
         if self.session.is_none() {
-            return refuse(
-                reply,
-                "The extension is not connected, so nothing was sent.".into(),
-            );
+            return refused(format!("The extension is not connected, so {nothing}."));
         }
         let Some(t) = self.tabs.get(&tab).filter(|t| t.present && !t.closed) else {
-            let _ = reply.send(Err(EngineError::UnknownTab(tab)));
-            return;
+            return Some(EngineError::UnknownTab(tab));
         };
         match t.state {
             AdapterState::Ready => {}
             AdapterState::Busy => {
-                return refuse(
-                    reply,
-                    "The chat is busy (chat_busy): the AI is still writing in this chat, so nothing was sent. Try again when it has finished.".into(),
-                );
+                return refused(format!(
+                    "The chat is busy (chat_busy): the AI is still writing in this chat, so {nothing}. Try again when it has finished."
+                ));
             }
             other => {
-                return refuse(
-                    reply,
-                    format!(
-                        "The chat is not ready ({}), so nothing was sent.",
-                        crate::control::snake(&other)
-                    ),
-                );
+                return refused(format!(
+                    "The chat is not ready ({}), so {nothing}.",
+                    crate::control::snake(&other)
+                ));
             }
         }
-        // A message into a chat where a task works would reach the task as
-        // the user speaking: it would cancel calls waiting for approval,
-        // end a command's wait or let a paused task go on. A control client
-        // does none of that: it sends only while no task is open, or the
-        // open one waits for the AI's next reply.
         let busy_task = t
             .open_task
             .as_ref()
@@ -3465,14 +3563,38 @@ impl Core {
         if let Some(task) = busy_task {
             let why = match (task.state, task.phase) {
                 (TaskState::Paused, _) => {
-                    "A task in this chat is paused; a message would let it go on, which only the user does.".to_owned()
+                    format!(
+                        "A task in this chat is paused; a {what} would disturb it, and only the user lets it go on."
+                    )
                 }
                 (_, Phase::Approving) => {
-                    "Calls in this chat wait for the user's approval; a message would cancel them.".to_owned()
+                    format!(
+                        "Calls in this chat wait for the user's approval; a {what} would disturb them."
+                    )
                 }
-                _ => "A task is working in this chat; a message would interrupt it.".to_owned(),
+                _ => format!("A task is working in this chat; a {what} would interrupt it."),
             };
-            return refuse(reply, format!("{why} Nothing was sent."));
+            let mut nothing = nothing.to_owned();
+            if let Some(first) = nothing.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            return refused(format!("{why} {nothing}."));
+        }
+        None
+    }
+
+    /// Types a message into a chat as the user's own, for the control
+    /// server. Nothing is sent when the chat is busy, not ready or typing
+    /// results.
+    fn start_say(
+        &mut self,
+        tab: TabId,
+        text: String,
+        reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+    ) {
+        if let Some(e) = self.control_blocked(tab, "nothing was sent", "message") {
+            let _ = reply.send(Err(e));
+            return;
         }
         let chars = text.chars().count();
         let sent = self.now();
@@ -3486,12 +3608,158 @@ impl Core {
                 );
                 self.says.insert(id, PendingSay { tab, sent, reply });
             }
-            None => refuse(
-                reply,
-                "Galamay could not queue the message for the extension, so nothing was sent."
-                    .into(),
-            ),
+            None => {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not queue the message for the extension, so nothing was sent."
+                        .into(),
+                )));
+            }
         }
+    }
+
+    /// Asks a chat's page to press the site's mode switch, for the control
+    /// server. Only a chat that is free for a control client (see
+    /// `control_blocked`); the page checks the rest.
+    fn start_page_mode(
+        &mut self,
+        tab: TabId,
+        mode: SiteMode,
+        any_chat: bool,
+        reply: oneshot::Sender<Result<SiteMode, EngineError>>,
+    ) {
+        if let Some(e) = self.control_blocked(tab, "the mode was not changed", "mode switch") {
+            let _ = reply.send(Err(e));
+            return;
+        }
+        let sent = self.now();
+        match self.send(EngineMessage::SetPageMode {
+            tab,
+            mode,
+            any_chat,
+        }) {
+            Some(id) => {
+                self.shared.note(
+                    "control",
+                    None,
+                    Some(tab),
+                    &format!(
+                        "a control client asked the chat of tab {tab} to switch to {}",
+                        mode.as_str()
+                    ),
+                );
+                self.mode_asks.insert(
+                    id,
+                    PendingMode {
+                        tab,
+                        mode,
+                        sent,
+                        reply,
+                    },
+                );
+            }
+            None => {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not queue the request for the extension, so the mode was not changed."
+                        .into(),
+                )));
+            }
+        }
+    }
+
+    fn on_page_mode_result(
+        &mut self,
+        target: &MessageId,
+        ok: bool,
+        mode: Option<SiteMode>,
+        error: Option<String>,
+    ) {
+        let Some(ask) = self.mode_asks.remove(target.as_str()) else {
+            return;
+        };
+        let tab = ask.tab;
+        // What the page reported is what the app shows from now on.
+        if let Some(m) = mode {
+            if let Some(t) = self.tabs.get_mut(&tab) {
+                if t.mode != Some(m) {
+                    t.mode = Some(m);
+                    self.shared.emit(EngineEvent::ChatsChanged {});
+                }
+            }
+        }
+        if ok && mode.is_none_or(|m| m == ask.mode) {
+            self.shared.note(
+                "control",
+                None,
+                Some(tab),
+                &format!("the chat of tab {tab} is in {} mode", ask.mode.as_str()),
+            );
+            let _ = ask.reply.send(Ok(ask.mode));
+            return;
+        }
+        let why = error.unwrap_or_else(|| {
+            format!(
+                "The page did not show {} mode after the switch was pressed.",
+                ask.mode.as_str()
+            )
+        });
+        self.shared.note(
+            "control",
+            None,
+            Some(tab),
+            &format!(
+                "the chat of tab {tab} did not switch to {}: {}",
+                ask.mode.as_str(),
+                quoted(&why, 120)
+            ),
+        );
+        let _ = ask.reply.send(Err(EngineError::Refused(format!(
+            "The mode was not changed: {why}"
+        ))));
+    }
+
+    /// Ends every mode request that waited too long, or all of them.
+    fn expire_mode_asks(&mut self, all: bool) {
+        let now = self.now();
+        let due: Vec<String> = self
+            .mode_asks
+            .iter()
+            .filter(|(_, m)| all || now.saturating_sub(m.sent) >= DELIVERY_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            if let Some(m) = self.mode_asks.remove(&id) {
+                let _ = m.reply.send(Err(EngineError::NoAnswer(
+                    "The extension did not answer, so it is not known whether the mode changed. Look at the chat page."
+                        .into(),
+                )));
+            }
+        }
+    }
+
+    fn on_chat_page(&mut self, tab_id: TabId, chat: &str, hidden: bool, mode: Option<SiteMode>) {
+        let Some(tab) = self
+            .tabs
+            .get_mut(&tab_id)
+            .filter(|t| t.chat == chat && !t.closed)
+        else {
+            return;
+        };
+        if tab.hidden == hidden && tab.mode == mode {
+            return;
+        }
+        tab.hidden = hidden;
+        tab.mode = mode;
+        self.shared.emit(EngineEvent::ChatsChanged {});
+    }
+
+    fn on_sites(&mut self, sites: Vec<galamay_protocol::wire::SiteEntry>) {
+        let mut seen = std::collections::HashSet::new();
+        let sites: Vec<_> = sites
+            .into_iter()
+            .filter(|s| seen.insert(s.id.clone()))
+            .collect();
+        self.shared.set_sites(sites);
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     fn say_answered(&mut self, say: PendingSay, ok: bool, error: Option<String>) {
@@ -3503,10 +3771,25 @@ impl Core {
                 Some(tab),
                 &format!("the message a control client sent to tab {tab} was typed and sent"),
             );
-            let _ = say.reply.send(Ok(()));
+            let _ = say.reply.send(Ok(SayOutcome::Sent));
             return;
         }
         let error = error.unwrap_or_else(|| "no reason given".to_owned());
+        if error == TAKEN_TAB_HIDDEN {
+            // The page took the message and cannot show it while its tab is
+            // in the background. It is in the chat, and goes out once: the
+            // page does not type it again, and neither does anyone else.
+            self.shared.note(
+                "control",
+                None,
+                Some(tab),
+                &format!(
+                    "the message a control client sent to tab {tab} is in the chat; the tab is in the background, so the page shows it later"
+                ),
+            );
+            let _ = say.reply.send(Ok(SayOutcome::TabHidden));
+            return;
+        }
         self.shared.note(
             "control",
             None,
@@ -3617,6 +3900,8 @@ impl Core {
                         title: t.title.clone(),
                         state: t.state,
                         present: t.present,
+                        hidden: t.hidden,
+                        mode: t.mode,
                         task: t.open_task.clone(),
                         last_user: t.last_user_message.clone().zip(t.last_user_at).map(
                             |(text, at)| (text.chars().take(MAX_CHAT_READ_CHARS).collect(), at),
@@ -3628,6 +3913,12 @@ impl Core {
                 let _ = reply.send(v);
             }
             Api::Say { tab, text, reply } => self.start_say(tab, text, reply),
+            Api::SetPageMode {
+                tab,
+                mode,
+                any_chat,
+                reply,
+            } => self.start_page_mode(tab, mode, any_chat, reply),
             Api::LiveTasks { reply } => {
                 let mut v: Vec<LiveTask> = self
                     .tasks
@@ -3818,6 +4109,7 @@ impl Core {
             self.send_failed(&id, "no delivery answer within 30 seconds");
         }
         self.expire_says(false);
+        self.expire_mode_asks(false);
     }
 }
 

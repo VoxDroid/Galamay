@@ -1,0 +1,9 @@
+{
+  "v": 3,
+  "type": "task_state",
+  "id": "e9",
+  "tab": 1742,
+  "task": "t1",
+  "state": "running",
+  "activity": { "kind": "waiting_for_ai", "text": "Waiting for the AI's reply.", "why": "tab_hidden" }
+}

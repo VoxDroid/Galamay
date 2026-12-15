@@ -22,6 +22,7 @@ pub mod error;
 pub mod model;
 mod notify;
 mod shell;
+pub mod sites;
 pub mod store;
 pub mod validate;
 

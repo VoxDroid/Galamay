@@ -10,6 +10,7 @@ import type {
   ControlStatus,
   McpConfig,
   ProbeReport,
+  SitesView,
   SafetySettings,
   ServerStatus,
   OutputPage,
@@ -100,6 +101,10 @@ export interface Backend {
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
   probeChat(tab: number): Promise<ProbeReport | null>;
+  /** The sites the extension supports and the chat tabs it reported. */
+  sitesOverview(): Promise<SitesView>;
+  /** Opens a new chat of a site in the default browser. Only the site's id is sent: the address is looked up and checked on the other side. */
+  openSite(site: string): Promise<void>;
 }
 
 const CODES: readonly ErrorCode[] = ['invalid', 'engine_down', 'changed', 'busy', 'refused', 'failed'];
@@ -197,4 +202,6 @@ export const tauriBackend: Backend = {
   setSafetySettings: (settings) => call('set_safety_settings', { settings }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
   probeChat: (tab) => call('probe_chat', { tab }),
+  sitesOverview: () => call('sites_overview'),
+  openSite: (site) => call('open_site', { site }),
 };

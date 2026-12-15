@@ -15,7 +15,10 @@ import { CONTENT_PORT, NOT_IN_USE, SWITCHED_OFF, notTyped, parseBgToContent, typ
 import { StatusChip } from './chip.ts';
 import { TITLE_LOOK_MS, TitleWatch } from './title.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
-import { REPLY_MAX_CHARS, type AdapterState } from '../shared/protocol.ts';
+import { REPLY_MAX_CHARS, type AdapterState, type SiteMode } from '../shared/protocol.ts';
+
+/** How often the page looks at whether its tab is in the background and at the site's mode (a change of the tab's visibility is looked at at once). */
+const PAGE_LOOK_MS = 2000;
 import { ATTACH_WORDS } from '../background/attachments.ts';
 import { pageTitle } from '../shared/client.ts';
 import { Holds } from './hold.ts';
@@ -203,6 +206,17 @@ function run(spec: ProviderSpec): void {
     if (title !== null) post({ k: 'title', title });
   }, TITLE_LOOK_MS);
 
+  // Whether the tab is in the background, and the site's mode, told to the background when either changes.
+  let pageSent: { hidden: boolean; mode: SiteMode | null } | null = null;
+  function lookPage(): void {
+    const now = { hidden: adapter.isHidden(), mode: adapter.pageMode() };
+    if (pageSent !== null && pageSent.hidden === now.hidden && pageSent.mode === now.mode) return;
+    pageSent = now;
+    post({ k: 'page', hidden: now.hidden, mode: now.mode });
+  }
+  setInterval(lookPage, PAGE_LOOK_MS);
+  document.addEventListener('visibilitychange', lookPage);
+
   function onMessage(raw: unknown): void {
     const m: BgToContent | null = parseBgToContent(raw);
     if (m === null) return;
@@ -328,6 +342,15 @@ function run(spec: ProviderSpec): void {
       case 'probe':
         runProbe(m.rid, m.trace === true);
         break;
+      case 'set_mode': {
+        // The site's own mode switch, and nothing else; the page's mode is read again after it.
+        const { rid } = m;
+        void adapter.setMode(m.mode, m.anyChat).then((result) => {
+          post({ k: 'mode_result', rid, result, mode: adapter.pageMode() });
+          lookPage();
+        });
+        break;
+      }
       case 'say': {
         // The app's message as the user: never held, never a result, no record of a send of Galamay's.
         const { rid } = m;

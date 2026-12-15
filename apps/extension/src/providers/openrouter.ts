@@ -35,6 +35,7 @@ export const openRouterProvider: ProviderSpec = {
   matches: ['https://openrouter.ai/*'],
   origins: ['https://openrouter.ai'],
   paths: '^/chat/?$',
+  newChatUrl: 'https://openrouter.ai/chat',
   chatIdPattern: '^/chat/?\\?(?:[^#]*&)?room=(orc-\\d+-[A-Za-z0-9]+)(?:[&#]|$)',
   // 2026-12-15, seen live: the page's own name was told as the title of a chat.
   noTitle: ['AI Chat Playground - Compare AI Models Side by Side'],
