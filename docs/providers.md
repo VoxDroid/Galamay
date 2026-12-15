@@ -119,6 +119,7 @@ the current page before relying on this.
 | Inline code | `span.inline-code`, read in backticks; the reply has no `code` element | Recorded |
 | Icon words | Icon names (edit, more_vert, thumb_up, thumb_down) are text in the turn; buttons, `mat-icon` and icon spans are left out | Recorded |
 | Drive dialog after the first run | `mat-dialog-container`: reported as needing the user, never clicked | Recorded |
+| Status chip | Set 68 px from the top of the window (`chipTop`), because the page's own header, with its token counter, sits under the usual place | Seen live (2026-12-15) |
 | Paid-tier gate (`ms-payment-gate-view`) | Not used as a message-limit state | **Unconfirmed**: present but hidden in the page, never seen active |
 | Signed out, bot check | Not mapped | **Unconfirmed**: an unknown account index redirects to a signed-in account, and no one signed out to look |
 
@@ -414,7 +415,7 @@ privacy policy.
 | Chat id | The page makes it and puts `/chat/<uuid>` in the address about 40 ms after the send | Recorded |
 | Composer | `#chat-input-form textarea#chat-input`; Galamay sets its value | Recorded: setting the value works, 12,000 characters included; a paste of 12,000 characters becomes an attachment, so a paste is never used |
 | Send and stop | Enter sends. The submit button reads "Send message" with text; while a reply is written "Cancel message" takes its place (it reads "Loading conversation..." for the first 250 ms or so) | Recorded |
-| Message list | `#chat-scroll-container > div[role="log"]`, there before the first message with a welcome block in it; only rows with `data-message-id` are messages | Recorded (round 3) |
+| Message list | `#chat-scroll-container div[role="log"]`, there before the first message with a welcome block in it; only rows with `data-message-id` are messages. 2026-12-15: seen in a saved page, the log sits one level deeper | Recorded (round 3); the deeper place seen in a saved page |
 | User text | The message's `.prose`; line breaks are `<br>` with no line break character | Recorded (P4) |
 | Reply | The `[role="article"][aria-label="Assistant message"]`; hidden headings ("Assistant reply") and buttons are not read. Its row comes only with the first words, about 4 s after the send | Recorded |
 | End of a reply | No marker of its own: Cancel is gone and the text has not changed for 0.3 s | Recorded timings (P1 to P4) |

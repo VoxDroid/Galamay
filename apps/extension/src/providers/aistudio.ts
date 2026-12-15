@@ -57,6 +57,8 @@ export const aiStudioProvider: ProviderSpec = {
   chatIdPattern: '^/(?:u/\\d+/)?prompts/(?!new_chat)([A-Za-z0-9_-]{10,})(?:[/?#]|$)',
   // Unverified: the name these pages put after the conversation's title.
   titleNames: ['Google AI Studio'],
+  // The page's own header, with its token counter, sits under the chip's usual place.
+  chipTop: 68,
   composer: {
     selector: 'ms-prompt-box textarea[formcontrolname="promptText"]',
     kind: 'textarea',

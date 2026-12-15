@@ -403,6 +403,9 @@ selectors, a spec can say:
   (`ownTextMatch`).
 - **Where Galamay works** (`paths`): elsewhere on the site it reads nothing
   and sends nothing.
+- **Where the status chip sits** (`chipTop`): CSS pixels from the top of
+  the window, for a site whose own header would sit under the chip's usual
+  place (a number from 0 to 400). Absent: the usual place.
 - **Collapsing Galamay's text** (`fold`): the element of a user message
   that holds its text (`body`), and, where the site draws each line or
   paragraph in an element of its own, those elements (`lines`), so that the

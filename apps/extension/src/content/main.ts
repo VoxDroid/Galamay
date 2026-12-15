@@ -13,6 +13,7 @@ import { ChatAdapter } from './adapter.ts';
 import { Engagement } from './engage.ts';
 import { CONTENT_PORT, NOT_IN_USE, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
 import { StatusChip } from './chip.ts';
+import { TITLE_LOOK_MS, TitleWatch } from './title.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
 import { ATTACH_WORDS } from '../background/attachments.ts';
@@ -56,7 +57,9 @@ function run(spec: ProviderSpec): void {
   /** At most one held send per task: a newer one takes its place. */
   const holds = new Holds();
   const markUrls = { x1: chrome.runtime.getURL(CHIP_MARK_PATHS.x1), x2: chrome.runtime.getURL(CHIP_MARK_PATHS.x2) };
-  const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls });
+  const titleNames = [spec.name, ...(spec.titleNames ?? [])];
+  const titles = new TitleWatch();
+  const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls, top: spec.chipTop });
   /**
    * What the page reported before the background said whether Galamay is
    * used here (its `init`): passed on if it is, dropped if not. Nothing the
@@ -106,6 +109,8 @@ function run(spec: ProviderSpec): void {
     onChatChanged: (previous, next, carried) => {
       post({ k: 'state', ...adapter.conv(), state: adapter.state(), problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
+      // The title on the page is the new chat's: told again once it holds.
+      titles.reset();
       engage.chatChanged(previous, next, carried);
     },
     onUserMessage: (text, turn) => report({ k: 'user_message', ...adapter.conv(), text, turn }),
@@ -150,26 +155,19 @@ function run(spec: ProviderSpec): void {
   }
 
   // The conversation's title, from the page's own title without the site's name; told once it has
-  // held still for 1.5 s. The background passes it on only for a chat Galamay is used in.
-  const titleNames = [spec.name, ...(spec.titleNames ?? [])];
-  let lastTitle: string | null = null;
-  let titleTimer: ReturnType<typeof setTimeout> | undefined;
+  // held still for 1.5 s (src/content/title.ts). The background passes it on only for a chat Galamay is used in.
   setInterval(() => {
-    const now = titleFrom(document.title, titleNames);
-    if (now === lastTitle) return;
-    clearTimeout(titleTimer);
-    titleTimer = setTimeout(() => {
-      if (titleFrom(document.title, titleNames) !== now) return;
-      lastTitle = now;
-      post({ k: 'title', title: now });
-    }, 1500);
-  }, 1000);
+    const title = titles.look(titleFrom(document.title, titleNames), Date.now());
+    if (title !== null) post({ k: 'title', title });
+  }, TITLE_LOOK_MS);
 
   function onMessage(raw: unknown): void {
     const m: BgToContent | null = parseBgToContent(raw);
     if (m === null) return;
     switch (m.k) {
       case 'init': {
+        // The background starts every page as new: the title now shown is told again once it holds.
+        titles.reset();
         // Off first, so nothing restored is awaited in a chat Galamay is not used in; on last, once restored.
         adapter.setCollapse(m.collapse);
         engage.configure(m.mode, m.chosen);

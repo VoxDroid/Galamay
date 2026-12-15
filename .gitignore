@@ -12,3 +12,6 @@ Thumbs.db
 /test-results/
 /playwright-report/
 *.blend1
+
+# Saved pages of the chat sites, kept on this computer only: they hold account details
+/reference/

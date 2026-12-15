@@ -42,7 +42,7 @@ import { specRegExp, type Insertion, type ProviderSpec } from '../providers/spec
 import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
 import type { MarkUrls } from './mark.ts';
-import { orderedChecks, type PageReading } from '../shared/probe.ts';
+import { orderedChecks, PROBE_MESSAGES_MIN_CHARS, type PageReading } from '../shared/probe.ts';
 import {
   InstructionGate,
   composeWithInstructions,
@@ -606,7 +606,8 @@ export class ChatAdapter {
       checks,
       busy: this.generating(),
       composerChars,
-      hasMessages: this.all(spec.messageList).some((el) => el.childElementCount > 0 || el.textContent.trim() !== ''),
+      // Long text only: an empty chat may hold a greeting or suggestions in the list.
+      hasMessages: this.all(spec.messageList).some((el) => el.textContent.replace(/\s+/g, ' ').trim().length > PROBE_MESSAGES_MIN_CHARS),
     };
   }
 

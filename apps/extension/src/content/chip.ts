@@ -44,6 +44,14 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   'not in use': { palette: 'waiting', glyph: 'waiting' },
 };
 
+/** The largest distance from the top of the window the chip may be given, in CSS pixels. */
+export const CHIP_TOP_MAX = 400;
+
+/** A chip's distance from the top as the chip takes it: a finite number from 0 to `CHIP_TOP_MAX`, else null (the usual place). */
+export function chipTopFrom(x: unknown): number | null {
+  return typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= CHIP_TOP_MAX ? x : null;
+}
+
 /** How many times per window the chip puts itself back after the page removed it. */
 const REATTACH_LIMIT = 20;
 const REATTACH_WINDOW_MS = 10_000;
@@ -53,12 +61,15 @@ export interface ChipOptions {
   fontUrl?: string | undefined;
   /** The extension URLs of the Galamay mark at the chip's start; none in tests. */
   markUrls?: MarkUrls | undefined;
+  /** CSS pixels from the top of the window, for a site whose own header would sit under the chip; none (or a value out of range): the usual place. */
+  top?: number | undefined;
 }
 
 export class StatusChip {
   private readonly win: Window & typeof globalThis;
   private readonly fontUrl: string | undefined;
   private readonly markUrls: MarkUrls | undefined;
+  private readonly top: number | null;
   private host: HTMLElement | null = null;
   private chip: HTMLElement | null = null;
   private label: HTMLElement | null = null;
@@ -78,6 +89,7 @@ export class StatusChip {
     this.win = win;
     this.fontUrl = options.fontUrl;
     this.markUrls = options.markUrls;
+    this.top = chipTopFrom(options.top);
   }
 
   /** Shows `word`. Returns false, and changes nothing, for anything that is not a chip word. */
@@ -174,6 +186,8 @@ export class StatusChip {
       const chip = doc.createElement('span');
       chip.className = 'chip';
       chip.setAttribute('role', 'status');
+      // Through the style object, which a page's style policy does not block; chip.css reads it for `top`.
+      if (this.top !== null) chip.style.setProperty('--gm-chip-top', `${String(this.top)}px`);
       const svg = doc.createElementNS(SVG_NS, 'svg');
       svg.setAttribute('class', 'glyph');
       svg.setAttribute('width', '16');

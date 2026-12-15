@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatAdapter } from '../../src/content/adapter.ts';
 import { ProbeRouter } from '../../src/background/probes.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
-import { capCount, answerFrom, orderedChecks, probeOk, unreachableAnswer, PROBE_TIMEOUT_MS, UNKNOWN_PROVIDER } from '../../src/shared/probe.ts';
+import { capCount, answerFrom, orderedChecks, probeOk, unreachableAnswer, PROBE_MESSAGES_MIN_CHARS, PROBE_TIMEOUT_MS, UNKNOWN_PROVIDER } from '../../src/shared/probe.ts';
 import { PROBE_CHECK_NAMES, PROBE_COMPOSER_CHARS_MAX, PROBE_FOUND_MAX, PROVIDER_ID_PATTERN, type ProbeCheck, type ProbeCheckName } from '../../src/shared/protocol.ts';
 import { parseBgToContent, parseContentMessage, parsePanelMessage } from '../../src/shared/internal.ts';
 import { parseEngineMessage, validateExtensionMessage } from '../../src/shared/validate.ts';
@@ -171,11 +171,44 @@ describe('ChatAdapter.probe', () => {
   it('messages shown that the adapter does not recognise: not ok', () => {
     const odd = document.createElement('div');
     odd.className = 'new-design-turn';
-    odd.textContent = 'a turn in a layout the adapter has never seen';
+    odd.textContent = 'a turn in a layout the adapter has never seen '.repeat(20);
     document.querySelector('#messages')?.append(odd);
     const a = answerFrom(new ChatAdapter(mockProvider, window).probe());
     expect(a.ok).toBe(false);
     expect(a.checks.filter((c) => c.name === 'user_message' || c.name === 'assistant_message').map((c) => c.found)).toEqual([0, 0]);
+  });
+
+  it('a short greeting in the list and no messages (an empty chat): ok', () => {
+    const greeting = document.createElement('div');
+    greeting.textContent = 'Hello. How can I help you today?';
+    document.querySelector('#messages')?.append(greeting);
+    const r = new ChatAdapter(mockProvider, window).probe();
+    expect(r.hasMessages).toBe(false);
+    expect(answerFrom(r).ok).toBe(true);
+  });
+
+  it('text over 600 characters in the list and no user or assistant message found: not ok', () => {
+    const odd = document.createElement('div');
+    odd.textContent = 'x'.repeat(PROBE_MESSAGES_MIN_CHARS + 1);
+    document.querySelector('#messages')?.append(odd);
+    const r = new ChatAdapter(mockProvider, window).probe();
+    expect(r.hasMessages).toBe(true);
+    expect(answerFrom(r).ok).toBe(false);
+  });
+
+  it('counts the text with white space runs as one space, trimmed', () => {
+    const many = document.createElement('div');
+    // 700 characters, but only 300 once each run of white space is one space.
+    many.textContent = `   ${'ab \n\n\t  '.repeat(100)}`;
+    expect(many.textContent.length).toBeGreaterThan(PROBE_MESSAGES_MIN_CHARS);
+    document.querySelector('#messages')?.append(many);
+    expect(new ChatAdapter(mockProvider, window).probe().hasMessages).toBe(false);
+    const edge = document.createElement('div');
+    edge.textContent = ` ${'y'.repeat(PROBE_MESSAGES_MIN_CHARS)} `;
+    document.querySelector('#messages')?.replaceChildren(edge);
+    expect(new ChatAdapter(mockProvider, window).probe().hasMessages).toBe(false);
+    edge.textContent = 'y'.repeat(PROBE_MESSAGES_MIN_CHARS + 1);
+    expect(new ChatAdapter(mockProvider, window).probe().hasMessages).toBe(true);
   });
 
   it('a message box found twice: not ok', () => {

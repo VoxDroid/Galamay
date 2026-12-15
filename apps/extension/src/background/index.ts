@@ -38,6 +38,7 @@ import {
 import { pageActivity, type Activity } from '../shared/activity.ts';
 import { UNKNOWN_PROVIDER } from '../shared/probe.ts';
 import { ProbeRouter } from './probes.ts';
+import { Announcer } from './announce.ts';
 import { REPLY_MAX_CHARS, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
 import {
@@ -182,8 +183,13 @@ let modeNote: string | null = null;
 const contentPorts = new Map<number, chrome.runtime.Port>();
 const panelPorts = new Set<chrome.runtime.Port>();
 const closeTimers = new Map<number, ReturnType<typeof setTimeout>>();
-/** tab -> [session generation, state, chat] last announced to the engine. */
-const announced = new Map<number, [number, string, string]>();
+/** What the engine was told of each tab: its chat, state and title (see announce.ts). */
+const announcer = new Announcer({
+  generation: () => link.sessionGeneration,
+  send: (msg) => link.send(msg),
+  active: (tab) => activeIn(tab),
+  providerName: (provider) => PROVIDERS.find((p) => p.id === provider)?.name,
+});
 /** Send key -> engine requests waiting for its `delivery` (with the link session they came on). */
 const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
 /** tab -> chip word last sent to it. */
@@ -536,8 +542,8 @@ const link = new LinkClient(
       state.pathStyle = w.pathStyle;
       startSession();
       // A new session: the engine knows nothing about our tabs yet.
-      announced.clear();
-      for (const t of Object.values(state.tabs)) if (t.live) announce(t);
+      announcer.clear();
+      for (const t of Object.values(state.tabs)) if (t.live) announcer.announce(t);
       changed();
     },
     message: (m) => void ready.then(() => onEngine(m)),
@@ -623,14 +629,7 @@ function onSynced(named: number): void {
 }
 
 function announce(t: TabRecord): void {
-  const gen = link.sessionGeneration;
-  const prev = announced.get(t.tab);
-  if (prev && prev[0] === gen && prev[1] === t.state && prev[2] === t.chat) return;
-  const name = PROVIDERS.find((p) => p.id === t.provider)?.name;
-  const extra = { ...(name !== undefined ? { provider_name: name.slice(0, 64) } : {}), ...(t.title !== undefined && activeIn(t.tab) ? { title: t.title } : {}) };
-  if (link.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state, ...extra }) !== null) {
-    announced.set(t.tab, [gen, t.state, t.chat]);
-  }
+  announcer.announce(t);
 }
 
 function toTab(tab: number, msg: BgToContent): boolean {
@@ -1020,7 +1019,7 @@ function chatClosed(tab: number): void {
   const t = state.tabs[String(tab)];
   if (!t) return;
   t.live = false;
-  announced.delete(tab);
+  announcer.forget(tab);
   link.send({ type: 'chat_closed', tab }, true);
   changed();
 }
@@ -1039,6 +1038,8 @@ function follow(t: TabRecord, c: Conv): string {
   t.session = c.session;
   t.chat = chat;
   if (changedChat) {
+    // The title read was the old conversation's; the page tells the new one's once it holds.
+    delete t.title;
     // The page opened another conversation: it learns the turns already used there.
     const used = state.turns[chat];
     if (used !== undefined) toTab(t.tab, { k: 'turns', turns: { [chatKey(c)]: used } });
@@ -1212,10 +1213,9 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       recordDelivered(t, m.chatId, m.hash);
       break;
     case 'title':
-      if (t.title === m.title) break;
       t.title = m.title;
-      // Never for a chat Galamay is not used in.
-      if (activeIn(tab) && t.live) link.send({ type: 'chat_title', tab, chat: t.chat, title: m.title });
+      // Told only for a chat Galamay is used in, and only if it is not what the app has (see announce.ts).
+      if (t.live) announce(t);
       break;
     case 'instructions_again':
       // Kept with the tab so a reload before the next message does not bring the old record back.
@@ -1223,6 +1223,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       break;
     case 'in_use':
       t.inUse = m.on;
+      // A title read before the chat was in use is told now.
+      if (t.live) announce(t);
       if (m.remember && m.chatId !== null && setChosen(state, t.provider, m.chatId, m.on)) {
         // Every page of the site learns it: another tab showing the same chat follows.
         const ids = state.chosen[t.provider] ?? [];
@@ -1418,6 +1420,8 @@ function applySettings(): void {
     const t = state.tabs[String(tab)];
     if (t) toTab(tab, { k: 'mode', mode: modeOn(state.settings, t.provider) });
   }
+  // A chat may be in use now that was not (or the other way): its title is told when it is.
+  for (const t of Object.values(state.tabs)) if (t.live) announce(t);
   changed();
 }
 

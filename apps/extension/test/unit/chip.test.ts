@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHIP_LOOK, StatusChip, chipStyles, isChipWord } from '../../src/content/chip.ts';
+import { CHIP_LOOK, CHIP_TOP_MAX, StatusChip, chipStyles, chipTopFrom, isChipWord } from '../../src/content/chip.ts';
 import { CHIP_WORDS, parseBgToContent } from '../../src/shared/internal.ts';
 import { CHIP_FONT_FAMILY, CHIP_FONT_PATH } from '../../src/shared/assets.ts';
 import { CHIP_GLYPHS } from '../../src/generated/chip-glyphs.ts';
@@ -65,6 +65,37 @@ describe('status chip', () => {
     expect(mark?.getAttribute('srcset')).toBe('chrome-extension://x/icons/galamay-16.png 1x, chrome-extension://x/icons/galamay-32.png 2x');
     expect(roots[0]?.querySelector('.chip')?.textContent).toBe('idle');
     expect(document.querySelectorAll('img')).toHaveLength(0);
+    chip.dispose();
+  });
+
+  it('sits where the site asks: a top of 68 is the chip\'s own top; with none, nothing is set', () => {
+    const roots = captureRoots();
+    const chip = new StatusChip(window, { top: 68 });
+    chip.show('idle');
+    const el = roots[0]?.querySelector<HTMLElement>('.chip');
+    expect(el?.style.getPropertyValue('--gm-chip-top')).toBe('68px');
+    expect(chipStyles()).toContain('top: var(--gm-chip-top, var(--gm-space-4));');
+    chip.dispose();
+    document.documentElement.replaceChildren(document.createElement('head'), document.createElement('body'));
+    for (const options of [{}, { top: undefined }]) {
+      const plain = new StatusChip(window, options);
+      plain.show('idle');
+      const last = roots[roots.length - 1]?.querySelector<HTMLElement>('.chip');
+      expect(last?.getAttribute('style')).toBeNull();
+      expect(last?.style.getPropertyValue('--gm-chip-top')).toBe('');
+      plain.dispose();
+    }
+  });
+
+  it('takes only a finite top from 0 to 400, else the usual place', () => {
+    expect(chipTopFrom(0)).toBe(0);
+    expect(chipTopFrom(68)).toBe(68);
+    expect(chipTopFrom(CHIP_TOP_MAX)).toBe(400);
+    for (const bad of [-1, 401, Number.NaN, Number.POSITIVE_INFINITY, '68', null, undefined, {}]) expect(chipTopFrom(bad)).toBeNull();
+    const roots = captureRoots();
+    const chip = new StatusChip(window, { top: 9000 });
+    chip.show('idle');
+    expect(roots[0]?.querySelector<HTMLElement>('.chip')?.getAttribute('style')).toBeNull();
     chip.dispose();
   });
 

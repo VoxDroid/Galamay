@@ -1,0 +1,79 @@
+/**
+ * What the app is told about each chat tab: `chat_ready` when the tab, its
+ * state or its conversation is new to the app, and the conversation's title
+ * as `chat_ready.title` or `chat_title`. The title goes out only while
+ * Galamay is used in the chat, and the app has it, for the chat's current
+ * `chat` value, whenever the tab is live and in use: a title read before the
+ * chat was in use, or before the chat had its `chat` value, is told when it
+ * is (call `announce` again at that moment).
+ */
+import type { Outgoing } from '../shared/protocol.ts';
+import type { TabRecord } from './state.ts';
+
+/** What of a tab record the announcements read. */
+export type AnnouncedTab = Pick<TabRecord, 'tab' | 'provider' | 'state' | 'chat' | 'title'>;
+
+export interface AnnounceDeps {
+  /** The link's session generation: a new session knows nothing of what was told before. */
+  generation(): number;
+  /** Sends a message; the id it was sent with, or null when it could not be sent. */
+  send(msg: Outgoing): string | null;
+  /** Whether Galamay is used in the chat the tab shows now. */
+  active(tab: number): boolean;
+  /** The site's name as the extension shows it. */
+  providerName(provider: string): string | undefined;
+}
+
+export class Announcer {
+  /** tab -> [session generation, state, chat] last announced to the app. */
+  private readonly announced = new Map<number, [number, string, string]>();
+  /** tab -> the title the app has for the chat, with the session and chat it was told for. */
+  private readonly told = new Map<number, { gen: number; chat: string; title: string }>();
+
+  constructor(private readonly deps: AnnounceDeps) {}
+
+  /**
+   * Makes sure the app has the tab's chat, state and, while Galamay is used
+   * in the chat, its title. Cheap to call again: it sends only what the app
+   * does not have yet. For a live tab only.
+   */
+  announce(t: AnnouncedTab): void {
+    const gen = this.deps.generation();
+    const prev = this.announced.get(t.tab);
+    if (prev && prev[0] === gen && prev[1] === t.state && prev[2] === t.chat) {
+      this.title(t, gen);
+      return;
+    }
+    const name = this.deps.providerName(t.provider);
+    const title = t.title !== undefined && this.deps.active(t.tab) ? t.title : undefined;
+    const extra = { ...(name !== undefined ? { provider_name: name.slice(0, 64) } : {}), ...(title !== undefined ? { title } : {}) };
+    if (this.deps.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state, ...extra }) !== null) {
+      this.announced.set(t.tab, [gen, t.state, t.chat]);
+      this.told.set(t.tab, { gen, chat: t.chat, title: title ?? '' });
+    }
+  }
+
+  /** The app has the title the tab's chat has now? Tells it when it does not, and only for a chat in use. */
+  private title(t: AnnouncedTab, gen: number): void {
+    if (!this.deps.active(t.tab)) return;
+    const title = t.title ?? '';
+    const was = this.told.get(t.tab);
+    const had = was !== undefined && was.gen === gen && was.chat === t.chat ? was.title : '';
+    if (title === had) return;
+    if (this.deps.send({ type: 'chat_title', tab: t.tab, chat: t.chat, title }) !== null) {
+      this.told.set(t.tab, { gen, chat: t.chat, title });
+    }
+  }
+
+  /** The tab's page is gone: the app is told it closed, and knows nothing more of it. */
+  forget(tab: number): void {
+    this.announced.delete(tab);
+    this.told.delete(tab);
+  }
+
+  /** A new session: the app knows nothing of any tab. */
+  clear(): void {
+    this.announced.clear();
+    this.told.clear();
+  }
+}

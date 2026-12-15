@@ -19,6 +19,14 @@ export const PROBE_TIMEOUT_MS = 3000;
 /** How long after it starts a page probes itself, once. */
 export const PROBE_SELF_DELAY_MS = 3000;
 
+/**
+ * How many characters a message list must hold, white space runs counted as
+ * one space, before the page counts as showing a conversation. A greeting or
+ * a few suggestions on an empty chat is short; a conversation Galamay is
+ * used in holds its instructions and is far longer.
+ */
+export const PROBE_MESSAGES_MIN_CHARS = 600;
+
 /** The provider id sent when the tab is not known at all. */
 export const UNKNOWN_PROVIDER = 'unknown';
 
@@ -33,7 +41,7 @@ export interface PageReading {
   checks: ProbeCheck[];
   busy: boolean;
   composerChars: number;
-  /** The page's message list holds something (a conversation is shown). */
+  /** The page's message list holds a conversation: some list's text, white space collapsed, is longer than `PROBE_MESSAGES_MIN_CHARS`. A short greeting does not count. */
   hasMessages: boolean;
 }
 
@@ -55,8 +63,9 @@ function found(checks: readonly ProbeCheck[], name: ProbeCheckName): number {
  * - the message box is found exactly once; and
  * - the send button or the stop button is found, or the message box is empty
  *   (many sites show the send button only while the box holds text); and
- * - when the page shows any messages at all, a user message or an assistant
- *   message is found.
+ * - when the page shows a conversation (a message list with more than
+ *   `PROBE_MESSAGES_MIN_CHARS` characters of text; a short greeting on an empty
+ *   chat does not count), a user message or an assistant message is found.
  */
 export function probeOk(r: { checks: readonly ProbeCheck[]; composerChars: number; hasMessages: boolean }): boolean {
   if (found(r.checks, 'composer') !== 1) return false;

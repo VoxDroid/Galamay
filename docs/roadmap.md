@@ -31,13 +31,17 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Deep test of each site's adapter through the control server, one site at a time, starting with Gemini: new chat, existing chat, long reply, stop, edit, attach, results, a busy chat, a paused task | next |
+| Deep test of each site's adapter through the control server, one site at a time: new chat, existing chat, long reply, stop, edit, attach, results, a busy chat, a paused task. Gemini and AI Studio done on 2026-12-15 for a new chat, several steps, long results, masked secrets, an exact copy, the edit guard and five calls at once; stop, attach, a busy chat and a paused task are still to do there | now |
+| Gemini's agent design (another message box and other message elements, with its own Allow card): an adapter for it, and a notice when the site itself asks the user to allow something. Galamay never answers that card | next |
+| ChatGPT: a saved page holds two message boxes; a look at the live page | next |
+| A table in a reply is read with its cells apart | next |
+| The status chip's place checked on each site (moved below the header on AI Studio) | next |
 | A command, a background server, stop and time limit | next |
 | Blender through a tool server: a render and an image result | next |
 | Attachments on each supported site | next |
 | Chat title trimming on Claude, Mistral and AI Studio | next |
 | Two chats on two sites at once | next |
-| Gemini and AI Studio: results sent in a brand-new chat (the fix presses send again; the cause was not reproduced) | next |
+| Gemini and AI Studio: results sent in a brand-new chat | done |
 | Grok: the first message folds into the chip | next |
 | Stop one call and Continue, on a real long call | next |
 | Roblox Studio as a tool server | next |
@@ -133,7 +137,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Firefox build | next |
 | Site-change detection and a health check | done |
-| The site check confirmed on each real site (an empty chat with a greeting may warn wrongly) | next |
+| The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Reliable work in a background tab | next |
 | Qwen, Z.ai, Perplexity | later |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |

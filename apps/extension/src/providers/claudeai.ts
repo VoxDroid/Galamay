@@ -23,6 +23,8 @@
  * - The weekly-usage banner above the composer does not block it and is not
  *   treated as a limit; what the page shows at 100% is unconfirmed.
  * - Signed-out and bot-check pages were not recorded (unconfirmed).
+ * - 2026-12-15: seen in a saved page, the new chat link carries the label
+ *   "New chat", so it is found by that label as well as by its address.
  */
 import type { ProviderSpec } from './spec.ts';
 
@@ -73,7 +75,7 @@ export const claudeAiProvider: ProviderSpec = {
     code: 'pre > code',
     language: [{ classPrefix: 'language-', selector: 'pre > code' }],
   },
-  newChatButton: 'a[href="/new"]',
+  newChatButton: 'a[href="/new"], a[aria-label="New chat"]',
   states: {},
   extract: 'markdown',
   settleMs: 500,

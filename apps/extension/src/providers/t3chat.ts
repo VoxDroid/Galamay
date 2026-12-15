@@ -14,6 +14,8 @@
  *   a new chat).
  * - The log (`div[role="log"]`) is there before the first message, with a
  *   welcome block in it: only rows with `data-message-id` are messages.
+ *   2026-12-15: seen in a saved page, the log sits one level deeper (inside
+ *   a div of `#chat-scroll-container`), so it is found as a descendant.
  *   A reply's row comes only with its first words, about 4 s after the send.
  * - The rows hold hidden headings ("Your message", "Assistant reply"); only
  *   the article of a reply is read, hidden text and buttons left out.
@@ -51,7 +53,7 @@ export const t3ChatProvider: ProviderSpec = {
   attach: 'generic',
   sendButton: `${FORM} [aria-label="Message actions"] button[type="submit"][aria-label="Send message"]`,
   stopButton: `${FORM} button[aria-label="Cancel message"]`,
-  messageList: '#chat-scroll-container > div[role="log"]',
+  messageList: '#chat-scroll-container div[role="log"]',
   userMessage: `${ROW}:has(> ${USER})`,
   assistantMessage: `${ROW}:has(${REPLY})`,
   messageId: 'data-message-id',

@@ -36,7 +36,8 @@
      bottom and their own controls in the top corners. The chip lets clicks
      through, but it should not sit over them. */
   position: fixed;
-  top: var(--gm-space-4);
+  /* --gm-chip-top is set inline by the chip for a site whose own header would sit under it. */
+  top: var(--gm-chip-top, var(--gm-space-4));
   left: 50%;
   transform: translateX(-50%);
   box-sizing: border-box;

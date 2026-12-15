@@ -43,6 +43,11 @@ export interface ProviderSpec {
    * besides `name`; they are taken off to read the conversation's title.
    */
   titleNames?: string[];
+  /**
+   * CSS pixels from the top of the window to the status chip, for a site whose
+   * own header would sit under it. Absent: the usual place.
+   */
+  chipTop?: number;
   composer: ComposerSpec;
   /**
    * How files are attached to a message (protocol section 3, "Attachments"):

@@ -103,6 +103,19 @@ describe('T3 Chat', () => {
     expect(start(spec).a.state()).toBe('ready');
   });
 
+  it('finds the message list and the rows when the log sits one level deeper (seen 2026-12-15)', () => {
+    load('t3chat', 'finished-galamay', `/chat/${UUID}`);
+    const log = $('#chat-scroll-container > div[role="log"]');
+    const wrap = document.createElement('div');
+    log.replaceWith(wrap);
+    wrap.append(log);
+    expect(document.querySelectorAll(spec.messageList)).toHaveLength(1);
+    expect(document.querySelectorAll(spec.messageList)[0]).toBe(log);
+    const a = start(spec).a;
+    expect(a.probe().checks.find((c) => c.name === 'assistant_message')?.found).toBe(1);
+    expect(replies(spec)).toEqual([`\`\`\`galamay\n${CALL}\n\`\`\``]);
+  });
+
   it('reads the galamay block exactly, without the empty last line Shiki draws; hidden headings, label and buttons are not read', () => {
     load('t3chat', 'finished-galamay', `/chat/${UUID}`);
     expect(replies(spec)).toEqual([`\`\`\`galamay\n${CALL}\n\`\`\``]);
