@@ -40,6 +40,7 @@ impl Fail {
 type OpResult = Result<(String, Option<u32>), Fail>;
 
 mod archive;
+mod changes;
 mod gitops;
 mod reads;
 
@@ -405,7 +406,7 @@ impl Inner {
                 path,
                 content,
                 replace: false,
-            } => self.op_write_new(task, r, summary, &path, &content),
+            } => self.op_write_new(task, r, summary, &path, &content, None),
             Action::Write {
                 path,
                 content,
@@ -478,7 +479,11 @@ impl Inner {
                 to,
                 case_rename,
             } => self.op_move(task, r, summary, &from, &to, case_rename),
-            Action::Delete { path } => self.op_delete(task, r, summary, &path),
+            Action::Delete { path } => self.op_delete(task, r, summary, &path, None),
+            Action::NotebookRead { path, offset, cell } => self
+                .op_notebook_read(task, &path, offset, cell)
+                .map(|b| (b, None)),
+            Action::Changes { intro, ops } => self.op_changes(task, r, summary, &intro, &ops),
             Action::Run {
                 program,
                 line,
@@ -1226,6 +1231,7 @@ impl Inner {
         summary: &str,
         path: &Path,
         content: &str,
+        part_of: Option<u32>,
     ) -> OpResult {
         let shown = display(path);
         let parent = parent_of(path)?;
@@ -1245,6 +1251,7 @@ impl Inner {
             path: s(path),
             hash: hash_bytes(data),
             temp: s(&temp),
+            part_of,
         };
         let (id, step) = self.begin(task, r, summary, &rec, None)?;
         if let Err(e) = write_new(&temp, data) {
@@ -1616,7 +1623,14 @@ impl Inner {
         self.finish_row(id, step, &rec, body)
     }
 
-    fn op_delete(&mut self, task: &str, r: &Request, summary: &str, path: &Path) -> OpResult {
+    fn op_delete(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        path: &Path,
+        part_of: Option<u32>,
+    ) -> OpResult {
         let shown = display(path);
         let meta = fs::symlink_metadata(path)
             .map_err(|e| Fail::new(format!("Could not delete {shown}: {}.", io_text(&e))))?;
@@ -1632,6 +1646,7 @@ impl Inner {
             trash: s(&dst),
             is_dir,
             fingerprint: None,
+            part_of,
         };
         let (id, step) = self.begin(task, r, summary, &rec, Some(&Progress::Rename))?;
         if let Err(e) = fs::create_dir(&bin) {
@@ -1663,6 +1678,7 @@ impl Inner {
             trash: s(&dst),
             is_dir,
             fingerprint: hash::fingerprint(&dst, is_dir).ok(),
+            part_of,
         };
         let mut body = format!("Moved {shown} to Galamay's trash. Undo puts it back.");
         if let Some(n) = note {

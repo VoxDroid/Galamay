@@ -477,6 +477,8 @@ pub fn run() {
             commands::resume_task,
             commands::stop_call,
             commands::find_program,
+            commands::watches,
+            commands::stop_watch,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

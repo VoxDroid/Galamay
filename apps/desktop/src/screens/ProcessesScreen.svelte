@@ -11,6 +11,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import ProcessOutput from './ProcessOutput.svelte';
   import ChatName from '../lib/components/ChatName.svelte';
+  import WatchList from '../lib/components/WatchList.svelte';
   import { allowedByText } from '../lib/modes.ts';
   import { duration, oneLine, when } from '../lib/text.ts';
   import { refocus } from '../lib/focus.ts';
@@ -125,6 +126,8 @@
       </ul>
     {/if}
   {/if}
+
+  <WatchList {app} />
 </section>
 
 {#snippet row(p: ProcessInfo)}

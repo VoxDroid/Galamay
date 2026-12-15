@@ -16,7 +16,7 @@ use galamay_engine::{
     DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry, LiveTask, McpConfig,
     NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER, PathStyle,
     PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport, Remember, Risk,
-    SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary, TodoList,
+    SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary, TodoList, WatchInfo,
 };
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
@@ -518,6 +518,11 @@ impl AppCore {
             } else {
                 Vec::new()
             },
+            watches: if running {
+                self.watches().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             running_calls: if running {
                 self.running_calls().await.unwrap_or_default()
             } else {
@@ -714,6 +719,16 @@ impl AppCore {
     /// first.
     pub async fn todo_lists(&self) -> Result<Vec<TodoList>, AppError> {
         Ok(self.engine().await?.todo_lists().await?)
+    }
+
+    /// The AI's running watches on files and folders (`fs.watch`).
+    pub async fn watches(&self) -> Result<Vec<WatchInfo>, AppError> {
+        Ok(self.engine().await?.watches().await?)
+    }
+
+    /// The user's Stop for one watch.
+    pub async fn stop_watch(&self, id: &str) -> Result<(), AppError> {
+        Ok(self.engine().await?.stop_watch(id).await?)
     }
 
     /// The cards of the calls that run now, by open task. A task that ended

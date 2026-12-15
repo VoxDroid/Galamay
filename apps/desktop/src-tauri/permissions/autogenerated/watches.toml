@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-watches"
+description = "Enables the watches command without any pre-configured scope."
+commands.allow = ["watches"]
+
+[[permission]]
+identifier = "deny-watches"
+description = "Denies the watches command without any pre-configured scope."
+commands.deny = ["watches"]

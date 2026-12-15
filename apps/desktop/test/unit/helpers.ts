@@ -287,6 +287,8 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     unpair: vi.fn(() => Promise.resolve(true)),
     renamePairing: vi.fn((name: string | null) => Promise.resolve(name)),
     todoLists: vi.fn(() => Promise.resolve(snap.todo_lists ?? [])),
+    watches: vi.fn(() => Promise.resolve(snap.watches ?? [])),
+    stopWatch: vi.fn(() => Promise.resolve()),
     pickFolder: vi.fn(() => Promise.resolve<string | null>(null)),
     addFolder: vi.fn((path: string, access: 'read' | 'read_write') =>
       Promise.resolve(scope({ path, access })),

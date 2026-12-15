@@ -55,6 +55,8 @@ fn main() {
         "resume_task",
         "stop_call",
         "find_program",
+        "watches",
+        "stop_watch",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)) {
         // Build scripts report failure by panicking; there is no other channel.

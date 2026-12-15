@@ -26,6 +26,7 @@ import type {
   PairingView,
   PendingApproval,
   TodoList,
+  WatchInfo,
   ScopeView,
   Snapshot,
   StatusView,
@@ -48,6 +49,10 @@ export interface Backend {
   renamePairing(name: string | null): Promise<string | null>;
   /** The AI's task list of each chat. */
   todoLists(): Promise<TodoList[]>;
+  /** The AI's running watches on files and folders. */
+  watches(): Promise<WatchInfo[]>;
+  /** Stops one of the AI's watches. */
+  stopWatch(id: string): Promise<void>;
   pickFolder(): Promise<string | null>;
   addFolder(path: string, access: Access): Promise<ScopeView>;
   setFolderAccess(path: string, access: Access): Promise<ScopeView>;
@@ -157,6 +162,8 @@ export const tauriBackend: Backend = {
   unpair: () => call('unpair'),
   renamePairing: (name) => call('rename_pairing', { name }),
   todoLists: () => call('todo_lists'),
+  watches: () => call('watches'),
+  stopWatch: (id) => call('stop_watch', { id }),
   pickFolder: () => call('pick_folder'),
   addFolder: (path, access) => call('add_folder', { path, access }),
   setFolderAccess: (path, access) => call('set_folder_access', { path, access }),

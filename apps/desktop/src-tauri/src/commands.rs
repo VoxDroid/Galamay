@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use galamay_engine::{
     Access, ApprovalMode, AttachmentSettings, ControlSettings, JournalEntry, McpConfig, OutputPage,
     PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, SafetySettings, ScopeRemoval,
-    ServerStatus, TodoList,
+    ServerStatus, TodoList, WatchInfo,
 };
 use serde::Deserialize;
 use tauri::ipc::Channel;
@@ -140,6 +140,18 @@ pub async fn rename_pairing(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn todo_lists(core: Core<'_>) -> Result<Vec<TodoList>, AppError> {
     core.todo_lists().await
+}
+
+/// The AI's running watches on files and folders.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn watches(core: Core<'_>) -> Result<Vec<WatchInfo>, AppError> {
+    core.watches().await
+}
+
+/// Stops one of the AI's watches.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_watch(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.stop_watch(&id).await
 }
 
 /// Opens the system folder picker. Returns the chosen folder, or nothing if

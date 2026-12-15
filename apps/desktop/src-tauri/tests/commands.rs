@@ -1416,6 +1416,35 @@ async fn the_pairing_says_when_it_paired_and_takes_a_name_from_the_user() {
     env.stop().await;
 }
 
+/// The AI's watches (`fs.watch`) are listed with their chat, come with the
+/// snapshot, and the user can stop one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ais_watches_are_listed_in_the_snapshot_and_can_be_stopped() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.session().await;
+    c.chat_ready_on(1, "grok", "Grok", "Fix the importer").await;
+    assert!(env.core.watches().await.unwrap().is_empty());
+    c.user(1, "Watch the folder").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "w", "tool": "fs.watch", "args": {"path": env.dir(), "recursive": true}}]),
+    )
+    .await;
+    until(async || !env.core.watches().await.unwrap().is_empty()).await;
+    let list = env.core.watches().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].chat.site_name.as_deref(), Some("Grok"));
+    assert!(list[0].recursive);
+    assert_eq!(env.core.snapshot().await.watches, list);
+    assert!(env.core.stop_watch("w99").await.is_err());
+    env.core.stop_watch(&list[0].id).await.unwrap();
+    assert!(env.core.watches().await.unwrap().is_empty());
+    c.close().await;
+    env.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tasks_approvals_and_task_lists_carry_the_site_and_title_of_their_chat() {
     let mut env = Env::new().await;

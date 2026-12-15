@@ -168,7 +168,7 @@ fn command_tool(
 
 fn make_builtin() -> Vec<ToolDef> {
     use ParamKind::{
-        Boolean, Edits, FileEdits, Number, Path, Paths, String as Text, Strings, Todos,
+        Array, Boolean, Edits, FileEdits, Number, Path, Paths, String as Text, Strings, Todos,
     };
     use ToolKind::{Change, Control, Read, Run};
     let req = ParamSpec::required;
@@ -444,6 +444,56 @@ fn make_builtin() -> Vec<ToolDef> {
             ],
             "Replace those notes, or append. The user approves every time.",
         ),
+        builtin(
+            "fs.patch",
+            Change,
+            false,
+            vec![opt("root", Path), req("patch", Text)],
+            "Apply a unified diff to files.",
+        ),
+        builtin(
+            "notebook.read",
+            Read,
+            true,
+            vec![
+                req("path", Path),
+                opt("offset", Number),
+                opt("cell", Number),
+            ],
+            "Read a notebook as cells.",
+        ),
+        builtin(
+            "notebook.edit",
+            Change,
+            false,
+            vec![req("path", Path), req("edits", Array)],
+            "Edit notebook cells; nothing runs.",
+        ),
+        builtin(
+            "fs.watch",
+            Read,
+            false,
+            vec![req("path", Path), opt("recursive", Boolean)],
+            "Watch a file or folder.",
+        ),
+        builtin(
+            "fs.watch.read",
+            Read,
+            false,
+            vec![req("id", Text)],
+            "Changes since the last read.",
+        ),
+        {
+            let mut d = builtin(
+                "fs.watch.stop",
+                Control,
+                false,
+                vec![req("id", Text)],
+                "Stop a watch.",
+            );
+            d.undoable = false;
+            d
+        },
         command_tool(
             "proc.run",
             Run,
@@ -547,6 +597,7 @@ mod tests {
                 "git.diff",
                 "git.log",
                 "notes.read",
+                "notebook.read",
                 "proc.run",
                 "proc.read"
             ]
@@ -576,7 +627,8 @@ mod tests {
         assert_eq!(shown_tools_for(true, true).len(), builtin_tools().len());
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
-            let never = ["git.commit", "todo.write", "todo.read"].contains(&d.name());
+            let never =
+                ["git.commit", "todo.write", "todo.read", "fs.watch.stop"].contains(&d.name());
             assert_eq!(
                 d.undoable,
                 d.shown_when != ShownWhen::CommandsOn && !never,

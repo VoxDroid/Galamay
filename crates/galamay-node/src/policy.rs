@@ -156,6 +156,56 @@ pub(crate) enum Action {
     Delete {
         path: PathBuf,
     },
+    /// `notebook.read`.
+    NotebookRead {
+        path: PathBuf,
+        offset: u64,
+        cell: Option<u64>,
+    },
+    /// Changes to several files that happen together or not at all
+    /// (`fs.patch`, `notebook.edit`); `intro` starts the result.
+    Changes {
+        intro: String,
+        ops: Vec<FileOp>,
+    },
+}
+
+/// One file of [`Action::Changes`], with its new content ready.
+#[derive(Debug, Clone)]
+pub(crate) enum FileOp {
+    /// An existing file gets new content.
+    Modify {
+        path: PathBuf,
+        content: String,
+        stat: String,
+    },
+    /// A new file.
+    Create {
+        path: PathBuf,
+        content: String,
+        stat: String,
+    },
+    /// A file goes to Galamay's trash.
+    Remove { path: PathBuf, stat: String },
+}
+
+impl FileOp {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            FileOp::Modify { path, .. }
+            | FileOp::Create { path, .. }
+            | FileOp::Remove { path, .. } => path,
+        }
+    }
+
+    /// What the call did to this file, in words.
+    pub(crate) fn stat(&self) -> &str {
+        match self {
+            FileOp::Modify { stat, .. }
+            | FileOp::Create { stat, .. }
+            | FileOp::Remove { stat, .. } => stat,
+        }
+    }
 }
 
 /// A git tool with its repository: `top` is the repository's top folder,
@@ -286,12 +336,16 @@ fn kind_of(call: &ToolCall) -> Kind {
             | tools::GitCall::Log { .. },
         )
         | ToolCall::Proc(_)
+        | ToolCall::NotebookRead { .. }
+        | ToolCall::Watch(_)
         | ToolCall::ToolsList { .. }
         | ToolCall::Help { .. } => Kind::Read,
         ToolCall::Run(_) => Kind::Run,
         ToolCall::Delete { .. } => Kind::Delete,
         ToolCall::Edit { .. }
         | ToolCall::EditMany { .. }
+        | ToolCall::Patch { .. }
+        | ToolCall::NotebookEdit { .. }
         | ToolCall::Replace { .. }
         | ToolCall::Restore { .. } => Kind::Overwrite,
         ToolCall::Write {
@@ -376,8 +430,43 @@ fn holds_masked_text(call: &ToolCall) -> bool {
             .iter()
             .any(|(_, edits)| edits.iter().any(|(o, n)| masked(o) || masked(n))),
         ToolCall::Replace { old, new, .. } => masked(old) || masked(new),
+        ToolCall::Patch { files, .. } => files.iter().any(|f| {
+            f.hunks
+                .iter()
+                .any(|h| h.lines.iter().any(|l| masked(&l.text)))
+        }),
+        ToolCall::NotebookEdit { edits, .. } => edits.iter().any(|e| match e {
+            crate::notebook::CellEdit::Replace { source, .. }
+            | crate::notebook::CellEdit::Insert { source, .. } => masked(source),
+            _ => false,
+        }),
         _ => false,
     }
+}
+
+/// The path of one file of a patch as `check_path` takes it: an absolute
+/// path as it is, a relative one below `root`. A path that goes up with `..`
+/// is refused here, before any other check.
+fn patch_input_path(root: Option<&str>, name: &str) -> Result<String, String> {
+    if name.split(['/', '\\']).any(|c| c == "..") {
+        return Err(format!(
+            "The patch names {}, which goes up with `..`. A patch may name files inside the folders you granted only.",
+            paths::q(name)
+        ));
+    }
+    let bytes = name.as_bytes();
+    let absolute = name.starts_with(['/', '\\', '~'])
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+    if absolute {
+        return Ok(name.to_string());
+    }
+    let Some(root) = root else {
+        return Err(format!(
+            "The patch names the relative path {}. Give root: the folder it starts from.",
+            paths::q(name)
+        ));
+    };
+    Ok(format!("{}/{}", root.trim_end_matches(['/', '\\']), name))
 }
 
 /// The whole text of an existing file for `fs.edit` and `fs.write` with
@@ -1289,6 +1378,262 @@ impl Inner {
                     eff,
                 )
             }
+            ToolCall::Patch { root, files } => {
+                let shown_files = files
+                    .iter()
+                    .map(|f| crate::text::quote(&f.path, 80))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let rough_p = format!(
+                    "Apply a patch to {} {}: {shown_files}",
+                    files.len(),
+                    if files.len() == 1 { "file" } else { "files" }
+                );
+                if files.len() > tools::REWRITE_FILES_MAX {
+                    return Err((
+                        rough_p,
+                        format!(
+                            "This patch changes {} files. fs.patch changes at most {} files in one call: split it.",
+                            files.len(),
+                            tools::REWRITE_FILES_MAX
+                        ),
+                    ));
+                }
+                let mut ops: Vec<FileOp> = Vec::new();
+                for fp in files {
+                    let input = patch_input_path(root.as_deref(), &fp.path)
+                        .map_err(|e| (rough_p.clone(), e))?;
+                    let c = self
+                        .check_path(&input, true)
+                        .map_err(|e| (rough_p.clone(), e))?;
+                    refuse_link(&c, "patch").map_err(|e| (rough_p.clone(), e))?;
+                    let created_missing = c.res.missing;
+                    let existed = c.res.exists();
+                    let p = c.res.path.clone();
+                    if ops.iter().any(|o| o.path() == p.as_path()) {
+                        return Err((
+                            rough_p,
+                            format!(
+                                "{} is in the patch twice; put all its hunks under one header.",
+                                display(&p)
+                            ),
+                        ));
+                    }
+                    let name = display(&p);
+                    let fail = |e: String| (rough_p.clone(), e);
+                    let counts = |a: &crate::patch::Applied| {
+                        format!(
+                            "{} {} applied, {} added, {} removed",
+                            a.hunks,
+                            if a.hunks == 1 { "hunk" } else { "hunks" },
+                            a.added,
+                            a.removed
+                        )
+                    };
+                    match fp.change {
+                        crate::patch::Change::Modify => {
+                            let old = read_text(&p).map_err(fail)?;
+                            self.stale(&state.task, &p, Some(&old)).map_err(fail)?;
+                            let a = crate::patch::apply(&old, fp, &name).map_err(fail)?;
+                            if a.text == old {
+                                return Err(fail(format!("The patch changes nothing in {name}.")));
+                            }
+                            if a.text.len() > tools::WRITE_MAX {
+                                return Err(fail(format!(
+                                    "{name} would grow past {} bytes, the most Galamay writes.",
+                                    thousands(tools::WRITE_MAX as u64)
+                                )));
+                            }
+                            ops.push(FileOp::Modify {
+                                stat: counts(&a),
+                                content: a.text,
+                                path: p,
+                            });
+                        }
+                        crate::patch::Change::Create => {
+                            refuse_hidden_new_names(&c).map_err(fail)?;
+                            if existed {
+                                return Err(fail(format!(
+                                    "{name} already exists, but the patch creates it. Galamay never replaces a file silently: make the patch change it instead."
+                                )));
+                            }
+                            if created_missing > 1 {
+                                return Err(fail(format!(
+                                    "The folder for {name} does not exist. Create it with fs.mkdir in an earlier message, then send the patch."
+                                )));
+                            }
+                            let a = crate::patch::apply("", fp, &name).map_err(fail)?;
+                            if a.text.len() > tools::WRITE_MAX {
+                                return Err(fail(format!(
+                                    "{name} would be larger than {} bytes, the most Galamay writes.",
+                                    thousands(tools::WRITE_MAX as u64)
+                                )));
+                            }
+                            ops.push(FileOp::Create {
+                                stat: format!("created, {} lines added", a.added),
+                                content: a.text,
+                                path: p,
+                            });
+                        }
+                        crate::patch::Change::Delete => {
+                            let old = read_text(&p).map_err(fail)?;
+                            self.stale(&state.task, &p, Some(&old)).map_err(fail)?;
+                            let a = crate::patch::apply(&old, fp, &name).map_err(fail)?;
+                            if !a.text.is_empty() {
+                                return Err(fail(format!(
+                                    "The patch deletes {name} but does not remove all its lines, so Galamay does not delete it."
+                                )));
+                            }
+                            ops.push(FileOp::Remove {
+                                stat: format!(
+                                    "deleted, {} lines removed (moved to Galamay's trash)",
+                                    a.removed
+                                ),
+                                path: p,
+                            });
+                        }
+                    }
+                }
+                let rank = |o: &FileOp| match o {
+                    FileOp::Modify { .. } => 0,
+                    FileOp::Create { .. } => 1,
+                    FileOp::Remove { .. } => 2,
+                };
+                ops.sort_by_key(rank);
+                let kind = if ops.iter().any(|o| matches!(o, FileOp::Remove { .. })) {
+                    Kind::Delete
+                } else {
+                    Kind::Overwrite
+                };
+                let eff = ops
+                    .iter()
+                    .map(|o| match o {
+                        FileOp::Modify { path, .. } => effect("overwrite", None, Some(path)),
+                        FileOp::Create { path, .. } => effect("write", None, Some(path)),
+                        FileOp::Remove { path, .. } => effect("delete", Some(path), None),
+                    })
+                    .collect();
+                let list = ops
+                    .iter()
+                    .map(|o| display(o.path()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let summary = format!(
+                    "Apply a patch to {} {}: {list}",
+                    ops.len(),
+                    if ops.len() == 1 { "file" } else { "files" }
+                );
+                let intro = format!(
+                    "Applied the patch to {} {}.",
+                    ops.len(),
+                    if ops.len() == 1 { "file" } else { "files" }
+                );
+                (kind, Action::Changes { intro, ops }, summary, eff)
+            }
+            ToolCall::NotebookRead { path, offset, cell } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Read the notebook {}", display(&p));
+                let eff = vec![effect("read", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::NotebookRead {
+                        path: p,
+                        offset: *offset,
+                        cell: *cell,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::NotebookEdit { path, edits } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "edit").map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!(
+                    "Edit the notebook {}: {} {}",
+                    display(&p),
+                    edits.len(),
+                    if edits.len() == 1 {
+                        "change"
+                    } else {
+                        "changes"
+                    }
+                );
+                let old = read_text(&p).map_err(|e| (summary.clone(), e))?;
+                self.stale(&state.task, &p, Some(&old))
+                    .map_err(|e| (summary.clone(), e))?;
+                let done = crate::notebook::edit(&old, edits).map_err(|e| (summary.clone(), e))?;
+                if done.text == old {
+                    return Err((summary, "These edits change nothing.".into()));
+                }
+                if done.text.len() > tools::WRITE_MAX {
+                    return Err((
+                        summary,
+                        format!(
+                            "{} would grow past {} bytes, the most Galamay writes.",
+                            display(&p),
+                            thousands(tools::WRITE_MAX as u64)
+                        ),
+                    ));
+                }
+                let stat = format!(
+                    "{} {} made; the notebook had {} cells and has {} now",
+                    edits.len(),
+                    if edits.len() == 1 { "edit" } else { "edits" },
+                    done.cells_before,
+                    done.cells_after
+                );
+                let eff = vec![effect("overwrite", None, Some(&p))];
+                (
+                    Kind::Overwrite,
+                    Action::Changes {
+                        intro: "Edited the notebook. Nothing was run.".into(),
+                        ops: vec![FileOp::Modify {
+                            path: p,
+                            content: done.text,
+                            stat,
+                        }],
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Watch(w) => {
+                use crate::tools::WatchCall;
+                match w {
+                    WatchCall::Start { path, recursive } => {
+                        let p = self.watch_root(path).map_err(|e| (rough(), e))?;
+                        let summary = format!(
+                            "Watch {}{} for changes",
+                            display(&p),
+                            if *recursive {
+                                " and everything below it"
+                            } else {
+                                ""
+                            }
+                        );
+                        (
+                            Kind::Read,
+                            Action::Proc,
+                            summary,
+                            vec![effect("read", Some(&p), None)],
+                        )
+                    }
+                    WatchCall::Read { id } => (
+                        Kind::Read,
+                        Action::Proc,
+                        format!("Read the changes seen by watch {id}"),
+                        Vec::new(),
+                    ),
+                    WatchCall::Stop { id } => (
+                        Kind::Read,
+                        Action::Proc,
+                        format!("Stop watch {id}"),
+                        Vec::new(),
+                    ),
+                }
+            }
             ToolCall::Mkdir { path } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
                 refuse_link(&c, "create a folder at").map_err(|e| (rough(), e))?;
@@ -1556,6 +1901,13 @@ impl Inner {
             verdict = Verdict::NeedsApproval;
             reason = "Notes go into every later chat about this folder, so a change to them needs your approval every time, in every approval mode but Bypass.".into();
         }
+        if req.tool == "fs.patch" && verdict == Verdict::NeedsApproval {
+            reason = if kind == Kind::Delete {
+                "This patch deletes a file, so it needs your approval every time. Changed files are saved first, deleted ones go to Galamay's trash, and one undo puts everything back.".into()
+            } else {
+                "A patch changes your files, so it needs your approval every time. The old content is saved first, and one undo puts everything back.".into()
+            };
+        }
         if req.tool == "git.commit" {
             verdict = Verdict::NeedsApproval;
             reason = "A commit needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
@@ -1586,6 +1938,32 @@ impl Inner {
                             .iter()
                             .zip(&olds)
                             .map(|((p, new), old)| (display(p), old.as_str(), new.as_str()))
+                            .collect();
+                        crate::content::diff_files(&sides)
+                    }
+                    Err(_) => crate::content::summary(),
+                })
+            }
+            (Action::Changes { ops, .. }, Verdict::NeedsApproval) => {
+                let olds: Result<Vec<String>, String> = ops
+                    .iter()
+                    .map(|o| match o {
+                        FileOp::Create { .. } => Ok(String::new()),
+                        _ => read_text(o.path()),
+                    })
+                    .collect();
+                Some(match olds {
+                    Ok(olds) => {
+                        let sides: Vec<(String, &str, &str)> = ops
+                            .iter()
+                            .zip(&olds)
+                            .map(|(o, old)| match o {
+                                FileOp::Modify { path, content, .. }
+                                | FileOp::Create { path, content, .. } => {
+                                    (display(path), old.as_str(), content.as_str())
+                                }
+                                FileOp::Remove { path, .. } => (display(path), old.as_str(), ""),
+                            })
                             .collect();
                         crate::content::diff_files(&sides)
                     }
@@ -1628,6 +2006,20 @@ impl Inner {
             },
             action: Some(action),
         })
+    }
+
+    /// The real path of a file or folder a watch may look at: the rules of a
+    /// read, and not a link.
+    pub(crate) fn watch_root(&self, input: &str) -> Result<PathBuf, String> {
+        let c = self.check_path(input, false)?;
+        refuse_link(&c, "watch")?;
+        if !c.res.exists() {
+            return Err(format!(
+                "{} does not exist, so there is nothing to watch.",
+                display(&c.res.path)
+            ));
+        }
+        Ok(c.res.path)
     }
 
     /// Section 7 items 1 to 5 for one path argument.
@@ -2430,6 +2822,11 @@ pub(crate) fn changed_entries(a: &Action) -> Vec<PathBuf> {
             ..
         } => vec![path.clone()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
+        Action::Changes { ops, .. } => ops
+            .iter()
+            .filter(|o| !matches!(o, FileOp::Create { .. }))
+            .map(|o| o.path().to_path_buf())
+            .collect(),
         Action::Move { from, .. } => vec![from.clone()],
         Action::Delete { path } => vec![path.clone()],
         // The program must still be the file the preview showed.
@@ -2444,6 +2841,11 @@ pub(crate) fn made_entries(a: &Action) -> Vec<PathBuf> {
     match a {
         Action::Write { path, .. } => vec![path.clone()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
+        Action::Changes { ops, .. } => ops
+            .iter()
+            .filter(|o| !matches!(o, FileOp::Remove { .. }))
+            .map(|o| o.path().to_path_buf())
+            .collect(),
         Action::Mkdir { path, create } => {
             let mut v = create.clone();
             v.push(path.clone());
@@ -2555,6 +2957,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         | Action::ReadHex { path, .. }
         | Action::Count { path, .. }
         | Action::Hash { path, .. }
+        | Action::NotebookRead { path, .. }
         | Action::Mkdir { path, .. }
         | Action::Write { path, .. }
         | Action::Delete { path } => vec![path.clone()],
@@ -2576,6 +2979,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         }
         Action::Git(g) => vec![g.shown_path()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
+        Action::Changes { ops, .. } => ops.iter().map(|o| o.path().to_path_buf()).collect(),
         Action::Proc | Action::External { .. } | Action::ToolsList { .. } | Action::Help { .. } => {
             Vec::new()
         }

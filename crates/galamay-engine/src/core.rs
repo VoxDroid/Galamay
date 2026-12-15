@@ -210,6 +210,13 @@ pub(crate) enum Api {
     TodoLists {
         reply: oneshot::Sender<Vec<crate::todo::TodoList>>,
     },
+    WatchList {
+        reply: oneshot::Sender<Vec<crate::watch::WatchInfo>>,
+    },
+    WatchStop {
+        id: String,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
     Mode {
         reply: oneshot::Sender<ApprovalMode>,
     },
@@ -550,6 +557,10 @@ pub(crate) struct Core {
     attach_settings: crate::attach::AttachmentSettings,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
+    /// The AI's watches on files and folders.
+    watches: crate::watch::Watches,
+    /// When the watches last looked.
+    last_watch_poll: std::time::Instant,
     /// Probes sent and not yet answered, by the id of the `probe`.
     probes: HashMap<String, PendingProbe>,
     /// `say` messages sent and not yet answered, by the id of the `say`.
@@ -595,6 +606,7 @@ impl Core {
     ) -> Self {
         let (job_tx, job_rx) = mpsc::unbounded_channel();
         procs.set_job_tx(job_tx.clone());
+        let watches = crate::watch::Watches::new(node.clone());
         Self {
             shared,
             node,
@@ -621,6 +633,8 @@ impl Core {
             attach_settings,
             safety,
             todos,
+            watches,
+            last_watch_poll: std::time::Instant::now(),
             probes: HashMap::new(),
             says: HashMap::new(),
         }
@@ -648,6 +662,7 @@ impl Core {
         };
         // The AI's processes stop, or are left running as the setting says,
         // before the batches waiting on them are stopped.
+        self.watches.stop_all();
         let procs = self.procs.clone();
         let _ = tokio::task::spawn_blocking(move || procs.shutdown()).await;
         // Let running batches stop between calls, and wait for every node
@@ -1136,6 +1151,7 @@ impl Core {
             Phase::Running => {}
             Phase::Idle | Phase::Delivering => {}
         }
+        self.watches.stop_task(task_id);
         self.drop_send(task_id);
         if let Some(t) = self.tasks.get_mut(task_id) {
             t.pause_after_send = None;
@@ -2142,6 +2158,7 @@ impl Core {
     }
 
     fn start_run(&mut self, task_id: &str) {
+        let clock_now = self.now();
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -2177,6 +2194,8 @@ impl Core {
             .collect();
         let ctx = ProcCtx {
             todos: self.todos.clone(),
+            watches: self.watches.clone(),
+            now: clock_now,
             procs: self.procs.clone(),
             mcp: self.mcp.clone(),
             attach: self.attach.clone(),
@@ -3665,6 +3684,13 @@ impl Core {
             Api::TodoLists { reply } => {
                 let _ = reply.send(self.todos.lists());
             }
+            Api::WatchList { reply } => {
+                let _ = reply.send(self.watches.list(self.now()));
+            }
+            Api::WatchStop { id, reply } => {
+                let r = self.watches.user_stop(&id).map_err(EngineError::Refused);
+                let _ = reply.send(r);
+            }
             Api::Status { reply } => {
                 let now = self.now();
                 let (paired_origin, pairing_open, pairing) = {
@@ -3753,6 +3779,11 @@ impl Core {
             self.last_sweep = std::time::Instant::now();
             let procs = self.procs.clone();
             self.jobs.spawn_blocking(move || procs.sweep_logs());
+        }
+        if self.last_watch_poll.elapsed() >= crate::watch::WATCH_POLL_EVERY {
+            self.last_watch_poll = std::time::Instant::now();
+            let watches = self.watches.clone();
+            self.jobs.spawn_blocking(move || watches.poll(now));
         }
         self.shared.pairing().expire(now);
         self.shared.report_pairing_ends();
@@ -4041,7 +4072,12 @@ fn run_batch(
             });
         }
         let proc_call = match requests.as_slice() {
-            [r] if r.tool.starts_with("proc.") || r.tool.starts_with("todo.") => Some(r),
+            [r] if r.tool.starts_with("proc.")
+                || r.tool.starts_with("todo.")
+                || r.tool.starts_with("fs.watch") =>
+            {
+                Some(r)
+            }
             _ => None,
         };
         let server_call = match requests.as_slice() {
@@ -4110,6 +4146,9 @@ fn run_batch(
 /// calls come from.
 pub(crate) struct ProcCtx {
     pub(crate) todos: crate::todo::Todos,
+    pub(crate) watches: crate::watch::Watches,
+    /// The engine's clock when the batch started.
+    pub(crate) now: Duration,
     pub(crate) procs: Procs,
     pub(crate) mcp: crate::mcp::Mcp,
     pub(crate) attach: crate::attach::AttachStore,
@@ -4216,6 +4255,40 @@ fn run_server_call(
     }
 }
 
+/// Runs one watch call (`fs.watch`, `fs.watch.read`, `fs.watch.stop`). The
+/// node plans it (a read of the path, so the grants apply); the engine keeps
+/// the watch and checks the path again when it starts.
+fn run_watch_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    req: &Request,
+    done: impl Fn(Status, String, Option<u32>) -> Outcome,
+) -> Outcome {
+    use galamay_node::WatchCall;
+    let call = match galamay_node::parse_watch_call(&req.tool, &req.args) {
+        Ok(c) => c,
+        Err(why) => return done(Status::Error, why, None),
+    };
+    let result = match call {
+        WatchCall::Start { path, recursive } => {
+            let _gate = gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = node;
+            ctx.watches
+                .start(ctx.now, &ctx.chat, &ctx.label, task, &path, recursive)
+        }
+        WatchCall::Read { id } => ctx.watches.read(ctx.now, &ctx.chat, &id),
+        WatchCall::Stop { id } => ctx.watches.stop(&ctx.chat, &id),
+    };
+    match result {
+        Ok(body) => done(Status::Ok, body, None),
+        Err(why) => done(Status::Error, why, None),
+    }
+}
+
 /// Runs one `proc.*` call: `proc.run` through the node (journal, approval
 /// and the checks of section 6), then starts and waits for the command
 /// without the gate; the other three on the chat's own processes.
@@ -4238,6 +4311,9 @@ fn run_proc_call(
         step,
         skipped_after: None,
     };
+    if req.tool.starts_with("fs.watch") {
+        return run_watch_call(node, gate, ctx, task, req, done);
+    }
     if req.tool == "proc.run" {
         let started = {
             let _gate = gate

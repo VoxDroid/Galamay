@@ -320,6 +320,15 @@ impl Node {
         Ok(display_full(&self.lock()?.data_dir))
     }
 
+    /// The real location of a file or folder a watch may look at (the rules
+    /// of a read: inside a granted folder, not protected, not a link), or
+    /// the reason it may not. The engine asks again on every look, so a
+    /// grant that was removed ends the watch.
+    pub fn watch_root(&self, path: &str) -> Result<std::path::PathBuf, String> {
+        let inner = self.lock().map_err(|e| e.to_string())?;
+        inner.watch_root(path)
+    }
+
     /// Grants a folder. The folder must exist; it is stored by its real
     /// location (links followed). Granting it again changes its access.
     pub fn add_scope(&self, path: &str, access: Access) -> Result<Scope, NodeError> {
@@ -1666,12 +1675,18 @@ fn builds_on(
 ) -> Option<String> {
     let builds = r.tool == "fs.edit"
         || r.tool == "fs.replace"
+        || r.tool == "fs.patch"
+        || r.tool == "notebook.edit"
         || (r.tool == "fs.write" && r.args.get("append") == Some(&serde_json::Value::Bool(true)));
     let path = match action {
         Some(policy::Action::Write { path, .. }) => path,
         Some(policy::Action::Rewrite { files }) => files
             .iter()
             .map(|(p, _)| p)
+            .find(|p| changed.contains(*p))?,
+        Some(policy::Action::Changes { ops, .. }) => ops
+            .iter()
+            .map(policy::FileOp::path)
             .find(|p| changed.contains(*p))?,
         _ => return None,
     };

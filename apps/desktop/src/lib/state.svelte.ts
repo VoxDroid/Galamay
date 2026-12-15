@@ -36,6 +36,7 @@ import type {
   Snapshot,
   StatusView,
   TodoList,
+  WatchInfo,
   UiEvent,
   UndoReport,
 } from './types.ts';
@@ -51,7 +52,7 @@ export type Screen =
   | 'settings'
   | 'about'
   | 'help';
-type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'watches';
 
 export interface Notice {
   id: number;
@@ -86,6 +87,8 @@ export class AppState {
   processes = $state<ProcessInfo[]>([]);
   /** The AI's task list of each chat, the one written last first. */
   todoLists = $state<TodoList[]>([]);
+  /** The AI's running watches on files and folders, the newest first. */
+  watches = $state<WatchInfo[]>([]);
   /** The process settings, while the engine runs. */
   processSettings = $state<ProcessSettings | null>(null);
   /** Output lines so far, by process id, from the engine's output events. */
@@ -163,6 +166,7 @@ export class AppState {
     history: 0,
     processes: 0,
     todos: 0,
+    watches: 0,
   };
   // Bookkeeping below is never rendered, so it need not be reactive.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -250,7 +254,7 @@ export class AppState {
 
   /** Loads everything again. */
   async reload(): Promise<void> {
-    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos']);
+    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos', 'watches']);
     this.callsSinceReload.clear();
     this.endedSinceReload.clear();
     const s = await this.backend.snapshot();
@@ -289,6 +293,7 @@ export class AppState {
     if (g.history === this.gen.history) this.history = s.history;
     if (g.processes === this.gen.processes) this.processes = s.processes;
     if (g.todos === this.gen.todos) this.todoLists = s.todo_lists ?? [];
+    if (g.watches === this.gen.watches) this.watches = s.watches ?? [];
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
@@ -562,6 +567,9 @@ export class AppState {
           break;
         case 'todos':
           take(s, this.backend.todoLists(), (v) => (this.todoLists = v));
+          break;
+        case 'watches':
+          take(s, this.backend.watches(), (v) => (this.watches = v));
           break;
       }
     }
@@ -926,6 +934,15 @@ export class AppState {
     return this.guarded(`process:${id}`, async () => {
       await f();
       this.invalidate('processes');
+      await this.flush();
+    });
+  }
+
+  /** Stops one of the AI's watches, then reloads the list. */
+  stopWatch(id: string): Promise<Result> {
+    return this.guarded(`watch:${id}`, async () => {
+      await this.backend.stopWatch(id);
+      this.invalidate('watches');
       await this.flush();
     });
   }

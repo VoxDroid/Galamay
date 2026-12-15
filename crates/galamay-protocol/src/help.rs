@@ -136,6 +136,26 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
         "Replaces the notes kept for the granted folder that holds path with content (at most 6000 bytes), or adds content to their end with append: true. Asks the user every time.",
     ),
     (
+        "fs.patch",
+        "Applies a unified diff (diff -u or git diff) to existing, new and deleted text files at once: at most 5 files, 400 hunks and 256 KiB of patch. Each file starts with --- and +++ lines (--- /dev/null creates a file, +++ /dev/null deletes it, and a leading a/ or b/ is git's and is dropped), then hunks that start with @@ -start,count +start,count @@; every hunk line starts with a space (unchanged), - or +, and the counts in the @@ line must match. Paths are absolute, or relative to root; none may use .. . Every hunk must match the file exactly, line for line, where it says or at most 40 lines away; otherwise nothing is changed and the result says which hunk failed. Line breaks of the file (CRLF or LF) are kept. Renames, mode changes and binary patches are refused. Each file needs the folder to exist and, like fs.edit, the file must not have changed since you read it. The user approves every time; one undo puts everything back. The result gives hunks applied and lines added and removed per file.",
+    ),
+    (
+        "notebook.read",
+        "Reads a Jupyter notebook (.ipynb, nbformat 4) as cells, numbered from 0, a page of cells at a time (offset is the first cell; the last line gives the next offset). Each cell shows its type, its run count and its source, each source line after | (not part of the cell). Outputs are summarised after > lines: text is cut to a few lines, images and other data are named by type and size, never shown. cell: one cell in full.",
+    ),
+    (
+        "notebook.edit",
+        "Changes the cells of a notebook; it never runs anything. edits is a list of at most 20 objects applied in order, each seeing the cells as the ones before it left them: {op:\"replace\", cell, source} sets a cell's source (a code cell loses its outputs and run count); {op:\"insert\", cell?, type?, source?} adds a cell before cell (at the end if left out; type code, markdown or raw, default code); {op:\"delete\", cell}; {op:\"move\", cell, to} makes it cell number to; {op:\"type\", cell, type} changes a cell's type. Cells are numbered from 0 as notebook.read shows. Nothing else in the file changes: other cells are kept as written and the indent stays. The file must not have changed since you read it. The user approves every time and can undo.",
+    ),
+    (
+        "fs.watch",
+        "Starts a watch on a file or folder inside a granted folder (recursive: true includes everything below a folder; .git, node_modules and protected names are left out) and returns its id. It looks every few seconds; fs.watch.read gives the changes since you last read: path, created, modified or deleted, and the time (UTC). A rename shows as a delete and a create. A chat has at most 4 watches. A watch ends by itself after 10 minutes without a read, or when the task ends or you stop it. Links are never followed.",
+    ),
+    (
+        "fs.watch.read",
+        "The changes a watch saw since you last read it, oldest first: path, created, modified or deleted, time. Changes to one path in between are joined into one. At most 50 come back at once; the rest stay for the next read, and the result says how many. Returns at once.",
+    ),
+    (
         "proc.run",
         "Runs one program directly, with no shell, in cwd (a folder marked commands). For pipes, &&, redirection or variables, run a shell as the program, for example program \"powershell\" with args [\"-NoProfile\",\"-Command\",\"...\"]. A command is not limited to the granted folders and Galamay cannot undo it. stdin is closed: never run anything that waits for input. It waits up to wait_secs (default 120) for the program to end; if it still runs then, it goes on in the background and the result gives its process id (at_limit \"stop\" ends it instead). background true returns after up to wait_secs (default 5, at most 60) or as soon as a line contains until: use it for servers and watchers, with limit_secs (60 to 86400) to stop it at the latest. Exit code 0 is ok; any other is error. The result shows the first 2,000 and last 5,000 characters of output.",
     ),

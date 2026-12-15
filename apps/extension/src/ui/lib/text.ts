@@ -332,6 +332,12 @@ const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {
   'fs.write': { words: 'Write a file', glyph: 'write' },
   'fs.edit': { words: 'Edit a file', glyph: 'write' },
   'fs.replace': { words: 'Find and replace', glyph: 'write' },
+  'fs.patch': { words: 'Apply a patch', glyph: 'write' },
+  'notebook.read': { words: 'Read a notebook', glyph: 'read' },
+  'notebook.edit': { words: 'Edit a notebook', glyph: 'write' },
+  'fs.watch': { words: 'Watch for changes', glyph: 'read' },
+  'fs.watch.read': { words: 'Read the changes of a watch', glyph: 'read' },
+  'fs.watch.stop': { words: 'Stop a watch', glyph: 'deny' },
   'fs.copy': { words: 'Copy a file', glyph: 'copy' },
   'fs.move': { words: 'Move or rename', glyph: 'move' },
   'fs.delete': { words: 'Delete', glyph: 'delete' },
@@ -389,7 +395,7 @@ export function canRememberForTask(calls: readonly CallPreview[]): boolean {
 /** The approve button's label: the action, never "OK" or "Approve". */
 export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';
-  if (p.risk === 'overwrite' && (p.tool === 'fs.edit' || p.tool === 'fs.replace')) return p.effects.length > 1 ? 'Change files' : 'Change file';
+  if (p.risk === 'overwrite' && (p.tool === 'fs.edit' || p.tool === 'fs.replace' || p.tool === 'fs.patch' || p.tool === 'notebook.edit')) return p.effects.length > 1 ? 'Change files' : 'Change file';
   if (p.risk === 'overwrite') return 'Replace file';
   if (p.risk === 'run') return 'Run command';
   if (p.risk === 'external') return 'Use tool';

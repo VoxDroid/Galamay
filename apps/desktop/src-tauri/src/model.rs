@@ -4,7 +4,7 @@
 use galamay_engine::{
     Access, Activity, ApprovalMode, Card, ChatLabel, ControlEndpoint, EngineEvent, JournalEntry,
     PairingDetails, PathStyle, PendingApproval, ProbeReport, RecoveryReport, Remember, Risk,
-    SafetySettings, TabId, TaskState, TodoList, UndoReport,
+    SafetySettings, TabId, TaskState, TodoList, UndoReport, WatchInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -212,6 +212,8 @@ pub struct Snapshot {
     pub probes: Vec<ProbeReport>,
     /// The AI's task list of each chat, the one written last first.
     pub todo_lists: Vec<TodoList>,
+    /// The AI's running watches on files and folders, the newest first.
+    pub watches: Vec<WatchInfo>,
     /// The cards of the calls running now, by task, with when each started,
     /// when Galamay stops waiting and its progress: for a window that opens
     /// or reloads while calls run. Later changes come as card events.

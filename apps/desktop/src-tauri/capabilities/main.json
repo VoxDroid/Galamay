@@ -56,6 +56,8 @@
     "allow-todo-lists",
     "allow-resume-task",
     "allow-stop-call",
-    "allow-find-program"
+    "allow-find-program",
+    "allow-watches",
+    "allow-stop-watch"
   ]
 }
