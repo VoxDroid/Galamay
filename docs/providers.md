@@ -223,7 +223,7 @@ counts. The card's text is left out of the reply Galamay reads.
 **The mode.** The page reports which mode a chat is in (`chat` or `task`:
 the design picked, and on the start page the button of the switch that reads
 pressed). It goes to the app as `chat_page` `mode` (protocol section 3) and is
-shown on Status and on the Sites screen beside the site's name as "Chat" or
+shown on Home and on the Sites screen beside the site's name as "Chat" or
 "Task". A site without two modes sends none. The page looks every 2 s, and
 sends only a change.
 

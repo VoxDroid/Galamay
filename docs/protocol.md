@@ -727,7 +727,7 @@ When a chat starts, the engine puts the user's instruction files into the instru
 - Once per chat. The block is made when the chat starts and kept for that chat; a change to a file reaches chats that start later and `project.instructions`. Adding or removing a granted folder makes new blocks.
 - The switch. The setting `project_instructions` in `workstyle-settings.json` in the data folder (`{ "project_instructions": true, "disabled_skills": [] }`, on by default) is read and changed only through the engine's API (`Engine::workstyle_settings`, `Engine::set_workstyle_settings`), that is by the user in the desktop app; no message of the link and no tool can change it. While it is off, no file text is given, the user-wide file too, and `project.instructions` says so.
 - The tool. `project.instructions` (`path` optional) reads the files again. It is a `read` tool the engine answers itself and it taints the task, as any content does.
-- The desktop app shows which files went into each chat, on Status and in the task's detail, and edits the user-wide file in Settings.
+- The desktop app shows which files went into each chat, on Home and in the task's detail, and edits the user-wide file in Settings.
 
 ### Skills
 
