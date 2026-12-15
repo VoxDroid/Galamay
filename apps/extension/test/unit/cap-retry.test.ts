@@ -164,16 +164,16 @@ async function sendResult(run: Run, text = RESULT): Promise<unknown> {
   return result;
 }
 
-const withRetry = (control?: string): ProviderSpec => {
+const withRetry = (control?: string, whileShown = false): ProviderSpec => {
   const rule = deepSeekProvider.states.messageCapText;
   if (rule === undefined) throw new Error('no rule');
-  return { ...deepSeekProvider, states: { messageCapText: { ...rule, retry: { afterMs: 20_000, times: 3, ...(control !== undefined ? { control } : {}) } } } };
+  return { ...deepSeekProvider, states: { messageCapText: { ...rule, retry: { afterMs: 20_000, times: 3, ...(control !== undefined ? { control } : {}), ...(whileShown ? { whileShown } : {}) } } } };
 };
 
 describe('the spec marks only short speed limits', () => {
-  it('DeepSeek and OpenRouter have a retry rule: 20 s, three tries', () => {
+  it('DeepSeek and OpenRouter have a retry rule: 20 s, three tries, and the notice stays in the refused row', () => {
     for (const spec of [deepSeekProvider, openRouterProvider]) {
-      expect(spec.states.messageCapText?.retry).toEqual({ afterMs: 20_000, times: 3 });
+      expect(spec.states.messageCapText?.retry).toEqual({ afterMs: 20_000, times: 3, whileShown: true });
     }
   });
 
@@ -189,7 +189,7 @@ describe('the spec marks only short speed limits', () => {
 
   it('the adapter reads the rule with its defaults and limits', () => {
     load('deepseek', 'idle', '/');
-    const make = (retry: { afterMs?: number; times?: number }): ReturnType<ChatAdapter['capRetry']> => {
+    const make = (retry: { afterMs?: number; times?: number; whileShown?: boolean }): ReturnType<ChatAdapter['capRetry']> => {
       const rule = deepSeekProvider.states.messageCapText;
       if (rule === undefined) throw new Error('no rule');
       const a = new ChatAdapter({ ...deepSeekProvider, states: { messageCapText: { ...rule, retry } } }, window);
@@ -197,16 +197,17 @@ describe('the spec marks only short speed limits', () => {
       a.dispose();
       return r;
     };
-    expect(make({})).toEqual({ afterMs: 20_000, times: 3 });
-    expect(make({ afterMs: 1, times: 99 })).toEqual({ afterMs: 1000, times: 5 });
-    expect(make({ afterMs: 99_999_999, times: 0 })).toEqual({ afterMs: 600_000, times: 1 });
+    expect(make({})).toEqual({ afterMs: 20_000, times: 3, whileShown: false });
+    expect(make({ whileShown: true })).toEqual({ afterMs: 20_000, times: 3, whileShown: true });
+    expect(make({ afterMs: 1, times: 99 })).toEqual({ afterMs: 1000, times: 5, whileShown: false });
+    expect(make({ afterMs: 99_999_999, times: 0 })).toEqual({ afterMs: 600_000, times: 1, whileShown: false });
   });
 });
 
 describe('a speed limit notice right after Galamay own message', () => {
-  it('waits 20 s, 40 s and 80 s, sends nothing while the notice stays, and ends as message_cap', async () => {
+  it('waits 20 s, 40 s and 80 s, sends nothing while the notice stays (a site without whileShown), and ends as message_cap', async () => {
     const s = site(() => true);
-    const run = begin();
+    const run = begin(withRetry());
     expect(await sendResult(run)).toEqual({ ok: true });
     expect(s.sent).toEqual([RESULT]);
     expect(run.a.state()).toBe('message_cap');
@@ -390,7 +391,7 @@ describe('a speed limit notice right after Galamay own message', () => {
 
   it('every message of Galamay gets its own three tries', async () => {
     const s = site(() => true);
-    const run = begin();
+    const run = begin(withRetry());
     expect(await sendResult(run)).toEqual({ ok: true });
     await tick(20_000 + 40_000 + 80_000);
     expect(s.sent).toHaveLength(1);
@@ -404,6 +405,102 @@ describe('a speed limit notice right after Galamay own message', () => {
     expect(await sendResult(run, second)).toEqual({ ok: true });
     expect(s.sent).toEqual([RESULT, second]);
     expect(isWait(run.waits.at(-1), 1, 20_000)).toBe(true);
+  });
+});
+
+describe('a notice that stays in the row of the refused message (whileShown)', () => {
+  it('types the message again at the end of each wait, though the notice is still shown, and ends as message_cap after the last try', async () => {
+    const s = site(() => true);
+    const run = begin();
+    expect(await sendResult(run)).toEqual({ ok: true });
+    expect(run.a.state()).toBe('message_cap');
+    expect(isWait(run.waits[0], 1, 20_000)).toBe(true);
+    await tick(20_000);
+    await tick(3500);
+    // The same text again, refused again: the notice of the new message starts the longer wait.
+    expect(s.sent).toEqual([RESULT, RESULT]);
+    expect(isWait(run.waits.at(-1), 2, 40_000)).toBe(true);
+    expect(run.c.holding()).toBe(true);
+    await tick(40_000);
+    await tick(8000);
+    expect(s.sent).toHaveLength(3);
+    expect(isWait(run.waits.at(-1), 3, 80_000, 20_000)).toBe(true);
+    await tick(80_000);
+    await tick(8000);
+    // The third resend is the last: its notice starts no wait, and the page's state is message_cap.
+    expect(s.sent).toHaveLength(4);
+    expect(run.waits.at(-1)).toBeNull();
+    expect(run.c.holding()).toBe(false);
+    expect(run.a.state()).toBe('message_cap');
+    await tick(600_000);
+    expect(s.sent).toHaveLength(4);
+  });
+
+  it('one resend is enough when the new message is taken', async () => {
+    const s = site((n) => n === 1);
+    const run = begin();
+    expect(await sendResult(run)).toEqual({ ok: true });
+    await tick(20_000);
+    await tick(3500);
+    expect(s.sent).toEqual([RESULT, RESULT]);
+    expect(run.c.holding()).toBe(false);
+    expect(run.a.state()).not.toBe('message_cap');
+    await tick(300_000);
+    expect(s.sent).toHaveLength(2);
+  });
+
+  it('a reply that came ends it: no double send while the notice is shown', async () => {
+    const s = site(() => true);
+    const run = begin();
+    expect(await sendResult(run)).toEqual({ ok: true });
+    s.answer('Here is the answer');
+    await tick(8000);
+    expect(run.done).not.toEqual([]);
+    expect(run.c.holding()).toBe(false);
+    await tick(300_000);
+    expect(s.sent).toEqual([RESULT]);
+  });
+
+  it('the user speaking, a reply being written and a bot check end it as before', async () => {
+    const forgot = site(() => true);
+    const run = begin();
+    expect(await sendResult(run)).toEqual({ ok: true });
+    run.c.forget();
+    await tick(300_000);
+    expect(forgot.sent).toHaveLength(1);
+    run.c.dispose();
+    run.a.dispose();
+
+    const writing = site(() => true);
+    const run2 = begin();
+    expect(await sendResult(run2)).toEqual({ ok: true });
+    // A reply row is being written under the refused message (the notice is no longer in the last row) and the stop control shows.
+    $(LIST).append(reply('900', 'Writing'));
+    $(ROUND).classList.remove('ds-button--disabled');
+    await tick(20_000);
+    await tick(3500);
+    expect(writing.sent).toHaveLength(1);
+    expect(run2.c.holding()).toBe(false);
+    run2.c.dispose();
+    run2.a.dispose();
+
+    const check = site(() => true);
+    const run3 = begin();
+    expect(await sendResult(run3)).toEqual({ ok: true });
+    vi.spyOn(run3.a, 'capSituation').mockReturnValue('other');
+    await tick(20_000);
+    await tick(3500);
+    expect(check.sent).toHaveLength(1);
+    expect(run3.c.holding()).toBe(false);
+  });
+
+  it('never presses the site retry control', async () => {
+    const s = site(() => true, true);
+    const run = begin(withRetry('button.retry', true));
+    expect(await sendResult(run)).toEqual({ ok: true });
+    await tick(20_000 + 40_000 + 80_000 + 20_000);
+    expect(s.sent.length).toBeGreaterThan(1);
+    expect(s.retryClicks).toBe(0);
   });
 });
 
@@ -480,7 +577,7 @@ describe('the controller on its own', () => {
     const p: Stub = {
       sends: [],
       seen: 'cap',
-      capRetry: () => ({ afterMs: 20_000, times: 3 }),
+      capRetry: () => ({ afterMs: 20_000, times: 3, whileShown: false }),
       capSituation: () => p.seen,
       capRetryOffered: () => false,
       send: (text: string) => {
@@ -549,6 +646,24 @@ describe('the controller on its own', () => {
     page.seen = 'clear';
     await tick(20_000);
     expect(c.holding()).toBe(false);
+    c.dispose();
+  });
+
+  it('with whileShown it sends at the end of each wait although the notice is shown', async () => {
+    const page = stub({ capRetry: () => ({ afterMs: 20_000, times: 3, whileShown: true }) });
+    const c = new CapRetry(page, { waiting: () => undefined });
+    c.sent({ text: 'r', key: null, files: [] });
+    await tick(20_000);
+    expect(page.sends).toEqual(['r']);
+    c.dispose();
+  });
+
+  it('without whileShown it does not send while the notice is shown', async () => {
+    const page = stub();
+    const c = new CapRetry(page, { waiting: () => undefined });
+    c.sent({ text: 'r', key: null, files: [] });
+    await tick(140_000);
+    expect(page.sends).toEqual([]);
     c.dispose();
   });
 

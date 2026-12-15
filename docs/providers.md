@@ -603,7 +603,7 @@ the page after the chat has gone on and must not hold the state. Without
 **A send again after a short speed limit** (2026-12-15). Some limit notices
 pass in a short time: DeepSeek "Messages too frequent" and OpenRouter "Rate
 limit exceeded". Their specs say so with `states.messageCapText.retry`
-(`afterMs` 20,000, `times` 3; `control` optional). The quotas of Mistral,
+(`afterMs` 20,000, `times` 3; `control` and `whileShown` optional). The quotas of Mistral,
 claude.ai and ChatGPT have no `retry` and are never tried again. The
 behaviour (`apps/extension/src/content/cap-retry.ts`):
 
@@ -617,19 +617,27 @@ behaviour (`apps/extension/src/content/cap-retry.ts`):
 - At the end of each wait it types the same message again only when the page
   no longer shows the notice, or when the site's own retry control
   (`retry.control`, a selector; none is set for any site yet) is shown and
-  enabled. It never presses that control or any other of the site's controls
-  for this (`neverPress` stays). When the notice is still there and the site
-  offers nothing, it waits for the next try.
+  enabled, or when the spec sets `retry.whileShown: true`. It never presses
+  that control or any other of the site's controls for this (`neverPress`
+  stays). When the notice is still there, the site offers nothing and
+  `whileShown` is not set, it waits for the next try and sends nothing.
+- `whileShown: true` is for a site whose notice stays in the row of the
+  refused message until another message comes, so that it would never be
+  gone (DeepSeek and OpenRouter set it). At the end of each wait the message
+  is then typed again although the notice is still shown. A notice that shows
+  for the new message starts the next, longer wait (20 s, 40 s, 80 s); the
+  notice of the old row is no longer counted once a newer row is there.
 - Nothing is typed again when a reply came for the message, when a reply is
   being written, when the user spoke, when the chat changed, or when the page
   shows a bot check, a sign-in, a question of the site or an error.
 - After the last try the state is `message_cap`, as without this.
 
-Not yet seen live: whether DeepSeek's and OpenRouter's notices go away by
-themselves. As the specs read them they stay under the refused message until
-another message comes, so for those two, without a `control`, the three
-waits may pass with nothing sent again. To be settled by a live run (the
-times, and the control's selector if the site offers a retry).
+DeepSeek's and OpenRouter's notices stay under the refused message until
+another message comes, which is why both set `whileShown`; the controller
+does not wait for them to go. Not yet seen live: whether the sites take the
+message the second or third time, and whether 20 s, 40 s and 80 s are the
+right waits. To be settled by a live run (the times, and the control's
+selector if a site offers a retry).
 
 **A bot check among hidden frames** (2026-12-15). `states.captcha` holds
 when any element it matches is shown. A site that keeps a hidden copy of the

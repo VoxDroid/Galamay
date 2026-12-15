@@ -1104,14 +1104,14 @@ export class ChatAdapter {
 
   /**
    * How the site's message limit is tried again after a speed limit (`states.messageCapText.retry`): the first wait in
-   * ms (doubled with each try) and the most tries; null when the spec says the limit is no short one (a quota).
+   * ms (doubled with each try) and the most tries, and whether to type again while the notice is still shown; null when the spec says the limit is no short one (a quota).
    */
-  capRetry(): { afterMs: number; times: number } | null {
+  capRetry(): { afterMs: number; times: number; whileShown: boolean } | null {
     const r = this.spec.states.messageCapText?.retry;
     if (r === undefined) return null;
     const afterMs = Math.min(600_000, Math.max(1000, Math.round(r.afterMs ?? 20_000)));
     const times = Math.min(5, Math.max(1, Math.round(r.times ?? 3)));
-    return { afterMs, times };
+    return { afterMs, times, whileShown: r.whileShown === true };
   }
 
   /**
