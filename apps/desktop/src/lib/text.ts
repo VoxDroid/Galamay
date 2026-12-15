@@ -533,6 +533,18 @@ export function browserText(client: { browser: string; browser_version?: string 
   return `${browser}${version ? ` ${version}` : ''}${platform ? ` on ${platform}` : ''}`;
 }
 
+/**
+ * The paired extension's origin in friendly words: the browser family and a short id, such as
+ * "Chrome or Edge, id abcdefgh" or "Firefox, id 1a2b3c4d". The engine accepts `chrome-extension://<id>`
+ * and `moz-extension://<uuid>`. Any other text is shown as it is, with hidden characters made visible.
+ */
+export function originText(origin: string): string {
+  const m = /^(chrome-extension|moz-extension):\/\/([A-Za-z0-9-]+)$/.exec(origin);
+  if (!m) return oneLine(visiblePath(origin));
+  const browser = m[1] === 'moz-extension' ? 'Firefox' : 'Chrome or Edge';
+  return `${browser}, id ${(m[2] as string).slice(0, 8)}`;
+}
+
 /** A tool, in words and with its glyph. Unknown tools show their name. */
 export function toolInfo(tool: string): { words: string; glyph: ToolGlyph; known: boolean } {
   const known = TOOLS[tool];

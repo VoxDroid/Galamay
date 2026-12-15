@@ -607,7 +607,7 @@ describe('Pairing', () => {
     const { target } = render(PairingScreen, { app });
     expect(byTestId(target, 'pairing-lock').textContent).toContain('Pairing is locked after several wrong codes');
     expect(byTestId(target, 'pairing-lock-left').textContent).toContain('1:30');
-    expect((byTestId(target, 'start-pairing') as HTMLButtonElement).disabled).toBe(true);
+    expect(byTestId<HTMLButtonElement>(target, 'start-pairing').disabled).toBe(true);
     vi.advanceTimersByTime(30_000);
     flushSync();
     expect(byTestId(target, 'pairing-lock-left').textContent).toContain('1:00');
@@ -620,7 +620,7 @@ describe('Pairing', () => {
     flushSync();
     await settle();
     expect(target.querySelector('[data-testid="pairing-lock"]')).toBeNull();
-    expect((byTestId(target, 'start-pairing') as HTMLButtonElement).disabled).toBe(false);
+    expect(byTestId<HTMLButtonElement>(target, 'start-pairing').disabled).toBe(false);
   });
 
   it('ends the lock early only when the user presses the button', async () => {
@@ -658,6 +658,21 @@ describe('Pairing', () => {
     release();
     await settle();
     expect(backend.unpair).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the paired origin as a browser and a short id, for a Chrome or a Firefox extension', async () => {
+    for (const [origin, words] of [
+      ['chrome-extension://abcdefghijklmnopabcdefghijklmnop', 'Chrome or Edge, id abcdefgh'],
+      ['moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d', 'Firefox, id 1a2b3c4d'],
+    ] as const) {
+      const { app } = await started(snapshot({ status: status({ paired_origin: origin }) }));
+      const pairing = render(PairingScreen, { app });
+      expect(byTestId(pairing.target, 'paired').textContent).toContain(words);
+      expect(pairing.target.textContent).not.toContain('extension://');
+      const home = render(StatusScreen, { app, go: vi.fn() });
+      expect(home.target.textContent).toContain(words);
+      expect(home.target.textContent).not.toContain('extension://');
+    }
   });
 
   it('says a pairing did not finish without touching the pairing in force', async () => {

@@ -11,7 +11,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { browserText, charCount, codeGroups, countdown, pairingClosedText, whenMs } from '../lib/text.ts';
+  import { browserText, charCount, codeGroups, countdown, originText, pairingClosedText, whenMs } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -178,7 +178,7 @@
       <p class="lg strong paired"><Glyph name="connected" size={20} /> Paired</p>
       <p>
         {app.justPaired ? 'Your browser is now paired with Galamay.' : 'This app is paired with the Galamay extension'}
-        <span class="mono untrusted-path faint sm">{paired.replace(/^chrome-extension:\/\//, '')}</span>
+        <span class="mono untrusted-path faint sm">{originText(paired)}</span>
       </p>
       <p class="muted">
         {s.connected ? 'It is connected right now.' : 'It is not connected right now. It connects by itself while the browser is open.'}
