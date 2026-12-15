@@ -252,7 +252,8 @@ summary:focus-visible {
 }
 
 /* Inputs */
-input[type='text'] {
+input[type='text'],
+input[type='number'] {
   font: inherit;
   font-family: var(--gm-font-mono);
   font-size: var(--gm-size-mono);

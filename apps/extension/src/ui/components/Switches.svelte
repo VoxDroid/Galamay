@@ -7,7 +7,10 @@
   // presses Skip on a site's "which reply is better" question. The settings are
   // kept by the background with the send records, so they outlive a browser
   // restart, and applied at once to every open chat page.
+  // What is set once (the pace, collapsing, Skip) is folded under "More
+  // settings", so the task comes first in a narrow panel.
   // The app's approval mode follows this block (ApprovalModeRow.svelte).
+  import type { Snippet } from 'svelte';
   import type { Mode, Settings, TaskView } from '../../shared/internal.ts';
   import Alert from './Alert.svelte';
 
@@ -23,6 +26,7 @@
     onskipcard,
     onagain,
     onpacing,
+    more,
   }: {
     settings: Settings;
     /** The supported site of the tab shown, if any. */
@@ -41,6 +45,8 @@
     onagain: () => void;
     /** Sets the shortest time between Galamay's messages on the site shown, in ms. */
     onpacing?: (ms: number, provider: string) => void;
+    /** What else belongs with the folded settings. */
+    more?: Snippet;
   } = $props();
 
   const pacingSecs = $derived(site === null ? 0 : pacingFor(site.id, settings.pacing[site.id]) / 1000);
@@ -105,22 +111,6 @@
     </label>
     {#if !siteOn}
       <p class="sm muted" data-testid="site-off-note">Galamay leaves {site.name} alone and works on the other chat sites.</p>
-    {:else if onpacing}
-      <div class="pacing">
-        <label class="sm"
-          >Shortest time between Galamay's messages on {site.name}
-          <input
-            type="number"
-            min="0"
-            max="60"
-            step="0.5"
-            value={pacingSecs}
-            data-testid="pacing"
-            onchange={(e) => setPacing(e.currentTarget.value, site.id)}
-          /> s</label
-        >
-        <p class="sm muted" data-testid="pacing-note">Chat sites can slow down or stop answers that arrive too quickly; your own messages are never held. Without a change from you the time on {site.name} is {pacingDefaultSecs} s, and each message may wait up to a quarter longer, at random.</p>
-      </div>
     {/if}
   {/if}
   {#if asking && chat !== null}
@@ -136,39 +126,6 @@
       </div>
     {/if}
   {/if}
-  {#if here && chat !== null}
-    <div class="again">
-      <button
-        type="button"
-        class="text-btn sm"
-        data-testid="instructions-again"
-        onclick={() => {
-          onagain();
-          againAsked = true;
-        }}>Send Galamay's instructions again</button
-      >
-      {#if againAsked}
-        <p class="sm muted" data-testid="instructions-again-note" role="status">
-          Galamay's instructions go in front of your next message in this chat, once more. Use this when the AI seems to have lost them.
-        </p>
-      {/if}
-    </div>
-  {/if}
-  {#if settings.mode !== 'off'}
-    <label class="switch sm">
-      <input type="checkbox" checked={settings.collapse} data-testid="switch-collapse" onchange={(e) => oncollapse(e.currentTarget.checked)} />
-      <span>Collapse Galamay's text in the chat (instructions, results and the AI's requests show as one line with Show)</span>
-    </label>
-    {#if onskipcard}
-      <div class="skip">
-        <label class="switch sm">
-          <input type="checkbox" role="switch" checked={settings.skipCard} data-testid="switch-skip-card" onchange={(e) => onskipcard(e.currentTarget.checked)} />
-          <span>Skip a site's 'which reply is better' question</span>
-        </label>
-        <p class="sm muted">ChatGPT sometimes writes two replies and asks which is better. Galamay presses Skip so the task goes on.</p>
-      </div>
-    {/if}
-  {/if}
   {#if !here && held}
     {#if settings.mode === 'ask' && siteOn}
       <Alert kind="note" text="Galamay is not in use in this chat. Choose Use Galamay in this chat to let the task go on." testid="switched-off-task" />
@@ -176,12 +133,85 @@
       <Alert kind="note" text="Galamay is switched off in the browser. Switch it on to let the task go on." testid="switched-off-task" />
     {/if}
   {/if}
+  {#if settings.mode !== 'off'}
+    <details class="more" data-testid="more-settings">
+      <summary class="strong sm">More settings</summary>
+      <div class="folded">
+        {#if here && chat !== null}
+          <div class="again">
+            <button
+              type="button"
+              class="text-btn sm"
+              data-testid="instructions-again"
+              onclick={() => {
+                onagain();
+                againAsked = true;
+              }}>Send Galamay's instructions again</button
+            >
+            {#if againAsked}
+              <p class="sm muted" data-testid="instructions-again-note" role="status">
+                Galamay's instructions go in front of your next message in this chat, once more. Use this when the AI seems to have lost them.
+              </p>
+            {/if}
+          </div>
+        {/if}
+        {#if site !== null && siteOn && onpacing}
+          <div class="pacing">
+            <label class="sm"
+              >Shortest time between Galamay's messages on {site.name}
+              <input
+                type="number"
+                min="0"
+                max="60"
+                step="0.5"
+                value={pacingSecs}
+                data-testid="pacing"
+                onchange={(e) => setPacing(e.currentTarget.value, site.id)}
+              /> s</label
+            >
+            <p class="sm muted" data-testid="pacing-note">Chat sites can slow down or stop answers that arrive too quickly; your own messages are never held. Without a change from you the time on {site.name} is {pacingDefaultSecs} s, and each message may wait up to a quarter longer, at random.</p>
+          </div>
+        {/if}
+        <label class="switch sm">
+          <input type="checkbox" checked={settings.collapse} data-testid="switch-collapse" onchange={(e) => oncollapse(e.currentTarget.checked)} />
+          <span>Collapse Galamay's text in the chat (instructions, results and the AI's requests show as one line with Show)</span>
+        </label>
+        {#if onskipcard}
+          <div class="skip">
+            <label class="switch sm">
+              <input type="checkbox" role="switch" checked={settings.skipCard} data-testid="switch-skip-card" onchange={(e) => onskipcard(e.currentTarget.checked)} />
+              <span>Skip a site's 'which reply is better' question</span>
+            </label>
+            <p class="sm muted">ChatGPT sometimes writes two replies and asks which is better. Galamay presses Skip so the task goes on.</p>
+          </div>
+        {/if}
+        {@render more?.()}
+      </div>
+    </details>
+  {/if}
 </section>
 
 <style>
   .switches {
     display: grid;
     gap: var(--gm-space-2);
+  }
+
+  .more > summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--gm-hit-min);
+    width: fit-content;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+
+  .folded {
+    display: grid;
+    gap: var(--gm-space-4);
+    padding: var(--gm-space-2) 0 var(--gm-space-3);
   }
 
   .again {
@@ -214,9 +244,10 @@
     display: inline-flex;
     align-items: center;
     gap: var(--gm-space-2);
-    padding: var(--gm-space-1) var(--gm-space-3);
+    min-height: var(--gm-hit-min);
+    padding: 0 var(--gm-space-3);
     border: var(--gm-border-hair) solid var(--gm-line);
-    border-radius: var(--gm-radius-md);
+    border-radius: var(--gm-radius-sm);
     cursor: pointer;
   }
 

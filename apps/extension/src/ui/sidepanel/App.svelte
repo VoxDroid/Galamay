@@ -51,6 +51,8 @@
   /** The tab shows a chat page Galamay can work in: the "Use Galamay in this chat" button is offered only there. */
   const chatPage = $derived(tabInfo !== null && tabInfo.live && !tabInfo.problems.includes('off_route') ? { inUse: tabInfo.inUse } : null);
 
+  const filesNote = $derived(snapshot ? filesNoteText(snapshot.appSettings, snapshot.providers.find((p) => p.id === tabInfo?.provider) ?? null) : null);
+
   /** Paths are drawn with the app's separators; everything that shows one is drawn again when that changes. */
   function withPathStyle(style: PathStyle): PathStyle {
     setPathStyle(style);
@@ -171,6 +173,7 @@
   {:else if snapshot === null}
     <p class="sm muted">Loading.</p>
   {:else}
+    <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
     {#if tabInfo}
       <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
         <span class="strong">{tabInfo.providerName}</span>
@@ -204,9 +207,11 @@
       onskipcard={setSkipCard}
       onagain={again}
       onpacing={setPacing}
-    />
-    {@const filesNote = filesNoteText(snapshot.appSettings, tabInfo ? (snapshot.providers.find((p) => p.id === tabInfo.provider) ?? null) : null)}
-    {#if filesNote !== null}<p class="sm muted" data-testid="files-note">{filesNote}</p>{/if}
+    >
+      {#snippet more()}
+        {#if filesNote !== null}<p class="sm muted" data-testid="files-note">{filesNote}</p>{/if}
+      {/snippet}
+    </Switches>
     {/key}
     <ApprovalModeRow
       mode={snapshot.approvalMode}
@@ -215,8 +220,6 @@
       canChange={connected && snapshot.session !== null}
       onlower={lowerMode}
     />
-
-    <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
 
     <hr class="hair" />
 

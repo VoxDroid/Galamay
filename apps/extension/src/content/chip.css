@@ -1,7 +1,7 @@
 /*
  * The in-page status chip, as the design's status chips: the Galamay mark,
  * then glyph and word,
- * 20 px high, the status -fg on its -bg. It lives in a closed shadow root;
+ * 28 px high, the status -fg on its -bg. It lives in a closed shadow root;
  * the tokens from tokens.css are scoped to `.chip` so page styles cannot
  * change them, and nothing here can reach the page. Light or dark follows
  * the browser. The chip is opaque (each status background is a solid colour)

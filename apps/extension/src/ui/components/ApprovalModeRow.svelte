@@ -43,7 +43,6 @@
     <p class="sm muted">The Galamay app says which changes it lets through without asking once it is connected.</p>
   {:else}
     <p class="sm muted" data-testid="approval-mode-line">{MODE_WORDS[mode].line}</p>
-    <p class="sm muted" data-testid="approval-mode-every">{EVERY_MODE_WORDS}</p>
   {/if}
 
   {#if warning}
@@ -62,8 +61,14 @@
       {/each}
     </div>
   {/if}
-  {#if mode !== null && mode !== 'bypass'}
-    <p class="sm muted" data-testid="mode-raise-note">To let Galamay ask less, change the approval mode in the Galamay app.</p>
+  {#if mode !== null}
+    <details class="exact sm">
+      <summary class="strong">What holds in every mode</summary>
+      <p class="muted" data-testid="approval-mode-every">{EVERY_MODE_WORDS}</p>
+      {#if mode !== 'bypass'}
+        <p class="muted" data-testid="mode-raise-note">To let Galamay ask less, change the approval mode in the Galamay app.</p>
+      {/if}
+    </details>
   {/if}
   {#if pending}<p class="sm muted" role="status" data-testid="mode-pending">Asking the Galamay app to change the mode.</p>{/if}
   {#if note}<p class="sm" role="status" data-testid="mode-note">{note}</p>{/if}
@@ -74,6 +79,17 @@
     display: grid;
     gap: var(--gm-space-2);
     min-width: 0;
+  }
+
+  .exact > summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--gm-hit-min);
+    width: fit-content;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
   }
 
   .warn {

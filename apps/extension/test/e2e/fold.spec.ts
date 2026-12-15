@@ -229,6 +229,7 @@ ${galamayBlock(calls)}`;
     const results = page.locator('.msg[data-role="user"] .msg-text').first();
     await expect(results).toHaveAttribute('data-galamay-fold', 'closed');
     const panel = await openPanel(context, extensionId, tab);
+    await panel.getByTestId('more-settings').locator('> summary').click();
     const collapse = panel.getByTestId('switch-collapse');
     await expect(collapse).toBeChecked();
     await collapse.click();
