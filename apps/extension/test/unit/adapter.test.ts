@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatAdapter, type Reply } from '../../src/content/adapter.ts';
+import { ChatAdapter, PROBLEM_HOLD_MS, type Reply } from '../../src/content/adapter.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
 import type { AdapterState } from '../../src/shared/protocol.ts';
@@ -267,6 +267,9 @@ describe('state detection', () => {
     adapter = a;
     $('#composer').remove();
     await flush();
+    // A part missing for a moment is not a problem yet (see PROBLEM_HOLD_MS).
+    expect(a.state()).toBe('ready');
+    await vi.advanceTimersByTimeAsync(PROBLEM_HOLD_MS);
     expect(a.state()).toBe('error');
     expect(r.states.at(-1)).toBe('error');
   });

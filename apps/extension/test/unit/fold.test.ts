@@ -498,7 +498,10 @@ describe('the page rule', () => {
     const { a } = start(mockProvider);
     expect(a.active).toBe(true);
     const css = pageCss().replace(/\s+/g, '');
-    expect(css).toContain(`[${FOLD_ATTR}="closed"],[${FOLD_LINE_ATTR}="closed"]{display:none!important;}`);
+    // A folded body keeps its width and gives up its height, so a bubble sized from its text does not shrink to nothing.
+    expect(css).toMatch(new RegExp(`\\[${FOLD_ATTR}="closed"\\]\\{[^}]*height:0(px)?!important;[^}]*visibility:hidden!important;`));
+    expect(css).not.toMatch(new RegExp(`\\[${FOLD_ATTR}="closed"\\]\\{[^}]*display:none`));
+    expect(css).toContain(`[${FOLD_LINE_ATTR}="closed"]{display:none!important;}`);
     expect(mockLines).toBe(false);
   });
 

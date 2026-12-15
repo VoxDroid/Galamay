@@ -52,11 +52,11 @@ const tab = (n: number, provider: string, inUse = false): TabRecord => ({
   inUse,
 });
 
-const settings = (mode: Mode, offSites: string[] = [], collapse = true): Settings => ({ mode, offSites, collapse, pacing: {} });
+const settings = (mode: Mode, offSites: string[] = [], collapse = true): Settings => ({ mode, offSites, collapse, skipCard: true, pacing: {} });
 
 describe('the setting', () => {
   it('is "Only when I ask" by default, for a new install', () => {
-    expect(defaultSettings()).toEqual({ mode: 'ask', offSites: [], collapse: true, pacing: {} });
+    expect(defaultSettings()).toEqual({ mode: 'ask', offSites: [], collapse: true, skipCard: true, pacing: {} });
     expect(emptyState().settings).toEqual(defaultSettings());
     expect(activeOn(defaultSettings(), 'mock', false)).toBe(false);
     expect(activeOn(defaultSettings(), 'mock', true)).toBe(true);
@@ -100,6 +100,10 @@ describe('the setting', () => {
     expect(reviveSettings({ mode: 'ask', pacing: { grok: 5000, chatgpt: 90_000, gemini: -3, claude: 'x', '': 1000 } }).pacing).toEqual({ grok: 5000, chatgpt: 60_000, gemini: 0 });
     expect(reviveSettings(null)).toEqual(defaultSettings());
     expect(reviveSettings({ collapse: 'no' }).collapse).toBe(true);
+    // Skipping a site's "which reply is better" question: on unless the user turned it off.
+    expect(defaultSettings().skipCard).toBe(true);
+    expect(reviveSettings({ skipCard: false }).skipCard).toBe(false);
+    expect(reviveSettings({ skipCard: 'no' }).skipCard).toBe(true);
   });
 });
 
@@ -154,6 +158,16 @@ describe('messages', () => {
     const init = { k: 'init', instructions: null, delivered: {}, expect: null, reported: {}, turns: {} };
     expect(parseBgToContent({ ...init, collapse: false })).toMatchObject({ collapse: false });
     expect(parseBgToContent(init)).toMatchObject({ collapse: true });
+  });
+
+  it("skipping a site's question is turned on or off from the side panel, and a page is told at once and when it says hello", () => {
+    expect(parsePanelMessage({ k: 'skip_card', on: false })).toEqual({ k: 'skip_card', on: false });
+    expect(parsePanelMessage({ k: 'skip_card', on: 'yes' })).toBeNull();
+    expect(parseBgToContent({ k: 'skip_card', on: true })).toEqual({ k: 'skip_card', on: true });
+    expect(parseBgToContent({ k: 'skip_card', on: 1 })).toBeNull();
+    const init = { k: 'init', instructions: null, delivered: {}, expect: null, reported: {}, turns: {} };
+    expect(parseBgToContent({ ...init, skipCard: false })).toMatchObject({ skipCard: false });
+    expect(parseBgToContent(init)).toMatchObject({ skipCard: true });
   });
 
   it('a page is told its mode and the chosen chats of its site; a mode not said is the default, which does nothing alone', () => {
@@ -282,6 +296,19 @@ describe('the top of the side panel', () => {
   it("collapsing names the AI's requests too, and is unchecked when set off", () => {
     expect(show(settings('ask'), null)).toContain("Collapse Galamay's text in the chat (instructions, results and the AI's requests");
     expect(show(settings('ask', [], false), null)).not.toMatch(/<input[^>]*checked[^>]*data-testid="switch-collapse"/);
+  });
+
+  it("the switch for a site's 'which reply is better' question is checked by default, says what it does, and is unchecked when set off", () => {
+    const shown = (s: Settings): string =>
+      render(Switches, {
+        props: { settings: s, site: GROK, chat: null, task: null, onmode: () => undefined, onswitch: () => undefined, onuse: () => undefined, oncollapse: () => undefined, onskipcard: () => undefined, onagain: () => undefined },
+      }).body;
+    const on = shown(settings('every'));
+    expect(on).toMatch(/<input[^>]*checked[^>]*data-testid="switch-skip-card"/);
+    expect(on).toContain("Skip a site's 'which reply is better' question");
+    expect(on).toContain('ChatGPT sometimes writes two replies and asks which is better. Galamay presses Skip so the task goes on.');
+    expect(shown({ ...settings('every'), skipCard: false })).not.toMatch(/<input[^>]*checked[^>]*data-testid="switch-skip-card"/);
+    expect(show(settings('every'), GROK)).not.toContain('data-testid="switch-skip-card"');
   });
 
   it('a task of the tab shown that still goes on is told plainly how to let it go on', () => {

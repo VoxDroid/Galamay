@@ -23,6 +23,16 @@
  * - The usage limit notice takes the place of a reply: reported as the
  *   message limit, never clicked.
  * - Signed-out and bot-check pages were not recorded (unconfirmed).
+ * - 2026-12-15, seen live and in a saved page: the site draws the user's own
+ *   text as markdown, as ChatGPT does. In the text element (`[data-bubble-text]`)
+ *   a fenced code block is a code card (`[data-markdown-code]`: a `bdi` label
+ *   with the language, a "Copy code" button, `pre > code`), the other lines are
+ *   `p` and `ul > li`, so the fence lines and the list markers are not in the
+ *   text any more and the card's label is. The text is read back as a reply is
+ *   (`userText.markdown`, with the buttons and `data-pdf-exclude` parts left
+ *   out) and compared by letters (`ownTextMatch: 'letters'`). Before this,
+ *   Galamay's long first message never matched what it had sent, and the id
+ *   judgement of a new chat ended "other" after 4 s with the reply lost.
  */
 import type { ProviderSpec } from './spec.ts';
 
@@ -35,6 +45,8 @@ export const grokProvider: ProviderSpec = {
   origins: ['https://grok.com'],
   paths: '^/(?:c/[^/]+/?)?$',
   chatIdPattern: `^/c/(${UUID})(?:[/?#]|$)`,
+  // 2026-12-15: the chip sat on the chat's title in the page header at the top centre; 56 px puts it under the header.
+  chipTop: 56,
   composer: {
     selector: 'form[data-composer] div[data-query-bar-editor][contenteditable="true"]',
     kind: 'contenteditable',
@@ -49,7 +61,10 @@ export const grokProvider: ProviderSpec = {
   userMessage: 'div[data-user-message-row]',
   assistantMessage: 'div[id^="response-"]:not([data-user-message-row])',
   messageId: 'id',
-  userText: { selector: '[data-bubble-text]' },
+  // Drawn as markdown (2026-12-15): a code card is read back as a fence with its language; what is not the user's text is left out.
+  userText: { selector: '[data-bubble-text]', markdown: true, ignore: '[data-no-copy], [data-pdf-exclude], button' },
+  // Markdown drops punctuation (list markers, fences), so a sent message is compared by its letters.
+  ownTextMatch: 'letters',
   // One text with real line breaks (recorded): no line elements, so a first message is hidden whole and Galamay shows the user's words after the chip.
   // The request: the whole code card with its label and copy button (recorded).
   fold: { body: '[data-bubble-text]', request: '[data-markdown-code]' },

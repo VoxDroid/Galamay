@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatAdapter, type Reply } from '../../src/content/adapter.ts';
+import { ChatAdapter, PROBLEM_HOLD_MS, type Reply } from '../../src/content/adapter.ts';
 import { readReply } from '../../src/content/extract.ts';
 import { aiStudioProvider } from '../../src/providers/aistudio.ts';
 import { geminiProvider } from '../../src/providers/gemini.ts';
@@ -457,10 +457,13 @@ describe('Gemini', () => {
     expect(start(spec).a.state()).toBe('ready');
   });
 
-  it('a page without the recorded composer is named as such (another design, or the site changed)', () => {
+  it('a page without the recorded composer is named as such (another design, or the site changed)', async () => {
     load('gemini', 'finished-galamay', `/app/${ID}`);
     $('rich-textarea').remove();
     const { a } = start(spec);
+    // Named once it has been missing for the hold time, not for a moment.
+    expect(a.state()).toBe('ready');
+    await vi.advanceTimersByTimeAsync(PROBLEM_HOLD_MS);
     expect(a.state()).toBe('error');
     expect(a.problems()).toEqual(['composer']);
   });

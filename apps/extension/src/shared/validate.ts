@@ -26,6 +26,8 @@ import {
   CLIENT_VERSION_CHARS,
   PROBE_CHECK_NAMES,
   PROBE_CHECKS_MAX,
+  PROBE_TRACE_MAX,
+  PROBE_TRACE_TEXT_PATTERN,
   SAY_CHARS,
   PROBE_COMPOSER_CHARS_MAX,
   PROBE_FOUND_MAX,
@@ -591,7 +593,7 @@ function buildEngine(o: Obj): EngineMessage {
     case 'mode':
       return { ...base, type, mode: oneOf(o, 'mode', p, APPROVAL_MODES) };
     case 'probe':
-      return { ...base, type, tab: tab(o, p) };
+      return { ...base, type, tab: tab(o, p), ...(has(o, 'trace') ? { trace: bool(o, 'trace', p) } : {}) };
     case 'say':
       return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, SAY_CHARS) };
     default:
@@ -631,6 +633,17 @@ function buildExtension(o: Obj): ExtensionMessage {
         if (Object.keys(x).some((k) => k !== 'name' && k !== 'found')) fail(at, 'must have only name and found');
         return { name: oneOf(x, 'name', at, PROBE_CHECK_NAMES), found: intUpTo(x, 'found', at, 0, PROBE_FOUND_MAX) };
       });
+      const trace = has(o, 'trace')
+        ? arr(o, 'trace', p, 0, PROBE_TRACE_MAX).map((e, i) => {
+            const at = `$.trace[${i}]`;
+            const x = obj(e, at);
+            // Fixed words and numbers only: an entry with any other field, or any other character, is refused as a whole.
+            if (Object.keys(x).some((k) => k !== 'at' && k !== 'text')) fail(at, 'must have only at and text');
+            const text = str(x, 'text', at, 1, 160);
+            if (!PROBE_TRACE_TEXT_PATTERN.test(text)) fail(`${at}.text`, 'must be 1 to 160 of a-z 0-9 space _ : + - = > < . , ( ) / #');
+            return { at: intUpTo(x, 'at', at, 0, Number.MAX_SAFE_INTEGER), text };
+          })
+        : undefined;
       return {
         ...base,
         type,
@@ -641,6 +654,7 @@ function buildExtension(o: Obj): ExtensionMessage {
         checks,
         busy: bool(o, 'busy', p),
         composer_chars: intUpTo(o, 'composer_chars', p, 0, PROBE_COMPOSER_CHARS_MAX),
+        ...(trace !== undefined ? { trace } : {}),
       };
     }
     case 'prove':

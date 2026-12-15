@@ -4,8 +4,17 @@
  * 20 px high, the status -fg on its -bg. It lives in a closed shadow root;
  * the tokens from tokens.css are scoped to `.chip` so page styles cannot
  * change them, and nothing here can reach the page. Light or dark follows
- * the browser. The chip is opaque with its own edge, so it reads the same on
- * a light or a dark chat page.
+ * the browser. The chip is opaque (each status background is a solid colour)
+ * with its own edge and the design's one shadow, so text under it cannot
+ * show through and it reads the same on a light or a dark chat page.
+ *
+ * After 4 s with no change of its word it fades to 55 percent, so the text
+ * of a site that has no bar of its own at the top shows a little more. It
+ * comes back to full on a change of word, and while the pointer is over it
+ * (the chip lets clicks through, so CSS cannot see the pointer: chip.ts sets
+ * `data-hover`). Two twin animations, a and b, so a change of word can start
+ * the fade again without a timer or a reflow. With reduced motion there is no
+ * fade: the chip is full, then at 4 s it is at 55 percent.
  *
  * Declarations on :host are !important: for important rules the shadow
  * tree's own styles win over the page's, even over a page's !important.
@@ -49,6 +58,7 @@
   border: var(--gm-border-hair) solid var(--gm-line-strong);
   border-radius: var(--gm-radius-sm);
   background: var(--st-bg);
+  box-shadow: var(--gm-elev-raised);
   color: var(--st-fg);
   font-family: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
   font-size: var(--gm-size-xs);
@@ -167,4 +177,80 @@
 .live[hidden],
 .note[hidden] {
   display: none;
+}
+
+/* Fading: 4 s at full strength, then 200 ms down to 55 percent, and it stays. */
+.chip[data-fade='a'] {
+  animation: gm-chip-fade-a 4200ms linear forwards;
+}
+
+.chip[data-fade='b'] {
+  animation: gm-chip-fade-b 4200ms linear forwards;
+}
+
+@keyframes gm-chip-fade-a {
+  0%,
+  95.2% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes gm-chip-fade-b {
+  0%,
+  95.2% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+
+/* The pointer is over the chip: full strength, no fade, until it leaves. */
+.chip[data-fade][data-hover] {
+  animation: none;
+  opacity: 1;
+}
+
+/* Reduced motion: no fade, only the two states, the second after 4 s. */
+@media (prefers-reduced-motion: reduce) {
+  .chip[data-fade='a'] {
+    animation: gm-chip-fade-a 4000ms step-end forwards;
+  }
+
+  .chip[data-fade='b'] {
+    animation: gm-chip-fade-b 4000ms step-end forwards;
+  }
+
+  .chip[data-fade][data-hover] {
+    animation: none;
+  }
+
+  @keyframes gm-chip-fade-a {
+    0% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0.55;
+    }
+  }
+
+  @keyframes gm-chip-fade-b {
+    0% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0.55;
+    }
+  }
+}
+
+/* The words that ask for the user never fade. */
+.chip[data-fade][data-palette='approval'],
+.chip[data-fade][data-palette='paused'],
+.chip[data-fade][data-palette='failed'] {
+  animation: none;
+  opacity: 1;
 }

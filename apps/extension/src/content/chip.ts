@@ -1,12 +1,21 @@
 /**
  * A small status chip on the chat page: a glyph and a word or two (idle,
- * working, needs approval, paused, not sent) and nothing else.
+ * working, needs approval, paused, not sent, needs you) and nothing else.
  *
  * It sits in a closed shadow root, so page scripts get `null` from
  * `shadowRoot` and page styles cannot reach inside; its own styles are
  * scoped to that root and cannot reach the page. The only text it can ever
- * hold is one of `CHIP_WORDS`; anything else is refused. No local content
- * (cards, previews, file names, results) ever goes into it.
+ * hold is one of `CHIP_WORDS`, and after it a line from the background's
+ * activity or, when the site needs the user, one of `NEEDS_YOU_WORDS`;
+ * anything else is refused. No local content (cards, previews, file names,
+ * results) ever goes into it.
+ *
+ * The chip fades after a few seconds with no change of its word, so text
+ * under it shows a little more. The fade is a CSS animation: a change of
+ * word starts it again by switching to a twin of it (`data-fade`), with no
+ * timer and no layout read. A fixed chip lets every click through, so CSS
+ * cannot see the pointer on it; while it is faded, a pointer listener
+ * checks where the pointer is and brings it back to full while it is over it.
  *
  * Its word is set in the design's text face, loaded from the extension's own
  * files (the one web accessible resource, for the provider origins only)
@@ -19,7 +28,8 @@ import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
 import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
-import { activityText, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
+import { activityText, needsYouWords, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
+import type { AdapterState } from '../shared/protocol.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -42,7 +52,17 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   // Quiet: the look of idle, with its own word.
   off: { palette: 'waiting', glyph: 'waiting' },
   'not in use': { palette: 'waiting', glyph: 'waiting' },
+  // The site waits for the user: the look of paused (the site, not the user, holds things up).
+  'needs you': { palette: 'paused', glyph: 'paused' },
 };
+
+/** The words `needs you` takes the place of: while the site needs the user, they show nothing the user must know more. The rest (approval, not sent, off, not in use) stay. */
+const GIVES_WAY: ReadonlySet<ChipWord> = new Set<ChipWord>(['idle', 'working', 'paused']);
+
+/** The word the chip shows, from the background's word and the adapter's state on the page. */
+export function chipWordFor(background: ChipWord, state: AdapterState | null): ChipWord {
+  return GIVES_WAY.has(background) && needsYouWords(state) !== null ? 'needs you' : background;
+}
 
 /** The largest distance from the top of the window the chip may be given, in CSS pixels. */
 export const CHIP_TOP_MAX = 400;
@@ -79,6 +99,15 @@ export class StatusChip {
   /** The slim line under the chip while a call runs. */
   private note: HTMLElement | null = null;
   private act: Activity | null = null;
+  /** The background's word, and the word shown now (they differ while the site needs the user). */
+  private background: ChipWord | null = null;
+  private shown: ChipWord | null = null;
+  /** The adapter's state on this page, as the page reports it. */
+  private site: AdapterState | null = null;
+  private watching = false;
+  private fadeSeq = false;
+  private readonly onMove = (e: PointerEvent): void => this.pointerAt(e.clientX, e.clientY);
+  private readonly onFadeEnd = (): void => this.watch();
   private ticker: ReturnType<typeof setInterval> | null = null;
   private observer: MutationObserver | null = null;
   private fontAdded = false;
@@ -95,12 +124,72 @@ export class StatusChip {
   /** Shows `word`. Returns false, and changes nothing, for anything that is not a chip word. */
   show(word: unknown): boolean {
     if (!isChipWord(word)) return false;
+    this.background = word;
     this.ensure();
+    this.paint();
+    // The line may be the site's reason, which depends on the word shown.
+    this.renderActivity();
+    return true;
+  }
+
+  /**
+   * The adapter's state on this page. While the site needs the user (a bot
+   * check, a question, a message limit, a sign-in) the chip says `needs you`
+   * and why, over idle, working and paused; when the state leaves those, the
+   * background's word and line come back. Nothing shows before the
+   * background has given a word.
+   */
+  siteState(state: AdapterState | null): void {
+    this.site = state;
+    if (this.background === null) return;
+    this.paint();
+    this.renderActivity();
+  }
+
+  private paint(): void {
+    const bg = this.background;
+    if (bg === null) return;
+    const word = chipWordFor(bg, this.site);
     const look = CHIP_LOOK[word];
     if (this.label) this.label.textContent = word;
     this.chip?.setAttribute('data-palette', look.palette);
     this.path?.setAttribute('d', CHIP_GLYPHS[look.glyph]);
-    return true;
+    if (word !== this.shown) {
+      this.shown = word;
+      this.restartFade();
+    }
+  }
+
+  /** Full strength again, and the fade starts over: the next animation name is a twin of this one, so no timer and no reflow. */
+  private restartFade(): void {
+    this.fadeSeq = !this.fadeSeq;
+    this.chip?.setAttribute('data-fade', this.fadeSeq ? 'b' : 'a');
+    this.chip?.removeAttribute('data-hover');
+    this.unwatch();
+  }
+
+  /** The fade has finished: the pointer is watched until the word changes or the pointer comes over the chip. */
+  private watch(): void {
+    if (this.watching || this.chip?.hasAttribute('data-fade') !== true) return;
+    this.watching = true;
+    this.win.addEventListener('pointermove', this.onMove, { passive: true });
+  }
+
+  private unwatch(): void {
+    if (!this.watching) return;
+    this.watching = false;
+    this.win.removeEventListener('pointermove', this.onMove);
+  }
+
+  /** Over the chip: full strength. Off it again: the fade starts over. A read of the chip's box only when the pointer is near the top. */
+  private pointerAt(x: number, y: number): void {
+    const chip = this.chip;
+    if (!chip || y > CHIP_TOP_MAX + 80) return;
+    const r = chip.getBoundingClientRect();
+    const over = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    const on = chip.hasAttribute('data-hover');
+    if (over && !on) chip.setAttribute('data-hover', '');
+    if (!over && on) this.restartFade();
   }
 
   /**
@@ -123,14 +212,16 @@ export class StatusChip {
   }
 
   private renderActivity(): void {
+    // The site needs the user: its reason, in place of what the background sent.
+    const need = this.background !== null && this.shown === 'needs you' ? needsYouWords(this.site) : null;
     const a = this.act;
     if (this.live) {
-      this.live.hidden = a === null;
-      this.live.textContent = a === null ? '' : activityText(a, Date.now());
+      this.live.hidden = need === null && a === null;
+      this.live.textContent = need ?? (a === null ? '' : activityText(a, Date.now()));
     }
     if (this.note) {
-      // Only while a call runs; otherwise it holds no text at all.
-      const shown = a?.kind === 'running';
+      // Only while a call runs (and the site does not wait for the user); otherwise it holds no text at all.
+      const shown = need === null && a?.kind === 'running';
       this.note.hidden = !shown;
       this.note.textContent = shown ? STILL_WORKING : '';
     }
@@ -141,6 +232,7 @@ export class StatusChip {
     this.ticker = null;
     this.observer?.disconnect();
     this.observer = null;
+    this.unwatch();
     this.host?.remove();
     this.host = null;
     this.live = null;
@@ -211,6 +303,10 @@ export class StatusChip {
       note.hidden = true;
       // Inside the chip, so it takes the chip's tokens; placed under it.
       chip.append(svg, label, live, note);
+      // The fade (chip.css) ends here; the end of the one for the chip itself, not of a child's.
+      chip.addEventListener('animationend', (e) => {
+        if (e.target === chip) this.onFadeEnd();
+      });
       root.append(chip);
       this.live = live;
       this.note = note;

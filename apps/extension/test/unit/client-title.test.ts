@@ -4,9 +4,16 @@
  * conversation's title read from the page's title, and the limits on them.
  */
 import { describe, expect, it } from 'vitest';
-import { clientInfo, titleFrom } from '../../src/shared/client.ts';
+import { clientInfo, pageTitle, titleFrom } from '../../src/shared/client.ts';
 import { validateExtensionMessage } from '../../src/shared/validate.ts';
 import { PROVIDERS } from '../../src/providers/registry.dev.ts';
+import { claudeAiProvider } from '../../src/providers/claudeai.ts';
+import { deepSeekProvider } from '../../src/providers/deepseek.ts';
+import { kimiProvider } from '../../src/providers/kimi.ts';
+import { mistralProvider } from '../../src/providers/mistral.ts';
+import { openRouterProvider } from '../../src/providers/openrouter.ts';
+import type { ProviderSpec } from '../../src/providers/spec.ts';
+import { TitleWatch } from '../../src/content/title.ts';
 import { PROVIDER_ID_PATTERN } from '../../src/shared/protocol.ts';
 import { parseContentMessage } from '../../src/shared/internal.ts';
 
@@ -95,6 +102,17 @@ describe('the conversation title', () => {
     expect(titleFrom('x'.repeat(200), ['ChatGPT'])).toHaveLength(120);
   });
 
+  it("a title that is Galamay's own text is no title (Grok took the start of the first message for a while)", () => {
+    expect(titleFrom('[galamay instructions] Galamay is connected to this chat', ['Grok'])).toBe('');
+    expect(titleFrom('[galamay instructions] Galamay is connected to this chat - Grok', ['Grok'])).toBe('');
+    expect(titleFrom('  [Galamay Results] done', ['Grok'])).toBe('');
+    expect(titleFrom('[GALAMAY instructions]', ['Grok'])).toBe('');
+    // Only the bracket tag with a space after it; a title that merely mentions the name stays.
+    expect(titleFrom('Galamay setup notes - Grok', ['Grok'])).toBe('Galamay setup notes');
+    expect(titleFrom('[galamayx] notes', ['Grok'])).toBe('[galamayx] notes');
+    expect(titleFrom('Notes on [galamay instructions]', ['Grok'])).toBe('Notes on [galamay instructions]');
+  });
+
   it('chat_title and chat_ready with provider_name and title, at their limits', () => {
     const ready = { ...base, type: 'chat_ready', tab: 1, provider: 'chatgpt', chat: 'c-1', state: 'ready' };
     expect(validateExtensionMessage({ ...ready, provider_name: 'ChatGPT', title: 't'.repeat(120) }).ok).toBe(true);
@@ -113,5 +131,81 @@ describe('the conversation title', () => {
   it('every provider id, the mock ones included, is 1 to 32 of a-z 0-9 -', () => {
     expect(PROVIDERS.length).toBeGreaterThan(10);
     for (const p of PROVIDERS) expect(p.id).toMatch(PROVIDER_ID_PATTERN);
+  });
+});
+
+describe('the site\'s own page names are no conversation title', () => {
+  const names = (p: ProviderSpec): string[] => [p.name, ...(p.titleNames ?? [])];
+  const rulesOf = (p: ProviderSpec) => ({ noTitle: p.noTitle, noTitlePattern: p.noTitlePattern });
+  const titleOn = (p: ProviderSpec, doc: string): string => titleFrom(doc, names(p), rulesOf(p));
+
+  it('names a spec lists exactly are no title, with or without the site\'s name after them, and in any case', () => {
+    expect(titleOn(claudeAiProvider, 'New chat')).toBe('');
+    expect(titleOn(claudeAiProvider, 'New chat - Claude')).toBe('');
+    expect(titleOn(claudeAiProvider, 'new chat')).toBe('');
+    expect(titleOn(deepSeekProvider, 'DeepSeek - Into the Unknown')).toBe('');
+    expect(titleOn(openRouterProvider, 'AI Chat Playground - Compare AI Models Side by Side')).toBe('');
+    expect(titleOn(mistralProvider, 'Vibe Work')).toBe('');
+    expect(titleOn(mistralProvider, 'Vibe Work | Le Chat')).toBe('');
+  });
+
+  it('a real title that only holds such a name stays', () => {
+    expect(titleOn(claudeAiProvider, 'Ideas for a new chat - Claude')).toBe('Ideas for a new chat');
+    expect(titleOn(deepSeekProvider, 'Into the Unknown - DeepSeek')).toBe('Into the Unknown');
+    expect(titleOn(mistralProvider, 'Vibe Work notes - Le Chat')).toBe('Vibe Work notes');
+  });
+
+  it('Kimi\'s page name is matched from its start, whatever its marketing tail says', () => {
+    expect(kimiProvider.noTitlePattern).toBe('^Kimi AI Official Site');
+    expect(titleOn(kimiProvider, 'Kimi AI Official Site | A tail that is written today')).toBe('');
+    expect(titleOn(kimiProvider, 'Kimi AI Official Site | Another tail, much longer than the first one and with - dashes | in it')).toBe('');
+    expect(titleOn(kimiProvider, 'kimi ai official site')).toBe('');
+    // A chat that is called something else, and a title that only mentions the name later, stay.
+    expect(titleOn(kimiProvider, 'Plan the trip - Kimi')).toBe('Plan the trip');
+    expect(titleOn(kimiProvider, 'Notes on Kimi AI Official Site')).toBe('Notes on Kimi AI Official Site');
+  });
+
+  it('a pattern that does not compile counts as absent', () => {
+    expect(titleFrom('Some chat', ['Grok'], { noTitlePattern: '([' })).toBe('Some chat');
+  });
+
+  it('a title equal to the site\'s name alone is no title', () => {
+    for (const p of PROVIDERS) {
+      for (const n of names(p)) expect(titleFrom(n, names(p), rulesOf(p)), `${p.id}: ${n}`).toBe('');
+    }
+    expect(titleOn(mistralProvider, 'Le Chat')).toBe('');
+    expect(titleOn(claudeAiProvider, 'Claude')).toBe('');
+  });
+
+  it('no title is told while the address has no chat id, whatever the page is called', () => {
+    const rules = rulesOf(claudeAiProvider);
+    expect(pageTitle('Plan the trip - Claude', names(claudeAiProvider), rules, true, null)).toBe('');
+    expect(pageTitle('Plan the trip - Claude', names(claudeAiProvider), rules, true, 'abc')).toBe('Plan the trip');
+    // A site whose addresses carry no chat id at all is read as before.
+    expect(pageTitle('Plan the trip - Claude', names(claudeAiProvider), rules, false, null)).toBe('Plan the trip');
+    // The page name of a chat with an id is still no title.
+    expect(pageTitle('DeepSeek - Into the Unknown', names(deepSeekProvider), rulesOf(deepSeekProvider), true, 'c1')).toBe('');
+  });
+
+  it('an empty title is still told, so an old wrong one is cleared', () => {
+    const w = new TitleWatch();
+    const names = ['DeepSeek'];
+    const rules = rulesOf(deepSeekProvider);
+    const told: string[] = [];
+    // A title that stood for a while, then the page's own name comes back (a new chat, or the site renames the page).
+    const pages: Array<[number, string]> = [[0, 'Plan the trip - DeepSeek'], [3000, 'DeepSeek - Into the Unknown']];
+    for (let t = 0; t <= 8000; t += 500) {
+      const page = [...pages].reverse().find(([from]) => t >= from)?.[1] ?? '';
+      const x = w.look(titleFrom(page, names, rules), t);
+      if (x !== null) told.push(x);
+    }
+    expect(told).toEqual(['Plan the trip', '']);
+  });
+
+  it('the spec lists are plain data: names are strings, and the pattern is one string that compiles', () => {
+    for (const p of PROVIDERS) {
+      for (const n of p.noTitle ?? []) expect(typeof n === 'string' && n.trim() !== '').toBe(true);
+      if (p.noTitlePattern !== undefined) expect(() => new RegExp(p.noTitlePattern ?? '', 'i')).not.toThrow();
+    }
   });
 });

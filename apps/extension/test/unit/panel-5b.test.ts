@@ -290,7 +290,7 @@ describe("Send Galamay's instructions again", () => {
     expect(parseContentMessage({ k: 'instructions_again', chatId: null })).toBeNull();
   });
 
-  const settings = (mode: Settings['mode'], offSites: string[] = []): Settings => ({ mode, offSites, collapse: true, pacing: {} });
+  const settings = (mode: Settings['mode'], offSites: string[] = []): Settings => ({ mode, offSites, collapse: true, skipCard: true, pacing: {} });
   const show = (s: Settings, chat: { inUse: boolean } | null): string =>
     render(Switches, {
       props: { settings: s, site: { id: 'grok', name: 'Grok' }, chat, task: null, onmode: noop, onswitch: noop, onuse: noop, oncollapse: noop, onagain: noop },

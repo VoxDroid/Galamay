@@ -20,36 +20,36 @@ describe('probeOk: the verdict', () => {
   const good = { composer: 1, send_button: 1, stop_button: 0, user_message: 2, assistant_message: 2, chat_id: 1 };
 
   it('is true for a page with every part', () => {
-    expect(probeOk({ checks: checks(good), composerChars: 12, hasMessages: true })).toBe(true);
+    expect(probeOk({ checks: checks(good), composerChars: 12, hasMessages: true, unconfirmedSend: false })).toBe(true);
   });
 
   it('needs the message box exactly once', () => {
-    expect(probeOk({ checks: checks({ ...good, composer: 0 }), composerChars: 0, hasMessages: true })).toBe(false);
-    expect(probeOk({ checks: checks({ ...good, composer: 2 }), composerChars: 0, hasMessages: true })).toBe(false);
+    expect(probeOk({ checks: checks({ ...good, composer: 0 }), composerChars: 0, hasMessages: true, unconfirmedSend: false })).toBe(false);
+    expect(probeOk({ checks: checks({ ...good, composer: 2 }), composerChars: 0, hasMessages: true, unconfirmedSend: false })).toBe(false);
   });
 
   it('needs the send or the stop button, unless the box is empty', () => {
     const noButtons = { ...good, send_button: 0, stop_button: 0 };
-    expect(probeOk({ checks: checks(noButtons), composerChars: 5, hasMessages: true })).toBe(false);
-    expect(probeOk({ checks: checks(noButtons), composerChars: 0, hasMessages: true })).toBe(true);
-    expect(probeOk({ checks: checks({ ...noButtons, stop_button: 1 }), composerChars: 5, hasMessages: true })).toBe(true);
-    expect(probeOk({ checks: checks({ ...noButtons, send_button: 3 }), composerChars: 5, hasMessages: true })).toBe(true);
+    expect(probeOk({ checks: checks(noButtons), composerChars: 5, hasMessages: true, unconfirmedSend: false })).toBe(false);
+    expect(probeOk({ checks: checks(noButtons), composerChars: 0, hasMessages: true, unconfirmedSend: false })).toBe(true);
+    expect(probeOk({ checks: checks({ ...noButtons, stop_button: 1 }), composerChars: 5, hasMessages: true, unconfirmedSend: false })).toBe(true);
+    expect(probeOk({ checks: checks({ ...noButtons, send_button: 3 }), composerChars: 5, hasMessages: true, unconfirmedSend: false })).toBe(true);
   });
 
   it('needs a user or an assistant message once the page shows any messages', () => {
     const none = { ...good, user_message: 0, assistant_message: 0 };
-    expect(probeOk({ checks: checks(none), composerChars: 0, hasMessages: true })).toBe(false);
-    expect(probeOk({ checks: checks(none), composerChars: 0, hasMessages: false })).toBe(true);
-    expect(probeOk({ checks: checks({ ...none, user_message: 1 }), composerChars: 0, hasMessages: true })).toBe(true);
-    expect(probeOk({ checks: checks({ ...none, assistant_message: 1 }), composerChars: 0, hasMessages: true })).toBe(true);
+    expect(probeOk({ checks: checks(none), composerChars: 0, hasMessages: true, unconfirmedSend: false })).toBe(false);
+    expect(probeOk({ checks: checks(none), composerChars: 0, hasMessages: false, unconfirmedSend: false })).toBe(true);
+    expect(probeOk({ checks: checks({ ...none, user_message: 1 }), composerChars: 0, hasMessages: true, unconfirmedSend: false })).toBe(true);
+    expect(probeOk({ checks: checks({ ...none, assistant_message: 1 }), composerChars: 0, hasMessages: true, unconfirmedSend: false })).toBe(true);
   });
 
   it('does not need the chat id: a new chat has none', () => {
-    expect(probeOk({ checks: checks({ ...good, chat_id: 0 }), composerChars: 3, hasMessages: true })).toBe(true);
+    expect(probeOk({ checks: checks({ ...good, chat_id: 0 }), composerChars: 3, hasMessages: true, unconfirmedSend: false })).toBe(true);
   });
 
   it('is false for no checks at all', () => {
-    expect(probeOk({ checks: [], composerChars: 0, hasMessages: false })).toBe(false);
+    expect(probeOk({ checks: [], composerChars: 0, hasMessages: false, unconfirmedSend: false })).toBe(false);
   });
 });
 
@@ -70,7 +70,7 @@ describe('the counts', () => {
   });
 
   it('the answer caps the message box text count at 100,000', () => {
-    const a = answerFrom({ checks: checks({ composer: 1, send_button: 1 }), busy: false, composerChars: 250_000, hasMessages: false });
+    const a = answerFrom({ checks: checks({ composer: 1, send_button: 1 }), busy: false, composerChars: 250_000, hasMessages: false, unconfirmedSend: false, looseMatch: false, hidden: false, mode: null });
     expect(a.composerChars).toBe(PROBE_COMPOSER_CHARS_MAX);
     expect(a.ok).toBe(true);
   });

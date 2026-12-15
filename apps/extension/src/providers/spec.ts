@@ -44,6 +44,20 @@ export interface ProviderSpec {
    */
   titleNames?: string[];
   /**
+   * Exact names (case does not matter) the site gives a chat page before the
+   * conversation has a title of its own ("New chat", a start page's long
+   * name): such a page title is never taken as the conversation's title,
+   * with or without the site's name after it.
+   */
+  noTitle?: string[];
+  /**
+   * One regular expression (case does not matter, tried from anywhere in the
+   * title, so start it with `^`) for the site's own page names that change
+   * in their tail (a marketing line after the site's name). A title it
+   * matches is no title.
+   */
+  noTitlePattern?: string;
+  /**
    * CSS pixels from the top of the window to the status chip, for a site whose
    * own header would sit under it. Absent: the usual place.
    */
@@ -73,7 +87,24 @@ export interface ProviderSpec {
    * then), with no label or text that tells the two apart.
    */
   stopOnlyWhileComposerEmpty?: boolean;
+  /**
+   * A selector of the part of the document that is the page shown now, for a
+   * site that keeps other pages alive beside it (hidden, with their messages
+   * and message box still in the document). When it matches, every other
+   * selector of the spec is looked for inside the first match only; when it
+   * matches nothing, the whole document is used, as without it. Looked up
+   * again every time: the page shown changes without a page load.
+   */
+  root?: string;
   messageList: string;
+  /**
+   * A selector of what the site shows in a chat that has an id but no
+   * messages yet (preset cards, a greeting), in place of `messageList`. While
+   * it matches a visible element and no message of Galamay's waits to be
+   * drawn, a missing message list is no problem, and a reply restored from
+   * before a reload is not waited for.
+   */
+  emptyChat?: string;
   userMessage: string;
   assistantMessage: string;
   /**
@@ -86,6 +117,16 @@ export interface ProviderSpec {
   messageId?: string;
   /** Where `messageId` sits when not on the message element itself: a selector inside the message. */
   messageIdFrom?: string;
+  /**
+   * Attribute on a user message element that holds the site's list key for
+   * its row, for a site whose list takes older rows out of the page and
+   * draws them again as new elements when the user scrolls (a virtual list).
+   * An opaque string, only compared: a key seen before means the row is
+   * history drawn again, never a new message. It is not an id of the message
+   * (see `messageId`): it is never used to find or follow a message, so a
+   * key that changes for a reply does no harm. Used for user rows only.
+   */
+  rowKey?: string;
   /**
    * Regular expression for ids the site gives a message for a moment before
    * its real one (for example ids starting with "assistant"). Such an id
@@ -111,6 +152,26 @@ export interface ProviderSpec {
     strip?: string;
     /** Read as an editor's text: each `<br>` and each paragraph is a line break (for pages that put no line break character after a `<br>`). */
     breaks?: boolean;
+    /**
+     * The site draws the user's own text as markdown: code boxes are read
+     * back as fenced code with their language, exactly as a reply is read
+     * (`readReply` with `extract: 'markdown'`, the spec's `codeBlock` and
+     * `inlineCode`, and `ignore` as the elements to leave out). Not used
+     * together with `lines`. Markdown may still drop punctuation, so such a
+     * site usually also sets `ownTextMatch: 'letters'`.
+     */
+    markdown?: boolean;
+    /**
+     * A selector, looked for inside the user message element, for the site's
+     * own control that shows the rest of a long message ("Show more"), for a
+     * site that keeps only the start of a long message in the page. Pick one
+     * that does not depend on the page's language. A match inside the text
+     * element (`selector`) never counts. While the control is there, the
+     * page's text counts as the text Galamay sent when it is the whole of it
+     * or its start of at least `OWN_TEXT_CUT_MIN_CHARS` characters
+     * (src/content/adapter.ts). Galamay never clicks it.
+     */
+    cut?: string;
   };
   /**
    * What the chip that collapses Galamay's own text in a user message needs
@@ -133,7 +194,8 @@ export interface ProviderSpec {
    * `letters`: the same letters and digits in the same order, for sites that
    * render a user message as markdown (punctuation such as `*`, `_`, `#` and
    * backticks may vanish). Used only for text Galamay or the user sent from
-   * this page a moment ago, never to read anything else.
+   * this page a moment ago, never to read anything else. The same mode
+   * decides how the start of a cut message (`userText.cut`) is compared.
    */
   ownTextMatch?: 'spacing' | 'letters';
   /**
@@ -144,6 +206,8 @@ export interface ProviderSpec {
   sendKey?: 'enter' | 'mod-enter';
   /** Inside an assistant message: the element that holds the reply text. Defaults to the message. */
   assistantContent?: string;
+  /** The site draws one reply as several `assistantContent` elements (the words in one, a code box in the next): all are read, in page order. */
+  assistantContentAll?: boolean;
   /**
    * Inside an assistant message: the element that holds the text while it is
    * being written, for sites that replace it with a new element (matched by
@@ -194,7 +258,28 @@ export interface ProviderSpec {
     signedOut?: string;
     captcha?: string;
     messageCap?: string;
+    /**
+     * The message limit, told by the words of a notice that has no stable
+     * attribute: it holds when an element matching `selector` (keep it
+     * narrow, for example `p`) is visible and its trimmed text matches
+     * `pattern` (a regular expression, case does not matter). An element
+     * inside a user or assistant message never counts, so a chat message that
+     * quotes the words does not trip it.
+     */
+    messageCapText?: {
+      selector: string;
+      pattern: string;
+      /** The site writes the notice in the row of the message it refused, under the bubble: only the words of a message are left out, not its whole row. */
+      inRow?: boolean;
+    };
     needsUser?: string;
+    /**
+     * `needsUser` is the site's own permission card (an enabled "Allow"
+     * control): the side panel says the site is asking, and Galamay presses
+     * nothing in it (see `neverPress`). Only for a card that is gone or
+     * disabled once answered, so an answered one is no longer asked about.
+     */
+    needsUserAsks?: boolean;
     error?: string;
     /** Regular expression on `pathname + search`: a bot check page (for example `/sorry/`). */
     captchaUrl?: string;
@@ -220,6 +305,91 @@ export interface ProviderSpec {
   settleMs: number;
   /** A reply that changes nothing for this long while unfinished is reported as `needs_user`. */
   stallMs: number;
+  /**
+   * Which mode of the site this page design is, for a site whose modes are
+   * drawn as different page designs (Gemini: Chat and Task). Set on the base
+   * spec and on each variant that differs. Only the page side reads it
+   * (`PageReading.mode`); it is never sent anywhere.
+   */
+  mode?: SiteMode;
+  /**
+   * The site's own switch between its modes, on the start page of a new
+   * chat: the buttons that choose each mode (`chat`, `task`), and the
+   * attribute that reads "true" on the one chosen now (`pressed`, for
+   * example `aria-pressed`). Read for `PageReading.mode` while it is on the
+   * page, and pressed by `setMode` only; nothing else presses it.
+   */
+  modeSwitch?: { chat: string; task: string; pressed: string };
+  /**
+   * A selector for what Galamay never presses, whatever else it decides: the
+   * site's own permission card ("Allow", "Don't allow"). Every press of the
+   * adapter goes through one place that refuses anything inside it.
+   */
+  neverPress?: string;
+  /**
+   * A card the site shows that asks which of two replies is better, and that
+   * has a "Skip" control. Galamay presses that one control by itself, once per
+   * card, about 1.5 s after the card is shown, while it is in use in this tab
+   * and the user's setting for it is on. `card`: the card; `button`: the
+   * controls inside the card that are looked at; `text`: a case-insensitive
+   * regular expression that the control's own trimmed text must match in full.
+   * Exactly one enabled control must match, else nothing is pressed and the
+   * card stays for the user. Nothing else in the card is ever pressed, and the
+   * press goes by its own narrow path (`neverPress` still bars the rest of the
+   * card). English wording only: in another language no control matches.
+   */
+  skipCard?: { card: string; button: string; text: string };
+  /**
+   * Assistant messages inside an element that matches this are not replies
+   * for Galamay: not read, not reported, not counted. For a site that keeps a
+   * second version of a reply on the page while it is not the one shown.
+   */
+  assistantIgnoreWithin?: string;
+  /**
+   * Other designs of the same page, for a site that draws one chat in more
+   * than one way. The first variant whose `when` matches a visible element
+   * is the page's spec; none matching means the base spec. See `SpecVariant`.
+   * The provider stays one provider: its id, name, addresses and title rules
+   * are the base's, and the app never sees which design is shown.
+   */
+  variants?: SpecVariant[];
+}
+
+/** The modes a site can offer (see `ProviderSpec.mode`). */
+export type SiteMode = 'chat' | 'task';
+
+/**
+ * The fields of a spec that describe how a page looks, and so may differ
+ * between designs. Everything about who the provider is (id, name, where it
+ * runs, the address rules, the title rules) is not here: it cannot change.
+ */
+export type PageFields = Partial<Omit<ProviderSpec, 'id' | 'name' | 'matches' | 'origins' | 'paths' | 'chatIdPattern' | 'titleNames' | 'noTitle' | 'noTitlePattern' | 'chipTop' | 'variants'>>;
+
+type OptionalKeys<T> = { [K in keyof T]-?: object extends Pick<T, K> ? K : never }[keyof T];
+
+/**
+ * One other design of a page. `spec` replaces the base spec's fields of the
+ * same name, whole (a variant's `states` is not mixed with the base's);
+ * fields it leaves out are the base's. `without` names optional fields of the
+ * base that do not apply to this design and are dropped.
+ */
+export interface SpecVariant {
+  /** A short lower-case word, written to the trace when the design is picked. */
+  id: string;
+  /** A selector: the design is the page's when it matches an element that is shown. */
+  when: string;
+  spec: PageFields;
+  without?: Array<OptionalKeys<PageFields>>;
+}
+
+/** The spec to read a page with: the base with the variant's fields laid over it, or the base itself for no variant. */
+export function specForVariant(base: ProviderSpec, variant: SpecVariant | null): ProviderSpec {
+  if (variant === null) return base;
+  const merged: ProviderSpec = { ...base, ...variant.spec };
+  // The merged spec is one design: it has no variants of its own.
+  Reflect.deleteProperty(merged, 'variants');
+  for (const key of variant.without ?? []) Reflect.deleteProperty(merged, key);
+  return merged;
 }
 
 /**

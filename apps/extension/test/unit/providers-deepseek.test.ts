@@ -148,7 +148,7 @@ describe('DeepSeek', () => {
     );
   });
 
-  it('a reply ends once its action bar is there and the control is back to Send, after 300 ms of quiet', async () => {
+  it('a reply ends once its action bar is there and the control is back to Send, after 1200 ms of quiet', async () => {
     load('deepseek', 'streaming', `/a/chat/s/${UUID}`);
     const { a, done } = start(spec);
     a.restore({ instructions: null, delivered: {}, expect: { key: chatKey(a.conv()), turn: 1 }, reported: {}, turns: {} });
@@ -170,7 +170,7 @@ describe('DeepSeek', () => {
     item.append(bar);
     $(ROUND).classList.add('ds-button--disabled');
     await flush();
-    await vi.advanceTimersByTimeAsync(299);
+    await vi.advanceTimersByTimeAsync(1199);
     expect(done).toEqual([]);
     await vi.advanceTimersByTimeAsync(2);
     expect(done).toEqual([{ turn: 1, text: 'Here is the whole answer.', complete: true }]);

@@ -7,7 +7,7 @@
  * recorded on the real sites.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatAdapter, type Reply } from '../../src/content/adapter.ts';
+import { ChatAdapter, PROBLEM_HOLD_MS, type Reply } from '../../src/content/adapter.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
 import type { AdapterState } from '../../src/shared/protocol.ts';
@@ -914,11 +914,90 @@ describe('pages, states and health', () => {
     expect(a.problems()).toEqual([]);
     ta.remove();
     await flush();
+    expect(a.problems()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(PROBLEM_HOLD_MS);
     expect(a.problems()).toEqual(['composer']);
     $('#messages').remove();
     await flush();
+    // Each part is held on its own: the list is not named for the moment yet.
+    expect(a.problems()).toEqual(['composer']);
+    await vi.advanceTimersByTimeAsync(PROBLEM_HOLD_MS);
     expect(a.problems()).toEqual(['composer', 'messages']);
     expect(r.states).toEqual(['ready', 'error', 'error']);
+  });
+
+  describe('a missing part is held before it is reported', () => {
+    it('a gap of 300 ms is never reported, in the problems, the state or the trace', async () => {
+      const ta = textarea();
+      const { a, r } = make({ ...mockProvider });
+      ta.remove();
+      await flush();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(a.problems()).toEqual([]);
+      expect(a.state()).toBe('ready');
+      $('#box').append(ta);
+      await flush();
+      // Long after the hold time would have ended, it stays quiet: the gap is forgotten, not paused.
+      await vi.advanceTimersByTimeAsync(PROBLEM_HOLD_MS * 2);
+      expect(a.problems()).toEqual([]);
+      expect(r.states).toEqual(['ready']);
+      expect(a.traceList().some((e) => e.text.startsWith('problem '))).toBe(false);
+    });
+
+    it('two gaps of 1,000 ms with the part back between them are not one long gap', async () => {
+      const ta = textarea();
+      const { a } = make({ ...mockProvider });
+      for (let i = 0; i < 3; i++) {
+        ta.remove();
+        await flush();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(a.problems()).toEqual([]);
+        $('#box').append(ta);
+        await flush();
+        await vi.advanceTimersByTimeAsync(200);
+      }
+      expect(a.state()).toBe('ready');
+    });
+
+    it('a part that stays missing is reported after 1.5 s, with no page change to prompt it, and noted once', async () => {
+      const ta = textarea();
+      const { a, r } = make({ ...mockProvider });
+      ta.remove();
+      await flush();
+      await vi.advanceTimersByTimeAsync(PROBLEM_HOLD_MS - 1);
+      expect(a.problems()).toEqual([]);
+      expect(r.states).toEqual(['ready']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(a.problems()).toEqual(['composer']);
+      expect(a.state()).toBe('error');
+      // The state was told by the hold timer itself.
+      expect(r.states).toEqual(['ready', 'error']);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(a.traceList().filter((e) => e.text === 'problem composer held')).toHaveLength(1);
+      // Back again: reported as gone at once, and held again from the start if it goes again.
+      $('#box').append(ta);
+      await flush();
+      expect(a.problems()).toEqual([]);
+      expect(a.state()).toBe('ready');
+    });
+
+    it('a page that is not a chat page of the site is reported at once', () => {
+      textarea();
+      history.replaceState(null, '', '/library');
+      const { a } = make({ ...mockProvider, paths: '^/c/' });
+      expect(a.problems()).toEqual(['off_route']);
+      expect(a.state()).toBe('error');
+    });
+
+    it('a design that is not supported is reported at once', () => {
+      textarea();
+      const other = document.createElement('div');
+      other.id = 'new-design';
+      $('#banners').append(other);
+      const { a } = make({ ...mockProvider, states: { ...mockProvider.states, unsupported: '#new-design' } });
+      expect(a.problems()).toEqual(['design']);
+      expect(a.state()).toBe('error');
+    });
   });
 
   it('a new chat without its message list yet is not a problem', () => {

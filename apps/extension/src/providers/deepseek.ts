@@ -21,7 +21,13 @@
  *   `data-virtual-list-item-key`; a second, narrow list on the right repeats
  *   every user message without that attribute, so every selector here
  *   requires it. The keys are list keys (a reply's changes from negative to
- *   positive once it is written), not message ids, so none is used.
+ *   positive once it is written), not message ids, so none is used to find
+ *   or follow a message. A user row's key is only compared (`rowKey`): the
+ *   list takes older rows out of the page and draws them again as new
+ *   elements when the user scrolls, so a key seen before is history, and a
+ *   row is never new because of how many rows the page holds. Seen live
+ *   2026-12-15: user rows have negative keys counting down by 2, replies
+ *   positive ones counting up by 2 (read as opaque strings).
  * - A user message is one text with its line breaks, not rendered as
  *   markdown. A reply is `.ds-markdown`; it is finished when its action bar
  *   (with "Read aloud") is there and the control is back to Send. The text
@@ -49,6 +55,8 @@ export const deepSeekProvider: ProviderSpec = {
   origins: ['https://chat.deepseek.com'],
   paths: '^/(?:a/chat/s/[^/]+/?)?$',
   chatIdPattern: `^/a/chat/s/(${UUID})(?:[/?#]|$)`,
+  // 2026-12-15, seen live: this was told as the title of a chat, also once the chat had its id.
+  noTitle: ['DeepSeek - Into the Unknown'],
   composer: {
     selector: 'textarea[name="search"]',
     kind: 'textarea',
@@ -65,6 +73,8 @@ export const deepSeekProvider: ProviderSpec = {
   stopOnlyWhileComposerEmpty: true,
   messageList: `.ds-virtual-list:has(${ITEM})`,
   userMessage: `${ITEM}:has(.ds-collapsible-text)`,
+  // 2026-12-15, seen live: the list drops the older rows from the page; a row drawn again has its key, so it is not a new message.
+  rowKey: 'data-virtual-list-item-key',
   assistantMessage: `${ITEM}:not(:has(.ds-collapsible-text))`,
   userText: { selector: '.ds-collapsible-text > div > span' },
   // One text with real line breaks: no line elements, so a first message is hidden whole and Galamay shows the user's words after the chip.
@@ -81,8 +91,10 @@ export const deepSeekProvider: ProviderSpec = {
   },
   webSearchOn: { selector: 'div.ds-toggle-button[aria-pressed="true"]', text: 'search' },
   observe: ['aria-pressed'],
-  states: {},
+  // 2026-12-15, seen live: sent too fast, the site refuses the message and writes this under its bubble (English only; unconfirmed in other languages).
+  states: { messageCapText: { selector: 'span', pattern: '^messages too frequent', inRow: true } },
   extract: 'markdown',
-  settleMs: 300,
+  // 2026-12-15: a reply was seen finished while its code box was still empty; the text must hold still this long.
+  settleMs: 1200,
   stallMs: 90_000,
 };

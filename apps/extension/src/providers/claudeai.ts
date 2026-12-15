@@ -25,6 +25,17 @@
  * - Signed-out and bot-check pages were not recorded (unconfirmed).
  * - 2026-12-15: seen in a saved page, the new chat link carries the label
  *   "New chat", so it is found by that label as well as by its address.
+ * - 2026-12-15, seen live and in a saved page: the site draws the user's own
+ *   text as markdown. In `[data-testid="user-message"]` the lines are
+ *   `span > div > p[dir=ltr]` (one `p` per paragraph, `br` for the line
+ *   breaks inside it), a fenced block is a plain `div > div > pre > code`
+ *   with no language, no label and no group role (so it is not the reply's
+ *   `codeBlock`), and a list is `ul > li` with the markers gone. The text is
+ *   read back as a reply is (`userText.markdown`) and compared by letters
+ *   with a fence's language tag left out (`ownTextMatch: 'letters'`), so the
+ *   long first message matches what was sent and no longer only by the
+ *   tolerant rule. The fold's lines are those children of the inner `div`
+ *   (`:scope > p` of before is kept for the older drawing).
  */
 import type { ProviderSpec } from './spec.ts';
 
@@ -39,6 +50,8 @@ export const claudeAiProvider: ProviderSpec = {
   chatIdPattern: `^/chat/(${UUID})(?:[/?#]|$)`,
   // Unverified: the name these pages put after the conversation's title.
   titleNames: ['Claude'],
+  // 2026-12-15, seen live: a new chat was told as titled "New chat".
+  noTitle: ['New chat'],
   composer: {
     selector: 'div[data-testid="chat-input"][contenteditable="true"]',
     kind: 'contenteditable',
@@ -59,10 +72,18 @@ export const claudeAiProvider: ProviderSpec = {
   stopButton: 'button[data-testid="chat-input-stop"]',
   messageList: '[data-testid="transcript-list"], article[data-transcript-row]',
   userMessage: '[data-cds="UserMessage"]',
-  userText: { selector: '[data-testid="user-message"]' },
-  // One <p> per paragraph, <br> between its lines (recorded); a sent block or results message was not recorded.
+  // Drawn as markdown (2026-12-15): code boxes read back as fences, buttons and a box's label left out.
+  userText: { selector: '[data-testid="user-message"]', markdown: true, ignore: 'button, [data-chrome]' },
+  // Markdown drops punctuation (list markers, fences) and the user's code box has no language, so a sent message is compared by its letters.
+  ownTextMatch: 'letters',
+  // One <p> per paragraph, <br> between its lines, inside `span > div` (2026-12-15; before, directly in the message);
+  // a list is `ul` and a code box a `div`, each one line of the fold.
   // The request: the whole code group with its copy button and label (recorded).
-  fold: { body: '[data-testid="user-message"]', lines: ':scope > p', request: 'div[role="group"]:has(pre)' },
+  fold: {
+    body: '[data-testid="user-message"]',
+    lines: ':scope > p, :scope > span > div > *',
+    request: 'div[role="group"]:has(pre)',
+  },
   assistantMessage: '[data-testid="assistant-message"]',
   messageId: 'data-turn-key',
   assistantContent: '[data-reply-words="true"]',
@@ -76,7 +97,10 @@ export const claudeAiProvider: ProviderSpec = {
     language: [{ classPrefix: 'language-', selector: 'pre > code' }],
   },
   newChatButton: 'a[href="/new"], a[aria-label="New chat"]',
-  states: {},
+  // 2026-12-15, from a saved page: at the message limit the site marks the row above the message box and puts up a dialog ("Not now" and a
+  // plans button). Galamay presses nothing in either.
+  states: { messageCap: '[data-composer-send-blocked], [data-perf-overlay="message_limit_modal"]' },
+  neverPress: '[data-composer-send-blocked], [data-perf-overlay="message_limit_modal"]',
   extract: 'markdown',
   settleMs: 500,
   stallMs: 90_000,

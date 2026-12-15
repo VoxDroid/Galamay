@@ -200,10 +200,11 @@ export function sessionPart(s: PersistedState): SessionPart {
 export function reviveSettings(raw: unknown): Settings {
   const s = defaultSettings();
   if (typeof raw !== 'object' || raw === null) return s;
-  const { mode, on, offSites, collapse, pacing } = raw as Record<string, unknown>;
+  const { mode, on, offSites, collapse, skipCard, pacing } = raw as Record<string, unknown>;
   if (typeof mode === 'string' && (MODES as readonly string[]).includes(mode)) s.mode = mode as Settings['mode'];
   else if (typeof on === 'boolean') s.mode = on ? 'every' : 'off';
   if (typeof collapse === 'boolean') s.collapse = collapse;
+  if (typeof skipCard === 'boolean') s.skipCard = skipCard;
   if (Array.isArray(offSites)) {
     s.offSites = [...new Set(offSites.filter((p): p is string => typeof p === 'string' && p !== '' && p.length <= 64))].slice(0, 64);
   }

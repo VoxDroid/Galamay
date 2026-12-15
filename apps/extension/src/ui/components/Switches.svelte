@@ -3,7 +3,8 @@
   // The block at the top of the side panel: how Galamay works in this
   // browser (every chat, only the chats the user chooses, or off), on or off
   // on the site of the tab shown, using it in the chat shown, and whether
-  // Galamay's own text in the chat is collapsed into a chip. The settings are
+  // Galamay's own text in the chat is collapsed into a chip, and whether it
+  // presses Skip on a site's "which reply is better" question. The settings are
   // kept by the background with the send records, so they outlive a browser
   // restart, and applied at once to every open chat page.
   // The app's approval mode follows this block (ApprovalModeRow.svelte).
@@ -19,6 +20,7 @@
     onswitch,
     onuse,
     oncollapse,
+    onskipcard,
     onagain,
     onpacing,
   }: {
@@ -33,6 +35,8 @@
     onswitch: (on: boolean, provider: string) => void;
     onuse: (on: boolean) => void;
     oncollapse: (on: boolean) => void;
+    /** Turns pressing Skip on a site's "which reply is better" question on or off. */
+    onskipcard?: (on: boolean) => void;
     /** Puts Galamay's instructions in front of the next message in this chat once more. */
     onagain: () => void;
     /** Sets the shortest time between Galamay's messages on the site shown, in ms. */
@@ -154,6 +158,15 @@
       <input type="checkbox" checked={settings.collapse} data-testid="switch-collapse" onchange={(e) => oncollapse(e.currentTarget.checked)} />
       <span>Collapse Galamay's text in the chat (instructions, results and the AI's requests show as one line with Show)</span>
     </label>
+    {#if onskipcard}
+      <div class="skip">
+        <label class="switch sm">
+          <input type="checkbox" role="switch" checked={settings.skipCard} data-testid="switch-skip-card" onchange={(e) => onskipcard(e.currentTarget.checked)} />
+          <span>Skip a site's 'which reply is better' question</span>
+        </label>
+        <p class="sm muted">ChatGPT sometimes writes two replies and asks which is better. Galamay presses Skip so the task goes on.</p>
+      </div>
+    {/if}
   {/if}
   {#if !here && held}
     {#if settings.mode === 'ask' && siteOn}
@@ -222,6 +235,11 @@
     display: grid;
     gap: var(--gm-space-2);
     justify-items: start;
+  }
+
+  .skip {
+    display: grid;
+    gap: var(--gm-space-1);
   }
 
   .pacing {

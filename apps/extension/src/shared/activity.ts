@@ -7,7 +7,7 @@
  * (`task_state.activity`) its words are used, and a running card's
  * `started_at` and `progress` come from the app too.
  */
-import type { Card, EngineActivityKind, TaskActivity, TaskState } from './protocol.ts';
+import type { AdapterState, Card, EngineActivityKind, TaskActivity, TaskState } from './protocol.ts';
 
 export const ACTIVITY_KINDS = ['approval', 'running', 'typing', 'ai', 'held', 'paused'] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
@@ -59,6 +59,23 @@ export interface ActivityInput {
   held: boolean;
   /** The app's own activity for the task (`task_state.activity`), when it sends one. */
   engine?: TaskActivity | undefined;
+}
+
+/**
+ * The site needs the user: the adapter's states where nothing goes on until
+ * they act on the chat page, with the words that say why. One table, for the
+ * page's chip (its second part) and the side panel's line for the chat.
+ */
+export const NEEDS_YOU_WORDS = {
+  captcha: 'The site is checking that you are a person',
+  needs_user: 'The site is asking something',
+  message_cap: "The site's message limit is reached",
+  signed_out: 'Signed out of the site',
+} as const satisfies Partial<Record<AdapterState, string>>;
+
+/** The words for an adapter state where the site needs the user; null for any other state. */
+export function needsYouWords(state: AdapterState | null): string | null {
+  return state !== null && Object.hasOwn(NEEDS_YOU_WORDS, state) ? NEEDS_YOU_WORDS[state as keyof typeof NEEDS_YOU_WORDS] : null;
 }
 
 /** The slim line shown with the chip while a call runs. */

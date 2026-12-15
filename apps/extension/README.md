@@ -68,6 +68,12 @@ no host access. The extension pages may connect only to
   seven origins, source maps, and counters the browser tests read to measure how
   the panel keeps up with a long task.
 
+When a build is loaded, the browser's extensions page lists a line under
+"Errors" that says `'externally_connectable' specifies neither 'matches' nor
+'ids'; nothing will be able to connect`. It is a notice, not a fault: the
+manifest gives an empty list on purpose so that no other extension or website
+can connect to Galamay.
+
 ## Where Galamay works: every chat, only when asked, or off
 
 At the top of the side panel, under the site and the state of the tab
@@ -169,8 +175,11 @@ Galamay does not work, nothing is collapsed.
   block alone. The first message of a chat holds the block and the user's
   own words: where the site draws each line in an element of its own
   (`ProviderSpec.fold.lines`), only the lines of the block are collapsed,
-  and only when they hold nothing but the block; where it draws one text
-  (ChatGPT, Grok), nothing is collapsed. The user's own words are never
+  and only when they hold nothing but the block (a site that draws the text
+  as markdown has each line read as markdown too, a list with its markers, so
+  the lines add up to the message's text: claude.ai); where it draws one text
+  (ChatGPT, Grok), the whole message is hidden and the user's words are shown
+  after the chip. The user's own words are never
   hidden, and a message the user wrote that quotes a marker is left alone.
 - **The AI's requests.** In a reply, only the site's whole code box
   (`ProviderSpec.fold.request`, its header and buttons included) is
@@ -197,7 +206,26 @@ Galamay does not work, nothing is collapsed.
 - **The chip's words** come from the drawn text. Where a site draws lines
   its own way and loses the line breaks the results headers need, the chip
   says "Galamay results", or the full words when Galamay typed that text in
-  this page.
+  this page. The words are never empty: with none, the chip says "Galamay
+  results", "Galamay instructions" or "Galamay request".
+- **The chip keeps the width of its words.** Some sites draw a message in a
+  box that shrinks to fit its content; with the message text hidden the chip
+  is all that is left in it, and words that may shrink count as no width
+  (seen on claude.ai, 2026-12-15: only the mark and Show showed). The chip's
+  host is as wide as its words (`width: max-content`, no larger than the
+  space the page has, and no flex item to be shrunk); the words do not wrap
+  and are cut with an ellipsis only when the page really has less room. The
+  request chip in a reply shares the same style sheet. Layout is not measured
+  by the unit tests (they check the rules are in the style sheet), so how it
+  looks on a live site is **unconfirmed**.
+- **A message the site cuts** (ChatGPT, `userText.cut`). A site may keep
+  only the start of a long message in the page, with its own control for the
+  rest. Such a message that opens with the instruction block or the results
+  marker, and is at least 2,000 characters long, is collapsed although its
+  end is not in the page. The chip's words for results, and the user's words
+  after the chip of a first message, come from the text Galamay knows it
+  sent from this page; after a page load there is no such record, and the
+  chip stands alone (Show reveals what the site drew).
 
 ## What web pages can reach
 
@@ -212,8 +240,12 @@ the development build, the two mock chat origins):
     app sends. It does not listen to `window.postMessage` or custom DOM
     events, and it ignores events that were not made by the user.
   - A status chip in a closed shadow root, showing the Galamay mark and one
-    of seven words (idle, working, needs approval, paused, not sent, off, not
-    in use) with its glyph, never a file name or content.
+    of eight words (idle, working, needs approval, paused, not sent, off, not
+    in use, needs you) with its glyph, never a file name or content. "Needs
+    you" takes the place of idle, working and paused while the site waits for
+    the user, with the reason after the word, from one table of fixed words
+    (`NEEDS_YOU_WORDS`): a bot check, a question or dialog, a message limit,
+    signed out.
   - Before each collapsed message of Galamay's, and each collapsed request
     block in a reply, a chip in a closed shadow root with the mark, its
     words and a Show button (see above).
@@ -338,7 +370,11 @@ this; see `ProviderSpec` in `src/providers/spec.ts`.
   sent, however it goes out: the send button, the user pressing Enter on it,
   or the user sending it later after `not_sent`. It counts as that send and
   is never reported as a user message. If the composer empties without the
-  text being seen sent within 10 seconds, the send is `not_sent` (final).
+  text being seen sent within 10 seconds, the send is `not_sent` (final),
+  unless the site has taken it: the box is empty after the press and the
+  address got a chat id, or the stop control showed. Then the row is waited
+  for up to 28 seconds from the start of the send (the engine counts a send as
+  unanswered after 30), and no error is reported for a missing list meanwhile.
 - A message the user sends counts when it is seen on the page and matches
   what was sent (white space aside); every quick send is reported. The
   instruction block counts as delivered only when the message with it is
@@ -378,7 +414,10 @@ selectors, a spec can say:
   line. Galamay itself always clicks the send control.
 - **When a reply is finished**: a marker on or inside the reply, or in its
   turn wrapper (`replyDoneScope`); a marker that comes early, after which the
-  text must also stay quiet for `settleMs` (`settleAfterDone`); a send
+  text must also stay quiet for `settleMs` (`settleAfterDone`); a reply is
+  never reported while a code box of it holds no code, or (where there is no
+  `settleAfterDone`) while its text changed within the last 1.2 s, for at most
+  20 s (`REPLY_SETTLE_MS`, `EMPTY_BLOCK_WAIT_MS`); a send
   control that reads "Stop" while the site writes (`stopText`), or one round
   control without words that is stop only while the composer is empty
   (`stopOnlyWhileComposerEmpty`); attributes
@@ -398,11 +437,101 @@ selectors, a spec can say:
   that are only temporary (`messageIdTemporary`), the exact text of a user
   message from a site-specific place, optionally line by line from the
   elements named, or with each `<br>` read as a line break where the page
-  puts no line break character after it (`userText`), and whether a sent message
-  is recognised by its letters only, for sites that draw it as markdown
-  (`ownTextMatch`).
+  puts no line break character after it (`userText`), read as a reply is
+  read where the site draws the user's own text as markdown, so a code box
+  comes back as a fence with its language (`userText.markdown`), with the
+  site's own control that shows the rest of a long message named, for a site
+  that keeps only the start of such a message in the page
+  (`userText.cut`: while it is there, the start of the page's text counts as
+  the text Galamay sent when it is at least 2,000 characters long; Galamay
+  never clicks it), and whether a sent message is recognised by its letters
+  only, for sites that draw it as markdown (`ownTextMatch`; the language tag
+  after a code fence is not one of the letters, since a site may draw the box
+  without it).
+- **A row the page takes out and draws again** (`rowKey`): the site's list
+  key on a user message, for a site whose list drops older rows from the page
+  (DeepSeek). A message is new when its element, its key and its words were
+  not seen before; never because of how many rows the page holds or where a
+  row sits. Rows drawn again when the user scrolls are history: not
+  reported, not claimed as a send, and folded again as before.
+- **One site, more than one page design** (`variants`): a list of
+  `{ id, when, spec, without? }`. The first variant whose `when` matches an
+  element that is shown gives the page's spec (its fields laid over the
+  base's, each replacing the base's field whole; `without` names optional
+  base fields that do not apply); none matching means the base. Looked at on
+  start, when the chat changes, and after each change of the page, but not
+  while a reply is awaited or text is being typed. Only fields that describe
+  the page can differ, never the id, name, addresses or title rules, so the
+  app sees one provider. The trace says `variant <id>` (`variant base`)
+  when it changes. Gemini has the Chat design and the Task design.
+- **Modes** (`mode`, `modeSwitch`): the mode a design is (`chat` or `task`),
+  and the site's own switch on the start page of a new chat (the two
+  buttons, and the attribute that reads true on the chosen one). The page
+  reading of the site check says the mode (`PageReading.mode`, page only:
+  the chosen button of the switch while it is shown, else the design's mode;
+  null for a site without modes; no wire message carries it).
+  `adapter.setMode(mode)` presses the switch, only on the start page of a
+  new chat with no message, waits up to 3 s for it to read as chosen and
+  picks the design again; it answers `ok`, `already`, `not_available` or
+  `not_start_page`, and nothing calls it yet but tests.
+- **What is never pressed** (`neverPress`): a selector for the site's own
+  permission card, or any other part of the site that is the user's to answer
+  (Kimi's crowded-site dialog, T3 Chat's bot check). Every press the adapter makes goes through one place that
+  refuses anything inside it (`press refused why=never_press` in the trace).
+  With `states.needsUserAsks` the card makes the chat need the user and the
+  side panel says "<Site> is asking to allow something. Answer it in the
+  chat." (a page note, `site_asks`; no wire message carries it).
+- **One press inside a barred part** (`skipCard`: `card`, `button`, `text`):
+  a card of the site that asks which of two replies is better and has a
+  "Skip" control (ChatGPT's "Which option do you prefer?"). While the card is
+  shown, Galamay is on and in use in the tab and the user's switch "Skip a
+  site's 'which reply is better' question" is on (the default; a setting of
+  the side panel, kept with the others and carried to the page as `skip_card`
+  and `ContentInit.skipCard`), the adapter presses the one enabled control in
+  the card whose own trimmed text matches `text` in full (case does not
+  matter; English wording only), once per card element, after the card has
+  been shown for 1.5 s with the tab in front (a hidden tab waits until it is
+  shown). It goes by its own narrow path (`pressSkip`), which presses only
+  that control; `neverPress` still bars every other press in the card (the
+  tabs, "I prefer this option"). The trace says `site_card skip pressed` or
+  `site_card skip none` (no such control, or more than one). The state stays
+  `needs_user` while the card is shown; if the card is still there 5 s after
+  the press, or there is no control to press, or the switch is off, the user
+  answers it. While a press is still to come, and up to 5 s after it, a
+  finished reply is held (trace `reply_held why=site_card`), because the site
+  may keep the other version; the page note `site_asks` is not shown then.
+- **A version of a reply that is not shown** (`assistantIgnoreWithin`): an
+  assistant message inside an element that matches it (ChatGPT: `[inert],
+  [aria-hidden="true"]`, the second version of a two-version reply) is never
+  picked, counted or read as the reply.
+- **Page names that are no chat title** (`noTitle`, `noTitlePattern`): exact
+  names the site gives its pages before a conversation has a title of its
+  own ("New chat"), and one pattern, matched from the start of the title, for
+  a name whose tail changes. A title that is one of them, or only the site's
+  name, is told as "no title"; so is every page whose address has no chat id.
+  An empty title still reaches the app, so an old wrong one is cleared.
+- **A tab in the background.** A site may stop drawing while the chat's tab
+  is not the one in front. While the tab is hidden the adapter does not take
+  that for a broken page: the stall rule (a reply that stops moving), a send
+  not seen sent and a message box or list not found are set aside, the trace
+  says `tab hidden` and `aside ... why=tab_hidden`, and the side panel says
+  "This chat's tab is in the background. Open it so the site goes on." while
+  something waits (a page note, `background`; no wire message carries it). In
+  the page reading of the site check the field `hidden` is set and what a
+  hidden page may not have drawn is not looked for. When the tab is shown the
+  stall is cleared and its wait begins again, the page is read at once for a
+  reply drawn meanwhile (the recheck, then once more 0.3 s later) and the
+  state is judged again. Nothing keeps the site awake.
 - **Where Galamay works** (`paths`): elsewhere on the site it reads nothing
   and sends nothing.
+- **Which part of the document is the page shown** (`root`): a selector, for
+  a site that keeps other pages alive beside it (hidden, with their message
+  box and messages still in the document). When it matches, every other
+  selector is looked for inside the first match only (the New chat button
+  also outside it, where a sidebar holds it); when it matches nothing, the
+  whole document is used. Looked up again each time, because the page shown
+  changes without a page load; the page is still watched as a whole, so a
+  change of the page shown is noticed.
 - **Where the status chip sits** (`chipTop`): CSS pixels from the top of
   the window, for a site whose own header would sit under the chip's usual
   place (a number from 0 to 400). Absent: the usual place.
@@ -415,13 +544,23 @@ selectors, a spec can say:
   side panel says the AI may mix web content into its replies. Galamay never
   changes it.
 - **States**, reported and never acted on: signed out, bot check (also by
-  address, `captchaUrl` and `signedOutUrl`), message limit, a dialog that
-  needs the user, and a design of the site that is not supported
-  (`unsupported`).
+  address, `captchaUrl` and `signedOutUrl`; `captcha` holds when any element
+  it matches is shown, as a site may keep many hidden copies, and the
+  attribute that shows one goes in `observe`), message limit (a selector, or
+  `messageCapText`: a selector and the words of a notice with no stable
+  attribute, never inside a message of the chat; with `inRow` only the words
+  of a message are left out, not its row, and the notice counts only while no
+  message comes after it, for a site that writes it under the refused
+  message), a dialog that needs the user, and a design of the site that is
+  not supported (`unsupported`). Words are matched in English only,
+  unconfirmed in other languages.
 
 When the composer or the message list of a supported site is not found, or
 the page is not a chat page of the site, or its design is not supported, the
-side panel says so by name. The content script never writes HTML into a page
+side panel says so by name. A chat that has its id but no message yet shows
+no list: a site names what it shows then (`emptyChat`, for example OpenRouter's
+preset cards), and the missing list is no problem while that is shown and no
+message of Galamay's waits to be drawn. The content script never writes HTML into a page
 (some sites enforce Trusted Types); a unit test checks its files for HTML
 sinks.
 
@@ -441,7 +580,8 @@ sinks.
   - the highest turn used in each chat (at most 500);
   - the side panel's settings: where Galamay works (every chat, only when
     asked, or off), the providers (by id) it is off on, and whether
-    Galamay's text is collapsed in the chat. Absent in what older versions
+    Galamay's text is collapsed in the chat, and whether Galamay presses Skip
+    on a site's "which reply is better" question (on by default). Absent in what older versions
     stored, which means "Only when I ask"; an older on/off switch is read as
     "Every chat" or "Off".
 - **`chrome.storage.local`, key `galamay.pairing`**: the pairing key

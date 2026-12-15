@@ -60,7 +60,10 @@ export function buildManifest(providers: readonly ProviderSpec[], version: strin
     options_ui: { page: PATHS.pairing, open_in_tab: true },
     permissions: ['storage', 'sidePanel', 'alarms'],
     content_security_policy: { extension_pages: extensionPagesCsp() },
-    // No web page and no other extension may message this extension.
+    // No web page and no other extension may message this extension. The list
+    // is empty on purpose. The browser's extensions page shows a line under
+    // "Errors" for it ("specifies neither 'matches' nor 'ids'; nothing will be
+    // able to connect"): that is a notice, not a fault, and it is what we want.
     externally_connectable: { ids: [] },
   };
   if (matches.length > 0) {

@@ -18,6 +18,10 @@
  * - A code block's text mostly ends with a line break (two of three
  *   recorded blocks), which is removed; the language is the header's text,
  *   and a block without a tag has no header.
+ * - 2026-12-15, seen live: the site now gives a new room its id before any
+ *   message is sent. Such a room has no message list; the block of model
+ *   preset cards (`playground-model-presets`) stands in its place, so it is
+ *   `emptyChat`: the missing list is no problem there.
  * - Signed-out pages, limits and the "Insufficient credits" dialog (in the
  *   page, never opened) are not mapped.
  */
@@ -32,6 +36,8 @@ export const openRouterProvider: ProviderSpec = {
   origins: ['https://openrouter.ai'],
   paths: '^/chat/?$',
   chatIdPattern: '^/chat/?\\?(?:[^#]*&)?room=(orc-\\d+-[A-Za-z0-9]+)(?:[&#]|$)',
+  // 2026-12-15, seen live: the page's own name was told as the title of a chat.
+  noTitle: ['AI Chat Playground - Compare AI Models Side by Side'],
   composer: {
     selector: 'textarea[data-testid="composer-input"]',
     kind: 'textarea',
@@ -50,6 +56,8 @@ export const openRouterProvider: ProviderSpec = {
   sendButton: `${SEND}[aria-label="Send message"]`,
   stopButton: `${SEND}[aria-label="Stop"]`,
   messageList: '[data-testid="message-list-content"]',
+  // 2026-12-15: a new room has its id (`room=orc-...`) before any message; it shows its preset cards in place of the list.
+  emptyChat: '[data-testid="playground-model-presets"]',
   userMessage: '[data-testid="user-message"]',
   assistantMessage: '[data-testid="assistant-message"]',
   // The text keeps its line breaks: the page puts a line break character after each <br>.
@@ -57,6 +65,8 @@ export const openRouterProvider: ProviderSpec = {
   // One text: no line elements, so a first message is hidden whole and Galamay shows the user's words after the chip.
   fold: { body: '[data-message-bubble="user"] [data-message-collapse-region="true"]', request: '[class~="group/codeblock"]' },
   assistantContent: '[data-message-bubble="assistant"]',
+  // 2026-12-15, seen live: the words and a code box are two bubbles of the one reply.
+  assistantContentAll: true,
   replyDone: '[data-testid="generation-cost-line"]',
   settleAfterDone: true,
   replyIgnore: 'button',
@@ -67,8 +77,11 @@ export const openRouterProvider: ProviderSpec = {
     trimTrailingNewline: true,
   },
   observe: ['aria-label'],
-  states: {},
+  // 2026-12-15, seen live: a free model's provider refuses a message sent too soon and the site writes this in the reply's row, which then
+  // never finishes (English only; unconfirmed in other languages).
+  states: { messageCapText: { selector: 'div[data-dd-privacy="hidden"] span', pattern: 'rate limit exceeded', inRow: true } },
   extract: 'markdown',
-  settleMs: 600,
+  // 2026-12-15, seen live: the words are drawn after the cost line shows, and a code box a moment after the words.
+  settleMs: 1500,
   stallMs: 90_000,
 };

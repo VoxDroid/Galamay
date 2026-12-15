@@ -488,6 +488,17 @@ export const PROBE_FOUND_MAX = 999;
 /** The most checks a receiver takes in one `probe_result` (the extension sends six). */
 export const PROBE_CHECKS_MAX = 12;
 export const PROBE_COMPOSER_CHARS_MAX = 100_000;
+/** The most entries of a probe's trace (`probe_result.trace`). */
+export const PROBE_TRACE_MAX = 200;
+/** The most characters of one trace entry's text. */
+export const PROBE_TRACE_TEXT_MAX = 160;
+/** A trace text: 1 to `PROBE_TRACE_TEXT_MAX` of `a-z 0-9 space _ : + - = > < . , ( ) / #`. Fixed words, numbers and short ids only, never page content. */
+export const PROBE_TRACE_TEXT_PATTERN = /^[a-z0-9 _:+\-=><.,()/#]{1,160}$/;
+/** One line of the trace of what the page and the background saw and decided: `at` is the time in milliseconds since 1970. */
+export interface ProbeTraceEntry {
+  at: number;
+  text: string;
+}
 /** Answers `probe`: whether the chat page still looks the way the site's adapter expects. Counts only, never page text. */
 export interface ProbeResultMsg extends Base<'probe_result'> {
   re: string;
@@ -497,6 +508,8 @@ export interface ProbeResultMsg extends Base<'probe_result'> {
   checks: ProbeCheck[];
   busy: boolean;
   composer_chars: number;
+  /** Only when the `probe` asked for it (`trace: true`): at most `PROBE_TRACE_MAX` entries, oldest first. */
+  trace?: ProbeTraceEntry[];
 }
 /** The user lowered the approval mode in the side panel; the engine refuses a higher one (`mode_refused`). */
 export interface SetModeMsg extends Base<'set_mode'> {
@@ -649,6 +662,8 @@ export interface SayMsg extends Base<'say'> {
 /** Asks whether the page of `tab` still looks the way its adapter expects; answered with `probe_result`. */
 export interface ProbeMsg extends Base<'probe'> {
   tab: number;
+  /** Asks for the trace of the page and the extension for this tab too (see `ProbeResultMsg.trace`). Absent or false: no trace. */
+  trace?: boolean;
 }
 export interface PongMsg extends Base<'pong'> {
   re: string;

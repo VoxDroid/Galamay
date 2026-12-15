@@ -2,6 +2,7 @@
 import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, Card, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
+import { NEEDS_YOU_WORDS } from '../../shared/activity.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
 import type { AppSettings, ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
@@ -135,14 +136,12 @@ export function adapterStateText(s: AdapterState): string {
       return 'Ready';
     case 'busy':
       return 'The AI is answering';
+    // The same words as the chip on the page.
     case 'signed_out':
-      return 'Signed out: sign in on the chat page';
     case 'message_cap':
-      return 'Message limit reached on the chat page';
     case 'captcha':
-      return 'The chat page asks you to solve a check';
     case 'needs_user':
-      return 'The chat page needs you: check the tab';
+      return NEEDS_YOU_WORDS[s];
     case 'error':
       return 'Galamay cannot read this chat page';
   }
@@ -169,6 +168,8 @@ export const PROBE_PROBLEM_TEXT = "This site's page does not look the way Galama
 export function pageNoteText(note: PageNote, site: string): string {
   const words: Record<PageNote, string> = {
     web_search: `${site}'s web search is on, so the AI may mix web content into its replies, Galamay's requests and results included. Galamay does not switch it off; you can, on the page. It may come back on when the page reloads.`,
+    background: "This chat's tab is in the background. Open it so the site goes on.",
+    site_asks: `${site} is asking to allow something. Answer it in the chat.`,
   };
   return words[note];
 }

@@ -136,6 +136,10 @@
     bg?.post({ k: 'collapse', on });
   }
 
+  function setSkipCard(on: boolean): void {
+    bg?.post({ k: 'skip_card', on });
+  }
+
   function checkAgain(): void {
     if (activeTab !== null) bg?.post({ k: 'probe', tab: activeTab });
   }
@@ -194,6 +198,7 @@
       onswitch={setSwitch}
       onuse={use}
       oncollapse={setCollapse}
+      onskipcard={setSkipCard}
       onagain={again}
       onpacing={setPacing}
     />

@@ -24,6 +24,7 @@ import {
   type DecidedCall,
   type PathStyle,
   type ProbeCheck,
+  type ProbeTraceEntry,
   type ProcessEntry,
   type Remember,
   type TaskState,
@@ -32,6 +33,7 @@ import {
 } from './protocol.ts';
 import { isB64Value } from './auth.ts';
 import { readActivity, type Activity } from './activity.ts';
+import { cleanTrace } from './probe.ts';
 import { isAttachFailure } from '../background/attachments.ts';
 import type { LinkStatus, PairResult } from '../background/link.ts';
 
@@ -52,8 +54,11 @@ export const RESULTS_END = '[/galamay results]';
  * `off`: Galamay is switched off in the browser (or on this site) and leaves
  * the page alone. `not in use`: Galamay works only in the chats the user
  * picks, and this chat is not one of them, so it leaves the page alone.
+ * `needs you`: the site itself waits for the user (a bot check, a question,
+ * a message limit, a sign-in); the page puts it up by itself from the
+ * adapter's state, and the background never sends it.
  */
-export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use'] as const;
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'needs you'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
 /**
@@ -131,8 +136,15 @@ export type PageProblem = (typeof PAGE_PROBLEMS)[number];
  * for the side panel. `web_search`: the site's own web search is switched on
  * for the next message (ProviderSpec.webSearchOn), so the AI may mix web
  * content into its reply. Galamay never changes such a setting itself.
+ * `background`: the chat's tab is not the one in front and something waits
+ * for the site to draw; sites stop drawing in such a tab. The adapter then
+ * does not judge the page by what it draws (a reply that stops, a message
+ * not seen sent, a part not found). Page and side panel only: no wire message
+ * carries it.
+ * `site_asks`: the site shows its own permission card and waits for the
+ * user's answer (`states.needsUserAsks`). Galamay never answers it.
  */
-export const PAGE_NOTES = ['web_search'] as const;
+export const PAGE_NOTES = ['web_search', 'background', 'site_asks'] as const;
 export type PageNote = (typeof PAGE_NOTES)[number];
 
 /**
@@ -192,9 +204,10 @@ export type ContentToBg =
   /**
    * What a probe of the page found (see src/shared/probe.ts): counts and a
    * verdict, never page text. `rid` names the background's `probe` it
-   * answers; null for a probe the page ran by itself.
+   * answers; null for a probe the page ran by itself. `trace`: the page's
+   * trace (src/content/trace.ts), only when the probe asked for it.
    */
-  | { k: 'probe_result'; rid: string | null; ok: boolean; checks: ProbeCheck[]; busy: boolean; composerChars: number }
+  | { k: 'probe_result'; rid: string | null; ok: boolean; checks: ProbeCheck[]; busy: boolean; composerChars: number; trace?: ProbeTraceEntry[] }
   /** The outcome of a `say` (see `BgToContent`): sent as the user's message, or why not. */
   | { k: 'say_result'; rid: string; ok: boolean; error?: string };
 
@@ -220,6 +233,8 @@ export interface ContentInit {
   chosen: string[];
   /** Whether Galamay's own text in the chat is collapsed into a chip. */
   collapse: boolean;
+  /** Whether Galamay presses Skip on a site's "which reply is better" question (the spec's `skipCard`). */
+  skipCard: boolean;
 }
 
 export type BgToContent =
@@ -241,14 +256,16 @@ export type BgToContent =
   | { k: 'chosen'; ids: string[] }
   /** Collapsing Galamay's own text in the chat was turned on or off. */
   | { k: 'collapse'; on: boolean }
+  /** Pressing Skip on a site's "which reply is better" question was turned on or off. */
+  | { k: 'skip_card'; on: boolean }
   /** Put Galamay's instructions in front of the next message in the chat shown once more (the user asked in the side panel). */
   | { k: 'again' }
   /** What Galamay is doing for this chat now, for the chip's live line; null: nothing. */
   | { k: 'activity'; a: Activity | null }
   /** "Send now" in the side panel: Galamay's text typed but not sent goes out with the send button. */
   | { k: 'send_typed' }
-  /** Look at the page and answer with `probe_result` and the same `rid`. Reads only: nothing on the page changes. */
-  | { k: 'probe'; rid: string }
+  /** Look at the page and answer with `probe_result` and the same `rid`; with `trace`, the page's trace too. Reads only: nothing on the page changes. */
+  | { k: 'probe'; rid: string; trace?: true }
   /** Type `text` into the message box and send it as the user's own message (the app's `say`); answered with `say_result`. */
   | { k: 'say'; rid: string; text: string };
 
@@ -272,6 +289,8 @@ export type PanelToBg =
   | { k: 'use'; tab: number; on: boolean }
   /** Turns collapsing Galamay's own text in the chat on or off. */
   | { k: 'collapse'; on: boolean }
+  /** Turns pressing Skip on a site's "which reply is better" question on or off. */
+  | { k: 'skip_card'; on: boolean }
   /** Sets the shortest time between Galamay's messages on one site (`provider`), 0 to 60,000 ms. */
   | { k: 'pacing'; provider: string; ms: number }
   /** Lowers the app's approval mode (only toward manual; the background refuses anything else). */
@@ -496,12 +515,14 @@ export interface Settings {
   offSites: string[];
   /** Galamay's own text in the chat (the instruction block, results) is shown as a one-line chip with Show (the default). */
   collapse: boolean;
+  /** Galamay presses Skip on a site's "which reply is better" question, so the task goes on (the default). */
+  skipCard: boolean;
   /** Shortest time between Galamay's messages, in ms, by provider id; a site not named here has 2 s. */
   pacing: Record<string, number>;
 }
 
 export function defaultSettings(): Settings {
-  return { mode: 'ask', offSites: [], collapse: true, pacing: {} };
+  return { mode: 'ask', offSites: [], collapse: true, skipCard: true, pacing: {} };
 }
 
 /** How Galamay works on pages of `provider` with these settings: off on a site switched off, whatever the mode. */
@@ -698,7 +719,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       if (rid !== null && !isStr(rid, 128)) return null;
       if (checks === null || typeof x['ok'] !== 'boolean' || typeof x['busy'] !== 'boolean') return null;
       if (typeof chars !== 'number' || !Number.isSafeInteger(chars) || chars < 0 || chars > PROBE_COMPOSER_CHARS_MAX) return null;
-      return { k: 'probe_result', rid, ok: x['ok'], checks, busy: x['busy'], composerChars: chars };
+      // The trace is checked again here, entry by entry: one that is not fixed words and numbers is dropped, never passed on.
+      return { k: 'probe_result', rid, ok: x['ok'], checks, busy: x['busy'], composerChars: chars, ...(x['trace'] !== undefined ? { trace: cleanTrace(x['trace']) } : {}) };
     }
     case 'say_result': {
       if (!isStr(x['rid'], 128) || x['rid'] === '' || typeof x['ok'] !== 'boolean') return null;
@@ -754,6 +776,8 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
         : null;
     case 'collapse':
       return typeof x['on'] === 'boolean' ? { k: 'collapse', on: x['on'] } : null;
+    case 'skip_card':
+      return typeof x['on'] === 'boolean' ? { k: 'skip_card', on: x['on'] } : null;
     case 'pacing': {
       const provider = x['provider'];
       const ms = x['ms'];
@@ -817,7 +841,7 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       // A mode that is not said is the default, which does nothing until the user chooses a chat.
       const mode = isMode(x['mode']) ? x['mode'] : 'ask';
       const chosen = Array.isArray(x['chosen']) ? chosenIds(x['chosen']) : [];
-      return { k: 'init', instructions, delivered: d, expect, reported: r, turns: turnMap(x['turns']), mode, chosen, collapse: x['collapse'] !== false };
+      return { k: 'init', instructions, delivered: d, expect, reported: r, turns: turnMap(x['turns']), mode, chosen, collapse: x['collapse'] !== false, skipCard: x['skipCard'] !== false };
     }
     case 'turns':
       return { k: 'turns', turns: turnMap(x['turns']) };
@@ -858,6 +882,8 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       return Array.isArray(x['ids']) ? { k: 'chosen', ids: chosenIds(x['ids']) } : null;
     case 'collapse':
       return typeof x['on'] === 'boolean' ? { k: 'collapse', on: x['on'] } : null;
+    case 'skip_card':
+      return typeof x['on'] === 'boolean' ? { k: 'skip_card', on: x['on'] } : null;
     case 'again':
       return { k: 'again' };
     case 'activity':
@@ -865,7 +891,7 @@ export function parseBgToContent(x: unknown): BgToContent | null {
     case 'send_typed':
       return { k: 'send_typed' };
     case 'probe':
-      return isStr(x['rid'], 128) && x['rid'] !== '' ? { k: 'probe', rid: x['rid'] } : null;
+      return isStr(x['rid'], 128) && x['rid'] !== '' ? { k: 'probe', rid: x['rid'], ...(x['trace'] === true ? { trace: true as const } : {}) } : null;
     case 'say':
       // At most 8,000 characters, 16,000 UTF-16 units: the app's own limit.
       return isStr(x['rid'], 128) && x['rid'] !== '' && isStr(x['text'], 16_000) && x['text'] !== '' ? { k: 'say', rid: x['rid'], text: x['text'] } : null;

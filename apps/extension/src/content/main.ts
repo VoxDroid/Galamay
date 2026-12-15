@@ -17,7 +17,7 @@ import { TITLE_LOOK_MS, TitleWatch } from './title.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS } from '../shared/protocol.ts';
 import { ATTACH_WORDS } from '../background/attachments.ts';
-import { titleFrom } from '../shared/client.ts';
+import { pageTitle } from '../shared/client.ts';
 import { Holds } from './hold.ts';
 import { PROBE_SELF_DELAY_MS, answerFrom } from '../shared/probe.ts';
 
@@ -58,6 +58,7 @@ function run(spec: ProviderSpec): void {
   const holds = new Holds();
   const markUrls = { x1: chrome.runtime.getURL(CHIP_MARK_PATHS.x1), x2: chrome.runtime.getURL(CHIP_MARK_PATHS.x2) };
   const titleNames = [spec.name, ...(spec.titleNames ?? [])];
+  const titleRules = { noTitle: spec.noTitle, noTitlePattern: spec.noTitlePattern };
   const titles = new TitleWatch();
   const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls, top: spec.chipTop });
   /**
@@ -68,8 +69,14 @@ function run(spec: ProviderSpec): void {
   let told = false;
   const early: ContentToBg[] = [];
   function report(m: ContentToBg): void {
-    if (told) post(m);
-    else if (early.length < 100) early.push(m);
+    if (told) {
+      post(m);
+    } else if (early.length < 100) {
+      early.push(m);
+      adapter.note(`report_held kind=${m.k} why=before_init`);
+    } else {
+      adapter.note(`report_dropped kind=${m.k} why=early_full`);
+    }
   }
 
   /**
@@ -77,10 +84,12 @@ function run(spec: ProviderSpec): void {
    * counts what it finds. Only the background and the panel hear of it, as
    * numbers and a verdict, never page text; nothing is sent to the app from
    * here. `rid` names the background's request, null for the page's own.
+   * `trace`: the request asked for the adapter's trace too (fixed words and
+   * numbers, never page content; see trace.ts).
    */
-  function runProbe(rid: string | null): void {
+  function runProbe(rid: string | null, trace = false): void {
     const a = answerFrom(adapter.probe());
-    post({ k: 'probe_result', rid, ok: a.ok, checks: a.checks, busy: a.busy, composerChars: a.composerChars });
+    post({ k: 'probe_result', rid, ok: a.ok, checks: a.checks, busy: a.busy, composerChars: a.composerChars, ...(trace ? { trace: adapter.traceList() } : {}) });
   }
   /** The page looks at itself: once, shortly after it starts, and again when a send or a read fails. At most one look in 5 s. */
   let lastSelfProbe = Number.NEGATIVE_INFINITY;
@@ -101,12 +110,14 @@ function run(spec: ProviderSpec): void {
 
   const adapter = new ChatAdapter(spec, window, {
     onState: (state) => {
+      chip.siteState(state);
       post({ k: 'state', ...adapter.conv(), state, problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
       // A page that cannot be read, or a reply that stopped moving.
       if (state === 'error' || state === 'needs_user') probeSelf();
     },
     onChatChanged: (previous, next, carried) => {
+      chip.siteState(adapter.state());
       post({ k: 'state', ...adapter.conv(), state: adapter.state(), problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
       // The title on the page is the new chat's: told again once it holds.
@@ -127,6 +138,8 @@ function run(spec: ProviderSpec): void {
         ...(reply.again === true ? { again: true } : {}),
       }),
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
+    // The chat judged to be another one: the record that the block went into it is taken back.
+    onInstructionsUndone: (chatId) => report({ k: 'instructions_again', chatId }),
     onUserSendFailed: (reason) => {
       report({ k: 'send_blocked', reason });
       probeSelf();
@@ -138,7 +151,8 @@ function run(spec: ProviderSpec): void {
   function post(m: ContentToBg): void {
     if (port === null) {
       if (outbox.length > 500) {
-        outbox.shift();
+        const gone = outbox.shift();
+        if (gone) adapter.note(`report_dropped kind=${gone.k} why=outbox_full`);
         lost++;
       }
       outbox.push(m);
@@ -157,7 +171,8 @@ function run(spec: ProviderSpec): void {
   // The conversation's title, from the page's own title without the site's name; told once it has
   // held still for 1.5 s (src/content/title.ts). The background passes it on only for a chat Galamay is used in.
   setInterval(() => {
-    const title = titles.look(titleFrom(document.title, titleNames), Date.now());
+    // No chat id in the address: a new chat, with no title yet whatever the page is called (src/shared/client.ts).
+    const title = titles.look(pageTitle(document.title, titleNames, titleRules, spec.chatIdPattern !== undefined, adapter.chatId()), Date.now());
     if (title !== null) post({ k: 'title', title });
   }, TITLE_LOOK_MS);
 
@@ -170,13 +185,19 @@ function run(spec: ProviderSpec): void {
         titles.reset();
         // Off first, so nothing restored is awaited in a chat Galamay is not used in; on last, once restored.
         adapter.setCollapse(m.collapse);
+        adapter.setSkipCard(m.skipCard);
         engage.configure(m.mode, m.chosen);
         const active = engage.wanted;
         if (!active) engage.apply();
         adapter.restore(m);
         if (active) engage.apply();
         const held = early.splice(0);
-        if (!told && active) for (const e of held) post(e);
+        if (!told) {
+          for (const e of held) {
+            if (active) post(e);
+            else adapter.note(`report_dropped kind=${e.k} why=not_in_use`);
+          }
+        }
         told = true;
         break;
       }
@@ -192,6 +213,9 @@ function run(spec: ProviderSpec): void {
         break;
       case 'collapse':
         adapter.setCollapse(m.on);
+        break;
+      case 'skip_card':
+        adapter.setSkipCard(m.on);
         break;
       case 'instructions':
         adapter.holdInstructions(m.text);
@@ -262,6 +286,8 @@ function run(spec: ProviderSpec): void {
         adapter.stop();
         break;
       case 'chip':
+        // The adapter's state is read again: it may have been the same since before the chip had a word.
+        chip.siteState(adapter.state());
         chip.show(m.word);
         break;
       case 'activity':
@@ -271,12 +297,16 @@ function run(spec: ProviderSpec): void {
         adapter.sendTyped();
         break;
       case 'probe':
-        runProbe(m.rid);
+        runProbe(m.rid, m.trace === true);
         break;
       case 'say': {
         // The app's message as the user: never held, never a result, no record of a send of Galamay's.
         const { rid } = m;
-        void adapter.say(m.text).then((r) => post(r.ok ? { k: 'say_result', rid, ok: true } : { k: 'say_result', rid, ok: false, error: r.error.slice(0, 500) }));
+        void adapter.say(m.text).then((r) => {
+          post(r.ok ? { k: 'say_result', rid, ok: true } : { k: 'say_result', rid, ok: false, error: r.error.slice(0, 500) });
+          // A message that failed for a reason on the page, not because Galamay is off or the chat is busy.
+          if (!r.ok && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy') probeSelf();
+        });
         break;
       }
     }

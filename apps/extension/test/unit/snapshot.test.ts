@@ -19,7 +19,7 @@ const task = (cards: Card[], paths?: string[]): TaskView => ({
 });
 
 const snap = (tasks: TaskView[]): Snapshot =>
-  ({ link: { kind: 'not_paired' }, settings: { mode: 'every', offSites: [], collapse: true, pacing: {} }, build: 'development', providers: [], tabs: [], tasks, lastError: null, dropped: 0, pathStyle: 'posix', waiting: 0, notices: [], session: null, approvalMode: null, appSettings: null, modePending: false, modeNote: null });
+  ({ link: { kind: 'not_paired' }, settings: { mode: 'every', offSites: [], collapse: true, skipCard: true, pacing: {} }, build: 'development', providers: [], tabs: [], tasks, lastError: null, dropped: 0, pathStyle: 'posix', waiting: 0, notices: [], session: null, approvalMode: null, appSettings: null, modePending: false, modeNote: null });
 
 /** A fresh copy, as a message through a runtime port gives. */
 const copy = <T>(x: T): T => structuredClone(x);

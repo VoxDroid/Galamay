@@ -36,8 +36,9 @@ import {
   type TaskView,
 } from '../shared/internal.ts';
 import { pageActivity, type Activity } from '../shared/activity.ts';
-import { UNKNOWN_PROVIDER } from '../shared/probe.ts';
-import { ProbeRouter } from './probes.ts';
+import { UNKNOWN_PROVIDER, mergeTrace } from '../shared/probe.ts';
+import { ProbeRouter, TabTraces } from './probes.ts';
+import { shortId } from '../content/trace.ts';
 import { Announcer } from './announce.ts';
 import { REPLY_MAX_CHARS, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
@@ -186,7 +187,15 @@ const closeTimers = new Map<number, ReturnType<typeof setTimeout>>();
 /** What the engine was told of each tab: its chat, state and title (see announce.ts). */
 const announcer = new Announcer({
   generation: () => link.sessionGeneration,
-  send: (msg) => link.send(msg),
+  send: (msg) => {
+    const id = link.send(msg);
+    if (msg.type === 'chat_ready') {
+      sentForTab(id, msg.tab);
+      // Only when it went out: a tab told again later is not noted twice.
+      if (id !== null) bgTrace.add(msg.tab, `bg chat_ready chat=${shortId(msg.chat)} state=${msg.state}`);
+    }
+    return id;
+  },
   active: (tab) => activeIn(tab),
   providerName: (provider) => PROVIDERS.find((p) => p.id === provider)?.name,
 });
@@ -233,6 +242,22 @@ interface Request {
 const requests = new Map<string, Request>();
 /** Id of an `assistant_done` sent -> its tab, so a `turn_used` answer is shown in that tab's panel. */
 const replies = new Map<string, number>();
+/** Id of a message sent for a tab (`user_message`, `chat_ready`, `assistant_done`) -> the tab, so an error the app answers with goes into that tab's trace. */
+const sentFor = new Map<string, number>();
+/** What the background did with each tab's messages, for a probe that asks for the trace (see probes.ts). */
+const bgTrace = new TabTraces();
+
+/** Notes a message sent for `tab` (its id, null when it was not sent now). */
+function sentForTab(id: string | null, tab: number): string | null {
+  if (id !== null) {
+    sentFor.set(id, tab);
+    if (sentFor.size > 300) {
+      const oldest = sentFor.keys().next();
+      if (!oldest.done) sentFor.delete(oldest.value);
+    }
+  }
+  return id;
+}
 function track(id: string, r: Request): void {
   requests.set(id, r);
   if (requests.size > 500) {
@@ -638,7 +663,7 @@ function toTab(tab: number, msg: BgToContent): boolean {
 }
 
 /** Probes asked of chat pages and not answered yet (see probes.ts). */
-const probes = new ProbeRouter((tab, rid) => toTab(tab, { k: 'probe', rid }));
+const probes = new ProbeRouter((tab, rid, trace) => toTab(tab, trace ? { k: 'probe', rid, trace: true } : { k: 'probe', rid }));
 
 /** `say` messages handed to a page and not answered yet, by request id. */
 const says = new Map<string, { engineId: string; gen: number; tab: number }>();
@@ -668,15 +693,21 @@ function onSay(engineId: string, tab: number, text: string): void {
 }
 
 /** The app asked whether the page of `tab` still looks as expected: answered with counts and a verdict, never page text. */
-function onProbe(engineId: string, tab: number): void {
+function onProbe(engineId: string, tab: number, trace: boolean): void {
   const gen = link.sessionGeneration;
   // The site the tab was last known on, or "unknown" for a tab the extension never saw.
   const provider = state.tabs[String(tab)]?.provider ?? UNKNOWN_PROVIDER;
-  probes.ask(tab, (a) => {
-    // A new session meanwhile: the app that asked is gone.
-    if (link.sessionGeneration !== gen) return;
-    link.send({ type: 'probe_result', re: engineId, tab, provider, ok: a.ok, checks: a.checks, busy: a.busy, composer_chars: a.composerChars });
-  });
+  probes.ask(
+    tab,
+    (a) => {
+      // A new session meanwhile: the app that asked is gone.
+      if (link.sessionGeneration !== gen) return;
+      // The trace only when asked: the page's entries and this tab's own, in time order. A page that did not answer adds none.
+      const extra = trace ? { trace: mergeTrace(a.trace ?? [], bgTrace.list(tab)) } : {};
+      link.send({ type: 'probe_result', re: engineId, tab, provider, ok: a.ok, checks: a.checks, busy: a.busy, composer_chars: a.composerChars, ...extra });
+    },
+    trace,
+  );
 }
 
 function onEngine(m: EngineMessage): void {
@@ -711,7 +742,7 @@ function onEngine(m: EngineMessage): void {
       onSendText(m.id, m.tab, m.task, m.seq, m.text, m.attachments ?? []);
       return;
     case 'probe':
-      onProbe(m.id, m.tab);
+      onProbe(m.id, m.tab, m.trace === true);
       return;
     case 'say':
       onSay(m.id, m.tab, m.text);
@@ -775,6 +806,9 @@ function onEngine(m: EngineMessage): void {
       }
       const req = m.re !== undefined ? requests.get(m.re) : undefined;
       if (m.re !== undefined) requests.delete(m.re);
+      // An error to a message of one tab goes into that tab's trace: its code only, never the app's words.
+      const errTab = m.re === undefined ? undefined : (sentFor.get(m.re) ?? replies.get(m.re) ?? (req ? state.tasks[req.task]?.tab : undefined));
+      if (errTab !== undefined) bgTrace.add(errTab, `bg error code=${m.code}`);
       // The code and the app's message go to the log; the user gets plain words.
       log(`app error ${m.code}: ${m.message}`);
       if (m.code === 'turn_used') {
@@ -1034,6 +1068,7 @@ function follow(t: TabRecord, c: Conv): string {
   const chat = wireChat(state, t, t.provider, c);
   if (Object.keys(state.chatAliases).length !== aliases) durableDirty = true;
   const changedChat = chat !== t.chat;
+  if (changedChat) bgTrace.add(t.tab, `bg follow chat=${shortId(t.chat)}->${shortId(chat)}`);
   t.chatId = c.chatId;
   t.session = c.session;
   t.chat = chat;
@@ -1105,6 +1140,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       mode: modeOn(state.settings, t.provider),
       chosen: state.chosen[t.provider] ?? [],
       collapse: state.settings.collapse,
+      skipCard: state.settings.skipCard,
     });
     chrome.sidePanel
       .setOptions({ tabId: tab, path: `${PATHS.sidePanel}?tab=${tab}`, enabled: true })
@@ -1115,6 +1151,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
   }
   if (!t) {
     // Must say hello first; a page that did not is not followed.
+    if (m.k === 'assistant_done') bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=false why=unknown_tab`);
     notify(tab, 'unreadable', 'A message from the chat page came before the page was known and was not passed on. Reload the chat page.');
     return;
   }
@@ -1126,15 +1163,17 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       follow(t, m);
       announce(t);
       break;
-    case 'user_message':
+    case 'user_message': {
       notSentUntil.delete(tab);
-      useTurn(follow(t, m), m.turn);
+      const userChat = follow(t, m);
+      bgTrace.add(tab, `bg user_message turn=${m.turn} chat=${shortId(userChat)}`);
+      useTurn(userChat, m.turn);
       t.expect = { key: chatKey(m), turn: m.turn };
       // The user's own message in the chat closes every request waiting in that tab, all parts (section 3).
       for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
       if (m.text.length > REPLY_MAX_CHARS) {
         // A frame holds at most 1 MiB; the app uses the start of a message as the task's goal.
-        link.send({ type: 'user_message', tab, text: cutUnits(m.text, REPLY_MAX_CHARS) }, true);
+        sentForTab(link.send({ type: 'user_message', tab, text: cutUnits(m.text, REPLY_MAX_CHARS) }, true), tab);
         addNotice(
           state,
           tab,
@@ -1142,11 +1181,13 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
           `Your message has ${count(m.text.length)} characters. Only the first ${count(REPLY_MAX_CHARS)} were passed to the app.`,
           Date.now(),
         );
-      } else link.send({ type: 'user_message', tab, text: m.text }, true);
+      } else sentForTab(link.send({ type: 'user_message', tab, text: m.text }, true), tab);
       break;
+    }
     case 'expect':
       useTurn(follow(t, m), m.turn);
       t.expect = { key: chatKey(m), turn: m.turn };
+      bgTrace.add(tab, `bg expect turn=${m.turn}`);
       break;
     case 'assistant_done': {
       const k = chatKey(m);
@@ -1155,6 +1196,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       // the app decides what to do with it. Anything else is reported once per turn.
       if (m.again !== true && (t.reported[k] ?? 0) >= m.turn) {
         log(`turn ${m.turn} in tab ${tab} was already reported`);
+        bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=false why=already_reported`);
         return;
       }
       if ((t.reported[k] ?? 0) < m.turn) t.reported[k] = m.turn;
@@ -1163,7 +1205,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       if (m.text === null || m.text.length > REPLY_MAX_CHARS) {
         // Protocol section 3, "Reply size": sent without its text, never cut.
         const chars = m.text === null ? m.chars : m.text.length;
-        link.send({ type: 'assistant_done', tab, chat, turn: m.turn, complete: m.complete, oversize: { chars, limit: REPLY_MAX_CHARS } }, true);
+        const over = sentForTab(link.send({ type: 'assistant_done', tab, chat, turn: m.turn, complete: m.complete, oversize: { chars, limit: REPLY_MAX_CHARS } }, true), tab);
+        bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=${over !== null} why=${over !== null ? 'oversize' : 'link_down'}`);
         addNotice(
           state,
           tab,
@@ -1172,7 +1215,9 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
           Date.now(),
         );
       } else {
-        const id = link.send({ type: 'assistant_done', tab, chat, turn: m.turn, text: m.text, complete: m.complete }, true);
+        const id = sentForTab(link.send({ type: 'assistant_done', tab, chat, turn: m.turn, text: m.text, complete: m.complete }, true), tab);
+        // Not sent now means the link is down: the message waits in the outbox for it.
+        bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=${id !== null} why=${id !== null ? 'ok' : 'link_down'}`);
         if (id !== null) {
           replies.set(id, tab);
           if (replies.size > 200) {
@@ -1202,7 +1247,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     case 'probe_result': {
       // The page's own look or an answer to a request: either way the panel's line follows the newest.
       t.probeFailed = !m.ok;
-      if (m.rid !== null) probes.answered(tab, m.rid, { ok: m.ok, checks: m.checks, busy: m.busy, composerChars: m.composerChars });
+      if (m.rid !== null) probes.answered(tab, m.rid, { ok: m.ok, checks: m.checks, busy: m.busy, composerChars: m.composerChars, ...(m.trace !== undefined ? { trace: m.trace } : {}) });
       break;
     }
     case 'held':
@@ -1407,6 +1452,12 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       for (const tab of contentPorts.keys()) toTab(tab, { k: 'collapse', on: m.on });
       changed();
       return;
+    case 'skip_card':
+      state.settings.skipCard = m.on;
+      void storeDurable();
+      for (const tab of contentPorts.keys()) toTab(tab, { k: 'skip_card', on: m.on });
+      changed();
+      return;
   }
 }
 
@@ -1470,6 +1521,7 @@ chrome.tabs.onRemoved.addListener((tab) => {
     closeTimers.delete(tab);
     if (state.tabs[String(tab)]?.live) chatClosed(tab);
     delete state.tabs[String(tab)];
+    bgTrace.forget(tab);
     changed();
   });
 });

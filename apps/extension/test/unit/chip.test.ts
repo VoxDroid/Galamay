@@ -23,8 +23,8 @@ afterEach(() => {
 });
 
 describe('status chip', () => {
-  it('knows exactly seven words', () => {
-    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use']);
+  it('knows exactly eight words', () => {
+    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'needs you']);
     for (const w of CHIP_WORDS) expect(isChipWord(w)).toBe(true);
     for (const w of ['', 'Idle', 'done', 'C:/Users/me/secret.txt', 42, null, undefined, { toString: () => 'idle' }]) {
       expect(isChipWord(w)).toBe(false);
