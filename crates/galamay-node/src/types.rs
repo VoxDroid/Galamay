@@ -141,6 +141,12 @@ pub struct Planned {
     /// the task (`git.commit`).
     #[serde(default)]
     pub always_asks: bool,
+    /// Whether Auto mode lets the call run without asking: a call of a tool
+    /// of a server the user set to Allow, or a web call to a host the user
+    /// allowed. Every stricter mode asks as usual; the node's verdict is
+    /// still `needs_approval`.
+    #[serde(default)]
+    pub auto_allow: bool,
     /// When the call creates or replaces something in an auto-run place
     /// (section 7, "Approval modes"): the name that makes it one, such as
     /// `.git` or `conftest.py`. The approval modes ask for such a call in a
@@ -644,6 +650,9 @@ pub struct ExternalTool {
     pub description: String,
     /// The user lets it run without asking.
     pub allow: bool,
+    /// The user set its server to Allow: Auto mode lets its calls run
+    /// without asking, and no stricter mode does.
+    pub server_allow: bool,
     /// The server says it only reads.
     pub read_only: bool,
     /// The server says it may destroy something.

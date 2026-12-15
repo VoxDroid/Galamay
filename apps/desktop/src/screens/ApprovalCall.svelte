@@ -14,7 +14,18 @@
   import Alert from '../lib/components/Alert.svelte';
   import ContentView from '../lib/components/ContentView.svelte';
   import CommandView from '../lib/components/CommandView.svelte';
-  import { ARM_DELAY_MS, COMMAND_SENTENCE, EXTERNAL_SENTENCE, REMEMBER_TEXT, canRememberForTask, needsHold } from '../lib/approval.ts';
+  import {
+    ARM_DELAY_MS,
+    COMMAND_SENTENCE,
+    EXTERNAL_SENTENCE,
+    REMEMBER_TEXT,
+    WEB_SENTENCE,
+    WEB_SERVER,
+    canRememberForTask,
+    listableHost,
+    needsHold,
+    webTarget,
+  } from '../lib/approval.ts';
   import { OP_WORDS, RISK_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
 
@@ -33,6 +44,15 @@
   const contents = $derived(call.contents);
   const command = $derived(call.risk === 'run' ? call.command : undefined);
   const external = $derived(call.risk === 'external' ? call.external : undefined);
+  const web = $derived(external?.server === WEB_SERVER ? webTarget(external.arguments) : null);
+  const canListHost = $derived(
+    web !== null &&
+      listableHost(web.host) &&
+      app.webSettings !== null &&
+      app.webSettings.enabled &&
+      !app.webSettings.allow_local &&
+      !(web.reads ? [...app.webSettings.read_hosts, ...app.webSettings.write_hosts] : app.webSettings.write_hosts).includes(web.host),
+  );
   const runFolder = $derived(call.effects.find((e) => e.op === 'run')?.path ?? null);
   const changedNote = $derived(app.changedNote(task, call.call_id));
 
@@ -53,6 +73,18 @@
 
   const busy = $derived(app.busy.has(`decide:${task}`));
   const locked = $derived(!armed || sent || busy);
+
+  /** Allows this call and lists its host for Auto mode, in the list the call needs. Only this window can change the lists. */
+  async function allowAlways(): Promise<void> {
+    if (locked || !web || !app.webSettings) return;
+    const key = web.reads ? 'read_hosts' : 'write_hosts';
+    const r = await app.setWebSettings({ [key]: [...app.webSettings[key], web.host] });
+    if (!r.ok) {
+      error = r.error.message;
+      return;
+    }
+    await answer(true);
+  }
 
   async function answer(allow: boolean): Promise<void> {
     if (locked) return;
@@ -83,7 +115,7 @@
 
     {#if external}
       <div class="change" data-testid="external-call">
-        <p class="sm strong" data-testid="external-warning">{EXTERNAL_SENTENCE}</p>
+        <p class="sm strong" data-testid="external-warning">{web ? WEB_SENTENCE : EXTERNAL_SENTENCE}</p>
         <dl class="facts sm">
           <div>
             <dt class="muted">Server</dt>
@@ -193,6 +225,11 @@
       {:else}
         <button type="button" class="btn btn-accent" data-testid="allow" disabled={locked} onclick={() => void answer(true)}
           ><Glyph name="approve" size={16} /> {allowLabel(call)}</button
+        >
+      {/if}
+      {#if canListHost && web}
+        <button type="button" class="btn btn-outline" data-testid="allow-host" disabled={locked} onclick={() => void allowAlways()}
+          >Always allow {web.host}</button
         >
       {/if}
       <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}

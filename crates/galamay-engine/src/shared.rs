@@ -287,6 +287,8 @@ pub(crate) struct Shared {
     /// The home folder to write as `~` in text for the AI, or `None` to
     /// write every path in full ([`crate::EngineConfig::home_as_tilde`]).
     pub ai_home: Option<PathBuf>,
+    /// The web tools' runner, set once when the engine starts.
+    pub web: std::sync::OnceLock<crate::web::Web>,
 }
 
 /// Locks a mutex, recovering the data if a thread panicked while holding
@@ -320,6 +322,7 @@ impl Shared {
             probes: Mutex::new(crate::probe::LastProbes::default()),
             log: Mutex::new(crate::control::EventLog::default()),
             ai_home: None,
+            web: std::sync::OnceLock::new(),
         }
     }
 

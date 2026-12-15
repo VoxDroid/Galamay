@@ -11,6 +11,7 @@ import type {
   McpConfig,
   ProbeReport,
   SafetySettings,
+  WebSettings,
   ServerStatus,
   OutputPage,
   ProcessInfo,
@@ -94,6 +95,9 @@ export interface Backend {
   mcpServers(): Promise<ServerStatus[]>;
   reconnectMcpServer(name: string): Promise<void>;
   setAttachmentSettings(settings: AttachmentSettings): Promise<AttachmentSettings>;
+  webSettings(): Promise<WebSettings>;
+  /** Sets the web settings; returns those in force. A host that is not a name is refused. */
+  setWebSettings(settings: WebSettings): Promise<WebSettings>;
   /** Sets whether values that look like secrets are masked; returns the settings in force. */
   setSafetySettings(settings: SafetySettings): Promise<SafetySettings>;
   /** Sets the control server; returns its status read again, with the endpoint while it runs. */
@@ -194,6 +198,8 @@ export const tauriBackend: Backend = {
   mcpServers: () => call('mcp_servers'),
   reconnectMcpServer: (name) => call('reconnect_mcp_server', { name }),
   setAttachmentSettings: (settings) => call('set_attachment_settings', { settings }),
+  webSettings: () => call('web_settings'),
+  setWebSettings: (settings) => call('set_web_settings', { settings }),
   setSafetySettings: (settings) => call('set_safety_settings', { settings }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
   probeChat: (tab) => call('probe_chat', { tab }),

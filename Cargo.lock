@@ -1274,6 +1274,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "tower-service",
+ "url",
  "windows 0.61.3",
 ]
 
@@ -1293,6 +1295,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "unicode-properties",
+ "url",
  "whichdisk",
  "zip",
 ]

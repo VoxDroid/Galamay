@@ -469,6 +469,8 @@ pub fn run() {
             commands::mcp_servers,
             commands::reconnect_mcp_server,
             commands::set_attachment_settings,
+            commands::web_settings,
+            commands::set_web_settings,
             commands::set_safety_settings,
             commands::set_control_settings,
             commands::probe_chat,

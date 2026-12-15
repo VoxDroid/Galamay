@@ -209,6 +209,7 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            auto_allow: false,
             auto_run: None,
             content: None,
             command: None,
@@ -421,6 +422,9 @@ impl Inner {
         {
             return self.plan_external(req, state);
         }
+        if crate::web::is_web_tool(&req.tool) {
+            return self.plan_web(req);
+        }
         let call = match tools::parse_call(&req.tool, &req.args) {
             Ok(c) => c,
             Err(e) => {
@@ -455,6 +459,23 @@ impl Inner {
     /// that tool, and it can never be allowed for the task.
     fn plan_external(&self, req: &Request, _state: &TaskState) -> PlanResult {
         let rough = rough_summary(req);
+        // A blocked server comes first: whatever else was set for its tools
+        // (even a tool the user allowed), no call of them goes ahead.
+        if let Some(server) = self
+            .blocked_servers
+            .iter()
+            .find(|s| req.tool.starts_with(&format!("mcp.{s}.")))
+        {
+            return blocked(
+                req,
+                Some(Kind::External),
+                rough,
+                format!(
+                    "The user blocked the server {} in Galamay's settings, so none of its tools can be called.",
+                    crate::text::quote(server, 32)
+                ),
+            );
+        }
         let Some(t) = self.external.iter().find(|t| t.name == req.tool) else {
             let names: Vec<&str> = self.external.iter().map(|t| t.name.as_str()).collect();
             let mut reason = tools::unknown_tool_reason(&req.tool, &names);
@@ -508,6 +529,14 @@ impl Inner {
                     crate::text::quote(&t.name, 64)
                 ),
             )
+        } else if t.server_allow {
+            (
+                Verdict::NeedsApproval,
+                format!(
+                    "You set the server {} to Allow in Galamay's settings, so Auto mode runs its tools without asking; every other mode asks. It can act outside the granted folders, and Galamay cannot undo what it does.",
+                    crate::text::quote(&t.server, 32)
+                ),
+            )
         } else {
             (
                 Verdict::NeedsApproval,
@@ -540,6 +569,7 @@ impl Inner {
                 tainted: true,
                 moves_folder: false,
                 always_asks: false,
+                auto_allow: t.server_allow && !t.allow,
                 auto_run: None,
                 content: None,
                 command: None,
@@ -1605,6 +1635,7 @@ impl Inner {
                 tainted,
                 moves_folder,
                 always_asks: req.tool == "git.commit" || req.tool == "notes.write",
+                auto_allow: false,
                 auto_run,
                 content,
                 command,

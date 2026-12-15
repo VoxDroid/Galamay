@@ -1051,6 +1051,19 @@ impl AppCore {
             .await?)
     }
 
+    /// The web settings.
+    pub async fn web_settings(&self) -> Result<galamay_engine::WebSettings, AppError> {
+        Ok(self.engine().await?.web_settings())
+    }
+
+    /// Changes the web settings; returns those in force.
+    pub async fn set_web_settings(
+        &self,
+        settings: galamay_engine::WebSettings,
+    ) -> Result<galamay_engine::WebSettings, AppError> {
+        Ok(self.engine().await?.set_web_settings(settings).await?)
+    }
+
     /// The safety settings.
     pub async fn safety_settings(&self) -> Result<SafetySettings, AppError> {
         Ok(self.engine().await?.safety_settings())

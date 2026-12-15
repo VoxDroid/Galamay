@@ -48,6 +48,7 @@ mod text;
 mod tools;
 mod types;
 mod undo;
+pub mod web;
 
 pub use error::NodeError;
 pub use git::{GitOutput, GitRun, GitRunner};

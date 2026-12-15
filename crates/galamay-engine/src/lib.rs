@@ -44,9 +44,11 @@ mod probe;
 mod procs;
 mod safety;
 mod secure;
+mod settings_log;
 mod shared;
 mod taskstore;
 mod todo;
+mod web;
 
 pub use attach::{ATTACHMENT_SETTINGS_FILE, AttachmentSettings};
 pub use callstore::{CALLS_FILE, MAX_KEPT_CALLS};
@@ -67,7 +69,9 @@ pub use core::{
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
 pub use events::{EngineEvent, ModeSource, PairingClosedCause};
-pub use mcp::config::{MCP_SERVERS_FILE, McpConfig, ServerConfig, ToolSetting, Transport};
+pub use mcp::config::{
+    MCP_SERVERS_FILE, McpConfig, ServerConfig, ServerRule, ToolSetting, Transport,
+};
 pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
 #[allow(deprecated)]
@@ -82,8 +86,10 @@ pub use procs::{
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
+pub use settings_log::SETTINGS_LOG_FILE;
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
+pub use web::{WEB_SETTINGS_FILE, WebSettings};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].

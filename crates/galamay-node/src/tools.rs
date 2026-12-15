@@ -38,6 +38,8 @@ pub const TOOLS: &[&str] = &[
     "proc.stop",
     "proc.list",
     "tools.list",
+    "web.fetch",
+    "http.request",
 ];
 
 /// Largest arguments of a call to a connected server's tool, as JSON.

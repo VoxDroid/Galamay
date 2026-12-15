@@ -29,6 +29,7 @@ import type {
   McpConfig,
   ProbeReport,
   SafetySettings,
+  WebSettings,
   ServerStatus,
   RecoveryReport,
   Remember,
@@ -94,6 +95,8 @@ export class AppState {
   attachmentSettings = $state<AttachmentSettings | null>(null);
   /** Whether values that look like secrets are masked, while the engine runs. */
   safetySettings = $state<SafetySettings | null>(null);
+  /** What the user allows the web tools; read when the Settings screen opens. */
+  webSettings = $state<WebSettings | null>(null);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
   /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
@@ -295,6 +298,7 @@ export class AppState {
     this.control = s.control;
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
+    void this.loadWebSettings();
     // A running engine whose status could not be read in this snapshot
     // would leave the window saying it is starting; ask for it again.
     if (s.engine.state === 'running' && s.status === null) this.invalidate('status');
@@ -1004,6 +1008,23 @@ export class AppState {
     return this.guarded('attachments', async () => {
       if (!this.attachmentSettings) throw new AppFailure('engine_down', 'These can be changed while Galamay runs.');
       this.attachmentSettings = await this.backend.setAttachmentSettings({ ...this.attachmentSettings, ...change });
+    });
+  }
+
+  /** Reads the web settings. */
+  async loadWebSettings(): Promise<void> {
+    try {
+      this.webSettings = await this.backend.webSettings();
+    } catch {
+      // Keep what was shown.
+    }
+  }
+
+  /** Changes the web settings. Only this window can; the engine refuses an entry that is not a host name. */
+  setWebSettings(change: Partial<WebSettings>): Promise<Result> {
+    return this.guarded('web', async () => {
+      if (!this.webSettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.webSettings = await this.backend.setWebSettings({ ...this.webSettings, ...change });
     });
   }
 

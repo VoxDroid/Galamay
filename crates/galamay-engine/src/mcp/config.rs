@@ -74,6 +74,34 @@ fn yes() -> bool {
     true
 }
 
+/// What the user decided for a whole server. Only the user sets it, in the
+/// desktop app; nothing from the link, the AI or a tool result can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerRule {
+    /// Its tools run without asking in Auto mode, and ask in every stricter
+    /// mode. A tool the user switched off stays off.
+    Allow,
+    /// Every call of its tools asks, unless the user allowed that tool
+    /// itself. The default for a new server.
+    #[default]
+    Ask,
+    /// The server is not started, none of its tools are offered to the AI,
+    /// and a call of one is refused.
+    Block,
+}
+
+impl ServerRule {
+    /// The rule as the desktop app writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Block => "block",
+        }
+    }
+}
+
 /// One server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -92,6 +120,9 @@ pub struct ServerConfig {
     /// How long one call may take, in seconds.
     #[serde(default = "default_call_secs")]
     pub call_secs: u64,
+    /// Allow, ask or block the whole server.
+    #[serde(default)]
+    pub rule: ServerRule,
 }
 
 fn default_call_secs() -> u64 {
@@ -261,6 +292,7 @@ mod tests {
             },
             tools: BTreeMap::new(),
             call_secs: DEFAULT_CALL_SECS,
+            rule: ServerRule::Ask,
         };
         let ok = McpConfig {
             servers: vec![server("a", "https://example.com/mcp")],
