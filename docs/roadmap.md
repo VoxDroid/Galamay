@@ -194,8 +194,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Protocol document brought up to date with the newest fields | done |
 | Licence review of third-party libraries (list generated; the entries under "Needs a decision" wait for the user) | now |
-| Installer and a first-run self-check | later |
-| Version check from release tags, then a signed updater | later |
+| Installer and a first-run self-check | next |
+| Release by tag: a version tag runs the checks, builds the installer and both extensions, and publishes them on GitHub Releases | next |
+| Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | next |
 | Comparison document checked and published | later |
 | CI on every push, when the repository is public | done |
 | macOS and Linux builds | later |
