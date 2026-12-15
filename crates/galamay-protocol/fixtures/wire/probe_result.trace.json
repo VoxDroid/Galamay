@@ -1,0 +1,23 @@
+{
+  "v": 3,
+  "type": "probe_result",
+  "id": "x37",
+  "re": "e42",
+  "tab": 1742,
+  "provider": "chatgpt",
+  "ok": true,
+  "checks": [
+    { "name": "composer", "found": 1 },
+    { "name": "send_button", "found": 1 },
+    { "name": "stop_button", "found": 0 },
+    { "name": "user_message", "found": 3 },
+    { "name": "assistant_message", "found": 3 },
+    { "name": "chat_id", "found": 1 }
+  ],
+  "busy": false,
+  "composer_chars": 0,
+  "trace": [
+    { "at": 1767225600000, "text": "probe: composer=1 send=1 stop=0 users=3 replies=3" },
+    { "at": 1767225600012, "text": "state=ready busy=0 composer_chars=0" }
+  ]
+}

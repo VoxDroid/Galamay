@@ -76,7 +76,7 @@ pub use pairing::{
     PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS, PAIRING_NAME_MAX_CHARS,
     PAIRING_PENDING_TTL, PairingDetails,
 };
-pub use probe::{PROBE_TIMEOUT, ProbeReport};
+pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeReport};
 pub use procs::{
     DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,

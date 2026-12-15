@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use galamay_protocol::wire::{ProbeCheck, TabId};
+use galamay_protocol::wire::{ProbeCheck, ProbeTraceEntry, TabId};
 use serde::Serialize;
 
 /// How long the extension has to answer a `probe`.
@@ -30,6 +30,19 @@ pub struct ProbeReport {
     pub took_ms: u64,
     /// When the answer arrived, in milliseconds since 1970.
     pub at_ms: i64,
+}
+
+/// The answer to one probe: the report, and the adapter's trace when the
+/// caller asked for it. The trace is only handed to that caller: it is not in
+/// the kept report, in [`crate::EngineEvent::ProbeReport`], in the event log
+/// or anywhere else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeAnswer {
+    /// The report, as kept for [`crate::Engine::last_probe`].
+    pub report: ProbeReport,
+    /// The adapter's recent steps, oldest first. Empty when none was asked
+    /// for or the extension sent none.
+    pub trace: Vec<ProbeTraceEntry>,
 }
 
 /// The last report of each tab.

@@ -1439,6 +1439,17 @@ pub const MAX_PROBE_CHECKS: usize = 12;
 pub const MAX_PROBE_FOUND: u32 = 999;
 /// Most `probe_result.composer_chars`.
 pub const MAX_PROBE_COMPOSER_CHARS: u32 = 100_000;
+/// Most entries of `probe_result.trace`.
+pub const PROBE_TRACE_MAX: usize = 200;
+/// Longest `text` of a `probe_result.trace` entry, in characters (and at
+/// least 1).
+pub const PROBE_TRACE_TEXT_MAX: usize = 160;
+/// Largest `at` of a `probe_result.trace` entry: the largest whole number a
+/// JavaScript number holds exactly.
+pub const PROBE_TRACE_AT_MAX: u64 = 9_007_199_254_740_991;
+/// The characters a trace `text` may hold besides `a-z`, `0-9` and the
+/// space.
+const PROBE_TRACE_PUNCTUATION: &str = "_:+-=><.,()/#";
 
 /// What a probe looks for on a chat page (section 3, `probe_result`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1480,6 +1491,48 @@ pub struct ProbeCheck {
     pub name: ProbeName,
     /// How many were found, at most [`MAX_PROBE_FOUND`].
     pub found: u32,
+}
+
+/// One step the page adapter took, in a `probe_result` that was asked for
+/// with a trace (section 3). It never holds page text: only counts, states
+/// and short ids, spelled with the characters [`ProbeTraceEntry::check`]
+/// allows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeTraceEntry {
+    /// When it happened, in milliseconds since 1970, at most
+    /// [`PROBE_TRACE_AT_MAX`].
+    pub at: u64,
+    /// What happened: 1 to [`PROBE_TRACE_TEXT_MAX`] characters of
+    /// `a-z 0-9`, the space and `_ : + - = > < . , ( ) / #`.
+    pub text: String,
+}
+
+impl ProbeTraceEntry {
+    /// The section 3 limits of a trace entry.
+    pub fn check(&self) -> Result<(), String> {
+        if self.at > PROBE_TRACE_AT_MAX {
+            return Err(format!("a trace `at` is more than {PROBE_TRACE_AT_MAX}"));
+        }
+        let chars = self.text.chars().count();
+        if chars == 0 || chars > PROBE_TRACE_TEXT_MAX {
+            return Err(format!(
+                "a trace `text` must be 1 to {PROBE_TRACE_TEXT_MAX} characters"
+            ));
+        }
+        let allowed = |c: char| {
+            c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || c == ' '
+                || PROBE_TRACE_PUNCTUATION.contains(c)
+        };
+        if !self.text.chars().all(allowed) {
+            return Err(format!(
+                "a trace `text` may hold only a-z, 0-9, a space and these: {PROBE_TRACE_PUNCTUATION}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A short text for people: 1 to `max` characters, not blank, no control
@@ -1590,6 +1643,11 @@ pub enum ExtensionMessage {
         /// How many characters the composer holds, at most
         /// [`MAX_PROBE_COMPOSER_CHARS`].
         composer_chars: u32,
+        /// The adapter's recent steps, oldest first, at most
+        /// [`PROBE_TRACE_MAX`]; sent only when the `probe` asked for a
+        /// trace. Never holds page text. Absent means none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        trace: Vec<ProbeTraceEntry>,
     },
     /// A supported chat page is open, or its adapter state changed. A new
     /// `chat` value in a tab means a new conversation.
@@ -1929,6 +1987,10 @@ pub enum EngineMessage {
     Probe {
         /// Tab id.
         tab: TabId,
+        /// Also asks for the adapter's recent steps in `probe_result.trace`.
+        /// Absent means false; written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        trace: bool,
     },
     /// Answers `ping`.
     Pong {
@@ -2053,9 +2115,16 @@ impl WireMessage for ExtensionMessage {
                 provider,
                 checks,
                 composer_chars,
+                trace,
                 ..
             } => {
                 provider_id(provider)?;
+                if trace.len() > PROBE_TRACE_MAX {
+                    return Err(format!(
+                        "`probe_result` has more than {PROBE_TRACE_MAX} trace entries"
+                    ));
+                }
+                trace.iter().try_for_each(ProbeTraceEntry::check)?;
                 if checks.len() > MAX_PROBE_CHECKS {
                     return Err(format!(
                         "`probe_result` lists more than {MAX_PROBE_CHECKS} checks"
@@ -3760,6 +3829,166 @@ mod tests {
             ])
             .unwrap(),
             json!(["text", "list", "diff", "error"])
+        );
+    }
+    fn probe_result_with_trace(trace: Value) -> String {
+        json!({"v":3,"type":"probe_result","id":"x1","re":"e1","tab":1,"provider":"chatgpt",
+            "ok":true,"checks":[],"busy":false,"composer_chars":0,"trace":trace})
+        .to_string()
+    }
+
+    fn trace_of(frame: &str) -> Vec<ProbeTraceEntry> {
+        match ext(frame).unwrap().message {
+            ExtensionMessage::ProbeResult { trace, .. } => trace,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn probe_asks_for_a_trace_only_when_told_to() {
+        let plain = eng(r#"{"v":3,"type":"probe","id":"e1","tab":4}"#).unwrap();
+        assert_eq!(
+            plain.message,
+            EngineMessage::Probe {
+                tab: 4,
+                trace: false
+            }
+        );
+        assert!(!encode(&plain).unwrap().contains("trace"));
+        let asked = eng(r#"{"v":3,"type":"probe","id":"e1","tab":4,"trace":true}"#).unwrap();
+        assert_eq!(
+            asked.message,
+            EngineMessage::Probe {
+                tab: 4,
+                trace: true
+            }
+        );
+        assert!(encode(&asked).unwrap().contains(r#""trace":true"#));
+        let off = eng(r#"{"v":3,"type":"probe","id":"e1","tab":4,"trace":false}"#).unwrap();
+        assert!(!encode(&off).unwrap().contains("trace"));
+        for bad in [r#""yes""#, "1", "null", "[]"] {
+            let frame = format!(r#"{{"v":3,"type":"probe","id":"e1","tab":4,"trace":{bad}}}"#);
+            assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage), "{bad}");
+        }
+    }
+
+    #[test]
+    fn probe_result_trace_is_optional_and_round_trips() {
+        let none = r#"{"v":3,"type":"probe_result","id":"x1","re":"e1","tab":1,"provider":"chatgpt","ok":true,"checks":[],"busy":false,"composer_chars":0}"#;
+        assert!(trace_of(none).is_empty());
+        let env = ext(none).unwrap();
+        assert!(!encode(&env).unwrap().contains("trace"));
+        let frame = probe_result_with_trace(json!([
+            {"at": 1_700_000_000_000u64, "text": "send: composer=1 state=ready"},
+            {"at": 1_700_000_000_050u64, "text": "poll #3 (a_b-c/d.e,f)<+>=:"}
+        ]));
+        let got = trace_of(&frame);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].at, 1_700_000_000_000);
+        assert_eq!(got[1].text, "poll #3 (a_b-c/d.e,f)<+>=:");
+        let again: Value = serde_json::from_str(&encode(&ext(&frame).unwrap()).unwrap()).unwrap();
+        let first: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(again, first);
+        // An empty list is the same as none.
+        assert!(trace_of(&probe_result_with_trace(json!([]))).is_empty());
+    }
+
+    #[test]
+    fn probe_result_trace_count_limit() {
+        let entries = |n: usize| json!(vec![json!({"at": 1, "text": "x"}); n]);
+        assert_eq!(
+            trace_of(&probe_result_with_trace(entries(PROBE_TRACE_MAX))).len(),
+            200
+        );
+        assert_eq!(
+            code_of(ext(&probe_result_with_trace(entries(PROBE_TRACE_MAX + 1)))),
+            Some(ErrorCode::BadMessage)
+        );
+    }
+
+    #[test]
+    fn probe_result_trace_text_limits() {
+        let one = |text: &str| probe_result_with_trace(json!([{"at": 1, "text": text}]));
+        let every = format!("abcdefghijklmnopqrstuvwxyz 0123456789 {PROBE_TRACE_PUNCTUATION}");
+        for ok in [
+            "a".to_owned(),
+            " ".to_owned(),
+            "a".repeat(PROBE_TRACE_TEXT_MAX),
+            every,
+        ] {
+            assert!(ext(&one(&ok)).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            String::new(),
+            "a".repeat(PROBE_TRACE_TEXT_MAX + 1),
+            "Composer=1".to_owned(),
+            "found ok!".to_owned(),
+            "a;b".to_owned(),
+            "a'b".to_owned(),
+            "a\"b".to_owned(),
+            "a\nb".to_owned(),
+            "a\tb".to_owned(),
+            "caf\u{e9}".to_owned(),
+            "a[1]".to_owned(),
+            "a{b}".to_owned(),
+            "a*b".to_owned(),
+            "a&b".to_owned(),
+            "a@b".to_owned(),
+            "a%b".to_owned(),
+            "a\\b".to_owned(),
+            "\u{ff21}".to_owned(),
+        ] {
+            assert_eq!(
+                code_of(ext(&one(&bad))),
+                Some(ErrorCode::BadMessage),
+                "{bad:?}"
+            );
+        }
+        // 160 characters, not bytes: multi-byte text is refused for its
+        // character, not its length.
+        assert_eq!(
+            code_of(ext(&one(&"\u{e9}".repeat(10)))),
+            Some(ErrorCode::BadMessage)
+        );
+    }
+
+    #[test]
+    fn probe_result_trace_at_limits() {
+        let one = |at: Value| probe_result_with_trace(json!([{"at": at, "text": "x"}]));
+        for ok in [json!(0), json!(PROBE_TRACE_AT_MAX)] {
+            assert!(ext(&one(ok.clone())).is_ok(), "{ok}");
+        }
+        for bad in [
+            json!(PROBE_TRACE_AT_MAX + 1),
+            json!(-1),
+            json!(1.5),
+            json!("5"),
+            json!(null),
+            json!(u64::MAX),
+        ] {
+            assert_eq!(
+                code_of(ext(&one(bad.clone()))),
+                Some(ErrorCode::BadMessage),
+                "{bad}"
+            );
+        }
+        // An entry needs both fields and holds no others.
+        for bad in [
+            json!([{"at": 1}]),
+            json!([{"text": "x"}]),
+            json!([{"at": 1, "text": "x", "page": "hello"}]),
+            json!(["x"]),
+        ] {
+            assert_eq!(
+                code_of(ext(&probe_result_with_trace(bad.clone()))),
+                Some(ErrorCode::BadMessage),
+                "{bad}"
+            );
+        }
+        // The trace itself is a list.
+        assert_eq!(
+            code_of(ext(&probe_result_with_trace(json!("x")))),
+            Some(ErrorCode::BadMessage)
         );
     }
 }

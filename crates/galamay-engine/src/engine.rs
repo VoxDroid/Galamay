@@ -25,7 +25,7 @@ use crate::mcp::config::McpConfig;
 use crate::mcp::{Mcp, ServerStatus};
 use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
-use crate::probe::ProbeReport;
+use crate::probe::{ProbeAnswer, ProbeReport};
 use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
 use crate::safety::SafetySettings;
 use crate::shared::{KILL_UNPAIRED, Shared};
@@ -618,7 +618,21 @@ impl Engine {
     /// is kept for [`Engine::last_probe`] and announced as
     /// [`EngineEvent::ProbeReport`].
     pub async fn probe_chat(&self, tab: TabId) -> Result<ProbeReport, EngineError> {
-        self.ask(|reply| Api::ProbeChat { tab, reply }).await?
+        Ok(self.probe_chat_traced(tab, false).await?.report)
+    }
+
+    /// Like [`Engine::probe_chat`], and with `trace` true also asks the page
+    /// adapter for its recent steps (the `trace` of `probe` and
+    /// `probe_result`: counts, states and short ids, never page text). The
+    /// trace is returned to this caller only: the kept report and the
+    /// [`EngineEvent::ProbeReport`] never hold it.
+    pub async fn probe_chat_traced(
+        &self,
+        tab: TabId,
+        trace: bool,
+    ) -> Result<ProbeAnswer, EngineError> {
+        self.ask(|reply| Api::ProbeChat { tab, trace, reply })
+            .await?
     }
 
     /// The newest probe report of a tab, if the tab was probed.

@@ -174,7 +174,9 @@ pub(crate) enum Api {
     },
     ProbeChat {
         tab: TabId,
-        reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
+        /// Whether to ask the page adapter for its trace too.
+        trace: bool,
+        reply: oneshot::Sender<Result<crate::probe::ProbeAnswer, EngineError>>,
     },
     LiveTasks {
         reply: oneshot::Sender<Vec<LiveTask>>,
@@ -565,7 +567,9 @@ struct PendingSay {
 struct PendingProbe {
     tab: TabId,
     sent: Duration,
-    reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
+    /// Whether the caller asked for the trace.
+    trace: bool,
+    reply: oneshot::Sender<Result<crate::probe::ProbeAnswer, EngineError>>,
 }
 
 impl Core {
@@ -3252,11 +3256,13 @@ impl Core {
                 checks,
                 busy,
                 composer_chars,
+                trace,
             } => self.on_probe_result(
                 target.as_str(),
                 tab,
                 provider,
                 (ok, checks, busy, composer_chars),
+                trace,
             ),
             // Answered by the connection itself.
             ExtensionMessage::ClientInfo { .. }
@@ -3273,16 +3279,25 @@ impl Core {
     fn start_probe(
         &mut self,
         tab: TabId,
-        reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
+        trace: bool,
+        reply: oneshot::Sender<Result<crate::probe::ProbeAnswer, EngineError>>,
     ) {
         if !self.tabs.get(&tab).is_some_and(|t| !t.closed) {
             let _ = reply.send(Err(EngineError::UnknownTab(tab)));
             return;
         }
         let sent = self.now();
-        match self.send(EngineMessage::Probe { tab }) {
+        match self.send(EngineMessage::Probe { tab, trace }) {
             Some(id) => {
-                self.probes.insert(id, PendingProbe { tab, sent, reply });
+                self.probes.insert(
+                    id,
+                    PendingProbe {
+                        tab,
+                        sent,
+                        trace,
+                        reply,
+                    },
+                );
             }
             None => {
                 let _ = reply.send(Err(EngineError::NoAnswer(
@@ -3303,6 +3318,7 @@ impl Core {
             bool,
             u32,
         ),
+        trace: Vec<galamay_protocol::wire::ProbeTraceEntry>,
     ) {
         // An answer to nothing asked (or asked too long ago) is dropped.
         let Some(p) = self.probes.get(target).filter(|p| p.tab == tab) else {
@@ -3338,7 +3354,12 @@ impl Core {
         self.shared.emit(EngineEvent::ProbeReport {
             report: report.clone(),
         });
-        let _ = p.reply.send(Ok(report));
+        // The trace goes to the caller that asked, and nowhere else. A trace
+        // nobody asked for is dropped.
+        let trace = if p.trace { trace } else { Vec::new() };
+        let _ = p
+            .reply
+            .send(Ok(crate::probe::ProbeAnswer { report, trace }));
     }
 
     /// Ends every probe that has waited too long, or all of them.
@@ -3540,7 +3561,7 @@ impl Core {
             Api::SetSafetySettings { settings } => {
                 self.safety = settings;
             }
-            Api::ProbeChat { tab, reply } => self.start_probe(tab, reply),
+            Api::ProbeChat { tab, trace, reply } => self.start_probe(tab, trace, reply),
             Api::SetAttachmentSettings { settings } => {
                 self.attach_settings = settings;
                 if self.session.is_some() {

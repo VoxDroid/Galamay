@@ -747,10 +747,102 @@ async fn status_chats_and_probe() {
     let e = ctl.tool("galamay_probe", json!({})).await.unwrap_err();
     assert!(e.contains("`tab` is needed"), "{e}");
     let e = ctl
+        .tool("galamay_probe", json!({"tab": 7, "trace": "yes"}))
+        .await
+        .unwrap_err();
+    assert!(e.contains("true or false"), "{e}");
+    let e = ctl
         .tool("galamay_probe", json!({"tab": "7"}))
         .await
         .unwrap_err();
     assert!(e.contains("whole number"), "{e}");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn probe_returns_the_trace_only_when_asked() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, false).await;
+    let mut c = env.ready(7).await;
+    let answer = |re: String, trace: bool| {
+        let mut v = json!({"type": "probe_result", "re": re, "tab": 7, "provider": "chatgpt",
+            "ok": true, "checks": [{"name": "composer", "found": 1}], "busy": false,
+            "composer_chars": 0});
+        if trace {
+            v["trace"] = json!([
+                {"at": 1_767_225_600_000u64, "text": "probe: composer=1"},
+                {"at": 1_767_225_600_012u64, "text": "state=ready"}
+            ]);
+        }
+        v
+    };
+    let listed = ctl.rpc("tools/list", json!({})).await;
+    let probe_tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "galamay_probe")
+        .unwrap();
+    assert_eq!(
+        probe_tool["inputSchema"]["properties"]["trace"]["type"],
+        "boolean"
+    );
+    assert_eq!(
+        probe_tool["inputSchema"]["properties"]["trace"]["description"],
+        "Also return the page adapter's recent steps (counts, states and short ids only; never page text)."
+    );
+    assert_eq!(probe_tool["inputSchema"]["required"], json!(["tab"]));
+    // Asked for: the entries come back, and are in the result only.
+    let (r, ()) = tokio::join!(
+        ctl.tool("galamay_probe", json!({"tab": 7, "trace": true})),
+        async {
+            let p = c.expect_type("probe").await;
+            assert_eq!(p["trace"], true);
+            c.send(answer(p["id"].as_str().unwrap().to_owned(), true))
+                .await;
+        }
+    );
+    let report = r.unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(
+        report["trace"],
+        json!([
+            {"at": 1_767_225_600_000u64, "text": "probe: composer=1"},
+            {"at": 1_767_225_600_012u64, "text": "state=ready"}
+        ])
+    );
+    // The last report that galamay_chats shows has none, and the event log
+    // has the one-line summary only.
+    let chats = ctl.tool("galamay_chats", json!({})).await.unwrap();
+    assert!(chats["chats"][0]["probe"].get("trace").is_none());
+    let events = ctl.tool("galamay_events", json!({})).await.unwrap();
+    assert!(!events.to_string().contains("composer=1"), "{events}");
+    assert!(!events.to_string().contains("trace"), "{events}");
+    // Asked for, and the extension sent none: an empty list.
+    let (r, ()) = tokio::join!(
+        ctl.tool("galamay_probe", json!({"tab": 7, "trace": true})),
+        async {
+            let p = c.expect_type("probe").await;
+            c.send(answer(p["id"].as_str().unwrap().to_owned(), false))
+                .await;
+        }
+    );
+    assert_eq!(r.unwrap()["trace"], json!([]));
+    // Not asked for (absent, false, null): none is requested, and none
+    // is returned even when the extension sends one.
+    for args in [
+        json!({"tab": 7}),
+        json!({"tab": 7, "trace": false}),
+        json!({"tab": 7, "trace": null}),
+    ] {
+        let (r, ()) = tokio::join!(ctl.tool("galamay_probe", args), async {
+            let p = c.expect_type("probe").await;
+            assert!(p.get("trace").is_none(), "{p}");
+            c.send(answer(p["id"].as_str().unwrap().to_owned(), true))
+                .await;
+        });
+        assert!(r.unwrap().get("trace").is_none());
+    }
     env.stop().await;
 }
 

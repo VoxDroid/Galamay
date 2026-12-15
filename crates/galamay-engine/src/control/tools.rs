@@ -55,7 +55,7 @@ pub(crate) fn definitions(allow_send: bool) -> Vec<Value> {
     let mut v = vec![
         json!({"name": "galamay_status", "description": "Galamay's versions, whether a browser is paired and connected, the approval mode, and how many tasks, waiting approvals and running processes there are.", "inputSchema": schema(&json!({}), &[])}),
         json!({"name": "galamay_chats", "description": "Every chat tab the extension reported: tab, chat, site, state, whether a task is live in it, and the last probe report with its age. Keys that start with page_ come from the web page.", "inputSchema": schema(&json!({}), &[])}),
-        json!({"name": "galamay_probe", "description": "Asks the extension what it finds on a tab's page and returns the report (the same as the app's probe).", "inputSchema": schema(&json!({"tab": {"type": "integer", "description": "The tab number from galamay_chats."}}), &["tab"])}),
+        json!({"name": "galamay_probe", "description": "Asks the extension what it finds on a tab's page and returns the report (the same as the app's probe).", "inputSchema": schema(&json!({"tab": {"type": "integer", "description": "The tab number from galamay_chats."}, "trace": {"type": "boolean", "default": false, "description": "Also return the page adapter's recent steps (counts, states and short ids only; never page text)."}}), &["tab"])}),
         json!({"name": "galamay_tasks", "description": "The tasks that are not ended, with their chat, state and what Galamay is doing for them.", "inputSchema": schema(&json!({}), &[])}),
         json!({"name": "galamay_task", "description": "One task's cards and, for finished calls, the result text as it was typed into the chat (each cut to 4,000 characters).", "inputSchema": schema(&json!({"task": {"type": "string"}}), &["task"])}),
         json!({"name": "galamay_history", "description": "The newest journal entries, as the app's History shows them. No file contents.", "inputSchema": schema(&json!({"limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}}), &[])}),
@@ -139,6 +139,15 @@ fn int(args: &Value, key: &str) -> Result<Option<i64>, String> {
             .as_i64()
             .map(Some)
             .ok_or_else(|| format!("`{key}` must be a whole number.")),
+    }
+}
+
+/// An optional true or false argument; absent or null is false.
+fn flag(args: &Value, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("`{key}` must be true or false.")),
     }
 }
 
@@ -245,12 +254,26 @@ async fn chats(ctx: &ControlCtx) -> Res {
 
 async fn probe(ctx: &ControlCtx, args: &Value) -> Res {
     let tab = need_int(args, "tab")?;
-    let report = ctx
-        .ask(|reply| Api::ProbeChat { tab, reply })
+    let trace = flag(args, "trace")?;
+    let answer = ctx
+        .ask(|reply| Api::ProbeChat { tab, trace, reply })
         .await
         .map_err(|e| sentence(&e))?
         .map_err(|e| sentence(&e))?;
-    Ok(probe_json(&report))
+    let mut out = probe_json(&answer.report);
+    if trace {
+        // Only the result holds the trace; the event log has the one-line
+        // summary of the probe and nothing more.
+        let entries: Vec<Value> = answer
+            .trace
+            .iter()
+            .map(|e| json!({"at": e.at, "text": e.text}))
+            .collect();
+        if let Some(o) = out.as_object_mut() {
+            o.insert("trace".into(), Value::Array(entries));
+        }
+    }
+    Ok(out)
 }
 
 async fn tasks(ctx: &ControlCtx) -> Res {
