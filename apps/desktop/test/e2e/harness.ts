@@ -234,8 +234,26 @@ export async function tab(browser: Browser, name: string): Promise<void> {
   await clickTestId(browser, `tab-${name}`);
 }
 
-export async function textOf(browser: Browser, id: string): Promise<string> {
+/** The text an element shows this moment, '' while it is not visible. */
+export async function textNow(browser: Browser, id: string): Promise<string> {
   return (await byTestId(browser, id)).getText();
+}
+
+/**
+ * The text of an element. Things that appear after a click (the questions, the
+ * notices) fade in over 200 ms (the reach animation, opacity 0 at its first
+ * frame), and WebDriver reads '' for an element that is not visible. So an
+ * empty read is repeated, for at most a second, until the text is there.
+ */
+export async function textOf(browser: Browser, id: string): Promise<string> {
+  let text = await textNow(browser, id);
+  if (text !== '') return text;
+  try {
+    await until(`[data-testid="${id}"] to show its text`, async () => (text = await textNow(browser, id)) !== '', 1000);
+  } catch {
+    // Really empty: the caller's own check says so.
+  }
+  return text;
 }
 
 /** Waits until an element shows exactly `expected`, while the page may still be changing. */

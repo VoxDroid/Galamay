@@ -248,6 +248,25 @@ describe('Announcer: the app has the current title of the chat whenever the tab 
     ]);
   });
 
+  it('a page reloaded with the chat and state the app has adds nothing; a restarted worker, a new session and a closed tab each tell the chat again', () => {
+    const { a, sent, use, tab } = setup();
+    use.active = true;
+    a.announce(tab);
+    // The page reloads and says hello again: same chat, same state, same session.
+    a.announce({ ...tab });
+    a.announce({ ...tab });
+    expect(sent.filter((m) => m.type === 'chat_ready')).toHaveLength(1);
+    // The service worker restarted: a fresh announcer knows nothing of what was told before, so the chat is told at its first hello.
+    const fresh = setup();
+    fresh.use.active = true;
+    fresh.a.announce(fresh.tab);
+    expect(fresh.sent.filter((m) => m.type === 'chat_ready')).toHaveLength(1);
+    // The page said hello with a state that differs from the one told: the app learns the new state.
+    a.announce({ ...tab, state: 'busy' });
+    const states = sent.flatMap((m) => (m.type === 'chat_ready' ? [m.state] : []));
+    expect(states).toEqual(['ready', 'busy']);
+  });
+
   it('a closed tab is announced again from the start', () => {
     const { a, use, tab, titles } = setup();
     use.active = true;

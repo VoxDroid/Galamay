@@ -213,6 +213,14 @@ export class Galamayd {
     return r.code as string;
   }
 
+  /**
+   * Ends a pairing lock the way the app's "End the lock now" does: over
+   * stdin, the owner's side. Resolves to whether a lock was running.
+   */
+  async unlockPairing(): Promise<boolean> {
+    return (await this.cmd('unlock_pairing')) as boolean;
+  }
+
   async addScope(dir: string, access: 'read' | 'read_write' = 'read_write'): Promise<Json> {
     return this.cmd('add_scope', { path: dir, access });
   }

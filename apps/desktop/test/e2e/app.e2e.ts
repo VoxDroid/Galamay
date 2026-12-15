@@ -32,6 +32,7 @@ import {
   sleep,
   tab,
   tempDirs,
+  textNow,
   textOf,
   until,
   untilText,
@@ -873,12 +874,22 @@ describe('Data from an earlier version', () => {
     expect(await b.$('[data-testid="pairing-code"]').isExisting()).toBe(false);
     expect(await b.$('main').getText()).toContain('Start pairing again to get a new code.');
     await shots(b, '29c-pairing-code-used-up');
+    // Five tries that did not finish also lock pairing: the screen says so, and no new code can be started.
+    await until('the pairing lock', async () => (await b.$('[data-testid="pairing-lock"]').isExisting()));
+    expect(await textOf(b, 'pairing-lock')).toContain('Pairing is locked after several wrong codes');
+    expect(await b.$('[data-testid="start-pairing"]').isEnabled()).toBe(false);
+    await shots(b, '29e-pairing-locked');
   });
 
   it('says so when a browser started pairing but did not finish, and shows no pairing', async () => {
     const b = app.browser;
     const port = await enginePort(b);
     await tab(b, 'pairing');
+    // The five unfinished tries of the test before locked pairing (and nothing else may end that lock but the user):
+    // end it the way a user does.
+    await clickTestId(b, 'pairing-unlock');
+    await until('the lock to end', async () => !(await b.$('[data-testid="pairing-lock"]').isExisting()));
+    expect(await b.$('[data-testid="start-pairing"]').isEnabled()).toBe(true);
     await clickTestId(b, 'start-pairing');
     const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
     // The code was right, but the browser leaves before its first session.
@@ -1140,7 +1151,7 @@ describe('Copying, keys and settings', () => {
     await untilText(b, 'pairing-copy-said', 'Copied');
     expect(await copied(b)).toEqual([code]);
     await shots(b, '06b-pairing-code-copied');
-    await until('Copied to go away', async () => (await textOf(b, 'pairing-copy-said')) === '', 5000);
+    await until('Copied to go away', async () => (await textNow(b, 'pairing-copy-said')) === '', 5000);
     await b.$('button=Cancel pairing').click();
   });
 
@@ -2012,9 +2023,8 @@ describe('Safety and the control server', () => {
     expect(await textOf(b, 'mask-secrets-help')).toBe(MASK_HELP);
     await (await byTestId(b, 'mask-secrets')).scrollIntoView({ block: 'center' });
     await clickTestId(b, 'mask-secrets');
-    const q = await byTestId(b, 'mask-off-confirm');
-    expect(await q.getText()).toContain('Turn masking off?');
-    expect(await q.getText()).toContain('Results typed into a chat can then contain passwords, keys and tokens from your files and command output.');
+    expect(await textOf(b, 'mask-off-confirm')).toContain('Turn masking off?');
+    expect(await textOf(b, 'mask-off-confirm')).toContain('Results typed into a chat can then contain passwords, keys and tokens from your files and command output.');
     expect(await (await byTestId(b, 'mask-secrets')).isSelected()).toBe(true);
     expect(kept('safety-settings.json')).toBeNull();
     await shots(b, '48-settings-mask-question');
@@ -2046,9 +2056,8 @@ describe('Safety and the control server', () => {
     expect(endpointFile()).toBeNull();
 
     await clickTestId(b, 'control-server');
-    const q = await byTestId(b, 'control-on-confirm');
-    expect(await q.getText()).toContain('Turn the control server on?');
-    expect(await q.getText()).toContain(
+    expect(await textOf(b, 'control-on-confirm')).toContain('Turn the control server on?');
+    expect(await textOf(b, 'control-on-confirm')).toContain(
       'Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.',
     );
     expect(await b.execute(() => document.activeElement?.textContent.trim() ?? '')).toBe('Cancel');
@@ -2095,9 +2104,16 @@ describe('Safety and the control server', () => {
     if (!first) throw new Error('no control.json');
     expect(await (await byTestId(b, 'control-send')).isEnabled()).toBe(true);
     await clickTestId(b, 'control-send');
-    const q = await byTestId(b, 'control-send-confirm');
-    expect(await q.getText()).toContain('Allow sending?');
-    expect(await q.getText()).toContain('A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.');
+    expect(await textOf(b, 'control-send-confirm')).toContain('Allow sending?');
+    // The server is on, and its box still reads as on while the question holds it: checked and filled, not empty.
+    const box = await b.execute(() => {
+      const el = document.querySelector('[data-testid="control-server"]') as HTMLInputElement;
+      return { checked: el.checked, disabled: el.disabled, background: getComputedStyle(el).backgroundColor };
+    });
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
+    expect(box.background).not.toBe('rgba(0, 0, 0, 0)');
+    expect(await textOf(b, 'control-send-confirm')).toContain('A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.');
     expect(await (await byTestId(b, 'control-send')).isSelected()).toBe(false);
     expect(kept('control-settings.json')?.['allow_send']).toBe(false);
     await shots(b, '51-settings-control-send-question');
