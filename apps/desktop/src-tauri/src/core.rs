@@ -18,6 +18,7 @@ use galamay_engine::{
     PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport, Remember, Risk,
     SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary, TodoList,
 };
+use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
 use crate::error::AppError;
@@ -27,6 +28,7 @@ use crate::model::{
 };
 use crate::store::{CloseWindow, PrefsFile};
 use crate::validate;
+use crate::validate::MAX_PATH_CHARS;
 
 /// How the app starts its engine.
 #[derive(Debug, Clone, Default)]
@@ -517,6 +519,16 @@ impl AppCore {
                 self.todo_lists().await.unwrap_or_default()
             } else {
                 Vec::new()
+            },
+            instruction_uses: if running {
+                self.instruction_uses().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            workstyle_settings: if running {
+                self.workstyle_settings().await.ok()
+            } else {
+                None
             },
             running_calls: if running {
                 self.running_calls().await.unwrap_or_default()
@@ -1062,6 +1074,82 @@ impl AppCore {
         settings: SafetySettings,
     ) -> Result<SafetySettings, AppError> {
         Ok(self.engine().await?.set_safety_settings(settings).await?)
+    }
+
+    /// The settings for instruction files and skills.
+    pub async fn workstyle_settings(&self) -> Result<WorkStyleSettings, AppError> {
+        Ok(self.engine().await?.workstyle_settings())
+    }
+
+    /// Changes the settings for instruction files and skills; returns those
+    /// in force. A skill name that is not a safe folder name is dropped by
+    /// the engine.
+    pub async fn set_workstyle_settings(
+        &self,
+        settings: WorkStyleSettings,
+    ) -> Result<WorkStyleSettings, AppError> {
+        if settings.disabled_skills.len() > 500
+            || settings
+                .disabled_skills
+                .iter()
+                .any(|n| n.chars().count() > 64)
+        {
+            return Err(AppError::Invalid(
+                "That is not a list of skills Galamay knows.".into(),
+            ));
+        }
+        Ok(self
+            .engine()
+            .await?
+            .set_workstyle_settings(settings)
+            .await?)
+    }
+
+    /// Every skill folder found, with whether it can be used and why not.
+    pub async fn skills(&self) -> Result<Vec<SkillInfo>, AppError> {
+        Ok(self.engine().await?.skills().await?)
+    }
+
+    /// The folder of the user's own skills, made if it is not there.
+    pub async fn skills_folder(&self) -> Result<PathBuf, AppError> {
+        Ok(self.engine().await?.skills_folder().await?)
+    }
+
+    /// The folder of one listed skill, for "Open folder". A folder the
+    /// engine does not list is refused.
+    pub async fn skill_folder(&self, folder: &str) -> Result<PathBuf, AppError> {
+        if folder.chars().count() > MAX_PATH_CHARS {
+            return Err(AppError::Invalid(
+                "That is not a skill Galamay knows.".into(),
+            ));
+        }
+        Ok(self.engine().await?.skill_folder(folder).await?)
+    }
+
+    /// The user-wide instructions as written.
+    pub async fn user_instructions(&self) -> Result<String, AppError> {
+        Ok(self.engine().await?.user_instructions().await?)
+    }
+
+    /// Replaces the user-wide instructions (at most 12,000 characters).
+    pub async fn set_user_instructions(&self, text: &str) -> Result<(), AppError> {
+        if text.chars().count() > USER_FILE_MAX_CHARS {
+            return Err(AppError::Invalid(format!(
+                "The instructions may hold at most {USER_FILE_MAX_CHARS} characters; this text is longer."
+            )));
+        }
+        Ok(self.engine().await?.set_user_instructions(text).await?)
+    }
+
+    /// The user-wide instruction file, made empty if it is not there.
+    pub async fn user_instructions_file(&self) -> Result<PathBuf, AppError> {
+        Ok(self.engine().await?.user_instructions_file().await?)
+    }
+
+    /// What each chat was given at its start from the instruction files and
+    /// skills.
+    pub async fn instruction_uses(&self) -> Result<Vec<ChatInstructions>, AppError> {
+        Ok(self.engine().await?.instruction_uses())
     }
 
     /// The control server as it is now: its settings and, while it runs,

@@ -192,6 +192,17 @@ struct Checked {
     parsed: Parsed,
     res: Resolved,
     scope_root: PathBuf,
+    /// Inside a skill folder (not a granted folder): readable, never
+    /// writable, and it has no notes.
+    skill: bool,
+}
+
+/// A skill folder is not a granted folder: it keeps no notes.
+fn no_skill_notes(c: &Checked) -> Result<(), String> {
+    if c.skill {
+        return Err("A skill folder keeps no notes.".into());
+    }
+    Ok(())
 }
 
 fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -> PlanResult {
@@ -635,6 +646,13 @@ impl Inner {
                         if items.len() == 1 { "item" } else { "items" }
                     ),
                     crate::tools::ProcCall::TodoRead => "Read the task list".to_string(),
+                    crate::tools::ProcCall::ProjectInstructions { .. } => {
+                        "Read the user's instruction files".to_string()
+                    }
+                    crate::tools::ProcCall::SkillsList => "List the skills".to_string(),
+                    crate::tools::ProcCall::SkillsRead { name } => {
+                        format!("Read the skill {}", crate::text::quote(name, 64))
+                    }
                 };
                 (Kind::Read, Action::Proc, summary, Vec::new())
             }
@@ -901,6 +919,7 @@ impl Inner {
             }
             ToolCall::NotesRead { path } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                no_skill_notes(&c).map_err(|e| (rough(), e))?;
                 let scope = c.scope_root;
                 let file = self.notes_file(&scope);
                 let summary = format!("Read the notes kept for {}", display(&scope));
@@ -913,6 +932,7 @@ impl Inner {
                 append,
             } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                no_skill_notes(&c).map_err(|e| (rough(), e))?;
                 let scope = c.scope_root;
                 let file = self.notes_file(&scope);
                 let exists = fs::symlink_metadata(&file).is_ok();
@@ -1630,6 +1650,19 @@ impl Inner {
                 "{shown} is protected: {why}. Galamay never touches it, even inside a granted folder."
             ));
         }
+        // A skill folder the user installed (and left on) can be read, never
+        // written: only what is under it as the system resolved it, so a
+        // link inside it that leads out is judged where it leads.
+        if !need_write {
+            if let Some(root) = self.skill_roots.iter().find(|r| is_within(&res.path, r)) {
+                return Ok(Checked {
+                    parsed,
+                    res,
+                    scope_root: root.clone(),
+                    skill: true,
+                });
+            }
+        }
         if is_within(&res.path, &self.data_dir) || self.inside_data_dir(&res.path)? {
             return Err(format!(
                 "{shown} is inside Galamay's own data folder, which Galamay never lets a tool touch."
@@ -1659,7 +1692,21 @@ impl Inner {
             parsed,
             res,
             scope_root,
+            skill: false,
         })
+    }
+
+    /// A path the AI may read inside a granted folder: where it really is
+    /// and the granted folder that holds it. A skill folder is not one.
+    pub(crate) fn check_path_for_read(&self, input: &str) -> Result<(PathBuf, PathBuf), String> {
+        let c = self.check_path(input, false)?;
+        if c.skill {
+            return Err(format!(
+                "{} is a skill folder, not a granted folder.",
+                display(&c.res.path)
+            ));
+        }
+        Ok((c.res.path, c.scope_root))
     }
 
     /// Where the notes of the granted folder `scope` are kept: in the data

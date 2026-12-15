@@ -56,6 +56,14 @@
     "allow-todo-lists",
     "allow-resume-task",
     "allow-stop-call",
-    "allow-find-program"
+    "allow-find-program",
+    "allow-set-workstyle-settings",
+    "allow-skills",
+    "allow-open-skills-folder",
+    "allow-open-skill-folder",
+    "allow-user-instructions",
+    "allow-set-user-instructions",
+    "allow-open-user-instructions",
+    "allow-instruction-uses"
   ]
 }

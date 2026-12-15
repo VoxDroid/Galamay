@@ -21,6 +21,9 @@ import type {
   ControlStatus,
   ProbeReport,
   SafetySettings,
+  ChatInstructions,
+  SkillInfo,
+  WorkStyleSettings,
   McpConfig,
   ServerStatus,
   ScopeView,
@@ -237,6 +240,7 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   process_settings: processSettings(),
   attachment_settings: { long_results_as_file: false, ai_attachments: true },
   safety_settings: { mask_secrets: true },
+  workstyle_settings: { project_instructions: true, disabled_skills: [] },
   control: { enabled: false, allow_send: false, endpoint: null },
   probes: [],
   ...over,
@@ -335,6 +339,14 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     setSafetySettings: vi.fn((s: SafetySettings) => Promise.resolve(s)),
     setControlSettings: vi.fn((s: ControlSettings) => Promise.resolve<ControlStatus>({ ...s, allow_send: s.enabled && s.allow_send, endpoint: s.enabled ? ENDPOINT : null })),
     probeChat: vi.fn((tab: number) => Promise.resolve<ProbeReport | null>(probe({ tab }))),
+    setWorkstyleSettings: vi.fn((s: WorkStyleSettings) => Promise.resolve(s)),
+    skills: vi.fn((): Promise<SkillInfo[]> => Promise.resolve([])),
+    openSkillsFolder: vi.fn(() => Promise.resolve()),
+    openSkillFolder: vi.fn(() => Promise.resolve()),
+    userInstructions: vi.fn(() => Promise.resolve('')),
+    setUserInstructions: vi.fn(() => Promise.resolve()),
+    openUserInstructions: vi.fn(() => Promise.resolve()),
+    instructionUses: vi.fn((): Promise<ChatInstructions[]> => Promise.resolve(snap.instruction_uses ?? [])),
     emit: (e: UiEvent) => {
       if (!handler) throw new Error('not subscribed');
       handler(e);

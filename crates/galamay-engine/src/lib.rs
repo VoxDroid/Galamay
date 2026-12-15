@@ -34,6 +34,7 @@ mod error;
 mod events;
 mod frames;
 mod gitrun;
+mod instrfiles;
 pub mod link;
 mod mapping;
 mod mask;
@@ -45,8 +46,10 @@ mod procs;
 mod safety;
 mod secure;
 mod shared;
+mod skills;
 mod taskstore;
 mod todo;
+mod workstyle;
 
 pub use attach::{ATTACHMENT_SETTINGS_FILE, AttachmentSettings};
 pub use callstore::{CALLS_FILE, MAX_KEPT_CALLS};
@@ -67,6 +70,10 @@ pub use core::{
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
 pub use events::{EngineEvent, ModeSource, PairingClosedCause};
+pub use instrfiles::{
+    InstructionFile, PROJECT_FILES, START_CAP as INSTRUCTIONS_START_CAP, USER_FILE,
+    USER_FILE_MAX_CHARS,
+};
 pub use mcp::config::{MCP_SERVERS_FILE, McpConfig, ServerConfig, ToolSetting, Transport};
 pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
@@ -82,8 +89,13 @@ pub use procs::{
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
+pub use skills::{
+    DESCRIPTION_MAX as SKILL_DESCRIPTION_MAX, SKILL_FILE, SKILL_FILE_MAX_BYTES, SkillInfo,
+    SkillSource,
+};
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
+pub use workstyle::{ChatInstructions, WORKSTYLE_SETTINGS_FILE, WorkStyleSettings};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].

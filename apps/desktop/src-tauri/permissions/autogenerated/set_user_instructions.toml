@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-user-instructions"
+description = "Enables the set_user_instructions command without any pre-configured scope."
+commands.allow = ["set_user_instructions"]
+
+[[permission]]
+identifier = "deny-set-user-instructions"
+description = "Denies the set_user_instructions command without any pre-configured scope."
+commands.deny = ["set_user_instructions"]

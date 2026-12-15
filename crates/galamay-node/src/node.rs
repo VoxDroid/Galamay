@@ -118,6 +118,9 @@ pub(crate) struct Inner {
     pub external: Vec<crate::types::ExternalTool>,
     /// Server calls journaled in the current `execute`, for the engine.
     pub external_starts: Vec<crate::types::ExternalStart>,
+    /// The skill folders in the data folder that tools may read (never
+    /// write): each a real path directly under `<data folder>/skills`.
+    pub skill_roots: Vec<PathBuf>,
 }
 
 /// What `plan` showed for one call (section 7 item 12).
@@ -292,6 +295,7 @@ impl Node {
             run_starts: Vec::new(),
             external: Vec::new(),
             external_starts: Vec::new(),
+            skill_roots: Vec::new(),
             elevated: true,
         };
         inner.load_scopes()?;
@@ -645,6 +649,37 @@ impl Node {
         Ok(())
     }
 
+    /// Registers the skill folders tools may read, replacing the earlier
+    /// list: each is a folder directly under `<data folder>/skills`, found
+    /// by its real location. Anything else in `roots` is left out, so the
+    /// rest of the data folder stays closed. Reading is all a skill folder
+    /// allows: nothing can be written, moved or deleted inside it.
+    pub fn set_skill_roots(&self, roots: &[PathBuf]) -> Result<(), NodeError> {
+        let mut inner = self.lock()?;
+        let skills = inner.data_dir.join("skills");
+        let skills = fs::canonicalize(&skills).unwrap_or(skills);
+        inner.skill_roots = roots
+            .iter()
+            .filter_map(|r| fs::canonicalize(r).ok())
+            .filter(|r| r.is_dir() && r.parent().is_some_and(|p| paths::same_path(p, &skills)))
+            .collect();
+        Ok(())
+    }
+
+    /// The real location of a folder the AI named, and of the granted folder
+    /// that holds it, by the rules every read follows (section 7 items 1 to
+    /// 5). The error says why the folder is not one the AI may use.
+    pub fn resolve_folder(&self, path: &str) -> Result<(PathBuf, PathBuf), String> {
+        let inner = self
+            .lock()
+            .map_err(|_| "Galamay's node stopped unexpectedly.".to_string())?;
+        let c = inner.check_path_for_read(path)?;
+        if !c.0.is_dir() {
+            return Err(format!("{} is not a folder.", display(&c.0)));
+        }
+        Ok(c)
+    }
+
     fn execute_inner(
         &self,
         task: &str,
@@ -675,6 +710,8 @@ impl Node {
             let by_engine_only = (r.tool.starts_with("proc.")
                 && !(engine_run && r.tool == "proc.run"))
                 || r.tool.starts_with("todo.")
+                || r.tool == "project.instructions"
+                || r.tool.starts_with("skills.")
                 || (r
                     .tool
                     .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)

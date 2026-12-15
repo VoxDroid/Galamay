@@ -1,0 +1,230 @@
+// Instruction files and skills: the settings, the Skills screen, and what a
+// chat was given at its start on Status and in an opened task.
+import { describe, expect, it } from 'vitest';
+import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
+import SkillsScreen from '../../src/screens/SkillsScreen.svelte';
+import StatusScreen from '../../src/screens/StatusScreen.svelte';
+import { instructionUseFor } from '../../src/lib/chat.ts';
+import { INSTRUCTION_WORDS, SKILL_WORDS } from '../../src/lib/text.ts';
+import type { ChatInstructions, SkillInfo } from '../../src/lib/types.ts';
+import { HOSTILE, allByTestId, byTestId, chatLabel, click, render, row, settle, snapshot, started } from './helpers.ts';
+
+const fail = (message: string): { code: string; message: string } => ({ code: 'failed', message });
+
+const skill = (over: Partial<SkillInfo> = {}): SkillInfo => ({
+  name: 'review',
+  description: 'How to review a change.',
+  source: 'user',
+  folder: 'C:/Users/name/AppData/Roaming/galamay/skills/review',
+  enabled: true,
+  problem: null,
+  broken: false,
+  ...over,
+});
+
+const use = (over: Partial<ChatInstructions> = {}): ChatInstructions => ({
+  chat: chatLabel({ chat: 'c1' }),
+  files: [{ path: 'C:/Work/app/GALAMAY.md', user_wide: false, chars: 120, cut: false, masked: 0 }],
+  skipped: [],
+  skills: 0,
+  ...over,
+});
+
+describe('Settings: instruction files', () => {
+  it('is on by default, saves the switch and keeps it as it was when saving fails', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    await settle();
+    const box = byTestId<HTMLInputElement>(target, 'project-instructions');
+    expect(box.checked).toBe(true);
+    expect(box.closest('label')?.textContent).toContain(INSTRUCTION_WORDS.label);
+    click(box);
+    await settle();
+    expect(backend.setWorkstyleSettings).toHaveBeenLastCalledWith({ project_instructions: false, disabled_skills: [] });
+    expect(box.checked).toBe(false);
+    backend.setWorkstyleSettings.mockRejectedValueOnce(fail('The settings could not be saved.'));
+    click(box);
+    await settle();
+    expect(box.checked).toBe(false);
+    expect(byTestId(target, 'instruction-error').textContent).toContain('The settings could not be saved.');
+  });
+
+  it('is not offered while the engine is not running', async () => {
+    const { app } = await started(snapshot({ workstyle_settings: null }));
+    const { target } = render(SettingsScreen, { app });
+    expect(byTestId<HTMLInputElement>(target, 'project-instructions').closest('fieldset')?.disabled).toBe(true);
+  });
+
+  it('reads, saves and opens the user-wide instructions', async () => {
+    const { app, backend } = await started();
+    backend.userInstructions.mockResolvedValue('Be brief.');
+    const { target } = render(SettingsScreen, { app });
+    await settle();
+    const area = byTestId<HTMLTextAreaElement>(target, 'user-instructions-text');
+    const save = byTestId<HTMLButtonElement>(target, 'user-instructions-save');
+    expect(area.value).toBe('Be brief.');
+    expect(save.disabled).toBe(true);
+    area.value = 'Be brief. Ask before deleting.';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    expect(save.disabled).toBe(false);
+    click(save);
+    await settle();
+    expect(backend.setUserInstructions).toHaveBeenLastCalledWith('Be brief. Ask before deleting.');
+    expect(byTestId(target, 'instruction-note').textContent).toContain(INSTRUCTION_WORDS.saved);
+    click(byTestId(target, 'user-instructions-open'));
+    await settle();
+    expect(backend.openUserInstructions).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the failure when the text is too long for the engine', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    await settle();
+    const area = byTestId<HTMLTextAreaElement>(target, 'user-instructions-text');
+    area.value = 'x';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    backend.setUserInstructions.mockRejectedValueOnce(fail('The instructions may hold at most 12000 characters.'));
+    click(byTestId(target, 'user-instructions-save'));
+    await settle();
+    expect(byTestId(target, 'instruction-error').textContent).toContain('at most 12000 characters');
+  });
+});
+
+describe('Skills screen', () => {
+  it('lists each skill with its description, place and switch, and says to add only trusted ones', async () => {
+    const { app, backend } = await started();
+    backend.skills.mockResolvedValue([
+      skill(),
+      skill({ name: 'deploy', description: 'Ship it.', source: 'project', folder: 'C:/Work/app/.galamay/skills/deploy', enabled: false }),
+    ]);
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    expect(byTestId(target, 'skills-trust').textContent).toBe(SKILL_WORDS.trust);
+    const rows = allByTestId(target, 'skill-row');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain('How to review a change.');
+    expect(rows[0]?.querySelector('[data-testid="skill-source"]')?.textContent).toBe(SKILL_WORDS.userSource);
+    expect(rows[1]?.querySelector('[data-testid="skill-source"]')?.textContent).toBe(SKILL_WORDS.projectSource);
+    expect(rows[1]?.querySelector<HTMLInputElement>('[data-testid="skill-on"]')?.checked).toBe(false);
+    expect(rows[1]?.querySelector('[data-testid="skill-open"]')?.textContent).toBe('Open folder');
+  });
+
+  it('switches a skill off and on by name and opens its folder', async () => {
+    const { app, backend } = await started();
+    backend.skills.mockResolvedValue([skill(), skill({ name: 'deploy', folder: 'C:/x/deploy' })]);
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    const [first, second] = allByTestId<HTMLInputElement>(target, 'skill-on');
+    click(second as Element);
+    await settle();
+    expect(backend.setWorkstyleSettings).toHaveBeenLastCalledWith({ project_instructions: true, disabled_skills: ['deploy'] });
+    click(first as Element);
+    await settle();
+    expect(backend.setWorkstyleSettings).toHaveBeenLastCalledWith({ project_instructions: true, disabled_skills: ['deploy', 'review'] });
+    click(second as Element);
+    await settle();
+    expect(backend.setWorkstyleSettings).toHaveBeenLastCalledWith({ project_instructions: true, disabled_skills: ['review'] });
+    click(allByTestId(target, 'skill-open')[1] as Element);
+    await settle();
+    expect(backend.openSkillFolder).toHaveBeenCalledWith('C:/x/deploy');
+    click(byTestId(target, 'skills-open-folder'));
+    await settle();
+    expect(backend.openSkillsFolder).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists a broken skill with its reason and no switch', async () => {
+    const { app, backend } = await started();
+    backend.skills.mockResolvedValue([skill({ name: 'bad', description: '', broken: true, enabled: true, problem: 'SKILL.md has no name.' })]);
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    const r = byTestId(target, 'skill-row');
+    expect(r.querySelector('[data-testid="skill-state"]')?.textContent).toBe(SKILL_WORDS.broken);
+    expect(r.querySelector('[data-testid="skill-problem"]')?.textContent).toContain('SKILL.md has no name.');
+    expect(r.querySelector('[data-testid="skill-on"]')).toBeNull();
+  });
+
+  it('shows a skill\'s own words as text only', async () => {
+    const { app, backend } = await started();
+    backend.skills.mockResolvedValue([skill({ description: HOSTILE.html })]);
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    expect(target.querySelector('img')).toBeNull();
+    expect(byTestId(target, 'skill-row').textContent).toContain('<img');
+  });
+
+  it('says so when there are no skills and when the list cannot be read', async () => {
+    const { app, backend } = await started();
+    const first = render(SkillsScreen, { app });
+    await settle();
+    expect(byTestId(first.target, 'skills-empty').textContent).toBe(SKILL_WORDS.none);
+    const other = await started();
+    other.backend.skills.mockRejectedValue(fail('The skills could not be read.'));
+    const second = render(SkillsScreen, { app: other.app });
+    await settle();
+    expect(byTestId(second.target, 'skills-load-error').textContent).toContain('The skills could not be read.');
+    expect(backend.skills).toHaveBeenCalled();
+  });
+
+  it('shows the failure when a skill cannot be switched', async () => {
+    const { app, backend } = await started();
+    backend.skills.mockResolvedValue([skill()]);
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    backend.setWorkstyleSettings.mockRejectedValueOnce(fail('The settings could not be saved.'));
+    const box = byTestId<HTMLInputElement>(target, 'skill-on');
+    click(box);
+    await settle();
+    expect(box.checked).toBe(true);
+    expect(byTestId(target, 'skills-error').textContent).toContain('The settings could not be saved.');
+  });
+});
+
+describe('What a chat was given at its start', () => {
+  it('finds the chat by its id and ignores a chat that was given nothing', () => {
+    const uses = [use({ chat: chatLabel({ chat: 'c2' }), files: [], skills: 0 }), use()];
+    expect(instructionUseFor(uses, chatLabel({ chat: 'c1' }))?.files).toHaveLength(1);
+    expect(instructionUseFor(uses, chatLabel({ chat: 'c2' }))).toBeNull();
+    expect(instructionUseFor(uses, null)).toBeNull();
+  });
+
+  it('is shown on Status for a chat that works, with each file, a cut and the skills listed', async () => {
+    const label = chatLabel({ chat: 'c1' });
+    const live = row({ task: 'live1', state: 'running', live: true, chat: label, tab: 1 });
+    const { app } = await started(
+      snapshot({
+        history: [live],
+        instruction_uses: [
+          use({
+            chat: label,
+            files: [
+              { path: 'C:/Work/app/GALAMAY.md', user_wide: false, chars: 9000, cut: false, masked: 1 },
+              { path: 'C:/Users/name/AppData/Roaming/galamay/instructions.md', user_wide: true, chars: 3000, cut: true, masked: 0 },
+            ],
+            skipped: ['AGENTS.md was not used: it is a link that leaves the granted folder.'],
+            skills: 2,
+          }),
+        ],
+      }),
+    );
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    await settle();
+    const view = byTestId(target, 'instruction-use');
+    expect(view.textContent).toContain(INSTRUCTION_WORDS.useTitle);
+    expect(allByTestId(view, 'instruction-use-file')).toHaveLength(2);
+    expect(view.textContent).toContain('1 secret masked');
+    expect(view.textContent).toContain('cut at the limit');
+    expect(view.textContent).toContain(INSTRUCTION_WORDS.userWide);
+    expect(byTestId(view, 'instruction-use-skipped').textContent).toContain('link that leaves');
+    expect(byTestId(view, 'instruction-use-skills').textContent).toBe('2 skills listed by name.');
+  });
+
+  it('is not shown for a chat that was given nothing', async () => {
+    const label = chatLabel({ chat: 'c1' });
+    const { app } = await started(snapshot({ history: [row({ task: 'live1', state: 'running', live: true, chat: label, tab: 1 })] }));
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    await settle();
+    expect(target.querySelector('[data-testid="instruction-use"]')).toBeNull();
+  });
+});

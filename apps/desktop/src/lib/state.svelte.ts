@@ -36,6 +36,9 @@ import type {
   Snapshot,
   StatusView,
   TodoList,
+  ChatInstructions,
+  SkillInfo,
+  WorkStyleSettings,
   UiEvent,
   UndoReport,
 } from './types.ts';
@@ -48,10 +51,11 @@ export type Screen =
   | 'history'
   | 'processes'
   | 'servers'
+  | 'skills'
   | 'settings'
   | 'about'
   | 'help';
-type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'uses';
 
 export interface Notice {
   id: number;
@@ -86,6 +90,13 @@ export class AppState {
   processes = $state<ProcessInfo[]>([]);
   /** The AI's task list of each chat, the one written last first. */
   todoLists = $state<TodoList[]>([]);
+  /** What each chat was given at its start from instruction files and skills, the newest chat first. */
+  instructionUses = $state<ChatInstructions[]>([]);
+  /** The settings for instruction files and skills, while the engine runs. */
+  workstyleSettings = $state<WorkStyleSettings | null>(null);
+  /** The skill folders found; null until the Skills screen first loads them. */
+  skills = $state<SkillInfo[] | null>(null);
+  skillsError = $state<string | null>(null);
   /** The process settings, while the engine runs. */
   processSettings = $state<ProcessSettings | null>(null);
   /** Output lines so far, by process id, from the engine's output events. */
@@ -163,6 +174,7 @@ export class AppState {
     history: 0,
     processes: 0,
     todos: 0,
+    uses: 0,
   };
   // Bookkeeping below is never rendered, so it need not be reactive.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -250,7 +262,7 @@ export class AppState {
 
   /** Loads everything again. */
   async reload(): Promise<void> {
-    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos']);
+    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos', 'uses']);
     this.callsSinceReload.clear();
     this.endedSinceReload.clear();
     const s = await this.backend.snapshot();
@@ -289,6 +301,8 @@ export class AppState {
     if (g.history === this.gen.history) this.history = s.history;
     if (g.processes === this.gen.processes) this.processes = s.processes;
     if (g.todos === this.gen.todos) this.todoLists = s.todo_lists ?? [];
+    if (g.uses === this.gen.uses) this.instructionUses = s.instruction_uses ?? [];
+    this.workstyleSettings = s.workstyle_settings ?? null;
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
@@ -446,14 +460,14 @@ export class AppState {
           this.setRunning(e.task, []);
         }
         // The event carries the chat's label; a new title also reaches the request waiting for it.
-        this.invalidate('status', 'history', 'approvals', 'todos');
+        this.invalidate('status', 'history', 'approvals', 'todos', 'uses');
         this.staleJournals = true;
         return;
       case 'cards':
         this.keepCardPaths(e.cards);
         this.keepRunning(e.task, e.cards);
         // The AI writes its task list with a call, and every call has a card.
-        this.invalidate('history', 'todos');
+        this.invalidate('history', 'todos', 'uses');
         this.staleJournals = true;
         return;
       case 'undo_report':
@@ -562,6 +576,9 @@ export class AppState {
           break;
         case 'todos':
           take(s, this.backend.todoLists(), (v) => (this.todoLists = v));
+          break;
+        case 'uses':
+          take(s, this.backend.instructionUses(), (v) => (this.instructionUses = v));
           break;
       }
     }
@@ -1005,6 +1022,58 @@ export class AppState {
       if (!this.attachmentSettings) throw new AppFailure('engine_down', 'These can be changed while Galamay runs.');
       this.attachmentSettings = await this.backend.setAttachmentSettings({ ...this.attachmentSettings, ...change });
     });
+  }
+
+  /** Changes the settings for instruction files and skills; the engine returns those in force. */
+  setWorkstyleSettings(change: Partial<WorkStyleSettings>): Promise<Result> {
+    return this.guarded('workstyle', async () => {
+      if (!this.workstyleSettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.workstyleSettings = await this.backend.setWorkstyleSettings({ ...this.workstyleSettings, ...change });
+      if (this.skills !== null) await this.loadSkills();
+    });
+  }
+
+  /** Reads the skill folders again. */
+  async loadSkills(): Promise<void> {
+    try {
+      this.skills = await this.backend.skills();
+      this.skillsError = null;
+    } catch (e) {
+      this.skillsError = AppFailure.from(e).message;
+      this.skills ??= [];
+    }
+  }
+
+  /** Switches one skill on or off; nothing but the name is kept. */
+  setSkillOn(name: string, on: boolean): Promise<Result> {
+    const off = (this.workstyleSettings?.disabled_skills ?? []).filter((n) => n !== name);
+    if (!on) off.push(name);
+    return this.setWorkstyleSettings({ disabled_skills: off.sort() });
+  }
+
+  openSkillsFolder(): Promise<Result> {
+    return this.guarded('open-skills', () => this.backend.openSkillsFolder());
+  }
+
+  openSkillFolder(folder: string): Promise<Result> {
+    return this.guarded(`open-skill:${folder}`, () => this.backend.openSkillFolder(folder));
+  }
+
+  /** The user-wide instructions as written. */
+  async readUserInstructions(): Promise<{ ok: true; text: string } | { ok: false; error: AppFailure }> {
+    try {
+      return { ok: true, text: await this.backend.userInstructions() };
+    } catch (e) {
+      return { ok: false, error: AppFailure.from(e) };
+    }
+  }
+
+  saveUserInstructions(text: string): Promise<Result> {
+    return this.guarded('user-instructions', () => this.backend.setUserInstructions(text));
+  }
+
+  openUserInstructions(): Promise<Result> {
+    return this.guarded('user-instructions', () => this.backend.openUserInstructions());
   }
 
   /** Sets whether values that look like secrets are masked in what is typed into a chat. */

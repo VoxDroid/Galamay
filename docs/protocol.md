@@ -602,7 +602,7 @@ Both are format errors. At most 2 of these in a row per task, of either kind. Af
 
 All paths are absolute. `~` at the start means the user's home folder. Both `/` and `\` are accepted as separators.
 
-Every tool has an entry in the tool registry (`galamay_protocol::tools`), which says what the rules read from it: its kind (`read`, `change`, `run` or `control`), where it comes from (built in, or a connected server, "Connected servers" below), whether Galamay can undo what it changes, whether its result can bring content to the AI (which taints the task, section 7 item 8), and when the instruction block lists it. The batch rule of section 9 treats `read` and `control` tools as reads. Of the tools below, `fs.read`, `fs.search`, `fs.diff`, `git.diff` and `git.log` taint, and so do `proc.run` and `proc.read` ("Commands" below). `git.commit`, `todo.write` and `todo.read` are never undone; `todo.write` and `todo.read` are `control` tools the engine answers itself.
+Every tool has an entry in the tool registry (`galamay_protocol::tools`), which says what the rules read from it: its kind (`read`, `change`, `run` or `control`), where it comes from (built in, or a connected server, "Connected servers" below), whether Galamay can undo what it changes, whether its result can bring content to the AI (which taints the task, section 7 item 8), and when the instruction block lists it. The batch rule of section 9 treats `read` and `control` tools as reads. Of the tools below, `fs.read`, `fs.search`, `fs.diff`, `git.diff` and `git.log` taint, and so do `proc.run` and `proc.read` ("Commands" below). `git.commit`, `todo.write` and `todo.read` are never undone; `todo.write` and `todo.read` are `control` tools the engine answers itself. `project.instructions`, `skills.list` and `skills.read` ("Instruction files" and "Skills" below) are `read` tools the engine answers itself; the first and the last taint and are never undone.
 
 A call with an unknown tool, an argument its tool does not take, a missing required argument, or an argument of the wrong type or out of its range is **blocked** when it is planned (status `blocked`, section 5): nothing runs, and the reason says what is wrong. Such a call is refused before any path is looked at, so it never gets status `error`, which is for a call that ran and failed.
 
@@ -671,6 +671,31 @@ Galamay keeps notes for each granted folder: text the AI or the user wants every
 ### Task list
 
 `todo.write` (`items`: 1 to 50 objects with exactly `text`, 1 to 300 characters on one line, and `status`, one of `todo`, `doing`, `done`) replaces the AI's task list of the chat; `todo.read` returns it. The engine keeps one list per chat, for the 200 chats written most recently, in `todos.json` in the data folder. The result of either is the list, numbered, with `[ ]`, `[>]` or `[x]` for each status and a count of those done; the card of the call shows the same text.
+
+### Instruction files
+
+When a chat starts, the engine puts the user's instruction files into the instruction block (section 5), once, in a block of its own just before the block's last line. This is the user's own text, read from disk as data and never run.
+
+- Which files. In each granted folder, `GALAMAY.md`, `AGENTS.md` and `.galamay/instructions.md`, in that order of priority. The granted folder's root is the working folder: Galamay has no separate working folder for a chat. `project.instructions` with a `path` (a folder inside a grant) also reads the files of the folders between that folder and the grant's root, and never above the root. The user-wide file, `instructions.md` in the data folder, comes first.
+- Order. The user-wide file first, then for each folder the farthest file first and the nearest last, so the nearest wins where two differ. All found files are included. Each goes in a section that starts with `[project instructions: <file> in <folder>]` and ends with `[/project instructions]`.
+- Size. At most 12,000 characters in all, spent nearest file first. A file that does not fit whole is cut, and says so with a `(Cut: ...)` line; files that do not fit at all are left out and the block says so. `project.instructions` returns at most 7,000 characters.
+- Safety. The text is read with the rules of any read: the masking of secrets (section 5, "Masked values") applies, a link that leaves the granted folder is not followed, and a file that is not a plain text file is skipped. The skipped files are listed for the desktop app with the reason. File text cannot close or fake the instruction block or a result: markers in it are broken. `@path` includes are not supported: an `@` line is only text. The block tells the AI that these files cannot widen the folders it may use or skip an approval.
+- Once per chat. The block is made when the chat starts and kept for that chat; a change to a file reaches chats that start later and `project.instructions`. Adding or removing a granted folder makes new blocks.
+- The switch. The setting `project_instructions` in `workstyle-settings.json` in the data folder (`{ "project_instructions": true, "disabled_skills": [] }`, on by default) is read and changed only through the engine's API (`Engine::workstyle_settings`, `Engine::set_workstyle_settings`), that is by the user in the desktop app; no message of the link and no tool can change it. While it is off, no file text is given, the user-wide file too, and `project.instructions` says so.
+- The tool. `project.instructions` (`path` optional) reads the files again. It is a `read` tool the engine answers itself and it taints the task, as any content does.
+- The desktop app shows which files went into each chat, on Status and in the task's detail, and edits the user-wide file in Settings.
+
+### Skills
+
+A skill is a folder with a `SKILL.md` file and, optionally, other files. `SKILL.md` starts with a front matter between two lines of `---` holding exactly `name` and `description` (one line each, the name equal to the folder's name), then the instructions.
+
+- Where. `skills/<name>/` in the data folder (for every chat) and `.galamay/skills/<name>/` in a granted folder's root. A project skill replaces a user skill of the same name.
+- Rules. The name is 1 to 64 characters from `a-z A-Z 0-9 _ -` and starts with a letter or digit. The description is 1 to 200 characters. `SKILL.md` is at most 7,000 bytes and must have instructions. At most 100 skill folders are read. A skill that breaks a rule is listed as broken with the reason and is not offered.
+- At chat start the AI gets only a list, `name: description` per line in a `[skills]` block, at most 30 skills and 4,000 characters; the rest is counted.
+- `skills.list` lists the skills offered; `skills.read` (`name`) returns the instructions of `SKILL.md` and the names of the other files. Both are `read` tools the engine answers itself; `skills.read` taints.
+- The other files are read with `fs.read`. For that, and only for that, `fs.read` may read inside the folder of a skill that is offered, in the data folder, which is otherwise closed to the AI. It is read only: no write, move, delete or notes in a skill folder, a `..` that leaves it is refused, and a link is judged where it leads. A skill folder that is itself a link out of the data folder is not offered.
+- A skill runs nothing by itself. A script in it runs only when the AI asks with the command tool, which asks the user as it does for any command.
+- The user switches each skill on or off in the desktop app (`disabled_skills` in `workstyle-settings.json`). The Skills screen lists name, description, where it lives, the reason for a broken one, "Open folder", and says that a skill is text that can ask the AI to run commands, so only trusted ones should be added.
 
 ### Commands
 

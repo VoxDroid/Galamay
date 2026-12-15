@@ -70,6 +70,52 @@ export interface TodoList {
   items: TodoItem[];
 }
 
+/** One instruction file that went into a chat's start (galamay-engine InstructionFile). */
+export interface InstructionFile {
+  /** The file, with `/` between names. */
+  path: string;
+  /** Whether it is the user-wide file in Galamay's own folder. */
+  user_wide: boolean;
+  /** How many characters of it were given. */
+  chars: number;
+  /** It is longer than what was left of the limit. */
+  cut: boolean;
+  /** How many values that look like secrets were masked in it. */
+  masked: number;
+}
+
+/** What one chat was given at its start from instruction files and skills (galamay-engine ChatInstructions). */
+export interface ChatInstructions {
+  chat: ChatLabel;
+  files: InstructionFile[];
+  /** Files found and not used, and why. */
+  skipped: string[];
+  /** How many skills were listed. */
+  skills: number;
+}
+
+/** The settings for instruction files and skills. */
+export interface WorkStyleSettings {
+  project_instructions: boolean;
+  /** The names of the skills the user switched off. */
+  disabled_skills: string[];
+}
+
+/** One skill folder (galamay-engine SkillInfo). */
+export interface SkillInfo {
+  name: string;
+  /** The one line about it; empty for a broken skill. */
+  description: string;
+  /** In Galamay's own folder (`user`) or in a granted folder (`project`). */
+  source: 'user' | 'project';
+  folder: string;
+  enabled: boolean;
+  /** Why it cannot be used. */
+  problem?: string | null;
+  /** The skill itself is broken, not only replaced by another of the same name. */
+  broken: boolean;
+}
+
 export interface Effect {
   op: EffectOp;
   path?: string;
@@ -510,6 +556,10 @@ export interface Snapshot {
   probes: ProbeReport[];
   /** The AI's task list of each chat, the one written last first. */
   todo_lists?: TodoList[];
+  /** What each chat was given at its start from instruction files and skills, the newest chat first. */
+  instruction_uses?: ChatInstructions[];
+  /** The settings for instruction files and skills, while the engine runs. */
+  workstyle_settings?: WorkStyleSettings | null;
   /** The cards of the calls running now, by task: what a window that opens or reloads while calls run starts from. */
   running_calls?: Record<string, Card[]>;
 }

@@ -12,9 +12,10 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import ChatName from '../lib/components/ChatName.svelte';
   import TodoListView from '../lib/components/TodoListView.svelte';
+  import InstructionUseView from '../lib/components/InstructionUseView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
-  import { todoListFor } from '../lib/chat.ts';
+  import { instructionUseFor, todoListFor } from '../lib/chat.ts';
   import { refocus } from '../lib/focus.ts';
   import StepCard from './StepCard.svelte';
   import UndoReportView from './UndoReportView.svelte';
@@ -30,6 +31,7 @@
   // A task from before the task record kept its chat still has it on its steps.
   const chat = $derived(row.chat ?? journal?.find((j) => j.chat?.chat)?.chat ?? null);
   const todo = $derived(todoListFor(app.todoLists, chat));
+  const uses = $derived(instructionUseFor(app.instructionUses, chat));
   // While a task is paused, the live line gives the reason with what to do about it.
   const reasonInLiveLine = $derived(row.live && row.activity?.kind === 'paused');
 
@@ -76,6 +78,7 @@
   <SiteCheck {app} tab={row.tab ?? null} place="detail" />
   <p class="faint xs">Started {when(row.started_at)} <span class="mono task-id">{row.task}</span></p>
   {#if todo}<TodoListView list={todo} />{/if}
+  {#if uses}<InstructionUseView use={uses} />{/if}
 
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="undo-error" />{/if}
   {#if report}<UndoReportView {report} />{/if}

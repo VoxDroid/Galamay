@@ -8,7 +8,7 @@
 // as escapes, and a long title is cut, with the whole of it in a tooltip.
 
 import { graphemes, oneLine, visibleProse } from './text.ts';
-import type { ChatLabel, HistoryRow, TodoList } from './types.ts';
+import type { ChatInstructions, ChatLabel, HistoryRow, TodoList } from './types.ts';
 
 /** Characters of a chat's title shown before it is cut. */
 export const CHAT_TITLE_SHOWN = 60;
@@ -97,6 +97,19 @@ export function todoListFor(lists: readonly TodoList[], label: ChatLabel | null 
   if (!label?.chat) return null;
   return (
     lists.find((l) => l.chat.chat === label.chat && (!l.chat.site || !label.site || l.chat.site === label.site) && l.items.length > 0) ?? null
+  );
+}
+
+/** What a chat was given at its start from instruction files and skills, if it was given anything. */
+export function instructionUseFor(uses: readonly ChatInstructions[], label: ChatLabel | null | undefined): ChatInstructions | null {
+  if (!label?.chat) return null;
+  return (
+    uses.find(
+      (u) =>
+        u.chat.chat === label.chat &&
+        (!u.chat.site || !label.site || u.chat.site === label.site) &&
+        (u.files.length > 0 || u.skipped.length > 0 || u.skills > 0),
+    ) ?? null
   );
 }
 

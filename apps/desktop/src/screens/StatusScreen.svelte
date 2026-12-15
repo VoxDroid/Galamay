@@ -11,9 +11,10 @@
   import Alert from '../lib/components/Alert.svelte';
   import ChatName from '../lib/components/ChatName.svelte';
   import TodoListView from '../lib/components/TodoListView.svelte';
+  import InstructionUseView from '../lib/components/InstructionUseView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
-  import { groupByChat, todoListFor } from '../lib/chat.ts';
+  import { groupByChat, instructionUseFor, todoListFor } from '../lib/chat.ts';
   import { TASK_LOOK, browserText, plural } from '../lib/text.ts';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
@@ -163,6 +164,7 @@
     <ul class="chats">
       {#each liveChats as g (g.key)}
         {@const todo = todoListFor(app.todoLists, g.chat)}
+        {@const uses = instructionUseFor(app.instructionUses, g.chat)}
         <li class="chat-group" data-testid="live-chat">
           <h3 class="chat-head"><ChatName chat={g.chat} tab={g.tab} /></h3>
           <SiteCheck {app} tab={g.tab} place="status" />
@@ -191,6 +193,7 @@
             {/each}
           </ul>
           {#if todo}<TodoListView list={todo} />{/if}
+          {#if uses}<InstructionUseView use={uses} />{/if}
         </li>
       {/each}
     </ul>

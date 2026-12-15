@@ -287,6 +287,8 @@ pub(crate) struct Shared {
     /// The home folder to write as `~` in text for the AI, or `None` to
     /// write every path in full ([`crate::EngineConfig::home_as_tilde`]).
     pub ai_home: Option<PathBuf>,
+    /// The user's instruction files and skills.
+    pub workstyle: crate::workstyle::WorkStyle,
 }
 
 /// Locks a mutex, recovering the data if a thread panicked while holding
@@ -320,6 +322,7 @@ impl Shared {
             probes: Mutex::new(crate::probe::LastProbes::default()),
             log: Mutex::new(crate::control::EventLog::default()),
             ai_home: None,
+            workstyle: crate::workstyle::WorkStyle::default(),
         }
     }
 
@@ -371,6 +374,12 @@ impl Shared {
     /// Sets [`Shared::ai_home`].
     pub(crate) fn with_ai_home(mut self, home: Option<PathBuf>) -> Self {
         self.ai_home = home;
+        self
+    }
+
+    /// Sets [`Shared::workstyle`].
+    pub(crate) fn with_workstyle(mut self, workstyle: crate::workstyle::WorkStyle) -> Self {
+        self.workstyle = workstyle;
         self
     }
 

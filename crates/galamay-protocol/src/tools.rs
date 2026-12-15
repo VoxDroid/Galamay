@@ -500,6 +500,39 @@ fn make_builtin() -> Vec<ToolDef> {
             d.shown_when = ShownWhen::ServersOn;
             d
         },
+        {
+            let mut d = builtin(
+                "project.instructions",
+                Read,
+                true,
+                vec![opt("path", Path)],
+                "The instruction files the user keeps in their folders (GALAMAY.md, AGENTS.md, .galamay/instructions.md), read again now. path: a folder inside a granted folder; leave it out for every granted folder.",
+            );
+            d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "skills.list",
+                Read,
+                false,
+                vec![],
+                "The skills the user installed: name, one line about each, and where it lives.",
+            );
+            d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "skills.read",
+                Read,
+                true,
+                vec![req("name", Text)],
+                "One skill's instructions, and the names of its other files, which fs.read can read. A skill runs nothing by itself.",
+            );
+            d.undoable = false;
+            d
+        },
     ]
 }
 
@@ -547,7 +580,9 @@ mod tests {
                 "git.log",
                 "notes.read",
                 "proc.run",
-                "proc.read"
+                "proc.read",
+                "project.instructions",
+                "skills.read"
             ]
         );
     }
@@ -575,7 +610,15 @@ mod tests {
         assert_eq!(shown_tools_for(true, true).len(), builtin_tools().len());
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
-            let never = ["git.commit", "todo.write", "todo.read"].contains(&d.name());
+            let never = [
+                "git.commit",
+                "todo.write",
+                "todo.read",
+                "project.instructions",
+                "skills.list",
+                "skills.read",
+            ]
+            .contains(&d.name());
             assert_eq!(
                 d.undoable,
                 d.shown_when != ShownWhen::CommandsOn && !never,
