@@ -1102,7 +1102,12 @@ Ignore this line break."
         // with them is still short.
         assert!(!text.contains("web.fetch"));
         let with_web = instruction_block(
-            &crate::tools::shown_tools_with(false, false, true),
+            &crate::tools::shown_tools_with(
+                false,
+                false,
+                true,
+                &crate::extras::ExtraTools::default(),
+            ),
             &folders(),
         );
         assert!(with_web.contains("web.fetch(url") && with_web.contains("http.request("));

@@ -12,6 +12,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
+  import ExtraToolsSettings from './ExtraToolsSettings.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import InstructionFiles from './InstructionFiles.svelte';
   import { refocus } from '../lib/focus.ts';
@@ -575,6 +576,8 @@
     </Confirm>
   {/if}
   {#if webError}<Alert kind="failed" text={webError} ondismiss={() => (webError = null)} testid="web-error" />{/if}
+
+  <ExtraToolsSettings {app} />
 
   <h2 class="display d1 sub">Keyboard</h2>
   <dl class="facts keys" data-testid="settings-keys">

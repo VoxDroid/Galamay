@@ -33,6 +33,7 @@ mod core;
 mod engine;
 mod error;
 mod events;
+mod extras;
 mod frames;
 mod gitrun;
 mod instrfiles;
@@ -52,8 +53,8 @@ mod safety;
 mod secure;
 mod settings_log;
 mod shared;
-mod skills;
 mod sites;
+mod skills;
 mod taskstore;
 mod todo;
 mod watch;
@@ -80,6 +81,11 @@ pub use core::{
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
 pub use events::{EngineEvent, ModeSource, PairingClosedCause};
+pub use extras::{
+    Clipboard, DiskFact, EXTRA_TOOLS_FILE, ExtraBackends, RawImage, ScreenSource, SystemFacts,
+    SystemSource, WindowChoice,
+};
+pub use galamay_protocol::extras::ExtraTools;
 pub use instrfiles::{
     InstructionFile, PROJECT_FILES, START_CAP as INSTRUCTIONS_START_CAP, USER_FILE,
     USER_FILE_MAX_CHARS,
@@ -107,21 +113,21 @@ pub use procs::{
 pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
 pub use settings_log::SETTINGS_LOG_FILE;
+pub use sites::{
+    MAX_RESULT_CHARS, MIN_RESULT_CHARS, SITE_SETTINGS_FILE, SITES, SiteSettings, SiteSize,
+};
 pub use skills::{
     DESCRIPTION_MAX as SKILL_DESCRIPTION_MAX, SKILL_FILE, SKILL_FILE_MAX_BYTES, SkillInfo,
     SkillSource,
 };
-pub use sites::{
-    MAX_RESULT_CHARS, MIN_RESULT_CHARS, SITE_SETTINGS_FILE, SITES, SiteSettings, SiteSize,
-};
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
-pub use web::{WEB_SETTINGS_FILE, WebSettings};
-pub use workstyle::{ChatInstructions, WORKSTYLE_SETTINGS_FILE, WorkStyleSettings};
 pub use watch::{
     WATCH_IDLE_STOP, WATCH_LIFETIME, WATCH_PENDING_MAX, WATCH_POLL_EVERY, WATCH_READ_MAX,
     WATCHES_PER_CHAT, WATCHES_TOTAL, WatchInfo,
 };
+pub use web::{WEB_SETTINGS_FILE, WebSettings};
+pub use workstyle::{ChatInstructions, WORKSTYLE_SETTINGS_FILE, WorkStyleSettings};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].

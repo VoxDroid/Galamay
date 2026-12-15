@@ -53,6 +53,9 @@ pub enum ShownWhen {
     /// Never listed: the tool is named in another tool's line and help page
     /// and stays callable.
     Folded,
+    /// Only while the user switched this extra tool on (section 6, "Extra
+    /// tools"). The default instruction block lists none of them.
+    Extra(crate::extras::ExtraSwitch),
 }
 
 /// One tool in the registry.
@@ -133,7 +136,9 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
         .filter(|d| match d.shown_when {
             ShownWhen::Always => true,
             ShownWhen::CommandsOn => commands_on,
-            ShownWhen::ServersOn | ShownWhen::WebOn | ShownWhen::Folded => false,
+            ShownWhen::ServersOn | ShownWhen::WebOn | ShownWhen::Folded | ShownWhen::Extra(_) => {
+                false
+            }
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -142,21 +147,23 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
 /// The tools the instruction block lists, also `tools.list` when
 /// `servers_on`: some connected server offers tools.
 pub fn shown_tools_for(commands_on: bool, servers_on: bool) -> Vec<ToolSpec> {
-    builtin_tools()
-        .iter()
-        .filter(|d| match d.shown_when {
-            ShownWhen::Always => true,
-            ShownWhen::CommandsOn => commands_on,
-            ShownWhen::ServersOn => servers_on,
-            ShownWhen::WebOn | ShownWhen::Folded => false,
-        })
-        .map(|d| d.spec.clone())
-        .collect()
+    shown_tools_with(
+        commands_on,
+        servers_on,
+        false,
+        &crate::extras::ExtraTools::default(),
+    )
 }
 
-/// The tools the instruction block lists, also the web tools when `web_on`:
-/// the user has web access switched on.
-pub fn shown_tools_with(commands_on: bool, servers_on: bool, web_on: bool) -> Vec<ToolSpec> {
+/// The tools the instruction block lists: [`shown_tools_for`], the web tools
+/// when `web_on` (the user has web access switched on), and the extra tools
+/// whose switch is on in `extras`.
+pub fn shown_tools_with(
+    commands_on: bool,
+    servers_on: bool,
+    web_on: bool,
+    extras: &crate::extras::ExtraTools,
+) -> Vec<ToolSpec> {
     builtin_tools()
         .iter()
         .filter(|d| match d.shown_when {
@@ -165,6 +172,7 @@ pub fn shown_tools_with(commands_on: bool, servers_on: bool, web_on: bool) -> Ve
             ShownWhen::ServersOn => servers_on,
             ShownWhen::WebOn => web_on,
             ShownWhen::Folded => false,
+            ShownWhen::Extra(s) => extras.on(s),
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -687,6 +695,9 @@ fn make_builtin() -> Vec<ToolDef> {
             d
         },
     ]
+    .into_iter()
+    .chain(crate::extras::tools())
+    .collect()
 }
 
 #[cfg(test)]
@@ -720,7 +731,7 @@ mod tests {
     fn only_content_tools_taint() {
         let tainting: Vec<&str> = builtin_tools()
             .iter()
-            .filter(|d| d.taints)
+            .filter(|d| d.taints && !matches!(d.shown_when, ShownWhen::Extra(_)))
             .map(ToolDef::name)
             .collect();
         assert_eq!(
@@ -774,18 +785,34 @@ mod tests {
             .iter()
             .filter(|d| d.shown_when == ShownWhen::Folded)
             .count();
-        let plain = builtin_tools().len() - commands.len() - web.len() - folded;
+        let extras = builtin_tools()
+            .iter()
+            .filter(|d| matches!(d.shown_when, ShownWhen::Extra(_)))
+            .count();
+        let plain = builtin_tools().len() - commands.len() - web.len() - folded - extras;
         assert_eq!(shown_tools(false).len(), plain - 1);
         assert_eq!(shown_tools_for(false, true).len(), plain);
         assert_eq!(shown_tools(true).len(), plain + commands.len() - 1);
         assert_eq!(shown_tools_for(true, true).len(), plain + commands.len());
+        let on = crate::extras::ExtraTools {
+            sys_info: true,
+            sqlite: true,
+            clipboard: true,
+            screen: true,
+        };
+        let off = crate::extras::ExtraTools::default();
         assert_eq!(
-            shown_tools_with(true, true, true).len(),
-            builtin_tools().len() - folded
+            shown_tools_with(false, false, true, &off).len(),
+            plain - 1 + web.len()
+        );
+        // The extra tools are listed only while their switch is on.
+        assert_eq!(
+            shown_tools_with(false, false, false, &on).len(),
+            plain - 1 + extras
         );
         assert_eq!(
-            shown_tools_with(false, false, true).len(),
-            plain - 1 + web.len()
+            shown_tools_with(true, true, true, &on).len(),
+            builtin_tools().len() - folded
         );
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
@@ -802,7 +829,8 @@ mod tests {
                 "plan.submit",
                 "fs.watch.stop",
             ]
-            .contains(&d.name());
+            .contains(&d.name())
+                || matches!(d.shown_when, ShownWhen::Extra(_));
             assert_eq!(
                 d.undoable,
                 d.shown_when != ShownWhen::CommandsOn && !never,

@@ -519,6 +519,71 @@ pub struct ExternalPreview {
     pub destructive: bool,
 }
 
+/// What a call preview of one of Galamay's own extra tools shows the user
+/// beyond text (section 3, `CallPreview`, `extra`). It is for the desktop
+/// app only: the engine never sends it to the extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraPreview {
+    /// Which tool it is for.
+    pub kind: ExtraKind,
+    /// The clipboard text a `clipboard.read` would hand to the AI, cut for
+    /// display. `None` for the other kinds, and for a read while the
+    /// clipboard holds no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The size of that text in characters, as it is on the clipboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_chars: Option<u64>,
+    /// Whether `text` holds all of it.
+    #[serde(default)]
+    pub text_complete: bool,
+    /// A small picture of exactly what a `screen.capture` would send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImagePreview>,
+    /// The AI asked for a window and none is chosen yet: the user picks one
+    /// in the app, and the preview is offered again with its picture.
+    #[serde(default)]
+    pub choose_window: bool,
+}
+
+/// Which extra tool an [`ExtraPreview`] is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraKind {
+    /// `clipboard.read`.
+    ClipboardRead,
+    /// `clipboard.write`.
+    ClipboardWrite,
+    /// `screen.capture`.
+    Screen,
+}
+
+/// A small picture of what `screen.capture` would send (section 3,
+/// `ExtraPreview`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePreview {
+    /// The picture's type: always `image/png`.
+    pub mime: String,
+    /// The picture, PNG, as standard base64, at most
+    /// [`MAX_IMAGE_PREVIEW_BASE64`] characters.
+    pub data: String,
+    /// The width of the picture that would be sent, in pixels.
+    pub width: u32,
+    /// The height of the picture that would be sent, in pixels.
+    pub height: u32,
+    /// The size of the picture that would be sent, in bytes.
+    pub bytes: u64,
+    /// What it is a picture of, such as `Screen 1` or a window's title.
+    pub what: String,
+}
+
+/// Most characters of the base64 picture of an [`ImagePreview`].
+pub const MAX_IMAGE_PREVIEW_BASE64: usize = 120_000;
+/// Most characters of the text of an [`ExtraPreview`].
+pub const MAX_EXTRA_TEXT_CHARS: usize = 4_000;
+/// Most characters of [`ImagePreview::what`].
+pub const MAX_IMAGE_WHAT_CHARS: usize = 200;
+
 /// One process in a `processes` message (section 3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessEntry {
@@ -1345,6 +1410,11 @@ pub struct CallPreview {
     /// The server call, for a call whose risk is `external`, and only then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<ExternalPreview>,
+    /// What the user sees of a clipboard or screen tool's call beyond text.
+    /// Only the desktop app gets it; it is left out of what the extension
+    /// receives, and old peers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<ExtraPreview>,
 }
 
 impl CallPreview {
@@ -1419,6 +1489,19 @@ impl CallPreview {
                 &x.arguments,
                 MAX_EXTERNAL_ARGUMENTS_CHARS,
             )?;
+        }
+        if let Some(x) = &self.extra {
+            if let Some(t) = &x.text {
+                within("an extra `text`", t, MAX_EXTRA_TEXT_CHARS)?;
+            }
+            if let Some(i) = &x.image {
+                within("an extra image `what`", &i.what, MAX_IMAGE_WHAT_CHARS)?;
+                if i.data.len() > MAX_IMAGE_PREVIEW_BASE64 {
+                    return Err(format!(
+                        "an extra image has more than {MAX_IMAGE_PREVIEW_BASE64} characters"
+                    ));
+                }
+            }
         }
         if let Some(c) = &self.command {
             within("a command `program`", &c.program, MAX_COMMAND_PROGRAM_CHARS)?;

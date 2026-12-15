@@ -80,6 +80,9 @@ pub struct Env {
     pub limits: Limits,
     /// [`EngineConfig::home_as_tilde`] for the next restart.
     pub home_as_tilde: bool,
+    /// Where the extra tools reach the system; fakes in the tests that use
+    /// them, nothing otherwise.
+    pub extras: galamay_engine::ExtraBackends,
 }
 
 pub fn config(
@@ -107,17 +110,35 @@ impl Env {
     }
 
     pub async fn with(node_options: NodeOptions, limits: Limits) -> Env {
+        Self::build(
+            node_options,
+            limits,
+            galamay_engine::ExtraBackends::unavailable(),
+        )
+        .await
+    }
+
+    /// An engine whose extra tools reach `extras` (fakes).
+    pub async fn with_extras(extras: galamay_engine::ExtraBackends) -> Env {
+        Self::build(NodeOptions::default(), Limits::default(), extras).await
+    }
+
+    async fn build(
+        node_options: NodeOptions,
+        limits: Limits,
+        extras: galamay_engine::ExtraBackends,
+    ) -> Env {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new());
-        let engine = Engine::start(config(
+        let mut cfg = config(
             data.path(),
             clock.clone(),
             node_options.clone(),
             limits.clone(),
-        ))
-        .await
-        .unwrap();
+        );
+        cfg.extras = extras.clone();
+        let engine = Engine::start(cfg).await.unwrap();
         let events = engine.subscribe();
         Env {
             data,
@@ -129,6 +150,7 @@ impl Env {
             node_options,
             limits,
             home_as_tilde: true,
+            extras,
         }
     }
 
@@ -178,6 +200,7 @@ impl Env {
             self.limits.clone(),
         );
         cfg.home_as_tilde = self.home_as_tilde;
+        cfg.extras = self.extras.clone();
         let engine = Engine::start(cfg).await.unwrap();
         self.events = engine.subscribe();
         self.engine = Some(engine);

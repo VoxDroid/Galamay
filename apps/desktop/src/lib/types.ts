@@ -153,6 +153,49 @@ export interface CallPreview {
   command?: CommandPreview;
   /** The server call, for a call whose risk is `external`, and only then. */
   external?: ExternalPreview;
+  /** What only this app shows of a clipboard or screen call: the text or the picture. */
+  extra?: ExtraPreview;
+}
+
+/** What a clipboard or screen call shows beyond text (protocol section 3, `extra`). */
+export interface ExtraPreview {
+  kind: 'clipboard_read' | 'clipboard_write' | 'screen';
+  /** The clipboard text a read will hand over, cut when long. */
+  text?: string;
+  /** The full length of the text, in characters. */
+  text_chars?: number;
+  text_complete: boolean;
+  /** A small copy of the picture that will be sent. */
+  image?: ImagePreview;
+  /** The user picks the window in this app; the call cannot be allowed before. */
+  choose_window: boolean;
+}
+
+export interface ImagePreview {
+  mime: string;
+  /** PNG bytes, base64. */
+  data: string;
+  /** Pixel size of the picture that will be sent. */
+  width: number;
+  height: number;
+  /** Size of that picture in bytes. */
+  bytes: number;
+  what: string;
+}
+
+/** A window the user can pick for a screenshot. */
+export interface WindowChoice {
+  id: number;
+  title: string;
+  app: string;
+}
+
+/** The optional tool groups; each is off until the user turns it on. */
+export interface ExtraTools {
+  sys_info: boolean;
+  sqlite: boolean;
+  clipboard: boolean;
+  screen: boolean;
 }
 
 /** A call of a connected server's tool (protocol section 3). */
@@ -725,6 +768,8 @@ export interface Snapshot {
   safety_settings: SafetySettings | null;
   /** The rules of the Auto allow-list. */
   command_rules?: CommandRule[];
+  /** The optional tool groups, while the engine runs. */
+  extra_tools?: ExtraTools | null;
   /** The control server, while the engine runs; its token is in it while it is on. */
   control: ControlStatus | null;
   /** The newest site check of each chat of the history that has one. */

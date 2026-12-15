@@ -13,6 +13,7 @@ use std::time::Duration;
 use galamay_node::NodeOptions;
 
 use crate::clock::{Clock, SystemClock};
+use crate::extras::ExtraBackends;
 
 /// First port of the link (section 2).
 pub const FIRST_PORT: u16 = 47615;
@@ -114,6 +115,10 @@ pub struct EngineConfig {
     /// says it, so a test does not depend on who runs it. Commands are
     /// refused while it is true.
     pub elevated: Option<bool>,
+    /// Where the extra tools reach the clipboard, the screens and the
+    /// machine. Starts as backends that reach nothing; the desktop app sets
+    /// [`ExtraBackends::system`], and tests set fakes.
+    pub extras: ExtraBackends,
 }
 
 impl EngineConfig {
@@ -130,6 +135,7 @@ impl EngineConfig {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             home_as_tilde: true,
             elevated: None,
+            extras: ExtraBackends::unavailable(),
         }
     }
 }

@@ -811,6 +811,50 @@ export const WEB_WORDS = {
   hostHelp: 'Host names such as docs.rs, one per line. *.docs.rs means every host below docs.rs.',
 } as const;
 
+/** What Settings says about the optional tool groups. */
+export const EXTRA_TOOL_WORDS = {
+  legend: 'Extra tools',
+  intro: 'Optional tools for the AI. Each is off until you turn it on, and the AI is told about a tool only while it is on.',
+  groups: [
+    {
+      key: 'sys_info',
+      label: 'System information',
+      help: 'Lets the AI read the operating system, processor, memory, disks and the versions of a few developer tools. It never sees your user name, computer name, folders, network addresses or running programs. No question is asked.',
+    },
+    {
+      key: 'sqlite',
+      label: 'Read SQLite databases',
+      help: 'Lets the AI run read-only queries on SQLite files inside a folder you gave it. It cannot change a database or open one outside your folders. No question is asked.',
+    },
+    {
+      key: 'clipboard',
+      label: 'Clipboard',
+      help: 'Lets the AI ask to read or replace the text on your clipboard. You are asked every time, in every mode, and shown the text first. Nothing is sent until you allow it.',
+    },
+    {
+      key: 'screen',
+      label: 'Screenshots',
+      help: 'Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. Screenshots work on Windows only for now; on other systems the AI is told they are not available.',
+    },
+  ],
+} as const;
+
+/** What an approval says about a clipboard or screen call. */
+export const EXTRA_CALL_WORDS = {
+  readTitle: 'The AI asks to read your clipboard.',
+  readNote: 'This is the text on the clipboard now. If you allow, the AI receives exactly this text, with values that look like secrets masked.',
+  readEmpty: 'The clipboard holds no text.',
+  writeTitle: 'The AI asks to put text on your clipboard.',
+  writeNote: 'This replaces what is on the clipboard now. The text below is exactly what will be put there.',
+  screenTitle: 'The AI asks for a picture of your screen.',
+  screenNote: 'This is the picture. If you allow, the AI receives exactly this picture, as a file attached to the chat.',
+  chooseTitle: 'The AI asks for a picture of a window. Choose which one.',
+  chooseNote: 'Nothing is captured until you pick a window. The AI cannot pick it for you.',
+  chooseLoad: 'Show open windows',
+  chooseNone: 'No window can be captured now.',
+  chooseButton: 'Use this window',
+} as const;
+
 /** What Settings says about the control server, for developers. */
 export const CONTROL_WORDS = {
   legend: 'For developers',

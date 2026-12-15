@@ -68,7 +68,11 @@ impl Tree {
     #[cfg(windows)]
     pub(crate) fn read() -> Tree {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-        let mut sys = System::new();
+        // sysinfo 0.40 can fail to start; with no tree no process is taken
+        // for a child of another, so nothing extra is ever stopped.
+        let Ok(mut sys) = System::new() else {
+            return Tree::default();
+        };
         sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,

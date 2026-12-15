@@ -421,6 +421,7 @@ mod tests {
             content: None,
             command: None,
             external: None,
+            extra: None,
         }
     }
 

@@ -372,6 +372,20 @@ export const RISK_WORDS: Record<Risk, string> = {
   external: 'Uses a tool of a connected server (Galamay cannot undo it)',
 };
 
+/**
+ * Calls that show the user what only the Galamay app may show (the text on the
+ * clipboard, a picture of the screen). The app refuses an Allow from here, so
+ * this panel offers Deny only.
+ */
+const APP_ONLY_TOOLS: ReadonlySet<string> = new Set(['clipboard.read', 'screen.capture']);
+
+export function appOnly(call: Pick<CallPreview, 'tool'>): boolean {
+  return APP_ONLY_TOOLS.has(call.tool);
+}
+
+/** Said in place of Allow for a call that only the Galamay app can allow. */
+export const APP_ONLY_WORDS = 'This can be allowed only in the Galamay app, which shows you the text or picture first. You can deny it here.';
+
 /** Deletes and overwrites need a deliberate press and hold. */
 export function needsHold(calls: readonly CallPreview[]): boolean {
   return calls.some((c) => c.risk !== 'write' || isFolderMove(c));

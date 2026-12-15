@@ -8,7 +8,8 @@
 //! To add the page of a new tool, add one `(name, text)` entry to [`TOOL_HELP`].
 //! A tool without an entry gets its signature and its one-line description.
 
-use crate::tools::builtin_tools;
+use crate::extras::ExtraTools;
+use crate::tools::{ShownWhen, builtin_tools};
 
 /// Topics that are not a tool: `(name, text)`.
 pub const TOPICS: &[(&str, &str)] = &[
@@ -212,17 +213,34 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
 /// The answer to `galamay.help`. Without a topic: the topics and the tools it
 /// has pages for. With a topic (a tool name or a topic of [`TOPICS`], letter
 /// case ignored): its page. A tool without a page of its own gets its
-/// signature and description; an unknown topic gets the list again.
+/// signature and description; an unknown topic gets the list again. The
+/// extra tools are left out (see [`help_text_with`]).
 pub fn help_text(topic: Option<&str>) -> String {
+    help_text_with(topic, &ExtraTools::default())
+}
+
+/// [`help_text`], where an extra tool counts as a tool only while its switch
+/// is on in `extras`: a tool the AI is not offered gets no page and is not
+/// listed.
+pub fn help_text_with(topic: Option<&str>, extras: &ExtraTools) -> String {
     let topic = topic.map(str::trim).filter(|t| !t.is_empty());
+    let offered = |d: &&crate::tools::ToolDef| match d.shown_when {
+        ShownWhen::Extra(s) => extras.on(s),
+        _ => true,
+    };
     if let Some(t) = topic {
         let wanted = t.to_ascii_lowercase();
         if let Some((_, text)) = TOPICS.iter().find(|(n, _)| *n == wanted) {
             return (*text).to_owned();
         }
-        if let Some(def) = builtin_tools().iter().find(|d| d.name() == wanted) {
+        if let Some(def) = builtin_tools()
+            .iter()
+            .filter(offered)
+            .find(|d| d.name() == wanted)
+        {
             let long = TOOL_HELP
                 .iter()
+                .chain(crate::extras::HELP)
                 .find(|(n, _)| *n == wanted)
                 .map_or(def.spec.description.as_str(), |(_, text)| *text);
             return format!("{}\n{}", def.spec.signature(), long);
@@ -236,7 +254,11 @@ pub fn help_text(topic: Option<&str>) -> String {
         ));
     }
     let topics: Vec<&str> = TOPICS.iter().map(|(n, _)| *n).collect();
-    let tools: Vec<&str> = builtin_tools().iter().map(|d| d.name()).collect();
+    let tools: Vec<&str> = builtin_tools()
+        .iter()
+        .filter(offered)
+        .map(|d| d.name())
+        .collect();
     out.push_str(&format!(
         "Topics: {}.\nTools: {}.\nAsk for one with {{\"topic\": \"fs.read\"}}.",
         topics.join(", "),
@@ -253,10 +275,14 @@ mod tests {
     #[test]
     fn every_page_belongs_to_a_tool_and_names_are_unique() {
         let names: Vec<&str> = builtin_tools().iter().map(|d| d.name()).collect();
-        for (n, _) in TOOL_HELP {
+        for (n, _) in TOOL_HELP.iter().chain(crate::extras::HELP) {
             assert!(names.contains(n), "{n} is no tool");
         }
-        let mut all: Vec<&str> = TOOL_HELP.iter().map(|(n, _)| *n).collect();
+        let mut all: Vec<&str> = TOOL_HELP
+            .iter()
+            .chain(crate::extras::HELP)
+            .map(|(n, _)| *n)
+            .collect();
         all.extend(TOPICS.iter().map(|(n, _)| *n));
         let count = all.len();
         all.sort_unstable();
@@ -266,7 +292,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_in_one_result() {
-        for (n, t) in TOOL_HELP.iter().chain(TOPICS) {
+        for (n, t) in TOOL_HELP.iter().chain(TOPICS).chain(crate::extras::HELP) {
             assert!(t.chars().count() < 3_000, "{n}");
         }
     }
@@ -313,5 +339,35 @@ mod tests {
         assert!(results.contains("proc.list or proc.read"));
         assert!(help_text(Some("limits")).contains("at most 24,000 characters"));
         assert!(help_text(Some("paging")).contains("exact offset to ask for next"));
+    }
+
+    #[test]
+    fn an_extra_tool_has_a_page_and_a_listing_only_while_its_switch_is_on() {
+        let off = ExtraTools::default();
+        for t in [
+            "sys.info",
+            "sqlite.query",
+            "clipboard.read",
+            "screen.capture",
+        ] {
+            assert!(
+                help_text_with(Some(t), &off).starts_with("There is no help topic"),
+                "{t}"
+            );
+        }
+        assert!(!help_text_with(None, &off).contains("sys.info"));
+        let on = ExtraTools {
+            sqlite: true,
+            ..ExtraTools::default()
+        };
+        let page = help_text_with(Some("sqlite.query"), &on);
+        assert!(
+            page.starts_with("sqlite.query(path: path, sql: string"),
+            "{page}"
+        );
+        assert!(page.contains("read-only"));
+        assert!(help_text_with(None, &on).contains("sqlite.schema"));
+        assert!(!help_text_with(None, &on).contains("screen.capture"));
+        assert!(help_text_with(Some("screen.capture"), &on).starts_with("There is no help"));
     }
 }

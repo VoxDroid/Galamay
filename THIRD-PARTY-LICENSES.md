@@ -10,6 +10,8 @@ These are not on the list of accepted licences. "Where" says whether the package
 
 | Name | Version | Licence | Where | Why |
 | --- | --- | --- | --- | --- |
+| clipboard-win | 5.5.0 | BSL-1.0 | Rust, ships in the programs | The Boost licence is permissive (a notice is needed only in source copies) but not on the list. Confirm it and add it to the list. |
+| error-code | 3.4.0 | BSL-1.0 | Rust, ships in the programs | The Boost licence is permissive (a notice is needed only in source copies) but not on the list. Confirm it and add it to the list. |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | Rust, ships in the programs | A permissive licence for data (root certificates), not on the list. It asks to keep the licence text with redistributed data. Confirm it. |
 | @isaacs/nonrecursive-glob-match | 1.1.0 | BlueOak-1.0.0 | JavaScript, development tool | Permissive, not on the list. Confirm it. |
 | @promptbook/utils | 0.69.5 | CC-BY-4.0 | JavaScript, development tool | Needs attribution wherever it is shown. Decide how to credit it. |
@@ -35,7 +37,7 @@ MPL-2.0 is accepted. Its terms work per file: if a file of such a package is cha
 | selectors | 0.41.0 | MPL-2.0 | Rust, ships in the programs |
 | lightningcss | 1.33.0 | MPL-2.0 | JavaScript, development tool |
 
-## Rust crates that ship in the programs (494)
+## Rust crates that ship in the programs (553)
 
 Reached from the desktop app and the engine through normal dependencies, for any platform. Source: the crate's repository field, or its page on crates.io.
 
@@ -48,6 +50,8 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | android_system_properties | 0.1.7 | MIT OR Apache-2.0 | https://github.com/nical/android_system_properties |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
 | arbitrary | 1.5.0 | MIT OR Apache-2.0 | https://github.com/rust-fuzz/arbitrary/ |
+| arboard | 3.7.0 | MIT OR Apache-2.0 | https://github.com/1Password/arboard |
+| ashpd | 0.14.3 | MIT | https://github.com/bilelmoussaoui/ashpd |
 | async-broadcast | 0.7.2 | MIT OR Apache-2.0 | https://github.com/smol-rs/async-broadcast |
 | async-channel | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/async-channel |
 | async-executor | 1.14.1 | Apache-2.0 OR MIT | https://github.com/smol-rs/async-executor |
@@ -74,6 +78,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | brotli-decompressor | 6.4.2 | BSD-3-Clause OR MIT | https://github.com/dropbox/rust-brotli-decompressor |
 | bumpalo | 3.20.4 | MIT OR Apache-2.0 | https://github.com/fitzgen/bumpalo |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck |
+| bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck |
 | byteorder | 1.5.1 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder |
 | byteorder-lite | 0.1.0 | Unlicense OR MIT | https://github.com/image-rs/byteorder-lite |
 | bytes | 1.12.2 | MIT | https://github.com/tokio-rs/bytes |
@@ -87,11 +92,13 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/stream-ciphers |
 | chrono | 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono |
+| clipboard-win | 5.5.0 | BSL-1.0 | https://github.com/DoumanAsh/clipboard-win |
 | cmov | 0.5.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | combine | 4.6.9 | MIT | https://github.com/Marwes/combine |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/concurrent-queue |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | cookie | 0.18.3 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/cookie-rs |
+| cookie-factory | 0.3.3 | MIT | https://github.com/rust-bakery/cookie-factory |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | core-graphics | 0.25.0 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
@@ -121,10 +128,17 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | dirs-sys | 0.5.0 | MIT OR Apache-2.0 | https://github.com/dirs-dev/dirs-sys-rs |
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | https://github.com/yaahc/displaydoc |
+| dlib | 0.5.3 | MIT | https://github.com/elinorbgr/dlib |
 | dlopen2 | 0.8.2 | MIT | https://github.com/OpenByteDev/dlopen2 |
 | dlopen2_derive | 0.4.3 | MIT | https://github.com/OpenByteDev/dlopen2 |
 | dom_query | 0.30.0 | MIT | https://github.com/niklak/dom_query |
+| downcast-rs | 1.2.1 | MIT OR Apache-2.0 | https://github.com/marcianx/downcast-rs |
 | dpi | 0.1.2 | Apache-2.0 AND MIT | https://github.com/rust-windowing/winit |
+| drm | 0.14.1 | MIT | https://github.com/Smithay/drm-rs |
+| drm | 0.15.0 | MIT | https://github.com/Smithay/drm-rs |
+| drm-ffi | 0.9.1 | MIT | https://github.com/Smithay/drm-rs |
+| drm-fourcc | 2.2.0 | MIT | https://github.com/danielzfranklin/drm-fourcc-rs |
+| drm-sys | 0.8.1 | MIT | https://github.com/Smithay/drm-rs |
 | dtoa | 1.0.11 | MIT OR Apache-2.0 | https://github.com/dtolnay/dtoa |
 | dtoa-short | 0.3.5 | MPL-2.0 | https://github.com/upsuper/dtoa-short |
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://gitlab.com/kornelski/dunce |
@@ -136,6 +150,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent |
 | erased-serde | 0.4.11 | MIT OR Apache-2.0 | https://github.com/dtolnay/erased-serde |
 | errno | 0.3.15 | MIT OR Apache-2.0 | https://github.com/lambda-fairy/rust-errno |
+| error-code | 3.4.0 | BSL-1.0 | https://github.com/DoumanAsh/error-code |
 | event-listener | 5.4.2 | Apache-2.0 OR MIT | https://github.com/smol-rs/event-listener |
 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | https://github.com/smol-rs/event-listener-strategy |
 | fallible-iterator | 0.3.0 | MIT OR Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator |
@@ -162,6 +177,8 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | futures-sink | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
 | futures-task | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
 | futures-util | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
+| gbm | 0.18.0 | MIT | https://github.com/Smithay/gbm.rs |
+| gbm-sys | 0.4.0 | MIT | https://github.com/Drakulix/gbm.rs/tree/master/gbm-sys |
 | gdk | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gdk-pixbuf | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | gdk-pixbuf-sys | 0.22.9 | MIT | https://github.com/gtk-rs/gtk-rs-core |
@@ -169,11 +186,13 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | gdkwayland-sys | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gdkx11 | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gdkx11-sys | 0.19.0 | MIT | https://github.com/gtk-rs/gtk3-rs |
+| gethostname | 1.1.0 | Apache-2.0 | https://codeberg.org/swsnr/gethostname.rs.git |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | gio | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | gio-sys | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
+| gl | 0.14.0 | Apache-2.0 | https://github.com/brendanzab/gl-rs/ |
 | glib | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | glib-macros | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | glib-sys | 0.22.11 | MIT | https://github.com/gtk-rs/gtk-rs-core |
@@ -234,20 +253,29 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | json-patch | 5.0.0 | MIT OR Apache-2.0 | https://github.com/idubrov/json-patch |
 | jsonptr | 0.8.2 | MIT OR Apache-2.0 | https://github.com/chanced/jsonptr |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 | https://github.com/rust-windowing/keyboard-types |
+| khronos-egl | 6.0.0 | MIT OR Apache-2.0 | https://github.com/timothee-haudebourg/khronos-egl |
 | libappindicator | 0.10.0 | Apache-2.0 OR MIT | https://crates.io/crates/libappindicator/0.10.0 |
 | libappindicator-sys | 0.10.0 | Apache-2.0 OR MIT | https://crates.io/crates/libappindicator-sys/0.10.0 |
 | libc | 0.2.191 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
 | libdbus-sys | 0.2.7 | Apache-2.0 OR MIT | https://github.com/diwic/dbus-rs |
+| libloading | 0.8.9 | ISC | https://github.com/nagisa/rust_libloading/ |
 | libloading | 0.9.1 | ISC | https://github.com/nagisa/rust_libloading/ |
 | libredox | 0.1.25 | MIT | https://gitlab.redox-os.org/redox-os/libredox.git |
+| libspa | 0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs |
+| libspa-sys | 0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs |
 | libsqlite3-sys | 0.38.2 | MIT | https://github.com/rusqlite/rusqlite |
+| libwayshot-xcap | 0.3.3 | BSD-2-Clause | https://github.com/nashaofu/wayshot |
 | link-section | 0.19.4 | Apache-2.0 OR MIT | https://github.com/mmastrac/linktime |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/linux-raw-sys |
+| linux-raw-sys | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/linux-raw-sys |
+| linux-raw-sys | 0.9.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/linux-raw-sys |
+| listeners | 0.6.1 | MIT | https://github.com/GyulyVGC/listeners |
 | litemap | 0.8.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | log | 0.4.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
 | markup5ever | 0.40.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | memchr | 2.8.4 | Unlicense OR MIT | https://github.com/BurntSushi/memchr |
+| memmap2 | 0.9.12 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/memmap2-rs |
 | memoffset | 0.9.1 | MIT | https://github.com/Gilnaa/memoffset |
 | mime | 0.3.18 | MIT OR Apache-2.0 | https://github.com/hyperium/mime |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
@@ -260,6 +288,8 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 | https://github.com/rust-mobile/ndk |
 | new_debug_unreachable | 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable |
 | nix | 0.30.1 | MIT | https://github.com/nix-rust/nix |
+| nom | 8.0.0 | MIT | https://github.com/rust-bakery/nom |
+| ntapi | 0.4.3 | Apache-2.0 OR MIT | https://github.com/MSxDOS/ntapi |
 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/illicitonion/num_enum |
 | num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/illicitonion/num_enum |
 | num-conv | 0.1.0 | MIT OR Apache-2.0 | https://github.com/jhpratt/num-conv |
@@ -267,17 +297,23 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | objc2 | 0.6.5 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-cloud-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-core-audio | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-core-audio-types | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-data | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-image | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-location | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-core-media | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-text | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-core-video | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-encode | 4.1.0 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-exception-helper | 0.1.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-foundation | 0.3.2 | MIT | https://github.com/madsmtm/objc2 |
+| objc2-io-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-screen-capture-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
@@ -297,9 +333,12 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | phf_shared | 0.14.0 | MIT | https://github.com/rust-phf/rust-phf |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | piper | 0.2.5 | MIT OR Apache-2.0 | https://github.com/smol-rs/piper |
+| pipewire | 0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs |
+| pipewire-sys | 0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs |
 | plist | 1.8.0 | MIT | https://github.com/ebarnard/rust-plist/ |
 | png | 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | polling | 3.12.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/polling |
+| pollster | 1.0.3 | MIT OR Apache-2.0 | https://github.com/zesterer/pollster |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic-util |
 | potential_utf | 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
@@ -310,6 +349,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | process-wrap | 8.2.2 | Apache-2.0 OR MIT | https://github.com/watchexec/process-wrap |
 | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/pxfm |
 | quick-xml | 0.38.4 | MIT | https://github.com/tafia/quick-xml |
+| quick-xml | 0.41.0 | MIT | https://github.com/tafia/quick-xml |
 | quote | 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | https://github.com/r-efi/r-efi |
 | r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | https://github.com/r-efi/r-efi |
@@ -329,6 +369,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | rsqlite-vfs | 0.1.1 | MIT | https://crates.io/crates/rsqlite-vfs/0.1.1 |
 | rusqlite | 0.40.2 | MIT | https://github.com/rusqlite/rusqlite |
 | rustc-hash | 2.1.4 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
+| rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 | https://github.com/rustls/pki-types |
@@ -339,6 +380,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | schemars | 0.9.0 | MIT | https://github.com/GREsau/schemars |
 | schemars | 1.2.3 | MIT | https://github.com/GREsau/schemars |
 | schemars_derive | 0.8.22 | MIT | https://github.com/GREsau/schemars |
+| scoped-tls | 1.0.1 | MIT OR Apache-2.0 | https://github.com/alexcrichton/scoped-tls |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard |
 | selectors | 0.41.0 | MPL-2.0 | https://github.com/servo/stylo |
 | semver | 1.0.28 | MIT OR Apache-2.0 | https://github.com/dtolnay/semver |
@@ -377,6 +419,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | syn | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | sync_wrapper | 1.0.3 | Apache-2.0 | https://github.com/Actyx/sync_wrapper |
 | synstructure | 0.14.0 | MIT | https://github.com/mystor/synstructure |
+| sysinfo | 0.40.5 | MIT | https://github.com/GuillaumeGomez/sysinfo |
 | tao | 0.38.0 | Apache-2.0 | https://github.com/tauri-apps/tao |
 | tao-macros | 0.1.4 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tao |
 | tauri | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
@@ -441,6 +484,13 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support |
 | wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared |
 | wasm-streams | 0.5.0 | MIT OR Apache-2.0 | https://github.com/MattiasBuelens/wasm-streams/ |
+| wayland-backend | 0.3.17 | MIT | https://github.com/smithay/wayland-rs |
+| wayland-client | 0.31.15 | MIT | https://github.com/smithay/wayland-rs |
+| wayland-protocols | 0.32.12 | MIT | https://github.com/smithay/wayland-rs |
+| wayland-protocols-wlr | 0.3.12 | MIT | https://github.com/smithay/wayland-rs |
+| wayland-scanner | 0.31.11 | MIT | https://github.com/smithay/wayland-rs |
+| wayland-server | 0.31.14 | MIT | https://github.com/smithay/wayland-rs |
+| wayland-sys | 0.31.11 | MIT | https://github.com/smithay/wayland-rs |
 | web_atoms | 0.3.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | web-sys | 0.3.107 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys |
 | web-time | 1.1.0 | MIT OR Apache-2.0 | https://github.com/daxpedda/web-time |
@@ -451,6 +501,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | webview2-com-macros | 0.8.1 | MIT | https://github.com/wravery/webview2-rs |
 | webview2-com-sys | 0.39.1 | MIT | https://github.com/wravery/webview2-rs |
 | whichdisk | 0.7.0 | MIT OR Apache-2.0 | https://github.com/al8n/whichdisk |
+| widestring | 1.2.1 | MIT OR Apache-2.0 | https://github.com/VoidStarKat/widestring-rs |
 | winapi | 0.3.9 | MIT OR Apache-2.0 | https://github.com/retep998/winapi-rs |
 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT OR Apache-2.0 | https://github.com/retep998/winapi-rs |
 | winapi-util | 0.1.11 | Unlicense OR MIT | https://github.com/BurntSushi/winapi-util |
@@ -517,11 +568,19 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | wry | 0.58.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/wry |
 | x11 | 2.21.0 | MIT | https://github.com/AltF02/x11-rs.git |
 | x11-dl | 2.21.0 | MIT | https://github.com/AltF02/x11-rs.git |
+| x11rb | 0.13.2 | MIT OR Apache-2.0 | https://github.com/psychon/x11rb |
+| x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | https://github.com/psychon/x11rb |
+| xcap | 0.10.1 | Apache-2.0 | https://github.com/nashaofu/xcap.git |
+| xcb | 1.7.1 | MIT | https://github.com/rust-x-bindings/rust-xcb |
 | yoke | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | yoke-derive | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zbus | 5.13.2 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus | 6.6.0 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus_macros | 5.13.2 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_macros | 6.6.0 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus_names | 4.3.1 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_utils | 6.2.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zcheapstr | 1.4.0 | MIT | https://github.com/z-galaxy/zcheapstr/ |
 | zerofrom | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
@@ -531,7 +590,9 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | zip | 2.6.1 | MIT | https://github.com/zip-rs/zip2.git |
 | zlib-rs | 0.6.9 | Zlib | https://github.com/trifectatechfoundation/zlib-rs |
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
+| zocket | 0.2.1 | MIT | https://github.com/z-galaxy/zocket |
 | zopfli | 0.8.4 | Apache-2.0 | https://github.com/zopfli-rs/zopfli |
+| zruntime | 0.2.5 | MIT | https://github.com/z-galaxy/zruntime |
 | zvariant | 5.9.2 | MIT | https://github.com/z-galaxy/zbus/ |
 | zvariant_derive | 5.9.2 | MIT | https://github.com/z-galaxy/zbus/ |
 | zvariant_utils | 3.3.0 | MIT | https://github.com/z-galaxy/zbus/ |
@@ -605,12 +666,14 @@ Shipped with the desktop app. Each folder under `design/fonts` keeps the upstrea
 
 ## Used only to build or test (not shipped)
 
-### Rust build-time crates (25)
+### Rust build-time crates (39)
 
-- MIT OR Apache-2.0 (11): cc 1.13.0, cfg-expr 0.20.11, find-msvc-tools 0.1.17, pkg-config 0.3.34, rustc_version 0.4.1, shlex 2.0.1, string_cache_codegen 0.11.2, system-deps 7.0.8, system-deps 9.0.1, vcpkg 0.2.15, version_check 0.9.5
-- MIT (8): cfg_aliases 0.2.2, embed-resource 3.0.12, phf_codegen 0.14.0, tauri-winres 0.3.7, version-compare 0.2.1, vswhom 0.1.0, vswhom-sys 0.1.3, winreg 0.56.0
-- Apache-2.0 OR MIT (4): autocfg 1.5.1, cargo_toml 1.0.1, tauri-build 2.8.0, tauri-plugin 2.8.0
+- MIT OR Apache-2.0 (18): annotate-snippets 0.11.5, anstyle 1.0.15, cc 1.13.0, cfg-expr 0.20.11, either 1.19.0, find-msvc-tools 0.1.17, itertools 0.13.0, minimal-lexical 0.2.1, pkg-config 0.3.34, rustc_version 0.4.1, shlex 1.3.0, shlex 2.0.1, string_cache_codegen 0.11.2, system-deps 7.0.8, system-deps 9.0.1, unicode-width 0.2.3, vcpkg 0.2.15, version_check 0.9.5
+- MIT (10): cfg_aliases 0.2.2, embed-resource 3.0.12, nom 7.1.3, phf_codegen 0.14.0, tauri-winres 0.3.7, version-compare 0.2.1, vswhom 0.1.0, vswhom-sys 0.1.3, winreg 0.56.0, xml-rs 0.8.29
+- Apache-2.0 OR MIT (5): autocfg 1.5.1, cargo_toml 1.0.1, cexpr 0.6.0, tauri-build 2.8.0, tauri-plugin 2.8.0
+- Apache-2.0 (3): clang-sys 1.9.1, gl_generator 0.14.0, khronos_api 3.1.0
 - Apache-2.0 WITH LLVM-exception (1): target-lexicon 0.13.5
+- BSD-3-Clause (1): bindgen 0.72.1
 - MIT OR Apache-2.0 OR Zlib (1): static_vcruntime 3.0.0
 
 ### Rust crates used only by tests (14)

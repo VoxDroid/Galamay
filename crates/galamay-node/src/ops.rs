@@ -42,6 +42,7 @@ type OpResult = Result<(String, Option<u32>), Fail>;
 
 mod archive;
 mod changes;
+mod extra;
 mod files;
 mod gitops;
 mod reads;
@@ -520,10 +521,17 @@ impl Inner {
                 tool,
                 arguments,
             } => self.op_external(task, r, summary, server, tool, arguments),
+            Action::Extra {
+                tool,
+                arguments,
+                note,
+            } => self.op_extra(task, r, summary, tool, arguments, note),
+            Action::Sqlite(s) => self.op_sqlite(&s).map(|b| (b, None)),
             Action::ToolsList { server, offset } => Ok((self.tools_list(&server, offset), None)),
-            Action::Help { topic } => {
-                Ok((galamay_protocol::help::help_text(topic.as_deref()), None))
-            }
+            Action::Help { topic } => Ok((
+                galamay_protocol::help::help_text_with(topic.as_deref(), &self.extras),
+                None,
+            )),
         };
         match result {
             Ok((body, step)) => outcome(r, Status::Ok, body, step),

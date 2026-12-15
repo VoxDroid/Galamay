@@ -11,8 +11,8 @@ use galamay_engine::{
     McpConfig, OutputPage, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RuleDraft,
     SafetySettings, ScopeRemoval, ServerStatus, TodoList, WatchInfo,
 };
-use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
+use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _, State};
@@ -494,6 +494,31 @@ pub async fn allow_command_always(
 ) -> Result<CommandRule, AppError> {
     core.allow_command_always(&task, &call_id, &preview, any_args)
         .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_extra_tools(
+    core: Core<'_>,
+    settings: galamay_engine::ExtraTools,
+) -> Result<galamay_engine::ExtraTools, AppError> {
+    core.set_extra_tools(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn capture_windows(
+    core: Core<'_>,
+) -> Result<Vec<galamay_engine::WindowChoice>, AppError> {
+    core.capture_windows().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn choose_window(
+    core: Core<'_>,
+    task: String,
+    call_id: String,
+    window: u32,
+) -> Result<(), AppError> {
+    core.choose_window(&task, &call_id, window).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

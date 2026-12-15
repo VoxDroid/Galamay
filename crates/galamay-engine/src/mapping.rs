@@ -113,7 +113,18 @@ pub(crate) fn preview_token(card_id: &str, p: &CallPreview) -> Option<Bytes32> {
 /// `card_id`. `None` when the plan cannot be shown faithfully (no risk, an
 /// effect without a wire form, or texts beyond the frame-size limits of
 /// section 3); such a call is never offered and never runs (fail closed).
+#[cfg(test)]
 pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
+    preview_with(p, card_id, None)
+}
+
+/// [`preview`], with what the desktop app shows of a clipboard or screen
+/// tool's call beyond text. It is part of what the token names.
+pub(crate) fn preview_with(
+    p: &Planned,
+    card_id: &str,
+    extra: Option<galamay_protocol::wire::ExtraPreview>,
+) -> Option<CallPreview> {
     if p.verdict != Verdict::NeedsApproval {
         return None;
     }
@@ -137,6 +148,7 @@ pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
         content: p.content.clone(),
         command: p.command.clone(),
         external: p.external.clone(),
+        extra,
     };
     // Within the limits every approval frame is sized from (section 3,
     // "Frame size"); a preview beyond them is not offered.

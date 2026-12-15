@@ -38,6 +38,8 @@ import type {
   RuleDraft,
   SafetySettings,
   WebSettings,
+  ExtraTools,
+  WindowChoice,
   ServerStatus,
   RecoveryReport,
   Remember,
@@ -124,6 +126,7 @@ export class AppState {
   commandRules = $state<CommandRule[]>([]);
   /** What the user allows the web tools; read when the Settings screen opens. */
   webSettings = $state<WebSettings | null>(null);
+  extraTools = $state<ExtraTools | null>(null);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
   /** The chats and what may run in each; empty until the engine runs. */
@@ -342,6 +345,7 @@ export class AppState {
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
     this.commandRules = s.command_rules ?? [];
+    this.extraTools = s.extra_tools ?? null;
     this.control = s.control;
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
@@ -1296,6 +1300,26 @@ export class AppState {
     return this.guarded(`rule:${task}`, async () => {
       const rule = await this.backend.allowCommandAlways(task, call.call_id, call.preview, anyArgs);
       this.commandRules = [...this.commandRules.filter((r) => r.id !== rule.id), rule];
+    });
+  }
+
+  /** Turns optional tool groups on or off. Every group starts off. */
+  setExtraTools(change: Partial<ExtraTools>): Promise<Result> {
+    return this.guarded('extra-tools', async () => {
+      if (!this.extraTools) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.extraTools = await this.backend.setExtraTools({ ...this.extraTools, ...change });
+    });
+  }
+
+  /** The open windows to pick from for a screenshot. */
+  captureWindows(): Promise<WindowChoice[]> {
+    return this.backend.captureWindows();
+  }
+
+  /** Picks the window for a waiting screenshot call; the request then comes again with its picture. */
+  chooseWindow(task: string, callId: string, window: number): Promise<Result> {
+    return this.guarded(`window:${task}`, async () => {
+      await this.backend.chooseWindow(task, callId, window);
     });
   }
 

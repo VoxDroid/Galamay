@@ -130,6 +130,12 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("fs.watch", AccessLevel::ReadOnly),
     ("fs.watch.read", AccessLevel::ReadOnly),
     ("fs.watch.stop", AccessLevel::ReadOnly),
+    ("sys.info", AccessLevel::ReadOnly),
+    ("sqlite.query", AccessLevel::ReadOnly),
+    ("sqlite.schema", AccessLevel::ReadOnly),
+    ("clipboard.read", AccessLevel::Full),
+    ("clipboard.write", AccessLevel::Full),
+    ("screen.capture", AccessLevel::Full),
 ];
 
 /// The lowest level at which `tool` may run. A tool of a connected server
@@ -230,6 +236,12 @@ mod tests {
             match def.kind {
                 // A read may be class ReadOnly; nothing that is not a read
                 // or a control may be.
+                // The tools that always ask (the clipboard and the screen)
+                // reach what is on the user's own screen, so they need Full
+                // even when they only read.
+                ToolKind::Read if crate::extras::asks_always(def.name()) => {
+                    assert_eq!(level, AccessLevel::Full, "{}", def.name())
+                }
                 ToolKind::Read => assert_eq!(level, AccessLevel::ReadOnly, "{}", def.name()),
                 ToolKind::Change => assert!(level >= AccessLevel::ReadWrite, "{}", def.name()),
                 ToolKind::Run => assert_eq!(level, AccessLevel::Full, "{}", def.name()),

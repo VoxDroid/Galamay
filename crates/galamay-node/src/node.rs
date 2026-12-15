@@ -131,6 +131,8 @@ pub(crate) struct Inner {
     pub blocked_servers: Vec<String>,
     /// What the user set for the web tools.
     pub web: crate::web::WebPolicy,
+    /// Which extra tools the user switched on.
+    pub extras: galamay_protocol::extras::ExtraTools,
 }
 
 /// What `plan` showed for one call (section 7 item 12).
@@ -312,6 +314,7 @@ impl Node {
             skill_roots: Vec::new(),
             blocked_servers: Vec::new(),
             web: crate::web::WebPolicy::default(),
+            extras: galamay_protocol::extras::ExtraTools::default(),
             elevated: true,
         };
         inner.load_scopes()?;
@@ -711,6 +714,44 @@ impl Node {
         }
     }
 
+    /// Runs an extra tool the engine runs (`sys.info`, the clipboard, the
+    /// screen) up to the point where the engine acts: switch, approval, the
+    /// check against its preview and the journal row. The row stays
+    /// `pending` until [`Node::external_ended`].
+    pub fn execute_extra(
+        &self,
+        task: &str,
+        request: &Request,
+        approvals: &[Approval],
+    ) -> Result<(Outcome, Option<crate::types::ExternalStart>), NodeError> {
+        if !galamay_protocol::extras::runs_in_engine(&request.tool) {
+            return Err(NodeError::Invalid(
+                "execute_extra runs the extra tools the engine runs only".into(),
+            ));
+        }
+        let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
+        let start = self.lock()?.external_starts.pop();
+        let o = out
+            .pop()
+            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
+        Ok((o, start))
+    }
+
+    /// Tells the node which extra tools the user switched on. A call of one
+    /// that is off is blocked.
+    pub fn set_extra_tools(
+        &self,
+        extras: galamay_protocol::extras::ExtraTools,
+    ) -> Result<(), NodeError> {
+        self.lock()?.extras = extras;
+        Ok(())
+    }
+
+    /// The extra tools the user switched on.
+    pub fn extra_tools(&self) -> Result<galamay_protocol::extras::ExtraTools, NodeError> {
+        Ok(self.lock()?.extras)
+    }
+
     /// Records how a server call ended: `ok`, or failed with `note`.
     pub fn external_ended(
         &self,
@@ -828,6 +869,7 @@ impl Node {
                 || r.tool == "project.instructions"
                 || r.tool.starts_with("skills.")
                 || r.tool.starts_with("plan.")
+                || (galamay_protocol::extras::runs_in_engine(&r.tool) && !engine_run)
                 || ((r
                     .tool
                     .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)

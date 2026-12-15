@@ -214,6 +214,8 @@ pub struct Snapshot {
     pub safety_settings: Option<SafetySettings>,
     /// The rules of the Auto allow-list, while the engine runs.
     pub command_rules: Vec<galamay_engine::CommandRule>,
+    /// The extra tools' switches, while the engine runs.
+    pub extra_tools: Option<galamay_engine::ExtraTools>,
     /// The control server: whether it is on, whether it may send messages
     /// into chats, and where it is with its token while it runs.
     pub control: Option<ControlStatus>,
