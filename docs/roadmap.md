@@ -31,7 +31,6 @@ Known gaps:
 
 To decide:
 
-- A command classed dangerous asks in every mode except Bypass. Should it ask in Bypass too?
 - The licences listed under "Needs a decision" in `THIRD-PARTY-LICENSES.md`.
 - The add-on id for the Firefox release.
 
@@ -102,7 +101,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Auto mode allow-list by program and arguments | done |
 | Restart a process | done |
 | Time left shown for a foreground command | done |
-| Command risk classes: safe, caution, dangerous | done |
+| Command risk classes: safe, caution, dangerous. A dangerous command asks in every mode except Bypass (decided 2026-12-16) | done |
 | List and stop by port | done |
 | Input typed into a running process | later |
 | Terminal sessions that keep their state | later |
