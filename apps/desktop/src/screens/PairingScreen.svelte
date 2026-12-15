@@ -4,6 +4,7 @@
   // extension's version, when it paired and last connected, and a name the
   // user can give the pairing. The browser's words come from the extension,
   // so they are shown as text only.
+  import { AppFailure } from '../lib/backend.ts';
   import type { AppState } from '../lib/state.svelte.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
@@ -22,6 +23,16 @@
   const pairingName = $derived(details?.name ?? null);
   const browser = $derived(browserText(details?.client));
   const extVersion = $derived(details?.ext_version ?? s?.ext_version ?? null);
+
+  let pageError = $state<string | null>(null);
+  async function openPage(): Promise<void> {
+    try {
+      await app.backend.openProjectPage();
+      pageError = null;
+    } catch (e) {
+      pageError = AppFailure.from(e).message;
+    }
+  }
 
   /** Most characters of a pairing's name, as the engine allows. */
   const NAME_MAX = 40;
@@ -278,13 +289,18 @@
         <p>No browser is paired.</p>
       {/if}
       <ol class="how muted">
-        <li>Install the Galamay extension in Chrome or Edge.</li>
+        <li>
+          Install the Galamay extension in Chrome or Edge: under Releases on the
+          <button type="button" class="text-btn inline" data-testid="pairing-project-page" onclick={() => void openPage()}>project page</button>,
+          download the file for Chrome and Edge and unpack it into a folder that stays. On the browser's extensions page, turn on developer mode, choose Load unpacked and pick that folder.
+        </li>
         <li>Press Start pairing. A six-digit code appears here.</li>
         <li>
           In the browser, open the Galamay side panel, choose Pair with the app, and type the code on the page that
           opens. It works once, for two minutes and at most five tries.
         </li>
       </ol>
+      {#if pageError}<Alert kind="failed" text={pageError} ondismiss={() => (pageError = null)} testid="pairing-page-error" />{/if}
     </div>
     <div>
       <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lock !== null && lockLeft > 0)} onclick={start}
@@ -295,6 +311,12 @@
 </section>
 
 <style>
+  .inline {
+    display: inline;
+    min-height: 24px;
+    padding: 0;
+  }
+
   .screen {
     display: grid;
     gap: var(--gm-space-5);

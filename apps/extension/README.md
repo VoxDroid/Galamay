@@ -102,7 +102,7 @@ What differs, and where it is kept: the manifest is made from the Chrome one by 
 1. `pnpm build:firefox`.
 2. In Firefox, open `about:debugging#/runtime/this-firefox`, choose "Load Temporary Add-on" and pick `dist/firefox/manifest.json`.
 3. Open the sidebar (the Galamay button in the toolbar, or View, Sidebar). It shows "Galamay is not allowed on the chat sites yet." Press "Allow the chat sites" and accept. (Or grant them in `about:addons`, Galamay, Permissions.) Reload any open chat page.
-4. Start the Galamay desktop app, choose Pairing in the sidebar and pair with the six-digit code. The app should show Firefox, and the sidebar the link as connected.
+4. Start the Galamay desktop app, open Settings, Pairing and pair with the six-digit code. The app should show Firefox, and the sidebar the link as connected.
 5. Open one supported chat site, signed in, and in the sidebar choose "Use Galamay in this chat". Send one message that asks for a folder listing. Check that: the chip shows on the page, the instruction block goes in front of the message and is collapsed, the AI's request is collapsed, a result is typed into the chat, and the sidebar shows the steps and, for a change, the approval.
 6. Switch tabs: the sidebar follows the active tab. Close the sidebar and open it again: the state is the same.
 7. Take a site's permission back in `about:addons`: the sidebar lists the site again.

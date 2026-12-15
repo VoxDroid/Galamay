@@ -1989,6 +1989,17 @@ describe('Settings for commands', () => {
   });
 });
 
+describe('Where the extension comes from', () => {
+  it('is said on the pairing page, which opens the project page when asked', async () => {
+    const { app, backend } = await started();
+    if (app.status) app.status = { ...app.status, paired_origin: null, paired: null };
+    const { target } = render(PairingScreen, { app });
+    click(byTestId(target, 'pairing-project-page'));
+    await settle();
+    expect(backend.openProjectPage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('About', () => {
   it('shows the version, who made it, the licence and the data folder, and opens the page only when asked', async () => {
     const { app, backend } = await started();

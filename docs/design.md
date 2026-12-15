@@ -249,6 +249,10 @@ They are the attributes `data-motion`, `data-text`, `data-theme` and `data-spaci
 - The menu has five places: Home, Approvals, History, Folders and Settings. Everything that is set once or looked up now and then is a row on Settings, with a sentence on what is there, and its page has a way back at the top. A count beside Approvals says what waits; one beside Settings says which programs run.
 - Home answers one question, "is something waiting for me?", in its headline, with one button when there is. Under it: what runs now, the last three tasks, each chat's access, and the connection's details folded away.
 
+A newer version is one line on Home with one button, and everything else about it is under Settings, About.
+It never takes the arm, which is for questions of the AI only. The installer's two pictures are drawn by
+`design/installer/render.mjs` from the same arm, flat, with no text in them.
+
 ### Tool card
 
 A card for a move that needs approval, from top to bottom (the spine runs down the whole left edge):
