@@ -11,6 +11,8 @@ function Invoke-Git { git @args; if ($LASTEXITCODE -ne 0) { throw "git $args did
 if ((git branch --show-current) -ne 'main') { throw 'Releases are made from main.' }
 if (git status --porcelain --untracked-files=no) { throw 'There are changes that are not committed.' }
 if (git tag --list "v$Version") { throw "The tag v$Version exists." }
+Invoke-Git fetch --quiet origin main
+if (git rev-list HEAD..origin/main) { throw 'GitHub has commits on main that are not here: pull first.' }
 $config = Get-Content apps/desktop/src-tauri/tauri.release.json -Raw | ConvertFrom-Json
 if (-not $config.plugins.updater.pubkey) { throw 'No update key yet: run pwsh scripts/release/key.ps1 once, and commit tauri.release.json.' }
 

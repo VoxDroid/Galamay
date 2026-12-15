@@ -17,7 +17,8 @@ the new version there.
    It asks for a password, makes the key in `.galamay-release` in your home
    folder, writes the public half into
    `apps/desktop/src-tauri/tauri.release.json`, and gives the private half
-   and the password to GitHub as encrypted Actions secrets. Commit
+   and the password to GitHub as encrypted secrets of an environment named
+   `release`, which only a version tag can use. Commit
    `tauri.release.json`. Back up the folder and the password: installed
    copies accept updates signed with this key only, so without it they have
    to be updated by hand.
@@ -70,8 +71,18 @@ The app asks `releases/latest/download/latest.json` for the newest version
 and installs nothing by itself: the user starts an update. The downloaded
 installer must carry a signature made with the key above, and the signature
 must name the version that was offered, so an old installer cannot be passed
-off as a new one. The key is used in one workflow job that cannot publish,
-and the job that publishes does not have the key.
+off as a new one.
+
+In the workflow, one job builds and has no key. A second one, on a fresh
+machine that builds nothing, signs the installer and checks the signature
+against the public key in `tauri.release.json`, as the app will: when they
+do not fit, nothing is published. A third one publishes only files whose
+checksums the second one wrote.
+
+Anyone who can push a tag to the repository can start a release, so give
+push rights with care. For one more step of safety, add yourself as a
+required reviewer of the environment `release` (repository settings,
+Environments): each release then waits for your click.
 
 The installer is not signed with a Windows code-signing certificate (one
 costs money every year), so Windows SmartScreen warns on the first install.
@@ -93,7 +104,9 @@ cd apps/desktop
 pnpm exec tauri build --config src-tauri/tauri.release.json
 ```
 
-With `createUpdaterArtifacts` on, this needs the key in
-`TAURI_SIGNING_PRIVATE_KEY` and its password in
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. A plain `pnpm build` makes the program
-without an installer and without the updater.
+The installer is then in `target/release/bundle/nsis`. It is not signed for
+the updater; `node scripts/release/collect.ts <folder>`, `pnpm exec tauri
+signer sign --app-version <version> <installer>` and
+`node scripts/release/feed.ts <folder>` do what the workflow does next. A
+plain `pnpm build` makes the program without an installer and without the
+updater.
