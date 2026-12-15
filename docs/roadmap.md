@@ -31,6 +31,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
+| Deep test of each site's adapter through the control server, one site at a time, starting with Gemini: new chat, existing chat, long reply, stop, edit, attach, results, a busy chat, a paused task | next |
 | A command, a background server, stop and time limit | next |
 | Blender through a tool server: a render and an image result | next |
 | Attachments on each supported site | next |
