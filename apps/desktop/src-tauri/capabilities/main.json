@@ -14,6 +14,7 @@
     "allow-journal",
     "allow-start-pairing",
     "allow-cancel-pairing",
+    "allow-unlock-pairing",
     "allow-unpair",
     "allow-pick-folder",
     "allow-add-folder",
@@ -84,6 +85,8 @@
     "allow-stop-watch",
     "allow-set-extra-tools",
     "allow-capture-windows",
-    "allow-choose-window"
+    "allow-choose-window",
+    "allow-web-settings",
+    "allow-set-web-settings"
   ]
 }

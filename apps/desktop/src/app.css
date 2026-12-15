@@ -371,6 +371,14 @@ input[type='radio']:disabled {
   border-style: dashed;
 }
 
+/* A disabled box that is on stays filled, so it still reads as on while a
+   question about it is open. */
+input[type='checkbox']:disabled:checked,
+input[type='radio']:disabled:checked {
+  background: var(--gm-text-faint);
+  border-color: var(--gm-text-faint);
+}
+
 input::placeholder {
   color: var(--gm-text-faint);
 }

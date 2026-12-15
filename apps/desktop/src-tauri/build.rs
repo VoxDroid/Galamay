@@ -12,6 +12,7 @@ fn main() {
         "journal",
         "start_pairing",
         "cancel_pairing",
+        "unlock_pairing",
         "unpair",
         "pick_folder",
         "add_folder",
@@ -83,6 +84,8 @@ fn main() {
         "set_extra_tools",
         "capture_windows",
         "choose_window",
+        "web_settings",
+        "set_web_settings",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)) {
         // Build scripts report failure by panicking; there is no other channel.

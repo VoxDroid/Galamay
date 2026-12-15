@@ -142,7 +142,9 @@ Then the engine's events, as they happen:
 | --- | --- |
 | `connection` | `connected`, `ext_version` (when connected) |
 | `pairing_opened` | `expires_in_secs` |
-| `pairing_closed` | `reason`, `cause`: `paired`, `unfinished`, `attempts`, `expired`, `replaced`, `cancelled` or `error`; once per code, when it ends (`docs/protocol.md` section 2, "Attempts" and "Pending pairing") |
+| `pairing_closed` | `reason`, `cause`: `paired`, `unfinished`, `attempts`, `expired`, `replaced`, `cancelled`, `locked` or `error`; once per code, when it ends (`docs/protocol.md` section 2, "Attempts" and "Pending pairing") |
+| `pairing_locked` | `remaining_secs`; several wrong codes locked pairing (`docs/protocol.md` section 2, "Lock after several wrong codes") |
+| `pairing_unlocked` | the user ended the lock |
 | `paired` | `origin`; only once the session exchange confirmed the new key and it is stored, right before `pairing_closed` with cause `paired` |
 | `unpaired` | |
 | `task` | `task`, `tab`, `state`, `reason` (when there is one), `goal` |
@@ -187,6 +189,7 @@ are refused.
 | `would_run_without_asking` | `mode` | how many waiting calls a raise to `mode` would let run; changes nothing |
 | `pair` | | answered with `{"event":"pairing_code","code":"123456","expires_in_secs":120}` instead of a reply |
 | `cancel_pairing` | | `true` if a code was open (an expired one ends as `expired`) |
+| `unlock_pairing` | | `true` if a pairing lock (after several wrong codes) was running and is now ended; the same as the app's "End the lock now". Only this local side can end a lock: no message of the link and no tool of the control server does |
 | `unpair` | | `true` if an extension was paired |
 | `scopes` | | `[{path, access, added_at}]` |
 | `add_scope` | `path`, `access`: `"read"` or `"read_write"` | the new scope |
