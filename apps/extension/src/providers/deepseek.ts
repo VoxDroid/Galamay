@@ -54,6 +54,7 @@ export const deepSeekProvider: ProviderSpec = {
   matches: ['https://chat.deepseek.com/*'],
   origins: ['https://chat.deepseek.com'],
   paths: '^/(?:a/chat/s/[^/]+/?)?$',
+  newChatUrl: 'https://chat.deepseek.com/',
   chatIdPattern: `^/a/chat/s/(${UUID})(?:[/?#]|$)`,
   // 2026-12-15, seen live: this was told as the title of a chat, also once the chat had its id.
   noTitle: ['DeepSeek - Into the Unknown'],
@@ -92,7 +93,7 @@ export const deepSeekProvider: ProviderSpec = {
   webSearchOn: { selector: 'div.ds-toggle-button[aria-pressed="true"]', text: 'search' },
   observe: ['aria-pressed'],
   // 2026-12-15, seen live: sent too fast, the site refuses the message and writes this under its bubble (English only; unconfirmed in other languages).
-  states: { messageCapText: { selector: 'span', pattern: '^messages too frequent', inRow: true } },
+  states: { messageCapText: { selector: 'span', pattern: '^messages too frequent', inRow: true, retry: { afterMs: 20_000, times: 3, whileShown: true } } },
   extract: 'markdown',
   // 2026-12-15: a reply was seen finished while its code box was still empty; the text must hold still this long.
   settleMs: 1200,

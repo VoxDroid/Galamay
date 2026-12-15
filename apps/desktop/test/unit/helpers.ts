@@ -20,6 +20,7 @@ import type {
   ControlSettings,
   ControlStatus,
   ProbeReport,
+  SitesView,
   SafetySettings,
   ChatInstructions,
   SkillInfo,
@@ -241,7 +242,7 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   attachment_settings: { long_results_as_file: false, ai_attachments: true },
   safety_settings: { mask_secrets: true },
   workstyle_settings: { project_instructions: true, disabled_skills: [] },
-  control: { enabled: false, allow_send: false, endpoint: null },
+  control: { enabled: false, allow_send: false, allow_mode_switch: true, endpoint: null },
   probes: [],
   ...over,
 });
@@ -347,6 +348,8 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     setUserInstructions: vi.fn(() => Promise.resolve()),
     openUserInstructions: vi.fn(() => Promise.resolve()),
     instructionUses: vi.fn((): Promise<ChatInstructions[]> => Promise.resolve(snap.instruction_uses ?? [])),
+    sitesOverview: vi.fn((): Promise<SitesView> => Promise.resolve({ sites: [], chats: [], probes: [] })),
+    openSite: vi.fn(() => Promise.resolve()),
     emit: (e: UiEvent) => {
       if (!handler) throw new Error('not subscribed');
       handler(e);

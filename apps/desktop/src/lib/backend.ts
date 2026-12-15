@@ -10,6 +10,7 @@ import type {
   ControlStatus,
   McpConfig,
   ProbeReport,
+  SitesView,
   SafetySettings,
   ServerStatus,
   OutputPage,
@@ -119,6 +120,10 @@ export interface Backend {
   openUserInstructions(): Promise<void>;
   /** What each chat was given at its start from instruction files and skills. */
   instructionUses(): Promise<ChatInstructions[]>;
+  /** The sites the extension supports and the chat tabs it reported. */
+  sitesOverview(): Promise<SitesView>;
+  /** Opens a new chat of a site in the default browser. Only the site's id is sent: the address is looked up and checked on the other side. */
+  openSite(site: string): Promise<void>;
 }
 
 const CODES: readonly ErrorCode[] = ['invalid', 'engine_down', 'changed', 'busy', 'refused', 'failed'];
@@ -224,4 +229,6 @@ export const tauriBackend: Backend = {
   setUserInstructions: (text) => call('set_user_instructions', { text }),
   openUserInstructions: () => call('open_user_instructions'),
   instructionUses: () => call('instruction_uses'),
+  sitesOverview: () => call('sites_overview'),
+  openSite: (site) => call('open_site', { site }),
 };

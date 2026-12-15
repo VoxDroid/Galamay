@@ -282,6 +282,8 @@ pub(crate) struct Shared {
     tasks: Mutex<TaskStore>,
     next_id: AtomicU64,
     probes: Mutex<crate::probe::LastProbes>,
+    /// The sites the extension listed on its session (`sites`).
+    sites: Mutex<Vec<galamay_protocol::wire::SiteEntry>>,
     /// The notable events the control server reads.
     log: Mutex<crate::control::EventLog>,
     /// The home folder to write as `~` in text for the AI, or `None` to
@@ -320,10 +322,21 @@ impl Shared {
             tasks: Mutex::new(tasks),
             next_id: AtomicU64::new(1),
             probes: Mutex::new(crate::probe::LastProbes::default()),
+            sites: Mutex::new(Vec::new()),
             log: Mutex::new(crate::control::EventLog::default()),
             ai_home: None,
             workstyle: crate::workstyle::WorkStyle::default(),
         }
+    }
+
+    /// Keeps the sites the extension listed; empty when it has no session.
+    pub(crate) fn set_sites(&self, sites: Vec<galamay_protocol::wire::SiteEntry>) {
+        *lock(&self.sites) = sites;
+    }
+
+    /// The sites the extension listed on its session.
+    pub(crate) fn sites(&self) -> Vec<galamay_protocol::wire::SiteEntry> {
+        lock(&self.sites).clone()
     }
 
     /// Keeps a tab's newest probe report.

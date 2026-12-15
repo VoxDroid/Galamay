@@ -1740,6 +1740,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         ControlStatus {
             enabled: false,
             allow_send: false,
+            allow_mode_switch: true,
             endpoint: None
         }
     );
@@ -1751,6 +1752,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: false,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1770,6 +1772,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1784,6 +1787,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: false,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1792,6 +1796,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         ControlStatus {
             enabled: false,
             allow_send: false,
+            allow_mode_switch: true,
             endpoint: None
         }
     );
@@ -1804,6 +1809,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: false,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1815,6 +1821,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: false,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1870,5 +1877,113 @@ async fn a_site_check_reaches_the_window_and_no_answer_is_not_an_error() {
     c.close().await;
     until(async || !env.core.status().await.unwrap().connected).await;
     assert_eq!(env.core.probe_chat(1).await.unwrap(), None);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sites_screen_lists_what_the_extension_said_and_opens_only_those() {
+    let mut env = Env::new().await;
+    // No extension: nothing is listed, and nothing can be opened.
+    let none = env.core.sites_overview().await.unwrap();
+    assert!(none.sites.is_empty() && none.chats.is_empty() && none.probes.is_empty());
+    assert!(env.core.site_address("chatgpt").await.is_err());
+
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    c.send(json!({"type": "sites", "sites": [
+        {"id": "chatgpt", "name": "ChatGPT", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com/"},
+        {"id": "claudeai", "name": "claude.ai", "origins": ["https://claude.ai"], "new_chat_url": "https://claude.ai/new"}
+    ]}))
+    .await;
+    until(async || env.core.sites_overview().await.unwrap().sites.len() == 2).await;
+    let view = env.core.sites_overview().await.unwrap();
+    assert_eq!(
+        view.sites.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["chatgpt", "claudeai"]
+    );
+    // The window is not given the addresses, only ids and names.
+    assert!(!serde_json::to_string(&view).unwrap().contains("https://"));
+    assert_eq!(view.chats.len(), 1);
+    assert!(view.chats[0].present && !view.chats[0].hidden);
+    assert_eq!(view.chats[0].chat.site.as_deref(), Some("chatgpt"));
+
+    // The address comes from the list, by id.
+    assert_eq!(
+        env.core.site_address("claudeai").await.unwrap(),
+        "https://claude.ai/new"
+    );
+    // Anything that is not a listed id is refused, whatever it looks like.
+    for bad in [
+        "",
+        "gemini",
+        "https://evil.example/",
+        "chatgpt/../claudeai",
+        "ChatGPT",
+        "chatgpt ",
+    ] {
+        assert!(
+            matches!(env.core.site_address(bad).await, Err(AppError::Invalid(_))),
+            "{bad:?}"
+        );
+    }
+
+    // A list with an address off the site's origin is not kept by the engine.
+    c.send(json!({"type": "sites", "sites": [
+        {"id": "evil", "name": "Evil", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com.evil.example/"}
+    ]}))
+    .await;
+    c.send(json!({"type": "ping"})).await;
+    c.expect_type("pong").await;
+    assert!(env.core.site_address("evil").await.is_err());
+    assert_eq!(env.core.sites_overview().await.unwrap().sites.len(), 2);
+
+    // The page's report shows in the chats, and the browser leaving empties the list.
+    c.send(json!({"type": "chat_page", "tab": 1, "chat": "chat1", "hidden": true, "mode": "task"}))
+        .await;
+    until(async || env.core.sites_overview().await.unwrap().chats[0].hidden).await;
+    let chat = &env.core.sites_overview().await.unwrap().chats[0];
+    assert_eq!(chat.mode, Some(galamay_engine::SiteMode::Task));
+    c.close().await;
+    until(async || env.core.sites_overview().await.unwrap().sites.is_empty()).await;
+    assert!(env.core.site_address("chatgpt").await.is_err());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_the_chats_reaches_the_window_as_an_event() {
+    let mut env = Env::new().await;
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    env.engine_event(|e| matches!(e, EngineEvent::ChatsChanged {}))
+        .await;
+    c.close().await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mode_switch_setting_is_kept_and_defaults_on() {
+    let env = Env::new().await;
+    assert!(env.core.control_status().await.unwrap().allow_mode_switch);
+    let off = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: false,
+            allow_mode_switch: false,
+        })
+        .await
+        .unwrap();
+    assert!(!off.allow_mode_switch);
+    assert!(!env.core.snapshot().await.control.unwrap().allow_mode_switch);
+    let on = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: false,
+            allow_mode_switch: true,
+        })
+        .await
+        .unwrap();
+    assert!(on.allow_mode_switch);
     env.stop().await;
 }

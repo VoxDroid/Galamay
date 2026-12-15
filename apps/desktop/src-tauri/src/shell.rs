@@ -491,6 +491,8 @@ pub fn run() {
             commands::set_safety_settings,
             commands::set_control_settings,
             commands::probe_chat,
+            crate::sites::sites_overview,
+            crate::sites::open_site,
             commands::rename_pairing,
             commands::todo_lists,
             commands::resume_task,

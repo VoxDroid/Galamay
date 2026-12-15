@@ -24,6 +24,30 @@ known not to work, and how to check a site by hand.
 | OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Recorded (paste; not yet confirmed live), then generic |
 | T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
 
+**New-chat addresses.** Each site's spec names one address that starts a new
+chat, `newChatUrl`, taken only from the paths in the table above. The
+extension sends the list (`id`, name, origins, address) to the app once the
+link is proven (protocol section 3, `sites`), and the Sites screen of the app
+opens a new chat there in the default browser. The app asks by site id only
+and keeps no list of its own. The extension and the app both refuse an
+address that is not `https` on one of the site's own origins.
+
+| Site | New-chat address |
+| --- | --- |
+| Google AI Studio | `https://aistudio.google.com/prompts/new_chat` |
+| Gemini | `https://gemini.google.com/app` |
+| ChatGPT | `https://chatgpt.com/` |
+| Grok | `https://grok.com/` |
+| claude.ai | `https://claude.ai/new` |
+| DeepSeek | `https://chat.deepseek.com/` |
+| Mistral Le Chat | `https://chat.mistral.ai/work` |
+| Kimi | `https://www.kimi.ai/` |
+| OpenRouter | `https://openrouter.ai/chat` |
+| T3 Chat | `https://t3.chat/` |
+
+Opening the address signs nothing in and chooses no model: the site does
+what it does for a visitor, and the user signs in and picks a model there.
+
 Attaching files (files a connected server returns, protocol section 3, "Attachments"): a **recorded** way is one a recording shows, tried first; **generic** is the chain in `src/content/attach.ts` (the site's file input, then a paste, then a drop, each once; a file counts only when the page shows it next to the composer and no error turns it down). The chain is tried on every site, after a recorded way that did not work. When nothing takes every file, nothing is sent and the app is told what was tried. No site's attaching has been confirmed live yet.
 
 Recorded, not yet in the build: Perplexity.
@@ -196,15 +220,33 @@ Answer it in the chat." An answered card stays in the page with both buttons
 disabled (recorded: two answered cards and one waiting), so it no longer
 counts. The card's text is left out of the reply Galamay reads.
 
-**The mode.** The page side reports which mode a chat is in (`chat` or
-`task`: the design picked, and on the start page the button of the switch
-that reads pressed). It does not go on the wire yet: it would need a field on
-`chat_ready` or in the probe answer, and a matching change in the engine's
-validation. `adapter.setMode` can press the switch on the start page of an
-empty new chat and wait for it to read pressed; nothing calls it yet. Which
-composer the page shows right after Task is pressed on the Chat design's
-start page is **unconfirmed**, and the Task start page that was saved has no
-switch, so pressing Chat again from there may not be possible.
+**The mode.** The page reports which mode a chat is in (`chat` or `task`:
+the design picked, and on the start page the button of the switch that reads
+pressed). It goes to the app as `chat_page` `mode` (protocol section 3) and is
+shown on Status and on the Sites screen beside the site's name as "Chat" or
+"Task". A site without two modes sends none. The page looks every 2 s, and
+sends only a change.
+
+**Switching it on request.** The control tool `galamay_chat_mode`, or the
+`mode` option of `galamay_chat_send` (protocol section 10), makes the engine
+send `set_page_mode`. The page presses the site's mode switch
+(`adapter.setMode`) and waits for it to read pressed, then reports
+`page_mode_result` with the mode it reads. It presses nothing but that switch:
+the press goes through the same single place as every press, which refuses
+anything inside the site's permission card (`neverPress`), so Gemini's Allow
+button is never pressed. In an empty new chat it works as before. In a chat
+that has messages it is done only when the request carries `any_chat`, which
+the engine writes only while the user's setting "Let agents switch Gemini
+between Chat and Task" is on (on by default), the chat is ready and nothing
+is being typed or awaited, and the switch is on the page; otherwise the page
+answers in a sentence and presses nothing. A switch that is not found, a chat
+that is not ready, or a mode that does not read pressed after the press is
+reported as a failure in words. It is a change of the site's page and no
+permission of Galamay's. Which composer the page shows right after Task is
+pressed on the Chat design's start page is **unconfirmed**, the Task start
+page that was saved has no switch, so pressing Chat again from there may not
+be possible, and the press in a chat that has messages was tried only on
+hand-made pages, not live.
 
 On a design that is neither (a Lexical editor that is not the Task
 composer) Galamay does not find its composer, does nothing, and names the
@@ -552,8 +594,19 @@ drawn meanwhile (the recheck, not its timer, a second reading 0.3 s later)
 and the state is judged again. The side panel says "This chat's tab is in the
 background. Open it so the site goes on." while something waits for the page.
 Nothing keeps the site awake: no sound, no pretended focus, no tab switching.
-The app is told nothing more than before: its states are unchanged, and a
-reason for it would need a field on the wire (not added).
+The app is told that the tab is hidden (`chat_page` `hidden`, protocol section
+3): while a task waits for the AI or the chat in such a tab, its activity
+carries `why: tab_hidden` and Status and the task's page say "This chat's tab
+is in the background. Open it so the site goes on." with the same words as the
+side panel. The states themselves are unchanged.
+
+**A message sent into a hidden tab.** When the control tool `galamay_chat_send`
+types a message and the page takes it, the page waits up to 28 s to see the
+message appear. In a hidden tab it may not. The page then answers `delivery`
+with `taken_tab_hidden` instead of `not_sent`: the text was sent or is on its
+way, and the control tool answers `sent: true` with `waiting: tab_hidden`. The
+text is never typed again, by the extension or the engine, when the tab is
+shown.
 
 **A reply is not reported while it is still being drawn.** A site may show a
 reply as finished (the stop control gone, the action bar there) while a code
@@ -599,6 +652,45 @@ when no user or assistant message comes after it: an older notice stays in
 the page after the chat has gone on and must not hold the state. Without
 `inRow` the whole row of a message is left out (Mistral). The state is
 `message_cap`. English wording only, unconfirmed in other languages.
+
+**A send again after a short speed limit** (2026-12-15). Some limit notices
+pass in a short time: DeepSeek "Messages too frequent" and OpenRouter "Rate
+limit exceeded". Their specs say so with `states.messageCapText.retry`
+(`afterMs` 20,000, `times` 3; `control` and `whileShown` optional). The quotas of Mistral,
+claude.ai and ChatGPT have no `retry` and are never tried again. The
+behaviour (`apps/extension/src/content/cap-retry.ts`):
+
+- The notice must show within 30 s of a message Galamay itself sent (a
+  result). A notice after the user's own message, or later, is left alone.
+- Galamay then waits `afterMs`, and twice as long for each further try (20 s,
+  40 s, 80 s: three tries at most). While it waits, the chip and the side
+  panel say how long ("Waiting to send the results again, in 18 s: the site
+  limits how fast messages come (try 1 of 3)") and the page is not reported as
+  needing the user.
+- At the end of each wait it types the same message again only when the page
+  no longer shows the notice, or when the site's own retry control
+  (`retry.control`, a selector; none is set for any site yet) is shown and
+  enabled, or when the spec sets `retry.whileShown: true`. It never presses
+  that control or any other of the site's controls for this (`neverPress`
+  stays). When the notice is still there, the site offers nothing and
+  `whileShown` is not set, it waits for the next try and sends nothing.
+- `whileShown: true` is for a site whose notice stays in the row of the
+  refused message until another message comes, so that it would never be
+  gone (DeepSeek and OpenRouter set it). At the end of each wait the message
+  is then typed again although the notice is still shown. A notice that shows
+  for the new message starts the next, longer wait (20 s, 40 s, 80 s); the
+  notice of the old row is no longer counted once a newer row is there.
+- Nothing is typed again when a reply came for the message, when a reply is
+  being written, when the user spoke, when the chat changed, or when the page
+  shows a bot check, a sign-in, a question of the site or an error.
+- After the last try the state is `message_cap`, as without this.
+
+DeepSeek's and OpenRouter's notices stay under the refused message until
+another message comes, which is why both set `whileShown`; the controller
+does not wait for them to go. Not yet seen live: whether the sites take the
+message the second or third time, and whether 20 s, 40 s and 80 s are the
+right waits. To be settled by a live run (the times, and the control's
+selector if a site offers a retry).
 
 **A bot check among hidden frames** (2026-12-15). `states.captcha` holds
 when any element it matches is shown. A site that keeps a hidden copy of the
@@ -665,6 +757,33 @@ a live page.
 | Kimi | `.segment-code`, with its label and Copy | Recorded (finished-galamay); **unconfirmed live** |
 | OpenRouter | `[class~="group/codeblock"]`, with its header | Recorded (finished-galamay); **unconfirmed live** |
 | T3 Chat | The block around the label and `div.shiki`, with Download, wrap and Copy | Recorded (finished-galamay); **unconfirmed live** |
+
+## Pacing
+
+Galamay holds its own messages (a result after a reply) so that two of them
+are never closer than a shortest time, per site. Your own messages and the
+instructions that go in front of your first message are never held. The
+extension's side panel shows the time for the site of the current tab, in
+seconds, and you can change it (0 to 60); a change you make is kept for that
+site and replaces the default.
+
+Each message waits that time and then a little more, up to a quarter of it,
+chosen at random for each send, so the messages do not come at a fixed
+rhythm. The time is a shortest one: the random part is only ever added.
+
+Defaults, set on 2026-12-15 after a live test, **first guesses to be tuned**
+once more live runs show where each site's limit is:
+
+| Site | Default | Why |
+| --- | --- | --- |
+| DeepSeek | 4 s | Answered "Messages too frequent" after about ten results sent seconds apart |
+| Kimi | 4 s | Showed a "too many people" dialog after about twenty |
+| T3 Chat | 4 s | Showed a bot check after about six |
+| Every other site | 2 s | Not seen to refuse |
+
+OpenRouter's free models have a stricter limit than its paid ones, but
+Galamay does not read which model a chat uses, so OpenRouter keeps the 2 s of
+the other sites.
 
 ## When the instructions cannot go in
 

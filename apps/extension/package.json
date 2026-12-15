@@ -12,6 +12,7 @@
     "test": "pnpm assets && vitest run",
     "build": "node scripts/build.ts --mode production",
     "build:dev": "node scripts/build.ts --mode development",
+    "build:firefox": "node scripts/build.ts --mode production --target firefox",
     "e2e": "node scripts/build.ts --mode development && playwright test",
     "mock-chat": "node test/mock-chat/server.ts"
   },

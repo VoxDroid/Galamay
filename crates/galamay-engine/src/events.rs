@@ -45,6 +45,11 @@ pub enum EngineEvent {
     /// A connected server changed: it connected, failed, or its tools
     /// changed. Read the new state with `Engine::mcp_servers`.
     ServersChanged {},
+    /// The chat tabs the extension reported, or the sites it listed,
+    /// changed: a tab opened, closed, changed state, title, mode or
+    /// visibility, or the session opened or closed. Read them with
+    /// `Engine::chats` and `Engine::sites`.
+    ChatsChanged {},
     /// The link server listens on this port.
     Listening {
         /// The port.

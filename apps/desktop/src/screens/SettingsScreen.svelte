@@ -13,7 +13,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import InstructionFiles from './InstructionFiles.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { CONTROL_WORDS, SAFETY_WORDS } from '../lib/text.ts';
+  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS } from '../lib/text.ts';
   import type { ProcessSettings } from '../lib/types.ts';
 
   let { app }: { app: AppState } = $props();
@@ -538,6 +538,19 @@
       <span>
         <span class="strong">{CONTROL_WORDS.sendLabel}</span>
         <span class="muted" data-testid="control-send-help">{CONTROL_WORDS.sendHelp}</span>
+      </span>
+    </label>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="control-mode-switch"
+        checked={control?.allow_mode_switch ?? true}
+        disabled={controlBusy || !control?.enabled || controlAsk !== null}
+        onchange={(e) => void toggle(e, (on) => app.setControlSettings({ allow_mode_switch: on }), () => app.control?.allow_mode_switch ?? true, (m) => (controlError = m))}
+      />
+      <span>
+        <span class="strong">{CONTROL_MODE_WORDS.label}</span>
+        <span class="muted" data-testid="control-mode-switch-help">{CONTROL_MODE_WORDS.help}</span>
       </span>
     </label>
   </fieldset>

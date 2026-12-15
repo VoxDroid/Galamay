@@ -46,6 +46,7 @@ export const mistralProvider: ProviderSpec = {
   matches: ['https://chat.mistral.ai/*'],
   origins: ['https://chat.mistral.ai'],
   paths: `^/work(?:/${UUID})?/?$`,
+  newChatUrl: 'https://chat.mistral.ai/work',
   chatIdPattern: `^/work/(${UUID})(?:[/?#]|$)`,
   // Unverified: the name these pages put after the conversation's title.
   titleNames: ['Le Chat', 'Mistral AI'],

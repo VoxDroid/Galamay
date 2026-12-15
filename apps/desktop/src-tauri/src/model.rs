@@ -236,6 +236,9 @@ pub struct ControlStatus {
     /// Whether a program may type a message into a chat. Never on while the
     /// server is off.
     pub allow_send: bool,
+    /// Whether an agent may switch a site's Chat and Task mode in a chat that
+    /// has messages. Meaningful only while the server runs.
+    pub allow_mode_switch: bool,
     /// Where the server is and its token; `None` while it is off.
     pub endpoint: Option<ControlEndpoint>,
 }

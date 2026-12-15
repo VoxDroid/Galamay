@@ -53,6 +53,18 @@ describe('the browser in client_info', () => {
     });
   });
 
+  it('Firefox by its user agent, with its major version and a platform in plain words', () => {
+    const ua = (os: string): string => `Mozilla/5.0 (${os}; rv:128.0) Gecko/20100101 Firefox/128.0`;
+    expect(clientInfo({ userAgent: ua('Windows NT 10.0; Win64; x64'), platform: 'Win32' })).toEqual({ browser: 'Firefox', browser_version: '128', platform: 'Windows' });
+    expect(clientInfo({ userAgent: ua('Macintosh; Intel Mac OS X 10.15'), platform: 'MacIntel' }).platform).toBe('macOS');
+    expect(clientInfo({ userAgent: ua('X11; Linux x86_64'), platform: 'Linux x86_64' }).platform).toBe('Linux');
+    expect(clientInfo({ userAgent: ua('X11; Linux x86_64') })).toEqual({ browser: 'Firefox', browser_version: '128' });
+  });
+
+  it('a Chromium browser with a Firefox word in its agent is not Firefox', () => {
+    expect(clientInfo({ userAgent: 'Mozilla/5.0 Firefox/128.0', userAgentData: { brands: [{ brand: 'Google Chrome', version: '132' }], platform: 'Windows' } }).browser).toBe('Chrome');
+  });
+
   it('leaves out a version or platform the browser does not give', () => {
     expect(clientInfo({})).toEqual({ browser: 'Chromium' });
   });

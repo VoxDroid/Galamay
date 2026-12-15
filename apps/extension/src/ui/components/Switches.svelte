@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { PACING_DEFAULT_MS } from '../../background/pacing.ts';
+  import { pacingDefaultMs, pacingFor } from '../../background/pacing.ts';
   // The block at the top of the side panel: how Galamay works in this
   // browser (every chat, only the chats the user chooses, or off), on or off
   // on the site of the tab shown, using it in the chat shown, and whether
@@ -43,7 +43,8 @@
     onpacing?: (ms: number, provider: string) => void;
   } = $props();
 
-  const pacingSecs = $derived(site === null ? 0 : (settings.pacing[site.id] ?? PACING_DEFAULT_MS) / 1000);
+  const pacingSecs = $derived(site === null ? 0 : pacingFor(site.id, settings.pacing[site.id]) / 1000);
+  const pacingDefaultSecs = $derived(site === null ? 0 : pacingDefaultMs(site.id) / 1000);
   function setPacing(raw: string, provider: string): void {
     const secs = Number(raw);
     if (raw.trim() === '' || !Number.isFinite(secs)) return;
@@ -118,7 +119,7 @@
             onchange={(e) => setPacing(e.currentTarget.value, site.id)}
           /> s</label
         >
-        <p class="sm muted">Chat sites can slow down or stop answers that arrive too quickly; your own messages are never held.</p>
+        <p class="sm muted" data-testid="pacing-note">Chat sites can slow down or stop answers that arrive too quickly; your own messages are never held. Without a change from you the time on {site.name} is {pacingDefaultSecs} s, and each message may wait up to a quarter longer, at random.</p>
       </div>
     {/if}
   {/if}

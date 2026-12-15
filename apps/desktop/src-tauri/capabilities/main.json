@@ -52,6 +52,8 @@
     "allow-set-safety-settings",
     "allow-set-control-settings",
     "allow-probe-chat",
+    "allow-sites-overview",
+    "allow-open-site",
     "allow-rename-pairing",
     "allow-todo-lists",
     "allow-resume-task",

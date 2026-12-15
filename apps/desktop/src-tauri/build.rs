@@ -50,6 +50,8 @@ fn main() {
         "set_safety_settings",
         "set_control_settings",
         "probe_chat",
+        "sites_overview",
+        "open_site",
         "rename_pairing",
         "todo_lists",
         "resume_task",

@@ -15,12 +15,25 @@ interface NavLike {
 
 const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s);
 
+/** Firefox has no `userAgentData`: its name and major version are in the user agent, its platform in the old `platform` word. */
+function firefoxInfo(nav: NavLike): ClientInfo | null {
+  if (nav.userAgentData !== undefined) return null;
+  const major = /Firefox\/(\d+)/.exec(nav.userAgent ?? '')?.[1];
+  if (major === undefined) return null;
+  const raw = nav.platform ?? '';
+  const platform = /^Win/i.test(raw) ? 'Windows' : /^Mac/i.test(raw) ? 'macOS' : /Linux|X11/i.test(raw) ? 'Linux' : cut(raw, CLIENT_PLATFORM_CHARS);
+  return { browser: 'Firefox', browser_version: cut(major, CLIENT_VERSION_CHARS), ...(platform !== '' ? { platform } : {}) };
+}
+
 /**
  * The browser by its brand where the browser names one (not the filler
  * brands, not "Chromium" when a real brand is there), Brave by its own
- * marker, otherwise "Chromium"; the major version; the platform.
+ * marker, Firefox by its user agent, otherwise "Chromium"; the major
+ * version; the platform.
  */
 export function clientInfo(nav: NavLike): ClientInfo {
+  const firefox = firefoxInfo(nav);
+  if (firefox !== null) return firefox;
   const brands = (nav.userAgentData?.brands ?? []).filter((b) => !/not.?a.?brand/i.test(b.brand));
   const named = brands.find((b) => b.brand !== 'Chromium') ?? brands.find((b) => b.brand === 'Chromium');
   const chromium = brands.find((b) => b.brand === 'Chromium') ?? named;

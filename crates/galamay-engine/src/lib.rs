@@ -64,8 +64,8 @@ pub use control::{
     SEND_WINDOW, SENDS_PER_HOUR,
 };
 pub use core::{
-    EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
-    PASTED_AS_ATTACHMENT, PendingApproval,
+    ChatView, EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
+    PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN,
 };
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
@@ -107,9 +107,9 @@ pub use galamay_node::{
 /// Re-exports of the wire types that appear in the API: approvals and their
 /// decisions, the approval mode, cards and task states.
 pub use galamay_protocol::wire::{
-    Activity, ActivityKind, ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardProgress,
-    CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect, EffectOp, FolderContents,
-    PathStyle, Remember, Risk, TabId, TaskState,
+    Activity, ActivityKind, ActivityWhy, AdapterState, ApprovalMode, Bytes32, CallPreview, Card,
+    CardDetail, CardProgress, CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect,
+    EffectOp, FolderContents, PathStyle, Remember, Risk, SiteEntry, SiteMode, TabId, TaskState,
 };
 
 // The node sizes every result body to the length at which section 5 cuts a
