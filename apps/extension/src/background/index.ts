@@ -7,7 +7,7 @@
  * in a top frame, panels only from the extension's own pages.
  */
 import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
-import { Pacer, pacingMs } from './pacing.ts';
+import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
 import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
 import {
@@ -897,7 +897,7 @@ function settleSend(key: string, ok: boolean, error?: string): void {
 }
 
 /** Holds Galamay's messages so each site gets the shortest time between them the user set. */
-const pacer = new Pacer((site) => pacingMs(state.settings.pacing[site]));
+const pacer = new Pacer((site) => pacingFor(site, state.settings.pacing[site]), Date.now, PACING_SPREAD);
 
 function onSendText(engineId: string, tab: number, task: string, seq: number, text: string, attachments: readonly Attachment[]): void {
   const gen = link.sessionGeneration;

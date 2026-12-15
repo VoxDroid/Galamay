@@ -666,6 +666,33 @@ a live page.
 | OpenRouter | `[class~="group/codeblock"]`, with its header | Recorded (finished-galamay); **unconfirmed live** |
 | T3 Chat | The block around the label and `div.shiki`, with Download, wrap and Copy | Recorded (finished-galamay); **unconfirmed live** |
 
+## Pacing
+
+Galamay holds its own messages (a result after a reply) so that two of them
+are never closer than a shortest time, per site. Your own messages and the
+instructions that go in front of your first message are never held. The
+extension's side panel shows the time for the site of the current tab, in
+seconds, and you can change it (0 to 60); a change you make is kept for that
+site and replaces the default.
+
+Each message waits that time and then a little more, up to a quarter of it,
+chosen at random for each send, so the messages do not come at a fixed
+rhythm. The time is a shortest one: the random part is only ever added.
+
+Defaults, set on 2026-12-15 after a live test, **first guesses to be tuned**
+once more live runs show where each site's limit is:
+
+| Site | Default | Why |
+| --- | --- | --- |
+| DeepSeek | 4 s | Answered "Messages too frequent" after about ten results sent seconds apart |
+| Kimi | 4 s | Showed a "too many people" dialog after about twenty |
+| T3 Chat | 4 s | Showed a bot check after about six |
+| Every other site | 2 s | Not seen to refuse |
+
+OpenRouter's free models have a stricter limit than its paid ones, but
+Galamay does not read which model a chat uses, so OpenRouter keeps the 2 s of
+the other sites.
+
 ## When the instructions cannot go in
 
 Galamay puts its instructions in front of the first message you send in a
