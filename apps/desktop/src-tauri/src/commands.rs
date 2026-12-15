@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, ControlSettings, JournalEntry, McpConfig, OutputPage,
-    PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, SafetySettings, ScopeRemoval,
-    ServerStatus, TodoList,
+    Access, ApprovalMode, AttachmentSettings, CommandRule, ControlSettings, JournalEntry,
+    McpConfig, OutputPage, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RuleDraft,
+    SafetySettings, ScopeRemoval, ServerStatus, TodoList,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use serde::Deserialize;
@@ -366,6 +366,11 @@ pub async fn stop_process(core: Core<'_>, id: String) -> Result<(), AppError> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn restart_process(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.restart_process(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn more_time(core: Core<'_>, id: String, secs: u64) -> Result<(), AppError> {
     core.more_time(&id, secs).await
 }
@@ -431,6 +436,33 @@ pub async fn set_safety_settings(
     settings: SafetySettings,
 ) -> Result<SafetySettings, AppError> {
     core.set_safety_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn command_rules(core: Core<'_>) -> Result<Vec<CommandRule>, AppError> {
+    core.command_rules().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn add_command_rule(core: Core<'_>, draft: RuleDraft) -> Result<CommandRule, AppError> {
+    core.add_command_rule(draft).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remove_command_rule(core: Core<'_>, id: String) -> Result<bool, AppError> {
+    core.remove_command_rule(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn allow_command_always(
+    core: Core<'_>,
+    task: String,
+    call_id: String,
+    preview: String,
+    any_args: bool,
+) -> Result<CommandRule, AppError> {
+    core.allow_command_always(&task, &call_id, &preview, any_args)
+        .await
 }
 
 #[tauri::command(rename_all = "snake_case")]

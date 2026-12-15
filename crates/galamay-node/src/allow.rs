@@ -1,0 +1,690 @@
+//! The Auto allow-list (section 6, "Auto allow-list"): rules the user sets
+//! in the desktop app that let one program, with chosen arguments, run in
+//! Auto mode without asking.
+//!
+//! A rule names a program and an argument pattern. This file holds the rule,
+//! the check that a rule is allowed to exist, the match against a planned
+//! command, and what the approval may offer to make from a command. It keeps
+//! nothing: the engine stores the rules, and only the user changes them.
+//!
+//! Two kinds of program name, chosen for safety against a program of the
+//! same name planted where the AI can write:
+//!
+//! - A *name* (`git`, `git.exe`, `npm.cmd`) matches only a command whose
+//!   program the AI gave as a bare name. Galamay looks a bare name up only in
+//!   the folders of `PATH` outside the granted read and write folders, never
+//!   in the working folder, so a `git.exe` the AI wrote into the working
+//!   folder is never what a name rule lets through. `git` stands for `git.exe`,
+//!   `git.com`, `git.cmd` and `git.bat`; `git.exe` for that file name only.
+//! - A *path* (`c:/tools/lint.exe`) matches only that exact file, however the
+//!   AI named it, and only when the file lies outside every read and write
+//!   grant, where the AI could replace it.
+//!
+//! A command classed dangerous never matches. Shells, interpreters and
+//! programs that run project code (`npm`, `cargo`, `make`, `python`, ...)
+//! can only have rules with exact arguments, and the approval never offers
+//! one for them.
+
+use serde::{Deserialize, Serialize};
+
+use galamay_protocol::wire::CommandClass;
+
+use crate::types::RunFacts;
+
+/// Most rules in the list.
+pub const MAX_RULES: usize = 200;
+/// Most arguments in a rule.
+pub const MAX_RULE_ARGS: usize = 100;
+/// Longest rule argument, in characters.
+pub const MAX_RULE_ARG_CHARS: usize = 1_024;
+/// Longest rule program, in characters.
+pub const MAX_RULE_PROGRAM_CHARS: usize = 1_024;
+
+/// Which arguments a rule lets through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleScope {
+    /// Exactly these arguments, in this order, and no others.
+    Exact,
+    /// These arguments first (whole arguments, not parts of one), then
+    /// anything.
+    Prefix,
+    /// Any arguments, chosen explicitly.
+    Any,
+}
+
+/// One rule of the Auto allow-list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRule {
+    /// The rule's id, such as `r3`; never used again after the rule is
+    /// removed.
+    pub id: String,
+    /// A program name or the full path of one (see the top of this file),
+    /// in lower case; a path has `/` between folders.
+    pub program: String,
+    /// Which arguments it lets through.
+    pub scope: RuleScope,
+    /// The arguments: all of them for `exact`, the first ones for `prefix`,
+    /// none for `any`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Seconds since 1970 when the user added it.
+    #[serde(default)]
+    pub added_at: i64,
+}
+
+/// A rule before the store gives it an id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleDraft {
+    /// A program name or full path.
+    pub program: String,
+    /// Which arguments it lets through.
+    pub scope: RuleScope,
+    /// The arguments.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// What the approval of a command may offer to remember.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Offers {
+    /// "Always allow this program with these arguments".
+    pub exact: bool,
+    /// "Always allow this program with any arguments".
+    pub any: bool,
+}
+
+/// A path as rules and facts keep it: no `\\?\` prefix, `/` between folders,
+/// lower case (file names on Windows are case-insensitive).
+pub fn normal_path(p: &str) -> String {
+    let p = p.strip_prefix(r"\\?\UNC\").map_or_else(
+        || p.strip_prefix(r"\\?\").unwrap_or(p).to_string(),
+        |rest| format!(r"\\{rest}"),
+    );
+    p.replace('\\', "/").to_lowercase()
+}
+
+const RUNNABLE: [&str; 4] = [".exe", ".com", ".cmd", ".bat"];
+
+fn is_drive_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
+}
+
+fn is_unc_path(p: &str) -> bool {
+    p.starts_with("//") && p.len() > 2 && !p.starts_with("///")
+}
+
+/// Whether a rule's program is a full path (otherwise it is a name).
+pub fn is_path(program: &str) -> bool {
+    program.contains('/')
+}
+
+/// Programs that run whatever text or code they are given or find: shells,
+/// interpreters, script hosts, and the tools that run a project's own
+/// scripts or build files. A rule for one of them lets through exactly the
+/// arguments it names and no others, and the approval never offers one.
+const RUNS_CODE: &[&str] = &[
+    "cmd",
+    "powershell",
+    "pwsh",
+    "powershell_ise",
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "ash",
+    "csh",
+    "tcsh",
+    "busybox",
+    "wsl",
+    "python",
+    "python2",
+    "python3",
+    "py",
+    "pythonw",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "java",
+    "javaw",
+    "rscript",
+    "julia",
+    "tclsh",
+    "groovy",
+    "kotlin",
+    "scala",
+    "wscript",
+    "cscript",
+    "mshta",
+    "rundll32",
+    "regsvr32",
+    "msbuild",
+    "msiexec",
+    "start",
+    "call",
+    "env",
+    "xargs",
+    "nohup",
+    "nice",
+    "timeout",
+    "exec",
+    "eval",
+    "find",
+    "npm",
+    "npx",
+    "pnpm",
+    "pnpx",
+    "yarn",
+    "bunx",
+    "corepack",
+    "cargo",
+    "make",
+    "nmake",
+    "gmake",
+    "cmake",
+    "ninja",
+    "gradle",
+    "gradlew",
+    "mvn",
+    "mvnw",
+    "ant",
+    "dotnet",
+    "go",
+    "rake",
+    "pip",
+    "pip3",
+    "pipx",
+    "uv",
+    "poetry",
+    "conda",
+    "mamba",
+    "pdm",
+    "hatch",
+    "tox",
+    "nox",
+    "pytest",
+    "just",
+    "task",
+    "docker",
+    "podman",
+    "kubectl",
+    "terraform",
+    "ssh",
+    "scp",
+    "sftp",
+    "gcc",
+    "g++",
+    "clang",
+    "cl",
+    "rustc",
+    "rustup",
+    "tsc",
+    "vite",
+    "webpack",
+    "xcopy",
+    "robocopy",
+];
+
+/// The file name of a program without its folder and runnable ending, in
+/// lower case.
+fn stem(name: &str) -> String {
+    let n = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_lowercase();
+    for ext in RUNNABLE {
+        if let Some(s) = n.strip_suffix(ext) {
+            return s.to_string();
+        }
+    }
+    n
+}
+
+/// Whether the program is one that runs code (see [`RUNS_CODE`]).
+pub fn runs_code(program: &str) -> bool {
+    let s = stem(program);
+    RUNS_CODE.contains(&s.as_str())
+}
+
+fn name_chars_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.chars().count() <= 64
+        && !n.starts_with('.')
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+}
+
+/// Checks a rule's program, scope and arguments, and gives the program as
+/// it is stored.
+pub fn check_draft(d: &RuleDraft) -> Result<String, String> {
+    let raw = d.program.trim();
+    if raw.is_empty() {
+        return Err("Write the program's name or its full path.".into());
+    }
+    if raw.chars().count() > MAX_RULE_PROGRAM_CHARS {
+        return Err("The program is too long.".into());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("The program holds a character that cannot be part of a name.".into());
+    }
+    let program = if raw.contains(['/', '\\']) {
+        let p = normal_path(raw);
+        if !(is_drive_path(&p) || is_unc_path(&p)) {
+            return Err("A path must be a full path, such as C:/Tools/lint.exe. To allow a program found through PATH, write only its name.".into());
+        }
+        if p.split('/').any(|c| c == ".." || c == ".") {
+            return Err("A path may not hold . or .. parts.".into());
+        }
+        if !RUNNABLE.iter().any(|e| p.ends_with(e)) {
+            return Err("A path must end in .exe, .com, .cmd or .bat.".into());
+        }
+        p
+    } else {
+        let n = raw.to_lowercase();
+        if !name_chars_ok(&n) {
+            return Err("A program name holds only letters, digits and . _ - + (at most 64). To allow a program by its folder, write its full path.".into());
+        }
+        n
+    };
+    if d.args.len() > MAX_RULE_ARGS {
+        return Err(format!("A rule holds at most {MAX_RULE_ARGS} arguments."));
+    }
+    if d.args
+        .iter()
+        .any(|a| a.chars().count() > MAX_RULE_ARG_CHARS || a.chars().any(|c| c == '\0'))
+    {
+        return Err("An argument is too long, or holds a character a command cannot take.".into());
+    }
+    match d.scope {
+        RuleScope::Exact => {}
+        RuleScope::Prefix if d.args.is_empty() => {
+            return Err("A rule for the start of the arguments needs at least one argument. To allow any arguments, choose that instead.".into());
+        }
+        RuleScope::Prefix => {}
+        RuleScope::Any if !d.args.is_empty() => {
+            return Err("A rule for any arguments holds none.".into());
+        }
+        RuleScope::Any => {}
+    }
+    if d.scope != RuleScope::Exact && runs_code(&program) {
+        return Err("This program runs code that the AI can write (a shell, an interpreter, or a tool that runs a project's own scripts), so a rule for it must name its exact arguments.".into());
+    }
+    Ok(program)
+}
+
+fn name_matches(rule: &str, file: &str) -> bool {
+    if RUNNABLE.iter().any(|e| rule.ends_with(e)) {
+        return rule == file;
+    }
+    RUNNABLE
+        .iter()
+        .any(|e| file.strip_suffix(e).is_some_and(|s| s == rule))
+}
+
+impl CommandRule {
+    /// Whether this rule lets a planned command run in Auto mode: the
+    /// program matches as the top of this file says, the arguments match,
+    /// and the command is not classed dangerous.
+    pub fn matches(&self, f: &RunFacts) -> bool {
+        if f.class == CommandClass::Dangerous || f.writable {
+            return false;
+        }
+        let program_ok = if is_path(&self.program) {
+            f.path == self.program
+        } else {
+            f.by_name && name_matches(&self.program, &f.name)
+        };
+        if !program_ok {
+            return false;
+        }
+        match self.scope {
+            RuleScope::Any => true,
+            RuleScope::Exact => f.args == self.args,
+            RuleScope::Prefix => {
+                !self.args.is_empty()
+                    && f.args.len() >= self.args.len()
+                    && f.args[..self.args.len()] == self.args[..]
+            }
+        }
+    }
+
+    /// The rule in plain words, for the settings list and the journal.
+    pub fn describe(&self) -> String {
+        describe(&self.program, self.scope, &self.args)
+    }
+}
+
+/// A rule in plain words.
+pub fn describe(program: &str, scope: RuleScope, args: &[String]) -> String {
+    let shown: Vec<String> = args.iter().map(|a| quote_arg(a)).collect();
+    let joined = shown.join(" ");
+    match scope {
+        RuleScope::Any => format!("{program} with any arguments"),
+        RuleScope::Exact if args.is_empty() => format!("{program} with no arguments"),
+        RuleScope::Exact => format!("{program} {joined}"),
+        RuleScope::Prefix => format!("{program} {joined} and anything after"),
+    }
+}
+
+fn quote_arg(a: &str) -> String {
+    if a.is_empty() || a.contains(char::is_whitespace) || a.contains('"') {
+        format!("\"{}\"", a.replace('"', "\\\""))
+    } else {
+        a.to_string()
+    }
+}
+
+/// What the approval of this command may offer to remember. Never for a
+/// dangerous command, for a program inside a read and write grant, or for a
+/// program that runs code; "any arguments" only where a rule for it may
+/// exist.
+pub fn offers(f: &RunFacts) -> Offers {
+    let ok = f.class != CommandClass::Dangerous
+        && !f.writable
+        && !runs_code(&f.name)
+        && f.args.len() <= MAX_RULE_ARGS
+        && f.args
+            .iter()
+            .all(|a| a.chars().count() <= MAX_RULE_ARG_CHARS)
+        && !f.name.is_empty();
+    Offers { exact: ok, any: ok }
+}
+
+/// The rule `scope` makes of a planned command: the program as the AI named
+/// it (a name for a bare name, otherwise its resolved path) and its
+/// arguments. Refused where [`offers`] offers nothing.
+pub fn draft_from(f: &RunFacts, scope: RuleScope) -> Result<RuleDraft, String> {
+    if f.class == CommandClass::Dangerous {
+        return Err("A dangerous command always asks, so no rule can allow it.".into());
+    }
+    if f.writable {
+        return Err("The program is inside a folder you gave the AI to change, so the AI could replace it. No rule can allow it.".into());
+    }
+    if runs_code(&f.name) {
+        return Err("This program runs code that the AI can write, so no rule is offered for it. A rule for it with exact arguments can be added in Safety settings.".into());
+    }
+    let o = offers(f);
+    if !o.exact {
+        return Err("No rule can be made from this command.".into());
+    }
+    let (program, args) = match scope {
+        RuleScope::Exact => (program_of(f), f.args.clone()),
+        RuleScope::Any => (program_of(f), Vec::new()),
+        RuleScope::Prefix => {
+            return Err("Only exact arguments or any arguments can be chosen here.".into());
+        }
+    };
+    Ok(RuleDraft {
+        program,
+        scope,
+        args,
+    })
+}
+
+fn program_of(f: &RunFacts) -> String {
+    if f.by_name {
+        f.name.clone()
+    } else {
+        f.path.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(name: &str, by_name: bool, args: &[&str]) -> RunFacts {
+        RunFacts {
+            class: CommandClass::Caution,
+            by_name,
+            name: name.to_string(),
+            path: format!("c:/tools/{name}"),
+            writable: false,
+            args: args.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    fn rule(program: &str, scope: RuleScope, args: &[&str]) -> CommandRule {
+        CommandRule {
+            id: "r1".into(),
+            program: program.into(),
+            scope,
+            args: args.iter().map(|s| (*s).to_string()).collect(),
+            added_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_name_rule_matches_the_resolved_file_in_any_letter_case_with_or_without_the_ending() {
+        let f = facts("lint.exe", true, &["--fix"]);
+        for r in ["lint", "lint.exe"] {
+            assert!(rule(r, RuleScope::Exact, &["--fix"]).matches(&f), "{r}");
+        }
+        assert!(!rule("lint.cmd", RuleScope::Any, &[]).matches(&f));
+        assert!(!rule("lin", RuleScope::Any, &[]).matches(&f));
+        assert!(!rule("lint2", RuleScope::Any, &[]).matches(&f));
+        assert!(!rule("other", RuleScope::Any, &[]).matches(&f));
+        let c = facts("npm.cmd", true, &[]);
+        assert!(rule("npm", RuleScope::Any, &[]).matches(&c));
+        assert!(rule("npm.cmd", RuleScope::Any, &[]).matches(&c));
+        assert!(!rule("npm.exe", RuleScope::Any, &[]).matches(&c));
+    }
+
+    #[test]
+    fn a_name_rule_never_matches_a_program_the_ai_gave_by_a_path() {
+        // The same file name, but the AI wrote `./lint.exe` or a full path:
+        // it can be a file the AI wrote into the working folder.
+        let f = facts("lint.exe", false, &["--fix"]);
+        assert!(!rule("lint", RuleScope::Any, &[]).matches(&f));
+        assert!(!rule("lint.exe", RuleScope::Exact, &["--fix"]).matches(&f));
+    }
+
+    #[test]
+    fn a_path_rule_matches_that_file_only_and_never_one_the_ai_can_write() {
+        let mut f = facts("lint.exe", false, &[]);
+        f.path = "c:/tools/lint.exe".into();
+        assert!(rule("c:/tools/lint.exe", RuleScope::Any, &[]).matches(&f));
+        // Also when the AI named it by a bare name that resolved there.
+        f.by_name = true;
+        assert!(rule("c:/tools/lint.exe", RuleScope::Any, &[]).matches(&f));
+        f.path = "c:/other/lint.exe".into();
+        assert!(!rule("c:/tools/lint.exe", RuleScope::Any, &[]).matches(&f));
+        f.path = "c:/tools/lint.exe".into();
+        f.writable = true;
+        assert!(!rule("c:/tools/lint.exe", RuleScope::Any, &[]).matches(&f));
+        assert!(!rule("lint", RuleScope::Any, &[]).matches(&f));
+    }
+
+    #[test]
+    fn arguments_match_whole_arguments_in_order() {
+        let f = facts("git.exe", true, &["status", "--short"]);
+        assert!(rule("git", RuleScope::Exact, &["status", "--short"]).matches(&f));
+        assert!(!rule("git", RuleScope::Exact, &["status"]).matches(&f));
+        assert!(!rule("git", RuleScope::Exact, &["status", "--short", "x"]).matches(&f));
+        assert!(!rule("git", RuleScope::Exact, &["--short", "status"]).matches(&f));
+        assert!(!rule("git", RuleScope::Exact, &["STATUS", "--short"]).matches(&f));
+        assert!(rule("git", RuleScope::Prefix, &["status"]).matches(&f));
+        assert!(rule("git", RuleScope::Prefix, &["status", "--short"]).matches(&f));
+        assert!(!rule("git", RuleScope::Prefix, &["stat"]).matches(&f));
+        assert!(!rule("git", RuleScope::Prefix, &["status", "--short", "x"]).matches(&f));
+        assert!(!rule("git", RuleScope::Prefix, &[]).matches(&f));
+        assert!(rule("git", RuleScope::Any, &[]).matches(&f));
+        assert!(rule("git", RuleScope::Exact, &[]).matches(&facts("git.exe", true, &[])));
+        assert!(!rule("git", RuleScope::Exact, &[]).matches(&f));
+    }
+
+    #[test]
+    fn a_dangerous_command_is_never_allowed_by_any_rule() {
+        let mut f = facts("git.exe", true, &["push", "--force"]);
+        f.class = CommandClass::Dangerous;
+        for scope in [RuleScope::Exact, RuleScope::Prefix, RuleScope::Any] {
+            let args: &[&str] = if scope == RuleScope::Any {
+                &[]
+            } else {
+                &["push", "--force"]
+            };
+            assert!(!rule("git", scope, args).matches(&f));
+        }
+        assert_eq!(offers(&f), Offers::default());
+        assert!(draft_from(&f, RuleScope::Exact).is_err());
+        assert!(draft_from(&f, RuleScope::Any).is_err());
+    }
+
+    #[test]
+    fn rules_are_checked_when_made() {
+        let d = |program: &str, scope, args: &[&str]| RuleDraft {
+            program: program.into(),
+            scope,
+            args: args.iter().map(|s| (*s).to_string()).collect(),
+        };
+        assert_eq!(
+            check_draft(&d("Git.EXE", RuleScope::Any, &[])).unwrap(),
+            "git.exe"
+        );
+        assert_eq!(
+            check_draft(&d(r"C:\Tools\Lint.exe", RuleScope::Exact, &["a"])).unwrap(),
+            "c:/tools/lint.exe"
+        );
+        assert_eq!(
+            check_draft(&d(r"\\?\C:\Tools\Lint.exe", RuleScope::Exact, &[])).unwrap(),
+            "c:/tools/lint.exe"
+        );
+        for bad in [
+            d("", RuleScope::Any, &[]),
+            d("   ", RuleScope::Any, &[]),
+            d("a b", RuleScope::Any, &[]),
+            d("git;", RuleScope::Any, &[]),
+            d(".hidden", RuleScope::Any, &[]),
+            d("tools/lint.exe", RuleScope::Any, &[]),
+            d("./lint.exe", RuleScope::Any, &[]),
+            d("c:/tools/../lint.exe", RuleScope::Any, &[]),
+            d("c:/tools/lint", RuleScope::Any, &[]),
+            d("c:/tools/lint.ps1", RuleScope::Any, &[]),
+            d("git", RuleScope::Prefix, &[]),
+            d("git", RuleScope::Any, &["x"]),
+            d("git", RuleScope::Exact, &["a\0b"]),
+        ] {
+            assert!(check_draft(&bad).is_err(), "{bad:?}");
+        }
+        let many: Vec<String> = (0..=MAX_RULE_ARGS).map(|i| i.to_string()).collect();
+        let too_many = RuleDraft {
+            program: "git".into(),
+            scope: RuleScope::Exact,
+            args: many,
+        };
+        assert!(check_draft(&too_many).is_err());
+    }
+
+    #[test]
+    fn a_program_that_runs_code_has_only_exact_rules_and_is_never_offered() {
+        for name in [
+            "powershell",
+            "cmd.exe",
+            "python",
+            "node.exe",
+            "npm.cmd",
+            "cargo",
+            "bash",
+            "make",
+            "c:/x/pwsh.exe",
+        ] {
+            let prefix = RuleDraft {
+                program: name.into(),
+                scope: RuleScope::Prefix,
+                args: vec!["x".into()],
+            };
+            let any = RuleDraft {
+                program: name.into(),
+                scope: RuleScope::Any,
+                args: Vec::new(),
+            };
+            let exact = RuleDraft {
+                program: name.into(),
+                scope: RuleScope::Exact,
+                args: vec!["run".into()],
+            };
+            assert!(check_draft(&prefix).is_err(), "{name}");
+            assert!(check_draft(&any).is_err(), "{name}");
+            assert!(check_draft(&exact).is_ok(), "{name}");
+        }
+        let mut f = facts("npm.cmd", true, &["test"]);
+        assert_eq!(offers(&f), Offers::default());
+        assert!(draft_from(&f, RuleScope::Exact).is_err());
+        f.name = "lint.exe".into();
+        assert_eq!(
+            offers(&f),
+            Offers {
+                exact: true,
+                any: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_rule_is_offered_from_a_command_by_its_name_or_its_path() {
+        let f = facts("lint.exe", true, &["--fix", "src"]);
+        let d = draft_from(&f, RuleScope::Exact).unwrap();
+        assert_eq!(d.program, "lint.exe");
+        assert_eq!(d.args, ["--fix", "src"]);
+        let d = draft_from(&f, RuleScope::Any).unwrap();
+        assert_eq!((d.program.as_str(), d.args.len()), ("lint.exe", 0));
+        let by_path = facts("lint.exe", false, &[]);
+        let d = draft_from(&by_path, RuleScope::Exact).unwrap();
+        assert_eq!(d.program, "c:/tools/lint.exe");
+        let mut w = facts("lint.exe", false, &[]);
+        w.writable = true;
+        assert_eq!(offers(&w), Offers::default());
+        assert!(draft_from(&w, RuleScope::Exact).is_err());
+        // A rule made from a command matches the command it was made from.
+        for scope in [RuleScope::Exact, RuleScope::Any] {
+            let d = draft_from(&f, scope).unwrap();
+            let program = check_draft(&d).unwrap();
+            let r = CommandRule {
+                id: "r1".into(),
+                program,
+                scope: d.scope,
+                args: d.args,
+                added_at: 0,
+            };
+            assert!(r.matches(&f));
+        }
+    }
+
+    #[test]
+    fn a_rule_is_described_in_plain_words() {
+        assert_eq!(
+            rule("git.exe", RuleScope::Exact, &["status", "-m", "two words"]).describe(),
+            "git.exe status -m \"two words\""
+        );
+        assert_eq!(
+            rule("git.exe", RuleScope::Prefix, &["log"]).describe(),
+            "git.exe log and anything after"
+        );
+        assert_eq!(
+            rule("git", RuleScope::Any, &[]).describe(),
+            "git with any arguments"
+        );
+        assert_eq!(
+            rule("git", RuleScope::Exact, &[]).describe(),
+            "git with no arguments"
+        );
+    }
+
+    #[test]
+    fn paths_are_normalised_the_same_way() {
+        assert_eq!(
+            normal_path(r"\\?\C:\Program Files\Git\cmd\git.exe"),
+            "c:/program files/git/cmd/git.exe"
+        );
+        assert_eq!(normal_path(r"\\?\UNC\srv\share\x.exe"), "//srv/share/x.exe");
+    }
+}

@@ -210,6 +210,8 @@ pub struct Snapshot {
     pub attachment_settings: Option<galamay_engine::AttachmentSettings>,
     /// The safety settings, while the engine runs.
     pub safety_settings: Option<SafetySettings>,
+    /// The rules of the Auto allow-list, while the engine runs.
+    pub command_rules: Vec<galamay_engine::CommandRule>,
     /// The control server: whether it is on, whether it may send messages
     /// into chats, and where it is with its token while it runs.
     pub control: Option<ControlStatus>,
@@ -244,6 +246,9 @@ pub struct ControlStatus {
     /// Whether a program may type a message into a chat. Never on while the
     /// server is off.
     pub allow_send: bool,
+    /// Whether an agent may switch a site's Chat and Task mode in a chat that
+    /// has messages. Meaningful only while the server runs.
+    pub allow_mode_switch: bool,
     /// Where the server is and its token; `None` while it is off.
     pub endpoint: Option<ControlEndpoint>,
 }

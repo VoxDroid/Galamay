@@ -55,6 +55,38 @@ async fn wrong_origin_is_refused() {
     env.stop().await;
 }
 
+/// A Firefox extension's origin (`moz-extension://` and the install's UUID)
+/// pairs and gets sessions like a Chrome one; once paired with it, no other
+/// origin does, whichever browser it is from.
+#[tokio::test]
+async fn a_firefox_extension_pairs_and_is_then_the_only_origin() {
+    const FIREFOX: &str = "moz-extension://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90";
+    const OTHER_FIREFOX: &str = "moz-extension://0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    let env = Env::new().await;
+    let port = env.port();
+    let code = env.engine().start_pairing().unwrap().code;
+    let mut c = Client::connect(port, Some(FIREFOX)).await.unwrap();
+    let token = c.pair(port, &code).await.unwrap();
+    assert_eq!(
+        env.engine()
+            .status()
+            .await
+            .unwrap()
+            .paired_origin
+            .as_deref(),
+        Some(FIREFOX)
+    );
+    let mut s = Client::connect(port, Some(FIREFOX)).await.unwrap();
+    s.hello(port, &token).await.unwrap();
+    let host = format!("127.0.0.1:{port}");
+    for other in [ORIGIN, OTHER_ORIGIN, OTHER_FIREFOX] {
+        assert!(forbidden(
+            &raw_http(port, &upgrade_request("/link", &host, Some(other))).await
+        ));
+    }
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn missing_origin_is_refused() {
     let mut env = Env::new().await;
@@ -1715,8 +1747,8 @@ async fn every_wire_fixture_passes_the_server_decode_path() {
         }
         assert!(c.closed.is_none(), "{t} closed the connection");
     }
-    assert_eq!(seen, 27);
-    assert_eq!(engine_side, 35);
+    assert_eq!(seen, 32);
+    assert_eq!(engine_side, 39);
     still_serves(&mut env).await;
     env.stop().await;
 }

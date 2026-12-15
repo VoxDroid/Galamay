@@ -50,8 +50,11 @@ use crate::shared::{
 /// The only path the link serves (section 2).
 pub const LINK_PATH: &str = "/link";
 
-/// The `Origin` prefix of browser extensions (section 2).
+/// The `Origin` prefix of Chrome and Edge extensions (section 2).
 pub const EXTENSION_ORIGIN_PREFIX: &str = "chrome-extension://";
+
+/// The `Origin` prefix of Firefox extensions (section 2).
+pub const FIREFOX_ORIGIN_PREFIX: &str = "moz-extension://";
 
 /// Largest HTTP upgrade request head, in bytes.
 const MAX_HEAD_BYTES: usize = 8 * 1024;
@@ -61,17 +64,29 @@ const MAX_HEADERS: usize = 32;
 const FORBIDDEN: &[u8] =
     b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-/// Whether `origin` is a browser extension's origin: the
-/// `chrome-extension://` prefix of section 2 followed by an extension id of
-/// 1 to 64 ASCII letters and digits. Chrome and Edge ids are 32 letters;
-/// anything with a path, a port or other characters is not an origin the
-/// browser would send for an extension.
+/// Whether `origin` is a browser extension's origin (section 2): either the
+/// `chrome-extension://` prefix followed by an extension id of 1 to 64 ASCII
+/// letters and digits (Chrome and Edge ids are 32 letters), or the
+/// `moz-extension://` prefix followed by the internal id Firefox makes for
+/// each install, a UUID of lower-case hexadecimal digits in groups of
+/// 8-4-4-4-12. Anything with a path, a port or other characters is not an
+/// origin the browser would send for an extension.
 pub(crate) fn origin_is_extension(origin: &str) -> bool {
+    if let Some(id) = origin.strip_prefix(EXTENSION_ORIGIN_PREFIX) {
+        return (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    }
     origin
-        .strip_prefix(EXTENSION_ORIGIN_PREFIX)
-        .is_some_and(|id| {
-            (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
-        })
+        .strip_prefix(FIREFOX_ORIGIN_PREFIX)
+        .is_some_and(is_firefox_uuid)
+}
+
+fn is_firefox_uuid(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// Why an upgrade request was refused.
@@ -1245,6 +1260,15 @@ mod tests {
             "chrome-extension://abc/def",
             "chrome-extension://abc:1",
             "moz-extension://abc",
+            "moz-extension://",
+            "moz-extension://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90/",
+            "moz-extension://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90:1",
+            "moz-extension://6F1B6F2C-0D3A-4F6E-9A55-3C1D2E4B7A90",
+            "moz-extension://{6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90}",
+            "moz-extension://6f1b6f2c0d3a4f6e9a553c1d2e4b7a90",
+            "moz-extension://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a9g",
+            "moz-extension://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90-1",
+            "MOZ-EXTENSION://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90",
             "CHROME-EXTENSION://abc",
         ] {
             assert_eq!(
@@ -1268,6 +1292,35 @@ mod tests {
             "Origin: chrome-extension://other\r\n",
         );
         assert_eq!(check_upgrade(&twice, 47615, None), Err(Refusal::Origin));
+    }
+
+    #[test]
+    fn a_firefox_extension_origin_is_accepted_and_pairs_to_itself() {
+        let firefox = "moz-extension://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90";
+        let ok = check_upgrade(
+            &request("/link", "127.0.0.1:47615", Some(firefox), ""),
+            47615,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ok.origin, firefox);
+        // Once paired with it, the Chrome origin is refused, and the other way round.
+        assert_eq!(
+            check_upgrade(
+                &request("/link", "127.0.0.1:47615", Some(ORIGIN), ""),
+                47615,
+                Some(firefox)
+            ),
+            Err(Refusal::NotPairedOrigin)
+        );
+        assert_eq!(
+            check_upgrade(
+                &request("/link", "127.0.0.1:47615", Some(firefox), ""),
+                47615,
+                Some(ORIGIN)
+            ),
+            Err(Refusal::NotPairedOrigin)
+        );
     }
 
     #[test]

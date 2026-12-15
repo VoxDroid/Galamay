@@ -377,6 +377,7 @@ mod tests {
             content: None,
             command: None,
             external: None,
+            run: None,
         }
     }
 

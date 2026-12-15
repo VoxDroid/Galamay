@@ -1,0 +1,1 @@
+{ "v": 3, "type": "sites", "id": "x33", "sites": [ { "id": "chatgpt", "name": "ChatGPT", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com/" }, { "id": "gemini", "name": "Gemini", "origins": ["https://gemini.google.com"], "new_chat_url": "https://gemini.google.com/app" } ] }

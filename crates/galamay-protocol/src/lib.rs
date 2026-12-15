@@ -18,6 +18,7 @@
 
 pub mod access;
 pub mod auth;
+pub mod help;
 pub mod parse;
 pub mod text;
 pub mod tools;

@@ -51,6 +51,7 @@ export const t3ChatProvider: ProviderSpec = {
   matches: ['https://t3.chat/*'],
   origins: ['https://t3.chat'],
   paths: '^/(?:chat/[^/]+/?)?$',
+  newChatUrl: 'https://t3.chat/',
   chatIdPattern: `^/chat/(${UUID})(?:[/?#]|$)`,
   composer: {
     selector: `${FORM} textarea#chat-input`,

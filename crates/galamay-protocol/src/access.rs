@@ -69,11 +69,14 @@ impl AccessLevel {
 /// - `ReadOnly`: changes nothing on the computer. `todo.write` only
 ///   replaces the AI's own task list, which Galamay keeps; `plan.enter` and
 ///   `plan.submit` only ask for plan mode and show a plan; `proc.read` and
-///   `proc.list` read what a process already wrote.
+///   `proc.list` read what a process already wrote; `proc.ports` only lists
+///   ports (with `stop` the call needs what `proc.stop` needs, see
+///   [`required_level_for`]); `galamay.help` shows text.
 /// - `ReadWrite`: changes files inside the granted folders (`git.commit`
 ///   and `notes.write` too), or stops a process Galamay started, which can
 ///   start nothing.
-/// - `Full`: runs a program, or can run code through a connected server.
+/// - `Full`: runs a program (`proc.run`, and `proc.restart`, which starts
+///   the same program again), or can run code through a connected server.
 ///
 /// A tool of a connected server (`mcp.<server>.<tool>`) is `Full` whatever
 /// the server says about it, and so is a name that is no tool.
@@ -109,6 +112,9 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("proc.read", AccessLevel::ReadOnly),
     ("proc.stop", AccessLevel::ReadWrite),
     ("proc.list", AccessLevel::ReadOnly),
+    ("proc.restart", AccessLevel::Full),
+    ("proc.ports", AccessLevel::ReadOnly),
+    ("galamay.help", AccessLevel::ReadOnly),
     ("tools.list", AccessLevel::ReadOnly),
     ("plan.enter", AccessLevel::ReadOnly),
     ("plan.submit", AccessLevel::ReadOnly),
@@ -126,15 +132,29 @@ pub fn required_level(tool: &str) -> AccessLevel {
         .map_or(AccessLevel::Full, |(_, level)| *level)
 }
 
-/// Whether `tool` may run in a chat whose ceiling is `ceiling`.
-pub fn allows(ceiling: AccessLevel, tool: &str) -> bool {
-    required_level(tool) <= ceiling
+/// The lowest level at which this call may run. It is the class of the
+/// tool, except that `proc.ports` with a `stop` argument stops a process and
+/// then needs what `proc.stop` needs; listing the ports only reads. Any
+/// `stop` that is present and not null counts, so a malformed one is never
+/// cheaper than a real one.
+pub fn required_level_for(tool: &str, args: &serde_json::Value) -> AccessLevel {
+    let base = required_level(tool);
+    if tool == "proc.ports" && args.get("stop").is_some_and(|v| !v.is_null()) {
+        return base.max(required_level("proc.stop"));
+    }
+    base
+}
+
+/// Whether the call of `tool` with `args` may run in a chat whose ceiling is
+/// `ceiling`.
+pub fn allows(ceiling: AccessLevel, tool: &str, args: &serde_json::Value) -> bool {
+    required_level_for(tool, args) <= ceiling
 }
 
 /// Whether `tool` is a read: changes nothing, so it runs in plan mode and in
 /// a read only chat.
-pub fn is_read_class(tool: &str) -> bool {
-    required_level(tool) == AccessLevel::ReadOnly
+pub fn is_read_class(tool: &str, args: &serde_json::Value) -> bool {
+    required_level_for(tool, args) == AccessLevel::ReadOnly
 }
 
 /// What the AI is told when a call is refused because of the chat's access
@@ -240,11 +260,62 @@ mod tests {
         }
         assert_eq!(required_level("proc.run"), AccessLevel::Full);
         assert_eq!(required_level("fs.write"), AccessLevel::ReadWrite);
-        assert!(allows(AccessLevel::ReadWrite, "fs.write"));
-        assert!(!allows(AccessLevel::ReadWrite, "proc.run"));
-        assert!(!allows(AccessLevel::ReadOnly, "fs.write"));
-        assert!(allows(AccessLevel::ReadOnly, "fs.read"));
-        assert!(allows(AccessLevel::Full, "proc.run"));
+        let none = serde_json::Value::Null;
+        assert!(allows(AccessLevel::ReadWrite, "fs.write", &none));
+        assert!(!allows(AccessLevel::ReadWrite, "proc.run", &none));
+        assert!(!allows(AccessLevel::ReadOnly, "fs.write", &none));
+        assert!(allows(AccessLevel::ReadOnly, "fs.read", &none));
+        assert!(allows(AccessLevel::Full, "proc.run", &none));
+    }
+
+    #[test]
+    fn restarting_a_process_runs_a_program_so_it_needs_the_full_level() {
+        let none = serde_json::Value::Null;
+        assert_eq!(required_level("proc.restart"), AccessLevel::Full);
+        assert_eq!(required_level("proc.restart"), required_level("proc.run"));
+        assert!(!allows(
+            AccessLevel::ReadWrite,
+            "proc.restart",
+            &serde_json::json!({"id": "p1"})
+        ));
+        assert!(allows(AccessLevel::Full, "proc.restart", &none));
+    }
+
+    #[test]
+    fn the_help_page_reads_and_listing_ports_reads_but_stopping_one_needs_what_stopping_a_process_needs()
+     {
+        use serde_json::json;
+        assert_eq!(required_level("galamay.help"), AccessLevel::ReadOnly);
+        assert!(is_read_class("galamay.help", &json!({"topic": "format"})));
+        // Listing only reads.
+        for args in [json!({}), serde_json::Value::Null, json!({"stop": null})] {
+            assert!(allows(AccessLevel::ReadOnly, "proc.ports", &args), "{args}");
+            assert!(is_read_class("proc.ports", &args), "{args}");
+        }
+        // Stopping needs at least the level of proc.stop, whatever the
+        // value is: a malformed one is never cheaper than a real one.
+        for args in [
+            json!({"stop": 3000}),
+            json!({"stop": "3000"}),
+            json!({"stop": 0}),
+            json!({"stop": false}),
+            json!({"stop": {}}),
+        ] {
+            assert!(
+                !allows(AccessLevel::ReadOnly, "proc.ports", &args),
+                "{args}"
+            );
+            assert!(!is_read_class("proc.ports", &args), "{args}");
+            assert!(
+                allows(AccessLevel::ReadWrite, "proc.ports", &args),
+                "{args}"
+            );
+            assert_eq!(
+                required_level_for("proc.ports", &args),
+                required_level("proc.stop")
+            );
+        }
+        assert!(AccessLevel::ReadWrite >= required_level("proc.stop"));
     }
 
     #[test]
@@ -259,7 +330,10 @@ mod tests {
             "fs.read ",
         ] {
             assert_eq!(required_level(tool), AccessLevel::Full, "{tool:?}");
-            assert!(!allows(AccessLevel::ReadWrite, tool), "{tool:?}");
+            assert!(
+                !allows(AccessLevel::ReadWrite, tool, &serde_json::Value::Null),
+                "{tool:?}"
+            );
         }
     }
 

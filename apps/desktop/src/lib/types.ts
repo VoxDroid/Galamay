@@ -176,11 +176,45 @@ export interface ControlEndpoint {
 export interface ControlSettings {
   enabled: boolean;
   allow_send: boolean;
+  /** "Let agents switch Gemini between Chat and Task": on by default. A change of the site's page, never of a Galamay permission. */
+  allow_mode_switch: boolean;
 }
 
 /** The control server's settings with, while it runs, where it is. */
 export interface ControlStatus extends ControlSettings {
   endpoint: ControlEndpoint | null;
+}
+
+/** The state a chat page reports (protocol section 3, `chat_ready`). */
+export type PageState = 'ready' | 'busy' | 'signed_out' | 'message_cap' | 'captcha' | 'needs_user' | 'error';
+
+/** The mode of a site that has two (Gemini: Chat and Task). */
+export type SiteMode = 'chat' | 'task';
+
+/** A site the extension supports. The address is not here: the window asks for a site by its id. */
+export interface SiteView {
+  id: string;
+  name: string;
+}
+
+/** A chat tab the extension reported (galamay-engine ChatView). No message text is in it. */
+export interface ChatView {
+  tab: number;
+  chat: ChatLabel;
+  state: PageState;
+  /** The tab is reported on the extension's session now. */
+  present: boolean;
+  /** The tab is in the background. */
+  hidden: boolean;
+  mode?: SiteMode;
+  task_live: boolean;
+}
+
+/** What the Sites screen shows: the sites the extension listed, the chat tabs, and the newest site check of each tab. */
+export interface SitesView {
+  sites: SiteView[];
+  chats: ChatView[];
+  probes: ProbeReport[];
 }
 
 /** What a site check looked for on a chat page. */
@@ -236,9 +270,27 @@ export interface CommandPreview {
   at_limit: 'background' | 'stop';
   /** When a background command is stopped at the latest, in seconds after its start. */
   limit_secs?: number;
+  /** How risky the command is, by its program and arguments. */
+  class?: CommandClass;
+  /** What made it that class, in a few plain words. */
+  class_why?: string;
 }
 
+/** How risky a command is (galamay-protocol CommandClass). */
+export type CommandClass = 'safe' | 'caution' | 'dangerous';
+
 /** One of the AI's processes (galamay-engine ProcessInfo). */
+/** A TCP port a process listens on. */
+export interface ListenPort {
+  port: number;
+  /** The address it listens on, such as 127.0.0.1. */
+  address: string;
+  /** The Windows process id of the program that listens. */
+  pid: number;
+  /** That program's file name. */
+  name: string;
+}
+
 export interface ProcessInfo {
   /** `p3`; empty for a process of an earlier run of Galamay. */
   id: string;
@@ -270,6 +322,12 @@ export interface ProcessInfo {
   log: string | null;
   log_problem: string | null;
   pid: number | null;
+  /** The TCP ports it, or what it started, listens on; set when the processes are listed. */
+  ports?: ListenPort[];
+  /** How many times it was restarted. */
+  restarts?: number;
+  /** Whether it can be restarted: it runs, or ran, in the background. */
+  can_restart?: boolean;
   detached: boolean;
   earlier: boolean;
 }
@@ -311,6 +369,8 @@ export interface PendingApproval {
   task: string;
   tab: number;
   calls: CallPreview[];
+  /** For each of `calls`, what the approval may offer to remember in the Auto allow-list. */
+  offers?: RuleOffers[];
   /** The chat it came from. */
   chat?: ChatLabel | null;
   /** What tools may run in that chat now; a call above it is refused whatever is decided. */
@@ -441,6 +501,8 @@ export interface Activity {
   kind: ActivityKind;
   /** In plain words, such as "Running call 2 of 3: Render the scene"; a paused text says why and what to do. */
   text: string;
+  /** Why it waits, besides its kind: `tab_hidden` is a chat whose tab is in the background. A reason this version does not know is ignored. */
+  why?: 'tab_hidden' | (string & {});
 }
 
 export type CardStatus = 'waiting' | 'needs_approval' | 'running' | 'done' | 'failed' | 'blocked' | 'denied' | 'skipped' | 'undone';
@@ -480,7 +542,35 @@ export type AllowedBy =
   | { by: 'user' }
   | { by: 'user_for_task' }
   | { by: 'remembered' }
-  | { by: 'mode'; mode: string };
+  | { by: 'mode'; mode: string }
+  | { by: 'rule'; rule: string; text: string };
+
+/** Which arguments a rule of the Auto allow-list lets through. */
+export type RuleScope = 'exact' | 'prefix' | 'any';
+
+/** One rule of the Auto allow-list (galamay-node CommandRule). */
+export interface CommandRule {
+  id: string;
+  /** A program name, or the full path of one, in lower case. */
+  program: string;
+  scope: RuleScope;
+  args: string[];
+  /** Seconds since 1970. */
+  added_at: number;
+}
+
+/** What the user writes to add a rule. */
+export interface RuleDraft {
+  program: string;
+  scope: RuleScope;
+  args: string[];
+}
+
+/** What an approval of a command may offer to remember. */
+export interface RuleOffers {
+  exact: boolean;
+  any: boolean;
+}
 
 export interface JournalEntry {
   step: number;
@@ -493,6 +583,8 @@ export interface JournalEntry {
   created_at: number;
   updated_at: number;
   allowed_by?: AllowedBy | null;
+  /** For a command: how risky it was judged to be. */
+  class?: CommandClass | null;
   /** The chat the change came from, with its title at the time. */
   chat?: ChatLabel | null;
 }
@@ -548,6 +640,8 @@ export interface Snapshot {
   process_settings: ProcessSettings | null;
   attachment_settings: AttachmentSettings | null;
   safety_settings: SafetySettings | null;
+  /** The rules of the Auto allow-list. */
+  command_rules?: CommandRule[];
   /** The control server, while the engine runs; its token is in it while it is on. */
   control: ControlStatus | null;
   /** The newest site check of each chat of the history that has one. */
@@ -617,6 +711,7 @@ export type EngineEvent =
   | { event: 'process_output'; id: string; lines: number }
   | { event: 'process_notice'; id: string; what: string }
   | { event: 'servers_changed' }
+  | { event: 'chats_changed' }
   | { event: 'probe_report'; report: ProbeReport }
   | { event: 'warning'; message: string };
 

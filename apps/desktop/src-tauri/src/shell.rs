@@ -457,6 +457,7 @@ pub fn run() {
             commands::processes,
             commands::process_output,
             commands::stop_process,
+            commands::restart_process,
             commands::more_time,
             commands::to_background,
             commands::set_process_limit,
@@ -480,11 +481,17 @@ pub fn run() {
             commands::answer_plan,
             commands::set_site_result_chars,
             commands::probe_chat,
+            crate::sites::sites_overview,
+            crate::sites::open_site,
             commands::rename_pairing,
             commands::todo_lists,
             commands::resume_task,
             commands::stop_call,
             commands::find_program,
+            commands::command_rules,
+            commands::add_command_rule,
+            commands::remove_command_rule,
+            commands::allow_command_always,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

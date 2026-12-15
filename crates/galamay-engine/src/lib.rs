@@ -41,8 +41,10 @@ mod mask;
 pub mod mcp;
 mod modestore;
 mod pairing;
+mod ports;
 mod probe;
 mod procs;
+mod rules;
 mod safety;
 mod secure;
 mod shared;
@@ -64,8 +66,8 @@ pub use control::{
     SEND_WINDOW, SENDS_PER_HOUR,
 };
 pub use core::{
-    EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
-    PASTED_AS_ATTACHMENT, PendingApproval,
+    ChatView, EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
+    PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN,
 };
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
@@ -84,6 +86,7 @@ pub use procs::{
     DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
+pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
 pub use sites::{
     MAX_RESULT_CHARS, MIN_RESULT_CHARS, SITE_SETTINGS_FILE, SITES, SiteSettings, SiteSize,
@@ -93,6 +96,7 @@ pub use todo::{TodoItem, TodoList};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].
+pub use galamay_node::allow::{CommandRule, Offers as RuleOffers, RuleDraft, RuleScope};
 pub use galamay_node::{
     Access, AccessAfter, Checkpoint, CheckpointHook, FolderContents as NodeFolderContents,
     JournalEntry, NodeError, NodeOptions, RecoveredStep, RecoveryReport, RemovalChange, Scope,
@@ -102,9 +106,9 @@ pub use galamay_node::{
 /// decisions, the approval mode, cards and task states.
 pub use galamay_protocol::access::AccessLevel;
 pub use galamay_protocol::wire::{
-    Activity, ActivityKind, ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardProgress,
-    CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect, EffectOp, FolderContents,
-    PathStyle, Remember, Risk, TabId, TaskState,
+    Activity, ActivityKind, ActivityWhy, AdapterState, ApprovalMode, Bytes32, CallPreview, Card,
+    CardDetail, CardProgress, CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect,
+    EffectOp, FolderContents, PathStyle, Remember, Risk, SiteEntry, SiteMode, TabId, TaskState,
 };
 
 // The node sizes every result body to the length at which section 5 cuts a

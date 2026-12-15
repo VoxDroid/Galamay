@@ -18,11 +18,21 @@
 
   let { app }: { app: AppState } = $props();
 
+  /** How often the list is read again while a process runs, to show its ports. */
+  const PORTS_REFRESH_MS = 5000;
+
   let now = $state(Date.now());
   onMount(() => {
     app.invalidate('processes');
     const id = setInterval(() => (now = Date.now()), 1000);
-    return () => clearInterval(id);
+    // The ports a process listens on are read when the list is, so a running one is read again now and then.
+    const ports = setInterval(() => {
+      if (app.processes.some((p) => p.running && !p.earlier)) app.invalidate('processes');
+    }, PORTS_REFRESH_MS);
+    return () => {
+      clearInterval(id);
+      clearInterval(ports);
+    };
   });
 
   /** When each version of a process's record arrived, to tick from. */
@@ -48,6 +58,7 @@
   let openKey = $state<string | null>(null);
   const open = $derived(app.processes.find((p) => key(p) === openKey) ?? null);
   let asking = $state(false);
+  let askingRestart = $state(false);
   let limitMinutes = $state('');
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
@@ -68,6 +79,7 @@
   function toggle(p: ProcessInfo): void {
     openKey = openKey === key(p) ? null : key(p);
     asking = false;
+    askingRestart = false;
     error = null;
     note = null;
   }
@@ -86,6 +98,15 @@
     asking = false;
     await act(() => app.stopProcess(p.id), 'Stopped.');
     refocus(() => document.querySelector<HTMLElement>('[data-testid="process-stop"]'));
+  }
+
+  async function restart(p: ProcessInfo): Promise<void> {
+    askingRestart = false;
+    await act(() => app.restartProcess(p.id), 'Started again.');
+    // A new command is a new step of the journal, so the row's key changes: keep it open.
+    const again = app.processes.find((x) => x.id === p.id);
+    if (again && openKey === key(p)) openKey = key(again);
+    refocus(() => document.querySelector<HTMLElement>('[data-testid="process-restart"]'));
   }
 
   async function setLimit(p: ProcessInfo): Promise<void> {
@@ -137,6 +158,7 @@
         <span class="faint">started {when(p.started_at / 1000)}</span>
         <span data-testid="process-elapsed">{p.running ? 'running for' : 'ran for'} {duration(elapsed(p))}</span>
         {#if p.background}<span class="faint">background</span>{/if}
+        {#if p.ports?.length}<span data-testid="process-ports">ports {[...new Set(p.ports.map((x) => x.port))].join(', ')}</span>{/if}
         <ChatName chat={p.chat_label} tab={p.tab} id={p.chat} testid="process-chat" />
       </span>
     </button>
@@ -148,6 +170,15 @@
           <div><dt class="muted">Chat</dt><dd><ChatName chat={p.chat_label} tab={p.tab} id={p.chat} max={120} testid="process-chat-full" /></dd></div>
           {#if p.id}<div><dt class="muted">Process</dt><dd>{p.id}</dd></div>{/if}
           {#if p.pid !== null}<div><dt class="muted">Windows process id</dt><dd data-testid="process-pid">{p.pid}</dd></div>{/if}
+          {#if p.ports?.length}
+            <div>
+              <dt class="muted">Listens on</dt>
+              <dd data-testid="process-ports-detail">
+                {#each p.ports as x, i (i)}<span class="block">{x.port} on {x.address}, <SafeText value={x.name} max={80} /> (Windows process id {x.pid})</span>{/each}
+              </dd>
+            </div>
+          {/if}
+          {#if p.restarts}<div><dt class="muted">Restarted</dt><dd data-testid="process-restarts">{p.restarts === 1 ? 'Once' : `${String(p.restarts)} times`}</dd></div>{/if}
           {#if allowedBy}<div><dt class="muted">Allowed</dt><dd data-testid="process-allowed-by">{allowedBy}.</dd></div>{/if}
           {#if p.limit_left_ms !== null && p.running}<div><dt class="muted">Time limit</dt><dd data-testid="process-limit-left">stops in {duration(limitLeft(p))}</dd></div>{/if}
           {#if p.detached}<div><dt class="muted">When Galamay quits</dt><dd>It keeps running.</dd></div>{/if}
@@ -191,6 +222,29 @@
                 <button type="button" class="text-btn" data-testid="process-limit-clear" disabled={busyFor(p)} onclick={() => void act(() => app.setProcessLimit(p.id, null), 'No time limit now.')}>Clear limit</button>
               {/if}
             </form>
+          {/if}
+        {/if}
+
+        {#if p.can_restart && !p.earlier && p.id}
+          {#if askingRestart}
+            <Confirm
+              question="Restart this process?"
+              confirmLabel="Restart process"
+              busy={busyFor(p)}
+              testid="process-restart-confirm"
+              onconfirm={() => void restart(p)}
+              oncancel={() => {
+                askingRestart = false;
+                refocus(() => document.querySelector<HTMLElement>('[data-testid="process-restart"]'));
+              }}
+            >
+              {p.running ? 'It and every program it started are stopped, then the same program starts again' : 'The same program starts again'}
+              with the same arguments and folder. Its output goes on in the same log. What it already did cannot be undone by Galamay.
+            </Confirm>
+          {:else}
+            <div class="actions">
+              <button type="button" class="btn btn-outline" data-testid="process-restart" disabled={busyFor(p)} onclick={() => (askingRestart = true)}>Restart</button>
+            </div>
           {/if}
         {/if}
 
@@ -267,6 +321,10 @@
     display: grid;
     grid-template-columns: 11rem 1fr;
     gap: var(--gm-space-3);
+  }
+
+  .block {
+    display: block;
   }
 
   dd {

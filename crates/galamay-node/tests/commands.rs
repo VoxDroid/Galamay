@@ -45,9 +45,148 @@ fn a_command_is_blocked_until_commands_are_on_and_galamay_is_not_elevated() {
     assert!(c.line.contains("echo hi"), "{}", c.line);
     assert!(p.content.is_none());
     assert!(
-        p.reason.starts_with("Commands are not limited"),
+        p.reason.contains("Commands are not limited"),
         "{}",
         p.reason
+    );
+}
+
+#[test]
+fn a_command_is_classed_before_it_is_shown_and_the_class_is_journaled() {
+    use galamay_protocol::wire::CommandClass;
+    let e = Env::new();
+    e.node.set_commands(&e.p(""), true).unwrap();
+    e.node.set_elevated(false).unwrap();
+    let cases = [
+        (json!(["/c", "echo hi"]), CommandClass::Safe, "Safe: "),
+        (json!(["/c", "mkdir x"]), CommandClass::Caution, "Caution: "),
+        (
+            json!(["/c", "dir & rd /s /q x"]),
+            CommandClass::Dangerous,
+            "Dangerous: ",
+        ),
+    ];
+    for (args, class, start) in cases {
+        let r = cmd(&e, args.clone());
+        let p = e.plan("t", std::slice::from_ref(&r)).remove(0);
+        assert_eq!(p.verdict, Verdict::NeedsApproval, "{}", p.reason);
+        let c = p.command.as_ref().unwrap();
+        assert_eq!(c.class, Some(class), "{args}");
+        assert!(c.class_why.as_deref().is_some_and(|w| !w.is_empty()));
+        assert!(p.reason.starts_with(start), "{}", p.reason);
+        assert!(p.reason.contains("Commands are not limited"));
+        assert_eq!(
+            p.reason
+                .contains("asks in every approval mode except Bypass"),
+            class == CommandClass::Dangerous
+        );
+        // The preview as the engine sends it stays within the wire limits.
+        assert!(c.class_why.as_ref().unwrap().chars().count() <= 200);
+    }
+    let r = cmd(&e, json!(["/c", "dir & rd /s /q x"]));
+    e.plan("u", std::slice::from_ref(&r));
+    e.node
+        .execute_run("u", &r, &[Approval::allow_once("r")])
+        .unwrap();
+    let journal = e.node.journal("u").unwrap();
+    assert_eq!(journal[0].class.as_deref(), Some("dangerous"));
+}
+
+#[test]
+fn a_plan_says_what_a_rule_of_the_allow_list_is_matched_on() {
+    use galamay_node::allow::{CommandRule, RuleScope, offers};
+    let e = Env::new();
+    e.node.set_commands(&e.p(""), true).unwrap();
+    e.node.set_elevated(false).unwrap();
+    let rule = |program: &str, scope, args: &[&str]| CommandRule {
+        id: "r1".into(),
+        program: program.into(),
+        scope,
+        args: args.iter().map(|s| (*s).to_string()).collect(),
+        added_at: 0,
+    };
+    // A program found through PATH by its bare name.
+    let p = e.plan("t", &[cmd(&e, json!(["/c", "echo hi"]))]).remove(0);
+    let f = p.run.as_ref().expect("a command plan has facts");
+    assert!(f.by_name && !f.writable);
+    assert_eq!(f.name, "cmd.exe");
+    assert!(
+        f.path.ends_with("/cmd.exe") && !f.path.contains('\\') && !f.path.starts_with("//?/"),
+        "{}",
+        f.path
+    );
+    assert_eq!(f.args, ["/c", "echo hi"]);
+    assert!(rule("cmd", RuleScope::Exact, &["/c", "echo hi"]).matches(f));
+    // Rules are stored in lower case; the store makes them so.
+    assert!(!rule("CMD.EXE", RuleScope::Exact, &["/c", "echo hi"]).matches(f));
+    assert!(rule("cmd.exe", RuleScope::Exact, &["/c", "echo hi"]).matches(f));
+    assert!(!rule("cmd", RuleScope::Exact, &["/c", "echo no"]).matches(f));
+    assert!(rule("cmd", RuleScope::Prefix, &["/c"]).matches(f));
+    assert!(rule(&f.path, RuleScope::Exact, &["/c", "echo hi"]).matches(f));
+    // The class of the command is the class in the preview.
+    assert_eq!(Some(f.class), p.command.as_ref().unwrap().class);
+    // cmd runs code: nothing is offered for it.
+    assert_eq!(offers(f), Default::default());
+
+    // A program the AI wrote into the working folder: given by a path, so
+    // no name rule matches; it lies inside a read and write grant, so no
+    // path rule matches either, and nothing is offered.
+    let planted = std::env::var_os("ComSpec").unwrap();
+    std::fs::copy(&planted, e.sp("helper.exe")).unwrap();
+    let r = req(
+        "r",
+        "proc.run",
+        json!({"program": "./helper.exe", "args": ["/c", "echo hi"], "cwd": e.p("")}),
+    );
+    let p = e.plan("t", &[r]).remove(0);
+    assert_eq!(p.verdict, Verdict::NeedsApproval, "{}", p.reason);
+    let f = p.run.as_ref().unwrap();
+    assert!(!f.by_name && f.writable, "{f:?}");
+    assert!(!rule("helper", RuleScope::Any, &[]).matches(f));
+    assert!(!rule("helper.exe", RuleScope::Any, &[]).matches(f));
+    assert!(!rule(&f.path, RuleScope::Any, &[]).matches(f));
+    assert_eq!(offers(f), Default::default());
+    // By a bare name it is not found at all: Galamay never looks in the
+    // working folder.
+    let r = req(
+        "r",
+        "proc.run",
+        json!({"program": "helper", "args": [], "cwd": e.p("")}),
+    );
+    let p = e.plan("t", &[r]).remove(0);
+    assert_eq!(p.verdict, Verdict::Blocked, "{}", p.reason);
+}
+
+#[test]
+fn the_node_refuses_a_rule_decision_for_a_dangerous_command() {
+    let e = Env::new();
+    e.node.set_commands(&e.p(""), true).unwrap();
+    e.node.set_elevated(false).unwrap();
+    let r = cmd(&e, json!(["/c", "dir & rd /s /q x"]));
+    e.plan("t", std::slice::from_ref(&r));
+    let a = Approval::by_rule("r", "auto", "r1", "cmd");
+    let (outcome, start) = e.node.execute_run("t", &r, &[a]).unwrap();
+    assert!(start.is_none());
+    assert_eq!(
+        outcome.status,
+        galamay_node::Status::Error,
+        "{}",
+        outcome.body
+    );
+    assert!(outcome.body.contains("no rule"), "{}", outcome.body);
+    // A caution command is let through and journaled as by the rule.
+    let r = cmd(&e, json!(["/c", "mkdir x"]));
+    e.plan("u", std::slice::from_ref(&r));
+    let a = Approval::by_rule("r", "auto", "r1", "cmd.exe with any arguments");
+    let (_, start) = e.node.execute_run("u", &r, &[a]).unwrap();
+    assert!(start.is_some());
+    let j = e.node.journal("u").unwrap();
+    assert_eq!(
+        j[0].allowed_by,
+        Some(galamay_node::AllowedBy::Rule {
+            rule: "r1".into(),
+            text: "cmd.exe with any arguments".into()
+        })
     );
 }
 

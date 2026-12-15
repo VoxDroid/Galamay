@@ -627,3 +627,144 @@ async fn a_site_result_size_is_kept_across_a_restart() {
     assert_eq!(row.result_chars, 5_500);
     env.stop().await;
 }
+
+#[tokio::test]
+async fn the_help_page_reads_and_listing_ports_reads_but_stopping_a_port_and_restarting_do_not() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    // The approval mode asks for nothing: only the level can refuse.
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    env.engine()
+        .set_chat_access("chat1", AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let st = c
+        .step(
+            1,
+            1,
+            json!([
+                {"id": "h", "tool": "galamay.help", "args": {"topic": "format"}},
+                {"id": "l", "tool": "proc.ports"},
+                {"id": "s", "tool": "proc.ports", "args": {"stop": 1}},
+                {"id": "r", "tool": "proc.restart", "args": {"id": "p1"}}
+            ]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "h"), "ok", "{text}");
+    assert_eq!(status_of(text, "l"), "ok", "{text}");
+    assert_eq!(status_of(text, "s"), "blocked", "{text}");
+    assert!(result_of(text, "s").contains("read only"), "{text}");
+    assert!(did_not_run(text, "r"), "{text}");
+
+    // Read and write may stop a port, as it may stop a process: the level
+    // does not refuse it (nothing listens on port 1, which is another matter).
+    env.engine()
+        .set_chat_access("chat1", AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let st = c
+        .step(
+            1,
+            2,
+            json!([{"id": "s", "tool": "proc.ports", "args": {"stop": 1}}]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert!(
+        !result_of(text, "s").contains("the user set this chat"),
+        "{text}"
+    );
+    env.stop().await;
+}
+
+/// A dangerous command asks whatever the level and the mode, bypass apart:
+/// a level only takes away, it never lets a call go ahead on its own.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_dangerous_command_still_asks_at_the_full_level() {
+    for mode in [
+        ApprovalMode::Manual,
+        ApprovalMode::AcceptEdits,
+        ApprovalMode::Auto,
+    ] {
+        let mut env = Env::new().await;
+        env.grant(Access::ReadWrite).await;
+        env.engine().set_commands(&env.dir(), true).await.unwrap();
+        env.engine().set_mode(mode).await.unwrap();
+        let mut c = env.ready(1).await;
+        env.engine()
+            .set_chat_access("chat1", AccessLevel::Full)
+            .await
+            .unwrap();
+        c.calls(
+            1,
+            1,
+            json!([{"id": "r", "tool": "proc.run", "args": {
+                "program": "cmd", "args": ["/c", "rd /s /q nothing-here"], "cwd": env.dir()
+            }}]),
+        )
+        .await;
+        let ap = c.approval(1).await;
+        assert_eq!(ap["calls"][0]["command"]["class"], "dangerous", "{mode:?}");
+        assert_eq!(ap["access"], "full", "{ap}");
+        env.stop().await;
+    }
+}
+
+/// Starting a program again is running one: below the full level the call is
+/// refused by the level, and the process goes on as it was.
+#[cfg(windows)]
+#[tokio::test]
+async fn restarting_a_process_needs_the_full_level() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let st = c
+        .step(
+            1,
+            1,
+            json!([{"id": "r", "tool": "proc.run", "args": {
+                "program": "cmd",
+                "args": ["/c", "echo started& ping -n 60 127.0.0.1 >nul"],
+                "cwd": env.dir(), "background": true, "wait_secs": 10, "until": "started"
+            }}]),
+        )
+        .await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "r"), "ok");
+    for (n, level, word) in [
+        (2, AccessLevel::ReadWrite, "read and write"),
+        (3, AccessLevel::ReadOnly, "read only"),
+    ] {
+        env.engine().set_chat_access("chat1", level).await.unwrap();
+        let st = c
+            .step(
+                1,
+                n,
+                json!([{"id": "x", "tool": "proc.restart", "args": {"id": "p1"}}]),
+            )
+            .await;
+        let text = st["text"].as_str().unwrap();
+        assert_eq!(status_of(text, "x"), "blocked", "{text}");
+        assert!(result_of(text, "x").contains(word), "{text}");
+        assert_eq!(env.engine().processes().await.unwrap()[0].restarts, 0);
+    }
+    env.engine()
+        .set_chat_access("chat1", AccessLevel::Full)
+        .await
+        .unwrap();
+    let st = c
+        .step(
+            1,
+            4,
+            json!([{"id": "x", "tool": "proc.restart", "args": {"id": "p1"}}]),
+        )
+        .await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "x"), "ok");
+    assert_eq!(env.engine().processes().await.unwrap()[0].restarts, 1);
+    env.stop().await;
+}

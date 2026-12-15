@@ -4,9 +4,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use galamay_node::allow::{CommandRule, RuleDraft};
 use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
 use galamay_protocol::text::{FolderAccess, GrantedFolder};
-use galamay_protocol::wire::{ApprovalMode, Card, DecidedCall, PathStyle, Remember, TabId};
+use galamay_protocol::wire::{
+    ApprovalMode, Card, DecidedCall, PathStyle, Remember, SiteEntry, TabId,
+};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
 use tokio::net::TcpListener;
@@ -18,7 +21,7 @@ use crate::callstore::CallStore;
 use crate::chatctl::{ChatAccess, ChatControls, PendingPlan};
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
-use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
+use crate::core::{Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
@@ -28,6 +31,7 @@ use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
 use crate::probe::{ProbeAnswer, ProbeReport};
 use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
+use crate::rules::CommandRules;
 use crate::safety::SafetySettings;
 use crate::shared::{KILL_UNPAIRED, Shared};
 use crate::sites::{SiteSettings, SiteSize};
@@ -63,10 +67,21 @@ pub struct Engine {
     dir: std::path::PathBuf,
     attach_settings: std::sync::Mutex<AttachmentSettings>,
     safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
+    rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
     control: Box<Control>,
     chats: ChatControls,
     site_settings: std::sync::Mutex<SiteSettings>,
+}
+
+/// Seconds since 1970.
+pub(crate) fn now_secs() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    )
+    .unwrap_or(0)
 }
 
 impl std::fmt::Debug for Engine {
@@ -167,6 +182,7 @@ impl Engine {
         let attach_settings = AttachmentSettings::load(&dir);
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
+        let (rules, rules_warning) = CommandRules::open(&dir);
         let instructions = instructions_for(&scopes, ai_home.as_deref(), &mcp.catalogue());
 
         let (pairing, warning) = Pairing::load(&dir);
@@ -224,6 +240,7 @@ impl Engine {
                 ),
             )
             .with_controls(chats.clone(), site_settings.clone())
+            .with_rules(rules.clone())
             .run(),
         );
         // A change in the servers' tools: the node learns the new list, and
@@ -299,6 +316,7 @@ impl Engine {
             .chain(procs_warning)
             .chain(chats_warning)
             .chain(sites_warning)
+            .chain(rules_warning)
             .chain(mcp_warning)
             .chain(control_warning)
             .collect();
@@ -323,6 +341,7 @@ impl Engine {
             dir,
             attach_settings: std::sync::Mutex::new(attach_settings),
             safety_settings,
+            rules,
             control_settings: control_settings_shared,
             control,
             chats,
@@ -539,6 +558,18 @@ impl Engine {
         let p = self.procs.clone();
         let id = id.to_owned();
         blocking(move || p.stop(&id))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// Restarts a process that runs, or ran, in the background: stops it if
+    /// it runs and starts it again with the same program, arguments and
+    /// folder, as the same process with the same output. The node checks the
+    /// command as it checks any command; the click is the approval.
+    pub async fn restart_process(&self, id: &str) -> Result<(), EngineError> {
+        let p = self.procs.clone();
+        let id = id.to_owned();
+        blocking(move || p.restart_by_user(&id))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -931,6 +962,22 @@ impl Engine {
         Ok(summaries(records, journal))
     }
 
+    /// The chat tabs the extension reported and has not closed, by tab
+    /// number: site, title, state, whether the tab is in the background and
+    /// the site's mode. No message text. Changes come as
+    /// [`EngineEvent::ChatsChanged`](crate::EngineEvent).
+    pub async fn chats(&self) -> Result<Vec<ChatView>, EngineError> {
+        let list = self.ask(|reply| Api::Chats { reply }).await?;
+        Ok(list.into_iter().map(ChatView::from).collect())
+    }
+
+    /// The sites the extension listed on its session (section 3, `sites`);
+    /// empty while it is not connected. The app opens a new chat only at an
+    /// address from this list.
+    pub fn sites(&self) -> Vec<SiteEntry> {
+        self.shared.sites()
+    }
+
     /// Tasks that are not ended.
     pub async fn live_tasks(&self) -> Result<Vec<LiveTask>, EngineError> {
         self.ask(|reply| Api::LiveTasks { reply }).await
@@ -990,6 +1037,61 @@ impl Engine {
             calls,
             allow,
             remember,
+            reply,
+        })
+        .await?
+    }
+
+    /// The rules of the Auto allow-list (section 6, "Auto allow-list").
+    pub fn command_rules(&self) -> Vec<CommandRule> {
+        self.rules.list()
+    }
+
+    /// Adds a rule to the Auto allow-list, for the user's own entry in the
+    /// desktop app. The rule is checked: a shell, an interpreter or a
+    /// program that runs project code has only exact arguments, a path must
+    /// be a full path to a program, and a rule already there is returned as
+    /// it is. Nothing from the link or the control server can call this.
+    pub fn add_command_rule(&self, draft: RuleDraft) -> Result<CommandRule, EngineError> {
+        self.rules
+            .add(&draft, now_secs())
+            .map_err(EngineError::Refused)
+    }
+
+    /// Removes a rule. A command that waits for approval because Auto mode
+    /// let it through under this rule is asked again. Returns whether there
+    /// was such a rule.
+    pub async fn remove_command_rule(&self, id: &str) -> Result<bool, EngineError> {
+        let removed = self.rules.remove(id).map_err(EngineError::Refused)?;
+        if removed {
+            self.core_tx
+                .send(CoreMsg::Api(Api::RulesChanged))
+                .await
+                .map_err(|_| EngineError::Stopped)?;
+        }
+        Ok(removed)
+    }
+
+    /// Makes a rule from a command that waits for the user's answer, for
+    /// the user's own click on "Always allow this program with these
+    /// arguments" (`any_args` false) or "... with any arguments" (true).
+    /// The command is named like a decision, with the `preview` token the
+    /// user was shown. The rule is made from what the plan found (the
+    /// resolved program and the arguments), never from text the AI wrote,
+    /// and never for a dangerous command, a program the AI could replace or
+    /// a program that runs code. The command itself is still decided apart,
+    /// with [`Engine::decide`].
+    pub async fn allow_command_always(
+        &self,
+        task: &str,
+        call: DecidedCall,
+        any_args: bool,
+    ) -> Result<CommandRule, EngineError> {
+        let task = task.to_owned();
+        self.ask(|reply| Api::AllowAlways {
+            task,
+            call,
+            any_args,
             reply,
         })
         .await?

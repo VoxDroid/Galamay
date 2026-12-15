@@ -60,6 +60,8 @@ The five inks of the icon. They belong to the mark and to illustrations. Don't u
 
 Each status has `-fg` (chip text and glyph), `-bg` (chip fill) and `-mark` (the card spine and a glyph on its own). Status is never shown by colour alone: a chip always has its glyph and its word.
 
+The risk class of a command reuses three of these palettes, with no colour of its own: `safe` has the look of `done`, `caution` the look of `needs approval`, and `dangerous` the look of `failed`, the one chip that inverts. The chip shows the word (`safe`, `caution`, `dangerous`) beside the glyph, in the approval and in History.
+
 | Status | Meaning | Light fg / bg / mark | Dark fg / bg / mark |
 | --- | --- | --- | --- |
 | `waiting` | queued, not started | `#5E5049` / `#E9E0D4` / `#5E5049` | `#BFAE9F` / `#2C221F` / `#BFAE9F` |

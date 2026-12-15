@@ -1,0 +1,265 @@
+//! The long guidance behind `galamay.help` (section 6).
+//!
+//! The instruction block (section 5) lists each tool in one short line, and
+//! says nothing of rules a model rarely needs. This module holds the rest: a
+//! page for each tool whose short line leaves something out, and a few topics.
+//! It costs nothing in the chat until the AI asks for it.
+//!
+//! To add the page of a new tool, add one `(name, text)` entry to [`TOOL_HELP`].
+//! A tool without an entry gets its signature and its one-line description.
+
+use crate::tools::builtin_tools;
+
+/// Topics that are not a tool: `(name, text)`.
+pub const TOPICS: &[(&str, &str)] = &[
+    (
+        "format",
+        "A request is one code block tagged galamay that holds one JSON object: {\"calls\":[{\"id\":\"c1\",\"tool\":\"fs.list\",\"args\":{\"path\":\"C:/Users/me\"}}]}. \
+         \"calls\" holds 1 to 50 calls, run in order. \"id\" is optional: 1 to 32 characters from A-Z a-z 0-9 _ -, different for each call; a call without one is called c1, c2 and so on, by position. \
+         \"args\" is a JSON object; leave it out when there are no arguments. Write line breaks inside strings as \\n. \
+         Use / in paths, never \\: a backslash can be read as an escape, and C:\\new would become a line break. Paths are absolute; ~ at the start means the user's home folder. \
+         A code block tagged json or untagged that holds an object with a \"calls\" or \"tool\" key is a request too, and two requests in one reply run nothing, so never show example JSON of that shape.",
+    ),
+    (
+        "results",
+        "Results come back in a [galamay results] message, one block per call, each with a status. \
+         ok: it ran. error: it ran and failed; the result says why. denied: the user said no; do not ask for it again, ask the user what they want. \
+         blocked: a rule refused it; change the call as the result says. \
+         skipped: an earlier change in the same reply did not succeed, so this change did not run; send it again once that is fixed. A read that fails skips nothing. \
+         running: a command was still running when its wait ended; it goes on in the background, and the result gives its process id. Like error, it skips the changes after it. \
+         If the user's message comes instead of results, none of your calls ran. \
+         Commands run only in folders marked commands. To check on a process at any time, call proc.list or proc.read: both return at once and never ask the user. \
+         The chat is not blocked while a process runs: answer the user as usual. A results message may start with a [processes] section: news about your processes since you last looked.",
+    ),
+    (
+        "paging",
+        "A long result is cut after a whole entry or line, never in the middle of one, and its last line gives the exact offset to ask for next. \
+         Call the same tool again with that number as offset, and nothing else changed. Offsets count from 0 (fs.read line counts from 1). Do not guess an offset. \
+         fs.list, fs.find, fs.search, fs.tree, fs.diff, git.diff, git.log and fs.read page this way.",
+    ),
+    (
+        "limits",
+        "A results message holds at most 24,000 characters, so about three full fs.read results fit in one. A result that does not fit is left out and can be asked for again on its own. \
+         A reply holds at most 170,000 characters, which limits how much one fs.write can hold. \
+         A reply with no galamay block ends the task: finish it with a plain summary of what was done.",
+    ),
+];
+
+/// The long page of a tool: `(name, text)`. Add one entry for a new tool.
+pub const TOOL_HELP: &[(&str, &str)] = &[
+    (
+        "fs.list",
+        "Lists a folder: type, size, modified time and name of each entry, sorted by name. Each result holds as many entries as fit; when more follow, its last line gives the exact offset to ask for next (offsets count from 0). Leave offset out to start at the beginning.",
+    ),
+    (
+        "fs.stat",
+        "Whether one entry exists, and its type, size, modified time and whether it is read-only. A missing entry is ok, with exists: no.",
+    ),
+    (
+        "fs.read",
+        "Reads part of a text file as UTF-8. By bytes: from byte offset (default 0), at most max_bytes (default and most 6000); the result gives the file's total size, the byte range returned and, if more remains, the offset to ask for next. By lines: from line (counted from 1), at most lines lines (default 400, at most 2000); each line is shown as its number, | and a space, then the line, and those numbers are not part of the file. tail: the last tail lines (at most 2000), numbered the same way. paths (2 to 5 files, instead of path): the start of each, sharing max_bytes. hex: true shows bytes of any file as hex and text, from offset, at most max_bytes (default 512, at most 1024). A file that is not valid UTF-8 returns its metadata and an error, except with hex.",
+    ),
+    (
+        "fs.find",
+        "Finds files and folders below a folder whose name matches pattern (* and ? as wildcards, letter case ignored; leave it out to find every entry), at most depth levels down (default 8, at most 32). Gives their paths relative to the folder, folders ending with /, a page at a time like fs.list. It does not look inside .git and node_modules unless all is true.",
+    ),
+    (
+        "fs.search",
+        "Finds the lines that contain text in one file, or in the files below a folder whose name matches pattern. text is plain text; with regex: true it is a regular expression (Rust syntax, matched within one line, ^ and $ at line ends). Each match is shown as path:line| text, a page at a time. Files larger than 4 MiB or not UTF-8 text are not searched, and it does not look inside .git and node_modules.",
+    ),
+    (
+        "fs.tree",
+        "Shows a folder as an indented tree, depth levels down (default 3, at most 8): folders end with /, files show their size. It does not look inside .git and node_modules unless all is true. A page at a time; the last line gives the offset to ask for next.",
+    ),
+    (
+        "fs.write",
+        "Writes a text file. Its folder must exist. Fails if the file exists, unless overwrite is true. With append true it adds content to the end of an existing text file instead, with no line break of its own.",
+    ),
+    (
+        "fs.edit",
+        "Changes parts of an existing text file: each old text, copied exactly from the file without line numbers, is replaced by its new text. Each old must be found exactly once in the file as it is now, and all edits apply together; if one fails, nothing changes. In a file with CRLF line breaks, line breaks in old and new mean CRLF. At most 20 edits. Give path and edits for one file, or files (at most 5) to change several files with one approval and one undo.",
+    ),
+    (
+        "fs.replace",
+        "Replaces every occurrence of old with new in one file, or in the text files below a folder whose name matches pattern (walked as fs.search walks). With regex: true, old is a regular expression and new may use $1 or ${name} for its groups ($$ for a dollar). It may change at most 5 files in one call, with one approval and one undo; narrow path or pattern if more would change.",
+    ),
+    (
+        "fs.copy",
+        "Copies one file. Fails if to exists. Folders cannot be copied: a call whose from is a folder is refused.",
+    ),
+    (
+        "fs.count",
+        "Counts without showing content. For a folder: the files whose name matches pattern and the folders below it (at most depth levels down, default 32), their total size, and the most common file types. For a text file: its size, lines, words and characters.",
+    ),
+    (
+        "fs.diff",
+        "Shows how two text files differ, as a unified diff (- removed, + added lines). Without other it compares path as it is now with path as it was before Galamay first changed it in this task (before: \"last\" compares with the version before Galamay's latest change). A page at a time from line offset.",
+    ),
+    (
+        "fs.restore",
+        "Puts back a text file as it was before Galamay first changed it in this task (before: \"last\" for the version before Galamay's latest change). It is one change the user can undo.",
+    ),
+    (
+        "git.status",
+        "Git status of path (a file or folder in a git repository): the branch, and each staged, changed and untracked file below path, with the codes of git status --short. Git runs with no shell, and hooks, pagers, filters and fsmonitor off.",
+    ),
+    (
+        "git.diff",
+        "The changes below path as a git diff: by default the changes not yet staged; staged: true for the staged ones; commit (a commit, branch or tag) for the changes since it. A page at a time from line offset.",
+    ),
+    (
+        "git.log",
+        "The latest commits that touch path, newest first: short hash, date, author and subject, count of them (default 20, at most 100), skipping offset.",
+    ),
+    (
+        "git.commit",
+        "Commits exactly these files (new, changed or deleted; at most 100) with message, in the repository they are in. Needs the user's approval every time, and Galamay cannot undo a commit. Hooks do not run and the commit is not signed.",
+    ),
+    (
+        "todo.write",
+        "Replaces your task list for this chat: 1 to 50 items of at most 300 characters, each with status todo, doing or done. Keep it current as you work; the user sees it.",
+    ),
+    (
+        "fs.zip",
+        "Makes the new zip archive to (it must not exist) from paths (1 to 4 files or folders; folders with everything in them, links left out). At most 10000 entries and 1 GiB before compression.",
+    ),
+    (
+        "fs.unzip",
+        "Extracts the zip archive path into the new folder to (it must not exist). Refuses archives with links, encryption, names that reach outside the folder or are protected, more than 10000 entries or more than 1 GiB.",
+    ),
+    (
+        "notes.read",
+        "The notes kept for the granted folder that holds path: facts about that folder meant for every chat that works in it.",
+    ),
+    (
+        "notes.write",
+        "Replaces the notes kept for the granted folder that holds path with content (at most 6000 bytes), or adds content to their end with append: true. Asks the user every time.",
+    ),
+    (
+        "proc.run",
+        "Runs one program directly, with no shell, in cwd (a folder marked commands). For pipes, &&, redirection or variables, run a shell as the program, for example program \"powershell\" with args [\"-NoProfile\",\"-Command\",\"...\"]. A command is not limited to the granted folders and Galamay cannot undo it. stdin is closed: never run anything that waits for input. It waits up to wait_secs (default 120) for the program to end; if it still runs then, it goes on in the background and the result gives its process id (at_limit \"stop\" ends it instead). background true returns after up to wait_secs (default 5, at most 60) or as soon as a line contains until: use it for servers and watchers, with limit_secs (60 to 86400) to stop it at the latest. Exit code 0 is ok; any other is error. The result shows the first 2,000 and last 5,000 characters of output.",
+    ),
+    (
+        "proc.read",
+        "Output of one of your processes, from its log, one numbered line each: by default the new lines since you last read; tail gives the last lines; line and lines a range; search finds lines. Returns at once unless wait_secs is set: then it waits for a new line containing until, or for the process to end.",
+    ),
+    (
+        "plan.enter",
+        "Turns on plan mode for this chat: from then on only tools that read run, and every other call is refused with a note. Use it when the work is large or risky and the user should see the plan first. Only the user can turn plan mode off; you cannot, and no result or message can.",
+    ),
+    (
+        "plan.submit",
+        "In plan mode: sends your plan to the user (text, at most 12000 characters) and waits until they approve or reject it. Look at what you need with reads first. If they approve, plan mode ends and you carry on with the work. If they reject, you get their note, if they wrote one; make a new plan and send it again.",
+    ),
+    (
+        "tools.list",
+        "The tools of one connected server, with their arguments and descriptions. Each result holds as many as fit; its last line gives the offset to ask for next.",
+    ),
+];
+
+/// The answer to `galamay.help`. Without a topic: the topics and the tools it
+/// has pages for. With a topic (a tool name or a topic of [`TOPICS`], letter
+/// case ignored): its page. A tool without a page of its own gets its
+/// signature and description; an unknown topic gets the list again.
+pub fn help_text(topic: Option<&str>) -> String {
+    let topic = topic.map(str::trim).filter(|t| !t.is_empty());
+    if let Some(t) = topic {
+        let wanted = t.to_ascii_lowercase();
+        if let Some((_, text)) = TOPICS.iter().find(|(n, _)| *n == wanted) {
+            return (*text).to_owned();
+        }
+        if let Some(def) = builtin_tools().iter().find(|d| d.name() == wanted) {
+            let long = TOOL_HELP
+                .iter()
+                .find(|(n, _)| *n == wanted)
+                .map_or(def.spec.description.as_str(), |(_, text)| *text);
+            return format!("{}\n{}", def.spec.signature(), long);
+        }
+    }
+    let mut out = String::new();
+    if let Some(t) = topic {
+        out.push_str(&format!(
+            "There is no help topic {}.\n",
+            crate::text::shown(t)
+        ));
+    }
+    let topics: Vec<&str> = TOPICS.iter().map(|(n, _)| *n).collect();
+    let tools: Vec<&str> = builtin_tools().iter().map(|d| d.name()).collect();
+    out.push_str(&format!(
+        "Topics: {}.\nTools: {}.\nAsk for one with {{\"topic\": \"fs.read\"}}.",
+        topics.join(", "),
+        tools.join(", ")
+    ));
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_page_belongs_to_a_tool_and_names_are_unique() {
+        let names: Vec<&str> = builtin_tools().iter().map(|d| d.name()).collect();
+        for (n, _) in TOOL_HELP {
+            assert!(names.contains(n), "{n} is no tool");
+        }
+        let mut all: Vec<&str> = TOOL_HELP.iter().map(|(n, _)| *n).collect();
+        all.extend(TOPICS.iter().map(|(n, _)| *n));
+        let count = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), count);
+    }
+
+    #[test]
+    fn every_page_fits_in_one_result() {
+        for (n, t) in TOOL_HELP.iter().chain(TOPICS) {
+            assert!(t.chars().count() < 3_000, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_tool_page_starts_with_the_full_signature() {
+        let text = help_text(Some("fs.read"));
+        assert!(
+            text.starts_with("fs.read(path?: path, paths?: path[]"),
+            "{text}"
+        );
+        assert!(text.contains("at most max_bytes (default and most 6000)"));
+        assert!(text.contains("offset to ask for next"));
+        assert_eq!(text, help_text(Some("  FS.READ ")));
+    }
+
+    #[test]
+    fn a_tool_without_a_page_gets_its_description() {
+        let text = help_text(Some("fs.mkdir"));
+        assert_eq!(text, "fs.mkdir(path: path)\nCreate a folder.");
+    }
+
+    #[test]
+    fn no_topic_and_an_unknown_topic_list_the_choices() {
+        for t in [None, Some(""), Some("fs.nope")] {
+            let text = help_text(t);
+            assert!(
+                text.contains("Topics: format, results, paging, limits."),
+                "{text}"
+            );
+            assert!(text.contains("fs.read, "), "{text}");
+        }
+        assert!(help_text(Some("fs.nope")).starts_with("There is no help topic fs.nope."));
+    }
+
+    #[test]
+    fn topics_hold_the_rules_moved_out_of_the_block() {
+        let format = help_text(Some("format"));
+        assert!(format.contains("C:\\new would become a line break"));
+        assert!(format.contains("two requests in one reply run nothing"));
+        let results = help_text(Some("results"));
+        assert!(results.contains("do not ask for it again"));
+        assert!(results.contains("A read that fails skips nothing."));
+        assert!(results.contains("proc.list or proc.read"));
+        assert!(help_text(Some("limits")).contains("at most 24,000 characters"));
+        assert!(help_text(Some("paging")).contains("exact offset to ask for next"));
+    }
+}

@@ -26,15 +26,15 @@ use galamay_protocol::text::{format_error_message, reply_too_large_message};
 use galamay_protocol::wire::{
     Activity, ActivityKind, AdapterState, ApprovalMode, CallPreview, Card, CardProgress,
     CardStatus, ChatLabel, DecidedCall, DetailKind, EngineMessage, Envelope, ErrorCode,
-    ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk, TabId,
-    TaskState, WireMessage as _, utf16_len,
+    ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk, SiteMode,
+    TabId, TaskState, WireMessage as _, utf16_len,
 };
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::callstore::{CallStore, Key};
-use crate::chatctl::{Ceiling, ChatControls, ChatView, PlanReply};
+use crate::chatctl::{Ceiling, ChatControls, ChatGuard, PlanReply};
 use crate::config::{
     DELIVERY_TIMEOUT, MAX_FORMAT_ERRORS, MAX_GOAL_CHARS, MAX_STEPS, TAB_RETURN_TIMEOUT,
 };
@@ -60,6 +60,11 @@ pub const NOT_RECORDED: &str = "not_recorded";
 /// Delivery error: no way of inserting put the text into the composer as
 /// text; nothing was sent. Sent once more (section 9).
 pub const NOT_INSERTED: &str = "not_inserted";
+
+/// The `delivery` error of a `say` that the page took but could not show yet
+/// because its tab is in the background: the message is in the chat, and it
+/// is not sent again (section 3, `delivery`).
+pub const TAKEN_TAB_HIDDEN: &str = "taken_tab_hidden";
 
 /// Most tabs remembered; closed tabs without a task are forgotten first.
 const MAX_TABS: usize = 256;
@@ -114,6 +119,11 @@ pub struct PendingApproval {
     pub access: AccessLevel,
     /// Whether plan mode is on in that chat.
     pub plan: bool,
+    /// For each of `calls`, what the approval may offer to remember in the
+    /// Auto allow-list (section 6, "Auto allow-list"): nothing for a call
+    /// that is not a command, a dangerous command, or a program the AI
+    /// could replace.
+    pub offers: Vec<galamay_node::allow::Offers>,
 }
 
 /// The engine's state, as the UI sees it.
@@ -199,6 +209,16 @@ pub(crate) enum Api {
     OpenChats {
         reply: oneshot::Sender<Vec<ChatLabel>>,
     },
+    /// The user made a rule from a command waiting for approval ("Always
+    /// allow ...").
+    AllowAlways {
+        task: String,
+        call: DecidedCall,
+        any_args: bool,
+        reply: oneshot::Sender<Result<galamay_node::allow::CommandRule, EngineError>>,
+    },
+    /// The user removed a rule: what it let go ahead is asked again.
+    RulesChanged,
     ProbeChat {
         tab: TabId,
         /// Whether to ask the page adapter for its trace too.
@@ -226,7 +246,15 @@ pub(crate) enum Api {
     Say {
         tab: TabId,
         text: String,
-        reply: oneshot::Sender<Result<(), EngineError>>,
+        reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+    },
+    /// Ask a chat's page to press its mode switch (the control server).
+    SetPageMode {
+        tab: TabId,
+        mode: SiteMode,
+        /// The user's setting lets it happen in a chat with messages.
+        any_chat: bool,
+        reply: oneshot::Sender<Result<SiteMode, EngineError>>,
     },
     Approvals {
         reply: oneshot::Sender<Vec<PendingApproval>>,
@@ -349,6 +377,10 @@ struct Tab {
     site: Option<String>,
     site_name: Option<String>,
     title: Option<String>,
+    /// Whether the tab is in the background, from `chat_page`.
+    hidden: bool,
+    /// The site's mode, from `chat_page`.
+    mode: Option<SiteMode>,
     last_user_message: Option<String>,
     /// When the user's last message arrived, in milliseconds since 1970.
     last_user_at: Option<i64>,
@@ -379,10 +411,63 @@ pub(crate) struct ChatInfo {
     pub title: Option<String>,
     pub state: AdapterState,
     pub present: bool,
+    /// The tab is in the background (`chat_page`).
+    pub hidden: bool,
+    /// The site's mode (`chat_page`).
+    pub mode: Option<SiteMode>,
     /// The task that is live in this tab.
     pub task: Option<String>,
     pub last_user: Option<(String, i64)>,
     pub last_assistant: Option<(String, i64)>,
+}
+
+/// What a `say` came to once the page answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SayOutcome {
+    /// The page saw the message sent.
+    Sent,
+    /// The page took the message but could not show it yet, because the tab
+    /// is in the background. It is in the chat; it is not sent again.
+    TabHidden,
+}
+
+/// A chat tab as the desktop app reads it: no message text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatView {
+    /// The browser tab.
+    pub tab: TabId,
+    /// The chat: site and title.
+    pub chat: ChatLabel,
+    /// The page's state, as the chip words it.
+    pub state: AdapterState,
+    /// Whether the tab is reported on the extension's session now.
+    pub present: bool,
+    /// Whether the tab is in the background.
+    pub hidden: bool,
+    /// The site's mode (Gemini: `chat` or `task`), when it has modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<SiteMode>,
+    /// Whether a task is open in this chat.
+    pub task_live: bool,
+}
+
+impl From<ChatInfo> for ChatView {
+    fn from(c: ChatInfo) -> Self {
+        ChatView {
+            tab: c.tab,
+            chat: ChatLabel {
+                chat: c.chat,
+                site: c.site,
+                site_name: c.site_name,
+                title: c.title,
+            },
+            state: c.state,
+            present: c.present,
+            hidden: c.hidden,
+            mode: c.mode,
+            task_live: c.task.is_some(),
+        }
+    }
 }
 
 impl Tab {
@@ -396,6 +481,8 @@ impl Tab {
             present: false,
             closed: false,
             lost_since: None,
+            hidden: false,
+            mode: None,
             last_user_message: None,
             last_user_at: None,
             last_assistant: None,
@@ -433,6 +520,9 @@ struct BatchCall {
     /// The approval mode that made the decision, when the user did not; a
     /// lowering takes it back while the batch has not started running.
     by_mode: Option<ApprovalMode>,
+    /// The rule of the Auto allow-list that let a command go ahead, as its
+    /// id and its words; only with `by_mode` Auto.
+    by_rule: Option<(String, String)>,
     outcome: Option<Outcome>,
     /// The user stopped this call only (`stop_call`).
     call_stop: Arc<AtomicBool>,
@@ -585,17 +675,29 @@ pub(crate) struct Core {
     chats: ChatControls,
     /// The size of a result for each site.
     sites: SiteSettings,
+    /// The user's Auto allow-list (section 6, "Auto allow-list").
+    rules: crate::rules::CommandRules,
     /// Probes sent and not yet answered, by the id of the `probe`.
     probes: HashMap<String, PendingProbe>,
     /// `say` messages sent and not yet answered, by the id of the `say`.
     says: HashMap<String, PendingSay>,
+    /// `set_page_mode` messages sent and not yet answered, by id.
+    mode_asks: HashMap<String, PendingMode>,
 }
 
 /// A `say` waiting for its `delivery`.
 struct PendingSay {
     tab: TabId,
     sent: Duration,
-    reply: oneshot::Sender<Result<(), EngineError>>,
+    reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+}
+
+/// A `set_page_mode` waiting for its `page_mode_result`.
+struct PendingMode {
+    tab: TabId,
+    mode: SiteMode,
+    sent: Duration,
+    reply: oneshot::Sender<Result<SiteMode, EngineError>>,
 }
 
 /// A `probe` waiting for its `probe_result`.
@@ -658,8 +760,10 @@ impl Core {
             todos,
             chats: ChatControls::in_memory(),
             sites: SiteSettings::default(),
+            rules: crate::rules::CommandRules::empty(),
             probes: HashMap::new(),
             says: HashMap::new(),
+            mode_asks: HashMap::new(),
         }
     }
 
@@ -668,6 +772,12 @@ impl Core {
     pub(crate) fn with_controls(mut self, chats: ChatControls, sites: SiteSettings) -> Self {
         self.chats = chats;
         self.sites = sites;
+        self
+    }
+
+    /// Gives the core the user's allow-list.
+    pub(crate) fn with_rules(mut self, rules: crate::rules::CommandRules) -> Self {
+        self.rules = rules;
         self
     }
 
@@ -870,6 +980,86 @@ impl Core {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// What each of [`Self::undecided_previews`] may offer to remember.
+    fn undecided_offers(task: &Task) -> Vec<galamay_node::allow::Offers> {
+        task.batch
+            .as_ref()
+            .map(|b| {
+                b.calls
+                    .iter()
+                    .filter(|c| c.offered && c.decision.is_none() && c.preview.is_some())
+                    .map(|c| {
+                        c.plan
+                            .as_ref()
+                            .and_then(|p| p.run.as_ref())
+                            .map(galamay_node::allow::offers)
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Makes a rule of the Auto allow-list from a command waiting for the
+    /// user's answer, for the user's own click. The call must be waiting
+    /// with the preview the user saw (the token), and the rule is made from
+    /// what the plan found, never from text the AI wrote. The call itself is
+    /// decided apart, by the user's `decide`.
+    fn allow_always(
+        &mut self,
+        task_id: &str,
+        call: &DecidedCall,
+        any_args: bool,
+    ) -> Result<galamay_node::allow::CommandRule, EngineError> {
+        let Some(task) = self.tasks.get(task_id) else {
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
+        };
+        let waiting = task
+            .batch
+            .as_ref()
+            .and_then(|b| {
+                b.calls.iter().find(|c| {
+                    c.call.id.as_str() == call.call_id
+                        && c.offered
+                        && c.decision.is_none()
+                        && c.refused.is_none()
+                })
+            })
+            .ok_or_else(|| {
+                EngineError::Refused(
+                    "That command is not waiting for an answer any more, so no rule was made."
+                        .into(),
+                )
+            })?;
+        if waiting.preview.as_ref().map(|p| p.preview) != Some(call.preview) {
+            return Err(EngineError::Refused(
+                "That command changed after you saw it, so no rule was made.".into(),
+            ));
+        }
+        let facts = waiting
+            .plan
+            .as_ref()
+            .and_then(|p| p.run.as_ref())
+            .ok_or_else(|| EngineError::Refused("That call is not a command.".into()))?;
+        let scope = if any_args {
+            galamay_node::allow::RuleScope::Any
+        } else {
+            galamay_node::allow::RuleScope::Exact
+        };
+        let draft = galamay_node::allow::draft_from(facts, scope).map_err(EngineError::Refused)?;
+        let rule = self
+            .rules
+            .add(&draft, crate::engine::now_secs())
+            .map_err(EngineError::Refused)?;
+        self.shared.note(
+            "approval",
+            Some(task_id),
+            Some(task.tab),
+            &format!("rule {} added to the Auto allow-list by the user", rule.id),
+        );
+        Ok(rule)
     }
 
     fn send_approval(&mut self, task_id: &str) {
@@ -1613,6 +1803,7 @@ impl Core {
                 refused: None,
                 offered: false,
                 by_mode: None,
+                by_rule: None,
                 decision: None,
                 outcome: None,
                 call_stop: Arc::new(AtomicBool::new(false)),
@@ -1623,6 +1814,14 @@ impl Core {
             task.cards.drain(..extra);
         }
         let requests: Vec<Request> = batch_calls.iter().map(|c| request_of(&c.call)).collect();
+        // A restart is planned as the command it will run (section 6,
+        // `proc.restart`).
+        let chat = self
+            .tabs
+            .get(&task.tab)
+            .map(|t| t.chat.clone())
+            .unwrap_or_default();
+        let (requests, restarts) = restart_requests(&self.procs, &chat, requests);
         task.batch = Some(Batch {
             no,
             calls: batch_calls,
@@ -1641,7 +1840,13 @@ impl Core {
         let tx = self.job_tx.clone();
         let task_name = task_id.to_owned();
         self.jobs.spawn_blocking(move || {
-            let result = node.plan(&task_name, &requests).map_err(|e| e.to_string());
+            let result = node
+                .plan(&task_name, &requests)
+                .map(|mut plans| {
+                    apply_restarts(&mut plans, &restarts);
+                    plans
+                })
+                .map_err(|e| e.to_string());
             let _ = tx.send(JobMsg::Planned {
                 task: task_name,
                 batch: no,
@@ -1692,7 +1897,12 @@ impl Core {
         // the approval mode says. It is looked at again when the batch runs.
         let mut plans = plans;
         for (p, c) in plans.iter_mut().zip(&batch.calls) {
-            if p.verdict != Verdict::Blocked && !ceiling.allows(&c.call.tool) {
+            if p.verdict != Verdict::Blocked
+                && !ceiling.allows(
+                    &c.call.tool,
+                    &serde_json::Value::Object(c.call.args.clone()),
+                )
+            {
                 p.verdict = Verdict::Blocked;
                 p.reason = ceiling.refusal(&c.call.tool);
             }
@@ -1704,6 +1914,7 @@ impl Core {
         let mut any_offered = false;
         let user_spoke = batch.user_spoke;
         let mut allowed_by_mode = 0usize;
+        let rules = self.rules.clone();
         for (c, p) in batch.calls.iter_mut().zip(plans) {
             let mut card_update: Option<(CardStatus, Option<String>)> = None;
             let mut by_mode = false;
@@ -1736,11 +1947,18 @@ impl Core {
                             // user had allowed it; it runs with every check
                             // of an approved call.
                             by_mode = mode_allows(mode, &pv, &p);
+                            let rule = if by_mode {
+                                None
+                            } else {
+                                auto_rule(mode, &p, &rules)
+                            };
+                            by_mode = by_mode || rule.is_some();
                             c.preview = Some(pv);
                             c.offered = true;
                             if by_mode {
                                 c.decision = Some((true, Remember::Once));
                                 c.by_mode = Some(mode);
+                                c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
                                 allowed_by_mode += 1;
                             } else {
                                 any_offered = true;
@@ -2098,6 +2316,7 @@ impl Core {
     /// running is not touched.
     fn take_back_by_mode(&mut self) {
         let mode = self.mode;
+        let rules = self.rules.clone();
         for task_id in self.approving_tasks() {
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
@@ -2108,16 +2327,26 @@ impl Core {
             let mut back = Vec::new();
             let mut kept = Vec::new();
             for c in batch.calls.iter_mut().filter(|c| c.by_mode.is_some()) {
-                let still = match (&c.preview, &c.plan) {
-                    (Some(pv), Some(p)) => mode_allows(mode, pv, p),
-                    _ => false,
+                let (still, rule) = match (&c.preview, &c.plan) {
+                    (Some(pv), Some(p)) => {
+                        let by_mode = mode_allows(mode, pv, p);
+                        let rule = if by_mode {
+                            None
+                        } else {
+                            auto_rule(mode, p, &rules)
+                        };
+                        (by_mode || rule.is_some(), rule)
+                    }
+                    _ => (false, None),
                 };
                 if still {
                     c.by_mode = Some(mode);
+                    c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
                     kept.push(c.card_id.clone());
                 } else {
                     c.decision = None;
                     c.by_mode = None;
+                    c.by_rule = None;
                     if let Some(p) = &c.plan {
                         back.push((c.card_id.clone(), p.clone()));
                     }
@@ -2206,7 +2435,13 @@ impl Core {
             let mut ids = Vec::new();
             let mut whys = Vec::new();
             for c in batch.calls.iter_mut() {
-                if c.offered && c.decision.is_none() && !ceiling.allows(&c.call.tool) {
+                if c.offered
+                    && c.decision.is_none()
+                    && !ceiling.allows(
+                        &c.call.tool,
+                        &serde_json::Value::Object(c.call.args.clone()),
+                    )
+                {
                     let why = ceiling.refusal(&c.call.tool);
                     c.refused = Some(why.clone());
                     c.decision = Some((false, Remember::Once));
@@ -2262,7 +2497,12 @@ impl Core {
         self.approving_tasks()
             .iter()
             .filter_map(|id| self.tasks.get(id)?.batch.as_ref())
-            .map(|b| b.calls.iter().filter(|c| mode_decides(mode, c)).count())
+            .map(|b| {
+                b.calls
+                    .iter()
+                    .filter(|c| mode_decides(mode, c, &self.rules).is_some())
+                    .count()
+            })
             .sum()
     }
 
@@ -2270,6 +2510,7 @@ impl Core {
     /// allows is decided as allowed, once, as if the user had allowed it.
     fn allow_waiting_by_mode(&mut self) {
         let mode = self.mode;
+        let rules = self.rules.clone();
         for task_id in self.approving_tasks() {
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
@@ -2278,9 +2519,13 @@ impl Core {
                 continue;
             };
             let mut ids = Vec::new();
-            for c in batch.calls.iter_mut().filter(|c| mode_decides(mode, c)) {
+            for c in batch.calls.iter_mut() {
+                let Some(rule) = mode_decides(mode, c, &rules) else {
+                    continue;
+                };
                 c.decision = Some((true, Remember::Once));
                 c.by_mode = Some(mode);
+                c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
                 ids.push(c.card_id.clone());
             }
             if ids.is_empty() {
@@ -2330,7 +2575,11 @@ impl Core {
             .iter()
             .map(|c| {
                 c.refused.clone().or_else(|| {
-                    (!ceiling.allows(&c.call.tool)).then(|| ceiling.refusal(&c.call.tool))
+                    (!ceiling.allows(
+                        &c.call.tool,
+                        &serde_json::Value::Object(c.call.args.clone()),
+                    ))
+                    .then(|| ceiling.refusal(&c.call.tool))
                 })
             })
             .collect();
@@ -2356,6 +2605,7 @@ impl Core {
                         Remember::Task => NodeRemember::Task,
                     },
                     mode: c.by_mode.map(|m| m.as_str().to_owned()),
+                    rule: c.by_mode.and(c.by_rule.clone()),
                 })
             })
             .collect();
@@ -2481,7 +2731,7 @@ impl Core {
         }
         c.outcome = Some(outcome.clone());
         // A command's card says how it ended, then its last output.
-        let ending = (outcome.tool == "proc.run")
+        let ending = (outcome.tool == "proc.run" || outcome.tool == "proc.restart")
             .then(|| self.procs.card_text(&id))
             .flatten();
         if let Some(card) = task.card_mut(&id) {
@@ -2649,6 +2899,8 @@ impl Core {
             // A new conversation in this tab (section 3, `chat_ready`): the
             // open task ends, and with it any approval it waits for.
             let left = std::mem::replace(&mut tab.chat, chat);
+            tab.mode = None;
+            tab.hidden = false;
             tab.last_assistant = None;
             tab.last_assistant_at = None;
             if let Some(task_id) = tab.open_task.clone() {
@@ -2670,6 +2922,7 @@ impl Core {
             self.flush_send(task_id);
         }
         self.evict_tabs();
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     /// Which chat the tab shows, as people read it.
@@ -2700,6 +2953,7 @@ impl Core {
         tab.site = site;
         tab.site_name = site_name;
         tab.title = title.filter(|t| !t.trim().is_empty());
+        self.shared.emit(EngineEvent::ChatsChanged {});
         let label = self.label_of(tab_id);
         let Some(task_id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone()) else {
             return;
@@ -2898,6 +3152,7 @@ impl Core {
         };
         tab.closed = true;
         tab.present = false;
+        tab.hidden = false;
         tab.lost_since = None;
         if let Some(task_id) = tab.open_task.clone() {
             self.end_task(
@@ -2906,6 +3161,7 @@ impl Core {
                 Some("The chat tab was closed.".into()),
             );
         }
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     /// Stops one running call of a connected server: it is cancelled, the
@@ -2994,7 +3250,11 @@ impl Core {
 
     /// What Galamay is doing for `t` now, in plain words.
     fn activity_of(&self, t: &Task) -> Activity {
-        let a = |kind, text: String| Activity { kind, text };
+        let a = |kind, text: String| Activity {
+            kind,
+            text,
+            why: None,
+        };
         if t.ended() {
             return a(
                 ActivityKind::Ended,
@@ -3015,7 +3275,7 @@ impl Core {
         } else {
             ""
         };
-        match t.phase {
+        let activity = match t.phase {
             Phase::Planning => a(ActivityKind::Planning, "Checking the AI's calls.".into()),
             Phase::Approving => {
                 a(ActivityKind::WaitingApproval, "Waiting for your approval.".into())
@@ -3058,7 +3318,8 @@ impl Core {
                 ),
             },
             Phase::Idle => a(ActivityKind::WaitingForAi, "Waiting for the AI's reply.".into()),
-        }
+        };
+        activity.with_tab_hidden(self.tabs.get(&t.tab).is_some_and(|tab| tab.hidden))
     }
 
     /// Tells both surfaces when what Galamay does for a task changed.
@@ -3237,9 +3498,14 @@ impl Core {
             "The extension disconnected before it answered the probe.",
         );
         self.expire_says(true);
+        self.expire_mode_asks(true);
+        // Nothing of a chat page is known any more; the sites the extension
+        // listed were for that session.
+        self.shared.set_sites(Vec::new());
         let now = self.now();
         for tab in self.tabs.values_mut() {
             tab.present = false;
+            tab.hidden = false;
             if tab.open_task.is_some() && tab.lost_since.is_none() {
                 tab.lost_since = Some(now);
             }
@@ -3256,6 +3522,7 @@ impl Core {
             connected: false,
             ext_version: None,
         });
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     fn handle(&mut self, msg: CoreMsg) {
@@ -3332,6 +3599,19 @@ impl Core {
                     self.set_chat_label(tab, site, name, Some(title));
                 }
             }
+            ExtensionMessage::ChatPage {
+                tab,
+                chat,
+                hidden,
+                mode,
+            } => self.on_chat_page(tab, &chat, hidden, mode),
+            ExtensionMessage::Sites { sites } => self.on_sites(sites),
+            ExtensionMessage::PageModeResult {
+                re: target,
+                ok,
+                mode,
+                error,
+            } => self.on_page_mode_result(&target, ok, mode, error),
             ExtensionMessage::ChatClosed { tab } => self.on_chat_closed(&re, tab),
             ExtensionMessage::UserMessage { tab, text } => self.on_user_message(&re, tab, text),
             ExtensionMessage::AssistantDone {
@@ -3604,51 +3884,36 @@ impl Core {
         }
     }
 
-    /// Types a message into a chat as the user's own, for the control
-    /// server. Nothing is sent when the chat is busy, not ready or typing
-    /// results.
-    fn start_say(
-        &mut self,
-        tab: TabId,
-        text: String,
-        reply: oneshot::Sender<Result<(), EngineError>>,
-    ) {
-        let refuse = |reply: oneshot::Sender<Result<(), EngineError>>, why: String| {
-            let _ = reply.send(Err(EngineError::Refused(why)));
-        };
+    /// Why a control client may not act on the chat of `tab` now: no
+    /// session, an unknown tab, a chat that is busy or not ready, or a task
+    /// that a message or a press would disturb. `nothing` finishes the
+    /// sentence ("nothing was sent"). A message into a chat where a task
+    /// works would reach the task as the user speaking: it would cancel
+    /// calls waiting for approval, end a command's wait or let a paused task
+    /// go on. A control client does none of that: it acts only while no task
+    /// is open, or the open one waits for the AI's next reply.
+    fn control_blocked(&self, tab: TabId, nothing: &str, what: &str) -> Option<EngineError> {
+        let refused = |why: String| Some(EngineError::Refused(why));
         if self.session.is_none() {
-            return refuse(
-                reply,
-                "The extension is not connected, so nothing was sent.".into(),
-            );
+            return refused(format!("The extension is not connected, so {nothing}."));
         }
         let Some(t) = self.tabs.get(&tab).filter(|t| t.present && !t.closed) else {
-            let _ = reply.send(Err(EngineError::UnknownTab(tab)));
-            return;
+            return Some(EngineError::UnknownTab(tab));
         };
         match t.state {
             AdapterState::Ready => {}
             AdapterState::Busy => {
-                return refuse(
-                    reply,
-                    "The chat is busy (chat_busy): the AI is still writing in this chat, so nothing was sent. Try again when it has finished.".into(),
-                );
+                return refused(format!(
+                    "The chat is busy (chat_busy): the AI is still writing in this chat, so {nothing}. Try again when it has finished."
+                ));
             }
             other => {
-                return refuse(
-                    reply,
-                    format!(
-                        "The chat is not ready ({}), so nothing was sent.",
-                        crate::control::snake(&other)
-                    ),
-                );
+                return refused(format!(
+                    "The chat is not ready ({}), so {nothing}.",
+                    crate::control::snake(&other)
+                ));
             }
         }
-        // A message into a chat where a task works would reach the task as
-        // the user speaking: it would cancel calls waiting for approval,
-        // end a command's wait or let a paused task go on. A control client
-        // does none of that: it sends only while no task is open, or the
-        // open one waits for the AI's next reply.
         let busy_task = t
             .open_task
             .as_ref()
@@ -3657,14 +3922,38 @@ impl Core {
         if let Some(task) = busy_task {
             let why = match (task.state, task.phase) {
                 (TaskState::Paused, _) => {
-                    "A task in this chat is paused; a message would let it go on, which only the user does.".to_owned()
+                    format!(
+                        "A task in this chat is paused; a {what} would disturb it, and only the user lets it go on."
+                    )
                 }
                 (_, Phase::Approving) => {
-                    "Calls in this chat wait for the user's approval; a message would cancel them.".to_owned()
+                    format!(
+                        "Calls in this chat wait for the user's approval; a {what} would disturb them."
+                    )
                 }
-                _ => "A task is working in this chat; a message would interrupt it.".to_owned(),
+                _ => format!("A task is working in this chat; a {what} would interrupt it."),
             };
-            return refuse(reply, format!("{why} Nothing was sent."));
+            let mut nothing = nothing.to_owned();
+            if let Some(first) = nothing.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            return refused(format!("{why} {nothing}."));
+        }
+        None
+    }
+
+    /// Types a message into a chat as the user's own, for the control
+    /// server. Nothing is sent when the chat is busy, not ready or typing
+    /// results.
+    fn start_say(
+        &mut self,
+        tab: TabId,
+        text: String,
+        reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+    ) {
+        if let Some(e) = self.control_blocked(tab, "nothing was sent", "message") {
+            let _ = reply.send(Err(e));
+            return;
         }
         let chars = text.chars().count();
         let sent = self.now();
@@ -3678,12 +3967,158 @@ impl Core {
                 );
                 self.says.insert(id, PendingSay { tab, sent, reply });
             }
-            None => refuse(
-                reply,
-                "Galamay could not queue the message for the extension, so nothing was sent."
-                    .into(),
-            ),
+            None => {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not queue the message for the extension, so nothing was sent."
+                        .into(),
+                )));
+            }
         }
+    }
+
+    /// Asks a chat's page to press the site's mode switch, for the control
+    /// server. Only a chat that is free for a control client (see
+    /// `control_blocked`); the page checks the rest.
+    fn start_page_mode(
+        &mut self,
+        tab: TabId,
+        mode: SiteMode,
+        any_chat: bool,
+        reply: oneshot::Sender<Result<SiteMode, EngineError>>,
+    ) {
+        if let Some(e) = self.control_blocked(tab, "the mode was not changed", "mode switch") {
+            let _ = reply.send(Err(e));
+            return;
+        }
+        let sent = self.now();
+        match self.send(EngineMessage::SetPageMode {
+            tab,
+            mode,
+            any_chat,
+        }) {
+            Some(id) => {
+                self.shared.note(
+                    "control",
+                    None,
+                    Some(tab),
+                    &format!(
+                        "a control client asked the chat of tab {tab} to switch to {}",
+                        mode.as_str()
+                    ),
+                );
+                self.mode_asks.insert(
+                    id,
+                    PendingMode {
+                        tab,
+                        mode,
+                        sent,
+                        reply,
+                    },
+                );
+            }
+            None => {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not queue the request for the extension, so the mode was not changed."
+                        .into(),
+                )));
+            }
+        }
+    }
+
+    fn on_page_mode_result(
+        &mut self,
+        target: &MessageId,
+        ok: bool,
+        mode: Option<SiteMode>,
+        error: Option<String>,
+    ) {
+        let Some(ask) = self.mode_asks.remove(target.as_str()) else {
+            return;
+        };
+        let tab = ask.tab;
+        // What the page reported is what the app shows from now on.
+        if let Some(m) = mode {
+            if let Some(t) = self.tabs.get_mut(&tab) {
+                if t.mode != Some(m) {
+                    t.mode = Some(m);
+                    self.shared.emit(EngineEvent::ChatsChanged {});
+                }
+            }
+        }
+        if ok && mode.is_none_or(|m| m == ask.mode) {
+            self.shared.note(
+                "control",
+                None,
+                Some(tab),
+                &format!("the chat of tab {tab} is in {} mode", ask.mode.as_str()),
+            );
+            let _ = ask.reply.send(Ok(ask.mode));
+            return;
+        }
+        let why = error.unwrap_or_else(|| {
+            format!(
+                "The page did not show {} mode after the switch was pressed.",
+                ask.mode.as_str()
+            )
+        });
+        self.shared.note(
+            "control",
+            None,
+            Some(tab),
+            &format!(
+                "the chat of tab {tab} did not switch to {}: {}",
+                ask.mode.as_str(),
+                quoted(&why, 120)
+            ),
+        );
+        let _ = ask.reply.send(Err(EngineError::Refused(format!(
+            "The mode was not changed: {why}"
+        ))));
+    }
+
+    /// Ends every mode request that waited too long, or all of them.
+    fn expire_mode_asks(&mut self, all: bool) {
+        let now = self.now();
+        let due: Vec<String> = self
+            .mode_asks
+            .iter()
+            .filter(|(_, m)| all || now.saturating_sub(m.sent) >= DELIVERY_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            if let Some(m) = self.mode_asks.remove(&id) {
+                let _ = m.reply.send(Err(EngineError::NoAnswer(
+                    "The extension did not answer, so it is not known whether the mode changed. Look at the chat page."
+                        .into(),
+                )));
+            }
+        }
+    }
+
+    fn on_chat_page(&mut self, tab_id: TabId, chat: &str, hidden: bool, mode: Option<SiteMode>) {
+        let Some(tab) = self
+            .tabs
+            .get_mut(&tab_id)
+            .filter(|t| t.chat == chat && !t.closed)
+        else {
+            return;
+        };
+        if tab.hidden == hidden && tab.mode == mode {
+            return;
+        }
+        tab.hidden = hidden;
+        tab.mode = mode;
+        self.shared.emit(EngineEvent::ChatsChanged {});
+    }
+
+    fn on_sites(&mut self, sites: Vec<galamay_protocol::wire::SiteEntry>) {
+        let mut seen = std::collections::HashSet::new();
+        let sites: Vec<_> = sites
+            .into_iter()
+            .filter(|s| seen.insert(s.id.clone()))
+            .collect();
+        self.shared.set_sites(sites);
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     fn say_answered(&mut self, say: PendingSay, ok: bool, error: Option<String>) {
@@ -3695,10 +4130,25 @@ impl Core {
                 Some(tab),
                 &format!("the message a control client sent to tab {tab} was typed and sent"),
             );
-            let _ = say.reply.send(Ok(()));
+            let _ = say.reply.send(Ok(SayOutcome::Sent));
             return;
         }
         let error = error.unwrap_or_else(|| "no reason given".to_owned());
+        if error == TAKEN_TAB_HIDDEN {
+            // The page took the message and cannot show it while its tab is
+            // in the background. It is in the chat, and goes out once: the
+            // page does not type it again, and neither does anyone else.
+            self.shared.note(
+                "control",
+                None,
+                Some(tab),
+                &format!(
+                    "the message a control client sent to tab {tab} is in the chat; the tab is in the background, so the page shows it later"
+                ),
+            );
+            let _ = say.reply.send(Ok(SayOutcome::TabHidden));
+            return;
+        }
         self.shared.note(
             "control",
             None,
@@ -3772,6 +4222,16 @@ impl Core {
                 v.sort_by_key(|(id, _)| *id);
                 let _ = reply.send(v.into_iter().map(|(_, l)| l).collect());
             }
+            Api::AllowAlways {
+                task,
+                call,
+                any_args,
+                reply,
+            } => {
+                let r = self.allow_always(&task, &call, any_args);
+                let _ = reply.send(r);
+            }
+            Api::RulesChanged => self.take_back_by_mode(),
             Api::ProbeChat { tab, trace, reply } => self.start_probe(tab, trace, reply),
             Api::SetAttachmentSettings { settings } => {
                 self.attach_settings = settings;
@@ -3828,6 +4288,8 @@ impl Core {
                         title: t.title.clone(),
                         state: t.state,
                         present: t.present,
+                        hidden: t.hidden,
+                        mode: t.mode,
                         task: t.open_task.clone(),
                         last_user: t.last_user_message.clone().zip(t.last_user_at).map(
                             |(text, at)| (text.chars().take(MAX_CHAT_READ_CHARS).collect(), at),
@@ -3839,6 +4301,12 @@ impl Core {
                 let _ = reply.send(v);
             }
             Api::Say { tab, text, reply } => self.start_say(tab, text, reply),
+            Api::SetPageMode {
+                tab,
+                mode,
+                any_chat,
+                reply,
+            } => self.start_page_mode(tab, mode, any_chat, reply),
             Api::LiveTasks { reply } => {
                 let mut v: Vec<LiveTask> = self
                     .tasks
@@ -3869,6 +4337,7 @@ impl Core {
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),
+                        offers: Self::undecided_offers(t),
                         chat: t.chat.clone(),
                         access: self.ceiling_of_tab(t.tab).access,
                         plan: self.ceiling_of_tab(t.tab).plan,
@@ -4039,6 +4508,7 @@ impl Core {
             self.send_failed(&id, "no delivery answer within 30 seconds");
         }
         self.expire_says(false);
+        self.expire_mode_asks(false);
     }
 }
 
@@ -4046,14 +4516,46 @@ impl Core {
 /// for approval, not decided and not refused, whose preview's risk and
 /// plan's taint the mode allows. The raise and [`Core::would_run`] both use
 /// it, so the count the app shows is what a raise does.
-fn mode_decides(mode: ApprovalMode, c: &BatchCall) -> bool {
+///
+/// The answer is `None` when it does not, `Some(None)` when the mode allows
+/// it and `Some(Some(rule))` when only a rule of the Auto allow-list does.
+fn mode_decides(
+    mode: ApprovalMode,
+    c: &BatchCall,
+    rules: &crate::rules::CommandRules,
+) -> Option<Option<galamay_node::allow::CommandRule>> {
     if !c.offered || c.decision.is_some() || c.refused.is_some() {
-        return false;
+        return None;
     }
-    match (&c.preview, &c.plan) {
-        (Some(pv), Some(p)) => mode_allows(mode, pv, p),
-        _ => false,
+    let (Some(pv), Some(p)) = (&c.preview, &c.plan) else {
+        return None;
+    };
+    if mode_allows(mode, pv, p) {
+        return Some(None);
     }
+    auto_rule(mode, p, rules).map(Some)
+}
+
+/// The rule of the Auto allow-list that lets this command go ahead without
+/// asking, if there is one: only in Auto mode, only for a command that is
+/// not classed dangerous and whose plan matches a rule (section 6, "Auto
+/// allow-list"). The other modes never look at the rules; Bypass needs
+/// none.
+fn auto_rule(
+    mode: ApprovalMode,
+    plan: &Planned,
+    rules: &crate::rules::CommandRules,
+) -> Option<galamay_node::allow::CommandRule> {
+    if mode != ApprovalMode::Auto
+        || plan.verdict != Verdict::NeedsApproval
+        || plan.kind != Some(galamay_node::Kind::Run)
+        || plan.always_asks
+        || plan.tainted && plan.auto_run.is_some()
+        || is_dangerous_command(plan)
+    {
+        return None;
+    }
+    plan.run.as_ref().and_then(|f| rules.find(f))
 }
 
 /// Whether `mode` lets a call that needs approval go ahead without asking
@@ -4065,12 +4567,23 @@ fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> boo
     {
         return false;
     }
+    // A dangerous command always asks, whatever else would allow it.
+    if is_dangerous_command(plan) && mode != ApprovalMode::Bypass {
+        return false;
+    }
     let risk = if plan.moves_folder {
         Risk::Delete
     } else {
         preview.risk
     };
     mode.allows(risk, plan.tainted)
+}
+
+/// Whether the plan is a command classed dangerous.
+fn is_dangerous_command(plan: &Planned) -> bool {
+    plan.command
+        .as_ref()
+        .is_some_and(|c| c.class == Some(galamay_protocol::wire::CommandClass::Dangerous))
 }
 
 fn request_of(call: &Call) -> Request {
@@ -4253,7 +4766,7 @@ fn run_batch(
             let Some((req, _)) = items.get(i) else {
                 continue;
             };
-            if live.allows(&req.tool) {
+            if live.allows(&req.tool, &req.args) {
                 continue;
             }
             late.push(i);
@@ -4394,7 +4907,7 @@ pub(crate) struct ProcCtx {
     pub(crate) tx: mpsc::UnboundedSender<JobMsg>,
     /// What the AI's calls may do with the chat's access level and plan
     /// mode: read the limit, enter plan mode, send a plan.
-    pub(crate) chats: ChatView,
+    pub(crate) chats: ChatGuard,
 }
 
 /// Runs one call of a connected server's tool: through the node (approval,
@@ -4484,6 +4997,161 @@ fn run_server_call(
     }
 }
 
+/// What the plan of a call of `proc.restart` needs afterwards.
+#[derive(Debug, Clone)]
+enum Restart {
+    /// Not a restart.
+    No,
+    /// Planned as the `proc.run` of this process.
+    Of(String),
+    /// Cannot be restarted, and why.
+    Refused(String),
+}
+
+/// Turns each valid `proc.restart` of a batch into the `proc.run` the node
+/// plans, from what Galamay kept of the process; one that cannot be
+/// restarted stays as it is and is blocked, with the reason.
+fn restart_requests(
+    procs: &Procs,
+    chat: &str,
+    requests: Vec<Request>,
+) -> (Vec<Request>, Vec<Restart>) {
+    let mut marks = Vec::with_capacity(requests.len());
+    let out = requests
+        .into_iter()
+        .map(|r| {
+            if r.tool != "proc.restart" {
+                marks.push(Restart::No);
+                return r;
+            }
+            // A call whose arguments are wrong is left to the node to say so.
+            let Ok(ProcCall::Restart { id }) = galamay_node::parse_proc_call(&r.tool, &r.args)
+            else {
+                marks.push(Restart::No);
+                return r;
+            };
+            match procs.restart_request(&id, Some(chat), &r.id) {
+                Ok(q) => {
+                    marks.push(Restart::Of(id));
+                    q
+                }
+                Err(why) => {
+                    marks.push(Restart::Refused(why));
+                    r
+                }
+            }
+        })
+        .collect();
+    (out, marks)
+}
+
+/// Shows the plan of a restart as one: its tool and summary say so, and the
+/// reason a restart was refused is the real one.
+fn apply_restarts(plans: &mut [Planned], marks: &[Restart]) {
+    for (p, m) in plans.iter_mut().zip(marks) {
+        match m {
+            Restart::No => {}
+            Restart::Of(id) => {
+                let rest = p
+                    .summary
+                    .strip_prefix("Run ")
+                    .unwrap_or(&p.summary)
+                    .to_string();
+                p.tool = "proc.restart".into();
+                p.summary = clip(
+                    &format!("Restart {id}: {rest}"),
+                    crate::mapping::MAX_SUMMARY_CHARS,
+                );
+            }
+            Restart::Refused(why) => {
+                if p.verdict == Verdict::Blocked {
+                    p.reason = clip(why, crate::mapping::MAX_SUMMARY_CHARS);
+                }
+            }
+        }
+    }
+}
+
+/// Runs one call of `proc.restart`: the node checks and journals it as the
+/// `proc.run` it is, the old process is stopped, and the same process starts
+/// again.
+#[allow(clippy::too_many_arguments)]
+fn restart_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Outcome {
+    let done = |status: Status, body: String, step: Option<u32>| Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status,
+        body,
+        step,
+        skipped_after: None,
+    };
+    let id = match galamay_node::parse_proc_call(&req.tool, &req.args) {
+        Ok(ProcCall::Restart { id }) => id,
+        Ok(_) => return done(Status::Error, "Nothing was run.".into(), None),
+        Err(why) => return done(Status::Error, why, None),
+    };
+    let run = match ctx.procs.restart_request(&id, Some(&ctx.chat), &req.id) {
+        Ok(r) => r,
+        Err(why) => return done(Status::Blocked, format!("Nothing was run: {why}"), None),
+    };
+    let started = {
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        node.execute_run(task, &run, approvals)
+    };
+    let (outcome, start) = match started {
+        Ok(v) => v,
+        Err(e) => return error_outcome(req, format!("Nothing was run: {e}")),
+    };
+    let Some(start) = start else {
+        return Outcome {
+            tool: req.tool.clone(),
+            ..outcome
+        };
+    };
+    let rc = RunContext {
+        chat: ctx.chat.clone(),
+        label: ctx.label.clone(),
+        tab: ctx.tab,
+        card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
+    };
+    let n = match ctx
+        .procs
+        .stop_for_restart(&id, false)
+        .and_then(|()| ctx.procs.restart(&id, &start, &rc))
+    {
+        Ok(n) => n,
+        Err(why) => {
+            let _ = node.run_not_started(task, start.step, &why);
+            return done(
+                Status::Error,
+                format!("The process could not be restarted: {why}"),
+                outcome.step,
+            );
+        }
+    };
+    let waited = ctx
+        .procs
+        .wait_run(n, start.until.as_deref(), start.wait_secs, false, stop);
+    let (ok, body) = ctx.procs.run_result(n, None);
+    let status = match waited {
+        Waited::Running => Status::Ok,
+        Waited::Ended if ok => Status::Ok,
+        Waited::Ended => Status::Error,
+    };
+    done(status, body, outcome.step)
+}
+
 /// Runs one `proc.*` call: `proc.run` through the node (journal, approval
 /// and the checks of section 6), then starts and waits for the command
 /// without the gate; the other three on the chat's own processes.
@@ -4506,6 +5174,9 @@ fn run_proc_call(
         step,
         skipped_after: None,
     };
+    if req.tool == "proc.restart" {
+        return restart_call(node, gate, ctx, task, index, req, approvals, stop);
+    }
     if req.tool == "proc.run" {
         let started = {
             let _gate = gate
@@ -4563,6 +5234,15 @@ fn run_proc_call(
     };
     match call {
         ProcCall::List => done(Status::Ok, ctx.procs.ai_list(&ctx.chat, None), None),
+        ProcCall::Ports { stop } => match ctx.procs.ai_ports(&ctx.chat, stop, None) {
+            Ok(body) => done(Status::Ok, body, None),
+            Err(why) => done(Status::Blocked, why, None),
+        },
+        ProcCall::Restart { .. } => done(
+            Status::Error,
+            "Nothing was run: a restart is run as its own call.".into(),
+            None,
+        ),
         ProcCall::TodoWrite { items } => done(
             Status::Ok,
             ctx.todos.write(&ctx.chat, &ctx.label, items),
@@ -4649,6 +5329,7 @@ mod tests {
             content: None,
             command: None,
             external: None,
+            run: None,
         }
     }
 

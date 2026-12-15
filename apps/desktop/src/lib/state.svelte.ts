@@ -14,10 +14,12 @@ import type {
   ChatAccess,
   PendingPlan,
   SiteSize,
+  ChatView,
   ApprovalMode,
   Access,
   CallPreview,
   CloseWindow,
+  CommandRule,
   EngineEvent,
   EngineView,
   HistoryRow,
@@ -32,6 +34,8 @@ import type {
   ControlStatus,
   McpConfig,
   ProbeReport,
+  SitesView,
+  RuleDraft,
   SafetySettings,
   ServerStatus,
   RecoveryReport,
@@ -52,6 +56,7 @@ export type Screen =
   | 'history'
   | 'processes'
   | 'servers'
+  | 'sites'
   | 'settings'
   | 'about'
   | 'help';
@@ -98,6 +103,8 @@ export class AppState {
   attachmentSettings = $state<AttachmentSettings | null>(null);
   /** Whether values that look like secrets are masked, while the engine runs. */
   safetySettings = $state<SafetySettings | null>(null);
+  /** The rules of the Auto allow-list, while the engine runs. */
+  commandRules = $state<CommandRule[]>([]);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
   /** The chats and what may run in each; empty until the engine runs. */
@@ -112,6 +119,8 @@ export class AppState {
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
   serversError = $state<string | null>(null);
+  /** The sites the extension supports and the chat tabs it reported; null until Status or Sites first loads them. */
+  sites = $state<SitesView | null>(null);
   /** The user asked to quit while the AI's processes run, and the question is open. */
   quitAsked = $state(false);
   recovery = $state<RecoveryReport>({ steps: [] });
@@ -308,9 +317,11 @@ export class AppState {
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
+    this.commandRules = s.command_rules ?? [];
     this.control = s.control;
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
+    if (this.sites !== null) void this.loadSites();
     // A running engine whose status could not be read in this snapshot
     // would leave the window saying it is starting; ask for it again.
     if (s.engine.state === 'running' && s.status === null) this.invalidate('status');
@@ -524,6 +535,9 @@ export class AppState {
         return;
       case 'servers_changed':
         if (this.servers !== null) void this.loadServers();
+        return;
+      case 'chats_changed':
+        if (this.sites !== null) void this.loadSites();
         return;
       case 'probe_report':
         // The report is all there is to know: nothing is fetched again.
@@ -965,6 +979,10 @@ export class AppState {
     return this.processAction(id, () => this.backend.stopProcess(id));
   }
 
+  restartProcess(id: string): Promise<Result> {
+    return this.processAction(id, () => this.backend.restartProcess(id));
+  }
+
   moreTime(id: string, secs: number): Promise<Result> {
     return this.processAction(id, () => this.backend.moreTime(id, secs));
   }
@@ -1013,6 +1031,31 @@ export class AppState {
       this.serversError = AppFailure.from(e).message;
       this.servers ??= [];
     }
+  }
+
+  /** Reads the sites the extension supports and the chat tabs it reported, with the newest site check of each tab. */
+  async loadSites(): Promise<void> {
+    try {
+      const view = await this.backend.sitesOverview();
+      this.sites = view;
+      this.takeProbes(view.probes);
+    } catch {
+      // Nothing to show without an engine: the screen says no browser is connected.
+      this.sites ??= { sites: [], chats: [], probes: [] };
+    }
+  }
+
+  /** Opens a new chat of a site in the user's browser. Only the site's id goes to the app; the address is the app's own. */
+  openSite(site: string): Promise<Result> {
+    return this.guarded(`open-site:${site}`, async () => {
+      await this.backend.openSite(site);
+    });
+  }
+
+  /** The chat tab as the extension last reported it, or null. */
+  chatOf(tab: number | null | undefined): ChatView | null {
+    if (tab === null || tab === undefined) return null;
+    return this.sites?.chats.find((c) => c.tab === tab && c.present) ?? null;
   }
 
   /** Saves the whole set of tool servers; the engine checks it first. */
@@ -1093,6 +1136,38 @@ export class AppState {
     });
   }
 
+  /** Adds a rule to the Auto allow-list from what the user wrote in Safety settings. */
+  addCommandRule(draft: RuleDraft): Promise<Result> {
+    return this.guarded('rules', async () => {
+      const rule = await this.backend.addCommandRule(draft);
+      this.commandRules = [...this.commandRules.filter((r) => r.id !== rule.id), rule];
+    });
+  }
+
+  /** Removes a rule; a command Auto mode let through under it is asked again. */
+  removeCommandRule(id: string): Promise<Result> {
+    return this.guarded('rules', async () => {
+      try {
+        await this.backend.removeCommandRule(id);
+      } finally {
+        this.commandRules = await this.backend.commandRules();
+        this.invalidate('approvals');
+        await this.flush();
+      }
+    });
+  }
+
+  /**
+   * Makes a rule from the command on screen, for the user's click on "Always
+   * allow ...". Only the rule: the command itself is answered apart.
+   */
+  allowAlways(task: string, call: CallPreview, anyArgs: boolean): Promise<Result> {
+    return this.guarded(`rule:${task}`, async () => {
+      const rule = await this.backend.allowCommandAlways(task, call.call_id, call.preview, anyArgs);
+      this.commandRules = [...this.commandRules.filter((r) => r.id !== rule.id), rule];
+    });
+  }
+
   /**
    * Changes the control server. The status that comes back, with its address
    * and token while the server runs, is what the window then shows.
@@ -1100,8 +1175,8 @@ export class AppState {
   setControlSettings(change: Partial<ControlSettings>): Promise<Result> {
     return this.guarded('control', async () => {
       if (!this.control) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
-      const { enabled, allow_send } = this.control;
-      this.control = await this.backend.setControlSettings({ enabled, allow_send, ...change });
+      const { enabled, allow_send, allow_mode_switch } = this.control;
+      this.control = await this.backend.setControlSettings({ enabled, allow_send, allow_mode_switch, ...change });
     });
   }
 

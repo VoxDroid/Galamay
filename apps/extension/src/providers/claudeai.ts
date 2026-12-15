@@ -47,6 +47,7 @@ export const claudeAiProvider: ProviderSpec = {
   matches: ['https://claude.ai/*'],
   origins: ['https://claude.ai'],
   paths: '^/(?:new|chat/[^/]+)/?$',
+  newChatUrl: 'https://claude.ai/new',
   chatIdPattern: `^/chat/(${UUID})(?:[/?#]|$)`,
   // Unverified: the name these pages put after the conversation's title.
   titleNames: ['Claude'],

@@ -11,7 +11,7 @@
       "summary": "Run npm.cmd run dev in the background in C:/Users/me/Projects/site",
       "risk": "run",
       "reversible": false,
-      "reason": "Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay. Running one needs your approval every time.",
+      "reason": "Caution: it installs packages or runs project scripts. Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay. Running one needs your approval every time.",
       "effects": [{ "op": "run", "path": "C:/Users/me/Projects/site" }],
       "preview": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       "command": {
@@ -21,7 +21,9 @@
         "background": true,
         "wait_secs": 5,
         "at_limit": "background",
-        "limit_secs": 3600
+        "limit_secs": 3600,
+        "class": "caution",
+        "class_why": "it installs packages or runs project scripts"
       }
     }
   ]

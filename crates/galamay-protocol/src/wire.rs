@@ -274,6 +274,9 @@ pub const MAX_COMMAND_ARGS: usize = 100;
 /// together are at most this long too.
 pub const MAX_COMMAND_LINE_CHARS: usize = 8_191;
 
+/// Longest `command.class_why` of a call preview, in characters.
+pub const MAX_COMMAND_CLASS_WHY_CHARS: usize = 100;
+
 /// Longest server name (section 6, "Connected servers").
 pub const MAX_SERVER_NAME_CHARS: usize = 24;
 /// Longest server tool name in an `external` preview.
@@ -430,6 +433,42 @@ pub enum AtLimit {
     Stop,
 }
 
+/// How risky a command is, by what it runs (section 6, "Commands"). The
+/// order is the order of risk: a command line that chains several commands
+/// takes the highest class among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandClass {
+    /// Only reads, lists, prints or says its version or status.
+    Safe,
+    /// Changes something, or Galamay does not know the program. Also what
+    /// a command line is that Galamay could not read with confidence.
+    Caution,
+    /// Can destroy data, change the system or give away secrets, or runs
+    /// text it cannot show.
+    Dangerous,
+}
+
+impl CommandClass {
+    /// The class as it appears on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::Caution => "caution",
+            Self::Dangerous => "dangerous",
+        }
+    }
+
+    /// The class for people: "Safe", "Caution", "Dangerous".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Safe => "Safe",
+            Self::Caution => "Caution",
+            Self::Dangerous => "Dangerous",
+        }
+    }
+}
+
 /// The command a `run` call preview runs (section 3, `CallPreview`,
 /// `command`). Texts are escaped as section 7 item 11 says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +488,13 @@ pub struct CommandPreview {
     /// When it is stopped at the latest, in seconds after it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_secs: Option<u64>,
+    /// How risky the command is, by the program and its arguments. Absent
+    /// from an engine that does not classify commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<CommandClass>,
+    /// What made it that class, in a few plain words; only with `class`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_why: Option<String>,
 }
 
 /// The call an `external` call preview makes (section 3, `CallPreview`,
@@ -1012,6 +1058,17 @@ pub enum ActivityKind {
     Ended,
 }
 
+/// Why a task waits as it does, when something outside Galamay's control
+/// is the cause (section 3, `task_state.activity.why`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityWhy {
+    /// The chat's tab is in the background: sites stop drawing in such a
+    /// tab, so what Galamay waits for does not show up until the user opens
+    /// the tab.
+    TabHidden,
+}
+
 /// Most characters of [`Activity::text`].
 pub const MAX_ACTIVITY_CHARS: usize = 300;
 
@@ -1024,6 +1081,29 @@ pub struct Activity {
     /// In plain words, such as "Running call 2 of 3: Render the scene",
     /// at most 300 characters.
     pub text: String,
+    /// Why it waits, when a cause outside Galamay is known. Absent for
+    /// everything else; a receiver that does not know it ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<ActivityWhy>,
+}
+
+impl Activity {
+    /// Marks the activity as waiting because the chat's tab is in the
+    /// background (`why` of `tab_hidden`), when `hidden` and the activity is
+    /// one where Galamay waits for the page: for the AI's reply, for the chat
+    /// to be free, or while typing the results. Any other activity is
+    /// returned as it is.
+    #[must_use]
+    pub fn with_tab_hidden(mut self, hidden: bool) -> Self {
+        let waits_for_page = matches!(
+            self.kind,
+            ActivityKind::WaitingForAi | ActivityKind::WaitingForChat | ActivityKind::TypingResults
+        );
+        if hidden && waits_for_page {
+            self.why = Some(ActivityWhy::TabHidden);
+        }
+        self
+    }
 }
 
 impl Card {
@@ -1316,6 +1396,12 @@ impl CallPreview {
                     "the arguments of a command have more than {MAX_COMMAND_LINE_CHARS} characters together"
                 ));
             }
+            if c.class_why.is_some() && c.class.is_none() {
+                return Err("a command has `class_why` only together with `class`".into());
+            }
+            if let Some(why) = &c.class_why {
+                within("a command `class_why`", why, MAX_COMMAND_CLASS_WHY_CHARS)?;
+            }
         }
         if let Some(c) = &self.content {
             if c.lines.len() > MAX_CONTENT_LINES {
@@ -1415,6 +1501,121 @@ pub struct ChatLabel {
     /// The chat's title when this was recorded, if the page showed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+}
+
+/// A mode a site's page can be in: Gemini's Chat or Task (section 3,
+/// `chat_page`). Only sites that have more than one say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteMode {
+    /// The usual chat.
+    Chat,
+    /// The site's task design.
+    Task,
+}
+
+impl SiteMode {
+    /// The mode as it appears on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Task => "task",
+        }
+    }
+}
+
+/// Most characters of `page_mode_result.error`.
+pub const MAX_PAGE_MODE_ERROR_CHARS: usize = 200;
+/// Most entries of `sites.sites`.
+pub const MAX_SITES: usize = 32;
+/// Most origins of one `sites` entry.
+pub const MAX_SITE_ORIGINS: usize = 4;
+/// Most characters of an origin or a new-chat address of a `sites` entry.
+pub const MAX_SITE_URL_CHARS: usize = 200;
+
+/// A chat site the extension supports (section 3, `sites`): what the app
+/// lists on its Sites screen and what it may open in the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteEntry {
+    /// The provider's id, as in `chat_ready.provider`.
+    pub id: String,
+    /// The site's name as people know it, 1 to 64 characters.
+    pub name: String,
+    /// The site's origins, `https://host`, 1 to [`MAX_SITE_ORIGINS`].
+    pub origins: Vec<String>,
+    /// The address of a new chat: one of the origins, then an optional path
+    /// and query, at most [`MAX_SITE_URL_CHARS`] characters.
+    pub new_chat_url: String,
+}
+
+/// An origin of a site: `https://`, a lower-case host name and an optional
+/// port, nothing else.
+fn site_origin(origin: &str) -> Result<(), String> {
+    let bad =
+        || format!("a site origin must be https://host, at most {MAX_SITE_URL_CHARS} characters");
+    let rest = origin.strip_prefix("https://").ok_or_else(bad)?;
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    let host_ok = !host.is_empty()
+        && origin.len() <= MAX_SITE_URL_CHARS
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+    let port_ok =
+        port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    if host_ok && port_ok {
+        Ok(())
+    } else {
+        Err(bad())
+    }
+}
+
+impl SiteEntry {
+    /// The section 3 limits, and the rule that makes the address safe to
+    /// open: it is https, on one of the site's own origins (the origin is
+    /// followed by `/` or nothing, so no other host can hide behind it), and
+    /// holds only the characters of a plain path and query.
+    pub fn check(&self) -> Result<(), String> {
+        provider_id(&self.id)?;
+        label_text("a site `name`", &self.name, MAX_PROVIDER_NAME_CHARS)?;
+        if self.origins.is_empty() || self.origins.len() > MAX_SITE_ORIGINS {
+            return Err(format!("a site lists 1 to {MAX_SITE_ORIGINS} origins"));
+        }
+        self.origins.iter().try_for_each(|o| site_origin(o))?;
+        self.check_address()
+    }
+
+    /// Whether `new_chat_url` is safe to open (see [`SiteEntry::check`]).
+    pub fn check_address(&self) -> Result<(), String> {
+        let url = &self.new_chat_url;
+        let bad = || {
+            "a site `new_chat_url` must be an address on one of the site's own https origins"
+                .to_owned()
+        };
+        if url.len() > MAX_SITE_URL_CHARS {
+            return Err(bad());
+        }
+        let tail_ok = |tail: &str| {
+            tail.is_empty()
+                || (tail.starts_with('/')
+                    && tail
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~/?=&%".contains(&b)))
+        };
+        let on_origin = self
+            .origins
+            .iter()
+            .any(|o| site_origin(o).is_ok() && url.strip_prefix(o.as_str()).is_some_and(tail_ok));
+        if on_origin { Ok(()) } else { Err(bad()) }
+    }
 }
 
 /// A provider's id: 1 to 32 characters of `a-z 0-9 -`.
@@ -1679,6 +1880,44 @@ pub enum ExtensionMessage {
         chat: String,
         /// The new title; empty means none.
         title: String,
+    },
+    /// Facts about a chat's page that no other message carries: whether its
+    /// tab is in the background, and the site's mode. Sent after
+    /// `chat_ready`, and again when either changes (section 3,
+    /// `chat_page`).
+    ChatPage {
+        /// Tab id.
+        tab: TabId,
+        /// The conversation, as in `chat_ready`.
+        #[serde(deserialize_with = "chat_id")]
+        chat: String,
+        /// Whether the tab is not the one in front.
+        hidden: bool,
+        /// The site's mode (Gemini: `chat` or `task`); absent for a site
+        /// without modes, or when it is not known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<SiteMode>,
+    },
+    /// The sites the extension supports, sent once per session right after
+    /// `client_info` (section 3, `sites`). The app lists them and opens a
+    /// new chat of one when the user asks.
+    Sites {
+        /// At most [`MAX_SITES`] entries.
+        sites: Vec<SiteEntry>,
+    },
+    /// Answers `set_page_mode`: the mode the page shows after the switch
+    /// was pressed, or why it was not changed.
+    PageModeResult {
+        /// The `set_page_mode` this answers.
+        re: MessageId,
+        /// Whether the page is in the asked mode now.
+        ok: bool,
+        /// The mode the page showed when it checked, if it knew it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<SiteMode>,
+        /// Why not, in plain words, at most 200 characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The tab closed or left the provider.
     ChatClosed {
@@ -1987,6 +2226,21 @@ pub enum EngineMessage {
         /// The text, 1 to [`MAX_SAY_CHARS`] characters.
         text: String,
     },
+    /// Asks the extension to press the mode switch of a site's page (Gemini:
+    /// Chat or Task), and nothing else on the page. Sent only when a control
+    /// client asked for it and the user's setting allows it. Answer:
+    /// `page_mode_result` with `re` naming this message.
+    SetPageMode {
+        /// Tab id.
+        tab: TabId,
+        /// The mode asked for.
+        mode: SiteMode,
+        /// True when the user's setting lets an agent switch in a chat that
+        /// already holds messages; absent means false (an empty new chat
+        /// only). Written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        any_chat: bool,
+    },
     /// Asks the extension whether the chat page of `tab` still looks the
     /// way the site's adapter expects. Answer: `probe_result`.
     Probe {
@@ -2060,6 +2314,9 @@ impl WireMessage for ExtensionMessage {
         "probe_result",
         "chat_ready",
         "chat_title",
+        "chat_page",
+        "sites",
+        "page_mode_result",
         "chat_closed",
         "user_message",
         "assistant_done",
@@ -2085,6 +2342,9 @@ impl WireMessage for ExtensionMessage {
             Self::ProbeResult { .. } => "probe_result",
             Self::ChatReady { .. } => "chat_ready",
             Self::ChatTitle { .. } => "chat_title",
+            Self::ChatPage { .. } => "chat_page",
+            Self::Sites { .. } => "sites",
+            Self::PageModeResult { .. } => "page_mode_result",
             Self::ChatClosed { .. } => "chat_closed",
             Self::UserMessage { .. } => "user_message",
             Self::AssistantDone { .. } => "assistant_done",
@@ -2163,6 +2423,15 @@ impl WireMessage for ExtensionMessage {
                 }
             }
             Self::ChatTitle { title, .. } => title_text(title),
+            Self::Sites { sites } => {
+                if sites.len() > MAX_SITES {
+                    return Err(format!("`sites` lists more than {MAX_SITES} sites"));
+                }
+                sites.iter().try_for_each(SiteEntry::check)
+            }
+            Self::PageModeResult { error: Some(e), .. } => {
+                within("a `page_mode_result` error", e, MAX_PAGE_MODE_ERROR_CHARS)
+            }
             _ => Ok(()),
         }
     }
@@ -2189,6 +2458,7 @@ impl WireMessage for EngineMessage {
         "settings",
         "probe",
         "say",
+        "set_page_mode",
         "error",
     ];
 
@@ -2213,6 +2483,7 @@ impl WireMessage for EngineMessage {
             Self::Settings { .. } => "settings",
             Self::Probe { .. } => "probe",
             Self::Say { .. } => "say",
+            Self::SetPageMode { .. } => "set_page_mode",
             Self::Error { .. } => "error",
         }
     }

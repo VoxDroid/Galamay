@@ -4,7 +4,7 @@
 //! The levels and the plan switch are kept in `chat-access.json` in the data
 //! folder. Only the user changes them upward, in the desktop app, through
 //! [`ChatControls`] (held by [`crate::Engine`]). The AI's calls reach only a
-//! [`ChatView`], which can read a chat's limit, turn plan mode on, send a plan
+//! [`ChatGuard`], which can read a chat's limit, turn plan mode on, send a plan
 //! and wait for the user's answer: it has no way to lower a limit, end plan
 //! mode or change a level, so no call, no tool result and no message from the
 //! extension or the control server can widen what a chat may do.
@@ -148,9 +148,9 @@ pub struct Ceiling {
 }
 
 impl Ceiling {
-    /// Whether `tool` may run under this limit.
-    pub fn allows(self, tool: &str) -> bool {
-        galamay_protocol::access::allows(self.access, tool)
+    /// Whether the call of `tool` with `args` may run under this limit.
+    pub fn allows(self, tool: &str, args: &serde_json::Value) -> bool {
+        galamay_protocol::access::allows(self.access, tool, args)
     }
 
     /// What the AI is told when `tool` is refused.
@@ -173,11 +173,11 @@ impl std::fmt::Debug for ChatControls {
 /// What the calls of the AI may do with the levels: read one, turn plan mode
 /// on, send a plan and wait for the answer. Nothing that widens a limit.
 #[derive(Clone)]
-pub(crate) struct ChatView(Arc<Inner>);
+pub(crate) struct ChatGuard(Arc<Inner>);
 
-impl std::fmt::Debug for ChatView {
+impl std::fmt::Debug for ChatGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChatView").finish_non_exhaustive()
+        f.debug_struct("ChatGuard").finish_non_exhaustive()
     }
 }
 
@@ -305,8 +305,8 @@ impl ChatControls {
     }
 
     /// The part the AI's calls get.
-    pub(crate) fn view(&self) -> ChatView {
-        ChatView(self.0.clone())
+    pub(crate) fn view(&self) -> ChatGuard {
+        ChatGuard(self.0.clone())
     }
 
     /// What the user chose as the level of a chat that has none of its own.
@@ -598,7 +598,7 @@ pub(crate) enum PlanReply {
     Fail(String),
 }
 
-impl ChatView {
+impl ChatGuard {
     /// What may run in `chat` now.
     pub(crate) fn ceiling_of(&self, chat: &str) -> Ceiling {
         ceiling_in(&lock(&self.0), chat)
@@ -791,17 +791,30 @@ mod tests {
     #[test]
     fn plan_mode_limits_a_chat_to_reads_whatever_its_level() {
         let c = ChatControls::in_memory();
-        assert!(c.ceiling_of("a").allows("proc.run"));
+        assert!(
+            c.ceiling_of("a")
+                .allows("proc.run", &serde_json::Value::Null)
+        );
         c.set_plan("a", None, true).unwrap();
         let k = c.ceiling_of("a");
         assert!(k.plan);
-        assert!(k.allows("fs.read") && k.allows("plan.submit"));
-        assert!(!k.allows("fs.write") && !k.allows("proc.run") && !k.allows("mcp.x.y"));
+        assert!(
+            k.allows("fs.read", &serde_json::Value::Null)
+                && k.allows("plan.submit", &serde_json::Value::Null)
+        );
+        assert!(
+            !k.allows("fs.write", &serde_json::Value::Null)
+                && !k.allows("proc.run", &serde_json::Value::Null)
+                && !k.allows("mcp.x.y", &serde_json::Value::Null)
+        );
         assert!(k.refusal("fs.write").contains("plan mode"));
         // The level is kept underneath and comes back.
         assert_eq!(c.level_of("a"), AccessLevel::Full);
         c.set_plan("a", None, false).unwrap();
-        assert!(c.ceiling_of("a").allows("proc.run"));
+        assert!(
+            c.ceiling_of("a")
+                .allows("proc.run", &serde_json::Value::Null)
+        );
     }
 
     #[test]
@@ -814,7 +827,10 @@ mod tests {
         // The view reads the limit; the only other things it does are
         // entering plan mode and sending a plan (checked below).
         assert!(v.ceiling_of("a").plan);
-        assert!(!v.ceiling_of("a").allows("fs.write"));
+        assert!(
+            !v.ceiling_of("a")
+                .allows("fs.write", &serde_json::Value::Null)
+        );
     }
 
     #[test]

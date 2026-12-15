@@ -505,6 +505,9 @@ impl Inner {
                 arguments,
             } => self.op_external(task, r, summary, server, tool, arguments),
             Action::ToolsList { server, offset } => Ok((self.tools_list(&server, offset), None)),
+            Action::Help { topic } => {
+                Ok((galamay_protocol::help::help_text(topic.as_deref()), None))
+            }
         };
         match result {
             Ok((body, step)) => outcome(r, Status::Ok, body, step),
@@ -963,6 +966,12 @@ impl Inner {
             log: None,
             detached: false,
             end: None,
+            class: Some(
+                crate::risk::classify(&s(&program), &args.args)
+                    .class
+                    .as_str()
+                    .to_string(),
+            ),
         };
         let (_, step) = self.begin(task, r, summary, &rec, None)?;
         self.db.set_tainted(task).map_err(|e| {

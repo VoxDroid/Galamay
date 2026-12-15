@@ -106,7 +106,7 @@ describe('Safety: masking values that look like secrets', () => {
 });
 
 describe('For developers: the control server', () => {
-  const on: ControlStatus = { enabled: true, allow_send: false, endpoint: ENDPOINT };
+  const on: ControlStatus = { enabled: true, allow_send: false, allow_mode_switch: true, endpoint: ENDPOINT };
 
   it('is the last group of Settings, off by default, with no address, and sending cannot be switched on', async () => {
     const { app } = await started();
@@ -149,7 +149,7 @@ describe('For developers: the control server', () => {
 
     click(byTestId(target, 'control-on-confirm-yes'));
     await settle();
-    expect(backend.setControlSettings).toHaveBeenCalledWith({ enabled: true, allow_send: false });
+    expect(backend.setControlSettings).toHaveBeenCalledWith({ enabled: true, allow_send: false, allow_mode_switch: true });
     expect(target.querySelector('[data-testid="control-on-confirm"]')).toBeNull();
     expect(server.checked).toBe(true);
     expect(byTestId(target, 'control-address').textContent).toBe(ENDPOINT.url);
@@ -223,14 +223,14 @@ describe('For developers: the control server', () => {
     await settle();
     click(byTestId(target, 'control-send-confirm-yes'));
     await settle();
-    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: true });
+    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: true, allow_mode_switch: true });
     expect(send.checked).toBe(true);
     expect(app.control?.allow_send).toBe(true);
 
     click(send);
     await settle();
     expect(target.querySelector('[data-testid="control-send-confirm"]')).toBeNull();
-    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: false });
+    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: false, allow_mode_switch: true });
     expect(send.checked).toBe(false);
   });
 
@@ -244,7 +244,7 @@ describe('For developers: the control server', () => {
     click(server);
     await settle();
     expect(target.querySelector('[data-testid="control-on-confirm"]')).toBeNull();
-    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: false, allow_send: false });
+    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: false, allow_send: false, allow_mode_switch: true });
     expect(server.checked).toBe(false);
     expect(byTestId<HTMLInputElement>(target, 'control-send').checked).toBe(false);
     expect(byTestId<HTMLInputElement>(target, 'control-send').disabled).toBe(true);
@@ -330,7 +330,7 @@ describe('For developers: the control server', () => {
     await settle();
     expect(byTestId(target, 'control-address').textContent).toBe('http://127.0.0.1:50999/mcp');
     expect(target.textContent).not.toContain('tk-new');
-    backend.snapshot.mockResolvedValue({ ...snap, control: { enabled: false, allow_send: false, endpoint: null } });
+    backend.snapshot.mockResolvedValue({ ...snap, control: { enabled: false, allow_send: false, allow_mode_switch: true, endpoint: null } });
     backend.emit({ kind: 'resync' });
     await settle();
     expect(target.querySelector('[data-testid="control-endpoint"]')).toBeNull();

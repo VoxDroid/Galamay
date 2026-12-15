@@ -108,7 +108,7 @@ async fn a_server_tool_asks_every_time_and_its_answer_comes_back() {
         text.contains("- mcp.stub.echo(text: string): The stub's echo tool."),
         "{text}"
     );
-    assert!(text.contains("tools.list(server: string"), "{text}");
+    assert!(text.contains("tools.list(server, offset?)"), "{text}");
     assert!(text.contains("not from Galamay"), "{text}");
     // A tool the user switched off is not listed.
     assert!(!text.contains("mcp.stub.fail"), "{text}");

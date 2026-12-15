@@ -6,6 +6,7 @@ use crate::text::{quote, thousands};
 
 /// Every tool, in the order the instructions list them.
 pub const TOOLS: &[&str] = &[
+    "galamay.help",
     "fs.list",
     "fs.stat",
     "fs.read",
@@ -34,9 +35,11 @@ pub const TOOLS: &[&str] = &[
     "todo.write",
     "todo.read",
     "proc.run",
+    "proc.restart",
     "proc.read",
     "proc.stop",
     "proc.list",
+    "proc.ports",
     "tools.list",
     "plan.enter",
     "plan.submit",
@@ -251,6 +254,10 @@ pub(crate) enum ToolCall {
     ToolsList {
         server: String,
         offset: u64,
+    },
+    /// `galamay.help`: the long guidance for a tool or a topic.
+    Help {
+        topic: Option<String>,
     },
     List {
         path: String,
@@ -485,11 +492,47 @@ impl<'a> Args<'a> {
     }
 }
 
+/// Names a model was seen to use for the arguments of `fs.copy` and
+/// `fs.move`: each is read as the argument named first.
+const ALIASES: &[(&str, &[&str])] = &[
+    ("from", &["source", "src"]),
+    ("to", &["destination", "dst"]),
+];
+
+/// The arguments of `fs.copy` or `fs.move` with an alias (`source`, `src`,
+/// `destination`, `dst`) read as `from` or `to`. A value given under two
+/// names that differ is refused instead of choosing one: the call could
+/// otherwise copy or move to a place the AI did not mean.
+fn rename_aliases(tool: &str, map: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    let mut out = map.clone();
+    for (name, aliases) in ALIASES {
+        let mut given: Vec<(&str, &Value)> = Vec::new();
+        for key in std::iter::once(name).chain(aliases.iter()) {
+            if let Some(v) = map.get(*key).filter(|v| !v.is_null()) {
+                given.push((*key, v));
+            }
+        }
+        for alias in *aliases {
+            out.remove(*alias);
+        }
+        if let Some((first_key, first)) = given.first() {
+            if let Some((other_key, _)) = given.iter().find(|(_, v)| v != first) {
+                return Err(format!(
+                    "{tool} got `{first_key}` and `{other_key}` with different values. They name the same argument: give `{name}` once."
+                ));
+            }
+            out.insert((*name).to_string(), (*first).clone());
+        }
+    }
+    Ok(out)
+}
+
 /// Checks a tool name and its arguments. Unknown tools, unknown or missing
 /// arguments and wrong types are refused with a plain message that never
 /// echoes more than a short piece of the input.
 pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let allowed: &[&str] = match tool {
+        "galamay.help" => &["topic"],
         "fs.list" => &["path", "offset"],
         "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
         "fs.read" => &[
@@ -561,8 +604,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             "wait_secs",
             "until",
         ],
-        "proc.stop" => &["id"],
+        "proc.stop" | "proc.restart" => &["id"],
         "proc.list" => &[],
+        "proc.ports" => &["stop"],
         "tools.list" => &["server", "offset"],
         _ => {
             return Err(format!(
@@ -581,6 +625,14 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
                 type_name(other)
             ));
         }
+    };
+    let renamed;
+    let map = match map {
+        Some(m) if matches!(tool, "fs.copy" | "fs.move") => {
+            renamed = rename_aliases(tool, m)?;
+            Some(&renamed)
+        }
+        other => other,
     };
     if let Some(m) = map {
         if tool == "fs.list" && m.contains_key("page") {
@@ -805,11 +857,16 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             }
         }
         "proc.run" => ToolCall::Run(run_args(&a)?),
+        "galamay.help" => ToolCall::Help {
+            topic: a.opt_text("topic", 64)?,
+        },
         "tools.list" => ToolCall::ToolsList {
             server: a.string("server")?.to_string(),
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
         },
-        "proc.read" | "proc.stop" | "proc.list" => ToolCall::Proc(proc_args(tool, &a)?),
+        "proc.read" | "proc.stop" | "proc.list" | "proc.restart" | "proc.ports" => {
+            ToolCall::Proc(proc_args(tool, &a)?)
+        }
         "todo.write" => ToolCall::Proc(ProcCall::TodoWrite {
             items: parse_todos(a.get("items"))?,
         }),
@@ -986,8 +1043,20 @@ pub enum ProcCall {
         /// The process id.
         id: String,
     },
+    /// `proc.restart`. The node never runs it: the engine turns it into a
+    /// `proc.run` of what the process ran.
+    Restart {
+        /// The process id.
+        id: String,
+    },
     /// `proc.list`.
     List,
+    /// `proc.ports`: the ports of the chat's processes, or with `stop` the
+    /// process that holds that port is stopped.
+    Ports {
+        /// The port to free.
+        stop: Option<u16>,
+    },
     /// `todo.write`: each item's text and status.
     TodoWrite {
         /// The items, in order.
@@ -1224,7 +1293,13 @@ fn run_args(a: &Args<'_>) -> Result<RunArgs, String> {
 fn proc_args(tool: &str, a: &Args<'_>) -> Result<ProcCall, String> {
     match tool {
         "proc.stop" => Ok(ProcCall::Stop { id: process_id(a)? }),
+        "proc.restart" => Ok(ProcCall::Restart { id: process_id(a)? }),
         "proc.list" => Ok(ProcCall::List),
+        "proc.ports" => Ok(ProcCall::Ports {
+            stop: a
+                .maybe_uint("stop", 1, 65_535)?
+                .map(|n| u16::try_from(n).unwrap_or(u16::MAX)),
+        }),
         _ => {
             let id = process_id(a)?;
             let tail = a.maybe_uint("tail", 1, PROC_READ_LINES_MAX)?;
