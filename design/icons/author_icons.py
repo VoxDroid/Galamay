@@ -660,6 +660,51 @@ def build(save_to=None):
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(save_to))
 
 
+
+@glyph
+def home(c):
+    # the den: a solid roof, a cut gap, and walls with a carved door
+    if not S["small"]:
+        fill(c, cpoly([(12, 2.2), (22.4, 10.6), (1.6, 10.6)], [1.0, 0.6, 0.6], snap=False))
+        fill(c, cpoly([(4, 11.8), (20, 11.8), (20, 21.5), (4, 21.5)], [0, 0, 1.5, 1.2], snap=False))
+        fill(c, circle(12, 17.0, 2.6), hole=True)
+        fill(c, cpoly([(9.4, 17.0), (14.6, 17.0), (14.6, 21.6), (9.4, 21.6)], 0, snap=False), hole=True)
+    else:
+        fill(c, cpoly([(12, 1.5), (22.5, 10.5), (1.5, 10.5)], 0))
+        fill(c, cpoly([(4.5, 12), (19.5, 12), (19.5, 22.5), (4.5, 22.5)], 0))
+        fill(c, cpoly([(10.5, 15), (13.5, 15), (13.5, 22.5), (10.5, 22.5)], 0), hole=True)
+
+
+@glyph
+def chats(c):
+    # a solid speech block with its tail, two lines gouged out
+    fill(c, cpoly([(2, 3.5), (22, 3.5), (22, 17), (11.5, 17), (6, 21.8), (6, 17), (2, 17)], [0, 1.5, 1.5, 0, 0, 0, 1.2], snap=False))
+    brush(c, Path(6, 8.2).L(18, 8.2), 1.8, 1.8, 0.6, a=0.01, b=0.5, hole=True)
+    brush(c, Path(6, 12.4).L(14, 12.4), 1.8, 1.8, 0.6, a=0.01, b=0.5, hole=True)
+
+
+@glyph
+def tools(c):
+    # a plug: two pins, a cut body, and a cable that swells like an arm
+    fill(c, cpoly([(7, 2), (9.6, 2), (9.6, 7.4), (7, 7.4)], 0.5, snap=False))
+    fill(c, cpoly([(14.4, 2), (17, 2), (17, 7.4), (14.4, 7.4)], 0.5, snap=False))
+    fill(c, cpoly([(4.5, 8.5), (19.5, 8.5), (19.5, 12.5), (15.5, 16.5), (8.5, 16.5), (4.5, 12.5)], [0, 1, 0, 0.8, 0.8, 0], snap=False))
+    brush(c, Path(12, 17.4).C(12, 21.6, 16.5, 22.2, 20.5, 20.2), 3.0, 3.0, 0.8, a=0.01, b=0.35)
+
+
+
+@glyph
+def win_min(c):
+    brush(c, Path(4, 12.5).L(20, 12.5), 2.4, 2.4, 1.0, a=0.01, b=0.45)
+
+
+@glyph
+def win_max(c):
+    # a cut frame with the sharp root corner and one chamfer
+    fill(c, cpoly([(4, 4), (20, 4), (20, 20), (4, 20)], [0, 3, 0, 0], snap=False))
+    fill(c, cpoly([(6, 6.6), (18, 6.6), (18, 18), (6, 18)], [0, 1.2, 0, 0], snap=False), hole=True)
+
+
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     build(argv[0] if argv else None)

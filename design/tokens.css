@@ -19,22 +19,22 @@
   --gm-weight-strong: 600;
   --gm-weight-display: 620;
 
-  --gm-size-xs: 12px;
-  --gm-leading-xs: 16px;
-  --gm-size-sm: 13px;
-  --gm-leading-sm: 18px;
-  --gm-size-md: 14px;
-  --gm-leading-md: 20px;
-  --gm-size-lg: 16px;
-  --gm-leading-lg: 24px;
-  --gm-size-mono: 13px;
-  --gm-leading-mono: 20px;
-  --gm-size-d1: 20px;
-  --gm-leading-d1: 26px;
-  --gm-size-d2: 26px;
-  --gm-leading-d2: 32px;
-  --gm-size-d3: 34px;
-  --gm-leading-d3: 40px;
+  --gm-size-xs: 14px;
+  --gm-leading-xs: 18px;
+  --gm-size-sm: 15px;
+  --gm-leading-sm: 21px;
+  --gm-size-md: 16px;
+  --gm-leading-md: 23px;
+  --gm-size-lg: 18px;
+  --gm-leading-lg: 26px;
+  --gm-size-mono: 15px;
+  --gm-leading-mono: 22px;
+  --gm-size-d1: 22px;
+  --gm-leading-d1: 28px;
+  --gm-size-d2: 34px;
+  --gm-leading-d2: 40px;
+  --gm-size-d3: 38px;
+  --gm-leading-d3: 44px;
   --gm-size-d4: 48px;
   --gm-leading-d4: 52px;
 
@@ -61,8 +61,8 @@
   --gm-focus-offset: 2px;
 
   /* Sizes */
-  --gm-hit-min: 28px;
-  --gm-chip-height: 20px;
+  --gm-hit-min: 36px;
+  --gm-chip-height: 28px;
   --gm-icon-sm: 16px;
   --gm-icon-md: 20px;
   --gm-icon-lg: 24px;
@@ -118,6 +118,7 @@
   --gm-diff-del-bg: #F6DCD3;
   --gm-diff-del-fg: #7E2A1B;
   --gm-diff-del-word: #EDBBA9;
+  --gm-plate: rgba(28, 18, 20, 0.2);
   --gm-elev-raised: 0 3px 0 0 rgba(28, 18, 20, 0.18);
 
   color-scheme: light;
@@ -164,6 +165,7 @@
   --gm-diff-del-bg: #34160F;
   --gm-diff-del-fg: #F4A68C;
   --gm-diff-del-word: #5A2417;
+  --gm-plate: rgba(0, 0, 0, 0.55);
   --gm-elev-raised: 0 3px 0 0 rgba(0, 0, 0, 0.55);
 
   color-scheme: dark;
@@ -211,10 +213,72 @@
     --gm-diff-del-bg: #34160F;
     --gm-diff-del-fg: #F4A68C;
     --gm-diff-del-word: #5A2417;
+    --gm-plate: rgba(0, 0, 0, 0.55);
     --gm-elev-raised: 0 3px 0 0 rgba(0, 0, 0, 0.55);
 
     color-scheme: dark;
   }
+}
+
+/* The user's look: the size of the text, the room between things, and no movement. */
+:root[data-text="large"] {
+  --gm-size-xs: 16px;
+  --gm-leading-xs: 20px;
+  --gm-size-sm: 17px;
+  --gm-leading-sm: 24px;
+  --gm-size-md: 18px;
+  --gm-leading-md: 26px;
+  --gm-size-lg: 20px;
+  --gm-leading-lg: 29px;
+  --gm-size-mono: 17px;
+  --gm-leading-mono: 25px;
+  --gm-size-d1: 24px;
+  --gm-leading-d1: 30px;
+  --gm-size-d2: 37px;
+  --gm-leading-d2: 43px;
+  --gm-size-d3: 41px;
+  --gm-leading-d3: 47px;
+  --gm-hit-min: 40px;
+  --gm-chip-height: 32px;
+}
+
+:root[data-text="larger"] {
+  --gm-size-xs: 18px;
+  --gm-leading-xs: 22px;
+  --gm-size-sm: 19px;
+  --gm-leading-sm: 27px;
+  --gm-size-md: 20px;
+  --gm-leading-md: 29px;
+  --gm-size-lg: 22px;
+  --gm-leading-lg: 32px;
+  --gm-size-mono: 19px;
+  --gm-leading-mono: 28px;
+  --gm-size-d1: 26px;
+  --gm-leading-d1: 32px;
+  --gm-size-d2: 40px;
+  --gm-leading-d2: 46px;
+  --gm-size-d3: 44px;
+  --gm-leading-d3: 50px;
+  --gm-hit-min: 44px;
+  --gm-chip-height: 36px;
+}
+
+:root[data-spacing="compact"] {
+  --gm-space-4: 9px;
+  --gm-space-5: 12px;
+  --gm-space-6: 18px;
+  --gm-space-7: 24px;
+  --gm-space-8: 32px;
+  --gm-hit-min: 32px;
+}
+
+:root[data-motion="still"],
+:root[data-motion="simple"] {
+  --gm-dur-tap: 0ms;
+  --gm-dur-reach: 0ms;
+  --gm-dur-undo: 0ms;
+  --gm-dur-sheet: 0ms;
+  --gm-dur-wave: 0ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
