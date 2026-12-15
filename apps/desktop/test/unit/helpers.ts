@@ -335,6 +335,14 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     setSafetySettings: vi.fn((s: SafetySettings) => Promise.resolve(s)),
     setControlSettings: vi.fn((s: ControlSettings) => Promise.resolve<ControlStatus>({ ...s, allow_send: s.enabled && s.allow_send, endpoint: s.enabled ? ENDPOINT : null })),
     probeChat: vi.fn((tab: number) => Promise.resolve<ProbeReport | null>(probe({ tab }))),
+    chatAccess: vi.fn(() => Promise.resolve(snap.chat_access ?? [])),
+    pendingPlans: vi.fn(() => Promise.resolve(snap.pending_plans ?? [])),
+    siteSizes: vi.fn(() => Promise.resolve(snap.site_sizes ?? [])),
+    setDefaultAccess: vi.fn(() => Promise.resolve<string | null>(null)),
+    setChatAccess: vi.fn(() => Promise.resolve<string | null>(null)),
+    setPlanMode: vi.fn(() => Promise.resolve<string | null>(null)),
+    answerPlan: vi.fn(() => Promise.resolve<string | null>(null)),
+    setSiteResultChars: vi.fn(() => Promise.resolve(snap.site_sizes ?? [])),
     emit: (e: UiEvent) => {
       if (!handler) throw new Error('not subscribed');
       handler(e);

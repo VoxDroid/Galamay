@@ -1763,3 +1763,110 @@ async fn a_site_check_reaches_the_window_and_no_answer_is_not_an_error() {
     assert_eq!(env.core.probe_chat(1).await.unwrap(), None);
     env.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn access_levels_plan_mode_and_site_sizes_are_set_here_and_kept_by_the_engine() {
+    use galamay_engine::{AccessLevel, SITE_SETTINGS_FILE};
+
+    let mut env = Env::new().await;
+    assert_eq!(
+        env.core.snapshot().await.status.unwrap().default_access,
+        AccessLevel::Full
+    );
+
+    // A chat with a tab is listed and takes the level the user sets.
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    let listed = env.core.chat_access().await.unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|a| a.chat.chat == "chat1" && !a.own && !a.plan)
+    );
+    env.core
+        .set_chat_access("chat1", AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let snap = env.core.snapshot().await;
+    let row = snap
+        .chat_access
+        .iter()
+        .find(|a| a.chat.chat == "chat1")
+        .unwrap();
+    assert_eq!(row.access, AccessLevel::ReadOnly);
+    assert!(row.own);
+
+    // Plan mode, and the plan switch of a chat with no name, which is refused.
+    env.core.set_plan_mode("chat1", true).await.unwrap();
+    assert_eq!(env.core.snapshot().await.status.unwrap().plans_on, 1);
+    assert!(matches!(
+        env.core.set_plan_mode("", true).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        env.core.set_chat_access("a\nb", AccessLevel::Full).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        env.core
+            .answer_plan("chat1", 1, false, Some("a\u{0}b"))
+            .await,
+        Err(AppError::Invalid(_))
+    ));
+    env.core.set_plan_mode("chat1", false).await.unwrap();
+
+    // The level of new chats.
+    env.core
+        .set_default_access(AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.core.snapshot().await.status.unwrap().default_access,
+        AccessLevel::ReadWrite
+    );
+
+    // The size of a result for a site: kept, bounded, and put back.
+    let sizes = env
+        .core
+        .set_site_result_chars("chatgpt", Some(5_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        sizes
+            .iter()
+            .find(|s| s.site == "chatgpt")
+            .unwrap()
+            .result_chars,
+        5_000
+    );
+    assert!(env.data.path().join(SITE_SETTINGS_FILE).exists());
+    for bad in [3_999, 8_001] {
+        assert!(
+            env.core
+                .set_site_result_chars("chatgpt", Some(bad))
+                .await
+                .is_err()
+        );
+    }
+    assert!(matches!(
+        env.core
+            .set_site_result_chars("Not A Site", Some(5_000))
+            .await,
+        Err(AppError::Invalid(_))
+    ));
+    let sizes = env
+        .core
+        .set_site_result_chars("chatgpt", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sizes
+            .iter()
+            .find(|s| s.site == "chatgpt")
+            .unwrap()
+            .result_chars,
+        8_000
+    );
+    drop(c);
+    env.stop().await;
+}

@@ -13,6 +13,7 @@
   import TodoListView from '../lib/components/TodoListView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
+  import ChatAccessBlock from './ChatAccessBlock.svelte';
   import { groupByChat, todoListFor } from '../lib/chat.ts';
   import { TASK_LOOK, browserText, plural } from '../lib/text.ts';
 
@@ -153,6 +154,8 @@
       </div>
     </dl>
   {/if}
+
+  <ChatAccessBlock {app} />
 
   {#if live.length > 0}
     <h2 class="display d1 sub">Running now</h2>

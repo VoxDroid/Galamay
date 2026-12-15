@@ -10,6 +10,10 @@ import { fingerprint } from './approval.ts';
 import { replyTooLargeText, setPathStyle } from './text.ts';
 import { modeInfo } from './modes.ts';
 import type {
+  AccessLevel,
+  ChatAccess,
+  PendingPlan,
+  SiteSize,
   ApprovalMode,
   Access,
   CallPreview,
@@ -51,7 +55,7 @@ export type Screen =
   | 'settings'
   | 'about'
   | 'help';
-type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'access';
 
 export interface Notice {
   id: number;
@@ -96,6 +100,12 @@ export class AppState {
   safetySettings = $state<SafetySettings | null>(null);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
+  /** The chats and what may run in each; empty until the engine runs. */
+  chatAccess = $state<ChatAccess[]>([]);
+  /** Plans the AI sent that wait for the user's answer. */
+  pendingPlans = $state<PendingPlan[]>([]);
+  /** The size of a result for each site. */
+  siteSizes = $state<SiteSize[]>([]);
   /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
   probes = $state<Record<number, ProbeReport>>({});
   /** The tool servers as set, and how each is doing; null until the screen first loads them. */
@@ -163,6 +173,7 @@ export class AppState {
     history: 0,
     processes: 0,
     todos: 0,
+    access: 0,
   };
   // Bookkeeping below is never rendered, so it need not be reactive.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -250,7 +261,7 @@ export class AppState {
 
   /** Loads everything again. */
   async reload(): Promise<void> {
-    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos']);
+    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos', 'access']);
     this.callsSinceReload.clear();
     this.endedSinceReload.clear();
     const s = await this.backend.snapshot();
@@ -289,6 +300,11 @@ export class AppState {
     if (g.history === this.gen.history) this.history = s.history;
     if (g.processes === this.gen.processes) this.processes = s.processes;
     if (g.todos === this.gen.todos) this.todoLists = s.todo_lists ?? [];
+    if (g.access === this.gen.access) {
+      this.chatAccess = s.chat_access ?? [];
+      this.pendingPlans = s.pending_plans ?? [];
+      this.siteSizes = s.site_sizes ?? [];
+    }
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
@@ -421,7 +437,16 @@ export class AppState {
       case 'connection':
       case 'pairing_opened':
       case 'unpaired':
-        this.invalidate('status');
+        // A browser that connects or leaves opens or closes chats.
+        this.invalidate('status', 'access');
+        return;
+      case 'access_changed':
+      case 'default_access_changed':
+        this.invalidate('status', 'access');
+        return;
+      case 'plan_submitted':
+      case 'plan_closed':
+        this.invalidate('access');
         return;
       case 'paired':
         this.justPaired = e.origin;
@@ -446,7 +471,7 @@ export class AppState {
           this.setRunning(e.task, []);
         }
         // The event carries the chat's label; a new title also reaches the request waiting for it.
-        this.invalidate('status', 'history', 'approvals', 'todos');
+        this.invalidate('status', 'history', 'approvals', 'todos', 'access');
         this.staleJournals = true;
         return;
       case 'cards':
@@ -562,6 +587,12 @@ export class AppState {
           break;
         case 'todos':
           take(s, this.backend.todoLists(), (v) => (this.todoLists = v));
+          break;
+        case 'access':
+          take(s, Promise.all([this.backend.chatAccess(), this.backend.pendingPlans()]), ([chats, plans]) => {
+            this.chatAccess = chats;
+            this.pendingPlans = plans;
+          });
           break;
       }
     }
@@ -1005,6 +1036,53 @@ export class AppState {
       if (!this.attachmentSettings) throw new AppFailure('engine_down', 'These can be changed while Galamay runs.');
       this.attachmentSettings = await this.backend.setAttachmentSettings({ ...this.attachmentSettings, ...change });
     });
+  }
+
+  /** Tells the user a note the app returned when a choice could not be kept, then reads the changed parts again. */
+  private async afterAccessChange(note: string | null): Promise<void> {
+    if (note) this.notice(note);
+    this.invalidate('status', 'access');
+    await this.flush();
+  }
+
+  /** Sets the level of chats that have none of their own. Only the user does this, here. */
+  setDefaultAccess(level: AccessLevel): Promise<Result> {
+    return this.guarded('access:default', async () => {
+      await this.afterAccessChange(await this.backend.setDefaultAccess(level));
+    });
+  }
+
+  /** Sets the level of one chat. */
+  setChatAccess(chat: string, level: AccessLevel): Promise<Result> {
+    return this.guarded(`access:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.setChatAccess(chat, level));
+    });
+  }
+
+  /** Turns plan mode on or off in one chat. */
+  setPlanMode(chat: string, on: boolean): Promise<Result> {
+    return this.guarded(`access:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.setPlanMode(chat, on));
+    });
+  }
+
+  /** Approves or rejects a plan; a rejection can carry a note for the AI. */
+  answerPlan(chat: string, seq: number, approve: boolean, note: string | null): Promise<Result> {
+    return this.guarded(`plan:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.answerPlan(chat, seq, approve, note));
+    });
+  }
+
+  /** Sets the size of a result for one site, or with null puts it back to the site's default. */
+  setSiteResultChars(site: string, chars: number | null): Promise<Result> {
+    return this.guarded(`site:${site}`, async () => {
+      this.siteSizes = await this.backend.setSiteResultChars(site, chars);
+    });
+  }
+
+  /** The level of chats that have none of their own. */
+  get defaultAccess(): AccessLevel {
+    return this.status?.default_access ?? 'full';
   }
 
   /** Sets whether values that look like secrets are masked in what is typed into a chat. */
