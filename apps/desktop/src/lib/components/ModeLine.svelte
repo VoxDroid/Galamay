@@ -38,6 +38,6 @@
   }
 
   .text-btn {
-    min-height: 0;
+    min-height: 24px;
   }
 </style>

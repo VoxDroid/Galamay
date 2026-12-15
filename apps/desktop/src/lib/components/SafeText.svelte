@@ -34,7 +34,7 @@
   }
 
   .more {
-    min-height: 0;
+    min-height: 24px;
     margin-left: var(--gm-space-2);
   }
 </style>

@@ -75,6 +75,6 @@
 
   .toggle {
     font-size: var(--gm-size-sm);
-    min-height: 0;
+    min-height: 24px;
   }
 </style>
