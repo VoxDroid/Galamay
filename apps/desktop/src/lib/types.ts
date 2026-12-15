@@ -236,9 +236,27 @@ export interface CommandPreview {
   at_limit: 'background' | 'stop';
   /** When a background command is stopped at the latest, in seconds after its start. */
   limit_secs?: number;
+  /** How risky the command is, by its program and arguments. */
+  class?: CommandClass;
+  /** What made it that class, in a few plain words. */
+  class_why?: string;
 }
 
+/** How risky a command is (galamay-protocol CommandClass). */
+export type CommandClass = 'safe' | 'caution' | 'dangerous';
+
 /** One of the AI's processes (galamay-engine ProcessInfo). */
+/** A TCP port a process listens on. */
+export interface ListenPort {
+  port: number;
+  /** The address it listens on, such as 127.0.0.1. */
+  address: string;
+  /** The Windows process id of the program that listens. */
+  pid: number;
+  /** That program's file name. */
+  name: string;
+}
+
 export interface ProcessInfo {
   /** `p3`; empty for a process of an earlier run of Galamay. */
   id: string;
@@ -270,6 +288,12 @@ export interface ProcessInfo {
   log: string | null;
   log_problem: string | null;
   pid: number | null;
+  /** The TCP ports it, or what it started, listens on; set when the processes are listed. */
+  ports?: ListenPort[];
+  /** How many times it was restarted. */
+  restarts?: number;
+  /** Whether it can be restarted: it runs, or ran, in the background. */
+  can_restart?: boolean;
   detached: boolean;
   earlier: boolean;
 }
@@ -311,6 +335,8 @@ export interface PendingApproval {
   task: string;
   tab: number;
   calls: CallPreview[];
+  /** For each of `calls`, what the approval may offer to remember in the Auto allow-list. */
+  offers?: RuleOffers[];
   /** The chat it came from. */
   chat?: ChatLabel | null;
 }
@@ -436,7 +462,35 @@ export type AllowedBy =
   | { by: 'user' }
   | { by: 'user_for_task' }
   | { by: 'remembered' }
-  | { by: 'mode'; mode: string };
+  | { by: 'mode'; mode: string }
+  | { by: 'rule'; rule: string; text: string };
+
+/** Which arguments a rule of the Auto allow-list lets through. */
+export type RuleScope = 'exact' | 'prefix' | 'any';
+
+/** One rule of the Auto allow-list (galamay-node CommandRule). */
+export interface CommandRule {
+  id: string;
+  /** A program name, or the full path of one, in lower case. */
+  program: string;
+  scope: RuleScope;
+  args: string[];
+  /** Seconds since 1970. */
+  added_at: number;
+}
+
+/** What the user writes to add a rule. */
+export interface RuleDraft {
+  program: string;
+  scope: RuleScope;
+  args: string[];
+}
+
+/** What an approval of a command may offer to remember. */
+export interface RuleOffers {
+  exact: boolean;
+  any: boolean;
+}
 
 export interface JournalEntry {
   step: number;
@@ -449,6 +503,8 @@ export interface JournalEntry {
   created_at: number;
   updated_at: number;
   allowed_by?: AllowedBy | null;
+  /** For a command: how risky it was judged to be. */
+  class?: CommandClass | null;
   /** The chat the change came from, with its title at the time. */
   chat?: ChatLabel | null;
 }
@@ -504,6 +560,8 @@ export interface Snapshot {
   process_settings: ProcessSettings | null;
   attachment_settings: AttachmentSettings | null;
   safety_settings: SafetySettings | null;
+  /** The rules of the Auto allow-list. */
+  command_rules?: CommandRule[];
   /** The control server, while the engine runs; its token is in it while it is on. */
   control: ControlStatus | null;
   /** The newest site check of each chat of the history that has one. */

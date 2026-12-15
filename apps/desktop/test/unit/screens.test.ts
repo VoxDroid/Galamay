@@ -16,9 +16,10 @@ import AboutScreen from '../../src/screens/AboutScreen.svelte';
 import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import ContentView from '../../src/lib/components/ContentView.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
+import { AppFailure } from '../../src/lib/backend.ts';
 import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
-import type { AllowedBy, PendingApproval } from '../../src/lib/types.ts';
+import type { AllowedBy, CommandPreview, PendingApproval } from '../../src/lib/types.ts';
 import { showAll } from './setup.ts';
 import {
   HOSTILE,
@@ -1402,6 +1403,9 @@ describe('Who allowed a step', () => {
     expect(say({ by: 'remembered' })).toBe('. Allowed for the task earlier.');
     expect(say({ by: 'mode', mode: 'accept_edits' })).toBe('. Allowed without asking: Accept edits.');
     expect(say({ by: 'mode', mode: 'bypass' })).toBe('. Allowed without asking: Bypass.');
+    expect(say({ by: 'rule', rule: 'r2', text: 'hostname with no arguments' })).toBe(
+      '. Allowed without asking: Auto mode, by your rule r2 (hostname with no arguments).',
+    );
     expect(say(null)).toBeNull();
     expect(say(undefined)).toBeNull();
   });
@@ -1482,6 +1486,47 @@ describe('Commands', () => {
     expect(target.textContent).toContain('Cannot be undone');
   });
 
+  it('shows how risky a command is, in a word beside its glyph, and says why', async () => {
+    const cases = [
+      ['safe', 'it only reads or prints'],
+      ['caution', 'Galamay does not know this program'],
+      ['dangerous', 'it deletes files and folders recursively'],
+    ] as const;
+    for (const [cls, why] of cases) {
+      const call = { ...run, command: { ...(run.command as CommandPreview), class: cls, class_why: why } };
+      const { app } = await started(snapshot({ approvals: [approval('t1', [call])] }));
+      const { target } = render(ApprovalsScreen, { app });
+      const row = byTestId(target, 'command-class');
+      expect(row.getAttribute('data-class')).toBe(cls);
+      expect(row.textContent).toContain(cls);
+      expect(row.textContent).toContain(why);
+      expect(row.querySelector('[data-palette]')).not.toBeNull();
+    }
+  });
+
+  it('shows no risk row for a command the engine did not class', async () => {
+    const { app } = await started(snapshot({ approvals: [approval('t1', [run])] }));
+    const { target } = render(ApprovalsScreen, { app });
+    expect(target.querySelector('[data-testid="command-class"]')).toBeNull();
+  });
+
+  it('a command step in the history shows its class', () => {
+    const { target } = render(StepCard, {
+      entry: entry({ tool: 'proc.run', summary: 'Run git push --force', class: 'dangerous' }),
+      cardPaths: [],
+      busy: false,
+      onundo: () => undefined,
+    });
+    expect(byTestId(target, 'step-class').textContent).toContain('dangerous');
+    const { target: plain } = render(StepCard, {
+      entry: entry({ tool: 'proc.run', summary: 'Run something' }),
+      cardPaths: [],
+      busy: false,
+      onundo: () => undefined,
+    });
+    expect(plain.querySelector('[data-testid="step-class"]')).toBeNull();
+  });
+
   it('asks before turning commands on, and turns them on only when confirmed', async () => {
     const { app, backend } = await started(snapshot({ scopes: [scope({ access: 'read_write' })] }));
     const { target } = render(FoldersScreen, { app });
@@ -1544,6 +1589,120 @@ describe('Commands', () => {
   });
 });
 
+describe('The Auto allow-list', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const command = preview({
+    call_id: 'r1',
+    tool: 'proc.run',
+    summary: 'Run hostname',
+    risk: 'run',
+    reversible: false,
+    reason: 'Safe: it only reads or prints. Commands are not limited to your granted folders.',
+    effects: [{ op: 'run', path: 'C:/Users/me/Projects/site' }],
+    command: {
+      program: 'C:/Windows/System32/hostname.exe',
+      args: [],
+      line: 'C:/Windows/System32/hostname.exe',
+      background: false,
+      wait_secs: 5,
+      at_limit: 'background',
+      limit_secs: 3600,
+      class: 'safe',
+      class_why: 'it only reads or prints',
+    },
+  });
+
+  it('offers the two choices of "always allow" for a command that may have a rule, and nothing for one that may not', async () => {
+    const withOffer = { ...approval('t1', [command]), offers: [{ exact: true, any: true }] };
+    const { app } = await started(snapshot({ approvals: [withOffer] }));
+    const { target } = render(ApprovalsScreen, { app });
+    expect(byTestId(target, 'always-exact').textContent).toContain('Always allow this program with these arguments');
+    expect(byTestId(target, 'always-any').textContent).toContain('Always allow this program with any arguments');
+    expect(byTestId(target, 'always-note').textContent).toContain('whatever arguments the AI gives it');
+
+    const none = { ...approval('t1', [command]), offers: [{ exact: false, any: false }] };
+    const second = await started(snapshot({ approvals: [none] }));
+    const again = render(ApprovalsScreen, { app: second.app });
+    expect(again.target.querySelector('[data-testid="always-exact"]')).toBeNull();
+    expect(byTestId(again.target, 'always-none').textContent).toContain('No rule is offered');
+
+    const danger = { ...command, command: { ...(command.command as CommandPreview), class: 'dangerous' as const } };
+    const third = await started(snapshot({ approvals: [{ ...approval('t1', [danger]), offers: [{ exact: false, any: false }] }] }));
+    const last = render(ApprovalsScreen, { app: third.app });
+    expect(byTestId(last.target, 'always-none').textContent).toContain('always asks');
+  });
+
+  it('makes the rule first, with the preview token on screen, then allows the call', async () => {
+    const withOffer = { ...approval('t1', [command]), offers: [{ exact: true, any: true }] };
+    const { app, backend } = await started(snapshot({ approvals: [withOffer] }));
+    const { target } = render(ApprovalsScreen, { app });
+    readAndWait();
+    click(byTestId(target, 'always-any'));
+    await settle();
+    expect(backend.allowCommandAlways).toHaveBeenCalledWith('t1', 'r1', command.preview, true);
+    expect(backend.decide).toHaveBeenCalledTimes(1);
+    expect(app.commandRules.map((r) => r.id)).toEqual(['r1']);
+  });
+
+  it('decides nothing when the rule could not be made', async () => {
+    const withOffer = { ...approval('t1', [command]), offers: [{ exact: true, any: true }] };
+    const { app, backend } = await started(snapshot({ approvals: [withOffer] }));
+    backend.allowCommandAlways.mockRejectedValue(new AppFailure('refused', 'Galamay keeps at most 200 rules.'));
+    const { target } = render(ApprovalsScreen, { app });
+    readAndWait();
+    click(byTestId(target, 'always-exact'));
+    await settle();
+    expect(backend.decide).not.toHaveBeenCalled();
+    expect(byTestId(target, 'approval-error').textContent).toContain('at most 200 rules');
+  });
+
+  it('lists the rules in Safety settings, adds one from what is typed, and removes one', async () => {
+    const rule = { id: 'r0', program: 'git', scope: 'prefix' as const, args: ['status'], added_at: 1 };
+    const { app, backend } = await started(snapshot({ command_rules: [rule] }));
+    const { target } = render(SettingsScreen, { app });
+    expect(byTestId(target, 'rule-text').textContent).toBe('git status and anything after');
+    expect(byTestId(target, 'rules-intro').textContent).toContain('A dangerous command always asks');
+
+    const program = byTestId<HTMLInputElement>(target, 'rule-program');
+    program.value = 'Hostname';
+    program.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    click(byTestId(target, 'rule-scope-any'));
+    expect(byTestId(target, 'rule-any-warning').textContent).toContain('whatever arguments');
+    click(byTestId(target, 'rule-add'));
+    await settle();
+    expect(backend.addCommandRule).toHaveBeenCalledWith({ program: 'Hostname', scope: 'any', args: [] });
+    expect(app.commandRules.map((r) => r.program)).toEqual(['git', 'hostname']);
+
+    backend.commandRules.mockResolvedValue([]);
+    click(allByTestId(target, 'rule-remove')[0] as HTMLElement);
+    await settle();
+    expect(backend.removeCommandRule).toHaveBeenCalledWith('r0');
+    expect(app.commandRules).toEqual([]);
+    expect(byTestId(target, 'rules-empty').textContent).toContain('Every command asks');
+  });
+
+  it('shows the refusal of a rule and keeps what was typed', async () => {
+    const { app, backend } = await started();
+    backend.addCommandRule.mockRejectedValue(new AppFailure('refused', 'A shell can only have a rule with exact arguments.'));
+    const { target } = render(SettingsScreen, { app });
+    const program = byTestId<HTMLInputElement>(target, 'rule-program');
+    program.value = 'powershell';
+    program.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    click(byTestId(target, 'rule-add'));
+    await settle();
+    expect(byTestId(target, 'rules-error').textContent).toContain('exact arguments');
+    expect(byTestId<HTMLInputElement>(target, 'rule-program').value).toBe('powershell');
+  });
+});
+
 describe('Processes', () => {
   it('says when there are none', async () => {
     const { app } = await started();
@@ -1574,6 +1733,60 @@ describe('Processes', () => {
       click(byTestId(target, 'process-stop-confirm-yes'));
       await settle();
       expect(backend.stopProcess).toHaveBeenCalledWith('p1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restarts a background process only after asking, and not one that ran in the foreground or an earlier run', async () => {
+    const { app, backend } = await started(
+      snapshot({ processes: [proc({ restarts: 2 }), proc({ id: 'p2', task: 't2', background: false, can_restart: false, running: false }), proc({ id: '', task: 't0', step: 4, running: false, earlier: true, can_restart: false })] }),
+    );
+    const { target } = render(ProcessesScreen, { app });
+    const rows = [...target.querySelectorAll('.row-btn')];
+    click(rows[0] as Element);
+    await settle();
+    expect(byTestId(target, 'process-restarts').textContent).toBe('2 times');
+    click(byTestId(target, 'process-restart'));
+    await settle();
+    expect(backend.restartProcess).not.toHaveBeenCalled();
+    expect(byTestId(target, 'process-restart-confirm').textContent).toContain('the same program starts again');
+    click(byTestId(target, 'process-restart-confirm-yes'));
+    await settle();
+    expect(backend.restartProcess).toHaveBeenCalledWith('p1');
+    for (const r of rows.slice(1)) {
+      click(rows[0] as Element);
+      click(r);
+      await settle();
+      expect(target.querySelector('[data-testid="process-restart"]')).toBeNull();
+    }
+  });
+
+  it('shows the ports a process listens on in its row and in its detail, and reads the list again while one runs', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'Date'] });
+    try {
+      const ports = [
+        { port: 5173, address: '127.0.0.1', pid: 4300, name: 'node.exe' },
+        { port: 5173, address: '::1', pid: 4300, name: 'node.exe' },
+        { port: 24678, address: '127.0.0.1', pid: 4300, name: 'node.exe' },
+      ];
+      const { app, backend } = await started(snapshot({ processes: [proc({ ports }), proc({ id: 'p2', task: 't2', running: false })] }));
+      const { target } = render(ProcessesScreen, { app });
+      const rows = target.querySelectorAll('[data-testid="process-row"]');
+      expect(rows[0]?.querySelector('[data-testid="process-ports"]')?.textContent).toBe('ports 5173, 24678');
+      expect(rows[1]?.querySelector('[data-testid="process-ports"]')).toBeNull();
+      click(rows[0]?.querySelector('.row-btn') as Element);
+      await settle();
+      const detail = byTestId(target, 'process-ports-detail').textContent;
+      expect(detail).toContain('5173 on 127.0.0.1');
+      expect(detail).toContain('node.exe');
+      expect(detail).toContain('Windows process id 4300');
+      backend.processes.mockClear();
+      vi.advanceTimersByTime(5100);
+      // The refresh waits a moment to gather changes, on a clock that is not faked here.
+      await new Promise((r) => setTimeout(r, 150));
+      await settle();
+      expect(backend.processes).toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

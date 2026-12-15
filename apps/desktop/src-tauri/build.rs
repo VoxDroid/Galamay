@@ -35,6 +35,7 @@ fn main() {
         "processes",
         "process_output",
         "stop_process",
+        "restart_process",
         "more_time",
         "to_background",
         "set_process_limit",
@@ -55,6 +56,10 @@ fn main() {
         "resume_task",
         "stop_call",
         "find_program",
+        "command_rules",
+        "add_command_rule",
+        "remove_command_rule",
+        "allow_command_always",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)) {
         // Build scripts report failure by panicking; there is no other channel.

@@ -6,10 +6,12 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   ApprovalMode,
   AttachmentSettings,
+  CommandRule,
   ControlSettings,
   ControlStatus,
   McpConfig,
   ProbeReport,
+  RuleDraft,
   SafetySettings,
   ServerStatus,
   OutputPage,
@@ -81,6 +83,8 @@ export interface Backend {
   processes(): Promise<ProcessInfo[]>;
   processOutput(id: string, from: number, max: number): Promise<OutputPage>;
   stopProcess(id: string): Promise<void>;
+  /** Stops the process if it runs, then starts it again as the same process. */
+  restartProcess(id: string): Promise<void>;
   moreTime(id: string, secs: number): Promise<void>;
   toBackground(id: string): Promise<void>;
   setProcessLimit(id: string, secs: number | null): Promise<void>;
@@ -100,6 +104,14 @@ export interface Backend {
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
   probeChat(tab: number): Promise<ProbeReport | null>;
+  /** The rules of the Auto allow-list. */
+  commandRules(): Promise<CommandRule[]>;
+  /** Adds a rule the user wrote; the engine checks it. */
+  addCommandRule(draft: RuleDraft): Promise<CommandRule>;
+  /** Removes a rule; says whether there was one. */
+  removeCommandRule(id: string): Promise<boolean>;
+  /** Makes a rule from the command on screen, for the user's click on "Always allow ...". */
+  allowCommandAlways(task: string, callId: string, preview: string, anyArgs: boolean): Promise<CommandRule>;
 }
 
 const CODES: readonly ErrorCode[] = ['invalid', 'engine_down', 'changed', 'busy', 'refused', 'failed'];
@@ -182,6 +194,7 @@ export const tauriBackend: Backend = {
   processes: () => call('processes'),
   processOutput: (id, from, max) => call('process_output', { id, from, max }),
   stopProcess: (id) => call('stop_process', { id }),
+  restartProcess: (id) => call('restart_process', { id }),
   moreTime: (id, secs) => call('more_time', { id, secs }),
   toBackground: (id) => call('to_background', { id }),
   setProcessLimit: (id, secs) => call('set_process_limit', { id, secs }),
@@ -197,4 +210,9 @@ export const tauriBackend: Backend = {
   setSafetySettings: (settings) => call('set_safety_settings', { settings }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
   probeChat: (tab) => call('probe_chat', { tab }),
+  commandRules: () => call('command_rules'),
+  addCommandRule: (draft) => call('add_command_rule', { draft }),
+  removeCommandRule: (id) => call('remove_command_rule', { id }),
+  allowCommandAlways: (task, callId, preview, anyArgs) =>
+    call('allow_command_always', { task, call_id: callId, preview, any_args: anyArgs }),
 };

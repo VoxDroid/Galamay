@@ -5,7 +5,7 @@
   // clicked through. Nothing is pre-selected. Deletes and replacements need a
   // press and hold. A folder to delete or move shows what it holds.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { CallPreview } from '../lib/types.ts';
+  import type { CallPreview, RuleOffers } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Chip from '../lib/components/Chip.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
@@ -15,15 +15,16 @@
   import ContentView from '../lib/components/ContentView.svelte';
   import CommandView from '../lib/components/CommandView.svelte';
   import { ARM_DELAY_MS, COMMAND_SENTENCE, EXTERNAL_SENTENCE, REMEMBER_TEXT, canRememberForTask, needsHold } from '../lib/approval.ts';
-  import { OP_WORDS, RISK_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
+  import { OP_WORDS, RISK_WORDS, RULE_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
 
   let {
     app,
     task,
     call,
+    offer,
     onseen,
-  }: { app: AppState; task: string; call: CallPreview; onseen: () => void } = $props();
+  }: { app: AppState; task: string; call: CallPreview; offer?: RuleOffers | undefined; onseen: () => void } = $props();
 
   const tool = $derived(toolInfo(call.tool));
   const hold = $derived(needsHold([call]));
@@ -53,6 +54,20 @@
 
   const busy = $derived(app.busy.has(`decide:${task}`));
   const locked = $derived(!armed || sent || busy);
+
+  /**
+   * "Always allow ...": makes the rule from this command, then allows this
+   * call once. If the rule cannot be made, nothing is decided.
+   */
+  async function always(anyArgs: boolean): Promise<void> {
+    if (locked) return;
+    const r = await app.allowAlways(task, call, anyArgs);
+    if (!r.ok) {
+      if (r.error.code !== 'busy' && r.error.code !== 'changed') error = r.error.message;
+      return;
+    }
+    await answer(true);
+  }
 
   async function answer(allow: boolean): Promise<void> {
     if (locked) return;
@@ -198,6 +213,21 @@
       <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}
         ><Glyph name="deny" size={16} /> Deny</button
       >
+      {#if command && offer && (offer.exact || offer.any)}
+        <div class="always" data-testid="always">
+          <button type="button" class="btn btn-outline" data-testid="always-exact" disabled={locked || !offer.exact} onclick={() => void always(false)}
+            >{RULE_WORDS.offerExact}</button
+          >
+          <button type="button" class="btn btn-outline" data-testid="always-any" disabled={locked || !offer.any} onclick={() => void always(true)}
+            >{RULE_WORDS.offerAny}</button
+          >
+          <p class="sm muted" data-testid="always-note">{RULE_WORDS.offerNote} {RULE_WORDS.anyWarning}</p>
+        </div>
+      {:else if command && offer}
+        <p class="sm muted always-none" data-testid="always-none">
+          {command.class === 'dangerous' ? RULE_WORDS.offerDangerous : RULE_WORDS.offerNone}
+        </p>
+      {/if}
       {#if sent}
         <span class="muted sm" role="status">Answer sent.</span>
       {:else if !armed}
@@ -325,6 +355,20 @@
     align-items: flex-start;
     gap: var(--gm-space-3);
     cursor: pointer;
+  }
+
+  .always {
+    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+
+  .always p,
+  .always-none {
+    flex-basis: 100%;
+    margin: 0;
   }
 
   .buttons {

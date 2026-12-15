@@ -7,6 +7,7 @@
   import type { ApprovalMode, CloseWindow } from '../lib/types.ts';
   import { EVERY_MODE, MODES, asksFirst } from '../lib/modes.ts';
   import ModeConfirm from './ModeConfirm.svelte';
+  import CommandRules from './CommandRules.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
@@ -457,6 +458,8 @@
     </Confirm>
   {/if}
   {#if safetyError}<Alert kind="failed" text={safetyError} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
+
+  <CommandRules {app} />
 
   <h2 class="display d1 sub">Keyboard</h2>
   <dl class="facts keys" data-testid="settings-keys">

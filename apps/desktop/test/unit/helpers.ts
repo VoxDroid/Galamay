@@ -9,6 +9,7 @@ import type {
   ApprovalMode,
   CallPreview,
   ChatLabel,
+  CommandRule,
   HistoryRow,
   JournalEntry,
   PairingDetails,
@@ -20,6 +21,7 @@ import type {
   ControlSettings,
   ControlStatus,
   ProbeReport,
+  RuleDraft,
   SafetySettings,
   McpConfig,
   ServerStatus,
@@ -187,6 +189,9 @@ export const proc = (over: Partial<ProcessInfo> = {}): ProcessInfo => ({
   pid: 4242,
   detached: false,
   earlier: false,
+  ports: [],
+  restarts: 0,
+  can_restart: true,
   ...over,
 });
 
@@ -320,6 +325,7 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
       Promise.resolve({ from, to: from - 1, lines: [] as string[], total: 0, gap: null }),
     ),
     stopProcess: vi.fn(() => Promise.resolve()),
+    restartProcess: vi.fn(() => Promise.resolve()),
     moreTime: vi.fn(() => Promise.resolve()),
     toBackground: vi.fn(() => Promise.resolve()),
     setProcessLimit: vi.fn(() => Promise.resolve()),
@@ -333,6 +339,14 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     reconnectMcpServer: vi.fn(() => Promise.resolve()),
     setAttachmentSettings: vi.fn((s: AttachmentSettings) => Promise.resolve(s)),
     setSafetySettings: vi.fn((s: SafetySettings) => Promise.resolve(s)),
+    commandRules: vi.fn(() => Promise.resolve<CommandRule[]>([])),
+    addCommandRule: vi.fn((d: RuleDraft) =>
+      Promise.resolve({ id: 'r1', program: d.program.toLowerCase(), scope: d.scope, args: d.args, added_at: 1 }),
+    ),
+    removeCommandRule: vi.fn(() => Promise.resolve(true)),
+    allowCommandAlways: vi.fn((_task: string, _callId: string, _preview: string, anyArgs: boolean) =>
+      Promise.resolve({ id: 'r1', program: 'hostname.exe', scope: anyArgs ? 'any' : 'exact', args: [], added_at: 1 } as CommandRule),
+    ),
     setControlSettings: vi.fn((s: ControlSettings) => Promise.resolve<ControlStatus>({ ...s, allow_send: s.enabled && s.allow_send, endpoint: s.enabled ? ENDPOINT : null })),
     probeChat: vi.fn((tab: number) => Promise.resolve<ProbeReport | null>(probe({ tab }))),
     emit: (e: UiEvent) => {

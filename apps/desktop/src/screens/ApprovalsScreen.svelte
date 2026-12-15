@@ -103,9 +103,9 @@
         </header>
 
         <div class="calls">
-          {#each p.calls as c (fingerprint(p.task, c))}
+          {#each p.calls as c, i (fingerprint(p.task, c))}
             {@const key = fingerprint(p.task, c)}
-            <ApprovalCall {app} task={p.task} call={c} onseen={() => seenKeys.add(key)} />
+            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} onseen={() => seenKeys.add(key)} />
           {/each}
         </div>
 

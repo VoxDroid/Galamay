@@ -9,7 +9,7 @@
 // in the browser extension (apps/extension/src/ui/lib/visible.ts); the table
 // in test/fixtures/visible-table.json holds both apps to them.
 
-import type { CallPreview, EffectOp, HistoryState, PathStyle, Risk, StepStatus } from './types.ts';
+import type { CallPreview, CommandClass, EffectOp, HistoryState, PathStyle, Risk, StepStatus } from './types.ts';
 
 const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
@@ -681,6 +681,22 @@ export function todoLook(status: string): StatusLook {
   }
 }
 
+/**
+ * How risky a command is, as a chip: safe has the look of done, caution the
+ * look of needs approval, dangerous the look of failed (the one chip that
+ * inverts). The word always sits beside the glyph.
+ */
+export const COMMAND_CLASS_LOOK: Record<CommandClass, StatusLook> = {
+  safe: { palette: 'done', glyph: 'done', word: 'safe' },
+  caution: { palette: 'approval', glyph: 'needs-approval', word: 'caution' },
+  dangerous: { palette: 'failed', glyph: 'failed', word: 'dangerous' },
+};
+
+/** The chip look of a command's class; null when the class is not known. */
+export function commandClassLook(c: string | null | undefined): StatusLook | null {
+  return c === 'safe' || c === 'caution' || c === 'dangerous' ? COMMAND_CLASS_LOOK[c] : null;
+}
+
 /** A sentence that explains a history state. */
 export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {
   running: 'This task is still running.',
@@ -700,6 +716,39 @@ export const SAFETY_WORDS = {
   offDetail: 'Results typed into a chat can then contain passwords, keys and tokens from your files and command output.',
   offConfirm: 'Turn masking off',
 } as const;
+
+/** What Safety settings and the approval say about the Auto allow-list. */
+export const RULE_WORDS = {
+  heading: 'Commands that run without asking',
+  intro:
+    'In Auto mode a command asks for your answer unless it matches a rule here. A rule names a program and the arguments it may have. A dangerous command always asks, whatever rules there are, and only you can add or remove a rule.',
+  empty: 'There are no rules. Every command asks.',
+  nameHelp:
+    'Write a program name such as git, and Galamay lets through only the program it finds through PATH under that name, never a file of that name in a folder the AI can write to. Or write the full path of one program, such as C:/Tools/lint.exe; that file must lie outside the folders you gave the AI to read and change.',
+  codeHelp:
+    'A shell, an interpreter, or a tool that runs a project\'s own scripts (cmd, powershell, python, node, npm, cargo, make and the like) can only have a rule with exact arguments, because the AI can write what they run.',
+  anyWarning: 'With any arguments, Auto mode runs this program with whatever arguments the AI gives it.',
+  offerExact: 'Always allow this program with these arguments',
+  offerAny: 'Always allow this program with any arguments',
+  offerNote: 'Auto mode will then run it without asking. You can remove the rule in Settings, under Safety.',
+  offerDangerous: 'A dangerous command always asks, so no rule can allow it.',
+  offerNone:
+    'No rule is offered for this program: it runs code the AI can write, or it lies in a folder the AI can change.',
+} as const;
+
+/** A rule in plain words, as the engine states it in the journal. */
+export function ruleText(r: { program: string; scope: 'exact' | 'prefix' | 'any'; args: readonly string[] }): string {
+  const quote = (a: string): string => (a === '' || /[\s"]/.test(a) ? `"${a.replaceAll('"', '\\"')}"` : a);
+  const args = r.args.map(quote).join(' ');
+  switch (r.scope) {
+    case 'any':
+      return `${r.program} with any arguments`;
+    case 'exact':
+      return r.args.length === 0 ? `${r.program} with no arguments` : `${r.program} ${args}`;
+    case 'prefix':
+      return `${r.program} ${args} and anything after`;
+  }
+}
 
 /** What Settings says about the control server, for developers. */
 export const CONTROL_WORDS = {

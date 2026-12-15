@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, Bytes32, Card, CardStatus, ControlSettings,
-    DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry, LiveTask, McpConfig,
-    NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER, PathStyle,
-    PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport, Remember, Risk,
-    SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary, TodoList,
+    Access, ApprovalMode, AttachmentSettings, Bytes32, Card, CardStatus, CommandRule,
+    ControlSettings, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry,
+    LiveTask, McpConfig, NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER,
+    PathStyle, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport,
+    Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary,
+    TodoList,
 };
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
@@ -508,6 +509,11 @@ impl AppCore {
             } else {
                 None
             },
+            command_rules: if running {
+                self.command_rules().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             control: if running {
                 self.control_status().await.ok()
             } else {
@@ -974,6 +980,13 @@ impl AppCore {
         Ok(self.engine().await?.stop_process(id).await?)
     }
 
+    /// Restarts a process that runs, or ran, in the background: the same
+    /// program, arguments and folder, the same id and output.
+    pub async fn restart_process(&self, id: &str) -> Result<(), AppError> {
+        let id = validate::process_id(id)?;
+        Ok(self.engine().await?.restart_process(id).await?)
+    }
+
     /// Gives a command waiting in the foreground more time.
     pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), AppError> {
         let id = validate::process_id(id)?;
@@ -1049,6 +1062,48 @@ impl AppCore {
             .await?
             .set_attachment_settings(settings)
             .await?)
+    }
+
+    /// The rules of the Auto allow-list.
+    pub async fn command_rules(&self) -> Result<Vec<CommandRule>, AppError> {
+        Ok(self.engine().await?.command_rules())
+    }
+
+    /// Adds a rule to the Auto allow-list, from what the user wrote in
+    /// Safety settings. The engine checks it.
+    pub async fn add_command_rule(&self, draft: RuleDraft) -> Result<CommandRule, AppError> {
+        Ok(self.engine().await?.add_command_rule(draft)?)
+    }
+
+    /// Removes a rule of the Auto allow-list.
+    pub async fn remove_command_rule(&self, id: &str) -> Result<bool, AppError> {
+        let id = validate::rule_id(id)?;
+        Ok(self.engine().await?.remove_command_rule(id).await?)
+    }
+
+    /// Makes a rule from the command on screen, for the user's click on
+    /// "Always allow ...". The command is named with the preview token the
+    /// user saw.
+    pub async fn allow_command_always(
+        &self,
+        task: &str,
+        call_id: &str,
+        preview: &str,
+        any_args: bool,
+    ) -> Result<CommandRule, AppError> {
+        let task = validate::task_id(task)?;
+        let call_id = validate::call_id(call_id)?.to_owned();
+        let preview = Bytes32::parse(preview)
+            .ok_or_else(|| AppError::Invalid("The request on screen is not complete.".into()))?;
+        let call = DecidedCall { call_id, preview };
+        self.engine()
+            .await?
+            .allow_command_always(task, call, any_args)
+            .await
+            .map_err(|e| match e {
+                EngineError::PreviewMismatch { .. } => AppError::request_changed(),
+                other => other.into(),
+            })
     }
 
     /// The safety settings.
