@@ -291,6 +291,7 @@ fn result_output(server: &str, tool: &str, r: &Value) -> CallOutput {
         Ok(bytes) => files.push(NewFile {
             stem: stem.clone(),
             mime: mime.to_owned(),
+            ext: None,
             bytes,
         }),
         Err(_) => text.push_str("[The server returned a file Galamay could not decode.]\n"),

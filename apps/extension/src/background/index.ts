@@ -38,6 +38,7 @@ import {
 import { pageActivity, type Activity } from '../shared/activity.ts';
 import { UNKNOWN_PROVIDER, mergeTrace } from '../shared/probe.ts';
 import { ProbeRouter, TabTraces } from './probes.ts';
+import { joinNotes } from '../content/instructions.ts';
 import { shortId } from '../content/trace.ts';
 import { Announcer } from './announce.ts';
 import { REPLY_MAX_CHARS, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
@@ -198,6 +199,7 @@ const announcer = new Announcer({
   },
   active: (tab) => activeIn(tab),
   providerName: (provider) => PROVIDERS.find((p) => p.id === provider)?.name,
+  canAttach: (provider) => PROVIDERS.find((p) => p.id === provider)?.attach !== 'none',
 });
 /** Send key -> engine requests waiting for its `delivery` (with the link session they came on). */
 const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
@@ -479,7 +481,7 @@ function snapshot(): Snapshot {
     link: linkStatus,
     settings: state.settings,
     build: BUILD_KIND,
-    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: p.attach !== 'generic' && p.attach.verified ? 'verified' : 'unconfirmed' })),
+    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: typeof p.attach !== 'string' && p.attach.verified ? 'verified' : 'unconfirmed' })),
     tabs: Object.values(state.tabs).map((t) => ({
       tab: t.tab,
       activity: t.live ? activityOf(t.tab) : null,
@@ -733,8 +735,10 @@ function onEngine(m: EngineMessage): void {
         changed();
         return;
       }
-      t.instructions = m.text;
-      toTab(m.tab, { k: 'instructions', text: m.text });
+      // The user's folder notes ride behind the block; the page puts them in once, with a chat's first block.
+      const block = m.notes === undefined ? m.text : joinNotes(m.text, m.notes);
+      t.instructions = block;
+      toTab(m.tab, { k: 'instructions', text: block });
       save();
       return;
     }

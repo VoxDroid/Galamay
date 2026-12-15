@@ -1604,20 +1604,21 @@ async fn masking_is_on_by_default_and_the_choice_is_kept_by_the_engine() {
     let env = Env::new().await;
     assert_eq!(
         env.core.safety_settings().await.unwrap(),
-        SafetySettings { mask_secrets: true }
+        SafetySettings::default()
     );
     assert_eq!(
         env.core.snapshot().await.safety_settings,
-        Some(SafetySettings { mask_secrets: true })
+        Some(SafetySettings::default())
     );
     let off = SafetySettings {
         mask_secrets: false,
+        ..SafetySettings::default()
     };
     assert_eq!(env.core.set_safety_settings(off).await.unwrap(), off);
     assert_eq!(env.core.snapshot().await.safety_settings, Some(off));
     let kept = std::fs::read_to_string(env.data.path().join(SAFETY_SETTINGS_FILE)).unwrap();
     assert!(kept.contains("\"mask_secrets\": false"), "{kept}");
-    let on = SafetySettings { mask_secrets: true };
+    let on = SafetySettings::default();
     assert_eq!(env.core.set_safety_settings(on).await.unwrap(), on);
     env.stop().await;
 }

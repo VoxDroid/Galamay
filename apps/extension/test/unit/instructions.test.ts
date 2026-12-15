@@ -3,6 +3,8 @@ import {
   InstructionGate,
   composeWithInstructions,
   isInstructionBlock,
+  joinNotes,
+  splitNotes,
   startsWithBlock,
   stripInstructions,
 } from '../../src/content/instructions.ts';
@@ -141,5 +143,58 @@ describe('InstructionGate', () => {
     fresh.hold(BLOCK);
     expect(fresh.pending('a')).toBeNull();
     expect(fresh.pending('b')).toBe(BLOCK);
+  });
+});
+
+describe("the user's folder notes", () => {
+  const NOTES = "[galamay notes]\nThese are the user's own notes.\nNotes for the folder C:/a:\nUse tabs.\n[/galamay notes]";
+  const WITH = joinNotes(BLOCK, NOTES);
+
+  it('ride behind the block and split off again', () => {
+    expect(WITH).toBe(`${BLOCK}\n\n${NOTES}`);
+    expect(splitNotes(WITH)).toEqual({ base: BLOCK, notes: NOTES });
+    expect(splitNotes(BLOCK)).toEqual({ base: BLOCK, notes: null });
+    expect(isInstructionBlock(WITH)).toBe(true);
+  });
+
+  it('go once, with the first block of a chat, and are not part of what tells blocks apart', () => {
+    const g = new InstructionGate();
+    expect(g.hold(WITH)).toBe(true);
+    // A chat that had no block yet gets the notes.
+    expect(g.pending('a')).toBe(WITH);
+    g.markDelivered('a', g.pending('a'));
+    expect(g.pending('a')).toBeNull();
+    // The engine sends the same block with changed notes: nothing more goes into this chat.
+    g.hold(joinNotes(BLOCK, NOTES.replace('Use tabs.', 'Use spaces.')));
+    expect(g.pending('a')).toBeNull();
+    // Another chat gets the notes it has now.
+    expect(g.pending('b')).toContain('Use spaces.');
+  });
+
+  it('are left out of a later block in a chat that already had one, and come again when the user asks', () => {
+    const g = new InstructionGate();
+    g.hold(WITH);
+    g.markDelivered('a', g.pending('a'));
+    g.hold(joinNotes(BLOCK2, NOTES));
+    expect(g.pending('a')).toBe(BLOCK2);
+    g.markDelivered('a', g.pending('a'));
+    g.forget('a');
+    expect(g.pending('a')).toBe(joinNotes(BLOCK2, NOTES));
+  });
+
+  it('do not change the hash a chat was recorded with', () => {
+    const plain = new InstructionGate();
+    plain.hold(BLOCK);
+    const rec = plain.markDelivered('a');
+    const g = new InstructionGate();
+    g.restore({ a: rec?.hash ?? '' });
+    g.hold(WITH);
+    expect(g.pending('a')).toBeNull();
+  });
+
+  it('are stripped from a sent message together with the block', () => {
+    const sent = composeWithInstructions(WITH, 'Sort my downloads');
+    expect(startsWithBlock(sent, WITH)).toBe(true);
+    expect(stripInstructions(sent, WITH)).toBe('Sort my downloads');
   });
 });

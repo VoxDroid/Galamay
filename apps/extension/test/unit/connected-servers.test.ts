@@ -174,7 +174,8 @@ describe('which sites take files', () => {
     const recorded = PROVIDERS.filter((p) => p.attach !== 'generic').map((p) => p.id);
     expect(recorded.sort()).toEqual(['claudeai', 'openrouter']);
     for (const p of PROVIDERS) {
-      if (p.attach === 'generic') continue;
+      expect(p.attach).not.toBe('none');
+      if (typeof p.attach === 'string') continue;
       expect(p.attach.verified).toBe(false);
       expect(p.attach.via.length).toBeGreaterThan(0);
       expect(p.attach.added).not.toBe('');

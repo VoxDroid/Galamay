@@ -64,6 +64,8 @@ import {
   EFFECT_OPS,
   ID_CHARS,
   INSTRUCTIONS_CHARS,
+  NOTES_CHARS,
+  NOTES_START,
   NOTE_CHARS,
   PREVIEW_EFFECTS_MAX,
   PREVIEW_PATH_CHARS,
@@ -146,6 +148,13 @@ function charCount(s: string): number {
     n++;
   }
   return n;
+}
+
+/** `instructions.notes`: the user's notes block, which starts with its own first line. */
+function notesText(o: Obj, p: string): string {
+  const v = chars(o, 'notes', p, 1, NOTES_CHARS);
+  if (!v.startsWith(NOTES_START)) fail(`${p}.notes`, `must start with ${NOTES_START}`);
+  return v;
 }
 
 class Invalid extends Error {}
@@ -504,7 +513,13 @@ function buildEngine(o: Obj): EngineMessage {
         path_style: oneOf(o, 'path_style', p, PATH_STYLES),
       };
     case 'instructions':
-      return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, INSTRUCTIONS_CHARS) };
+      return {
+        ...base,
+        type,
+        tab: tab(o, p),
+        text: chars(o, 'text', p, 1, INSTRUCTIONS_CHARS),
+        ...(has(o, 'notes') ? { notes: notesText(o, p) } : {}),
+      };
     case 'send_text':
       return {
         ...base,
@@ -671,6 +686,7 @@ function buildExtension(o: Obj): ExtensionMessage {
         state: oneOf(o, 'state', p, ADAPTER_STATES),
         ...(has(o, 'provider_name') ? { provider_name: chars(o, 'provider_name', p, 1, PROVIDER_NAME_CHARS) } : {}),
         ...(has(o, 'title') ? { title: chars(o, 'title', p, 0, CHAT_TITLE_CHARS) } : {}),
+        ...(has(o, 'can_attach') ? { can_attach: bool(o, 'can_attach', p) } : {}),
       };
     }
     case 'chat_title':

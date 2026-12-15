@@ -7,6 +7,7 @@
  * recorded on the real sites.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ATTACH_WORDS } from '../../src/background/attachments.ts';
 import { ChatAdapter, PROBLEM_HOLD_MS, type Reply } from '../../src/content/adapter.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
@@ -344,6 +345,16 @@ describe('insertion into rich editors', () => {
     $('#box').append(chip);
     const { a } = make(richSpec({ attachment: '.attachment-chip' }));
     await expect(a.send('[galamay] x')).resolves.toEqual({ ok: false, error: 'composer_not_empty' });
+  });
+
+  it('a site whose spec has no way to attach takes no file: nothing is typed and the words say so', async () => {
+    const ed = editor('prosemirror');
+    const spec = { ...richSpec(), attach: 'none' as const };
+    const { a } = make(spec);
+    const res = a.send('[galamay results] x', null, [new File(['x'], 'a.txt', { type: 'text/plain' })]);
+    await flush();
+    await expect(res).resolves.toEqual({ ok: false, error: ATTACH_WORDS.notTaken(spec.name, []) });
+    expect(ed.sent).toEqual([]);
   });
 
   it('a textarea gets its value through the element setter and an input event', async () => {

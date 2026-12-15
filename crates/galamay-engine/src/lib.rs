@@ -39,6 +39,7 @@ mod mapping;
 mod mask;
 pub mod mcp;
 mod modestore;
+mod notes;
 mod pairing;
 mod probe;
 mod procs;

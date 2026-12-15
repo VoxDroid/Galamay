@@ -49,6 +49,20 @@ export function stripInstructions(sent: string, block: string | null): string {
   return sent;
 }
 
+/** What stands between an instruction block and the user's folder notes behind it. */
+const NOTES_JOIN = '\n\n[galamay notes]\n';
+
+/** The block with the user's folder notes behind it (`notes` starts with `[galamay notes]`). */
+export function joinNotes(block: string, notes: string): string {
+  return `${block.trimEnd()}\n\n${notes.trim()}`;
+}
+
+/** The block without the notes, and the notes (null when it has none). */
+export function splitNotes(block: string): { base: string; notes: string | null } {
+  const at = block.indexOf(NOTES_JOIN);
+  return at < 0 ? { base: block, notes: null } : { base: block.slice(0, at), notes: block.slice(at + 2) };
+}
+
 export interface DeliveryRecord {
   chatId: string;
   hash: string;
@@ -63,7 +77,8 @@ export class InstructionGate {
   hold(text: string): boolean {
     if (!isInstructionBlock(text)) return false;
     this.held = text;
-    this.heldHash = hashText(text.trim());
+    // Notes are not part of what is told apart: they go once, with a chat's first block.
+    this.heldHash = hashText(splitNotes(text).base.trim());
     return true;
   }
 
@@ -78,10 +93,16 @@ export class InstructionGate {
     }
   }
 
-  /** The block to put in front of the next message in this chat, or null. */
+  /**
+   * The block to put in front of the next message in this chat, or null. The
+   * user's folder notes are in it only for a chat that has had no block yet
+   * (or after the user asked for the instructions again).
+   */
   pending(chatId: string | null): string | null {
     if (this.held === null || this.heldHash === null) return null;
-    return this.delivered.get(chatId ?? NEW_CHAT) === this.heldHash ? null : this.held;
+    const had = this.delivered.get(chatId ?? NEW_CHAT);
+    if (had === this.heldHash) return null;
+    return had === undefined ? this.held : splitNotes(this.held).base;
   }
 
   /**
@@ -91,7 +112,7 @@ export class InstructionGate {
    */
   markDelivered(chatId: string | null, block: string | null = this.held): DeliveryRecord | null {
     if (block === null) return null;
-    const hash = hashText(block.trim());
+    const hash = hashText(splitNotes(block).base.trim());
     this.delivered.set(chatId ?? NEW_CHAT, hash);
     return chatId === null ? null : { chatId, hash };
   }

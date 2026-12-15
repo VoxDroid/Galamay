@@ -189,6 +189,10 @@ export const PREVIEW_TEXT_CHARS = 15_376;
 export const SEND_TEXT_CHARS = 24_000;
 /** `instructions` `text`. */
 export const INSTRUCTIONS_CHARS = 100_000;
+/** `instructions` `notes`. */
+export const NOTES_CHARS = 8_000;
+/** First line of `instructions` `notes`. */
+export const NOTES_START = '[galamay notes]';
 /** `task_state` `reason` and `error` `message`. */
 export const NOTE_CHARS = 2000;
 /** `undo_report`: listed failures, and each one's `path` and `reason`. */
@@ -409,6 +413,8 @@ export interface ChatReadyMsg extends Base<'chat_ready'> {
   provider_name?: string;
   /** The conversation's title as the page shows it, at most 120 characters. */
   title?: string;
+  /** Present and false only when the site has no way for Galamay to attach files. */
+  can_attach?: boolean;
 }
 /** The conversation's title changed (debounced); empty means it has none. Only for a chat Galamay is used in. */
 export interface ChatTitleMsg extends Base<'chat_title'> {
@@ -576,6 +582,8 @@ export interface WelcomeMsg extends Base<'welcome'> {
 export interface InstructionsMsg extends Base<'instructions'> {
   tab: number;
   text: string;
+  /** The user's notes for the granted folders, from `[galamay notes]`, to go once with the first block of a new chat. */
+  notes?: string;
 }
 export interface SendTextMsg extends Base<'send_text'> {
   tab: number;

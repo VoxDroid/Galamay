@@ -164,6 +164,8 @@ export interface AttachmentSettings {
 /** Whether values that look like secrets are masked in what is typed into a chat. */
 export interface SafetySettings {
   mask_secrets: boolean;
+  /** Whether the notes of the granted folders go to the AI once, at the start of a new chat. */
+  notes_in_new_chats: boolean;
 }
 
 /** Where the control server is and the token a program needs for it. The token is a secret. */

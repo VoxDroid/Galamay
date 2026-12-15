@@ -418,10 +418,13 @@ export function specForVariant(base: ProviderSpec, variant: SpecVariant | null):
  * with `remove` before the next is tried; when none works, nothing is sent.
  * `verified` says whether the way was checked on the live site, or only
  * read from recordings. When it fails without the site refusing a file, the
- * generic chain is tried next.
+ * generic chain is tried next. `none`: the site has no way to take a file
+ * from Galamay; nothing is tried, a send with files fails at once with the
+ * words of `ATTACH_WORDS.notTaken`, and the app is told (`chat_ready.can_attach`).
  */
 export type AttachSpec =
   | 'generic'
+  | 'none'
   | {
       via: Array<'input' | 'paste' | 'drop'>;
       input?: string;
