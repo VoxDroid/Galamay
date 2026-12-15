@@ -55,9 +55,36 @@ the emoji check to the real-window tests (see its
 [README](apps/desktop/README.md)). In `tests/e2e`, `pnpm e2e` runs the
 end-to-end suite (see its [README](tests/e2e/README.md)).
 
+From the repository root, after `pnpm install --frozen-lockfile`, this checks
+that `THIRD-PARTY-LICENSES.md` is what the lockfiles produce (see "Third-party
+licences" below):
+
+```
+node --test scripts/third-party-licenses.test.ts
+```
+
 The browser and end-to-end tests use fixed local ports (47615 to 47624, 47690
 and 47691), so run one suite at a time and close a running Galamay app first.
 There is no CI yet: run the checks yourself before opening a pull request.
+
+## Third-party licences
+
+`THIRD-PARTY-LICENSES.md` lists every library Galamay uses, with its version,
+licence and source, and puts anything outside the accepted licences (MIT,
+Apache-2.0, BSD, ISC, Zlib, Unicode, MPL-2.0, CC0) under "Needs a decision" at
+the top. It is generated, never edited by hand. Whenever `Cargo.lock` or
+`pnpm-lock.yaml` changes, run this from the repository root (it needs `cargo`
+and a finished `pnpm install --frozen-lockfile`) and commit the result:
+
+```
+node scripts/third-party-licenses.ts
+```
+
+`node scripts/third-party-licenses.ts --check` exits with 1 when the file is
+out of date. The script reads `cargo metadata`, `pnpm-lock.yaml` and the
+`package.json` of each installed package; it installs nothing and changes no
+dependency. A new dependency under a licence that is not accepted needs a
+decision before it is added.
 
 ## Style
 

@@ -520,7 +520,7 @@ describe('frame-size bounds (section 3)', () => {
     bound('effect to', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'copy', from: 'C:/f', to: s }] }] }), 512, 1);
     bound('sample entry', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, contents: { ...CONTENTS, sample: [s] } }] }), 512, 1);
     // The largest preview the node makes: summary and reason of 2,048, one move of two 512-character
-    // paths and 20 sample entries of 512, in 4-byte characters too. It stays under 15,376 together.
+    // paths and 20 sample entries of 512, in 4-byte characters too. It stays under 16,976 together.
     for (const ch of ['a', '\u{1F600}']) {
       const sample = Array.from({ length: 20 }, (_, i) => `${String(i).padStart(2, '0')}${ch.repeat(510)}`);
       const largest = {
@@ -571,7 +571,7 @@ describe('frame-size bounds (section 3)', () => {
   it('keeps the cause of pairing_closed, a cause it does not know included, and nothing else carries one', () => {
     const err = (extra: Record<string, unknown>): ReturnType<typeof parseEngineMessage> =>
       parseEngineMessage(frame(env('error', { re: 'x3', code: 'pairing_closed', message: 'closed', ...extra })));
-    for (const cause of ['none_open', 'expired', 'replaced', 'cancelled', 'used', 'attempts', 'all_started', 'finishing', 'unfinished', 'not_yet_invented']) {
+    for (const cause of ['none_open', 'expired', 'replaced', 'cancelled', 'used', 'attempts', 'all_started', 'finishing', 'unfinished', 'locked', 'not_yet_invented']) {
       const r = err({ cause });
       expect(r.ok && r.value.type === 'error' && r.value.cause, cause).toBe(cause);
     }

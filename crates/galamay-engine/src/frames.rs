@@ -112,6 +112,7 @@ const _: () = {
     assert!(galamay_node::PREVIEW_PATH_CHARS == w::MAX_EFFECT_PATH_CHARS);
     assert!(galamay_node::PREVIEW_PATH_CHARS == w::MAX_SAMPLE_ENTRY_CHARS);
     assert!(CONTENTS_SAMPLE == w::MAX_SAMPLE_ENTRIES);
+    assert!(PLANNED_TEXT_MAX == w::MAX_PREVIEW_TEXT_CHARS);
 };
 
 /// Longest path of a listed undo failure, in characters.

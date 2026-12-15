@@ -188,8 +188,12 @@ export const PREVIEW_EFFECTS_MAX = 5;
 export const PREVIEW_PATH_CHARS = 512;
 /** An `error` `cause` (with code `pairing_closed` only). */
 export const CAUSE_CHARS = 32;
-/** A preview's texts together: `summary`, `reason`, each effect's `op` and paths, every `contents.sample` entry. */
-export const PREVIEW_TEXT_CHARS = 15_376;
+/**
+ * A preview's texts together: `summary`, `reason`, each effect's `op` and paths, every `contents.sample` entry.
+ * 2 * 2,048 + 5 * (16 + 512) + 20 * 512: the engine's `PLANNED_TEXT_MAX` and docs/protocol.md section 3.
+ * The shared fixture limits/engine_messages.json holds both sides to its edge.
+ */
+export const PREVIEW_TEXT_CHARS = 16_976;
 /** `send_text` `text` (section 5). */
 export const SEND_TEXT_CHARS = 24_000;
 /** `instructions` `text`. */

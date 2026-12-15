@@ -40,6 +40,7 @@ mod mask;
 pub mod mcp;
 mod modestore;
 mod pairing;
+mod pairlock;
 mod ports;
 mod probe;
 mod procs;
@@ -77,6 +78,10 @@ pub use pairing::PAIRING_MAX_WRONG;
 pub use pairing::{
     PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS, PAIRING_NAME_MAX_CHARS,
     PAIRING_PENDING_TTL, PairingDetails,
+};
+pub use pairlock::{
+    PAIRING_LOCK_FAILURES, PAIRING_LOCK_FILE, PAIRING_LOCK_FORGET, PAIRING_LOCK_STEPS,
+    PAIRING_LOCK_WINDOW, PairingLockStatus,
 };
 pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeReport};
 pub use procs::{

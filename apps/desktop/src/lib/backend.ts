@@ -46,6 +46,8 @@ export interface Backend {
   journal(task: string): Promise<JournalEntry[]>;
   startPairing(): Promise<PairingView>;
   cancelPairing(): Promise<boolean>;
+  /** Ends a pairing lock early; true when one was running. */
+  unlockPairing(): Promise<boolean>;
   unpair(): Promise<boolean>;
   /** Names the pairing, or with null takes the name away; returns the name in force. */
   renamePairing(name: string | null): Promise<string | null>;
@@ -171,6 +173,7 @@ export const tauriBackend: Backend = {
   journal: (task) => call('journal', { task }),
   startPairing: () => call('start_pairing'),
   cancelPairing: () => call('cancel_pairing'),
+  unlockPairing: () => call('unlock_pairing'),
   unpair: () => call('unpair'),
   renamePairing: (name) => call('rename_pairing', { name }),
   todoLists: () => call('todo_lists'),

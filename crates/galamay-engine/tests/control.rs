@@ -2311,3 +2311,42 @@ async fn a_sites_list_with_an_address_off_its_origins_is_refused_and_not_kept() 
     }
     env.stop().await;
 }
+
+#[tokio::test]
+async fn the_pairing_lock_cannot_be_ended_or_read_around_through_the_control_server() {
+    let env = Env::new().await;
+    let ctl = start(&env, true).await;
+    let port = env.port();
+    let code = env.engine().start_pairing().unwrap().code;
+    let n: u32 = code.parse().unwrap();
+    let wrong = format!("{:06}", (n + 1) % 1_000_000);
+    for _ in 0..5 {
+        let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+        assert!(c.pair(port, &wrong).await.is_err());
+    }
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_some());
+    // No tool names pairing, a lock or an unlock, and a made-up one fails.
+    for n in ctl.names().await {
+        assert!(!n.contains("pair") && !n.contains("lock"), "{n}");
+    }
+    for name in [
+        "galamay_unlock_pairing",
+        "galamay_start_pairing",
+        "galamay_pair",
+        "galamay_cancel_pairing",
+    ] {
+        let v = ctl
+            .rpc("tools/call", json!({"name": name, "arguments": {}}))
+            .await;
+        assert!(v.get("error").is_some(), "{name}: {v}");
+        assert!(env.engine().status().await.unwrap().pairing_lock.is_some());
+    }
+    // Every listed tool can be called with no arguments and none of them
+    // touches the lock either.
+    for name in ALLOWED_TOOLS {
+        let _ = ctl.tool(name, json!({})).await;
+    }
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_some());
+    assert!(env.engine().start_pairing().is_err());
+    env.stop().await;
+}

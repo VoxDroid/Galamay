@@ -603,6 +603,43 @@ describe('Pairing', () => {
     expect(target.querySelector('[data-testid="pairing-code"]')).toBeNull();
   });
 
+  it('shows the lock after several wrong codes with the time left, and no way to start pairing meanwhile', async () => {
+    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false, pairing_lock: { remaining_secs: 90 } }) }));
+    const { target } = render(PairingScreen, { app });
+    expect(byTestId(target, 'pairing-lock').textContent).toContain('Pairing is locked after several wrong codes');
+    expect(byTestId(target, 'pairing-lock-left').textContent).toContain('1:30');
+    expect(byTestId<HTMLButtonElement>(target, 'start-pairing').disabled).toBe(true);
+    vi.advanceTimersByTime(30_000);
+    flushSync();
+    expect(byTestId(target, 'pairing-lock-left').textContent).toContain('1:00');
+  });
+
+  it('goes back to Start pairing when the lock runs out', async () => {
+    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false, pairing_lock: { remaining_secs: 5 } }) }));
+    const { target } = render(PairingScreen, { app });
+    vi.advanceTimersByTime(6_000);
+    flushSync();
+    await settle();
+    expect(target.querySelector('[data-testid="pairing-lock"]')).toBeNull();
+    expect(byTestId<HTMLButtonElement>(target, 'start-pairing').disabled).toBe(false);
+  });
+
+  it('ends the lock early only when the user presses the button', async () => {
+    const { app, backend } = await started(snapshot({ status: status({ paired_origin: null, connected: false, pairing_lock: { remaining_secs: 60 } }) }));
+    const { target } = render(PairingScreen, { app });
+    expect(backend.unlockPairing).not.toHaveBeenCalled();
+    click(byTestId(target, 'pairing-unlock'));
+    await settle();
+    expect(backend.unlockPairing).toHaveBeenCalledTimes(1);
+    expect(target.querySelector('[data-testid="pairing-lock"]')).toBeNull();
+  });
+
+  it('shows no lock when the engine reports none', async () => {
+    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
+    const { target } = render(PairingScreen, { app });
+    expect(target.querySelector('[data-testid="pairing-lock"]')).toBeNull();
+  });
+
   it('unpairs only after the confirmation, once however fast it is clicked', async () => {
     const { app, backend } = await started();
     let release = (): void => {};
@@ -622,6 +659,21 @@ describe('Pairing', () => {
     release();
     await settle();
     expect(backend.unpair).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the paired origin as a browser and a short id, for a Chrome or a Firefox extension', async () => {
+    for (const [origin, words] of [
+      ['chrome-extension://abcdefghijklmnopabcdefghijklmnop', 'Chrome or Edge, id abcdefgh'],
+      ['moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d', 'Firefox, id 1a2b3c4d'],
+    ] as const) {
+      const { app } = await started(snapshot({ status: status({ paired_origin: origin }) }));
+      const pairing = render(PairingScreen, { app });
+      expect(byTestId(pairing.target, 'paired').textContent).toContain(words);
+      expect(pairing.target.textContent).not.toContain('extension://');
+      const home = render(StatusScreen, { app, go: vi.fn() });
+      expect(home.target.textContent).toContain(words);
+      expect(home.target.textContent).not.toContain('extension://');
+    }
   });
 
   it('says a pairing did not finish without touching the pairing in force', async () => {
@@ -645,6 +697,7 @@ describe('Pairing', () => {
     const words: [string, string][] = [
       ['unfinished', 'The browser started pairing with this code but did not finish, so the code is used up. Any earlier pairing still works.'],
       ['attempts', 'All five tries with this code failed or did not finish, so the code no longer works.'],
+      ['locked', 'Pairing was locked after several wrong codes, so this code no longer works.'],
       ['expired', 'The code ran out of time.'],
       ['replaced', 'A newer code replaced this one.'],
       ['cancelled', 'Pairing was cancelled.'],

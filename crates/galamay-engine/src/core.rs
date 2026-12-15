@@ -132,6 +132,9 @@ pub struct EngineStatus {
     pub pairing: Option<crate::pairing::PairingDetails>,
     /// Whether a pairing code is active.
     pub pairing_open: bool,
+    /// The lock after several wrong codes, while there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairing_lock: Option<crate::pairlock::PairingLockStatus>,
     /// Tasks that are not ended.
     pub open_tasks: usize,
     /// How this system writes paths, as in `welcome.path_style`.
@@ -4121,12 +4124,13 @@ impl Core {
             }
             Api::Status { reply } => {
                 let now = self.now();
-                let (paired_origin, pairing_open, pairing) = {
-                    let p = self.shared.pairing();
+                let (paired_origin, pairing_open, pairing, pairing_lock) = {
+                    let mut p = self.shared.pairing();
                     (
                         p.paired_origin().map(str::to_owned),
                         p.is_open(now),
                         p.details(),
+                        p.lock_status(now),
                     )
                 };
                 let _ = reply.send(EngineStatus {
@@ -4136,6 +4140,7 @@ impl Core {
                     paired_origin,
                     pairing,
                     pairing_open,
+                    pairing_lock,
                     open_tasks: self.tasks.values().filter(|t| !t.ended()).count(),
                     path_style: PathStyle::native(),
                     mode: self.mode,

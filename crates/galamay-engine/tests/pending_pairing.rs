@@ -549,6 +549,8 @@ async fn a_late_share_is_told_how_its_code_ended(between: Between, cause: &str) 
                 h.answer_to(&id).await.unwrap();
             }
             assert_eq!(ends(&mut env).await, ["closed Attempts"]);
+            // The five failures also locked pairing; the user ends the lock.
+            assert!(env.engine().unlock_pairing());
             env.engine().start_pairing().unwrap().code
         }
     };

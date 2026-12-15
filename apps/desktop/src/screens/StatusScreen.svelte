@@ -14,7 +14,7 @@
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
   import { groupByChat, todoListFor } from '../lib/chat.ts';
-  import { SITE_MODE_WORDS, TASK_LOOK, browserText, plural } from '../lib/text.ts';
+  import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, plural } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
@@ -56,11 +56,6 @@
       return 'Galamay can only work inside folders you grant. Until you grant one, a chat can ask but nothing on this computer can be read or changed.';
     return 'Ask for something in a supported AI chat. Requests to change files appear under Approvals and in the browser side panel, and everything Galamay changed is listed under History.';
   });
-
-  /** The extension's id, from its origin. */
-  function extensionId(origin: string): string {
-    return origin.replace(/^chrome-extension:\/\//, '');
-  }
 
   let stopError = $state<string | null>(null);
 </script>
@@ -141,7 +136,7 @@
             {:else}
               <span data-testid="status-paired-with">Paired with the extension</span>
             {/if}
-            <span class="mono untrusted-path faint id">{extensionId(s.paired_origin)}</span>
+            <span class="mono untrusted-path faint id">{originText(s.paired_origin)}</span>
           {:else}
             <span>Not paired</span>
           {/if}

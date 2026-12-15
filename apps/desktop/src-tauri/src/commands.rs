@@ -122,6 +122,11 @@ pub async fn cancel_pairing(core: Core<'_>) -> Result<bool, AppError> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn unlock_pairing(core: Core<'_>) -> Result<bool, AppError> {
+    core.unlock_pairing().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn unpair(core: Core<'_>) -> Result<bool, AppError> {
     core.unpair().await
 }

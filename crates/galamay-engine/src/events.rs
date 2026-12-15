@@ -87,6 +87,15 @@ pub enum EngineEvent {
         /// Why, for the app to word itself.
         cause: PairingClosedCause,
     },
+    /// Several wrong codes locked pairing: no code can be made or used until
+    /// the lock ends or the user ends it in the app. From then on the status
+    /// has `pairing_lock`.
+    PairingLocked {
+        /// Seconds the lock lasts.
+        remaining_secs: u64,
+    },
+    /// The user ended the lock early in the app.
+    PairingUnlocked,
     /// An extension paired: the session exchange confirmed the new key and
     /// it is stored. Comes right before `pairing_closed` (cause `paired`).
     Paired {
@@ -232,4 +241,6 @@ pub enum PairingClosedCause {
     /// ended, the session proof was wrong, or 10 seconds passed. The
     /// earlier pairing, if any, stays in force.
     Unfinished,
+    /// Several wrong codes locked pairing, which ended the code.
+    Locked,
 }

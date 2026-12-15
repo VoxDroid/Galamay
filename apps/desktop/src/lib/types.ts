@@ -392,6 +392,11 @@ export interface PairingView {
 /** The engine's approval mode (protocol section 7, "Approval modes"). */
 export type ApprovalMode = 'manual' | 'accept_edits' | 'auto' | 'bypass';
 
+/** Pairing is locked after several wrong codes; seconds left when the status was read. */
+export interface PairingLock {
+  remaining_secs: number;
+}
+
 export interface StatusView {
   port: number;
   connected: boolean;
@@ -400,6 +405,8 @@ export interface StatusView {
   /** What is known of the paired extension, when paired. */
   paired?: PairingDetails | null;
   pairing: PairingView | null;
+  /** The pairing lock after several wrong codes, while there is one. */
+  pairing_lock?: PairingLock | null;
   open_tasks: number;
   mode: ApprovalMode;
 }
@@ -625,7 +632,7 @@ export interface DecideInput {
  * Why a pairing code ended. The engine may add causes later; one the app
  * does not know is shown with the engine's own reason.
  */
-export type PairingClosedCause = 'paired' | 'unfinished' | 'attempts' | 'expired' | 'replaced' | 'cancelled' | 'error' | (string & {});
+export type PairingClosedCause = 'paired' | 'unfinished' | 'attempts' | 'expired' | 'replaced' | 'cancelled' | 'error' | 'locked' | (string & {});
 
 /** How a pairing code ended, as the engine reported it. */
 export interface PairingClosed {
@@ -641,6 +648,8 @@ export type EngineEvent =
   | { event: 'connection'; connected: boolean; ext_version?: string }
   | { event: 'pairing_opened'; expires_in_secs: number }
   | { event: 'pairing_closed'; reason: string; cause: PairingClosedCause }
+  | { event: 'pairing_locked'; remaining_secs: number }
+  | { event: 'pairing_unlocked' }
   | { event: 'paired'; origin: string }
   | { event: 'unpaired' }
   | { event: 'task'; task: string; tab: number; state: TaskState; reason?: string; goal: string; chat?: ChatLabel }
