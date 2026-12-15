@@ -461,6 +461,13 @@ fn make_builtin() -> Vec<ToolDef> {
             "Run one program in a folder marked commands, with no shell. See help.",
         ),
         command_tool(
+            "proc.restart",
+            Run,
+            true,
+            vec![req("id", Text)],
+            "Restarts one of your processes that runs in the background: stops it, then starts it again with the same program, arguments and folder. It asks the user as proc.run does. Its output log goes on, and the result is as proc.run's for a background command.",
+        ),
+        command_tool(
             "proc.read",
             Read,
             true,
@@ -489,6 +496,13 @@ fn make_builtin() -> Vec<ToolDef> {
             false,
             vec![],
             "Your processes: state, run time, time since output.",
+        ),
+        command_tool(
+            "proc.ports",
+            Control,
+            false,
+            vec![opt("stop", Number)],
+            "The TCP ports your processes, and what they started, listen on. With stop (a port number) it stops the process of yours that holds that port, with everything it started. A port held by another program is only reported, never stopped.",
         ),
         {
             let mut d = builtin(
@@ -548,6 +562,7 @@ mod tests {
                 "git.log",
                 "notes.read",
                 "proc.run",
+                "proc.restart",
                 "proc.read"
             ]
         );
@@ -562,7 +577,14 @@ mod tests {
             .collect();
         assert_eq!(
             commands,
-            ["proc.run", "proc.read", "proc.stop", "proc.list"]
+            [
+                "proc.run",
+                "proc.restart",
+                "proc.read",
+                "proc.stop",
+                "proc.list",
+                "proc.ports"
+            ]
         );
         assert_eq!(
             shown_tools(false).len(),

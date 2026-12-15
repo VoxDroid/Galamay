@@ -106,6 +106,11 @@ pub struct PendingApproval {
     pub calls: Vec<CallPreview>,
     /// The chat it came from: site and title.
     pub chat: ChatLabel,
+    /// For each of `calls`, what the approval may offer to remember in the
+    /// Auto allow-list (section 6, "Auto allow-list"): nothing for a call
+    /// that is not a command, a dangerous command, or a program the AI
+    /// could replace.
+    pub offers: Vec<galamay_node::allow::Offers>,
 }
 
 /// The engine's state, as the UI sees it.
@@ -177,6 +182,16 @@ pub(crate) enum Api {
     SetSafetySettings {
         settings: crate::safety::SafetySettings,
     },
+    /// The user made a rule from a command waiting for approval ("Always
+    /// allow ...").
+    AllowAlways {
+        task: String,
+        call: DecidedCall,
+        any_args: bool,
+        reply: oneshot::Sender<Result<galamay_node::allow::CommandRule, EngineError>>,
+    },
+    /// The user removed a rule: what it let go ahead is asked again.
+    RulesChanged,
     ProbeChat {
         tab: TabId,
         /// Whether to ask the page adapter for its trace too.
@@ -474,6 +489,9 @@ struct BatchCall {
     /// The approval mode that made the decision, when the user did not; a
     /// lowering takes it back while the batch has not started running.
     by_mode: Option<ApprovalMode>,
+    /// The rule of the Auto allow-list that let a command go ahead, as its
+    /// id and its words; only with `by_mode` Auto.
+    by_rule: Option<(String, String)>,
     outcome: Option<Outcome>,
     /// The user stopped this call only (`stop_call`).
     call_stop: Arc<AtomicBool>,
@@ -622,6 +640,8 @@ pub(crate) struct Core {
     attach_settings: crate::attach::AttachmentSettings,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
+    /// The user's Auto allow-list (section 6, "Auto allow-list").
+    rules: crate::rules::CommandRules,
     /// Probes sent and not yet answered, by the id of the `probe`.
     probes: HashMap<String, PendingProbe>,
     /// `say` messages sent and not yet answered, by the id of the `say`.
@@ -703,10 +723,17 @@ impl Core {
             attach_settings,
             safety,
             todos,
+            rules: crate::rules::CommandRules::empty(),
             probes: HashMap::new(),
             says: HashMap::new(),
             mode_asks: HashMap::new(),
         }
+    }
+
+    /// Gives the core the user's allow-list.
+    pub(crate) fn with_rules(mut self, rules: crate::rules::CommandRules) -> Self {
+        self.rules = rules;
+        self
     }
 
     pub(crate) async fn run(mut self) {
@@ -908,6 +935,86 @@ impl Core {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// What each of [`Self::undecided_previews`] may offer to remember.
+    fn undecided_offers(task: &Task) -> Vec<galamay_node::allow::Offers> {
+        task.batch
+            .as_ref()
+            .map(|b| {
+                b.calls
+                    .iter()
+                    .filter(|c| c.offered && c.decision.is_none() && c.preview.is_some())
+                    .map(|c| {
+                        c.plan
+                            .as_ref()
+                            .and_then(|p| p.run.as_ref())
+                            .map(galamay_node::allow::offers)
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Makes a rule of the Auto allow-list from a command waiting for the
+    /// user's answer, for the user's own click. The call must be waiting
+    /// with the preview the user saw (the token), and the rule is made from
+    /// what the plan found, never from text the AI wrote. The call itself is
+    /// decided apart, by the user's `decide`.
+    fn allow_always(
+        &mut self,
+        task_id: &str,
+        call: &DecidedCall,
+        any_args: bool,
+    ) -> Result<galamay_node::allow::CommandRule, EngineError> {
+        let Some(task) = self.tasks.get(task_id) else {
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
+        };
+        let waiting = task
+            .batch
+            .as_ref()
+            .and_then(|b| {
+                b.calls.iter().find(|c| {
+                    c.call.id.as_str() == call.call_id
+                        && c.offered
+                        && c.decision.is_none()
+                        && c.refused.is_none()
+                })
+            })
+            .ok_or_else(|| {
+                EngineError::Refused(
+                    "That command is not waiting for an answer any more, so no rule was made."
+                        .into(),
+                )
+            })?;
+        if waiting.preview.as_ref().map(|p| p.preview) != Some(call.preview) {
+            return Err(EngineError::Refused(
+                "That command changed after you saw it, so no rule was made.".into(),
+            ));
+        }
+        let facts = waiting
+            .plan
+            .as_ref()
+            .and_then(|p| p.run.as_ref())
+            .ok_or_else(|| EngineError::Refused("That call is not a command.".into()))?;
+        let scope = if any_args {
+            galamay_node::allow::RuleScope::Any
+        } else {
+            galamay_node::allow::RuleScope::Exact
+        };
+        let draft = galamay_node::allow::draft_from(facts, scope).map_err(EngineError::Refused)?;
+        let rule = self
+            .rules
+            .add(&draft, crate::engine::now_secs())
+            .map_err(EngineError::Refused)?;
+        self.shared.note(
+            "approval",
+            Some(task_id),
+            Some(task.tab),
+            &format!("rule {} added to the Auto allow-list by the user", rule.id),
+        );
+        Ok(rule)
     }
 
     fn send_approval(&mut self, task_id: &str) {
@@ -1648,6 +1755,7 @@ impl Core {
                 refused: None,
                 offered: false,
                 by_mode: None,
+                by_rule: None,
                 decision: None,
                 outcome: None,
                 call_stop: Arc::new(AtomicBool::new(false)),
@@ -1658,6 +1766,14 @@ impl Core {
             task.cards.drain(..extra);
         }
         let requests: Vec<Request> = batch_calls.iter().map(|c| request_of(&c.call)).collect();
+        // A restart is planned as the command it will run (section 6,
+        // `proc.restart`).
+        let chat = self
+            .tabs
+            .get(&task.tab)
+            .map(|t| t.chat.clone())
+            .unwrap_or_default();
+        let (requests, restarts) = restart_requests(&self.procs, &chat, requests);
         task.batch = Some(Batch {
             no,
             calls: batch_calls,
@@ -1676,7 +1792,13 @@ impl Core {
         let tx = self.job_tx.clone();
         let task_name = task_id.to_owned();
         self.jobs.spawn_blocking(move || {
-            let result = node.plan(&task_name, &requests).map_err(|e| e.to_string());
+            let result = node
+                .plan(&task_name, &requests)
+                .map(|mut plans| {
+                    apply_restarts(&mut plans, &restarts);
+                    plans
+                })
+                .map_err(|e| e.to_string());
             let _ = tx.send(JobMsg::Planned {
                 task: task_name,
                 batch: no,
@@ -1721,6 +1843,7 @@ impl Core {
         let mut any_offered = false;
         let user_spoke = batch.user_spoke;
         let mut allowed_by_mode = 0usize;
+        let rules = self.rules.clone();
         for (c, p) in batch.calls.iter_mut().zip(plans) {
             let mut card_update: Option<(CardStatus, Option<String>)> = None;
             let mut by_mode = false;
@@ -1753,11 +1876,18 @@ impl Core {
                             // user had allowed it; it runs with every check
                             // of an approved call.
                             by_mode = mode_allows(mode, &pv, &p);
+                            let rule = if by_mode {
+                                None
+                            } else {
+                                auto_rule(mode, &p, &rules)
+                            };
+                            by_mode = by_mode || rule.is_some();
                             c.preview = Some(pv);
                             c.offered = true;
                             if by_mode {
                                 c.decision = Some((true, Remember::Once));
                                 c.by_mode = Some(mode);
+                                c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
                                 allowed_by_mode += 1;
                             } else {
                                 any_offered = true;
@@ -2113,6 +2243,7 @@ impl Core {
     /// running is not touched.
     fn take_back_by_mode(&mut self) {
         let mode = self.mode;
+        let rules = self.rules.clone();
         for task_id in self.approving_tasks() {
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
@@ -2123,16 +2254,26 @@ impl Core {
             let mut back = Vec::new();
             let mut kept = Vec::new();
             for c in batch.calls.iter_mut().filter(|c| c.by_mode.is_some()) {
-                let still = match (&c.preview, &c.plan) {
-                    (Some(pv), Some(p)) => mode_allows(mode, pv, p),
-                    _ => false,
+                let (still, rule) = match (&c.preview, &c.plan) {
+                    (Some(pv), Some(p)) => {
+                        let by_mode = mode_allows(mode, pv, p);
+                        let rule = if by_mode {
+                            None
+                        } else {
+                            auto_rule(mode, p, &rules)
+                        };
+                        (by_mode || rule.is_some(), rule)
+                    }
+                    _ => (false, None),
                 };
                 if still {
                     c.by_mode = Some(mode);
+                    c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
                     kept.push(c.card_id.clone());
                 } else {
                     c.decision = None;
                     c.by_mode = None;
+                    c.by_rule = None;
                     if let Some(p) = &c.plan {
                         back.push((c.card_id.clone(), p.clone()));
                     }
@@ -2179,7 +2320,12 @@ impl Core {
         self.approving_tasks()
             .iter()
             .filter_map(|id| self.tasks.get(id)?.batch.as_ref())
-            .map(|b| b.calls.iter().filter(|c| mode_decides(mode, c)).count())
+            .map(|b| {
+                b.calls
+                    .iter()
+                    .filter(|c| mode_decides(mode, c, &self.rules).is_some())
+                    .count()
+            })
             .sum()
     }
 
@@ -2187,6 +2333,7 @@ impl Core {
     /// allows is decided as allowed, once, as if the user had allowed it.
     fn allow_waiting_by_mode(&mut self) {
         let mode = self.mode;
+        let rules = self.rules.clone();
         for task_id in self.approving_tasks() {
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
@@ -2195,9 +2342,13 @@ impl Core {
                 continue;
             };
             let mut ids = Vec::new();
-            for c in batch.calls.iter_mut().filter(|c| mode_decides(mode, c)) {
+            for c in batch.calls.iter_mut() {
+                let Some(rule) = mode_decides(mode, c, &rules) else {
+                    continue;
+                };
                 c.decision = Some((true, Remember::Once));
                 c.by_mode = Some(mode);
+                c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
                 ids.push(c.card_id.clone());
             }
             if ids.is_empty() {
@@ -2255,6 +2406,7 @@ impl Core {
                         Remember::Task => NodeRemember::Task,
                     },
                     mode: c.by_mode.map(|m| m.as_str().to_owned()),
+                    rule: c.by_mode.and(c.by_rule.clone()),
                 })
             })
             .collect();
@@ -2375,7 +2527,7 @@ impl Core {
         }
         c.outcome = Some(outcome.clone());
         // A command's card says how it ended, then its last output.
-        let ending = (outcome.tool == "proc.run")
+        let ending = (outcome.tool == "proc.run" || outcome.tool == "proc.restart")
             .then(|| self.procs.card_text(&id))
             .flatten();
         if let Some(card) = task.card_mut(&id) {
@@ -3844,6 +3996,16 @@ impl Core {
             Api::SetSafetySettings { settings } => {
                 self.safety = settings;
             }
+            Api::AllowAlways {
+                task,
+                call,
+                any_args,
+                reply,
+            } => {
+                let r = self.allow_always(&task, &call, any_args);
+                let _ = reply.send(r);
+            }
+            Api::RulesChanged => self.take_back_by_mode(),
             Api::ProbeChat { tab, trace, reply } => self.start_probe(tab, trace, reply),
             Api::SetAttachmentSettings { settings } => {
                 self.attach_settings = settings;
@@ -3947,6 +4109,7 @@ impl Core {
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),
+                        offers: Self::undecided_offers(t),
                         chat: t.chat.clone(),
                     })
                     .collect();
@@ -4117,14 +4280,46 @@ impl Core {
 /// for approval, not decided and not refused, whose preview's risk and
 /// plan's taint the mode allows. The raise and [`Core::would_run`] both use
 /// it, so the count the app shows is what a raise does.
-fn mode_decides(mode: ApprovalMode, c: &BatchCall) -> bool {
+///
+/// The answer is `None` when it does not, `Some(None)` when the mode allows
+/// it and `Some(Some(rule))` when only a rule of the Auto allow-list does.
+fn mode_decides(
+    mode: ApprovalMode,
+    c: &BatchCall,
+    rules: &crate::rules::CommandRules,
+) -> Option<Option<galamay_node::allow::CommandRule>> {
     if !c.offered || c.decision.is_some() || c.refused.is_some() {
-        return false;
+        return None;
     }
-    match (&c.preview, &c.plan) {
-        (Some(pv), Some(p)) => mode_allows(mode, pv, p),
-        _ => false,
+    let (Some(pv), Some(p)) = (&c.preview, &c.plan) else {
+        return None;
+    };
+    if mode_allows(mode, pv, p) {
+        return Some(None);
     }
+    auto_rule(mode, p, rules).map(Some)
+}
+
+/// The rule of the Auto allow-list that lets this command go ahead without
+/// asking, if there is one: only in Auto mode, only for a command that is
+/// not classed dangerous and whose plan matches a rule (section 6, "Auto
+/// allow-list"). The other modes never look at the rules; Bypass needs
+/// none.
+fn auto_rule(
+    mode: ApprovalMode,
+    plan: &Planned,
+    rules: &crate::rules::CommandRules,
+) -> Option<galamay_node::allow::CommandRule> {
+    if mode != ApprovalMode::Auto
+        || plan.verdict != Verdict::NeedsApproval
+        || plan.kind != Some(galamay_node::Kind::Run)
+        || plan.always_asks
+        || plan.tainted && plan.auto_run.is_some()
+        || is_dangerous_command(plan)
+    {
+        return None;
+    }
+    plan.run.as_ref().and_then(|f| rules.find(f))
 }
 
 /// Whether `mode` lets a call that needs approval go ahead without asking
@@ -4136,12 +4331,23 @@ fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> boo
     {
         return false;
     }
+    // A dangerous command always asks, whatever else would allow it.
+    if is_dangerous_command(plan) && mode != ApprovalMode::Bypass {
+        return false;
+    }
     let risk = if plan.moves_folder {
         Risk::Delete
     } else {
         preview.risk
     };
     mode.allows(risk, plan.tainted)
+}
+
+/// Whether the plan is a command classed dangerous.
+fn is_dangerous_command(plan: &Planned) -> bool {
+    plan.command
+        .as_ref()
+        .is_some_and(|c| c.class == Some(galamay_protocol::wire::CommandClass::Dangerous))
 }
 
 fn request_of(call: &Call) -> Request {
@@ -4508,6 +4714,161 @@ fn run_server_call(
     }
 }
 
+/// What the plan of a call of `proc.restart` needs afterwards.
+#[derive(Debug, Clone)]
+enum Restart {
+    /// Not a restart.
+    No,
+    /// Planned as the `proc.run` of this process.
+    Of(String),
+    /// Cannot be restarted, and why.
+    Refused(String),
+}
+
+/// Turns each valid `proc.restart` of a batch into the `proc.run` the node
+/// plans, from what Galamay kept of the process; one that cannot be
+/// restarted stays as it is and is blocked, with the reason.
+fn restart_requests(
+    procs: &Procs,
+    chat: &str,
+    requests: Vec<Request>,
+) -> (Vec<Request>, Vec<Restart>) {
+    let mut marks = Vec::with_capacity(requests.len());
+    let out = requests
+        .into_iter()
+        .map(|r| {
+            if r.tool != "proc.restart" {
+                marks.push(Restart::No);
+                return r;
+            }
+            // A call whose arguments are wrong is left to the node to say so.
+            let Ok(ProcCall::Restart { id }) = galamay_node::parse_proc_call(&r.tool, &r.args)
+            else {
+                marks.push(Restart::No);
+                return r;
+            };
+            match procs.restart_request(&id, Some(chat), &r.id) {
+                Ok(q) => {
+                    marks.push(Restart::Of(id));
+                    q
+                }
+                Err(why) => {
+                    marks.push(Restart::Refused(why));
+                    r
+                }
+            }
+        })
+        .collect();
+    (out, marks)
+}
+
+/// Shows the plan of a restart as one: its tool and summary say so, and the
+/// reason a restart was refused is the real one.
+fn apply_restarts(plans: &mut [Planned], marks: &[Restart]) {
+    for (p, m) in plans.iter_mut().zip(marks) {
+        match m {
+            Restart::No => {}
+            Restart::Of(id) => {
+                let rest = p
+                    .summary
+                    .strip_prefix("Run ")
+                    .unwrap_or(&p.summary)
+                    .to_string();
+                p.tool = "proc.restart".into();
+                p.summary = clip(
+                    &format!("Restart {id}: {rest}"),
+                    crate::mapping::MAX_SUMMARY_CHARS,
+                );
+            }
+            Restart::Refused(why) => {
+                if p.verdict == Verdict::Blocked {
+                    p.reason = clip(why, crate::mapping::MAX_SUMMARY_CHARS);
+                }
+            }
+        }
+    }
+}
+
+/// Runs one call of `proc.restart`: the node checks and journals it as the
+/// `proc.run` it is, the old process is stopped, and the same process starts
+/// again.
+#[allow(clippy::too_many_arguments)]
+fn restart_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Outcome {
+    let done = |status: Status, body: String, step: Option<u32>| Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status,
+        body,
+        step,
+        skipped_after: None,
+    };
+    let id = match galamay_node::parse_proc_call(&req.tool, &req.args) {
+        Ok(ProcCall::Restart { id }) => id,
+        Ok(_) => return done(Status::Error, "Nothing was run.".into(), None),
+        Err(why) => return done(Status::Error, why, None),
+    };
+    let run = match ctx.procs.restart_request(&id, Some(&ctx.chat), &req.id) {
+        Ok(r) => r,
+        Err(why) => return done(Status::Blocked, format!("Nothing was run: {why}"), None),
+    };
+    let started = {
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        node.execute_run(task, &run, approvals)
+    };
+    let (outcome, start) = match started {
+        Ok(v) => v,
+        Err(e) => return error_outcome(req, format!("Nothing was run: {e}")),
+    };
+    let Some(start) = start else {
+        return Outcome {
+            tool: req.tool.clone(),
+            ..outcome
+        };
+    };
+    let rc = RunContext {
+        chat: ctx.chat.clone(),
+        label: ctx.label.clone(),
+        tab: ctx.tab,
+        card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
+    };
+    let n = match ctx
+        .procs
+        .stop_for_restart(&id, false)
+        .and_then(|()| ctx.procs.restart(&id, &start, &rc))
+    {
+        Ok(n) => n,
+        Err(why) => {
+            let _ = node.run_not_started(task, start.step, &why);
+            return done(
+                Status::Error,
+                format!("The process could not be restarted: {why}"),
+                outcome.step,
+            );
+        }
+    };
+    let waited = ctx
+        .procs
+        .wait_run(n, start.until.as_deref(), start.wait_secs, false, stop);
+    let (ok, body) = ctx.procs.run_result(n, None);
+    let status = match waited {
+        Waited::Running => Status::Ok,
+        Waited::Ended if ok => Status::Ok,
+        Waited::Ended => Status::Error,
+    };
+    done(status, body, outcome.step)
+}
+
 /// Runs one `proc.*` call: `proc.run` through the node (journal, approval
 /// and the checks of section 6), then starts and waits for the command
 /// without the gate; the other three on the chat's own processes.
@@ -4530,6 +4891,9 @@ fn run_proc_call(
         step,
         skipped_after: None,
     };
+    if req.tool == "proc.restart" {
+        return restart_call(node, gate, ctx, task, index, req, approvals, stop);
+    }
     if req.tool == "proc.run" {
         let started = {
             let _gate = gate
@@ -4587,6 +4951,15 @@ fn run_proc_call(
     };
     match call {
         ProcCall::List => done(Status::Ok, ctx.procs.ai_list(&ctx.chat, None), None),
+        ProcCall::Ports { stop } => match ctx.procs.ai_ports(&ctx.chat, stop, None) {
+            Ok(body) => done(Status::Ok, body, None),
+            Err(why) => done(Status::Blocked, why, None),
+        },
+        ProcCall::Restart { .. } => done(
+            Status::Error,
+            "Nothing was run: a restart is run as its own call.".into(),
+            None,
+        ),
         ProcCall::TodoWrite { items } => done(
             Status::Ok,
             ctx.todos.write(&ctx.chat, &ctx.label, items),
@@ -4654,6 +5027,7 @@ mod tests {
             content: None,
             command: None,
             external: None,
+            run: None,
         }
     }
 

@@ -36,6 +36,9 @@ pub const MAX_RUNNING: usize = 8;
 pub const MAX_BACKGROUND_PER_CHAT: usize = 4;
 /// Ended processes kept in memory.
 const KEEP_ENDED: usize = 32;
+/// The shortest and longest time limit a restart passes on, in seconds.
+const RESTART_LIMIT_MIN: u64 = 60;
+const RESTART_LIMIT_MAX: u64 = 86_400;
 /// Output after which a command is stopped, in bytes.
 const OUTPUT_CAP: u64 = 256 * 1024 * 1024;
 /// A line is written out after this long without a line break.
@@ -136,6 +139,21 @@ impl Default for ProcessSettings {
     }
 }
 
+/// A TCP port a process listens on, as the desktop app's Processes view
+/// shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenPort {
+    /// The port number.
+    pub port: u16,
+    /// The address it listens on, such as `127.0.0.1` or `::`.
+    pub address: String,
+    /// The Windows process id of the program that listens: the process
+    /// itself or something it started.
+    pub pid: u32,
+    /// That program's file name.
+    pub name: String,
+}
+
 /// One process, as the desktop app's Processes view shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessInfo {
@@ -195,6 +213,18 @@ pub struct ProcessInfo {
     /// True for a process of an earlier run of Galamay, listed from the
     /// journal.
     pub earlier: bool,
+    /// The TCP ports the process, or what it started, listens on now.
+    /// Filled when the processes are listed, not in the events that carry
+    /// one process.
+    #[serde(default)]
+    pub ports: Vec<ListenPort>,
+    /// How many times it was restarted (section 6, `proc.restart`).
+    #[serde(default)]
+    pub restarts: u32,
+    /// Whether a restart is possible: it runs in the background, or was
+    /// moved there, and Galamay has what it needs to start it again.
+    #[serde(default)]
+    pub can_restart: bool,
 }
 
 /// Lines of a process's output, for the desktop app.
@@ -551,6 +581,21 @@ impl Log {
         Log::seg_path(&self.base, self.seg)
     }
 
+    /// Opens the log again after its end was written, for a process that
+    /// starts again: the lines go on after the old ones, in the same file.
+    fn resume(&mut self) {
+        if self.problem.is_some() || self.file.is_some() {
+            return;
+        }
+        match OpenOptions::new().append(true).open(self.path()) {
+            Ok(f) => {
+                self.seg_bytes = f.metadata().map_or(self.seg_bytes, |m| m.len());
+                self.file = Some(f);
+            }
+            Err(e) => self.fail(&e),
+        }
+    }
+
     fn files(&self) -> Vec<PathBuf> {
         self.segs
             .iter()
@@ -703,6 +748,8 @@ struct Proc {
     detached: bool,
     pid: Option<u32>,
     started: Instant,
+    /// Where the times of its output lines count from: the first start.
+    origin: Instant,
     started_wall: SystemTime,
     ended: Option<Instant>,
     exit_code: Option<i64>,
@@ -710,6 +757,10 @@ struct Proc {
     stop_by: Option<StopBy>,
     moved_at_wait: Option<u64>,
     limit: Option<Instant>,
+    /// The time limit as seconds after the start, for a restart.
+    limit_secs: Option<u64>,
+    /// How many times it was started again.
+    restarts: u32,
     /// For a command in the foreground: when its wait ends, and whether the
     /// user or a message moved it to the background.
     deadline: Option<Instant>,
@@ -780,6 +831,11 @@ impl Proc {
         self.ended
             .unwrap_or(now)
             .saturating_duration_since(self.started)
+    }
+
+    /// Whether a restart is possible: it runs, or ran, in the background.
+    fn can_restart(&self) -> bool {
+        self.background || self.moved_at_wait.is_some()
     }
 
     fn succeeded(&self) -> bool {
@@ -859,6 +915,46 @@ fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// A listening TCP socket, and the process of Galamay's that started the
+/// program that owns it, if one did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PortRow {
+    pub port: u16,
+    pub address: String,
+    pub pid: u32,
+    pub name: String,
+    /// The id and chat of the process of Galamay's that is, or started, the
+    /// owner.
+    pub owner: Option<(String, String)>,
+    /// Whether the owner was started by that process, not that process.
+    pub child: bool,
+}
+
+impl PortRow {
+    /// `node.exe (pid 4321)`, with the name made safe to show.
+    fn program_text(&self) -> String {
+        format!(
+            "{} (pid {})",
+            clean(&self.name).replace(['\n', '\r'], " "),
+            self.pid
+        )
+    }
+
+    /// One line about the socket. `with_port` starts it with the port.
+    fn describe(&self, with_port: bool) -> String {
+        let who = match &self.owner {
+            Some((id, _)) if self.child => format!("{}, started by {id}", self.program_text()),
+            Some((id, _)) => format!("{}, which is {id}", self.program_text()),
+            None => self.program_text(),
+        };
+        if with_port {
+            format!("port {} on {}: {who}", self.port, self.address)
+        } else {
+            format!("{} on {}: {who}", self.port, self.address)
+        }
+    }
+}
+
 /// Where a call to `proc.run` comes from.
 #[derive(Debug, Clone)]
 pub(crate) struct RunContext {
@@ -895,6 +991,8 @@ struct Inner {
     dir: PathBuf,
     run_tag: String,
     job_tx: Mutex<Option<mpsc::UnboundedSender<JobMsg>>>,
+    /// The listening sockets read last, and when.
+    ports: Mutex<Option<(Instant, Vec<PortRow>)>>,
 }
 
 /// The process table (cheap to clone).
@@ -955,6 +1053,7 @@ impl Procs {
                 dir,
                 run_tag,
                 job_tx: Mutex::new(None),
+                ports: Mutex::new(None),
             }),
         };
         procs.sweep_logs();
@@ -1049,15 +1148,57 @@ impl Procs {
     /// Starts a command the node approved. Returns its number, or why it
     /// could not start (the journal row is then marked failed).
     pub(crate) fn start(&self, run: &RunStart, ctx: &RunContext) -> Result<u64, String> {
+        self.begin(run, ctx, None)
+    }
+
+    /// Starts a command the node approved as a new run of the process
+    /// `again`, which has ended: the same id, the same output and log, a
+    /// line in both that says it started again, and a new process.
+    pub(crate) fn restart(
+        &self,
+        again: &str,
+        run: &RunStart,
+        ctx: &RunContext,
+    ) -> Result<u64, String> {
+        self.begin(run, ctx, Some(again))
+    }
+
+    fn begin(&self, run: &RunStart, ctx: &RunContext, again: Option<&str>) -> Result<u64, String> {
         let detached;
         let n;
         let id;
         {
             let mut st = self.lock();
+            // What the process being started again keeps: its id, output,
+            // log and the place the AI has read to.
+            let old = match again {
+                Some(old_id) => {
+                    let found = st.procs.values().find(|p| p.id == old_id).map(|p| p.n);
+                    match found {
+                        Some(k) if st.procs.get(&k).is_some_and(Proc::running) => {
+                            return Err(format!("{old_id} is still running."));
+                        }
+                        Some(k) => st.procs.remove(&k),
+                        None => return Err(format!("No process {old_id}.")),
+                    }
+                }
+                None => None,
+            };
+            let refuse = |st: &mut State, old: Option<Proc>, why: String| {
+                // Put it back as it was: nothing started.
+                if let Some(o) = old {
+                    st.procs.insert(o.n, o);
+                }
+                why
+            };
             let running = st.procs.values().filter(|p| p.running()).count();
             if running >= MAX_RUNNING {
-                return Err(format!(
-                    "{MAX_RUNNING} processes are already running. proc.list shows yours; stop one first."
+                return Err(refuse(
+                    &mut st,
+                    old,
+                    format!(
+                        "{MAX_RUNNING} processes are already running. proc.list shows yours; stop one first."
+                    ),
                 ));
             }
             if run.background {
@@ -1067,15 +1208,21 @@ impl Procs {
                     .filter(|p| p.running() && p.background && p.chat == ctx.chat)
                     .count();
                 if mine >= MAX_BACKGROUND_PER_CHAT {
-                    return Err(format!(
-                        "{MAX_BACKGROUND_PER_CHAT} background processes of this chat are already running. proc.list shows them; stop one first."
+                    return Err(refuse(
+                        &mut st,
+                        old,
+                        format!(
+                            "{MAX_BACKGROUND_PER_CHAT} background processes of this chat are already running. proc.list shows them; stop one first."
+                        ),
                     ));
                 }
             }
             detached = run.background && st.settings.on_quit == OnQuit::LeaveRunning;
             st.next += 1;
             n = st.next;
-            id = format!("p{n}");
+            id = old
+                .as_ref()
+                .map_or_else(|| format!("p{n}"), |o| o.id.clone());
             let now = Instant::now();
             let header = vec![
                 format!("galamay process {id}"),
@@ -1083,15 +1230,30 @@ impl Procs {
                 format!("folder: {}", galamay_node::shown_path(&run.cwd)),
                 format!("started: {}", local_of(SystemTime::now())),
             ];
-            let log = match fs::create_dir_all(&self.inner.dir) {
-                Ok(()) => Some(Log::create(
-                    self.inner.dir.join(format!("{}-{id}", self.inner.run_tag)),
-                    header,
-                )),
-                Err(_) => None,
+            let mut kept =
+                old.map(|o| (o.out, o.log, o.cursor, o.news_lines, o.origin, o.restarts));
+            let log = match kept.as_mut().and_then(|k| k.1.take()) {
+                Some(mut l) => {
+                    l.resume();
+                    Some(l)
+                }
+                None if kept.is_some() => None,
+                None => match fs::create_dir_all(&self.inner.dir) {
+                    Ok(()) => Some(Log::create(
+                        self.inner.dir.join(format!("{}-{id}", self.inner.run_tag)),
+                        header,
+                    )),
+                    Err(_) => None,
+                },
             };
             let limit = run.limit_secs.map(|s| now + Duration::from_secs(s));
             let max_wait = st.settings.max_wait_secs;
+            let (out, cursor, news_lines, origin, restarts) = match kept {
+                Some((out, _, cursor, news_lines, origin, restarts)) => {
+                    (out, cursor, news_lines, origin, restarts + 1)
+                }
+                None => (Output::default(), 0, 0, now, 0),
+            };
             let deadline = (!run.background).then(|| {
                 now + Duration::from_secs(run.wait_secs.unwrap_or(FOREGROUND_WAIT).min(max_wait))
             });
@@ -1114,6 +1276,7 @@ impl Procs {
                     detached,
                     pid: None,
                     started: now,
+                    origin,
                     started_wall: SystemTime::now(),
                     ended: None,
                     exit_code: None,
@@ -1121,17 +1284,25 @@ impl Procs {
                     stop_by: None,
                     moved_at_wait: None,
                     limit,
+                    limit_secs: run.limit_secs,
+                    restarts,
                     deadline,
                     to_background: false,
-                    out: Output::default(),
+                    out,
                     log,
-                    cursor: 0,
-                    news_lines: 0,
+                    cursor,
+                    news_lines,
                     news_end: false,
                     control: None,
                     streams_open: 0,
                 },
             );
+            if again.is_some() {
+                if let Some(p) = st.procs.get_mut(&n) {
+                    let at = local_of(SystemTime::now());
+                    Self::add_marker(p, &format!("--- restarted at {at} ---"));
+                }
+            }
             Self::evict(&mut st);
         }
         match self.spawn(n, run, detached) {
@@ -1294,6 +1465,26 @@ impl Procs {
 
     // ---- output -------------------------------------------------------------
 
+    /// Adds one line of Galamay's own to the output and the log, such as
+    /// the one that says a process started again.
+    fn add_marker(p: &mut Proc, text: &str) {
+        let now = Instant::now();
+        let tenths = u64::try_from(now.saturating_duration_since(p.origin).as_millis() / 100)
+            .unwrap_or(u64::MAX);
+        p.out.lines += 1;
+        let e = Entry {
+            n: p.out.lines,
+            err: false,
+            tenths,
+            text: text.to_string(),
+            cont: false,
+        };
+        if let Some(l) = p.log.as_mut() {
+            l.write(&e);
+        }
+        p.out.push(e);
+    }
+
     fn add_lines(&self, n: u64, err: bool, lines: Vec<(String, bool)>, bytes: u64) {
         if lines.is_empty() && bytes == 0 {
             return;
@@ -1305,7 +1496,7 @@ impl Procs {
             };
             let now = Instant::now();
             p.out.bytes += bytes;
-            let tenths = u64::try_from(now.saturating_duration_since(p.started).as_millis() / 100)
+            let tenths = u64::try_from(now.saturating_duration_since(p.origin).as_millis() / 100)
                 .unwrap_or(u64::MAX);
             for (text, cont) in lines {
                 p.out.lines += 1;
@@ -1890,6 +2081,277 @@ impl Procs {
         Ok(cut_body(self.timer_lines(p, Instant::now(), home)))
     }
 
+    /// What a restart of the process `id` runs: the program, arguments and
+    /// folder it was started with, as a `proc.run` call with the id `call_id`
+    /// for the node to check as it checks any command. `chat` is the chat
+    /// that asks; the user's own restart gives none.
+    pub(crate) fn restart_request(
+        &self,
+        id: &str,
+        chat: Option<&str>,
+        call_id: &str,
+    ) -> Result<galamay_node::Request, String> {
+        let st = self.lock();
+        let p = st
+            .procs
+            .values()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("No process {id}. proc.list shows what is known."))?;
+        if chat.is_some_and(|c| c != p.chat) {
+            return Err(format!(
+                "{id} is not a process of this chat. proc.list shows yours."
+            ));
+        }
+        if !p.can_restart() {
+            return Err(format!(
+                "{id} did not run in the background, so it is not restarted. Run its command again with proc.run."
+            ));
+        }
+        let mut args = serde_json::Map::new();
+        args.insert(
+            "program".into(),
+            serde_json::Value::String(galamay_node::shown_path(&p.program)),
+        );
+        args.insert(
+            "args".into(),
+            serde_json::Value::Array(
+                p.args
+                    .iter()
+                    .map(|a| serde_json::Value::String(a.clone()))
+                    .collect(),
+            ),
+        );
+        args.insert(
+            "cwd".into(),
+            serde_json::Value::String(galamay_node::shown_path(&p.cwd)),
+        );
+        args.insert("background".into(), serde_json::Value::Bool(true));
+        if let Some(l) = p.limit_secs {
+            args.insert(
+                "limit_secs".into(),
+                serde_json::Value::from(l.clamp(RESTART_LIMIT_MIN, RESTART_LIMIT_MAX)),
+            );
+        }
+        Ok(galamay_node::Request::new(
+            call_id,
+            "proc.run",
+            serde_json::Value::Object(args),
+        ))
+    }
+
+    /// The user's Restart of a process in the desktop app: the node checks
+    /// the command as it checks the AI's (commands on for the folder, the
+    /// program, links and so on), the click is the approval, and the journal
+    /// gets a new row in the process's task. Stops the process if it runs,
+    /// then starts it again as the same process.
+    pub(crate) fn restart_by_user(&self, id: &str) -> Result<(), String> {
+        let (task, ctx) = {
+            let st = self.lock();
+            let p = st
+                .procs
+                .values()
+                .find(|p| p.id == id)
+                .ok_or_else(|| format!("No process {id}."))?;
+            (
+                p.task.clone(),
+                RunContext {
+                    chat: p.chat.clone(),
+                    label: p.label.clone(),
+                    tab: p.tab,
+                    card_id: String::new(),
+                },
+            )
+        };
+        let call_id = format!("restart-{id}");
+        let req = self.restart_request(id, None, &call_id)?;
+        let (outcome, start) = self
+            .inner
+            .node
+            .execute_run_by_user(&task, &req)
+            .map_err(|e| e.to_string())?;
+        let Some(start) = start else {
+            return Err(outcome.body);
+        };
+        match self
+            .stop_for_restart(id, true)
+            .and_then(|()| self.restart(id, &start, &ctx))
+        {
+            Ok(_) => Ok(()),
+            Err(why) => {
+                let _ = self
+                    .inner
+                    .node
+                    .run_not_started(&start.task, start.step, &why);
+                Err(why)
+            }
+        }
+    }
+
+    /// Every TCP socket that listens, with the process of Galamay's that
+    /// started its owner, when there is one: `(id, chat)` of the process.
+    /// The system is read at most every 2 seconds.
+    pub(crate) fn all_ports(&self) -> Vec<PortRow> {
+        const FRESH: Duration = Duration::from_secs(2);
+        if let Ok(g) = self.inner.ports.lock() {
+            if let Some((at, rows)) = g.as_ref() {
+                if at.elapsed() < FRESH {
+                    return rows.clone();
+                }
+            }
+        }
+        let roots: Vec<(String, String, u32)> = {
+            let st = self.lock();
+            st.procs
+                .values()
+                .filter(|p| p.running())
+                .filter_map(|p| p.pid.map(|pid| (p.id.clone(), p.chat.clone(), pid)))
+                .collect()
+        };
+        let sockets = crate::ports::listening();
+        let tree = if roots.is_empty() {
+            crate::ports::Tree::default()
+        } else {
+            crate::ports::Tree::read()
+        };
+        let rows: Vec<PortRow> = sockets
+            .into_iter()
+            .map(|s| {
+                let owner = roots
+                    .iter()
+                    .find(|(_, _, root)| s.pid == *root || tree.within(s.pid, *root))
+                    .map(|(id, chat, _)| (id.clone(), chat.clone()));
+                let child = roots.iter().any(|(id, _, root)| {
+                    owner.as_ref().is_some_and(|(o, _)| o == id) && s.pid != *root
+                });
+                PortRow {
+                    port: s.port,
+                    address: s.address,
+                    pid: s.pid,
+                    name: s.name,
+                    owner,
+                    child,
+                }
+            })
+            .collect();
+        if let Ok(mut g) = self.inner.ports.lock() {
+            *g = Some((Instant::now(), rows.clone()));
+        }
+        rows
+    }
+
+    /// The listening sockets that belong to a process of Galamay's.
+    fn owned_ports(&self) -> Vec<PortRow> {
+        if !self.lock().procs.values().any(Proc::running) {
+            return Vec::new();
+        }
+        self.all_ports()
+            .into_iter()
+            .filter(|r| r.owner.is_some())
+            .collect()
+    }
+
+    /// `proc.ports`: the TCP ports this chat's processes listen on, or, with
+    /// `stop`, stops the process of this chat that holds that port. A port a
+    /// process of another chat or another program holds is only reported:
+    /// `Err` is the refusal, and nothing is stopped for it.
+    pub(crate) fn ai_ports(
+        &self,
+        chat: &str,
+        stop: Option<u16>,
+        home: Option<&Path>,
+    ) -> Result<String, String> {
+        // A stop reads the system anew.
+        if stop.is_some() {
+            if let Ok(mut g) = self.inner.ports.lock() {
+                *g = None;
+            }
+        }
+        let rows = self.all_ports();
+        let Some(port) = stop else {
+            let mine: Vec<&PortRow> = rows
+                .iter()
+                .filter(|r| r.owner.as_ref().is_some_and(|(_, c)| c == chat))
+                .collect();
+            if mine.is_empty() {
+                return Ok("None of your processes listens on a TCP port.".into());
+            }
+            let mut s = String::from("TCP ports your processes listen on:\n");
+            for r in mine {
+                s.push_str(&r.describe(true));
+                s.push('\n');
+            }
+            return Ok(cut_body(s));
+        };
+        let there: Vec<&PortRow> = rows.iter().filter(|r| r.port == port).collect();
+        if there.is_empty() {
+            return Ok(format!("Nothing listens on TCP port {port}."));
+        }
+        let mut own: Vec<&PortRow> = Vec::new();
+        let mut others: Vec<String> = Vec::new();
+        for r in &there {
+            match &r.owner {
+                Some((_, c)) if c == chat => own.push(r),
+                Some((id, _)) => others.push(format!(
+                    "held by {}, which belongs to another chat ({id})",
+                    r.program_text()
+                )),
+                None => others.push(format!("held by another program: {}", r.program_text())),
+            }
+        }
+        if own.is_empty() {
+            let mut s = format!("Port {port} was not stopped: it is ");
+            s.push_str(&others.join("; "));
+            s.push_str(". Galamay stops only processes of this chat that it started, and what they started.");
+            return Err(s);
+        }
+        let mut ids: Vec<String> = own
+            .iter()
+            .filter_map(|r| r.owner.as_ref().map(|(id, _)| id.clone()))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        let mut out = String::new();
+        for r in &own {
+            out.push_str(&format!("Port {port} was held by {}.\n", r.describe(false)));
+        }
+        for id in &ids {
+            out.push_str(&self.ai_stop(id, chat, home)?);
+            out.push('\n');
+        }
+        for o in &others {
+            out.push_str(&format!("Port {port} is also {o}; it was left alone.\n"));
+        }
+        Ok(cut_body(out))
+    }
+
+    /// Stops the process `id` for a restart, and waits for it to end. A
+    /// process that has ended is left as it is.
+    pub(crate) fn stop_for_restart(&self, id: &str, by_user: bool) -> Result<(), String> {
+        let n = {
+            let mut st = self.lock();
+            let p = st
+                .procs
+                .values_mut()
+                .find(|p| p.id == id)
+                .ok_or_else(|| format!("No process {id}."))?;
+            if p.running() {
+                p.stop_by
+                    .get_or_insert(if by_user { StopBy::User } else { StopBy::Ai });
+                if let Some(c) = &p.control {
+                    let _ = c.send(Control::Kill);
+                }
+            }
+            p.n
+        };
+        self.wait_ended(n, Duration::from_secs(5));
+        if self.lock().procs.get(&n).is_some_and(Proc::running) {
+            return Err(format!(
+                "{id} did not stop in 5 seconds, so it was not started again."
+            ));
+        }
+        Ok(())
+    }
+
     fn wait_ended(&self, n: u64, max: Duration) {
         let until = Instant::now() + max;
         let mut st = self.lock();
@@ -2278,6 +2740,7 @@ impl Procs {
             .find(|p| p.id == id && p.running())
             .ok_or_else(|| format!("No running process {id}."))?;
         p.limit = secs.map(|s| p.started + Duration::from_secs(s));
+        p.limit_secs = secs;
         let n = p.n;
         drop(st);
         self.notify_changed(n);
@@ -2368,6 +2831,9 @@ impl Procs {
             pid: p.pid,
             detached: p.detached,
             earlier: false,
+            ports: Vec::new(),
+            restarts: p.restarts,
+            can_restart: p.can_restart(),
         }
     }
 
@@ -2377,6 +2843,23 @@ impl Procs {
         let now = Instant::now();
         let mut v: Vec<ProcessInfo> = st.procs.values().map(|p| self.info_of(p, now)).collect();
         v.sort_by_key(|i| !i.running);
+        drop(st);
+        let owned = self.owned_ports();
+        for i in &mut v {
+            if i.running {
+                i.ports = owned
+                    .iter()
+                    .filter(|o| o.owner.as_ref().is_some_and(|(id, _)| *id == i.id))
+                    .map(|o| ListenPort {
+                        port: o.port,
+                        address: o.address.clone(),
+                        pid: o.pid,
+                        name: o.name.clone(),
+                    })
+                    .collect();
+            }
+        }
+        let st = self.lock();
         for o in &st.earlier {
             v.push(ProcessInfo {
                 id: String::new(),
@@ -2406,6 +2889,9 @@ impl Procs {
                 pid: o.pid,
                 detached: o.state.contains("no longer stop"),
                 earlier: true,
+                ports: Vec::new(),
+                restarts: 0,
+                can_restart: false,
             });
         }
         v
@@ -2462,7 +2948,7 @@ impl Procs {
                         v.push(
                             self.inner
                                 .dir
-                                .join(format!("{}-{}.out", self.inner.run_tag, p.id)),
+                                .join(format!("{}-p{}.out", self.inner.run_tag, p.n)),
                         );
                     }
                     v
@@ -2525,7 +3011,7 @@ impl Procs {
                     v.push(
                         self.inner
                             .dir
-                            .join(format!("{}-{}.out", self.inner.run_tag, p.id)),
+                            .join(format!("{}-p{}.out", self.inner.run_tag, p.n)),
                     );
                     v
                 })

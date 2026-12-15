@@ -10,7 +10,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
   import { allowedByText } from '../lib/modes.ts';
-  import { STEP_LOOK, isCommand, nativePathsIn, toolInfo, visibleProse, when } from '../lib/text.ts';
+  import { STEP_LOOK, commandClassLook, isCommand, nativePathsIn, toolInfo, visibleProse, when } from '../lib/text.ts';
 
   let {
     entry,
@@ -29,6 +29,7 @@
   const look = $derived(STEP_LOOK[entry.status]);
   // Every form in which the step's text may name its paths.
   const named = $derived([...entry.paths, ...cardPaths]);
+  const classLook = $derived(isCommand(entry.tool) ? commandClassLook(entry.class) : null);
   let asking = $state(false);
   let undoButton = $state<HTMLButtonElement | null>(null);
 </script>
@@ -46,6 +47,7 @@
         ><Glyph name="undo" size={16} /> Undo this step</button
       >
     {/if}
+    {#if classLook}<span data-testid="step-class" data-class={entry.class}><Chip look={classLook} /></span>{/if}
     <Chip {look} />
   </header>
   <p class="summary"><SafeText value={nativePathsIn(entry.summary, named)} max={300} /></p>

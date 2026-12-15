@@ -48,16 +48,19 @@ const MAX_CONTENT_BYTES: usize = 128
     + BYTES_PER_CHAR * galamay_protocol::wire::MAX_CONTENT_CHARS;
 
 /// Most bytes of a preview's `command` outside its texts: the field names,
-/// `background`, two numbers of up to 20 digits, `at_limit`, the braces.
-const COMMAND_FIXED_BYTES: usize = 164;
+/// `background`, two numbers of up to 20 digits, `at_limit`, `class` and
+/// the field name of `class_why`, the braces.
+const COMMAND_FIXED_BYTES: usize = 204;
 
 /// Most bytes of a preview's `command` (section 3): the fixed part, the
-/// quotes and comma of each argument, and the program, line and arguments.
+/// quotes and comma of each argument, and the program, line, arguments and
+/// `class_why`.
 const MAX_COMMAND_BYTES: usize = COMMAND_FIXED_BYTES
     + 3 * galamay_protocol::wire::MAX_COMMAND_ARGS
     + BYTES_PER_CHAR
         * (galamay_protocol::wire::MAX_COMMAND_PROGRAM_CHARS
-            + 2 * galamay_protocol::wire::MAX_COMMAND_LINE_CHARS);
+            + 2 * galamay_protocol::wire::MAX_COMMAND_LINE_CHARS
+            + galamay_protocol::wire::MAX_COMMAND_CLASS_WHY_CHARS);
 
 /// The larger of `content` and `command`; a preview never has both.
 const MAX_DETAIL_BYTES: usize = if MAX_CONTENT_BYTES > MAX_COMMAND_BYTES {
@@ -93,8 +96,8 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_RAW_CHARS
             + galamay_protocol::wire::MAX_PROGRESS_MESSAGE_CHARS);
 const _: () = assert!(MAX_CARD_BYTES == 88_280);
-const _: () = assert!(MAX_COMMAND_BYTES == 104_900);
-const _: () = assert!(MAX_PREVIEW_BYTES == 208_612);
+const _: () = assert!(MAX_COMMAND_BYTES == 105_540);
+const _: () = assert!(MAX_PREVIEW_BYTES == 209_252);
 
 // The engine's limits are the receiver's (section 3, "Limits are strict on
 // receipt"), so nothing it sends can be refused for its size.
@@ -581,6 +584,7 @@ mod tests {
             content: Some(worst_content(c)),
             command: None,
             external: None,
+            run: None,
         }
     }
 
@@ -647,6 +651,8 @@ mod tests {
                 wait_secs: u64::MAX,
                 at_limit: w::AtLimit::Background,
                 limit_secs: Some(u64::MAX),
+                class: Some(w::CommandClass::Dangerous),
+                class_why: Some(rep(c, w::MAX_COMMAND_CLASS_WHY_CHARS)),
             }),
             ..worst_plan(i, c)
         }

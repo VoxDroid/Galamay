@@ -54,6 +54,8 @@ export function allowedByText(a: AllowedBy | null | undefined): string | null {
       const m = MODES.find((x) => x.value === a.mode);
       return `Allowed without asking: ${m ? m.label : a.mode}`;
     }
+    case 'rule':
+      return `Allowed without asking: Auto mode, by your rule ${a.rule} (${a.text})`;
   }
 }
 

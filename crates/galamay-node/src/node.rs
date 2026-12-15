@@ -581,6 +581,45 @@ impl Node {
         Ok((o, start))
     }
 
+    /// Runs the node's part of a `proc.run` the user asked for by a click in
+    /// the desktop app (the Restart of a process): the same plan and checks
+    /// as for the AI's call, with the click as the approval, and a journal
+    /// row in `task`. It plans and runs in one step and does not touch the
+    /// previews of a batch that waits for an answer in the same task. A call
+    /// the checks block gives the reason as the outcome's body.
+    pub fn execute_run_by_user(
+        &self,
+        task: &str,
+        request: &Request,
+    ) -> Result<(Outcome, Option<RunStart>), NodeError> {
+        if request.tool != "proc.run" {
+            return Err(NodeError::Invalid("only proc.run is run this way".into()));
+        }
+        let mut inner = self.lock()?;
+        inner.run_starts.clear();
+        if let Some(reason) = batch_problem(task, std::slice::from_ref(request)) {
+            return Ok((outcome(request, Status::Blocked, reason, None), None));
+        }
+        let state = inner.db.task_state(task)?;
+        let PlanResult { planned: p, action } = inner.plan_one(request, &state, state.tainted);
+        let Some(action) = action.filter(|_| p.verdict != Verdict::Blocked) else {
+            return Ok((outcome(request, Status::Blocked, p.reason, None), None));
+        };
+        let (stamps, _) = policy::stamps_and_contents(&action);
+        let preview = Preview {
+            planned: p,
+            request_hash: request_hash(request),
+            stamps,
+            paths: policy::effect_paths(&action),
+        };
+        let approvals = [Approval::allow_once(request.id.clone())];
+        let mut written = HashSet::new();
+        let o = inner.execute_one(task, request, &approvals, Some(&preview), &mut written);
+        inner.apply_scope_renames()?;
+        let start = inner.run_starts.pop();
+        Ok((o, start))
+    }
+
     /// Runs a call of a connected server's tool up to the point where the
     /// engine sends it: approval, the check against its preview and the
     /// journal row. The row stays `pending` until [`Node::external_ended`].
@@ -936,6 +975,10 @@ impl Node {
             .task_rows(task)?
             .into_iter()
             .map(|r| JournalEntry {
+                class: match &r.record {
+                    crate::db::OpRecord::Run { class, .. } => class.clone(),
+                    _ => None,
+                },
                 step: r.step,
                 call_id: r.call_id,
                 tool: r.tool,
@@ -995,6 +1038,7 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         content: None,
         command: None,
         external: None,
+        run: None,
     };
     policy::bound_text(&mut p);
     p
@@ -1629,7 +1673,33 @@ impl Inner {
                         return outcome(r, Status::Error, format!("Nothing was run: {e}"), None);
                     }
                 }
+                // A rule of the Auto allow-list never lets a command that is
+                // classed dangerous, or a call that is not a command, go
+                // ahead. The engine does not offer such a decision, and the
+                // node refuses it as well.
+                if a.rule.is_some() {
+                    use galamay_protocol::wire::CommandClass::{Caution, Safe};
+                    let fine = planned.kind == Some(Kind::Run)
+                        && a.mode.is_some()
+                        && planned
+                            .command
+                            .as_ref()
+                            .is_some_and(|c| matches!(c.class, Some(Safe | Caution)));
+                    if !fine {
+                        return outcome(
+                            r,
+                            Status::Error,
+                            "Nothing was run: no rule of the allow-list can allow this call."
+                                .into(),
+                            None,
+                        );
+                    }
+                }
                 let by = match (&a.mode, a.remember) {
+                    (Some(_), _) if a.rule.is_some() => {
+                        let (rule, text) = a.rule.clone().unwrap_or_default();
+                        AllowedBy::Rule { rule, text }
+                    }
                     (Some(mode), _) => AllowedBy::Mode { mode: mode.clone() },
                     (None, Remember::Task) => AllowedBy::UserForTask,
                     (None, Remember::Once) => AllowedBy::User,

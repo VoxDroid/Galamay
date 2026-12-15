@@ -35,9 +35,11 @@ pub const TOOLS: &[&str] = &[
     "todo.write",
     "todo.read",
     "proc.run",
+    "proc.restart",
     "proc.read",
     "proc.stop",
     "proc.list",
+    "proc.ports",
     "tools.list",
 ];
 
@@ -557,8 +559,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             "wait_secs",
             "until",
         ],
-        "proc.stop" => &["id"],
+        "proc.stop" | "proc.restart" => &["id"],
         "proc.list" => &[],
+        "proc.ports" => &["stop"],
         "tools.list" => &["server", "offset"],
         _ => {
             return Err(format!(
@@ -816,7 +819,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             server: a.string("server")?.to_string(),
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
         },
-        "proc.read" | "proc.stop" | "proc.list" => ToolCall::Proc(proc_args(tool, &a)?),
+        "proc.read" | "proc.stop" | "proc.list" | "proc.restart" | "proc.ports" => {
+            ToolCall::Proc(proc_args(tool, &a)?)
+        }
         "todo.write" => ToolCall::Proc(ProcCall::TodoWrite {
             items: parse_todos(a.get("items"))?,
         }),
@@ -989,8 +994,20 @@ pub enum ProcCall {
         /// The process id.
         id: String,
     },
+    /// `proc.restart`. The node never runs it: the engine turns it into a
+    /// `proc.run` of what the process ran.
+    Restart {
+        /// The process id.
+        id: String,
+    },
     /// `proc.list`.
     List,
+    /// `proc.ports`: the ports of the chat's processes, or with `stop` the
+    /// process that holds that port is stopped.
+    Ports {
+        /// The port to free.
+        stop: Option<u16>,
+    },
     /// `todo.write`: each item's text and status.
     TodoWrite {
         /// The items, in order.
@@ -1199,7 +1216,13 @@ fn run_args(a: &Args<'_>) -> Result<RunArgs, String> {
 fn proc_args(tool: &str, a: &Args<'_>) -> Result<ProcCall, String> {
     match tool {
         "proc.stop" => Ok(ProcCall::Stop { id: process_id(a)? }),
+        "proc.restart" => Ok(ProcCall::Restart { id: process_id(a)? }),
         "proc.list" => Ok(ProcCall::List),
+        "proc.ports" => Ok(ProcCall::Ports {
+            stop: a
+                .maybe_uint("stop", 1, 65_535)?
+                .map(|n| u16::try_from(n).unwrap_or(u16::MAX)),
+        }),
         _ => {
             let id = process_id(a)?;
             let tail = a.maybe_uint("tail", 1, PROC_READ_LINES_MAX)?;

@@ -59,6 +59,20 @@ pub fn site_id(s: &str) -> Result<&str, AppError> {
     Ok(s)
 }
 
+/// A rule id of the Auto allow-list such as `r3`: `r` and 1 to 15 digits.
+pub fn rule_id(s: &str) -> Result<&str, AppError> {
+    let ok = s.len() >= 2
+        && s.len() <= 16
+        && s.starts_with('r')
+        && s[1..].chars().all(|c| c.is_ascii_digit());
+    if !ok {
+        return Err(AppError::Invalid(
+            "That is not a rule Galamay knows.".into(),
+        ));
+    }
+    Ok(s)
+}
+
 /// A call id: 1 to 32 characters from `A-Z a-z 0-9 _ -`.
 pub fn call_id(s: &str) -> Result<&str, AppError> {
     let n = s.chars().count();

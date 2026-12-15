@@ -15,6 +15,7 @@ import type {
   Access,
   CallPreview,
   CloseWindow,
+  CommandRule,
   EngineEvent,
   EngineView,
   HistoryRow,
@@ -30,6 +31,7 @@ import type {
   McpConfig,
   ProbeReport,
   SitesView,
+  RuleDraft,
   SafetySettings,
   ServerStatus,
   RecoveryReport,
@@ -97,6 +99,8 @@ export class AppState {
   attachmentSettings = $state<AttachmentSettings | null>(null);
   /** Whether values that look like secrets are masked, while the engine runs. */
   safetySettings = $state<SafetySettings | null>(null);
+  /** The rules of the Auto allow-list, while the engine runs. */
+  commandRules = $state<CommandRule[]>([]);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
   /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
@@ -297,6 +301,7 @@ export class AppState {
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
+    this.commandRules = s.command_rules ?? [];
     this.control = s.control;
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
@@ -943,6 +948,10 @@ export class AppState {
     return this.processAction(id, () => this.backend.stopProcess(id));
   }
 
+  restartProcess(id: string): Promise<Result> {
+    return this.processAction(id, () => this.backend.restartProcess(id));
+  }
+
   moreTime(id: string, secs: number): Promise<Result> {
     return this.processAction(id, () => this.backend.moreTime(id, secs));
   }
@@ -1046,6 +1055,38 @@ export class AppState {
     return this.guarded('safety', async () => {
       if (!this.safetySettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
       this.safetySettings = await this.backend.setSafetySettings({ ...this.safetySettings, ...change });
+    });
+  }
+
+  /** Adds a rule to the Auto allow-list from what the user wrote in Safety settings. */
+  addCommandRule(draft: RuleDraft): Promise<Result> {
+    return this.guarded('rules', async () => {
+      const rule = await this.backend.addCommandRule(draft);
+      this.commandRules = [...this.commandRules.filter((r) => r.id !== rule.id), rule];
+    });
+  }
+
+  /** Removes a rule; a command Auto mode let through under it is asked again. */
+  removeCommandRule(id: string): Promise<Result> {
+    return this.guarded('rules', async () => {
+      try {
+        await this.backend.removeCommandRule(id);
+      } finally {
+        this.commandRules = await this.backend.commandRules();
+        this.invalidate('approvals');
+        await this.flush();
+      }
+    });
+  }
+
+  /**
+   * Makes a rule from the command on screen, for the user's click on "Always
+   * allow ...". Only the rule: the command itself is answered apart.
+   */
+  allowAlways(task: string, call: CallPreview, anyArgs: boolean): Promise<Result> {
+    return this.guarded(`rule:${task}`, async () => {
+      const rule = await this.backend.allowCommandAlways(task, call.call_id, call.preview, anyArgs);
+      this.commandRules = [...this.commandRules.filter((r) => r.id !== rule.id), rule];
     });
   }
 

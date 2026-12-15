@@ -159,6 +159,34 @@ pub struct Planned {
     /// The server call, for a call of a connected server's tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<galamay_protocol::wire::ExternalPreview>,
+    /// What a command is, for the engine's Auto allow-list (section 6,
+    /// "Auto allow-list"): only for a `proc.run` call, and never sent on the
+    /// wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunFacts>,
+}
+
+/// What a planned command is, in the terms an allow-list rule is matched
+/// in (section 6, "Auto allow-list"). All of it comes from the plan: the
+/// resolved program and the arguments as the AI gave them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunFacts {
+    /// How risky the command is.
+    pub class: galamay_protocol::wire::CommandClass,
+    /// The AI named the program with a bare name (no `/` or `\`), which
+    /// Galamay looks up only in the folders of `PATH`, never in the working
+    /// folder and never in a folder inside a read and write grant.
+    pub by_name: bool,
+    /// The resolved program's file name in lower case, such as `git.exe`.
+    pub name: String,
+    /// The resolved program's full path, in lower case with `/` between
+    /// folders and without the `\\?\` prefix.
+    pub path: String,
+    /// The program lies inside a read and write grant, where the AI could
+    /// replace it.
+    pub writable: bool,
+    /// The arguments exactly as the AI gave them.
+    pub args: Vec<String>,
 }
 
 /// What is inside a folder, for the approval preview. Entries are counted
@@ -211,6 +239,11 @@ pub struct Approval {
     /// (such as `accept_edits`); recorded in the journal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// For a command the approval mode let go ahead because a rule of the
+    /// user's Auto allow-list matched: the rule's id and its words. Only
+    /// with `mode`; the node refuses it for a command classed dangerous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<(String, String)>,
 }
 
 impl Approval {
@@ -221,6 +254,7 @@ impl Approval {
             allow: true,
             remember: Remember::Once,
             mode: None,
+            rule: None,
         }
     }
 
@@ -239,6 +273,7 @@ impl Approval {
             allow: true,
             remember: Remember::Task,
             mode: None,
+            rule: None,
         }
     }
 
@@ -249,6 +284,22 @@ impl Approval {
             allow: false,
             remember: Remember::Once,
             mode: None,
+            rule: None,
+        }
+    }
+
+    /// Approves one command once on behalf of the Auto approval mode,
+    /// because the rule `id`, in words `text`, of the user's allow-list
+    /// matched it.
+    pub fn by_rule(
+        call_id: impl Into<String>,
+        mode: impl Into<String>,
+        id: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            rule: Some((id.into(), text.into())),
+            ..Self::by_mode(call_id, mode)
         }
     }
 }
@@ -495,6 +546,11 @@ pub struct JournalEntry {
     /// recorded.
     #[serde(default)]
     pub allowed_by: Option<AllowedBy>,
+    /// For a command: how risky it was judged to be (`safe`, `caution` or
+    /// `dangerous`); `None` for every other row and for a command row
+    /// written before commands were classed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
     /// The chat the change came from, with its title at the time; `None`
     /// for a row written before this was recorded.
     #[serde(default)]
@@ -520,6 +576,14 @@ pub enum AllowedBy {
         /// The mode, such as `accept_edits`.
         mode: String,
     },
+    /// No one was asked: a rule of the user's Auto allow-list matched the
+    /// command (section 6, "Auto allow-list").
+    Rule {
+        /// The rule's id, such as `r3`.
+        rule: String,
+        /// The rule in words, as it was when it matched.
+        text: String,
+    },
 }
 
 impl AllowedBy {
@@ -530,6 +594,7 @@ impl AllowedBy {
             AllowedBy::UserForTask => "user_for_task".into(),
             AllowedBy::Remembered => "remembered".into(),
             AllowedBy::Mode { mode } => format!("mode:{mode}"),
+            AllowedBy::Rule { rule, text } => format!("rule:{rule}:{text}"),
         }
     }
 
@@ -540,9 +605,17 @@ impl AllowedBy {
             "user" => Some(AllowedBy::User),
             "user_for_task" => Some(AllowedBy::UserForTask),
             "remembered" => Some(AllowedBy::Remembered),
-            _ => s
-                .strip_prefix("mode:")
-                .map(|m| AllowedBy::Mode { mode: m.into() }),
+            _ => {
+                if let Some(m) = s.strip_prefix("mode:") {
+                    return Some(AllowedBy::Mode { mode: m.into() });
+                }
+                let rest = s.strip_prefix("rule:")?;
+                let (rule, text) = rest.split_once(':')?;
+                Some(AllowedBy::Rule {
+                    rule: rule.into(),
+                    text: text.into(),
+                })
+            }
         }
     }
 }
