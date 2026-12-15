@@ -1325,10 +1325,13 @@ async fn commands_turn_on_for_a_read_and_write_folder_and_the_process_settings_a
     // A read-only grant never has commands.
     assert!(env.core.set_commands(&env.dir(), true).await.is_err());
     env.grant(Access::ReadWrite).await;
-    let on = env.core.set_commands(&env.dir(), true).await.unwrap();
+    // The folder as the list names it, which is what the window passes: where the temp folder has a short
+    // 8.3 name (as on a CI runner) the list holds the long one.
+    let listed = env.core.scopes().await.unwrap()[0].path.clone();
+    let on = env.core.set_commands(&listed, true).await.unwrap();
     assert!(on.commands);
     assert!(env.core.scopes().await.unwrap()[0].commands);
-    let off = env.core.set_commands(&env.dir(), false).await.unwrap();
+    let off = env.core.set_commands(&listed, false).await.unwrap();
     assert!(!off.commands);
 
     assert!(env.core.processes().await.unwrap().is_empty());
