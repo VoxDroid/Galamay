@@ -160,6 +160,8 @@ export const SHOWN_RECHECK_MS = 300;
  * (`DELIVERY_TIMEOUT`), so the answer must come before that.
  */
 export const SEND_TAKEN_WAIT_MS = 28_000;
+/** The `say` error for a message the page took but did not show in the time given, because the tab is in the background: it is in the chat and is not typed again. */
+export const TAKEN_TAB_HIDDEN = 'taken_tab_hidden';
 /** How long such a message is still taken as the one sent when its row is drawn, counted from the press. */
 const SEND_TAKEN_KEEP_MS = 60_000;
 /**
@@ -339,8 +341,13 @@ interface LastSent {
   reported: boolean;
 }
 
-/** What `setMode` answers: pressed and read back (`ok`), already the mode (`already`), no switch to press (`not_available`), or not the start page of an empty new chat (`not_start_page`). */
-export type SetModeResult = 'ok' | 'already' | 'not_available' | 'not_start_page';
+/**
+ * What `setMode` answers: pressed and read back (`ok`), already the mode
+ * (`already`), no switch to press (`not_available`), not the start page of an
+ * empty new chat (`not_start_page`), or, when asked for any chat, a chat that
+ * is not idle (`not_ready`).
+ */
+export type SetModeResult = 'ok' | 'already' | 'not_available' | 'not_start_page' | 'not_ready';
 
 /** How long `setMode` waits for the switch to read as pressed after its press. */
 export const MODE_SET_WAIT_MS = 3000;
@@ -1369,23 +1376,36 @@ export class ChatAdapter {
 
   /**
    * Chooses a mode of the site with the site's own switch (`modeSwitch`),
-   * only on the start page of a new chat that holds no message. Presses the
-   * button of the asked mode when it is not already the chosen one, waits up
-   * to `MODE_SET_WAIT_MS` for the switch to read it as chosen, and picks the
-   * page's design again. `not_available` also answers a press that the
-   * switch never showed. Nothing calls this yet but tests.
+   * only on the start page of a new chat that holds no message, or, with
+   * `anyChat` (the user allowed it), in any chat that is idle: the page is
+   * ready, the AI is not writing and Galamay is not typing; the switch must
+   * be on the page. Presses the button of the asked mode when it is not
+   * already the chosen one, waits up to `MODE_SET_WAIT_MS` for the switch to
+   * read it as chosen, and picks the page's design again. `not_available`
+   * also answers a press that the switch never showed, or one that `press`
+   * refused (`neverPress`). Only called for the app's `set_page_mode`.
    */
-  async setMode(mode: SiteMode): Promise<SetModeResult> {
-    const result = await this.setModeNow(mode);
-    this.trace.add(`mode set ${mode} result=${result}`);
+  async setMode(mode: SiteMode, anyChat = false): Promise<SetModeResult> {
+    const result = await this.setModeNow(mode, anyChat);
+    this.trace.add(`mode set ${mode} result=${result}${anyChat ? ' any_chat=1' : ''}`);
     return result;
   }
 
-  private async setModeNow(mode: SiteMode): Promise<SetModeResult> {
+  /** The mode the page is in now (see `readMode`), for the app; null for a site without modes. */
+  pageMode(): SiteMode | null {
+    return this.readMode();
+  }
+
+  private async setModeNow(mode: SiteMode, anyChat: boolean): Promise<SetModeResult> {
     const sw = this.spec.modeSwitch;
     if (sw === undefined || !this.on || !this.started) return 'not_available';
-    const empty = this.all(this.spec.userMessage).length === 0 && this.all(this.spec.assistantMessage).length === 0;
-    if (!this.onRoute() || this.chatId() !== null || !empty || this.typing > 0 || this.expect !== null) return 'not_start_page';
+    if (this.typing > 0 || this.expect !== null) return anyChat ? 'not_ready' : 'not_start_page';
+    if (anyChat) {
+      if (!this.onRoute() || this.state() !== 'ready') return 'not_ready';
+    } else {
+      const empty = this.all(this.spec.userMessage).length === 0 && this.all(this.spec.assistantMessage).length === 0;
+      if (!this.onRoute() || this.chatId() !== null || !empty) return 'not_start_page';
+    }
     const shown = (): HTMLElement | null => {
       const el = this.all(sw[mode]).find((e) => this.visible(e));
       return el instanceof this.win.HTMLElement ? el : null;
@@ -2379,8 +2399,16 @@ export class ChatAdapter {
       const last = users.at(-1);
       return users.length > usersBefore && last !== undefined && this.showsText(last, text);
     };
-    /** Typed but not seen sent: left in the message box as it is; final. */
-    const notSent = (): SendResult => ({ ok: false, error: 'not_sent' });
+    /**
+     * Typed but not seen sent: final. When the site took it and the tab is in the
+     * background, the site may draw nothing until the tab is shown: that is told
+     * apart (`taken_tab_hidden`), and the message is not typed again.
+     */
+    const notSent = (): SendResult => {
+      const drawn = this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected);
+      if (!drawn && this.isHidden() && this.sendTaken(false)) return { ok: false, error: TAKEN_TAB_HIDDEN };
+      return { ok: false, error: 'not_sent' };
+    };
 
     const written = await this.writeComposer(composer, typed);
     if (written !== 'ok') {
@@ -2423,7 +2451,7 @@ export class ChatAdapter {
    */
   private sendEnded(r: SendResult): SendResult {
     if (r.ok) this.unconfirmedSend = false;
-    else if (r.error === 'not_sent' && this.isHidden()) {
+    else if ((r.error === 'not_sent' || r.error === TAKEN_TAB_HIDDEN) && this.isHidden()) {
       // A site may draw nothing in a background tab: a send not seen is no sign of a page that cannot be read.
       this.setAside('unconfirmed_send');
       this.evaluate();

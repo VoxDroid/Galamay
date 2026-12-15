@@ -17,6 +17,8 @@ import {
   PROBE_FOUND_MAX,
   REMEMBER,
   REPLY_MAX_CHARS,
+  SITE_MODES,
+  type SiteMode,
   type AdapterState,
   type ApprovalMode,
   type CallPreview,
@@ -110,6 +112,20 @@ export const SWITCHED_OFF = 'Galamay is switched off in the browser';
  */
 export const NOT_IN_USE = 'Galamay is not in use in this chat';
 
+/** What the page answers a request to press the site's mode switch (`set_mode`): the adapter's `SetModeResult`, and `not_ready` for a chat that is not idle. */
+export const PAGE_MODE_RESULTS = ['ok', 'already', 'not_available', 'not_start_page', 'not_ready'] as const;
+export type PageModeResult = (typeof PAGE_MODE_RESULTS)[number];
+
+/**
+ * The words for a switch that was not made, as the engine sends them to the
+ * agent (`page_mode_result.error`): plain, and none of them quotes the page.
+ */
+export const PAGE_MODE_WORDS: Record<Exclude<PageModeResult, 'ok' | 'already'>, string> = {
+  not_available: 'The page has no mode switch to press now, or pressing it did not change the mode.',
+  not_start_page: 'This chat already has messages, and the user has not allowed switching in such a chat.',
+  not_ready: 'The chat is not idle: the AI is writing, or the message box is in use.',
+};
+
 /** Longest provider id taken from the side panel. */
 const MAX_PROVIDER = 64;
 
@@ -185,6 +201,10 @@ export type ContentToBg =
   | { k: 'instructions_again'; chatId: string }
   /** The conversation's title as the page shows it now (debounced); empty means none. */
   | { k: 'title'; title: string }
+  /** Whether the tab is in the background, and the site's mode (null: the site has none); sent when either changes. */
+  | { k: 'page'; hidden: boolean; mode: SiteMode | null }
+  /** The outcome of a `set_mode` (see `BgToContent`), with the mode the page shows after it. */
+  | { k: 'mode_result'; rid: string; result: PageModeResult; mode: SiteMode | null }
   /** A send of Galamay's waits until the chat is free (the AI replying, or text in the message box): `on`, or typing it now. */
   | { k: 'held'; key: string; on: boolean }
   /**
@@ -267,7 +287,9 @@ export type BgToContent =
   /** Look at the page and answer with `probe_result` and the same `rid`; with `trace`, the page's trace too. Reads only: nothing on the page changes. */
   | { k: 'probe'; rid: string; trace?: true }
   /** Type `text` into the message box and send it as the user's own message (the app's `say`); answered with `say_result`. */
-  | { k: 'say'; rid: string; text: string };
+  | { k: 'say'; rid: string; text: string }
+  /** Press the site's own mode switch (the app's `set_page_mode`); answered with `mode_result`. `anyChat`: also in a chat that holds messages. */
+  | { k: 'set_mode'; rid: string; mode: SiteMode; anyChat: boolean };
 
 // ---- side panel and pairing page -> background ------------------------------
 
@@ -729,6 +751,19 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
     }
     case 'title':
       return isStr(x['title'], 120) ? { k: 'title', title: x['title'] } : null;
+    case 'page': {
+      const mode = x['mode'];
+      if (typeof x['hidden'] !== 'boolean') return null;
+      if (mode !== null && !(typeof mode === 'string' && (SITE_MODES as readonly string[]).includes(mode))) return null;
+      return { k: 'page', hidden: x['hidden'], mode: mode as SiteMode | null };
+    }
+    case 'mode_result': {
+      const { result, mode } = x;
+      if (!isStr(x['rid'], 128) || x['rid'] === '') return null;
+      if (typeof result !== 'string' || !(PAGE_MODE_RESULTS as readonly string[]).includes(result)) return null;
+      if (mode !== null && !(typeof mode === 'string' && (SITE_MODES as readonly string[]).includes(mode))) return null;
+      return { k: 'mode_result', rid: x['rid'], result: result as PageModeResult, mode: mode as SiteMode | null };
+    }
     case 'held':
       return isStr(x['key'], MAX_KEY) && typeof x['on'] === 'boolean' ? { k: 'held', key: x['key'], on: x['on'] } : null;
     default:
@@ -895,6 +930,11 @@ export function parseBgToContent(x: unknown): BgToContent | null {
     case 'say':
       // At most 8,000 characters, 16,000 UTF-16 units: the app's own limit.
       return isStr(x['rid'], 128) && x['rid'] !== '' && isStr(x['text'], 16_000) && x['text'] !== '' ? { k: 'say', rid: x['rid'], text: x['text'] } : null;
+    case 'set_mode': {
+      const mode = x['mode'];
+      if (!isStr(x['rid'], 128) || x['rid'] === '' || typeof x['anyChat'] !== 'boolean') return null;
+      return typeof mode === 'string' && (SITE_MODES as readonly string[]).includes(mode) ? { k: 'set_mode', rid: x['rid'], mode: mode as SiteMode, anyChat: x['anyChat'] } : null;
+    }
     default:
       return null;
   }

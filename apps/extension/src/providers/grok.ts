@@ -44,6 +44,7 @@ export const grokProvider: ProviderSpec = {
   matches: ['https://grok.com/*'],
   origins: ['https://grok.com'],
   paths: '^/(?:c/[^/]+/?)?$',
+  newChatUrl: 'https://grok.com/',
   chatIdPattern: `^/c/(${UUID})(?:[/?#]|$)`,
   // 2026-12-15: the chip sat on the chat's title in the page header at the top centre; 56 px puts it under the header.
   chipTop: 56,

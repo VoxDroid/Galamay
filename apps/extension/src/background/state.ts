@@ -24,6 +24,7 @@ import type {
   PathStyle,
   ProcessEntry,
   Remember,
+  SiteMode,
   CardsMsg,
   TaskStateMsg,
   UndoReportMsg,
@@ -78,6 +79,10 @@ export interface TabRecord {
   inUse?: boolean;
   /** The conversation's title as the page last said; told to the app only while Galamay is used here. */
   title?: string;
+  /** The tab is in the background, as the page last said. */
+  hidden?: boolean;
+  /** The site's mode (Gemini: Chat or Task), as the page last said; absent for a site without modes. */
+  mode?: SiteMode;
   /** The app's newest `processes` for a chat this tab showed, with when it came. */
   processes?: { chat: string; list: ProcessEntry[]; at: number };
 }

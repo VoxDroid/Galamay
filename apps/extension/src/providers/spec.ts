@@ -30,6 +30,14 @@ export interface ProviderSpec {
    */
   paths?: string;
   /**
+   * The address that opens a new chat on the site: an `https` address on one
+   * of `origins`, taken from the site's own documented pages (docs/providers.md),
+   * never made up. The app lists it on its Sites screen and opens it in the
+   * user's browser; it must also match `paths`. Absent: the site is not listed
+   * (the mock chat).
+   */
+  newChatUrl?: string;
+  /**
    * Regular expression applied to `pathname + search + hash`. The first
    * capture group is the chat id. No match means a new chat without an id
    * yet. A temporary id that a site shows before the real one (for example
