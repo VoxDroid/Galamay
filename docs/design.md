@@ -270,7 +270,7 @@ Height `--gm-chip-height` (20px), radius `--gm-radius-sm`, padding `0 var(--gm-s
 
 Other words use these palettes: "stopped", "skipped" and "ended" use the `stop` glyph on the `paused` palette; "denied" and "undone" use their own glyphs on the `waiting` palette; "undoing" uses the `running` palette and "not finished" the `waiting` palette.
 
-The chip the extension puts in the provider's page shows the Galamay mark, the glyph and one word (idle, working, needs approval, paused, not sent, off, not in use) and nothing else. It never shows local file names or content. Unlike the panel chips it has a `--gm-border-hair` edge in `--gm-line-strong`, so it reads on light and dark chat pages.
+The chip the extension puts in the provider's page shows the Galamay mark, the glyph and one word (idle, working, needs approval, paused, not sent, off, not in use, needs you) and nothing else. `needs you` is put up by the page itself while the site waits for the user (a bot check, a question, a message limit, a sign-in), with the reason as its second part; it has the look of paused. It never shows local file names or content. Unlike the panel chips it has a `--gm-border-hair` edge in `--gm-line-strong`, an opaque status background and the `--gm-elev-raised` shadow, so it reads on light and dark chat pages and text under it cannot show through. After 4 seconds with no change of its word it fades to 55 percent; a change of word, or the pointer over it, brings it back to full (with reduced motion there is no fade, only the two states).
 
 ### Hidden and look-alike characters
 

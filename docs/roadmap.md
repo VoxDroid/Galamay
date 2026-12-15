@@ -31,9 +31,17 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Deep test of each site's adapter through the control server, one site at a time: new chat, existing chat, long reply, stop, edit, attach, results, a busy chat, a paused task. Gemini and AI Studio done on 2026-12-15 for a new chat, several steps, long results, masked secrets, an exact copy, the edit guard and five calls at once; stop, attach, a busy chat and a paused task are still to do there | now |
+| Deep test of each site's adapter through the control server, with a stress run (ten files one step at a time, a 600-line read, five calls in one reply, an exact copy, an edit and its undo). Passed in full on 2026-12-15: Gemini (Chat and Task), AI Studio, T3 Chat, Claude. Stopped by the site's own limit, which Galamay now reports: DeepSeek, Kimi, Mistral, OpenRouter (free models). Not run again: ChatGPT, Grok | now |
 | Gemini's agent design (another message box and other message elements, with its own Allow card): an adapter for it, and a notice when the site itself asks the user to allow something. Galamay never answers that card | next |
+| A site's own stop is named on the chip and in the side panel ("needs you" and why): a bot check, a dialog, a message limit, signed out | done |
+| Limit notices read by their words: Mistral, DeepSeek, OpenRouter; Kimi's dialog; T3 Chat's bot check. English wording only | done |
+| DeepSeek and Kimi: the new notices seen on the live site | next |
+| ChatGPT: the "start a new session" notice (a saved page is needed) | next |
+| Gemini's Chat and Task switch pressed when an agent asks for a mode (a control tool, a wire field) | next |
+| A send taken in a hidden tab answers "sent, waiting for the tab" to a control client, not "not sent" | next |
+| The app says when a chat waits because its tab is hidden (a wire field) | next |
 | ChatGPT: a saved page holds two message boxes; a look at the live page | next |
+| ChatGPT: Skip pressed on the 'which reply is better' card, seen on the live site | next |
 | A table in a reply is read with its cells apart | next |
 | The status chip's place checked on each site (moved below the header on AI Studio) | next |
 | A command, a background server, stop and time limit | next |
@@ -139,6 +147,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Reliable work in a background tab | next |
+| A slower default pace on sites that refuse fast sends (DeepSeek, Kimi, T3 Chat), and a resend after a short speed limit | next |
+| Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | next |
+| Much shorter instructions for the AI (about 13,000 characters now) | next |
 | Qwen, Z.ai, Perplexity | later |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
 | Public compatibility table | later |
