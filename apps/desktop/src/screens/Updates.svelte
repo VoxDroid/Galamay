@@ -14,7 +14,8 @@
   const busy = $derived(app.busy.has('update'));
   const running = $derived(app.processes.filter((p) => p.state === 'running').length);
   const tasks = $derived(app.history.filter((h) => h.live).length);
-  let asking = $state(false);
+  // The version the question is about; another one on offer asks again.
+  let asking = $state<string | null>(null);
   let error = $state<string | null>(null);
 
   const line = $derived.by(() => {
@@ -49,7 +50,7 @@
   }
 
   async function install(version: string): Promise<void> {
-    asking = false;
+    asking = null;
     error = null;
     const r = await app.installUpdate(version);
     if (!r.ok && app.update.state !== 'failed') error = r.error.message;
@@ -70,20 +71,20 @@
   {#if u.state === 'available'}
     <p class="lg strong" data-testid="update-line">Galamay <SafeText value={u.version} max={40} oneLine /> is out.</p>
     {#if u.notes}<div class="notes" data-testid="update-notes"><SafeText value={u.notes} max={1200} /></div>{/if}
-    {#if asking}
+    {#if asking === u.version}
       <Confirm
         question="Update Galamay now?"
         confirmLabel="Update and reopen"
         {busy}
         onconfirm={() => void install(u.version)}
-        oncancel={() => (asking = false)}
+        oncancel={() => (asking = null)}
         testid="update-confirm"
       >
         Galamay downloads the update, checks its signature, closes, and opens again in a moment.
         {#if stops}<span class="strong" data-testid="update-stops">{stops} still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.</span>{/if}
       </Confirm>
     {:else}
-      <div><button type="button" class="btn btn-ink" disabled={busy} data-testid="update-install" onclick={() => (asking = true)}>Update to {u.version}</button></div>
+      <div><button type="button" class="btn btn-ink" disabled={busy} data-testid="update-install" onclick={() => (asking = u.version)}>Update to {u.version}</button></div>
     {/if}
   {:else if u.state === 'failed'}
     <Alert kind="failed" text={u.message} testid="update-failed" />

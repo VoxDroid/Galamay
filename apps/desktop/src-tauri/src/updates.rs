@@ -9,7 +9,8 @@
 //! never installs by itself: the user starts an update, because it closes
 //! Galamay and stops what runs. The installer is downloaded first and must
 //! carry a signature made with the project's key for exactly the version
-//! that was offered; only then is the engine stopped and the installer run.
+//! that was offered; only then is the engine stopped and the installer run. If the installer
+//! cannot even be unpacked, the engine was never stopped.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,6 +24,7 @@ use crate::commands::Hub;
 use crate::core::AppCore;
 use crate::error::AppError;
 use crate::model::UiEvent;
+use crate::shell::hide_main;
 
 /// How long after the start the first look happens.
 const FIRST_LOOK: Duration = Duration::from_secs(30);
@@ -30,6 +32,9 @@ const FIRST_LOOK: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 /// How long one look may take.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the engine may take to stop (a running call finishes first)
+/// before the installer starts anyway.
+const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest release note the window is given, in characters.
 const MAX_NOTES: usize = 4_000;
 
@@ -167,11 +172,21 @@ pub async fn look(app: &AppHandle, quiet: bool) -> Result<(), AppError> {
     };
     let before = updates.view();
     show(app, UpdateView::Looking);
-    let found = match app.updater_builder().timeout(LOOK_TIMEOUT).build() {
+    // Runs once the installer is unpacked, right before it starts.
+    let closing = app.clone();
+    let builder = app
+        .updater_builder()
+        .timeout(LOOK_TIMEOUT)
+        .on_before_exit(move || stop_for_installer(&closing));
+    let found = match builder.build() {
         Ok(u) => u.check().await,
         Err(e) => Err(e),
     };
     match found {
+        Ok(Some(update)) if !same_place(app.config(), update.download_url.as_str()) => Err(failed(
+            app,
+            "The newest version is offered from a place that is not the project's. Nothing was downloaded.",
+        )),
         Ok(Some(update)) => {
             let view = UpdateView::Available {
                 version: update.version.clone(),
@@ -245,15 +260,47 @@ pub async fn install(app: &AppHandle, version: &str) -> Result<(), AppError> {
             version: version.to_owned(),
         },
     );
-    let core = app.state::<Arc<AppCore>>().inner().clone();
-    core.shutdown().await;
-    // On Windows this starts the installer and ends this process.
-    if update.install(bytes).is_err() {
+    // Unpacks the installer, stops the engine (`stop_for_installer`), starts the
+    // installer and ends this process: on Windows it returns only when it failed.
+    let done = tauri::async_runtime::spawn_blocking(move || update.install(bytes)).await;
+    if matches!(done, Ok(Ok(()))) {
+        app.exit(0);
+        return Ok(());
+    }
+    if app.state::<Arc<AppCore>>().is_quitting() {
         // The engine has stopped, so start afresh with the version that is here.
         app.restart();
     }
-    app.exit(0);
-    Ok(())
+    Err(failed(
+        app,
+        "The update was downloaded, but its installer could not be started. Nothing was installed, and Galamay goes on.",
+    ))
+}
+
+/// What quitting does, waited for: the installer replaces this program next.
+/// Called from the blocking thread that `install` uses.
+fn stop_for_installer(app: &AppHandle) {
+    hide_main(app);
+    let core = app.state::<Arc<AppCore>>().inner().clone();
+    tauri::async_runtime::block_on(async move {
+        let _ = tokio::time::timeout(STOP_TIMEOUT, core.shutdown()).await;
+    });
+    app.cleanup_before_exit();
+}
+
+/// Whether the installer lies at the same scheme, host and port as the place
+/// Galamay asks for updates.
+fn same_place(config: &Config, url: &str) -> bool {
+    let from = config.plugins.0.get("updater");
+    from.and_then(|u| u.get("endpoints")?.get(0)?.as_str())
+        .is_some_and(|asked| same_origin(asked, url))
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    match (tauri::Url::parse(a), tauri::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
 }
 
 fn percent(have: u64, total: Option<u64>) -> Option<u8> {
@@ -290,6 +337,24 @@ mod tests {
         assert_eq!(percent(5, Some(0)), None);
         assert_eq!(percent(5, Some(10)), Some(50));
         assert_eq!(percent(50, Some(10)), Some(100));
+    }
+
+    #[test]
+    fn an_installer_comes_from_the_host_that_was_asked() {
+        let asked = "https://github.com/VoxDroid/Galamay/releases/latest/download/latest.json";
+        assert!(same_origin(
+            asked,
+            "https://github.com/VoxDroid/Galamay/releases/download/v1.0.0/a.exe"
+        ));
+        for other in [
+            "http://github.com/a.exe",
+            "https://github.com.example.org/a.exe",
+            "https://github.com:8443/a.exe",
+            "https://github.com@example.org/a.exe",
+            "a.exe",
+        ] {
+            assert!(!same_origin(asked, other), "{other}");
+        }
     }
 
     #[test]
