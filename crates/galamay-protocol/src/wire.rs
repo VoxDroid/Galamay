@@ -903,6 +903,18 @@ pub struct CardDetail {
 /// [`MAX_PREVIEW_EFFECTS`] effects of one path each, or one effect of two.
 pub const MAX_CARD_PATHS: usize = 8;
 
+/// Most characters of all the texts of one [`CallPreview`] together:
+/// `summary`, `reason`, each effect's `op` and paths, and every
+/// `contents.sample` entry. The node's `PLANNED_TEXT_MAX` is this number (the
+/// engine checks that when it is compiled), and the extension holds
+/// `PREVIEW_TEXT_CHARS` in `shared/protocol.ts` to it; the fixture
+/// `fixtures/limits/engine_messages.json` has its edge for both.
+///
+/// Each effect's `op` is counted at up to 16 characters.
+pub const MAX_PREVIEW_TEXT_CHARS: usize = 2 * MAX_SUMMARY_CHARS
+    + MAX_PREVIEW_EFFECTS * (16 + MAX_EFFECT_PATH_CHARS)
+    + MAX_SAMPLE_ENTRIES * MAX_SAMPLE_ENTRY_CHARS;
+
 /// Most effects of one [`CallPreview`]: one per call (section 7 item 14),
 /// or one `overwrite` per file for a call that changes several files
 /// (`fs.replace`, `fs.edit` with `files`).
@@ -1255,7 +1267,8 @@ pub struct CallPreview {
 impl CallPreview {
     /// The limits of section 3 that a receiver checks for a call preview
     /// ("Frame size", `approval`). A preview that breaks one makes the whole
-    /// message invalid. The sum of its texts is bounded by these on its own.
+    /// message invalid. The texts together are at most
+    /// [`MAX_PREVIEW_TEXT_CHARS`].
     pub fn check(&self) -> Result<(), String> {
         within(
             "a preview `call_id`",
@@ -1284,6 +1297,24 @@ impl CallPreview {
             for s in &c.sample {
                 within("a folder sample entry", s, MAX_SAMPLE_ENTRY_CHARS)?;
             }
+        }
+        let mut text = self.summary.chars().count() + self.reason.chars().count();
+        for e in &self.effects {
+            text += serde_json::to_value(e.op)
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.chars().count()))
+                .unwrap_or(MAX_PREVIEW_TEXT_CHARS);
+            for path in [&e.path, &e.from, &e.to].into_iter().flatten() {
+                text += path.chars().count();
+            }
+        }
+        if let Some(c) = &self.contents {
+            text += c.sample.iter().map(|s| s.chars().count()).sum::<usize>();
+        }
+        if text > MAX_PREVIEW_TEXT_CHARS {
+            return Err(format!(
+                "the texts of a call preview have more than {MAX_PREVIEW_TEXT_CHARS} characters together"
+            ));
         }
         if self.command.is_some() != (self.risk == Risk::Run) {
             return Err("a call preview has `command` exactly when its risk is `run`".into());
