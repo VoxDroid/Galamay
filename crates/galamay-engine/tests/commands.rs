@@ -1446,10 +1446,7 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 async fn a_command_of_the_users_asks_and_runs_as_the_command_it_stands_for() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;
-    let (program, args) = native(
-        "cmd",
-        &["/c".to_owned(), "echo".to_owned(), "hello-{who}".to_owned()],
-    );
+    let (program, args) = native("cmd", &["/c".to_owned(), "echo hello-{who}".to_owned()]);
     let saved = SavedCommand {
         name: "hello".into(),
         description: "Greets someone".into(),
