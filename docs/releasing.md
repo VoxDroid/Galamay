@@ -35,6 +35,22 @@ the new version there.
    release has the unsigned Firefox file only, which Firefox loads just for
    testing (`about:debugging`).
 
+3. **Optional: releases in your name.** GitHub shows who published a
+   release, and that is `github-actions` unless the workflow has a token of
+   yours. Make a fine-grained one at
+   <https://github.com/settings/personal-access-tokens/new> for this
+   repository only, with the permission Contents: Read and write and no
+   other, then:
+
+   ```
+   pwsh scripts/release/publisher.ps1
+   ```
+
+   It asks for the token and gives it to GitHub as a secret that only a
+   version tag can use. The token expires on the day you chose; after that,
+   releases still work and show `github-actions` again until you run this
+   with a new one.
+
 ## Each release
 
 1. Say what is new in `CHANGELOG.md`, under Unreleased. The release page and

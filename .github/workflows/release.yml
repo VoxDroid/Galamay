@@ -228,6 +228,8 @@ jobs:
     if: ${{ !cancelled() && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Holds the maintainer's token, if there is one (scripts/release/publisher.ps1).
+    environment: publish
     permissions:
       contents: write
       id-token: write
@@ -264,10 +266,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
-          # What an earlier try of this run left behind.
-          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
-            gh release delete "$GITHUB_REF_NAME" --yes
+          draft() {
+            # What an earlier try left behind.
+            if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+              gh release delete "$GITHUB_REF_NAME" --yes
+            fi
+            gh release create "$GITHUB_REF_NAME" got/publish/* --verify-tag --draft --title "Galamay ${GITHUB_REF_NAME#v}" --notes-file got/notes/notes.md
+          }
+          # GitHub names the owner of the token as the one who released it.
+          own="$GH_TOKEN"
+          if [ -n "$RELEASE_TOKEN" ]; then export GH_TOKEN="$RELEASE_TOKEN"; fi
+          if ! draft; then
+            [ -n "$RELEASE_TOKEN" ] || exit 1
+            echo "::warning::RELEASE_TOKEN did not work (expired?), so github-actions publishes this release. Run scripts/release/publisher.ps1 with a new one."
+            export GH_TOKEN="$own"
+            draft
           fi
-          gh release create "$GITHUB_REF_NAME" got/publish/* --verify-tag --draft --title "Galamay ${GITHUB_REF_NAME#v}" --notes-file got/notes/notes.md
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
