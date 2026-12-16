@@ -1689,7 +1689,7 @@ describe('The Auto allow-list', () => {
     const { target } = render(ApprovalsScreen, { app });
     expect(byTestId(target, 'always-exact').textContent).toContain('Always allow this program with these arguments');
     expect(byTestId(target, 'always-any').textContent).toContain('Always allow this program with any arguments');
-    expect(byTestId(target, 'always-note').textContent).toContain('whatever arguments the AI gives it');
+    expect(byTestId(target, 'always-note').textContent).toContain('The rest still asks');
 
     const none = { ...approval('t1', [command]), offers: [{ exact: false, any: false }] };
     const second = await started(snapshot({ approvals: [none] }));
@@ -1739,7 +1739,7 @@ describe('The Auto allow-list', () => {
     program.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     click(byTestId(target, 'rule-scope-any'));
-    expect(byTestId(target, 'rule-any-warning').textContent).toContain('whatever arguments');
+    expect(byTestId(target, 'rule-any-warning').textContent).toContain('The rest still asks');
     click(byTestId(target, 'rule-add'));
     await settle();
     expect(backend.addCommandRule).toHaveBeenCalledWith({ program: 'Hostname', scope: 'any', args: [] });
