@@ -1569,6 +1569,22 @@ describe('Commands', () => {
     }
   });
 
+  it('names the terminal of a line, and shows typed text as text', async () => {
+    const base = run.command as CommandPreview;
+    const line = { ...run, command: { ...base, terminal: 'main' } };
+    const first = await started(snapshot({ approvals: [approval('t1', [line])] }));
+    const one = render(ApprovalsScreen, { app: first.app });
+    expect(byTestId(one.target, 'command-terminal').textContent).toContain('main');
+    const typed = { ...run, command: { ...base, args: [], line: 'first\nsecond', background: true, input: 'p3' } };
+    const second = await started(snapshot({ approvals: [approval('t1', [typed])] }));
+    const two = render(ApprovalsScreen, { app: second.app });
+    expect(byTestId(two.target, 'command-input').textContent).toContain('p3');
+    expect(byTestId(two.target, 'command-line').textContent).toContain('second');
+    expect(byTestId(two.target, 'command-preview').textContent).toContain('Text, 2 lines');
+    expect(two.target.querySelector('[data-testid="command-args"]')).toBeNull();
+    expect(byTestId(two.target, 'command-how').textContent).toContain('already runs');
+  });
+
   it('shows no risk row for a command the engine did not class', async () => {
     const { app } = await started(snapshot({ approvals: [approval('t1', [run])] }));
     const { target } = render(ApprovalsScreen, { app });

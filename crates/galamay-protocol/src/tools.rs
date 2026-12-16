@@ -550,9 +550,43 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("until", Text),
                 opt("at_limit", Text),
                 opt("limit_secs", Number),
+                opt("input", Boolean),
             ],
-            "Run one program in a folder marked commands, with no shell. See help.",
+            "Run one program in a folder marked commands, no shell; proc.write types into it. See help.",
         ),
+        command_tool(
+            "proc.shell",
+            Run,
+            true,
+            vec![
+                req("command", Text),
+                opt("cwd", Path),
+                opt("terminal", Text),
+                opt("shell", Text),
+                opt("fresh", Boolean),
+                opt("wait_secs", Number),
+                opt("at_limit", Text),
+            ],
+            "Run a shell line; folder and environment stay. See help.",
+        ),
+        {
+            let mut d = command_tool(
+                "proc.write",
+                Run,
+                true,
+                vec![
+                    req("id", Text),
+                    opt("text", Text),
+                    opt("enter", Boolean),
+                    opt("end", Boolean),
+                    opt("wait_secs", Number),
+                    opt("until", Text),
+                ],
+                "Type into a process started with input true. See help.",
+            );
+            d.shown_when = ShownWhen::Folded;
+            d
+        },
         command_tool(
             "proc.restart",
             Run,
@@ -574,7 +608,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("wait_secs", Number),
                 opt("until", Text),
             ],
-            "Output of one of your processes: new lines, tail, a range, or search.",
+            "Output of your process: new lines, tail, range or search.",
         ),
         command_tool(
             "proc.stop",
@@ -588,14 +622,14 @@ fn make_builtin() -> Vec<ToolDef> {
             Read,
             false,
             vec![],
-            "Your processes: state, run time, time since output.",
+            "Your processes and their state.",
         ),
         command_tool(
             "proc.ports",
             Control,
             false,
             vec![opt("stop", Number)],
-            "List the ports your processes use, or stop one. See help.",
+            "The ports your processes use, or stop one.",
         ),
         {
             let mut d = builtin(
@@ -746,6 +780,8 @@ mod tests {
                 "notes.read",
                 "notebook.read",
                 "proc.run",
+                "proc.shell",
+                "proc.write",
                 "proc.restart",
                 "proc.read",
                 "project.instructions",
@@ -767,6 +803,7 @@ mod tests {
             commands,
             [
                 "proc.run",
+                "proc.shell",
                 "proc.restart",
                 "proc.read",
                 "proc.stop",
@@ -833,7 +870,7 @@ mod tests {
                 || matches!(d.shown_when, ShownWhen::Extra(_));
             assert_eq!(
                 d.undoable,
-                d.shown_when != ShownWhen::CommandsOn && !never,
+                d.shown_when != ShownWhen::CommandsOn && d.name() != "proc.write" && !never,
                 "{}",
                 d.name()
             );

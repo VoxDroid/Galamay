@@ -11,8 +11,11 @@
 
   let { command, folder }: { command: CommandPreview; folder: string | null } = $props();
 
+  // Line breaks in typed text are kept, so the rest can be out of sight: the count says it is there.
+  const lines = $derived(command.line.split('\n').length);
   const secs = (n: number): string => durationText(n * 1000);
   const how = $derived.by(() => {
+    if (command.input !== undefined) return `The program ${command.input} already runs. It gets this text as if you typed it.`;
     if (command.background) {
       const limit = command.limit_secs !== undefined ? ` It is stopped after ${secs(command.limit_secs)} if it is still running.` : '';
       return `It runs in the background. Galamay waits ${secs(command.wait_secs)} before the AI hears from it.${limit}`;
@@ -23,29 +26,31 @@
 </script>
 
 <div class="command" data-testid="approval-command">
-  <p class="strong">Run a command.</p>
+  <p class="strong">{command.input !== undefined ? 'Type into a running command.' : command.terminal !== undefined ? `Run a line in the terminal ${command.terminal}.` : 'Run a command.'}</p>
   <p class="sm warn" data-testid="command-warning">Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.</p>
   <dl class="parts sm">
     <div>
       <dt class="muted">Program</dt>
       <dd><RawText value={command.program} testid="command-program" /></dd>
     </div>
+    {#if command.input === undefined}
+      <div>
+        <dt class="muted">{command.args.length === 0 ? 'Arguments' : plural(command.args.length, 'argument', 'arguments')}</dt>
+        <dd>
+          {#if command.args.length === 0}
+            <span class="muted">None.</span>
+          {:else}
+            <ol class="plain args">
+              {#each command.args as arg, i (i)}
+                <li><RawText value={arg} testid="command-arg" /></li>
+              {/each}
+            </ol>
+          {/if}
+        </dd>
+      </div>
+    {/if}
     <div>
-      <dt class="muted">{command.args.length === 0 ? 'Arguments' : plural(command.args.length, 'argument', 'arguments')}</dt>
-      <dd>
-        {#if command.args.length === 0}
-          <span class="muted">None.</span>
-        {:else}
-          <ol class="plain args">
-            {#each command.args as arg, i (i)}
-              <li><RawText value={arg} testid="command-arg" /></li>
-            {/each}
-          </ol>
-        {/if}
-      </dd>
-    </div>
-    <div>
-      <dt class="muted">Command line</dt>
+      <dt class="muted">{command.input !== undefined ? (lines > 1 ? `Text, ${lines} lines` : 'Text') : 'Command line'}</dt>
       <dd><RawText value={command.line} testid="command-line" /></dd>
     </div>
     {#if folder !== null}

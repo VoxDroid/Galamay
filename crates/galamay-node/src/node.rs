@@ -151,6 +151,9 @@ pub(crate) struct Preview {
 /// whose arguments passed the checks (flat objects), never for rejected ones.
 fn request_hash(r: &Request) -> String {
     let mut text = serde_json::to_string(&r.tool).unwrap_or_default();
+    if let Some(c) = &r.context {
+        text.push_str(&format!("\n{c:?}"));
+    }
     match &r.args {
         serde_json::Value::Object(m) => {
             let mut keys: Vec<&String> = m.keys().collect();
@@ -743,6 +746,28 @@ impl Node {
         Ok((o, start))
     }
 
+    /// Runs the node's part of one `proc.write` call: approval, the check
+    /// against its preview and the journal row. The engine then types the
+    /// text. The row stays `pending` until [`Node::external_ended`].
+    pub fn execute_input(
+        &self,
+        task: &str,
+        request: &Request,
+        approvals: &[Approval],
+    ) -> Result<(Outcome, Option<crate::types::ExternalStart>), NodeError> {
+        if request.tool != "proc.write" {
+            return Err(NodeError::Invalid(
+                "execute_input runs proc.write only".into(),
+            ));
+        }
+        let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
+        let start = self.lock()?.external_starts.pop();
+        let o = out
+            .pop()
+            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
+        Ok((o, start))
+    }
+
     /// Tells the node which extra tools the user switched on. A call of one
     /// that is off is blocked.
     pub fn set_extra_tools(
@@ -870,7 +895,7 @@ impl Node {
                 continue;
             }
             let by_engine_only = (r.tool.starts_with("proc.")
-                && !(engine_run && r.tool == "proc.run"))
+                && !(engine_run && matches!(r.tool.as_str(), "proc.run" | "proc.write")))
                 || r.tool.starts_with("todo.")
                 || r.tool == "project.instructions"
                 || r.tool.starts_with("skills.")

@@ -8,6 +8,8 @@ import type {
   UpdateView,
   WindowAction,
   AccessLevel,
+  ToolGroup,
+  CheckLine,
   ChatAccess,
   PendingPlan,
   SiteSize,
@@ -144,6 +146,7 @@ export interface Backend {
   /** Sets the control server; returns its status read again, with the endpoint while it runs. */
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
+  selfCheck(): Promise<CheckLine[]>;
   probeChat(tab: number): Promise<ProbeReport | null>;
   /** Sets the instruction files and skills settings; returns those in force. */
   setWorkstyleSettings(settings: WorkStyleSettings): Promise<WorkStyleSettings>;
@@ -170,6 +173,7 @@ export interface Backend {
   /** Sets the level of chats that have none of their own; a note comes back when it could not be kept. */
   setDefaultAccess(level: AccessLevel): Promise<string | null>;
   setChatAccess(chat: string, level: AccessLevel): Promise<string | null>;
+  setChatTools(chat: string, group: ToolGroup, on: boolean): Promise<string | null>;
   setPlanMode(chat: string, on: boolean): Promise<string | null>;
   /** Approves or rejects a plan; a rejection can carry a note for the AI. */
   answerPlan(chat: string, seq: number, approve: boolean, note: string | null): Promise<string | null>;
@@ -299,6 +303,7 @@ export const tauriBackend: Backend = {
   captureWindows: () => call('capture_windows'),
   chooseWindow: (task, callId, window) => call('choose_window', { task, call_id: callId, window }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
+  selfCheck: () => call('self_check'),
   probeChat: (tab) => call('probe_chat', { tab }),
   setWorkstyleSettings: (settings) => call('set_workstyle_settings', { settings }),
   skills: () => call('skills'),
@@ -313,6 +318,7 @@ export const tauriBackend: Backend = {
   siteSizes: () => call('site_sizes'),
   setDefaultAccess: (level) => call('set_default_access', { level }),
   setChatAccess: (chat, level) => call('set_chat_access', { chat, level }),
+  setChatTools: (chat, group, on) => call('set_chat_tools', { chat, group, on }),
   setPlanMode: (chat, on) => call('set_plan_mode', { chat, on }),
   answerPlan: (chat, seq, approve, note) => call('answer_plan', { chat, seq, approve, note }),
   setSiteResultChars: (site, chars) => call('set_site_result_chars', { site, chars }),

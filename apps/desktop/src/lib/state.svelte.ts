@@ -12,6 +12,8 @@ import { modeInfo } from './modes.ts';
 import { DEFAULT_LOOK, applyLook } from './look.ts';
 import type {
   AccessLevel,
+  ToolGroup,
+  CheckLine,
   ChatAccess,
   PendingPlan,
   SiteSize,
@@ -146,6 +148,8 @@ export class AppState {
   siteSizes = $state<SiteSize[]>([]);
   /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
   probes = $state<Record<number, ProbeReport>>({});
+  /** What the last self-check found; null until one ran. */
+  selfCheck = $state.raw<CheckLine[] | null>(null);
   /** The tool servers as set, and how each is doing; null until the screen first loads them. */
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
@@ -1310,6 +1314,13 @@ export class AppState {
     });
   }
 
+  /** Switches a group of tools on or off in one chat. */
+  setChatTools(chat: string, group: ToolGroup, on: boolean): Promise<Result> {
+    return this.guarded(`access:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.setChatTools(chat, group, on));
+    });
+  }
+
   /** Turns plan mode on or off in one chat. */
   setPlanMode(chat: string, on: boolean): Promise<Result> {
     return this.guarded(`access:${chat}`, async () => {
@@ -1405,6 +1416,13 @@ export class AppState {
       if (!this.control) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
       const { enabled, allow_send, allow_mode_switch } = this.control;
       this.control = await this.backend.setControlSettings({ enabled, allow_send, allow_mode_switch, ...change });
+    });
+  }
+
+  /** Tries what Galamay needs; the lines are kept in `selfCheck`. */
+  runSelfCheck(): Promise<Result> {
+    return this.guarded('self-check', async () => {
+      this.selfCheck = await this.backend.selfCheck();
     });
   }
 

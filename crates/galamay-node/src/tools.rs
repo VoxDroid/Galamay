@@ -42,6 +42,8 @@ pub const TOOLS: &[&str] = &[
     "todo.write",
     "todo.read",
     "proc.run",
+    "proc.shell",
+    "proc.write",
     "proc.restart",
     "proc.read",
     "proc.stop",
@@ -655,7 +657,18 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             "until",
             "at_limit",
             "limit_secs",
+            "input",
         ],
+        "proc.shell" => &[
+            "command",
+            "cwd",
+            "terminal",
+            "shell",
+            "fresh",
+            "wait_secs",
+            "at_limit",
+        ],
+        "proc.write" => &["id", "text", "enter", "end", "wait_secs", "until"],
         "proc.read" => &[
             "id",
             "tail",
@@ -954,9 +967,8 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             server: a.string("server")?.to_string(),
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
         },
-        "proc.read" | "proc.stop" | "proc.list" | "proc.restart" | "proc.ports" => {
-            ToolCall::Proc(proc_args(tool, &a)?)
-        }
+        "proc.read" | "proc.stop" | "proc.list" | "proc.restart" | "proc.ports" | "proc.shell"
+        | "proc.write" => ToolCall::Proc(proc_args(tool, &a)?),
         "todo.write" => ToolCall::Proc(ProcCall::TodoWrite {
             items: parse_todos(a.get("items"))?,
         }),
@@ -1115,7 +1127,42 @@ pub struct RunArgs {
     pub stop_at_limit: bool,
     /// When it is stopped at the latest, in seconds.
     pub limit_secs: Option<u64>,
+    /// Whether its standard input stays open.
+    pub input: bool,
 }
+
+/// Longest `command` of `proc.shell`, in characters.
+pub const SHELL_COMMAND_MAX: usize = 6_000;
+/// Longest `text` of `proc.write`, in characters.
+pub const INPUT_TEXT_MAX: usize = 4_000;
+/// Longest name of a terminal, in characters.
+pub const TERMINAL_NAME_MAX: usize = 32;
+
+/// The arguments of `proc.shell` (section 6, "Terminals").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellCall {
+    /// The line, or lines, to run.
+    pub command: String,
+    /// The folder, when given.
+    pub cwd: Option<String>,
+    /// The terminal's name.
+    pub terminal: String,
+    /// The shell, when given: one of [`SHELLS`].
+    pub shell: Option<String>,
+    /// Whether the terminal starts over.
+    pub fresh: bool,
+    /// The wait, in seconds, when given.
+    pub wait_secs: Option<u64>,
+    /// Whether the line is stopped when the wait ends.
+    pub stop_at_limit: bool,
+}
+
+/// The shells `proc.shell` runs on this system, the usual one first.
+pub const SHELLS: &[&str] = if cfg!(windows) {
+    &["powershell", "pwsh"]
+} else {
+    &["bash", "zsh", "sh"]
+};
 
 /// What `proc.read` returns (section 6, "Commands").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1167,6 +1214,24 @@ pub enum ProcCall {
     Restart {
         /// The process id.
         id: String,
+    },
+    /// `proc.shell`. The node never sees it: the engine turns it into the
+    /// `proc.run` of the shell.
+    Shell(ShellCall),
+    /// `proc.write`.
+    Write {
+        /// The process id.
+        id: String,
+        /// The text.
+        text: String,
+        /// Whether a line end follows it.
+        enter: bool,
+        /// Whether the input is closed after it.
+        end: bool,
+        /// How long to wait for output, in seconds, when given.
+        wait_secs: Option<u64>,
+        /// A text that ends the wait.
+        until: Option<String>,
     },
     /// `proc.list`.
     List,
@@ -1389,6 +1454,13 @@ fn run_args(a: &Args<'_>) -> Result<RunArgs, String> {
     let cwd = a.string("cwd")?.to_string();
     let background = a.opt_bool("background", false)?;
     let until = a.opt_text("until", 200)?;
+    let input = a.opt_bool("input", false)?;
+    if input && !background {
+        return Err(
+            "input is for a command started with background true: then proc.write types into it."
+                .into(),
+        );
+    }
     let (wait_secs, stop_at_limit, limit_secs) = if background {
         if a.get("at_limit").is_some_and(|v| !v.is_null()) {
             return Err("at_limit is for a command in the foreground; a command started with background true keeps running until it ends, is stopped, or reaches limit_secs.".into());
@@ -1422,6 +1494,93 @@ fn run_args(a: &Args<'_>) -> Result<RunArgs, String> {
         until,
         stop_at_limit,
         limit_secs,
+        input,
+    })
+}
+
+fn shell_call(a: &Args<'_>) -> Result<ShellCall, String> {
+    let command = a.text("command", SHELL_COMMAND_MAX)?;
+    if command.trim().is_empty() {
+        return Err("Argument `command` of proc.shell is empty.".into());
+    }
+    if command.contains('\0') {
+        return Err(
+            "Argument `command` of proc.shell holds a zero character, which no shell can receive."
+                .into(),
+        );
+    }
+    let terminal = a
+        .opt_text("terminal", TERMINAL_NAME_MAX)?
+        .unwrap_or_else(|| "main".into());
+    if terminal.is_empty()
+        || !terminal
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(
+            "Argument `terminal` of proc.shell may hold only letters, digits, _ and -.".into(),
+        );
+    }
+    let shell = a.opt_text("shell", 16)?;
+    if let Some(s) = &shell {
+        if !SHELLS.contains(&s.as_str()) {
+            return Err(format!(
+                "Argument `shell` of proc.shell must be one of {}. For another shell use proc.run.",
+                SHELLS.join(", ")
+            ));
+        }
+    }
+    let stop_at_limit = match a.opt_text("at_limit", 20)?.as_deref() {
+        None | Some("background") => false,
+        Some("stop") => true,
+        Some(_) => {
+            return Err(
+                "Argument `at_limit` of proc.shell must be \"background\" or \"stop\".".into(),
+            );
+        }
+    };
+    Ok(ShellCall {
+        command,
+        cwd: match a.get("cwd") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(a.string("cwd")?.to_string()),
+        },
+        terminal,
+        shell,
+        fresh: a.opt_bool("fresh", false)?,
+        wait_secs: a.maybe_uint("wait_secs", 1, WAIT_MAX)?,
+        stop_at_limit,
+    })
+}
+
+fn write_call(a: &Args<'_>) -> Result<ProcCall, String> {
+    let id = process_id(a)?;
+    let end = a.opt_bool("end", false)?;
+    let text = match a.get("text") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(a.string("text")?.to_string()),
+    };
+    if text.is_none() && !end {
+        return Err(
+            "proc.write needs `text` (what to type), or `end` true to close the input.".into(),
+        );
+    }
+    // Without text there is nothing to end with a line end.
+    let enter = a.opt_bool("enter", text.is_some())?;
+    let text = text.unwrap_or_default();
+    if text.chars().count() > INPUT_TEXT_MAX {
+        return Err(format!(
+            "Argument `text` of proc.write must have at most {} characters.",
+            crate::text::thousands(INPUT_TEXT_MAX as u64)
+        ));
+    }
+    Ok(ProcCall::Write {
+        id,
+        text,
+        enter,
+        end,
+        wait_secs: a.maybe_uint("wait_secs", 0, WAIT_MAX)?,
+        until: a.opt_text("until", 200)?,
     })
 }
 
@@ -1430,6 +1589,8 @@ fn proc_args(tool: &str, a: &Args<'_>) -> Result<ProcCall, String> {
         "proc.stop" => Ok(ProcCall::Stop { id: process_id(a)? }),
         "proc.restart" => Ok(ProcCall::Restart { id: process_id(a)? }),
         "proc.list" => Ok(ProcCall::List),
+        "proc.shell" => Ok(ProcCall::Shell(shell_call(a)?)),
+        "proc.write" => write_call(a),
         "proc.ports" => Ok(ProcCall::Ports {
             stop: a
                 .maybe_uint("stop", 1, 65_535)?

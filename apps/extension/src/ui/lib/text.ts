@@ -1,6 +1,6 @@
 /** Plain-language labels for the UI. Pure functions, easy to test and translate later. */
 import type { Found, LinkStatus } from '../../background/link.ts';
-import type { AdapterState, CallPreview, Card, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
+import type { AdapterState, CallPreview, Card, CardStatus, ChatLimits, EffectOp, Risk, TaskState, ToolGroup } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { NEEDS_YOU_WORDS } from '../../shared/activity.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
@@ -356,6 +356,8 @@ const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
   'fs.unzip': 'write',
   'fs.restore': 'write',
   'proc.restart': 'running',
+  'proc.shell': 'running',
+  'proc.write': 'running',
   'proc.ports': 'list',
   'git.status': 'list',
   'git.diff': 'read',
@@ -514,4 +516,27 @@ export function diffLines(text: string): Array<{ kind: 'add' | 'del' | 'ctx'; li
     kind: line.startsWith('+') && !line.startsWith('+++') ? 'add' : line.startsWith('-') && !line.startsWith('---') ? 'del' : 'ctx',
     line,
   }));
+}
+
+const GROUP_NAMES: Record<ToolGroup, string> = {
+  commands: 'Commands',
+  git: 'Git',
+  web: 'Web',
+  servers: 'Tool servers',
+  computer: 'This computer',
+  databases: 'Databases',
+};
+
+/** What the user lets a chat do, in the words the Galamay app uses. */
+export function limitsWords(l: ChatLimits): { name: string; line: string; off: string | null } {
+  const off = l.off.length === 0 ? null : `Tools off in this chat: ${l.off.map((g) => GROUP_NAMES[g]).join(', ')}.`;
+  if (l.plan) return { name: 'Plan mode', line: 'Only tools that read run until you approve a plan in the Galamay app.', off };
+  switch (l.access) {
+    case 'read_only':
+      return { name: 'Read only', line: 'Only tools that change nothing run. You change this in the Galamay app.', off };
+    case 'read_write':
+      return { name: 'Read and write', line: 'Files can be changed. No commands and no tool servers. You change this in the Galamay app.', off };
+    case 'full':
+      return { name: 'Full access', line: 'Everything your folders, commands and approval mode allow. You change this in the Galamay app.', off };
+  }
 }

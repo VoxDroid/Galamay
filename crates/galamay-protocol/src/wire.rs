@@ -280,6 +280,10 @@ pub const MAX_COMMAND_LINE_CHARS: usize = 8_191;
 /// Longest `command.class_why` of a call preview, in characters.
 pub const MAX_COMMAND_CLASS_WHY_CHARS: usize = 100;
 
+/// Longest `command.input` (a process id) and `command.terminal` (the name
+/// of a terminal) of a call preview, in characters.
+pub const MAX_COMMAND_NAME_CHARS: usize = 32;
+
 /// Longest server name (section 6, "Connected servers").
 pub const MAX_SERVER_NAME_CHARS: usize = 24;
 /// Longest server tool name in an `external` preview.
@@ -498,6 +502,14 @@ pub struct CommandPreview {
     /// What made it that class, in a few plain words; only with `class`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_why: Option<String>,
+    /// For `proc.write`: the id of the running process the text goes to.
+    /// `program` is then that process's program and `line` the text, with
+    /// its line breaks kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// For `proc.shell`: the name of the terminal the line runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 /// The call an `external` call preview makes (section 3, `CallPreview`,
@@ -1517,6 +1529,25 @@ impl CallPreview {
                     "the arguments of a command have more than {MAX_COMMAND_LINE_CHARS} characters together"
                 ));
             }
+            for name in [&c.input, &c.terminal].into_iter().flatten() {
+                within(
+                    "a command `input` or `terminal`",
+                    name,
+                    MAX_COMMAND_NAME_CHARS,
+                )?;
+                if !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(
+                        "a command `input` or `terminal` holds only letters, digits, _ and -"
+                            .into(),
+                    );
+                }
+            }
+            if c.input.is_some() && c.terminal.is_some() {
+                return Err("a command never has both `input` and `terminal`".into());
+            }
             if c.class_why.is_some() && c.class.is_none() {
                 return Err("a command has `class_why` only together with `class`".into());
             }
@@ -1643,6 +1674,20 @@ impl SiteMode {
             Self::Task => "task",
         }
     }
+}
+
+/// What the user lets a chat do (section 7, "Access level per chat", "Plan
+/// mode" and "Tools per chat"): shown in the side panel, changed only in the
+/// desktop app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatLimits {
+    /// The chat's level when plan mode is off.
+    pub access: crate::access::AccessLevel,
+    /// Whether plan mode is on: then only tools that read run.
+    pub plan: bool,
+    /// The groups of tools that are off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<crate::access::ToolGroup>,
 }
 
 /// Most characters of `page_mode_result.error`.
@@ -2228,6 +2273,11 @@ pub enum EngineMessage {
         /// `[galamay notes]`. Absent: none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notes: Option<String>,
+        /// What the user lets the tab's chat do now, for the side panel to
+        /// show (section 7, "Access level per chat"). Absent from a Galamay
+        /// that does not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<ChatLimits>,
     },
     /// Type this into the composer and send it. Answer: `delivery`. The
     /// extension types each `(task, seq)` at most once, even across

@@ -12,6 +12,37 @@ pub struct Request {
     /// The arguments. Missing (`null`) means `{}`.
     #[serde(default)]
     pub args: serde_json::Value,
+    /// What the engine knows of the call that the AI cannot say itself: set
+    /// by the engine only, never read from a reply.
+    #[serde(skip)]
+    pub context: Option<CallContext>,
+}
+
+/// What the engine adds to a `proc.shell` or `proc.write` call before the
+/// node plans it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallContext {
+    /// The `proc.run` is a line of a terminal (section 6, "Terminals").
+    Terminal {
+        /// The terminal's name.
+        name: String,
+        /// Earlier lines left a changed environment, so what a word of the
+        /// line runs may not be what it usually is.
+        carried: bool,
+    },
+    /// The process a `proc.write` types into.
+    Input {
+        /// Which start of the process it is: a restarted process is not the
+        /// one the user was shown.
+        instance: u64,
+        /// Its program, resolved.
+        program: std::path::PathBuf,
+        /// Its working folder.
+        cwd: std::path::PathBuf,
+        /// What was typed before and not ended with Enter: the program reads
+        /// it as the start of the same line.
+        pending: String,
+    },
 }
 
 impl Request {
@@ -21,6 +52,7 @@ impl Request {
             id: id.into(),
             tool: tool.into(),
             args,
+            context: None,
         }
     }
 }
@@ -805,6 +837,8 @@ pub struct RunStart {
     pub stop_at_limit: bool,
     /// When it is stopped at the latest, in seconds after it started.
     pub limit_secs: Option<u64>,
+    /// Whether its standard input stays open for `proc.write`.
+    pub input: bool,
     /// Who let it run.
     pub allowed_by: AllowedBy,
 }

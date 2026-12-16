@@ -71,14 +71,14 @@ pub use seen::{
 pub use tools::{
     CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLAN_TEXT_MAX, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS,
     PREVIEW_TEXT_CHARS, PROC_READ_LINES_MAX, ProcCall, READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS,
-    RESULT_BODY_MIN_CHARS, ReadForm, TOOLS, WAIT_MAX, WRITE_MAX, WatchCall, parse_proc_call,
-    parse_watch_call, reads_only, result_body_limit, with_result_limit,
+    RESULT_BODY_MIN_CHARS, ReadForm, SHELLS, ShellCall, TOOLS, WAIT_MAX, WRITE_MAX, WatchCall,
+    parse_proc_call, parse_watch_call, reads_only, result_body_limit, with_result_limit,
 };
 pub use types::{
-    Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, ExternalStart, ExternalTool,
-    FolderContents, JournalEntry, Kind, OpenRun, OutFile, Outcome, Planned, RecoveredStep,
-    RecoveryReport, Remember, RemovalChange, Request, RunEnd, RunFacts, RunStart, Scope,
-    ScopeRemoval, Status, StepStatus, TaskInfo, UndoFailure, UndoReport, Verdict,
+    Access, AccessAfter, AllowedBy, Approval, CallContext, Checkpoint, Effect, ExternalStart,
+    ExternalTool, FolderContents, JournalEntry, Kind, OpenRun, OutFile, Outcome, Planned,
+    RecoveredStep, RecoveryReport, Remember, RemovalChange, Request, RunEnd, RunFacts, RunStart,
+    Scope, ScopeRemoval, Status, StepStatus, TaskInfo, UndoFailure, UndoReport, Verdict,
 };
 
 /// Prefix of the temporary names Galamay creates next to user files while it

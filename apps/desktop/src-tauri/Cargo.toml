@@ -30,6 +30,7 @@ tauri-plugin-dialog = "2.7"
 tokio = { version = "1.54.1", features = ["sync", "time", "rt", "macros"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
+futures-util = "0.3.34"
 thiserror = "2.0.21"
 tauri-plugin-updater = "2.14.1"
 
@@ -50,4 +51,3 @@ getrandom = "0.4.4"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["sync", "time", "rt", "rt-multi-thread", "macros", "net"] }
 tokio-tungstenite = "0.30.0"
-futures-util = "0.3.34"

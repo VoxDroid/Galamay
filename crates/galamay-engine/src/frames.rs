@@ -49,8 +49,9 @@ const MAX_CONTENT_BYTES: usize = 128
 
 /// Most bytes of a preview's `command` outside its texts: the field names,
 /// `background`, two numbers of up to 20 digits, `at_limit`, `class` and
-/// the field name of `class_why`, the braces.
-const COMMAND_FIXED_BYTES: usize = 204;
+/// the field names of `class_why` and of `input` or `terminal` (never both),
+/// the braces.
+const COMMAND_FIXED_BYTES: usize = 220;
 
 /// Most bytes of a preview's `command` (section 3): the fixed part, the
 /// quotes and comma of each argument, and the program, line, arguments and
@@ -60,7 +61,9 @@ const MAX_COMMAND_BYTES: usize = COMMAND_FIXED_BYTES
     + BYTES_PER_CHAR
         * (galamay_protocol::wire::MAX_COMMAND_PROGRAM_CHARS
             + 2 * galamay_protocol::wire::MAX_COMMAND_LINE_CHARS
-            + galamay_protocol::wire::MAX_COMMAND_CLASS_WHY_CHARS);
+            + galamay_protocol::wire::MAX_COMMAND_CLASS_WHY_CHARS)
+    // Letters, digits, `_` and `-` only: one byte each.
+    + galamay_protocol::wire::MAX_COMMAND_NAME_CHARS;
 
 /// The larger of `content` and `command`; a preview never has both.
 const MAX_DETAIL_BYTES: usize = if MAX_CONTENT_BYTES > MAX_COMMAND_BYTES {
@@ -96,8 +99,8 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_RAW_CHARS
             + galamay_protocol::wire::MAX_PROGRESS_MESSAGE_CHARS);
 const _: () = assert!(MAX_CARD_BYTES == 88_280);
-const _: () = assert!(MAX_COMMAND_BYTES == 105_540);
-const _: () = assert!(MAX_PREVIEW_BYTES == 209_252);
+const _: () = assert!(MAX_COMMAND_BYTES == 105_588);
+const _: () = assert!(MAX_PREVIEW_BYTES == 209_300);
 
 // The engine's limits are the receiver's (section 3, "Limits are strict on
 // receipt"), so nothing it sends can be refused for its size.
@@ -549,6 +552,7 @@ mod tests {
                 tab: i64::MIN,
                 text: String::new(),
                 notes: Some(String::new()),
+                limits: None,
             },
             M::Error {
                 re: Some(re()),
@@ -673,6 +677,8 @@ mod tests {
                 limit_secs: Some(u64::MAX),
                 class: Some(w::CommandClass::Dangerous),
                 class_why: Some(rep(c, w::MAX_COMMAND_CLASS_WHY_CHARS)),
+                input: None,
+                terminal: Some("t".repeat(w::MAX_COMMAND_NAME_CHARS)),
             }),
             ..worst_plan(i, c)
         }
@@ -947,6 +953,11 @@ mod tests {
                 tab: 1,
                 text: rep(c, MAX_INSTRUCTIONS_CHARS),
                 notes: Some(rep(c, galamay_protocol::wire::MAX_NOTES_CHARS)),
+                limits: Some(galamay_protocol::wire::ChatLimits {
+                    access: galamay_protocol::access::AccessLevel::ReadWrite,
+                    plan: false,
+                    off: galamay_protocol::access::ToolGroup::ALL.to_vec(),
+                }),
             });
             assert!(instructions.len() <= MAX_FRAME_BYTES);
         }

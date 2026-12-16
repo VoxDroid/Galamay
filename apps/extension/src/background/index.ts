@@ -500,6 +500,7 @@ function snapshot(): Snapshot {
       inUse: t.live && t.inUse === true,
       // Only the processes of the chat the tab shows now.
       processes: t.live && t.processes !== undefined && t.processes.chat === t.chat ? { list: t.processes.list, at: t.processes.at } : null,
+      limits: t.live && confirmed() !== null && t.limits !== undefined && t.limits.chat === t.chat ? { access: t.limits.access, plan: t.limits.plan, off: t.limits.off } : null,
     })),
     tasks: panelTasks(state.tasks),
     lastError,
@@ -769,8 +770,11 @@ function onEngine(m: EngineMessage): void {
       // The user's folder notes ride behind the block; the page puts them in once, with a chat's first block.
       const block = m.notes === undefined ? m.text : joinNotes(m.text, m.notes);
       t.instructions = block;
+      if (m.limits === undefined) delete t.limits;
+      else t.limits = { chat: t.chat, ...m.limits };
       toTab(m.tab, { k: 'instructions', text: block });
       save();
+      changed();
       return;
     }
     case 'send_text':

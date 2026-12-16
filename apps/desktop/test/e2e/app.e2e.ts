@@ -169,6 +169,12 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '09-folders-granted');
     await tab(b, 'status');
     await untilText(b, 'status-headline', 'All clear');
+    // Set up and nothing asked yet: the app tries by itself what it needs.
+    await byTestId(b, 'self-check-lines');
+    for (const [line, state] of [['storage', 'ok'], ['folders', 'ok'], ['page', 'todo']] as const) {
+      expect(await (await byTestId(b, `self-check-${line}`)).getAttribute('data-state')).toBe(state);
+    }
+    expect(existsSync(path.join(dirs.data, 'self-check.tmp'))).toBe(false);
     await shots(b, '10-status-ready');
   });
 
@@ -1869,6 +1875,22 @@ describe('Chats on several sites, the paired browser and the task list', () => {
       break;
     }
     await shots(b, '43-status-two-chats');
+  });
+
+  it('switches a group of tools off in one chat only, and a call of it is refused there', async () => {
+    const row = b.$('//*[@data-testid="chat-access-row"][contains(., "Grok")]');
+    await row.$('[data-testid="chat-tools-line"]').click();
+    const box = row.$('[data-testid="chat-tools-git"]');
+    expect(await box.isSelected()).toBe(true);
+    await box.click();
+    await until('Git off', async () => (await row.$('[data-testid="chat-tools-line"]').getText()) === 'Tools off: Git');
+    const other = b.$('//*[@data-testid="chat-access-row"][contains(., "Gemini")]');
+    expect(await other.$('[data-testid="chat-tools-line"]').getText()).toBe('Tools: all on');
+    await row.scrollIntoView({ block: 'start' });
+    await shots(b, '43b-chat-tools');
+    await box.click();
+    await until('Git on', async () => (await row.$('[data-testid="chat-tools-line"]').getText()) === 'Tools: all on');
+    await row.$('[data-testid="chat-tools-line"]').click();
   });
 
   it('names the site and the chat of each request on Approvals', async () => {

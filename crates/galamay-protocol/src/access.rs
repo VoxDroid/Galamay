@@ -75,8 +75,9 @@ impl AccessLevel {
 /// - `ReadWrite`: changes files inside the granted folders (`git.commit`
 ///   and `notes.write` too), or stops a process Galamay started, which can
 ///   start nothing.
-/// - `Full`: runs a program (`proc.run`, and `proc.restart`, which starts
-///   the same program again), or can run code through a connected server.
+/// - `Full`: runs a program (`proc.run`, `proc.shell`, and `proc.restart`,
+///   which starts the same program again), types into one (`proc.write`), or
+///   can run code through a connected server.
 ///
 /// A tool of a connected server (`mcp.<server>.<tool>`) is `Full` whatever
 /// the server says about it, and so is a name that is no tool.
@@ -114,6 +115,8 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("proc.list", AccessLevel::ReadOnly),
     ("proc.restart", AccessLevel::Full),
     ("proc.ports", AccessLevel::ReadOnly),
+    ("proc.write", AccessLevel::Full),
+    ("proc.shell", AccessLevel::Full),
     ("galamay.help", AccessLevel::ReadOnly),
     ("tools.list", AccessLevel::ReadOnly),
     ("plan.enter", AccessLevel::ReadOnly),
@@ -137,6 +140,115 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("clipboard.write", AccessLevel::Full),
     ("screen.capture", AccessLevel::Full),
 ];
+
+/// A group of tools the user can switch off in one chat (section 7, "Tools
+/// per chat"). The tools for files in granted folders, the task list, help
+/// and plans belong to no group: the access level limits those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolGroup {
+    /// `proc.*`.
+    Commands,
+    /// `git.*`.
+    Git,
+    /// `web.fetch` and `http.request`.
+    Web,
+    /// The tools of connected servers, and `tools.list`.
+    Servers,
+    /// `sys.info`, the clipboard and the screen.
+    Computer,
+    /// `sqlite.*`.
+    Databases,
+}
+
+impl ToolGroup {
+    /// Every group, in the order the app lists them.
+    pub const ALL: [ToolGroup; 6] = [
+        ToolGroup::Commands,
+        ToolGroup::Git,
+        ToolGroup::Web,
+        ToolGroup::Servers,
+        ToolGroup::Computer,
+        ToolGroup::Databases,
+    ];
+
+    /// The group's name in a sentence for the AI.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Commands => "commands",
+            Self::Git => "Git",
+            Self::Web => "the web",
+            Self::Servers => "connected servers",
+            Self::Computer => "this computer (system information, clipboard, screen)",
+            Self::Databases => "databases",
+        }
+    }
+
+    /// The group `tool` belongs to, if any.
+    pub fn of(tool: &str) -> Option<ToolGroup> {
+        if tool.starts_with(SERVER_TOOL_PREFIX) {
+            return Some(Self::Servers);
+        }
+        match tool.split('.').next().unwrap_or_default() {
+            "proc" => Some(Self::Commands),
+            "git" => Some(Self::Git),
+            "web" | "http" => Some(Self::Web),
+            "tools" => Some(Self::Servers),
+            "sys" | "clipboard" | "screen" => Some(Self::Computer),
+            "sqlite" => Some(Self::Databases),
+            _ => None,
+        }
+    }
+}
+
+/// The groups switched off in a chat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroupsOff(u8);
+
+impl GroupsOff {
+    /// Switches `group` on or off.
+    pub fn set(&mut self, group: ToolGroup, on: bool) {
+        let bit = 1 << group as u8;
+        if on {
+            self.0 &= !bit;
+        } else {
+            self.0 |= bit;
+        }
+    }
+
+    /// Whether `group` is off.
+    pub fn has(self, group: ToolGroup) -> bool {
+        self.0 & (1 << group as u8) != 0
+    }
+
+    /// Whether every group is on.
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The groups that are off, in the app's order.
+    pub fn list(self) -> Vec<ToolGroup> {
+        ToolGroup::ALL
+            .into_iter()
+            .filter(|g| self.has(*g))
+            .collect()
+    }
+
+    /// Whether `tool` is in a group that is off.
+    pub fn covers(self, tool: &str) -> bool {
+        ToolGroup::of(tool).is_some_and(|g| self.has(g))
+    }
+}
+
+/// What the AI is told when a call is refused because its group of tools is
+/// off in the chat.
+pub fn group_refusal(tool: &str, group: ToolGroup) -> String {
+    format!(
+        "Not run: the user switched off the tools for {} in this chat, and `{tool}` is one of them. \
+         Only the user can switch them on again, in the Galamay app. Tell them what you need and why, or do it another way.",
+        group.words()
+    )
+}
 
 /// The lowest level at which `tool` may run. A tool of a connected server
 /// and any name this table does not know need `Full`.
@@ -290,6 +402,35 @@ mod tests {
         assert!(!allows(AccessLevel::ReadOnly, "fs.write", &none));
         assert!(allows(AccessLevel::ReadOnly, "fs.read", &none));
         assert!(allows(AccessLevel::Full, "proc.run", &none));
+    }
+
+    #[test]
+    fn every_tool_that_can_be_switched_off_is_in_its_group() {
+        let mut seen = GroupsOff::default();
+        for def in builtin_tools() {
+            match ToolGroup::of(def.name()) {
+                Some(g) => seen.set(g, false),
+                None => {
+                    let first = def.name().split('.').next().unwrap();
+                    assert!(
+                        [
+                            "fs", "todo", "notes", "galamay", "plan", "project", "skills",
+                            "notebook"
+                        ]
+                        .contains(&first),
+                        "say in ToolGroup::of whether `{}` can be switched off",
+                        def.name()
+                    );
+                }
+            }
+        }
+        assert_eq!(seen.list(), ToolGroup::ALL, "a group without a tool");
+        let mut off = GroupsOff::default();
+        off.set(ToolGroup::Servers, false);
+        assert!(off.covers("mcp.blender.run") && off.covers("tools.list"));
+        assert!(!off.covers("proc.run") && !off.covers("fs.read"));
+        off.set(ToolGroup::Servers, true);
+        assert!(off.is_empty());
     }
 
     #[test]

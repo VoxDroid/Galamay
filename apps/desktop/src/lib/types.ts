@@ -377,7 +377,7 @@ export interface ContentPreview {
   complete: boolean;
 }
 
-/** The command a `proc.run` call runs (protocol section 3). */
+/** The command a call runs, or the text it types into one (protocol section 3). */
 export interface CommandPreview {
   program: string;
   args: string[];
@@ -393,6 +393,10 @@ export interface CommandPreview {
   class?: CommandClass;
   /** What made it that class, in a few plain words. */
   class_why?: string;
+  /** For `proc.write`: the running process the text in `line` goes to. */
+  input?: string;
+  /** For `proc.shell`: the terminal the line runs in. */
+  terminal?: string;
 }
 
 /** How risky a command is (galamay-protocol CommandClass). */
@@ -447,6 +451,8 @@ export interface ProcessInfo {
   restarts?: number;
   /** Whether it can be restarted: it runs, or ran, in the background. */
   can_restart?: boolean;
+  /** Whether its input is open, so the AI can type into it. */
+  takes_input?: boolean;
   detached: boolean;
   earlier: boolean;
 }
@@ -541,6 +547,16 @@ export interface StatusView {
 /** What tools may run in a chat (protocol section 7, "Access level per chat"). */
 export type AccessLevel = 'read_only' | 'read_write' | 'full';
 
+/** One line of the self-check (src-tauri/src/selfcheck.rs). */
+export interface CheckLine {
+  check: 'storage' | 'extension' | 'folders' | 'page';
+  state: 'ok' | 'todo' | 'problem';
+  detail: string;
+}
+
+/** A group of tools that can be off in a chat (galamay-protocol ToolGroup). */
+export type ToolGroup = 'commands' | 'git' | 'web' | 'servers' | 'computer' | 'databases';
+
 /** One chat with a tab, or with a level or plan switch of its own. */
 export interface ChatAccess {
   chat: ChatLabel;
@@ -550,6 +566,8 @@ export interface ChatAccess {
   own: boolean;
   /** Plan mode is on: only tools that read run. */
   plan: boolean;
+  /** The groups of tools that are off in this chat. */
+  off?: ToolGroup[];
   /** A chat tab shows this chat now. */
   open: boolean;
 }

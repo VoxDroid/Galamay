@@ -2,7 +2,7 @@
 // section 7, "Access level per chat" and "Plan mode"). The levels come from
 // the engine; only the words are here.
 
-import type { AccessLevel } from './types.ts';
+import type { AccessLevel, ToolGroup } from './types.ts';
 
 export interface LevelWords {
   value: AccessLevel;
@@ -20,6 +20,28 @@ export const ACCESS_LEVELS: readonly LevelWords[] = [
   },
   { value: 'full', label: 'Full', detail: 'Everything your folders, commands and approval mode allow.' },
 ];
+
+export interface GroupWords {
+  value: ToolGroup;
+  label: string;
+  detail: string;
+}
+
+/** The groups of tools that can be off in a chat, in the engine's order. */
+export const TOOL_GROUPS: readonly GroupWords[] = [
+  { value: 'commands', label: 'Commands', detail: 'Programs, terminals and what they print' },
+  { value: 'git', label: 'Git', detail: 'Status, changes, history and commits' },
+  { value: 'web', label: 'Web', detail: 'Fetching pages and web requests' },
+  { value: 'servers', label: 'Tool servers', detail: 'Every tool of the servers you connected' },
+  { value: 'computer', label: 'This computer', detail: 'System information, clipboard and screen' },
+  { value: 'databases', label: 'Databases', detail: 'Reading SQLite files' },
+];
+
+/** How many groups are off, in words: the closed picker's line. */
+export function toolsLine(off: readonly ToolGroup[]): string {
+  const names = TOOL_GROUPS.filter((g) => off.includes(g.value)).map((g) => g.label);
+  return names.length === 0 ? 'Tools: all on' : `Tools off: ${names.join(', ')}`;
+}
 
 /** The name of a level. */
 export function accessLabel(level: AccessLevel): string {
@@ -41,5 +63,6 @@ export const ACCESS_WORDS = {
     'What the AI may do in each chat. Plan mode lets only tools that read run, until you approve a plan the AI sends.',
   planLabel: 'Plan mode',
   planOn: 'Only tools that read run. The AI sends a plan and waits for you.',
+  toolsHelp: 'What you switch off here the AI cannot use in this chat. A tool that is on still follows the access level, the approval mode and your settings.',
   plansHeading: 'Plans waiting for you',
 } as const;

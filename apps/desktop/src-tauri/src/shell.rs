@@ -272,6 +272,8 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
                 event,
                 galamay_engine::EngineEvent::ApprovalPending { .. }
                     | galamay_engine::EngineEvent::ApprovalClosed { .. }
+                    | galamay_engine::EngineEvent::PlanSubmitted { .. }
+                    | galamay_engine::EngineEvent::PlanClosed { .. }
             )
         );
         let mode_changed = if let UiEvent::Engine {
@@ -319,11 +321,7 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
             show_main(&app);
         }
         if approvals_changed || mode_changed || running || processes_changed {
-            let waiting: usize = core
-                .approvals()
-                .await
-                .map(|a| a.iter().map(|p| p.calls.len()).sum())
-                .unwrap_or(0);
+            let waiting = core.waiting().await;
             let procs = core.running_processes().await;
             if let Some(tray) = app.tray_by_id(TRAY) {
                 let _ = tray.set_tooltip(Some(notify::tray_tip(
@@ -350,11 +348,7 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
             }
         }
         if approvals_changed {
-            let waiting: usize = core
-                .approvals()
-                .await
-                .map(|a| a.iter().map(|p| p.calls.len()).sum())
-                .unwrap_or(0);
+            let waiting = core.waiting().await;
             let hidden = app
                 .get_webview_window(MAIN)
                 .is_some_and(|w| !w.is_visible().unwrap_or(true));
@@ -502,9 +496,11 @@ pub fn run() {
             commands::site_sizes,
             commands::set_default_access,
             commands::set_chat_access,
+            commands::set_chat_tools,
             commands::set_plan_mode,
             commands::answer_plan,
             commands::set_site_result_chars,
+            commands::self_check,
             commands::probe_chat,
             crate::sites::sites_overview,
             crate::sites::open_site,

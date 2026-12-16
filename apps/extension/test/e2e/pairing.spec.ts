@@ -1,6 +1,9 @@
 import type { BrowserContext, Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { FakeEngine } from './fake-engine.ts';
 import { test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, userSends, MOCK_URL } from './fixtures.ts';
+
+const { version: VERSION } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
 test.describe('pairing', () => {
   test('right code: paired by CPace, only the link key stored, session opened with the extension origin', async ({ context, extensionId, engine, serviceWorker }) => {
@@ -27,7 +30,7 @@ test.describe('pairing', () => {
     const hello = await engine.waitFor('hello');
     // Nothing about the browser until the engine has proven that it holds the key (`client_info`, below).
     expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
-    expect(hello.ext_version).toBe('0.1.0');
+    expect(hello.ext_version).toBe(VERSION);
     await engine.waitSession();
     // The browser's details come once the session is open, before anything else the extension sends in it.
     const info = await engine.waitFor('client_info');

@@ -6,11 +6,27 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Terminals: the AI can run a line in a shell (`proc.shell`), and the folder
+  and the environment variables it leaves stay for the next line. Every line
+  asks as any command does.
+- The AI can type into a command that runs (`proc.write`), when it was started
+  with its input open. The approval shows the whole text.
+- Tools per chat: commands, Git, the web, tool servers, this computer and
+  databases can each be switched off in one chat, on Home under Chats.
+- A self-check on Home: Galamay tries its data folder, the link with the
+  browser, your folders and the open chat pages, and says what to do about
+  each. It runs by itself once the setup is finished.
+- The side panel shows the chat's access level, plan mode and the tools that
+  are off.
+
 ### Changed
 
 - The app and the extension say more plainly what Galamay is for, with more
   examples of what to ask, also for Blender, Roblox Studio and a web browser,
   and how a coding agent passes work to a chat.
+- The tray and the notification count plans that wait for an answer too.
 
 ## [0.2.0] - 2026-12-16
 

@@ -53,6 +53,7 @@ import {
   COMMAND_ARGS_CHARS,
   COMMAND_ARGS_MAX,
   COMMAND_LINE_CHARS,
+  COMMAND_NAME_CHARS,
   COMMAND_PROGRAM_CHARS,
   PROCESSES_MAX,
   PROCESS_COMMAND_CHARS,
@@ -94,6 +95,9 @@ import {
   type CardDetail,
   type CallPreview,
   type CommandPreview,
+  type ChatLimits,
+  ACCESS_LEVELS,
+  TOOL_GROUPS,
   type Attachment,
   type ExternalPreview,
   type ProcessEntry,
@@ -374,6 +378,17 @@ function attachments(o: Obj, p: string): Attachment[] {
   return list;
 }
 
+/** What the chat may do. A group this version does not know is left out: it is only shown. */
+function limits(v: unknown, path: string): ChatLimits {
+  const o = obj(v, path);
+  const off = has(o, 'off') ? arr(o, 'off', path, 0, 64) : [];
+  return {
+    access: oneOf(o, 'access', path, ACCESS_LEVELS),
+    plan: bool(o, 'plan', path),
+    off: TOOL_GROUPS.filter((g) => off.includes(g)),
+  };
+}
+
 function command(v: unknown, path: string): CommandPreview {
   const o = obj(v, path);
   let together = 0;
@@ -392,6 +407,13 @@ function command(v: unknown, path: string): CommandPreview {
     at_limit: oneOf(o, 'at_limit', path, AT_LIMIT),
   };
   if (has(o, 'limit_secs')) c.limit_secs = int(o, 'limit_secs', path, 0);
+  for (const k of ['input', 'terminal'] as const) {
+    if (!has(o, k)) continue;
+    const name = chars(o, k, path, 1, COMMAND_NAME_CHARS);
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) fail(`${path}.${k}`, 'must hold only letters, digits, _ and -');
+    c[k] = name;
+  }
+  if (c.input !== undefined && c.terminal !== undefined) fail(path, 'must not have both input and terminal');
   return c;
 }
 
@@ -527,6 +549,7 @@ function buildEngine(o: Obj): EngineMessage {
         tab: tab(o, p),
         text: chars(o, 'text', p, 1, INSTRUCTIONS_CHARS),
         ...(has(o, 'notes') ? { notes: notesText(o, p) } : {}),
+        ...(has(o, 'limits') ? { limits: limits(o['limits'], `${p}.limits`) } : {}),
       };
     case 'send_text':
       return {

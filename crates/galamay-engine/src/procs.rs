@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use crate::core::JobMsg;
 use crate::events::EngineEvent;
 use crate::shared::Shared;
+use crate::terminal::{ShellStart, Vars};
 
 /// The file the process settings are kept in, in the data folder.
 pub const PROCESS_SETTINGS_FILE: &str = "process-settings.json";
@@ -225,6 +226,9 @@ pub struct ProcessInfo {
     /// moved there, and Galamay has what it needs to start it again.
     #[serde(default)]
     pub can_restart: bool,
+    /// Whether its standard input is open, so `proc.write` can type into it.
+    #[serde(default)]
+    pub takes_input: bool,
 }
 
 /// Lines of a process's output, for the desktop app.
@@ -730,6 +734,22 @@ enum Control {
     Kill,
 }
 
+/// Text for the standard input of a process, and whether the input closes
+/// after it. The answer says whether the program took it.
+#[derive(Debug)]
+struct Typed {
+    bytes: Vec<u8>,
+    end: bool,
+    taken: std::sync::mpsc::Sender<std::io::Result<()>>,
+}
+
+/// How long `proc.write` waits for the program to take the text.
+const TAKE_WAIT: Duration = Duration::from_secs(5);
+/// Default wait of `proc.write` for output, in seconds.
+const TYPED_WAIT: u64 = 5;
+/// Output that stops for this long has answered the text typed.
+const TYPED_QUIET: Duration = Duration::from_millis(400);
+
 #[derive(Debug)]
 struct Proc {
     n: u64,
@@ -774,6 +794,14 @@ struct Proc {
     news_end: bool,
     control: Option<tokio::sync::mpsc::UnboundedSender<Control>>,
     streams_open: u32,
+    /// Whether it was started with its input open, for a restart.
+    input: bool,
+    /// Its standard input, while it is open.
+    stdin: Option<tokio::sync::mpsc::UnboundedSender<Typed>>,
+    /// What was typed after the last line end.
+    unended: String,
+    /// The line of a terminal it runs, with the environment it got.
+    shell: Option<(ShellStart, Vars)>,
 }
 
 impl Proc {
@@ -833,13 +861,50 @@ impl Proc {
             .saturating_duration_since(self.started)
     }
 
-    /// Whether a restart is possible: it runs, or ran, in the background.
+    /// Whether a restart is possible: it runs, or ran, in the background,
+    /// and is not the line of a terminal, which is run again as a line.
     fn can_restart(&self) -> bool {
-        self.background || self.moved_at_wait.is_some()
+        (self.background || self.moved_at_wait.is_some()) && self.shell.is_none()
     }
 
     fn succeeded(&self) -> bool {
         self.ended.is_some() && self.stop_by.is_none() && self.exit_code == Some(0)
+    }
+}
+
+/// Writes what is typed to the standard input of a process, in order, until
+/// the input closes or the program stops reading it.
+/// What of `typed` the program may still read as the start of a line: all
+/// after the last line end that no `\`, `` ` `` or `^` carries on.
+fn unended(typed: &str) -> &str {
+    let mut from = 0;
+    for (i, _) in typed.match_indices('\n') {
+        if !typed[..i]
+            .trim_end_matches('\r')
+            .ends_with(['\\', '`', '^'])
+        {
+            from = i + 1;
+        }
+    }
+    &typed[from..]
+}
+
+async fn type_into(
+    mut to: tokio::process::ChildStdin,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Typed>,
+) {
+    use tokio::io::AsyncWriteExt;
+    while let Some(t) = rx.recv().await {
+        let done = async {
+            to.write_all(&t.bytes).await?;
+            to.flush().await
+        }
+        .await;
+        let over = t.end || done.is_err();
+        let _ = t.taken.send(done);
+        if over {
+            break;
+        }
     }
 }
 
@@ -1103,6 +1168,8 @@ pub(crate) struct RunContext {
     pub label: galamay_protocol::wire::ChatLabel,
     pub tab: TabId,
     pub card_id: String,
+    /// The line of a terminal this command is.
+    pub shell: Option<ShellStart>,
 }
 
 /// How the wait for a command ended.
@@ -1121,6 +1188,8 @@ struct State {
     earlier: Vec<OpenRun>,
     settings: ProcessSettings,
     output_event: Option<Instant>,
+    /// How many state files of terminals were named.
+    states: u64,
 }
 
 struct Inner {
@@ -1132,6 +1201,8 @@ struct Inner {
     dir: PathBuf,
     run_tag: String,
     job_tx: Mutex<Option<mpsc::UnboundedSender<JobMsg>>>,
+    /// The terminals of `proc.shell`.
+    terminals: crate::terminal::Terminals,
     /// The listening sockets read last, and when.
     ports: Mutex<Option<(Instant, Vec<PortRow>)>>,
 }
@@ -1186,6 +1257,7 @@ impl Procs {
                     earlier,
                     settings,
                     output_event: None,
+                    states: 0,
                 }),
                 cv: Condvar::new(),
                 shared,
@@ -1194,6 +1266,7 @@ impl Procs {
                 dir,
                 run_tag,
                 job_tx: Mutex::new(None),
+                terminals: crate::terminal::Terminals::default(),
                 ports: Mutex::new(None),
             }),
         };
@@ -1358,7 +1431,9 @@ impl Procs {
                     ));
                 }
             }
-            detached = run.background && st.settings.on_quit == OnQuit::LeaveRunning;
+            // Galamay holds the open end of an input, so such a process
+            // cannot outlive it.
+            detached = run.background && !run.input && st.settings.on_quit == OnQuit::LeaveRunning;
             st.next += 1;
             n = st.next;
             id = old
@@ -1436,6 +1511,10 @@ impl Procs {
                     news_end: false,
                     control: None,
                     streams_open: 0,
+                    input: run.input,
+                    stdin: None,
+                    unended: String::new(),
+                    shell: None,
                 },
             );
             if again.is_some() {
@@ -1446,7 +1525,7 @@ impl Procs {
             }
             Self::evict(&mut st);
         }
-        match self.spawn(n, run, detached) {
+        match self.spawn(n, run, detached, ctx.shell.as_ref()) {
             Ok(pid) => {
                 let log = {
                     let mut st = self.lock();
@@ -1499,7 +1578,13 @@ impl Procs {
         }
     }
 
-    fn spawn(&self, n: u64, run: &RunStart, detached: bool) -> Result<u32, String> {
+    fn spawn(
+        &self,
+        n: u64,
+        run: &RunStart,
+        detached: bool,
+        shell: Option<&ShellStart>,
+    ) -> Result<u32, String> {
         use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
         use std::process::Stdio;
 
@@ -1520,10 +1605,29 @@ impl Procs {
         } else {
             None
         };
+        if let Some(s) = shell {
+            crate::terminal::make_state_file(&s.state)
+                .map_err(|e| format!("the terminal's state file could not be created ({e})"))?;
+        }
+        let mut gave = Vars::new();
         let mut cmd = TokioCommandWrap::with_new(&run.program, |c| {
-            c.args(&run.args);
-            c.current_dir(&run.cwd);
-            c.stdin(Stdio::null());
+            match shell {
+                Some(s) => {
+                    c.args(&s.args);
+                    // PowerShell cannot work in a folder named with the
+                    // `\\?\` prefix.
+                    c.current_dir(galamay_node::shown_path(&run.cwd));
+                }
+                None => {
+                    c.args(&run.args);
+                    c.current_dir(&run.cwd);
+                }
+            }
+            c.stdin(if run.input {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
             crate::clean_env(c.as_std_mut());
             for (k, _) in std::env::vars_os() {
                 let key = k.to_string_lossy().to_ascii_uppercase();
@@ -1538,6 +1642,9 @@ impl Procs {
             c.env("GIT_TERMINAL_PROMPT", "0");
             c.env("GCM_INTERACTIVE", "never");
             c.env("PYTHONUNBUFFERED", "1");
+            if let Some(s) = shell {
+                gave = s.prepare(c.as_std_mut());
+            }
         });
         match &raw {
             Some((_, f)) => {
@@ -1559,8 +1666,18 @@ impl Procs {
         if !detached {
             cmd.wrap(KillOnDrop);
         }
-        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let mut child = cmd.spawn().map_err(|e| {
+            if let Some(s) = shell {
+                let _ = fs::remove_file(&s.state);
+            }
+            e.to_string()
+        })?;
         let pid = child.id().unwrap_or(0);
+        let stdin = child.stdin().take().map(|w| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            handle.spawn(type_into(w, rx));
+            tx
+        });
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut streams = 0;
         match raw {
@@ -1587,6 +1704,11 @@ impl Procs {
             if let Some(p) = st.procs.get_mut(&n) {
                 p.control = Some(tx);
                 p.streams_open = streams;
+                p.stdin = stdin;
+                if let Some(s) = shell {
+                    self.inner.terminals.began(s, &p.id, &run.cwd);
+                    p.shell = Some((s.clone(), gave));
+                }
             }
         }
         let program = Together::new(child, !detached, mark);
@@ -1823,6 +1945,17 @@ impl Procs {
     }
 
     fn finish(&self, n: u64, code: Option<i64>) {
+        // Before the process counts as ended: whoever waits for it then
+        // reads where its terminal is.
+        let line = self
+            .lock()
+            .procs
+            .get(&n)
+            .filter(|p| p.running())
+            .and_then(|p| p.shell.clone());
+        if let Some((start, gave)) = line {
+            self.inner.terminals.ended(&start, &gave);
+        }
         let (task, step, end, notice) = {
             let mut st = self.lock();
             let Some(p) = st.procs.get_mut(&n) else {
@@ -1834,6 +1967,12 @@ impl Procs {
             let now = Instant::now();
             p.ended = Some(now);
             p.control = None;
+            p.stdin = None;
+            if let Some((start, gave)) = p.shell.as_mut() {
+                // They can hold passwords and keys, and are not needed again.
+                gave.clear();
+                start.env = None;
+            }
             if p.stop_by.is_none() {
                 p.exit_code = code;
             }
@@ -2229,6 +2368,11 @@ impl Procs {
                 "{id} is not a process of this chat. proc.list shows yours."
             ));
         }
+        if p.shell.is_some() {
+            return Err(format!(
+                "{id} is a line of a terminal. Run the line again with proc.shell."
+            ));
+        }
         if !p.can_restart() {
             return Err(format!(
                 "{id} did not run in the background, so it is not restarted. Run its command again with proc.run."
@@ -2253,6 +2397,9 @@ impl Procs {
             serde_json::Value::String(galamay_node::shown_path(&p.cwd)),
         );
         args.insert("background".into(), serde_json::Value::Bool(true));
+        if p.input {
+            args.insert("input".into(), serde_json::Value::Bool(true));
+        }
         if let Some(l) = p.limit_secs {
             args.insert(
                 "limit_secs".into(),
@@ -2286,6 +2433,7 @@ impl Procs {
                     label: p.label.clone(),
                     tab: p.tab,
                     card_id: String::new(),
+                    shell: None,
                 },
             )
         };
@@ -2738,6 +2886,155 @@ impl Procs {
         Ok((cut_body(body), any))
     }
 
+    // ---- terminals and typed input ------------------------------------------
+
+    /// The terminals of `proc.shell`.
+    pub(crate) fn terminals(&self) -> &crate::terminal::Terminals {
+        &self.inner.terminals
+    }
+
+    /// A new place for the state a terminal's line leaves.
+    pub(crate) fn state_file(&self) -> Result<PathBuf, String> {
+        fs::create_dir_all(&self.inner.dir)
+            .map_err(|e| format!("Galamay's process folder could not be created ({e})"))?;
+        let k = {
+            let mut st = self.lock();
+            st.states += 1;
+            st.states
+        };
+        Ok(self.inner.dir.join(format!(
+            "{}-{k}.{}",
+            self.inner.run_tag,
+            crate::terminal::STATE_EXT
+        )))
+    }
+
+    /// The `proc.write` call `r` with what the node needs to know of the
+    /// process it types into, or why nothing can be typed.
+    pub(crate) fn input_request(
+        &self,
+        id: &str,
+        chat: &str,
+        mut r: galamay_node::Request,
+    ) -> Result<galamay_node::Request, String> {
+        let mut st = self.lock();
+        let p = Self::find(&mut st, id, chat)?;
+        if !p.running() {
+            return Err(format!("{id} has ended, so nothing can be typed into it."));
+        }
+        if p.stdin.is_none() {
+            return Err(if p.input {
+                format!("The input of {id} is closed.")
+            } else {
+                format!(
+                    "{id} was started without an open input. Start its program with proc.run, background true and input true."
+                )
+            });
+        }
+        r.context = Some(galamay_node::CallContext::Input {
+            instance: p.n,
+            program: p.program.clone(),
+            cwd: p.cwd.clone(),
+            pending: p.unended.clone(),
+        });
+        Ok(r)
+    }
+
+    /// Types an approved text into the process that was started as number
+    /// `n`, then waits for what it answers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn type_text(
+        &self,
+        n: u64,
+        text: &str,
+        enter: bool,
+        end: bool,
+        wait_secs: Option<u64>,
+        until: Option<&str>,
+        stop: &AtomicBool,
+    ) -> Result<(), String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let from = {
+            let mut st = self.lock();
+            let Some(p) = st.procs.get_mut(&n).filter(|p| p.running()) else {
+                return Err("The process ended before the text was typed.".into());
+            };
+            let Some(to) = p.stdin.as_ref() else {
+                return Err(format!("The input of {} is closed.", p.id));
+            };
+            let mut bytes = text.as_bytes().to_vec();
+            if enter {
+                bytes.push(b'\n');
+            }
+            let typed = Typed {
+                bytes,
+                end,
+                taken: tx,
+            };
+            if to.send(typed).is_err() {
+                p.stdin = None;
+                return Err(format!("The input of {} is closed.", p.id));
+            }
+            p.unended.push_str(text);
+            if enter {
+                p.unended.push('\n');
+            }
+            p.unended = unended(&p.unended).to_string();
+            if end {
+                p.stdin = None;
+            }
+            p.out.lines
+        };
+        match rx.recv_timeout(TAKE_WAIT) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                if let Some(p) = self.lock().procs.get_mut(&n) {
+                    p.stdin = None;
+                }
+                return Err(format!("The program closed its input ({e})."));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "The program has not read the text in {} seconds. It stays in its input; do not type it again.",
+                    TAKE_WAIT.as_secs()
+                ));
+            }
+        }
+        let max = self.settings().max_wait_secs;
+        let until_at =
+            Instant::now() + Duration::from_secs(wait_secs.unwrap_or(TYPED_WAIT).min(max));
+        let mut st = self.lock();
+        while let Some(p) = st.procs.get(&n) {
+            let now = Instant::now();
+            if !p.running() || stop.load(Ordering::SeqCst) || now >= until_at {
+                break;
+            }
+            let answered = match until {
+                Some(t) => p
+                    .out
+                    .range(from + 1, u64::MAX)
+                    .iter()
+                    .any(|e| e.text.contains(t)),
+                None => {
+                    p.out.lines > from
+                        && p.out
+                            .last_at
+                            .is_some_and(|t| now.saturating_duration_since(t) >= TYPED_QUIET)
+                }
+            };
+            if answered {
+                break;
+            }
+            st = self
+                .inner
+                .cv
+                .wait_timeout(st, Duration::from_millis(100))
+                .map(|(g, _)| g)
+                .unwrap_or_else(|e| e.into_inner().0);
+        }
+        Ok(())
+    }
+
     /// The process news for a chat (the lines inside `[processes]`): each
     /// process whose state changed
     /// or that has new output since the AI last heard of it. Marks them
@@ -2961,6 +3258,7 @@ impl Procs {
             ports: Vec::new(),
             restarts: p.restarts,
             can_restart: p.can_restart(),
+            takes_input: p.running() && p.stdin.is_some(),
         }
     }
 
@@ -3019,6 +3317,7 @@ impl Procs {
                 ports: Vec::new(),
                 restarts: 0,
                 can_restart: false,
+                takes_input: false,
             });
         }
         v
@@ -3088,6 +3387,22 @@ impl Procs {
         };
         let mut files: Vec<(SystemTime, u64, PathBuf)> = rd
             .filter_map(Result::ok)
+            .filter(|e| {
+                // The state of a terminal is no log: it is deleted when its
+                // line ends, and here when Galamay ended before the line.
+                let path = e.path();
+                if path
+                    .extension()
+                    .is_none_or(|x| x != crate::terminal::STATE_EXT)
+                {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !name.starts_with(&self.inner.run_tag) {
+                    let _ = fs::remove_file(&path);
+                }
+                false
+            })
             .filter_map(|e| {
                 let m = e.metadata().ok()?;
                 m.is_file().then(|| {
@@ -3263,6 +3578,20 @@ fn load_settings(dir: &Path) -> (ProcessSettings, Option<String>) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_typed_without_enter_stays_the_start_of_the_line() {
+        for (typed, open) in [
+            ("", ""),
+            ("r", "r"),
+            ("r\n", ""),
+            ("a\nb", "b"),
+            ("a\nrm \\\n-rf", "rm \\\n-rf"),
+            ("a `\r\nb\nc", "c"),
+        ] {
+            assert_eq!(unended(typed), open, "{typed:?}");
+        }
+    }
 
     fn texts(v: Vec<(String, bool)>) -> Vec<(String, bool)> {
         v

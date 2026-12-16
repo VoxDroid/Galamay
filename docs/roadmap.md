@@ -25,8 +25,6 @@ Not seen working outside tests:
 
 Known gaps:
 
-- The side panel does not show a chat's access level or plan mode; the tray count leaves out waiting plans.
-- A write that fails halfway through a patch over several files has no test.
 - Some tests for links that lead out of a folder are skipped where the system cannot make a link.
 
 ## A. Fixes from live use
@@ -98,9 +96,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Time left shown for a foreground command | done |
 | Command risk classes: safe, caution, dangerous. A dangerous command asks in every mode except Bypass (decided 2026-12-16) | done |
 | List and stop by port | done |
-| Input typed into a running process | later |
-| Terminal sessions that keep their state | later |
-| Shell choice (nothing to choose today: Galamay runs programs directly, never through a shell) | later |
+| Input typed into a running process | done |
+| Terminal sessions that keep their folder and environment | done |
+| Shell choice for a terminal | done |
 
 ## E. Control and safety
 
@@ -112,7 +110,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Per-site result size | done |
 | Access level per chat: read only, read and write, full | done |
 | Plan mode | done |
-| Tool picker per chat | later |
+| Tool picker per chat | done |
 | Lockout after repeated wrong pairing codes | done |
 
 ## F. Other tools
@@ -194,7 +192,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | A new window: own title bar, five places, the arm that holds up what waits, a Look page with a simple mode | done |
 | Setup program, MSI and portable zip for Windows | done |
 | A page in the app on how to use Galamay | done |
-| First-run self-check | next |
+| First-run self-check | done |
 | Release by tag: a version tag runs the checks, builds the installers, the portable zip and both extensions, and publishes them on GitHub Releases | done |
 | Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | done |
 | Comparison document checked and published | later |

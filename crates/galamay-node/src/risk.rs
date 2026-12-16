@@ -38,6 +38,32 @@ pub fn classify(program: &str, args: &[String]) -> Risk {
     }
 }
 
+/// The class of typing `text` into a running `program` (`proc.write`): what
+/// the text would do as a line of that shell or interpreter, and never safe,
+/// because only the program knows what the text means to it now.
+pub fn classify_input(program: &str, text: &str) -> Risk {
+    let flag: &[&str] = match base_name(program).as_str() {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "ash" => &["-c"],
+        "cmd" => &["/c"],
+        "powershell" | "pwsh" => &["-NoProfile", "-Command"],
+        "python" | "python2" | "python3" | "py" => &["-c"],
+        "node" | "nodejs" | "perl" | "ruby" | "deno" | "bun" => &["-e"],
+        _ => &[],
+    };
+    if !flag.is_empty() && !text.trim().is_empty() {
+        let mut args: Vec<String> = flag.iter().map(|f| (*f).to_string()).collect();
+        args.push(text.to_string());
+        let risk = classify(program, &args);
+        if risk.class == Dangerous {
+            return risk;
+        }
+    }
+    Risk {
+        class: Caution,
+        why: "the program that runs decides what the text does",
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The result being built
 

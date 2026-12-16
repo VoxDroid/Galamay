@@ -428,3 +428,71 @@ fn a_patch_with_a_hunk_in_a_link_is_refused() {
         "one\ntwo\nthree\n"
     );
 }
+
+/// Makes the file at `path` impossible to replace while the result lives,
+/// though it can still be read. `None` when this user may change it anyway.
+#[cfg(windows)]
+fn hold(path: &std::path::Path) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap(),
+    )
+}
+
+#[cfg(unix)]
+fn hold(path: &std::path::Path) -> Option<impl Drop + use<>> {
+    use std::os::unix::fs::PermissionsExt;
+    struct Open(std::path::PathBuf);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let dir = path.parent().unwrap().to_path_buf();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let held = Open(dir.clone());
+    // Root writes anywhere.
+    if fs::write(dir.join("probe"), "x").is_ok() {
+        let _ = fs::remove_file(dir.join("probe"));
+        return None;
+    }
+    Some(held)
+}
+
+#[test]
+fn a_patch_that_fails_at_its_second_file_puts_the_first_back() {
+    let e = Env::new();
+    fs::create_dir(e.sp("sub")).unwrap();
+    for f in ["a.txt", "sub/b.txt", "c.txt"] {
+        fs::write(e.sp(f), "one\ntwo\nthree\n").unwrap();
+    }
+    let patch = ["a.txt", "sub/b.txt", "c.txt"].map(one_file_patch).concat();
+    let r = req("c", "fs.patch", json!({"root": e.p(""), "patch": patch}));
+    let Some(held) = hold(&e.sp("sub/b.txt")) else {
+        return;
+    };
+    let o = e.run("t", std::slice::from_ref(&r)).remove(0);
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("nothing was changed"), "{}", o.body);
+    drop(held);
+    for f in ["a.txt", "sub/b.txt", "c.txt"] {
+        assert_eq!(
+            fs::read_to_string(e.sp(f)).unwrap(),
+            "one\ntwo\nthree\n",
+            "{f}"
+        );
+    }
+    assert_no_temps(&e.scope);
+    // The same patch goes through once the file is free.
+    let o = e.run("t2", &[r]).remove(0);
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    assert_eq!(
+        fs::read_to_string(e.sp("sub/b.txt")).unwrap(),
+        "one\nTWO\nthree\n"
+    );
+}

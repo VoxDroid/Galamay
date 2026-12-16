@@ -11,7 +11,7 @@ use galamay_engine::{
     McpConfig, OutputPage, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RuleDraft,
     SafetySettings, ScopeRemoval, ServerStatus, TodoList, WatchInfo,
 };
-use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use serde::Deserialize;
 use tauri::ipc::Channel;
@@ -680,6 +680,16 @@ pub async fn set_chat_access(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn set_chat_tools(
+    core: Core<'_>,
+    chat: String,
+    group: ToolGroup,
+    on: bool,
+) -> Result<Option<String>, AppError> {
+    core.set_chat_tools(&chat, group, on).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn set_plan_mode(
     core: Core<'_>,
     chat: String,
@@ -706,6 +716,11 @@ pub async fn set_site_result_chars(
     chars: Option<usize>,
 ) -> Result<Vec<SiteSize>, AppError> {
     core.set_site_result_chars(&site, chars).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn self_check(core: Core<'_>) -> Result<Vec<crate::selfcheck::CheckLine>, AppError> {
+    core.self_check().await
 }
 
 #[tauri::command(rename_all = "snake_case")]
