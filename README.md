@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/VoxDroid/Galamay/releases/latest"><img src="https://img.shields.io/badge/download-newest%20release-B4452B?labelColor=1C1214" alt="Download the newest release" /></a>
-  <img src="https://img.shields.io/badge/runs%20on-Windows%2010%20and%2011-B4452B?labelColor=1C1214" alt="Runs on Windows 10 and 11" />
+  <img src="https://img.shields.io/badge/runs%20on-Windows%2C%20Linux%20and%20macOS-B4452B?labelColor=1C1214" alt="Runs on Windows, Linux and macOS" />
   <img src="https://img.shields.io/badge/made%20with-Tauri%2C%20Rust%2C%20Svelte-B4452B?labelColor=1C1214" alt="Made with Tauri, Rust and Svelte" />
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache%202.0-B4452B?labelColor=1C1214" alt="License: MIT or Apache 2.0" /></a>
 </p>
@@ -64,7 +64,7 @@ after a restart. Deleted files wait in Galamay's own trash.
 ### It looks the way you like
 
 Lively, still, or simple without any movement; three text sizes; light, dark
-or as Windows is set; roomy or compact.
+or as your system is set; roomy or compact.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-look-dark.png" />
@@ -90,7 +90,9 @@ or as Windows is set; roomy or compact.
 
 ## Install
 
-Windows 10 or 11, with Chrome or Edge.
+Windows 10 or 11, Linux (64-bit Intel or AMD, with WebKitGTK 4.1, such as
+Ubuntu 22.04 or Fedora 36 and newer) or macOS 12 and newer, with Chrome or
+Edge.
 
 1. Download one of these from the
    [newest release](https://github.com/VoxDroid/Galamay/releases/latest):
@@ -100,10 +102,16 @@ Windows 10 or 11, with Chrome or Edge.
    | `Galamay-<version>-windows-setup.exe` | Most people. Installs for your account only, without administrator rights. |
    | `Galamay-<version>-windows.msi` | Installing for every account on the computer. Needs administrator rights. |
    | `Galamay-<version>-windows-portable.zip` | Running it without installing. Unpack the zip first, then start `galamay.exe`; what Galamay keeps stays in that folder. Give it a folder of its own. |
+   | `Galamay-<version>-linux.deb` | Debian, Ubuntu and systems made from them. Install it with `sudo apt install ./` and the file's name. |
+   | `Galamay-<version>-linux.rpm` | Fedora and its relatives. Install it with `sudo dnf install ./` and the file's name. |
+   | `Galamay-<version>-linux.AppImage` | Any other Linux, or running it without installing. Allow it to run as a program, then open it. |
+   | `Galamay-<version>-macos.dmg` | Every Mac, with Apple or Intel processor. Open it and drag Galamay to Applications. |
 
    Choose one and stay with it: only one copy runs at a time. Windows may say
    that it protected your PC, because the files have no paid signing
-   certificate: choose "More info", then "Run anyway". `SHA256SUMS.txt`
+   certificate: choose "More info", then "Run anyway". macOS stops it the
+   first time for the same reason: open System Settings, Privacy & Security,
+   and choose "Open Anyway". `SHA256SUMS.txt`
    beside them lets you check the file first.
 2. Download `galamay-extension-<version>-chrome-edge.zip` and unpack it into
    a folder that stays. Open `chrome://extensions` or `edge://extensions`,
@@ -190,9 +198,10 @@ the file tools.
 
 ## What is not there yet
 
-- **Windows only.** It has been built and tested on Windows and nowhere else.
-  Parts of the code handle other systems, but they have never been built or
-  run there.
+- **Linux and macOS are new.** Galamay is made and used on Windows. On Linux
+  it passes the tests of its engine and of the whole path through a real
+  browser; on macOS the tests of its engine, and nobody has used it there for a day's work yet.
+  Screenshots for the AI work on Windows only.
 - **No store listing.** The extension is loaded by hand.
 - **Firefox** is built, and has not been tried in a real Firefox.
 - The project is young. What comes next is in the [roadmap](docs/roadmap.md).
@@ -213,8 +222,9 @@ the file tools.
   Vitest accepts Node 22 (22.12 or later), 24, and 26 or later; WebdriverIO,
   used only by the desktop app's real-window tests, accepts 22.23.4 or later
   on 22, 24.22.1 or later on 24, and 26.12.1 or later.
-- **For the desktop app**, the Tauri 2 prerequisites for Windows: the
-  Microsoft C++ Build Tools and the WebView2 runtime (see
+- **For the desktop app**, the Tauri 2 prerequisites: on Windows the
+  Microsoft C++ Build Tools and the WebView2 runtime, on Linux the packages
+  `.github/workflows/ci.yml` installs, on macOS the Xcode command line tools (see
   <https://v2.tauri.app/start/prerequisites/>).
 - **For the browser tests**, Playwright's Chromium:
   `npx playwright install chromium` in `apps/extension`.

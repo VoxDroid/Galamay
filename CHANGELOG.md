@@ -6,6 +6,32 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Galamay for Linux (deb, rpm and AppImage) and for macOS (one disk image for
+  Apple and Intel processors), with commands, ports, tool servers, start at
+  sign-in, notifications and updates. Screenshots for the AI stay on Windows.
+
+### Changed
+
+- A rule of the Auto allow-list wider than exact arguments covers only what it
+  says: "git with any arguments" lets commands that read run without asking,
+  and no longer `git push` or a git option that starts another program. Rules
+  you made stay; what they no longer cover asks you.
+- Python modules run with `python -m` are no longer called safe.
+
+### Security
+
+- Options that make a harmless-looking program run another one or write a file
+  are seen, such as `sed` with `e` or `w`, `fd -x`, `rg --pre`, `git grep -O`
+  and `tar --checkpoint-action`. In 0.1.0 such a command could be shown as
+  safe, and in Auto mode a rule you had made for that program with any
+  arguments let it run without asking.
+- A program inside a folder the AI may change is never called safe, whatever
+  its name.
+- The git tools and the system information tool pass over programs in folders
+  the AI may change, also when a link leads there.
+
 ## [0.1.0] - 2026-12-16
 
 The first release.

@@ -242,10 +242,10 @@ The desktop app's Look page (Settings, Look) sets how the window looks. Each cho
 | --- | --- | --- |
 | Movement | Lively, Still, Simple | Still draws the arm and moves nothing. Simple has no arm and no movement. Both set every duration to 0. |
 | Text size | Medium, Large, Larger | the type sizes, the hit target and the chips |
-| Colours | Same as Windows, Light, Dark | the theme; the half-inked disc in the title bar changes it too |
+| Colours | Same as your system, Light, Dark | the theme; the half-inked disc in the title bar changes it too |
 | Spacing | Roomy, Compact | the larger steps of the space grid and the height of the menu |
 
-They are the attributes `data-motion`, `data-text`, `data-theme` and `data-spacing` on the page's root; `design/tokens.css` holds their values. Reduced motion in Windows wins over Lively.
+They are the attributes `data-motion`, `data-text`, `data-theme` and `data-spacing` on the page's root; `design/tokens.css` holds their values. Reduced motion in the system's settings wins over Lively.
 
 ## Components
 

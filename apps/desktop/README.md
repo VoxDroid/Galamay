@@ -32,11 +32,11 @@ unpacked inside a repository is not committed with it.
   starts unpaired and says on Home that the extension has to
   pair again.
 - `desktop-prefs.json`: what closing the window does, whether Galamay
-  starts in the tray when Windows starts it, and whether it notifies while
+  starts in the tray when it starts at sign-in, and whether it notifies while
   the window is closed, as
   `{"close_window":"ask","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"look_for_updates":true}`
   (`close_window` is `"ask"`, `"tray"` or `"quit"`; see Closing the window,
-  Starting with Windows, Notification and Approval mode below). A missing
+  Starting at sign-in, Notification and Approval mode below). A missing
   field reads as `"ask"`, `false`, `true` and `false`. A file that cannot be
   read is renamed to `desktop-prefs.json.damaged` and the app starts from
   those. The `close_notice_seen` that earlier versions wrote is ignored, so
@@ -87,11 +87,12 @@ quits. A change in Settings is saved at once; if the file cannot be
 written, the change holds until Galamay quits and the screen says so.
 Settings also shows the keys, the app's version and the data folder.
 
-## Starting with Windows
+## Starting at sign-in
 
-Settings, under "When Windows starts":
+Settings, under "When you sign in":
 
-- **Start Galamay when you sign in to Windows** adds a value to
+- **Start Galamay when you sign in to your computer** adds, on Windows, a
+  value to
   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`
   (written directly through the `windows-registry` crate, no plugin) that
   starts `galamay.exe --autostart`; turning it off removes the value, and the
@@ -99,8 +100,13 @@ Settings, under "When Windows starts":
   Its name is `Galamay`. When a data folder
   was given with `--data-dir=` or `GALAMAY_DATA_DIR`, or the copy is portable, the value is named
   `Galamay (<data folder>)` and passes `--data-dir=<data folder>`, so each
-  data folder has its own. The box shows what Windows has, read each time
-  the window loads; it is not kept in the data folder. If Windows refuses,
+  data folder has its own. On Linux it writes
+  `~/.config/autostart/com.galamay.desktop.desktop` (for an AppImage with the
+  path of the AppImage itself), on macOS
+  `~/Library/LaunchAgents/com.galamay.desktop.plist`; another data folder adds
+  a number to the name. An entry the desktop's own settings switched off
+  counts as off. The box shows what the system has, read each time
+  the window loads; it is not kept in the data folder. If the system refuses,
   the box stays as it was and the screen says so.
 - **Start in the tray** (`start_in_tray` in `desktop-prefs.json`): when
   Galamay is started with `--autostart` and this is on, the window stays
@@ -127,11 +133,12 @@ never logs what it copied, a pairing code included.
 ## Notification
 
 While the window is hidden and more changes wait for an answer than
-before, Windows shows a notification from Galamay: "2 changes wait for your
+before, the system shows a notification from Galamay: "2 changes wait for your
 answer." It says how many and nothing else, no file or folder name. A click
-on it while it is on screen opens the window at Approvals. Settings, under
+on it while it is on screen opens the window at Approvals (not on macOS). Settings, under
 "While the window is closed", turns it off (`notify_when_hidden`). It is
-shown from the app's Rust side with `tauri-winrt-notification`; the
+shown from the app's Rust side with `tauri-winrt-notification`, and with
+`notify-rust` on Linux and macOS; the
 window's page has no permission to show notifications. Windows shows it
 under Galamay's name only for an installed copy, which has a Start menu
 entry; a copy run from `target\debug` or `target\release` shows it under
@@ -244,21 +251,21 @@ undo report lists commands it could not reverse with the engine's reason.
 The Processes page, behind Settings (Ctrl+7), lists the AI's processes: running ones
 first, then ended ones, then those of earlier runs of Galamay under "From
 earlier runs" (for example "left running when Galamay quit; Galamay can no
-longer stop it", with its Windows process id). Each row shows the command,
+longer stop it", with its process id). Each row shows the command,
 its state in the engine's words, the exit code, when it started and how
 long it has run, ticking each second from what the engine last said. A row
 opens to its folder, chat, ids, who allowed it (from the journal), time
 limit, and its output: up to 2,000 recent lines, fetched as the engine says
 new lines came (at most four times a second), with "Follow the end", copy,
 and lines written to standard error marked "err". **Open log** opens the
-log file in the program Windows uses for text; only a file inside the
+log file in the program the system uses for text; only a file inside the
 engine's log folder is opened, found by the task and step, never a path
 from the window. **Stop** asks first and always works; a command in the
 foreground also has **5 more minutes** and **To background**; a time limit
 in minutes can be set or cleared. Settings shows how many run, the tray
 tooltip names that count, and a notice from the engine (failed, stopped at
 its limit, too much output) shows on Home and, while the window is
-hidden and notifications are on, as a Windows notification naming only the
+hidden and notifications are on, as a notification naming only the
 process id.
 
 ## Quitting while processes run

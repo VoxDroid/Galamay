@@ -57,8 +57,8 @@ the short version.
   it); a command can never be allowed for the rest
   of a task. The approval shows the program Galamay found, every argument
   and the exact command line. Commands run without a shell, with no input,
-  in a Windows job object so stopping one stops everything it started, and
-  never while Galamay runs as administrator. A command is not confined to
+  kept together so that stopping one stops everything it started, and
+  never while Galamay runs as administrator or root. A command is not confined to
   the granted folders and Galamay cannot undo what it does: approve it as
   you would run it yourself (protocol
   [section 6, "Commands"](docs/protocol.md#commands)).
@@ -71,7 +71,7 @@ the short version.
   descriptions and results come from the server and are given to the AI as
   data, under a line that says so; a server's own claims about a tool (read
   only, not destructive) are shown as its claims and change no rule. Program
-  servers run in a Windows job object and end with Galamay; network servers
+  servers are stopped with everything they started when Galamay quits; network servers
   must use https unless they are on this computer. Requests from a server
   (sampling, elicitation and the rest) are refused. Connect only servers you
   would let act for you (protocol
