@@ -3,7 +3,7 @@
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png" />
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/banner-light.png" />
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.webp" />
-  <img src="docs/images/banner-light.webp" alt="Galamay. Your AI chat works on the files you choose. It asks first, and every file change can be undone." width="100%" />
+  <img src="docs/images/banner-light.webp" alt="Galamay. Turn web AI chats like ChatGPT and Gemini into agents on your computer: files, commands, Blender, Roblox Studio, the web, and any MCP server. No API key, and it asks you first." width="100%" />
 </picture>
 </h1>
 
@@ -23,11 +23,37 @@
   <a href="#for-developers">For developers</a>
 </p>
 
-Galamay lets an AI chat that runs in your browser work on files on your
-computer: inside folders you grant, with your approval for every change and
-undo for every file it touches. You keep the chat you already use. A small
-browser extension listens for the AI's requests, and a desktop app decides
-what may happen.
+Galamay turns the AI chats you use in your browser into agents that work on
+your computer. ChatGPT, Gemini, claude.ai, Grok, DeepSeek and others can then
+edit your files, run commands, and use programs such as Blender and Roblox
+Studio. You need no API key: the chat stays where it is, in its own tab, with
+the account you already have.
+
+A small browser extension listens for the AI's requests, and a desktop app
+decides what may happen: only in folders you grant, after asking you, and with
+undo for file changes.
+
+## What you can ask for
+
+| You write in the chat | What happens |
+| --- | --- |
+| "Sort my Downloads folder by kind" | It lists the folder and moves the files. One button puts them all back. |
+| "Run the tests, find out why they fail and fix it" | It runs the command, reads what it prints, edits the code and runs it again. |
+| "Build a small wooden house in my Blender scene" | It works in the Blender you have open. |
+| "Make the door in my Roblox game open when someone touches it" | It writes the script in Roblox Studio. |
+| "Open my site and check that the form works" | It uses a web browser of its own. |
+| "Commit this with a short message" | It shows you the commit, and makes it when you allow it. |
+
+**Any MCP server.** Programs that offer tools to AI apps through MCP, the
+common way to connect them, work with a chat in your browser too. Blender,
+Roblox Studio, GitHub, Figma and a web browser have their steps ready in
+Settings.
+
+**One AI passes work to another.** Galamay is an MCP server itself. A coding
+agent on your computer can send a job to a chat in your browser and read the
+answer: for example, it asks Gemini Task, which has a computer of its own in
+the cloud, to clone your public repository, try to break it and report the
+bugs. This is off until you switch it on.
 
 The name is Filipino for tentacles. One of them brings you each question.
 

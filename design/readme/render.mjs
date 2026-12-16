@@ -46,10 +46,19 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 .hole{fill:var(--gm-pigment-sucker)}
 .label{position:relative;display:grid;gap:8px;padding:15px 18px 14px}
 .label svg,.g svg{width:24px;height:24px;display:block}
+.can{display:grid;grid-template-columns:max-content max-content;gap:7px 20px;margin-top:17px;font-size:17px;line-height:23px;font-weight:600}
+.can span{display:flex;gap:8px;align-items:center}
+.can svg{width:16px;height:16px}
+.keys{display:flex;gap:8px;margin-top:4px;font-size:16px;line-height:22px}
+.keys b,.keys i{font:inherit;font-weight:600;padding:5px 13px;border-radius:5px;border:1.5px solid var(--gm-keyline)}
+.keys b{background:var(--gm-accent);color:var(--gm-on-accent);border-color:var(--gm-accent)}
 .card{position:absolute;background:var(--gm-surface);border:2px solid var(--gm-keyline);border-radius:10px;box-shadow:0 5px 0 var(--gm-plate);padding:20px 24px}
 .card h2{font-size:26px;line-height:32px;margin-bottom:8px}
 .muted{color:var(--gm-text-muted)}
 `;
+
+/** A sucker of the arm, as the mark of a list. */
+const sucker = '<svg viewBox="0 0 20 20"><circle class="ring" cx="10" cy="10" r="7.5"/><circle class="hole" cx="10" cy="10" r="2.6"/></svg>';
 
 const tag = (id, width, name, words) => `<div class="tag" id="${id}" style="width:${width}px">
   <svg class="shape"><path class="shade"/><path class="body"/><g class="eye"><circle class="ring" r="7.5"/><circle class="hole" r="2.6"/></g></svg>
@@ -62,10 +71,11 @@ const PICTURES = {
     themes: true,
     moving: 3,
     html: `<div class="paper" style="position:absolute;inset:0"></div>
-      <div style="position:absolute;left:56px;top:66px;width:590px">
+      <div style="position:absolute;left:56px;top:34px;width:620px">
         <h1 class="display" style="font-size:100px;line-height:104px">Galamay</h1>
-        <p style="font-size:24px;line-height:34px;margin-top:20px">Your AI chat works on the files you choose.<br>It asks first, and every file change can be undone.</p>
-      </div><canvas class="back"></canvas>${tag('t', 220, 'move', 'Move report.docx into Old')}<canvas class="front"></canvas>`,
+        <p style="font-size:27px;line-height:35px;font-weight:600;margin-top:16px">Turn web AI chats like ChatGPT and<br>Gemini into agents on your computer.</p>
+        <p class="muted" style="font-size:20px;line-height:28px;margin-top:10px">Files, commands, Blender, Roblox Studio, the web, and any MCP<br>server. No API key, and it asks you first.</p>
+      </div><canvas class="back"></canvas>${tag('t', 220, '', 'Add a table to your Blender scene?')}<canvas class="front"></canvas>`,
     arms: [{ holds: 't', at: [770, 88], from: [WIDTH + 24, 262], enter: 560 }],
   },
   'divider-left': { height: 88, mirror: true, arms: [{ s: 0.36, from: [WIDTH + 30, 60], L: 1010, wave: true }] },
@@ -93,11 +103,13 @@ const PICTURES = {
     width: 640,
     height: 320,
     html: `<div style="position:absolute;inset:0;background:var(--gm-bg)"></div>
-      <div style="position:absolute;left:36px;top:50px;width:340px">
-        <h1 class="display" style="font-size:77px;line-height:82px">Galamay</h1>
-        <p style="font-size:24px;line-height:33px;margin-top:20px">Your AI chat works on<br>the files you choose.<br>It asks you first.</p>
-      </div><canvas class="back"></canvas>${tag('t', 206, 'move', 'Move report.docx into Old')}<canvas class="front"></canvas>`,
-    arms: [{ holds: 't', at: [474, 72], from: [676, 246] }],
+      <div style="position:absolute;left:36px;top:26px;width:372px">
+        <p class="display" style="font-size:24px;line-height:28px;color:var(--gm-accent)">Galamay</p>
+        <h1 class="display" style="white-space:nowrap;font-size:28.5px;line-height:36px;margin-top:10px">Turn web AI chats like<br>ChatGPT and Gemini into<br>agents on your computer.</h1>
+        <div class="can">${['Edit your files', 'Run commands', 'Control Blender', 'Use Roblox Studio', 'Browse the web', 'Any MCP server'].map((w) => `<span>${sucker}${w}</span>`).join('')}</div>
+        <p class="muted" style="font-size:17px;line-height:22px;margin-top:13px">No API key. It asks you first.</p>
+      </div><canvas class="back"></canvas>${tag('t', 198, '', `Add a table to your Blender scene?</span><span class="keys"><b>Allow</b><i>Deny</i>`)}<canvas class="front"></canvas>`,
+    arms: [{ holds: 't', at: [500, 66], from: [690, 250] }],
   },
   footer: { height: 168, arms: [{ s: 0.6, from: [WIDTH + 40, 144], L: 700 }] },
 };
