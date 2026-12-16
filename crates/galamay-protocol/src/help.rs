@@ -74,7 +74,7 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
     ),
     (
         "fs.outline",
-        "Shows the lines that define something, in one file or in the files below a folder whose name matches pattern: functions, types, classes, SQL objects and Markdown headings, each as path:line| text, a page at a time. With name, only where that name is defined. Use it to see what a long file holds before reading part of it with fs.read and line. It knows Rust, TypeScript, JavaScript, Svelte, Vue, Python, Go, Java, C#, Kotlin, Swift, Scala, Dart, C, C++, Ruby, PHP, Lua, shell, PowerShell, SQL and Markdown by the file's ending, and passes over other files. It goes by patterns, one line at a time, so unusual code can be missed or shown by mistake; fs.search finds every use.",
+        "Shows the lines that define something, in one file or in the files below a folder whose name matches pattern: functions, types, classes, SQL objects and Markdown headings, each as path:line| text, a page at a time. With name, only where that name is defined. Use it to see what a long file holds before reading part of it with fs.read and line. It knows Rust, TypeScript, JavaScript (also in HTML, Svelte and Vue files), Python, Go, Java, C#, Kotlin, Swift, Scala, Dart, C, C++, Ruby, PHP, Lua, shell, PowerShell, SQL and Markdown by the file's ending, and passes over other files. It goes by patterns, one line at a time, so unusual code can be missed or shown by mistake; fs.search finds every use.",
     ),
     (
         "fs.tree",

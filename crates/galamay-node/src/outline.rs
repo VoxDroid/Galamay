@@ -33,7 +33,7 @@ const LANGUAGES: [Language; 13] = [
     },
     Language {
         endings: &[
-            "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "svelte", "vue",
+            "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "svelte", "vue", "html", "htm",
         ],
         patterns: &[
             r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|class|interface|enum|namespace)\s+(?P<n>[\w$]+)",
@@ -227,6 +227,13 @@ mod tests {
                 "export type T = string;",
                 "function* gen() {"
             ]
+        );
+        assert_eq!(
+            found(
+                "a.html",
+                "<!DOCTYPE html>\n<body class=\"a\">\n<p>The function of a class is a type = x.</p>\n<script>\n    function draw(a) {\n    draw(1);\n    const go = () => {\n    class Bird {\n    if (a) {\n</script>"
+            ),
+            ["function draw(a) {", "const go = () => {", "class Bird {"]
         );
         assert_eq!(
             found(
