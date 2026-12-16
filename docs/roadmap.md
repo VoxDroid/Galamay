@@ -199,8 +199,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | done |
 | Comparison document checked and published | later |
 | CI on every push, when the repository is public | done |
-| Linux: deb, rpm and AppImage | now |
-| macOS: one disk image for both processors (built and started by GitHub; not yet used by a person) | now |
+| Linux: deb, rpm and AppImage, tried on Ubuntu's GNOME desktop and on Fedora | done |
+| macOS: one disk image for both processors, built, tested and started by GitHub | done |
+| macOS used by a person for a day's work, and what that shows put right | next |
 | Screenshots for the AI on Linux and macOS | later |
 | `npx` install route | later |
 | Chrome Web Store and Firefox add-on listing, code signing (the only items with a fee) | later |

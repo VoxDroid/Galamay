@@ -828,7 +828,7 @@ export const RULE_WORDS = {
     `Write a program name such as git, and Galamay lets through only the program it finds through PATH under that name, never a file of that name in a folder the AI can write to. Or write the full path of one program, such as ${onWindows() ? 'C:/Tools/lint.exe' : '/usr/local/bin/lint'}; that file must lie outside the folders you gave the AI to read and change.`,
   codeHelp:
     'A shell, an interpreter, or a tool that runs a project\'s own scripts (cmd, powershell, python, node, npm, cargo, make and the like) can only have a rule with exact arguments, because the AI can write what they run.',
-  anyWarning: 'With any arguments, Auto mode runs the commands of this program that only read, and those with the same risk as the program alone. The rest still asks.',
+  anyWarning: 'With any arguments, Auto mode runs every command of a program Galamay does not know, unless it is dangerous. For a program it knows, such as git, it runs only the commands that read; the rest still asks.',
   offerExact: 'Always allow this program with these arguments',
   offerAny: 'Always allow this program with any arguments',
   offerNote: 'Auto mode will then run it without asking. You can remove the rule in Settings, under Commands.',

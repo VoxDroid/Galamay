@@ -16,9 +16,13 @@ All notable changes to Galamay. The format follows
 
 - A rule of the Auto allow-list wider than exact arguments covers only what it
   says: "git with any arguments" lets commands that read run without asking,
-  and no longer `git push` or a git option that starts another program. Rules
-  you made stay; what they no longer cover asks you.
-- Python modules run with `python -m` are no longer called safe.
+  and no longer `git push` or a git option that starts another program. For a
+  program Galamay does not know, such a rule still covers every command that
+  is not dangerous. Rules you made stay, except one for a program that turns
+  out to run code, such as `tofu`; what they no longer cover asks you.
+- Commands that ask another computer (`ping`, `nslookup`, `git ls-remote`),
+  print the environment (`env`, `printenv`), start what a configuration names
+  (`terraform plan`) or run a Python module are no longer called safe.
 
 ### Security
 
@@ -27,6 +31,10 @@ All notable changes to Galamay. The format follows
   and `tar --checkpoint-action`. In 0.1.0 such a command could be shown as
   safe, and in Auto mode a rule you had made for that program with any
   arguments let it run without asking.
+- Dangerous options cut short count as the whole option, such as
+  `git push --del`, `git reset --har` and `rm --recur`, and so do options of
+  archive programs that delete what they pack. In 0.1.0 such a command was
+  shown with a lower risk, and a rule could let it run.
 - A program inside a folder the AI may change is never called safe, whatever
   its name.
 - The git tools and the system information tool pass over programs in folders
