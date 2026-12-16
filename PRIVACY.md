@@ -86,7 +86,8 @@ text above.
 The engine's data folder is `%LOCALAPPDATA%\com.galamay.desktop\engine` for
 the desktop app (or the folder given with `--data-dir=` or
 `GALAMAY_DATA_DIR`), and the folder given with `--data` for `galamayd`. A
-portable copy keeps all of it in its own folder. Your Windows profile is
+portable copy keeps all of it in its own folder; only the entry that starts
+it with Windows, when you turn that on, is in the registry. Your Windows profile is
 closed to other accounts on the computer; a folder elsewhere may not be, and
 whoever can read it can read what is listed here, the link key included. So
 keep a portable copy where only you can open it.

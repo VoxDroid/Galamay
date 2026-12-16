@@ -75,7 +75,8 @@ installer must carry a signature made with the key above, and the signature
 must name the version that was offered, so an old installer cannot be passed
 off as a new one. A copy made by the setup program is updated by the setup
 program, one made by the MSI by the MSI (Windows asks for administrator
-rights). A portable copy only says that there is a new version.
+rights). A portable copy only says that there is a new version; its zip has
+no update signature, only its checksum and the proof of where it was built.
 
 In the workflow, one job builds and has no key. A second one, on a fresh
 machine that builds nothing, signs both installers and checks the signatures

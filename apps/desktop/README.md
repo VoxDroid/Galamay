@@ -6,15 +6,21 @@ with undo. It depends on the engine crate only.
 
 ## Files in the data folder
 
-The data folder is `--data-dir=<folder>` when given, then the
-`GALAMAY_DATA_DIR` environment variable, then the program's own folder in a
-portable copy, then `engine` in the app's local data folder
+The data folder of a portable copy is always the program's own folder. Else
+it is `--data-dir=<folder>` when given, then the `GALAMAY_DATA_DIR`
+environment variable, then `engine` in the app's local data folder
 (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
 
 A copy is portable when a file named `portable.txt` lies beside
-`galamay.exe`, as in the portable zip. The window's browser data is then in
+`galamay.exe`, as in the portable zip; a copy that an installer put there
+ignores such a file. The window's browser data is then in
 `webview` in the same folder. Because the whole folder is the data folder,
 no tool can write in it and no command can run from it, the program included.
+Windows shows its notifications under the name of PowerShell, because they
+need a Start menu entry to have their own.
+
+The folder has a `.gitignore` that leaves out everything in it, so a copy
+unpacked inside a repository is not committed with it.
 
 - The engine's files: `pairing.json`, `engine-tasks.jsonl` (each task's goal,
   state and reason, kept across restarts), `engine-calls.jsonl` (the replies

@@ -37,7 +37,7 @@ Windows 10 or 11, with Chrome or Edge.
    | --- | --- |
    | `Galamay-<version>-windows-setup.exe` | Most people. Installs for your account only, without administrator rights. |
    | `Galamay-<version>-windows.msi` | Installing for every account on the computer. Needs administrator rights. |
-   | `Galamay-<version>-windows-portable.zip` | Running it without installing. Unpack the zip first, then start `galamay.exe`; everything Galamay keeps stays in that folder. |
+   | `Galamay-<version>-windows-portable.zip` | Running it without installing. Unpack the zip first, then start `galamay.exe`; what Galamay keeps stays in that folder. Give it a folder of its own. |
 
    Choose one and stay with it: only one copy runs at a time. Windows may say
    that it protected your PC, because the files have no paid signing

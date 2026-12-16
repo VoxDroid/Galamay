@@ -1,5 +1,7 @@
 //! The portable copy: a folder that is unpacked and run, without an
-//! installer. A file named `portable.txt` beside the program makes it one.
+//! installer. A file named `portable.txt` beside the program makes it one,
+//! unless the program came from an installer: then the file means nothing, so
+//! nobody can send an installed copy to an empty data folder by writing it.
 //!
 //! Its own folder is the data folder, so everything Galamay keeps stays in
 //! it and moves with it. It also means that the guard around the data folder
@@ -8,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use tauri::utils::platform::bundle_type;
+
 /// The file beside the program that makes a copy portable.
 const MARKER: &str = "portable.txt";
 /// Where the window's own browser data goes, inside the folder.
@@ -15,6 +19,10 @@ const WEBVIEW: &str = "webview";
 
 /// The portable copy's folder, or `None` for an installed copy.
 pub fn folder() -> Option<PathBuf> {
+    // Both installers mark the program they carry.
+    if bundle_type().is_some() {
+        return None;
+    }
     folder_of(&std::env::current_exe().ok()?)
 }
 

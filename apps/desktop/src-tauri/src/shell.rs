@@ -81,10 +81,11 @@ fn given_data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The data folder: `--data-dir=`, then `GALAMAY_DATA_DIR`, then a portable
-/// copy's own folder, then the app's local data folder.
+/// The data folder: always its own folder for a portable copy, which keeps
+/// the program guarded; else `--data-dir=`, then `GALAMAY_DATA_DIR`, then the
+/// app's local data folder.
 fn data_dir(app: &AppHandle) -> PathBuf {
-    if let Some(p) = given_data_dir().or_else(portable::folder) {
+    if let Some(p) = portable::folder().or_else(given_data_dir) {
         return p;
     }
     match app.path().app_local_data_dir() {
@@ -456,7 +457,7 @@ pub fn run() {
         .manage(Updates::new(has_updates))
         .manage({
             let (name, args) = autostart::entry(
-                given_data_dir().or_else(portable::folder).as_deref(),
+                portable::folder().or_else(given_data_dir).as_deref(),
                 DATA_DIR_FLAG,
             );
             Autostart::new(&name, &args)

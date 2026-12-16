@@ -291,6 +291,12 @@ impl Node {
         for d in [&trash, &blobs, &data.join("notes")] {
             fs::create_dir_all(d).map_err(|e| data_err(d, &e))?;
         }
+        // The folder may lie inside a repository (a portable copy does, when it is
+        // unpacked there): git then leaves all of it out, this file included.
+        let ignore = data.join(".gitignore");
+        if !ignore.exists() {
+            fs::write(&ignore, "*\n").map_err(|e| data_err(&ignore, &e))?;
+        }
         let db = Db::open(&data.join("journal.db"), &display(&data))?;
         let data_id = paths::identity(&data).map_err(|e| data_err(dir, &e))?;
         let mut inner = Inner {

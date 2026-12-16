@@ -46,6 +46,9 @@ const staging = path.join(ROOT, 'target/release-files/portable');
 const inside = path.join(staging, 'Galamay');
 rmSync(staging, { recursive: true, force: true });
 mkdirSync(inside, { recursive: true });
+// The bundler marks the program for each installer and takes the mark away
+// again; a marked one would ignore portable.txt.
+if (!readFileSync(program).includes('__TAURI_BUNDLE_TYPE_VAR_UNK')) throw new Error('target/release/galamay.exe is marked as an installed copy: build it again.');
 copyFileSync(program, path.join(inside, 'galamay.exe'));
 copyFileSync(licences, path.join(inside, 'LICENSES.txt'));
 writeFileSync(
