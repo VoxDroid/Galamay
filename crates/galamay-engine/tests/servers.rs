@@ -227,9 +227,27 @@ async fn allowed_tools_run_and_files_requests_and_names_are_handled() {
     })
     .await;
 
+    // The server's resources are tools too; it has no prompts, so no tools
+    // for them.
+    let st = c
+        .step(
+            1,
+            3,
+            json!([
+                call("i", "mcp.stub.resources.list", json!({})),
+                call("n", "mcp.stub.resources.read", json!({"uri": "note://1"})),
+                call("p", "mcp.stub.prompts.list", json!({})),
+            ]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert!(result_of(text, "i").contains("note://1 | One"), "{text}");
+    assert!(result_of(text, "n").contains("the first note"), "{text}");
+    assert_eq!(status_of(text, "p"), "blocked", "{text}");
+
     // A tool the user switched off cannot be called.
     let st = c
-        .step(1, 3, json!([call("f", "mcp.stub.fail", json!({}))]))
+        .step(1, 4, json!([call("f", "mcp.stub.fail", json!({}))]))
         .await;
     let text = st["text"].as_str().unwrap();
     assert_eq!(status_of(text, "f"), "blocked", "{text}");
@@ -247,7 +265,7 @@ async fn allowed_tools_run_and_files_requests_and_names_are_handled() {
     })
     .await;
     let st = c
-        .step(1, 4, json!([call("s", "mcp.stub.shot", json!({}))]))
+        .step(1, 5, json!([call("s", "mcp.stub.shot", json!({}))]))
         .await;
     let text = st["text"].as_str().unwrap();
     assert!(
@@ -464,7 +482,7 @@ fn run_stub() {
         let result = match method {
             "initialize" => json!({
                 "protocolVersion": "2025-06-18",
-                "capabilities": {"tools": {"listChanged": true}},
+                "capabilities": {"tools": {"listChanged": true}, "resources": {}, "prompts": {}},
                 "serverInfo": {"name": "stub", "version": "1.0"}
             }),
             "tools/list" => {
@@ -546,6 +564,12 @@ fn run_stub() {
                     }
                 }
             }
+            "resources/list" => json!({"resources": [{"uri": "note://1", "name": "One"}]}),
+            "resources/read" => {
+                assert_eq!(msg["params"]["uri"], "note://1");
+                json!({"contents": [{"uri": "note://1", "mimeType": "text/plain", "text": "the first note"}]})
+            }
+            "prompts/list" => json!({"prompts": []}),
             "ping" => json!({}),
             _ => {
                 send(

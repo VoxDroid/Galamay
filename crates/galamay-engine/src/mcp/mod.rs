@@ -35,8 +35,21 @@ const START_SECS: u64 = 180;
 const MAX_TOOLS: usize = 500;
 /// Most pages of `tools/list`.
 const MAX_PAGES: usize = 20;
+/// How long a server may take to say which resources or prompts it has.
+const EXTRAS_SECS: u64 = 5;
 /// Longest text of one result, in characters.
 pub(crate) const RESULT_CHARS: usize = 8_000;
+
+/// What a call of a [`ServerTool`] sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    /// `tools/call` with the tool's name.
+    Tool,
+    ListResources,
+    ReadResource,
+    ListPrompts,
+    GetPrompt,
+}
 
 /// One tool a server offers, as Galamay keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -59,6 +72,10 @@ pub struct ServerTool {
     pub destructive: bool,
     #[serde(skip)]
     params: Vec<ParamSpec>,
+    /// Other than [`Method::Tool`] for the tools Galamay adds for a
+    /// server's resources and prompts.
+    #[serde(skip)]
+    method: Method,
 }
 
 /// How a server is doing, for the desktop app.
@@ -281,12 +298,232 @@ fn take_tools(
             read_only,
             destructive,
             params,
+            method: Method::Tool,
         });
     }
 }
 
-/// A tool result as text and files (section 6, "Connected servers").
-fn result_output(server: &str, tool: &str, r: &Value) -> CallOutput {
+/// The tools Galamay adds for what a server offers besides tools: a list and
+/// a read for its resources, a list and a get for its prompts. A tool of the
+/// server with the same name stays and Galamay's is left out.
+fn add_extras(server: &ServerConfig, resources: bool, prompts: bool, tools: &mut Vec<ServerTool>) {
+    let text = |name: &str| ParamSpec::required(name, ParamKind::String);
+    let more = || ParamSpec::optional("cursor", ParamKind::String);
+    let mut all: Vec<(&str, Method, Vec<ParamSpec>, &str)> = Vec::new();
+    if resources {
+        all.push((
+            "resources.list",
+            Method::ListResources,
+            vec![more()],
+            "Lists the files and other data this server offers to read.",
+        ));
+        all.push((
+            "resources.read",
+            Method::ReadResource,
+            vec![
+                text("uri"),
+                ParamSpec::optional("offset", ParamKind::Number),
+            ],
+            "Reads one of them by its uri.",
+        ));
+    }
+    if prompts {
+        all.push((
+            "prompts.list",
+            Method::ListPrompts,
+            vec![more()],
+            "Lists the ready-made prompts this server offers, with their arguments.",
+        ));
+        all.push((
+            "prompts.get",
+            Method::GetPrompt,
+            vec![
+                text("name"),
+                ParamSpec::optional("arguments", ParamKind::Object),
+            ],
+            "Gets the text of one prompt.",
+        ));
+    }
+    for (name, method, params, description) in all {
+        if tools.iter().any(|t| t.name == name) {
+            continue;
+        }
+        let call_name = format!("{SERVER_TOOL_PREFIX}{}.{name}", server.name);
+        let setting = server.tool(name);
+        tools.push(ServerTool {
+            name: name.to_owned(),
+            signature: ToolSpec {
+                name: call_name.clone(),
+                params: params.clone(),
+                description: String::new(),
+            }
+            .signature(),
+            call_name,
+            description: description.to_owned(),
+            enabled: setting.enabled,
+            allow: setting.allow,
+            read_only: true,
+            destructive: false,
+            params,
+            method,
+        });
+    }
+}
+
+/// The request a call of `tool` with these arguments sends: its method, its
+/// parameters, and for a resource where its text starts.
+fn request_for(
+    tool: &str,
+    method: Method,
+    arguments: &Value,
+) -> Result<(&'static str, Value, usize), String> {
+    let word = |k: &str| {
+        arguments
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("{k} must be a text"))
+    };
+    let page = || match arguments.get("cursor").and_then(Value::as_str) {
+        Some(c) if !c.is_empty() => json!({"cursor": c}),
+        _ => json!({}),
+    };
+    Ok(match method {
+        Method::Tool => (
+            "tools/call",
+            json!({"name": tool, "arguments": arguments}),
+            0,
+        ),
+        Method::ListResources => ("resources/list", page(), 0),
+        Method::ListPrompts => ("prompts/list", page(), 0),
+        Method::ReadResource => {
+            let offset = match arguments.get("offset") {
+                None | Some(Value::Null) => 0,
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("offset must be a whole number from 0")?,
+            };
+            ("resources/read", json!({"uri": word("uri")?}), offset)
+        }
+        Method::GetPrompt => {
+            // A prompt's arguments are texts.
+            let given: serde_json::Map<String, Value> = match arguments.get("arguments") {
+                None | Some(Value::Null) => serde_json::Map::new(),
+                Some(Value::Object(m)) => m
+                    .iter()
+                    .map(|(k, v)| {
+                        let v = match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        (k.clone(), Value::String(v))
+                    })
+                    .collect(),
+                Some(_) => return Err("arguments must be an object".into()),
+            };
+            (
+                "prompts/get",
+                json!({"name": word("name")?, "arguments": given}),
+                0,
+            )
+        }
+    })
+}
+
+/// The answer to a [`request_for`] in the shape of a tool result.
+fn as_tool_result(method: Method, r: &Value) -> Value {
+    let list = |k: &str| r.get(k).and_then(Value::as_array).into_iter().flatten();
+    let said = |v: &Value, k: &str, max: usize| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .map(|s| cut(s.trim(), max))
+            .filter(|s| !s.is_empty())
+    };
+    let lines = |mut out: Vec<String>, nothing: &str| {
+        if out.is_empty() {
+            out.push(nothing.to_owned());
+        }
+        if let Some(c) = r
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty() && c.len() <= 4_096)
+        {
+            out.push(format!("There are more: ask again with cursor {c}"));
+        }
+        json!({"content": [{"type": "text", "text": out.join("\n")}]})
+    };
+    match method {
+        Method::Tool => r.clone(),
+        Method::ListResources => lines(
+            list("resources")
+                .filter_map(|x| {
+                    let mut line = said(x, "uri", 500)?;
+                    for (k, max) in [("name", 100), ("mimeType", 60), ("description", 200)] {
+                        if let Some(s) = said(x, k, max) {
+                            line.push_str(&format!(" | {s}"));
+                        }
+                    }
+                    Some(line)
+                })
+                .collect(),
+            "The server lists no resources.",
+        ),
+        Method::ListPrompts => lines(
+            list("prompts")
+                .filter_map(|x| {
+                    let mut line = said(x, "name", 128)?;
+                    let args: Vec<String> = x
+                        .get("arguments")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|a| {
+                            let needed = a.get("required").and_then(Value::as_bool) == Some(true);
+                            Some(format!(
+                                "{}{}",
+                                said(a, "name", 64)?,
+                                if needed { "" } else { "?" }
+                            ))
+                        })
+                        .collect();
+                    line.push_str(&format!("({})", args.join(", ")));
+                    if let Some(s) = said(x, "description", 200) {
+                        line.push_str(&format!(": {s}"));
+                    }
+                    Some(line)
+                })
+                .collect(),
+            "The server lists no prompts.",
+        ),
+        Method::ReadResource => {
+            let parts: Vec<Value> = list("contents")
+                .map(|c| json!({"type": "resource", "resource": c}))
+                .collect();
+            json!({"content": parts})
+        }
+        Method::GetPrompt => {
+            let mut parts = Vec::new();
+            for m in list("messages") {
+                // Every part a message may have, one or a list.
+                let content = match m.get("content") {
+                    Some(Value::Array(l)) => l.clone(),
+                    Some(c) => vec![c.clone()],
+                    None => continue,
+                };
+                if let Some(role) = said(m, "role", 20) {
+                    parts.push(json!({"type": "text", "text": format!("[{role}]")}));
+                }
+                parts.extend(content);
+            }
+            json!({"content": parts})
+        }
+    }
+}
+
+/// A tool result as text and files (section 6, "Connected servers"). The
+/// text starts at character `offset`.
+fn result_output(server: &str, tool: &str, r: &Value, offset: usize) -> CallOutput {
     let mut text = String::new();
     let mut files = Vec::new();
     let stem = format!("{server}-{tool}").replace(['/', '.'], "-");
@@ -350,8 +587,23 @@ fn result_output(server: &str, tool: &str, r: &Value) -> CallOutput {
     }
     let ok = r.get("isError").and_then(Value::as_bool) != Some(true);
     let mut text = text.trim_end().to_string();
-    if text.chars().count() > RESULT_CHARS {
-        let total = text.chars().count();
+    let total = text.chars().count();
+    if offset > 0 {
+        if offset >= total {
+            return CallOutput::failed(format!(
+                "Nothing is at offset {offset}: the text has {total} characters."
+            ));
+        }
+        text = text.chars().skip(offset).take(RESULT_CHARS).collect();
+        let end = offset + text.chars().count();
+        text.push_str(&if end < total {
+            format!(
+                "\n[Characters {offset} to {end} of {total}. Ask again with offset {end} for more.]"
+            )
+        } else {
+            format!("\n[Characters {offset} to {end} of {total}: the end.]")
+        });
+    } else if total > RESULT_CHARS {
         text = text.chars().take(RESULT_CHARS).collect();
         text.push_str(&format!(
             "\n[Cut: the server returned {total} characters; only the first {RESULT_CHARS} are shown.]"
@@ -483,7 +735,7 @@ impl Mcp {
                 let (client, hello) =
                     Client::connect(&s.transport, &me.inner.app_version, notes_tx.clone()).await?;
                 let client = Arc::new(client);
-                let (tools, skipped) = list_tools(&client, &s, &notes_tx).await?;
+                let (tools, skipped) = list_tools(&client, &s, &hello, &notes_tx).await?;
                 Ok::<_, String>((client, hello, tools, skipped))
             };
             let secs = match s.transport {
@@ -529,11 +781,11 @@ impl Mcp {
                 lock(&me.inner.live)
                     .get(&name)
                     .filter(|l| l.generation == generation)
-                    .and_then(|l| l.client.clone().zip(l.notes.clone()))
+                    .and_then(|l| Some((l.client.clone()?, l.notes.clone()?, l.hello.clone())))
             };
             match note {
                 Note::ListChanged => {
-                    let Some((client, notes)) = current(self) else {
+                    let Some((client, notes, hello)) = current(self) else {
                         return;
                     };
                     let Some(s) = self.config().servers.into_iter().find(|s| s.name == name) else {
@@ -541,7 +793,7 @@ impl Mcp {
                     };
                     let got = tokio::time::timeout(
                         Duration::from_secs(CONNECT_SECS),
-                        list_tools(&client, &s, &notes),
+                        list_tools(&client, &s, &hello, &notes),
                     )
                     .await;
                     if let Ok(Ok((tools, skipped))) = got {
@@ -700,13 +952,22 @@ impl Mcp {
             ));
         }
         let secs = known.map_or(config::DEFAULT_CALL_SECS, |s| s.call_secs);
-        let found = lock(&self.inner.live)
-            .get(server)
-            .and_then(|l| l.client.clone().zip(l.notes.clone()));
-        let Some((client, notes)) = found else {
+        let found = lock(&self.inner.live).get(server).and_then(|l| {
+            let method = l
+                .tools
+                .iter()
+                .find(|t| t.name == tool)
+                .map_or(Method::Tool, |t| t.method);
+            Some((l.client.clone()?, l.notes.clone()?, method))
+        });
+        let Some((client, notes, method)) = found else {
             return CallOutput::failed(format!(
                 "Nothing was sent: the server {server} is not connected now."
             ));
+        };
+        let (request, mut params, offset) = match request_for(tool, method, &arguments) {
+            Ok(v) => v,
+            Err(e) => return CallOutput::failed(format!("Nothing was sent: {e}.")),
         };
         let token = format!(
             "galamay-{}",
@@ -726,11 +987,8 @@ impl Mcp {
         };
         let started = {
             let _enter = self.inner.handle.enter();
-            client.start(
-                "tools/call",
-                json!({"name": tool, "arguments": arguments, "_meta": {"progressToken": token}}),
-                &notes,
-            )
+            params["_meta"] = json!({"progressToken": token});
+            client.start(request, params, &notes)
         };
         let (id, rx) = match started {
             Ok(v) => v,
@@ -760,7 +1018,10 @@ impl Mcp {
                 }
             }
             match done.recv_timeout(Duration::from_millis(100)) {
-                Ok(Ok(Ok(result))) => return result_output(server, tool, &result),
+                Ok(Ok(Ok(result))) => {
+                    let result = as_tool_result(method, &result);
+                    return result_output(server, tool, &result, offset);
+                }
                 Ok(Ok(Err(e))) => {
                     return CallOutput::failed(format!("The call failed: {e}."));
                 }
@@ -824,12 +1085,19 @@ impl Drop for ForgetToken<'_> {
 async fn list_tools(
     client: &Client,
     s: &ServerConfig,
+    hello: &ServerHello,
     notes: &mpsc::UnboundedSender<Note>,
 ) -> Result<(Vec<ServerTool>, Vec<String>), String> {
     let mut tools = Vec::new();
     let mut skipped = Vec::new();
     let mut cursor: Option<String> = None;
-    for _ in 0..MAX_PAGES {
+    // A server may offer only resources or prompts.
+    let pages = if hello.has_tools || !(hello.has_resources || hello.has_prompts) {
+        MAX_PAGES
+    } else {
+        0
+    };
+    for _ in 0..pages {
         let params = match &cursor {
             Some(c) => json!({"cursor": c}),
             None => json!({}),
@@ -845,6 +1113,18 @@ async fn list_tools(
             break;
         }
     }
+    // Many servers say they have resources or prompts and have none.
+    let some = async |can: bool, method: &str, key: &str| {
+        if !can {
+            return false;
+        }
+        let ask = client.request(method, json!({}), notes);
+        let got = tokio::time::timeout(Duration::from_secs(EXTRAS_SECS), ask).await;
+        matches!(got, Ok(Ok(r)) if r.get(key).and_then(Value::as_array).is_some_and(|l| !l.is_empty()))
+    };
+    let resources = some(hello.has_resources, "resources/list", "resources").await;
+    let prompts = some(hello.has_prompts, "prompts/list", "prompts").await;
+    add_extras(s, resources, prompts, &mut tools);
     Ok((tools, skipped))
 }
 
@@ -898,21 +1178,117 @@ mod tests {
             {"type": "resource_link", "uri": "file:///x", "name": "x"},
             {"type": "image", "data": "!!!", "mimeType": "image/png"}
         ]});
-        let out = result_output("files", "shot", &r);
+        let out = result_output("files", "shot", &r, 0);
         assert!(out.ok);
         assert!(out.text.starts_with("hello\nLink: x file:///x"));
         assert!(out.text.contains("could not decode"));
         assert_eq!(out.files.len(), 1);
         assert_eq!(out.files[0].mime, "image/png");
-        let err = result_output("files", "shot", &json!({"isError": true, "content": []}));
+        let err = result_output("files", "shot", &json!({"isError": true, "content": []}), 0);
         assert!(!err.ok);
-        let structured = result_output("f", "t", &json!({"structuredContent": {"n": 1}}));
+        let structured = result_output("f", "t", &json!({"structuredContent": {"n": 1}}), 0);
         assert!(structured.text.contains("\"n\": 1"));
         let long = result_output(
             "f",
             "t",
             &json!({"content": [{"type": "text", "text": "x".repeat(RESULT_CHARS + 5)}]}),
+            0,
         );
         assert!(long.text.contains("[Cut:"));
+    }
+
+    #[test]
+    fn resources_and_prompts_become_tools() {
+        let mut s = server();
+        s.tools.insert(
+            "prompts.get".into(),
+            config::ToolSetting {
+                enabled: false,
+                allow: false,
+            },
+        );
+        let mut tools = Vec::new();
+        take_tools(
+            &s,
+            &json!({"tools": [{"name": "resources.list"}]}),
+            &mut tools,
+            &mut Vec::new(),
+        );
+        add_extras(&s, true, true, &mut tools);
+        let names: Vec<&str> = tools.iter().map(|t| t.signature.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "mcp.files.resources.list()",
+                "mcp.files.resources.read(uri: string, offset?: number)",
+                "mcp.files.prompts.list(cursor?: string)",
+                "mcp.files.prompts.get(name: string, arguments?: object)",
+            ]
+        );
+        // The server's own tool of that name stays its own.
+        assert_eq!(tools[0].method, Method::Tool);
+        assert!(!tools[3].enabled);
+
+        let (m, p, _) = request_for(
+            "prompts.get",
+            Method::GetPrompt,
+            &json!({"name": "fix", "arguments": {"line": 4}}),
+        )
+        .unwrap();
+        assert_eq!(
+            (m, p),
+            (
+                "prompts/get",
+                json!({"name": "fix", "arguments": {"line": "4"}})
+            )
+        );
+        assert!(request_for("resources.read", Method::ReadResource, &json!({})).is_err());
+
+        let out =
+            |method, r: Value| result_output("files", "x", &as_tool_result(method, &r), 0).text;
+        assert_eq!(
+            out(
+                Method::ListResources,
+                json!({"resources": [{"uri": "note://1", "name": "One"}], "nextCursor": "n2"})
+            ),
+            "note://1 | One\nThere are more: ask again with cursor n2"
+        );
+        assert_eq!(
+            out(
+                Method::ListPrompts,
+                json!({"prompts": [{"name": "fix", "description": "Fixes.",
+                    "arguments": [{"name": "line", "required": true}, {"name": "how"}]}]})
+            ),
+            "fix(line, how?): Fixes."
+        );
+        assert_eq!(
+            out(
+                Method::ReadResource,
+                json!({"contents": [{"uri": "note://1", "text": "hello"}]})
+            ),
+            "Resource note://1:\nhello"
+        );
+        assert_eq!(
+            out(
+                Method::GetPrompt,
+                json!({"messages": [{"role": "user", "content": {"type": "text", "text": "Do it."}}]})
+            ),
+            "[user]\nDo it."
+        );
+        assert_eq!(
+            out(Method::ListPrompts, json!({})),
+            "The server lists no prompts."
+        );
+
+        // A long resource is read on from an offset.
+        let long = json!({"content": [{"type": "text", "text": "é".repeat(RESULT_CHARS + 5)}]});
+        let rest = result_output("f", "t", &long, RESULT_CHARS);
+        assert!(
+            rest.ok
+                && rest
+                    .text
+                    .starts_with("ééééé\n[Characters 8000 to 8005 of 8005")
+        );
+        assert!(!result_output("f", "t", &long, 9_000).ok);
     }
 }

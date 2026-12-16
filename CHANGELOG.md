@@ -18,6 +18,8 @@ All notable changes to Galamay. The format follows
 - A self-check on Home: Galamay tries its data folder, the link with the
   browser, your folders and the open chat pages, and says what to do about
   each. It runs by itself once the setup is finished.
+- Tool servers that use the older HTTP transport (SSE) connect, and the AI can
+  read the resources and prompts a server offers.
 - The side panel shows the chat's access level, plan mode and the tools that
   are off.
 

@@ -136,9 +136,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | Allow, ask or block per server | done |
-| Resources and prompts | later |
+| Resources and prompts, as tools of their server | done |
 | Ready-made connections with their steps: Blender, Roblox Studio, a web browser, Chrome DevTools, documents, programming guides, GitHub, Figma. The first six connected for real on 2026-12-16; GitHub (needs a token) and Figma were not tried | done |
-| SSE transport | later |
+| SSE transport (the older HTTP with server-sent events) | done |
 | OAuth sign-in to remote servers | later |
 | WebSocket transport | later |
 | Control server for other agents: read chats, tasks and site checks, and send a message into a chat; local only, off by default, can never approve, grant or change the mode | done |
