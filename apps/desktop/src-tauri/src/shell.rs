@@ -20,6 +20,7 @@ use crate::commands::{self, Hub};
 use crate::core::{AppCore, CoreOptions};
 use crate::model::{EngineView, UiEvent};
 use crate::notify::{self, Notified};
+use crate::portable;
 use crate::store::CloseWindow;
 use crate::updates::{self, Updates};
 
@@ -80,10 +81,10 @@ fn given_data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The data folder: `--data-dir=`, then `GALAMAY_DATA_DIR`, then the app's
-/// local data folder.
+/// The data folder: `--data-dir=`, then `GALAMAY_DATA_DIR`, then a portable
+/// copy's own folder, then the app's local data folder.
 fn data_dir(app: &AppHandle) -> PathBuf {
-    if let Some(p) = given_data_dir() {
+    if let Some(p) = given_data_dir().or_else(portable::folder) {
         return p;
     }
     match app.path().app_local_data_dir() {
@@ -227,6 +228,10 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
             .skip_taskbar(true)
     } else {
         builder.center()
+    };
+    let builder = match portable::webview_folder() {
+        Some(folder) => builder.data_directory(folder),
+        None => builder,
     };
     let window = builder.build()?;
     if offscreen() {
@@ -450,7 +455,10 @@ pub fn run() {
     let built = builder
         .manage(Updates::new(has_updates))
         .manage({
-            let (name, args) = autostart::entry(given_data_dir().as_deref(), DATA_DIR_FLAG);
+            let (name, args) = autostart::entry(
+                given_data_dir().or_else(portable::folder).as_deref(),
+                DATA_DIR_FLAG,
+            );
             Autostart::new(&name, &args)
         })
         .manage(Hub::default())
@@ -504,6 +512,7 @@ pub fn run() {
             commands::clear_process_logs,
             commands::open_process_log,
             commands::open_project_page,
+            commands::open_newest_release,
             commands::mcp_config,
             commands::set_mcp_config,
             commands::mcp_servers,

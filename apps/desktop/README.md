@@ -7,8 +7,14 @@ with undo. It depends on the engine crate only.
 ## Files in the data folder
 
 The data folder is `--data-dir=<folder>` when given, then the
-`GALAMAY_DATA_DIR` environment variable, then `engine` in the app's local
-data folder (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
+`GALAMAY_DATA_DIR` environment variable, then the program's own folder in a
+portable copy, then `engine` in the app's local data folder
+(`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
+
+A copy is portable when a file named `portable.txt` lies beside
+`galamay.exe`, as in the portable zip. The window's browser data is then in
+`webview` in the same folder. Because the whole folder is the data folder,
+no tool can write in it and no command can run from it, the program included.
 
 - The engine's files: `pairing.json`, `engine-tasks.jsonl` (each task's goal,
   state and reason, kept across restarts), `engine-calls.jsonl` (the replies
@@ -85,7 +91,7 @@ Settings, under "When Windows starts":
   starts `galamay.exe --autostart`; turning it off removes the value, and the
   matching `Explorer\StartupApproved\Run` value if Windows added one.
   Its name is `Galamay`. When a data folder
-  was given with `--data-dir=` or `GALAMAY_DATA_DIR`, the value is named
+  was given with `--data-dir=` or `GALAMAY_DATA_DIR`, or the copy is portable, the value is named
   `Galamay (<data folder>)` and passes `--data-dir=<data folder>`, so each
   data folder has its own. The box shows what Windows has, read each time
   the window loads; it is not kept in the data folder. If Windows refuses,

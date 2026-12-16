@@ -33,6 +33,8 @@ The first release.
   that waits for you.
 - Settings, Look: lively, still or simple without any animation; three text
   sizes; light, dark or as Windows is set; roomy or compact.
+- A setup program for one account, an MSI for the whole computer, and a
+  portable zip that keeps everything in its own folder.
 - It looks for new versions on GitHub, checks their signature, and installs
   one when you say so.
 

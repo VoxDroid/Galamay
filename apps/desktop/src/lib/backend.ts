@@ -124,6 +124,7 @@ export interface Backend {
   openProcessLog(task: string, step: number): Promise<void>;
   /** Opens the project's page in the default browser. */
   openProjectPage(): Promise<void>;
+  openNewestRelease(): Promise<void>;
   mcpConfig(): Promise<McpConfig>;
   setMcpConfig(config: McpConfig): Promise<void>;
   mcpServers(): Promise<ServerStatus[]>;
@@ -285,6 +286,7 @@ export const tauriBackend: Backend = {
   clearProcessLogs: () => call('clear_process_logs'),
   openProcessLog: (task, step) => call('open_process_log', { task, step }),
   openProjectPage: () => call('open_project_page'),
+  openNewestRelease: () => call('open_newest_release'),
   mcpConfig: () => call('mcp_config'),
   setMcpConfig: (config) => call('set_mcp_config', { config }),
   mcpServers: () => call('mcp_servers'),

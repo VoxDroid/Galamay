@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": ["nsis", "msi"],
     "publisher": "VoxDroid",
     "category": "Productivity",
     "copyright": "MIT or Apache 2.0, at your choice",
@@ -18,6 +18,11 @@
         "headerImage": "installer/header.bmp",
         "sidebarImage": "installer/sidebar.bmp",
         "displayLanguageSelector": false
+      },
+      "wix": {
+        "upgradeCode": "da29491e-1ec9-5f69-a8eb-9b954f0cefe4",
+        "bannerPath": "installer/msi-banner.bmp",
+        "dialogImagePath": "installer/msi-dialog.bmp"
       }
     }
   },

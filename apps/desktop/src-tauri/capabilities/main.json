@@ -52,6 +52,7 @@
     "allow-clear-process-logs",
     "allow-open-process-log",
     "allow-open-project-page",
+    "allow-open-newest-release",
     "allow-mcp-config",
     "allow-set-mcp-config",
     "allow-mcp-servers",

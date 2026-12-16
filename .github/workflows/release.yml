@@ -1,5 +1,5 @@
-# A version tag (v0.2.0) becomes a release: the checks run, then the installer
-# and both extensions are built, signed, and published on GitHub Releases,
+# A version tag (v0.2.0) becomes a release: the checks run, then the app (setup
+# program, MSI and portable zip) and both extensions are built, signed, and published on GitHub Releases,
 # where installed copies of the app find them. See docs/releasing.md.
 name: Release
 
@@ -88,7 +88,7 @@ jobs:
           pnpm build:firefox
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - name: Installer
+      - name: Installers
         working-directory: apps/desktop
         run: pnpm exec tauri build --config src-tauri/tauri.release.json
 
@@ -134,16 +134,18 @@ jobs:
           name: built
           path: publish
 
-      - name: Sign the installer
+      - name: Sign the installers
         working-directory: apps/desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          ./node_modules/.bin/tauri signer sign --app-version "$version" "$GITHUB_WORKSPACE/publish/Galamay-$version-windows-setup.exe" > /dev/null
+          for file in "Galamay-$version-windows-setup.exe" "Galamay-$version-windows.msi"; do
+            ./node_modules/.bin/tauri signer sign --app-version "$version" "$GITHUB_WORKSPACE/publish/$file" > /dev/null
+          done
 
-      - name: Check the signature, write the update feed and the checksums
+      - name: Check the signatures, write the update feed and the checksums
         id: feed
         run: |
           node scripts/release/feed.ts publish

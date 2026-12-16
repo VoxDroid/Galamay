@@ -30,12 +30,19 @@ live at least once; see "State" below for how far.
 
 Windows 10 or 11, with Chrome or Edge.
 
-1. Download `Galamay-<version>-windows-setup.exe` from the
-   [newest release](https://github.com/VoxDroid/Galamay/releases/latest) and
-   run it. It installs for your account only and needs no administrator
-   rights. Windows may say that it protected your PC, because the installer
-   has no paid signing certificate: choose "More info", then "Run anyway".
-   `SHA256SUMS.txt` beside it lets you check the file first.
+1. Download one of these from the
+   [newest release](https://github.com/VoxDroid/Galamay/releases/latest):
+
+   | File | For |
+   | --- | --- |
+   | `Galamay-<version>-windows-setup.exe` | Most people. Installs for your account only, without administrator rights. |
+   | `Galamay-<version>-windows.msi` | Installing for every account on the computer. Needs administrator rights. |
+   | `Galamay-<version>-windows-portable.zip` | Running it without installing. Unpack the zip first, then start `galamay.exe`; everything Galamay keeps stays in that folder. |
+
+   Choose one and stay with it: only one copy runs at a time. Windows may say
+   that it protected your PC, because the files have no paid signing
+   certificate: choose "More info", then "Run anyway". `SHA256SUMS.txt`
+   beside them lets you check the file first.
 2. Download `galamay-extension-<version>-chrome-edge.zip` and unpack it into
    a folder that stays. Open `chrome://extensions` or `edge://extensions`,
    turn on developer mode, choose "Load unpacked" and pick that folder.
@@ -43,7 +50,8 @@ Windows 10 or 11, with Chrome or Edge.
    granting the first folder.
 
 The app looks for newer versions by itself and installs one when you say so
-(Settings, About). The extension is not in a store yet, so it does not update
+(Settings, About). A portable copy tells you about a new version, and you
+unpack it over the old folder after quitting Galamay. The extension is not in a store yet, so it does not update
 by itself: unpack the new one over the old folder and press Reload on the
 extensions page. Firefox is built and not tried yet; see the
 [extension's README](apps/extension/README.md#firefox).

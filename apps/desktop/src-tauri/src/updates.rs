@@ -11,6 +11,10 @@
 //! carry a signature made with the project's key for exactly the version
 //! that was offered; only then is the engine stopped and the installer run. If the installer
 //! cannot even be unpacked, the engine was never stopped.
+//!
+//! Each kind of installer is updated by its own kind (the `nsis` and `msi`
+//! entries of the feed). A portable copy has no installer: it says that a
+//! newer version exists, and the user unpacks that one over it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -56,6 +60,8 @@ pub enum UpdateView {
         version: String,
         /// What its release says, as plain text.
         notes: String,
+        /// A portable copy: the user replaces it by hand.
+        by_hand: bool,
     },
     /// The installer is being downloaded and checked.
     Downloading {
@@ -191,6 +197,7 @@ pub async fn look(app: &AppHandle, quiet: bool) -> Result<(), AppError> {
             let view = UpdateView::Available {
                 version: update.version.clone(),
                 notes: notes(update.body.as_deref()),
+                by_hand: crate::portable::folder().is_some(),
             };
             *lock(&updates.found) = Some(update);
             show(app, view);
@@ -215,6 +222,12 @@ pub async fn look(app: &AppHandle, quiet: bool) -> Result<(), AppError> {
 /// Downloads the version that was offered, checks its signature, stops the
 /// engine and hands over to the installer, which opens Galamay again.
 pub async fn install(app: &AppHandle, version: &str) -> Result<(), AppError> {
+    // The installer would put a second copy beside this one, with other data.
+    if crate::portable::folder().is_some() {
+        return Err(AppError::Refused(
+            "This is a portable copy: unpack the new version over its folder.".into(),
+        ));
+    }
     let updates = app.state::<Updates>();
     let Some(_busy) = Busy::take(app) else {
         return Err(AppError::Busy("Galamay is already at it.".into()));

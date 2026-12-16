@@ -1,5 +1,7 @@
-// Draws the installer's two pictures from the arm of the app (design/arm):
-// the strip on its first and last page and the small picture in its header.
+// Draws the installers' pictures from the arm of the app (design/arm): for the
+// setup program the strip on its first and last page and the small picture in
+// its header, for the MSI the same two in the sizes it wants, with the space
+// its own text needs left white.
 // Windows' installer takes plain 24-bit BMP files and nothing else.
 //
 //   node design/installer/render.mjs
@@ -44,6 +46,8 @@ for (const [name, w, h, paper, view] of [
   // The arm comes in from the right and curls; where it is cut is outside the picture.
   ['sidebar', 164, 314, '#f4ede1', { s: 0.6, x: 176, y: 214, L: 640 }],
   ['header', 150, 57, '#ffffff', { s: 0.215, x: 154, y: 46, L: 640 }],
+  ['msi-dialog', 493, 312, '#f4ede1', { s: 0.6, x: 176, y: 214, L: 640, strip: 164 }],
+  ['msi-banner', 493, 58, '#ffffff', { s: 0.215, x: 497, y: 46, L: 640 }],
 ]) {
   const px = await page.evaluate(
     async ([src, w, h, paper, v]) => {
@@ -55,6 +59,13 @@ for (const [name, w, h, paper, view] of [
       const c = big.getContext('2d');
       c.fillStyle = paper;
       c.fillRect(0, 0, big.width, big.height);
+      if (v.strip) {
+        c.fillStyle = '#ffffff';
+        c.fillRect(v.strip * 4, 0, big.width, big.height);
+        c.beginPath();
+        c.rect(0, 0, v.strip * 4, big.height);
+        c.clip();
+      }
       c.scale(4 * v.s, 4 * v.s);
       const a = new Arm({ x: v.x / v.s, y: v.y / v.s, L: v.L });
       a.jump(coil());
@@ -73,4 +84,4 @@ for (const [name, w, h, paper, view] of [
   writeFileSync(path.join(out, `${name}.bmp`), bmp(w, h, px));
 }
 await browser.close();
-console.log('drew installer/sidebar.bmp and installer/header.bmp');
+console.log('drew the pictures in apps/desktop/src-tauri/installer');

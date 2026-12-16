@@ -30,6 +30,7 @@ within a week, and credit in the changelog if you want it.
 The app installs an update only when you start it, and only when the
 installer is signed with the project's update key for the version that was
 offered ([docs/releasing.md](docs/releasing.md#how-an-update-is-trusted)).
+A portable copy never installs one: it opens the download page.
 The window cannot reach the updater; it can only ask the app to look, or to
 install the version it showed.
 

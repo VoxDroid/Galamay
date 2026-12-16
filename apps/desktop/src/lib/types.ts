@@ -762,7 +762,7 @@ export type UpdateView =
   | { state: 'not_looked' }
   | { state: 'looking' }
   | { state: 'newest' }
-  | { state: 'available'; version: string; notes: string }
+  | { state: 'available'; version: string; notes: string; by_hand: boolean }
   | { state: 'downloading'; version: string; percent: number | null }
   | { state: 'installing'; version: string }
   | { state: 'failed'; message: string };

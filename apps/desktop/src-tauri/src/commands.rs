@@ -721,8 +721,19 @@ pub const PROJECT_PAGE: &str = "https://github.com/VoxDroid/Galamay";
 /// network request.
 #[tauri::command(rename_all = "snake_case")]
 pub fn open_project_page() -> Result<(), AppError> {
+    open_page(PROJECT_PAGE)
+}
+
+/// Opens the page of the newest release, where a portable copy gets its
+/// next version.
+#[tauri::command(rename_all = "snake_case")]
+pub fn open_newest_release() -> Result<(), AppError> {
+    open_page(&format!("{PROJECT_PAGE}/releases/latest"))
+}
+
+fn open_page(address: &str) -> Result<(), AppError> {
     std::process::Command::new("explorer.exe")
-        .arg(PROJECT_PAGE)
+        .arg(address)
         .spawn()
         .map(|_| ())
         .map_err(|_| AppError::Failed("Windows could not open the page.".into()))

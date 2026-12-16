@@ -195,9 +195,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Protocol document brought up to date with the newest fields | done |
 | Licence review of third-party libraries (list generated; the entries under "Needs a decision" wait for the user) | now |
 | A new window: own title bar, five places, the arm that holds up what waits, a Look page with a simple mode | done |
-| Installer for Windows | done |
+| Setup program, MSI and portable zip for Windows | done |
 | First-run self-check | next |
-| Release by tag: a version tag runs the checks, builds the installer and both extensions, and publishes them on GitHub Releases (written; runs for the first time with the first tag) | now |
+| Release by tag: a version tag runs the checks, builds the installers, the portable zip and both extensions, and publishes them on GitHub Releases (written; runs for the first time with the first tag) | now |
 | Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | done |
 | Comparison document checked and published | later |
 | CI on every push, when the repository is public | done |

@@ -2024,7 +2024,7 @@ describe('About', () => {
   it('installs an update only after asking, and only the version that was shown', async () => {
     const { app, backend } = await started();
     const { target } = render(AboutScreen, { app });
-    app.onEvent({ kind: 'update', update: { state: 'available', version: '0.2.0', notes: 'Fixes. <b>x</b>' } });
+    app.onEvent({ kind: 'update', update: { state: 'available', version: '0.2.0', notes: 'Fixes. <b>x</b>', by_hand: false } });
     await settle();
     expect(byTestId(target, 'update-line').textContent).toBe('Galamay 0.2.0 is out.');
     // The notes are text, never markup.
@@ -2038,6 +2038,19 @@ describe('About', () => {
     app.onEvent({ kind: 'update', update: { state: 'failed', message: 'Nothing was installed.' } });
     await settle();
     expect(byTestId(target, 'update-failed').textContent).toContain('Nothing was installed.');
+  });
+
+  it('sends a portable copy to the download page and never installs over it', async () => {
+    const { app, backend } = await started();
+    const { target } = render(AboutScreen, { app });
+    app.onEvent({ kind: 'update', update: { state: 'available', version: '0.2.0', notes: '', by_hand: true } });
+    await settle();
+    expect(target.querySelector('[data-testid="update-install"]')).toBeNull();
+    expect(byTestId(target, 'update-by-hand').textContent).toContain('portable');
+    click(byTestId(target, 'update-page'));
+    await settle();
+    expect(backend.openNewestRelease).toHaveBeenCalledTimes(1);
+    expect(backend.installUpdate).not.toHaveBeenCalled();
   });
 
   it('keeps whether Galamay looks by itself', async () => {

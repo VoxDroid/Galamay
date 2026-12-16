@@ -42,7 +42,7 @@ folders you granted, with keys, credentials and browser profiles blocked (see
 [SECURITY.md](SECURITY.md)). Still, grant only folders whose contents you
 are willing to share with the provider.
 
-**Looking for updates.** An installed Galamay asks GitHub twice a day
+**Looking for updates.** A released Galamay asks GitHub twice a day
 whether a newer version exists, and downloads the installer from GitHub when
 you start an update. GitHub then sees your internet address, as it does when
 you open a page there; Galamay sends nothing about you, your files or your
@@ -85,7 +85,11 @@ text above.
 
 The engine's data folder is `%LOCALAPPDATA%\com.galamay.desktop\engine` for
 the desktop app (or the folder given with `--data-dir=` or
-`GALAMAY_DATA_DIR`), and the folder given with `--data` for `galamayd`.
+`GALAMAY_DATA_DIR`), and the folder given with `--data` for `galamayd`. A
+portable copy keeps all of it in its own folder. Your Windows profile is
+closed to other accounts on the computer; a folder elsewhere may not be, and
+whoever can read it can read what is listed here, the link key included. So
+keep a portable copy where only you can open it.
 
 | What | Where | Why |
 | --- | --- | --- |

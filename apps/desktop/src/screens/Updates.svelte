@@ -56,6 +56,15 @@
     if (!r.ok && app.update.state !== 'failed') error = r.error.message;
   }
 
+  async function openRelease(): Promise<void> {
+    error = null;
+    try {
+      await app.backend.openNewestRelease();
+    } catch {
+      error = 'Windows could not open the page.';
+    }
+  }
+
   async function setAuto(e: Event & { currentTarget: HTMLInputElement }): Promise<void> {
     const box = e.currentTarget;
     const r = await app.setLookForUpdates(box.checked);
@@ -71,7 +80,10 @@
   {#if u.state === 'available'}
     <p class="lg strong" data-testid="update-line">Galamay <SafeText value={u.version} max={40} oneLine /> is out.</p>
     {#if u.notes}<div class="notes" data-testid="update-notes"><SafeText value={u.notes} max={1200} /></div>{/if}
-    {#if asking === u.version}
+    {#if u.by_hand}
+      <p data-testid="update-by-hand">This copy is portable, so you replace it yourself: download the portable zip, quit Galamay from its tray icon, and unpack the zip over this copy's folder. Your folders, history and pairing stay.</p>
+      <div><button type="button" class="btn btn-ink" data-testid="update-page" onclick={() => void openRelease()}>Open the download page</button></div>
+    {:else if asking === u.version}
       <Confirm
         question="Update Galamay now?"
         confirmLabel="Update and reopen"

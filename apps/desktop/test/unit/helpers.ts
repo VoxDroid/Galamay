@@ -354,6 +354,7 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     clearProcessLogs: vi.fn(() => Promise.resolve(3)),
     openProcessLog: vi.fn(() => Promise.resolve()),
     openProjectPage: vi.fn(() => Promise.resolve()),
+    openNewestRelease: vi.fn(() => Promise.resolve()),
     mcpConfig: vi.fn((): Promise<McpConfig> => Promise.resolve({ servers: [] })),
     setMcpConfig: vi.fn(() => Promise.resolve()),
     mcpServers: vi.fn((): Promise<ServerStatus[]> => Promise.resolve([])),
