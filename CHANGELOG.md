@@ -6,6 +6,8 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
 
 - Galamay for Linux (deb, rpm and AppImage) and for macOS (one disk image for

@@ -1,6 +1,6 @@
 {
   "name": "@galamay/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "description": "Galamay desktop app (Tauri 2, Svelte 5)",

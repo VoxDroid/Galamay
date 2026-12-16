@@ -28,7 +28,7 @@ MPL-2.0 is accepted. Its terms work per file: if a file of such a package is cha
 | selectors | 0.41.0 | MPL-2.0 | Rust, ships in the programs |
 | lightningcss | 1.33.0 | MPL-2.0 | JavaScript, development tool |
 
-## Rust crates that ship in the programs (580)
+## Rust crates that ship in the programs (582)
 
 Reached from the desktop app and the engine through normal dependencies, for any platform. Source: the crate's repository field, or its page on crates.io.
 
@@ -269,6 +269,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | litemap | 0.8.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | log | 0.4.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
+| mac-notification-sys | 0.6.16 | MIT OR Apache-2.0 | https://github.com/h4llow3En/mac-notification-sys |
 | markup5ever | 0.40.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | memchr | 2.8.4 | Unlicense OR MIT | https://github.com/BurntSushi/memchr |
 | memmap2 | 0.9.12 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/memmap2-rs |
@@ -286,6 +287,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | new_debug_unreachable | 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable |
 | nix | 0.30.1 | MIT | https://github.com/nix-rust/nix |
 | nom | 8.0.0 | MIT | https://github.com/rust-bakery/nom |
+| notify-rust | 4.19.0 | MIT OR Apache-2.0 | https://github.com/hoodie/notify-rust |
 | ntapi | 0.4.3 | Apache-2.0 OR MIT | https://github.com/MSxDOS/ntapi |
 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/illicitonion/num_enum |
 | num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/illicitonion/num_enum |
