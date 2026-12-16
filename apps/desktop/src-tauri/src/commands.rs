@@ -452,6 +452,12 @@ pub async fn restart_process(core: Core<'_>, id: String) -> Result<(), AppError>
     core.restart_process(&id).await
 }
 
+/// Sends a message about a process into the chat that started it.
+#[tauri::command]
+pub async fn tell_about_process(core: Core<'_>, id: String, note: String) -> Result<(), AppError> {
+    core.tell_about_process(&id, &note).await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn more_time(core: Core<'_>, id: String, secs: u64) -> Result<(), AppError> {
     core.more_time(&id, secs).await

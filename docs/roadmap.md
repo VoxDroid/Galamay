@@ -181,7 +181,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| "Tell the AI" button on a running process | later |
+| "Tell the AI" button on a process, with the user's words or a request to look at it | done |
 | Updates while the user is away: off by default, switched on only in the app, capped, never in Bypass | later |
 
 ## K. Polish and release

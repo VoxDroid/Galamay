@@ -119,6 +119,8 @@ export interface Backend {
   stopProcess(id: string): Promise<void>;
   /** Stops the process if it runs, then starts it again as the same process. */
   restartProcess(id: string): Promise<void>;
+  /** Sends a message about a process into the chat that started it; an empty note asks the AI to look at it. */
+  tellAboutProcess(id: string, note: string): Promise<void>;
   moreTime(id: string, secs: number): Promise<void>;
   toBackground(id: string): Promise<void>;
   setProcessLimit(id: string, secs: number | null): Promise<void>;
@@ -288,6 +290,7 @@ export const tauriBackend: Backend = {
   processOutput: (id, from, max) => call('process_output', { id, from, max }),
   stopProcess: (id) => call('stop_process', { id }),
   restartProcess: (id) => call('restart_process', { id }),
+  tellAboutProcess: (id, note) => call('tell_about_process', { id, note }),
   moreTime: (id, secs) => call('more_time', { id, secs }),
   toBackground: (id) => call('to_background', { id }),
   setProcessLimit: (id, secs) => call('set_process_limit', { id, secs }),

@@ -262,10 +262,15 @@ pub(crate) enum Api {
     Chats {
         reply: oneshot::Sender<Vec<ChatInfo>>,
     },
-    /// Type a message into a chat as the user's own (the control server).
+    /// Type a message into a chat as the user's own (the control server,
+    /// and "Tell the AI" in the desktop app).
     Say {
         tab: TabId,
         text: String,
+        /// The conversation the tab must still show; `None` for any.
+        chat: Option<String>,
+        /// Whether the user asked for it in the desktop app.
+        by_user: bool,
         reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
     },
     /// Ask a chat's page to press its mode switch (the control server).
@@ -739,6 +744,8 @@ pub(crate) struct Core {
 /// A `say` waiting for its `delivery`.
 struct PendingSay {
     tab: TabId,
+    /// Who sent it, for the log.
+    who: &'static str,
     sent: Duration,
     reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
 }
@@ -4250,10 +4257,7 @@ impl Core {
                     "control",
                     None,
                     Some(s.tab),
-                    &format!(
-                        "the message a control client sent to tab {} got no answer",
-                        s.tab
-                    ),
+                    &format!("the message {} sent to tab {} got no answer", s.who, s.tab),
                 );
                 let _ = s.reply.send(Err(EngineError::NoAnswer(
                     "The extension did not answer, so it is not known whether the message was sent. Look at the chat before sending again."
@@ -4328,12 +4332,26 @@ impl Core {
         &mut self,
         tab: TabId,
         text: String,
+        chat: Option<&str>,
+        by_user: bool,
         reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
     ) {
         if let Some(e) = self.control_blocked(tab, "nothing was sent", "message") {
             let _ = reply.send(Err(e));
             return;
         }
+        if chat.is_some_and(|c| self.tabs.get(&tab).is_none_or(|t| t.chat != c)) {
+            let _ = reply.send(Err(EngineError::Refused(
+                "The browser tab shows another chat now, so nothing was sent. Open the chat it belongs to and try again."
+                    .into(),
+            )));
+            return;
+        }
+        let who = if by_user {
+            "the user"
+        } else {
+            "a control client"
+        };
         let chars = text.chars().count();
         let sent = self.now();
         match self.send(EngineMessage::Say { tab, text }) {
@@ -4342,9 +4360,17 @@ impl Core {
                     "control",
                     None,
                     Some(tab),
-                    &format!("a control client sent {chars} characters into the chat of tab {tab}"),
+                    &format!("{who} sent {chars} characters into the chat of tab {tab}"),
                 );
-                self.says.insert(id, PendingSay { tab, sent, reply });
+                self.says.insert(
+                    id,
+                    PendingSay {
+                        tab,
+                        who,
+                        sent,
+                        reply,
+                    },
+                );
             }
             None => {
                 let _ = reply.send(Err(EngineError::Refused(
@@ -4501,13 +4527,13 @@ impl Core {
     }
 
     fn say_answered(&mut self, say: PendingSay, ok: bool, error: Option<String>) {
-        let tab = say.tab;
+        let (tab, who) = (say.tab, say.who);
         if ok {
             self.shared.note(
                 "control",
                 None,
                 Some(tab),
-                &format!("the message a control client sent to tab {tab} was typed and sent"),
+                &format!("the message {who} sent to tab {tab} was typed and sent"),
             );
             let _ = say.reply.send(Ok(SayOutcome::Sent));
             return;
@@ -4522,7 +4548,7 @@ impl Core {
                 None,
                 Some(tab),
                 &format!(
-                    "the message a control client sent to tab {tab} is in the chat; the tab is in the background, so the page shows it later"
+                    "the message {who} sent to tab {tab} is in the chat; the tab is in the background, so the page shows it later"
                 ),
             );
             let _ = say.reply.send(Ok(SayOutcome::TabHidden));
@@ -4533,7 +4559,7 @@ impl Core {
             None,
             Some(tab),
             &format!(
-                "the message a control client sent to tab {tab} was not sent: {}",
+                "the message {who} sent to tab {tab} was not sent: {}",
                 quoted(&error, 120)
             ),
         );
@@ -4716,7 +4742,13 @@ impl Core {
                 v.sort_by_key(|c| c.tab);
                 let _ = reply.send(v);
             }
-            Api::Say { tab, text, reply } => self.start_say(tab, text, reply),
+            Api::Say {
+                tab,
+                text,
+                chat,
+                by_user,
+                reply,
+            } => self.start_say(tab, text, chat.as_deref(), by_user, reply),
             Api::SetPageMode {
                 tab,
                 mode,

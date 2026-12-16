@@ -471,6 +471,7 @@ pub fn run() {
             commands::process_output,
             commands::stop_process,
             commands::restart_process,
+            commands::tell_about_process,
             commands::more_time,
             commands::to_background,
             commands::set_process_limit,

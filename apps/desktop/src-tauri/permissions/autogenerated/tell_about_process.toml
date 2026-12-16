@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tell-about-process"
+description = "Enables the tell_about_process command without any pre-configured scope."
+commands.allow = ["tell_about_process"]
+
+[[permission]]
+identifier = "deny-tell-about-process"
+description = "Denies the tell_about_process command without any pre-configured scope."
+commands.deny = ["tell_about_process"]

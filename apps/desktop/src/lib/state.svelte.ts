@@ -1130,6 +1130,10 @@ export class AppState {
     return this.processAction(id, () => this.backend.restartProcess(id));
   }
 
+  tellAboutProcess(id: string, note: string): Promise<Result> {
+    return this.processAction(id, () => this.backend.tellAboutProcess(id, note));
+  }
+
   moreTime(id: string, secs: number): Promise<Result> {
     return this.processAction(id, () => this.backend.moreTime(id, secs));
   }

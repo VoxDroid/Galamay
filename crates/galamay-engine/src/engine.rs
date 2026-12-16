@@ -38,6 +38,9 @@ use crate::sites::{SiteSettings, SiteSize};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
 use galamay_protocol::access::AccessLevel;
 
+/// The longest message a user may write about a process, in characters.
+pub const MAX_PROCESS_NOTE_CHARS: usize = 2_000;
+
 /// A pairing code for the user to type into the extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingCode {
@@ -643,6 +646,65 @@ impl Engine {
         blocking(move || p.restart_by_user(&id))
             .await?
             .map_err(EngineError::Refused)
+    }
+
+    /// Sends a message about a process into the chat that started it, as the
+    /// user's own: `note` in the user's words, or, when it is empty, a
+    /// request to look at the process. The message names the process and how
+    /// it stands; its output is not in it, the AI reads that with
+    /// `proc.read`, masked as always. Refused while the chat is busy, a task
+    /// works in it, or its tab shows another chat.
+    pub async fn tell_about_process(&self, id: &str, note: &str) -> Result<(), EngineError> {
+        let note = note.trim();
+        if note.chars().count() > MAX_PROCESS_NOTE_CHARS {
+            return Err(EngineError::Refused(format!(
+                "The message is longer than {MAX_PROCESS_NOTE_CHARS} characters, so nothing was sent."
+            )));
+        }
+        if note
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
+            return Err(EngineError::Refused(
+                "The message holds a character that cannot be typed, so nothing was sent.".into(),
+            ));
+        }
+        let p = self
+            .processes()
+            .await?
+            .into_iter()
+            .find(|p| !p.earlier && p.id == id)
+            .ok_or_else(|| {
+                EngineError::Refused("That process is not in the list any more.".into())
+            })?;
+        let Some(tab) = p.tab else {
+            return Err(EngineError::Refused(
+                "The chat that started it is not open, so nothing was sent.".into(),
+            ));
+        };
+        let stands = if p.running {
+            "it is still running".to_owned()
+        } else if let Some(code) = p.exit_code {
+            format!("it ended with exit code {code}")
+        } else {
+            "it has ended".to_owned()
+        };
+        let text = if note.is_empty() {
+            format!(
+                "Look at process {id} ({stands}): read its output with proc.read, tell me how it is going, and say what you would do if something is wrong."
+            )
+        } else {
+            format!("About process {id} ({stands}): {note}")
+        };
+        self.ask(|reply| Api::Say {
+            tab,
+            text,
+            chat: Some(p.chat),
+            by_user: true,
+            reply,
+        })
+        .await?
+        .map(|_| ())
     }
 
     /// Gives a command waiting in the foreground `secs` more seconds.

@@ -1493,6 +1493,9 @@ describe('Commands, processes, About and Help', () => {
     await tab(b, 'processes');
     const row = await byTestId(b, 'process-row');
     if (!(await b.$('[data-testid="process-detail"]').isExisting())) await row.$('.row-btn').click();
+    await clickTestId(b, 'process-tell');
+    await (await byTestId(b, 'process-tell-form')).scrollIntoView({ block: 'center' });
+    await shots(b, '32b-processes-tell');
     await clickTestId(b, 'process-stop');
     await byTestId(b, 'process-stop-confirm');
     await clickTestId(b, 'process-stop-confirm-yes');

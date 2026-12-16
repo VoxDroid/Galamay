@@ -43,6 +43,7 @@ fn main() {
         "process_output",
         "stop_process",
         "restart_process",
+        "tell_about_process",
         "more_time",
         "to_background",
         "set_process_limit",

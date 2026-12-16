@@ -173,6 +173,71 @@ async fn background_processes_are_read_listed_stopped_and_reported() {
 }
 
 #[tokio::test]
+async fn the_user_tells_the_ai_about_a_process_in_its_own_chat_only() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let st = c
+        .step(
+            1,
+            1,
+            json!([run(
+                &env,
+                "r",
+                json!({
+                    "program": "cmd",
+                    "args": ["/c", "echo started& ping -n 60 127.0.0.1 >nul"],
+                    "background": true, "wait_secs": 10, "until": "started"
+                })
+            )]),
+        )
+        .await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "r"), "ok");
+    let engine = env.engine();
+
+    // The message names the process and how it stands, and holds none of its output.
+    for (note, want) in [
+        (
+            "  Use port 5000 instead.  ",
+            "About process p1 (it is still running): Use port 5000 instead.",
+        ),
+        (
+            "",
+            "Look at process p1 (it is still running): read its output with proc.read, tell me how it is going, and say what you would do if something is wrong.",
+        ),
+    ] {
+        let answer = async {
+            let say = c.expect_type("say").await;
+            c.send(json!({"type": "delivery", "re": say["id"], "ok": true}))
+                .await;
+            say
+        };
+        let (told, say) = tokio::join!(engine.tell_about_process("p1", note), answer);
+        told.unwrap();
+        assert_eq!(say["tab"], 1);
+        assert_eq!(say["text"], want);
+    }
+
+    // Nothing is sent for a process that is not there, a message that cannot be typed, or a long one.
+    for (id, note) in [
+        ("p9", "x".to_owned()),
+        ("p1", "a\u{1b}b".to_owned()),
+        ("p1", "x".repeat(2_001)),
+    ] {
+        engine.tell_about_process(id, &note).await.unwrap_err();
+    }
+    // Nor into another chat that took its tab.
+    c.new_chat(1, "another-chat").await;
+    let refused = engine.tell_about_process("p1", "x").await.unwrap_err();
+    assert!(refused.to_string().contains("another chat"), "{refused}");
+    let after = c.quiet(std::time::Duration::from_millis(100)).await;
+    assert!(after.iter().all(|m| m["type"] != "say"), "{after:?}");
+    env.stop().await;
+}
+
+#[tokio::test]
 async fn a_background_command_that_ends_later_updates_its_card() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;

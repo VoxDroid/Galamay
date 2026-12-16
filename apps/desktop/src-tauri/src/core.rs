@@ -1186,6 +1186,12 @@ impl AppCore {
         Ok(self.engine().await?.restart_process(id).await?)
     }
 
+    /// Sends a message about a process into the chat that started it.
+    pub async fn tell_about_process(&self, id: &str, note: &str) -> Result<(), AppError> {
+        let id = validate::process_id(id)?;
+        Ok(self.engine().await?.tell_about_process(id, note).await?)
+    }
+
     /// Gives a command waiting in the foreground more time.
     pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), AppError> {
         let id = validate::process_id(id)?;

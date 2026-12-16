@@ -349,6 +349,7 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     ),
     stopProcess: vi.fn(() => Promise.resolve()),
     restartProcess: vi.fn(() => Promise.resolve()),
+    tellAboutProcess: vi.fn(() => Promise.resolve()),
     moreTime: vi.fn(() => Promise.resolve()),
     toBackground: vi.fn(() => Promise.resolve()),
     setProcessLimit: vi.fn(() => Promise.resolve()),

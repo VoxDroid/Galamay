@@ -569,6 +569,8 @@ async fn chat_send(ctx: &ControlCtx, args: &Value) -> Res {
         .ask(|reply| Api::Say {
             tab,
             text: text_owned,
+            chat: None,
+            by_user: false,
             reply,
         })
         .await;
