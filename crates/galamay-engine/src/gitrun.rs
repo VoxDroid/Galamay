@@ -3,7 +3,7 @@
 //! program, since the node never starts one itself.
 
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,35 +19,7 @@ const GIT_ERROR_MAX: usize = 64 * 1024;
 
 /// The runner the engine gives the node.
 pub(crate) fn runner() -> GitRunner {
-    Arc::new(|run: &GitRun| {
-        let program = find_git().ok_or_else(|| {
-            "Git was not found: no git program is in a folder on PATH. Install Git, or run git with proc.run.".to_string()
-        })?;
-        raw(&program, run)
-    })
-}
-
-/// The git program: the first `git.exe` (or `git`) in a folder of `PATH`
-/// given as a full path.
-fn find_git() -> Option<PathBuf> {
-    let path = galamay_node::childenv::search_path();
-    let names: &[&str] = if cfg!(windows) {
-        &["git.exe"]
-    } else {
-        &["git"]
-    };
-    for dir in std::env::split_paths(&path) {
-        if !dir.is_absolute() {
-            continue;
-        }
-        for n in names {
-            let p = dir.join(n);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
+    Arc::new(|run: &GitRun| raw(&run.program, run))
 }
 
 fn raw(program: &Path, run: &GitRun) -> Result<GitOutput, String> {

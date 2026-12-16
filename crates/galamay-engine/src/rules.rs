@@ -208,7 +208,6 @@ fn save(dir: &Path, file: &FileForm) -> Result<(), String> {
 mod tests {
     use super::*;
     use galamay_node::allow::RuleScope;
-    use galamay_protocol::wire::CommandClass;
 
     fn draft(program: &str, scope: RuleScope, args: &[&str]) -> RuleDraft {
         RuleDraft {
@@ -219,8 +218,11 @@ mod tests {
     }
 
     fn facts(name: &str, args: &[&str]) -> RunFacts {
+        let given: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let risk = galamay_node::risk::classify(name, &given);
         RunFacts {
-            class: CommandClass::Caution,
+            class: risk.class,
+            why: risk.why.to_string(),
             by_name: true,
             name: name.into(),
             runs_code: false,

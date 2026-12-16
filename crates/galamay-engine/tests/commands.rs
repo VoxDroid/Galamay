@@ -969,3 +969,77 @@ async fn the_ai_lists_the_ports_of_its_processes_and_stops_the_one_on_a_port() {
     drop(foreign);
     env.stop().await;
 }
+
+/// The processes whose command line is `sleep <secs>`.
+#[cfg(target_os = "linux")]
+fn sleepers(secs: &str) -> usize {
+    let wanted = format!("sleep\0{secs}\0");
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter(|d| {
+            std::fs::read_to_string(d.path().join("cmdline")).is_ok_and(|c| c.ends_with(&wanted))
+        })
+        .count()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_command_ends_what_left_its_process_group_too() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let call = |id: &str, line: &str, background: bool| {
+        json!({"id": id, "tool": "proc.run", "args": {
+            "program": "sh", "args": ["-c", line], "cwd": env.dir(), "background": background}})
+    };
+    // Stopped while it runs.
+    let line = "setsid sleep 7654321 & echo ready; sleep 7654320";
+    c.calls(1, 1, json!([call("r", line, true)])).await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    assert_eq!(sleepers("7654321"), 1);
+    env.engine().stop_process("p1").await.unwrap();
+    for _ in 0..50 {
+        if sleepers("7654321") + sleepers("7654320") == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(sleepers("7654321") + sleepers("7654320"), 0);
+    // Left behind by a command that ended by itself.
+    let line = "setsid sleep 7654322 >/dev/null 2>&1 & echo done";
+    c.calls(1, 2, json!([call("q", line, false)])).await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    assert_eq!(sleepers("7654322"), 0);
+    env.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_that_leads_elsewhere_once_it_was_approved_is_not_run() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let link = tools.path().join("tool");
+    std::os::unix::fs::symlink("/bin/echo", &link).unwrap();
+    let mut c = env.ready(1).await;
+    let call = json!({"id": "r", "tool": "proc.run", "args": {
+        "program": link.to_str().unwrap(), "args": ["hello"], "cwd": env.dir()}});
+    c.calls(1, 1, json!([call])).await;
+    let ap = c.approval(1).await;
+    let task = ap["task"].as_str().unwrap().to_owned();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("/bin/cat", &link).unwrap();
+    c.decide(&task, &["r"], true, "once").await;
+    let st = c.send_text(1).await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "r"), "blocked", "{text}");
+    assert!(text.contains("no longer what the preview showed"), "{text}");
+    c.deliver(&st).await;
+    env.stop().await;
+}

@@ -235,6 +235,95 @@ const RUNS_CODE: &[&str] = &[
     "webpack",
     "xcopy",
     "robocopy",
+    "osascript",
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "original-awk",
+    "pypy",
+    "pypy3",
+    "ipython",
+    "jshell",
+    "m4",
+    "expect",
+    "gdb",
+    "lldb",
+    "strace",
+    "ltrace",
+    "valgrind",
+    "perf",
+    "parallel",
+    "watch",
+    "entr",
+    "flock",
+    "setarch",
+    "unshare",
+    "nsenter",
+    "chroot",
+    "systemd-run",
+    "at",
+    "batch",
+    "crontab",
+    "launchctl",
+    "open",
+    "xdg-open",
+    "gio",
+    "tmux",
+    "screen",
+    "xterm",
+    "gnome-terminal",
+    "konsole",
+    "kitty",
+    "alacritty",
+    "vi",
+    "vim",
+    "nvim",
+    "view",
+    "ex",
+    "ed",
+    "emacs",
+    "nano",
+    "sqlite3",
+    "psql",
+    "mysql",
+    "setsid",
+    "stdbuf",
+    "ionice",
+    "chrt",
+    "taskset",
+    "caffeinate",
+    "unbuffer",
+    "script",
+    "command",
+    "time",
+    "builtin",
+    "source",
+    "coreutils",
+    "toybox",
+    "gnucoreutils",
+    "osacompile",
+    "automator",
+    "swift",
+    "cc",
+    "c++",
+    "ld",
+    "bazel",
+    "meson",
+    "scons",
+    "ansible",
+    "ansible-playbook",
+    "vagrant",
+    "helm",
+    "nix",
+    "nix-shell",
+    "guix",
+    "flatpak",
+    "snap",
+    "forfiles",
+    "wmic",
+    "schtasks",
+    "installutil",
 ];
 
 /// The file name of a program without its folder and runnable ending, in
@@ -254,11 +343,27 @@ fn stem(name: &str) -> String {
 }
 
 /// Whether the program is one that runs code (see [`RUNS_CODE`]), also under
-/// a name with its version, such as `python3.14` or `gcc-15`.
+/// a name with its version or build, such as `python3.14t`, `gcc-15` or
+/// `pwsh-preview`.
 pub fn runs_code(program: &str) -> bool {
     let s = stem(program);
-    let bare = s.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
-    RUNS_CODE.contains(&s.as_str()) || RUNS_CODE.contains(&bare)
+    RUNS_CODE.iter().any(|r| {
+        s.strip_prefix(r).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'))
+        })
+    })
+}
+
+/// Whether a command does nothing a rule for `args` (the start of its
+/// arguments, or none) would not say: it only reads, or it is not harmless
+/// for the same reason as the rule's own words. So `git` with any arguments
+/// covers `git status` but not `git push`, `git add` with anything after
+/// does not cover an option that runs a program, and a program Galamay does
+/// not know is covered as the user said.
+fn same_kind(args: &[String], f: &RunFacts) -> bool {
+    f.class == CommandClass::Safe
+        || !f.why.is_empty() && crate::risk::classify(&f.path, args).why == f.why
 }
 
 fn is_full_path(p: &str) -> bool {
@@ -375,7 +480,7 @@ impl CommandRule {
             return false;
         }
         // A link whose own name says nothing of it may lead to a shell.
-        if self.scope != RuleScope::Exact && f.runs_code {
+        if self.scope != RuleScope::Exact && (f.runs_code || !same_kind(&self.args, f)) {
             return false;
         }
         match self.scope {
@@ -429,7 +534,10 @@ pub fn offers(f: &RunFacts) -> Offers {
             .iter()
             .all(|a| a.chars().count() <= MAX_RULE_ARG_CHARS)
         && !f.name.is_empty();
-    Offers { exact: ok, any: ok }
+    Offers {
+        exact: ok,
+        any: ok && same_kind(&[], f),
+    }
 }
 
 /// The rule `scope` makes of a planned command: the program as the AI named
@@ -448,6 +556,9 @@ pub fn draft_from(f: &RunFacts, scope: RuleScope) -> Result<RuleDraft, String> {
     let o = offers(f);
     if !o.exact {
         return Err("No rule can be made from this command.".into());
+    }
+    if scope == RuleScope::Any && !o.any {
+        return Err("This command does more than the program does without arguments, so only these exact arguments can be allowed.".into());
     }
     let (program, args) = match scope {
         RuleScope::Exact => (program_of(f), f.args.clone()),
@@ -478,6 +589,12 @@ mod tests {
     fn facts(name: &str, by_name: bool, args: &[&str]) -> RunFacts {
         RunFacts {
             class: CommandClass::Caution,
+            why: crate::risk::classify(
+                name,
+                &args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+            )
+            .why
+            .to_string(),
             by_name,
             name: name.to_string(),
             runs_code: false,
@@ -653,7 +770,7 @@ mod tests {
         let mut f = facts("npm.cmd", true, &["test"]);
         assert_eq!(offers(&f), Offers::default());
         assert!(draft_from(&f, RuleScope::Exact).is_err());
-        f.name = "lint.exe".into();
+        f = facts("lint.exe", true, &["test"]);
         assert_eq!(
             offers(&f),
             Offers {
@@ -767,5 +884,104 @@ mod unix_tests {
             );
         }
         assert!(!runs_code("lint-2"));
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    fn facts(program: &str, args: &[&str]) -> RunFacts {
+        let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let r = crate::risk::classify(program, &args);
+        RunFacts {
+            class: r.class,
+            why: r.why.to_string(),
+            by_name: true,
+            name: if cfg!(windows) {
+                format!("{program}.exe")
+            } else {
+                program.to_string()
+            },
+            runs_code: runs_code(program),
+            path: format!("/tools/{program}"),
+            writable: false,
+            args,
+        }
+    }
+
+    fn lets(program: &str, scope: RuleScope, rule: &[&str], args: &[&str]) -> bool {
+        CommandRule {
+            id: "r1".into(),
+            program: program.into(),
+            scope,
+            args: rule.iter().map(|s| (*s).to_string()).collect(),
+            added_at: 0,
+        }
+        .matches(&facts(program, args))
+    }
+
+    #[test]
+    fn a_rule_wider_than_exact_covers_only_what_it_says() {
+        use RuleScope::{Any, Exact, Prefix};
+        // Reading is covered; what the rule's own words do is too.
+        assert!(lets("git", Any, &[], &["status"]));
+        assert!(lets("git", Prefix, &["add"], &["add", "src"]));
+        assert!(lets("git", Prefix, &["commit"], &["commit", "-m", "x"]));
+        assert!(lets("mkdir", Any, &[], &["out"]));
+        assert!(lets("lint", Any, &[], &["--fix", "src"]));
+        assert!(lets("sed", Any, &[], &["-n", "1,5p", "a.txt"]));
+        // Anything else asks.
+        for (program, rule, args) in [
+            ("git", &[][..], &["push"][..]),
+            ("git", &[], &["config", "--global", "alias.x", "!sh"]),
+            ("git", &[], &["x"]),
+            ("git", &["log"], &["log", "--output=/home/u/.profile"]),
+            ("git", &["log"], &["log", "--outp=/home/u/.profile"]),
+            ("git", &["grep"], &["grep", "-Osh", "x"]),
+            ("git", &["rebase"], &["rebase", "-x", "sh", "main"]),
+            ("git", &["fetch"], &["fetch", "--upload-pack=sh", "."]),
+            ("git", &["fetch"], &["fetch", "ext::sh"]),
+            ("sed", &[], &["-n", "1e id", "a.txt"]),
+            ("sed", &[], &["s/a/b/w out", "a.txt"]),
+            ("fd", &[], &[".", "-x", "sh"]),
+            ("rg", &[], &["--pre", "sh", "x"]),
+            ("sort", &[], &["--compress-program=sh", "a"]),
+            (
+                "tar",
+                &[],
+                &["-cf", "a.tar", "--checkpoint-action=exec=sh", "b"],
+            ),
+        ] {
+            let scope = if rule.is_empty() { Any } else { Prefix };
+            assert!(!lets(program, scope, rule, args), "{program} {args:?}");
+            assert!(
+                lets(program, Exact, args, args)
+                    || facts(program, args).class == CommandClass::Dangerous
+            );
+        }
+        assert!(offers(&facts("git", &["status"])).any);
+        assert!(!offers(&facts("git", &["push"])).any);
+        assert!(offers(&facts("git", &["push"])).exact);
+        assert!(offers(&facts("lint", &["x"])).any);
+        assert!(draft_from(&facts("git", &["push"]), Any).is_err());
+    }
+
+    #[test]
+    fn programs_that_run_code_are_known_under_their_other_names() {
+        for p in [
+            "python3.14t",
+            "pwsh-preview",
+            "gcc-15",
+            "osascript",
+            "gawk",
+            "node22",
+            "toybox",
+        ] {
+            assert!(runs_code(p), "{p}");
+        }
+        for p in ["git", "lint", "nodeps", "goreleaser", "shfmt", "atool"] {
+            assert!(!runs_code(p), "{p}");
+        }
     }
 }

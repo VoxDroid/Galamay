@@ -887,8 +887,17 @@ pub(crate) fn elevated() -> bool {
 }
 
 /// Puts the program and everything it starts where one call ends them all:
-/// a job object on Windows, a process group elsewhere.
-pub(crate) fn together(cmd: &mut process_wrap::tokio::TokioCommandWrap) {
+/// a job object on Windows, a process group elsewhere. A program can leave
+/// its group (`setsid` does), so there each also gets a mark in its
+/// environment, which what it starts inherits; the mark is returned.
+pub(crate) fn together(cmd: &mut process_wrap::tokio::TokioCommandWrap) -> String {
+    static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mark = format!(
+        "{}-{}-{}",
+        std::process::id(),
+        wall_ms(SystemTime::now()),
+        STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     #[cfg(windows)]
     {
         use process_wrap::tokio::{CreationFlags, JobObject};
@@ -905,7 +914,46 @@ pub(crate) fn together(cmd: &mut process_wrap::tokio::TokioCommandWrap) {
         cmd.wrap(CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED));
     }
     #[cfg(unix)]
-    cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
+    {
+        cmd.command_mut().env(MARK, &mark);
+        cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
+    }
+    mark
+}
+
+/// The variable that names the command a process belongs to.
+#[cfg(unix)]
+const MARK: &str = "GALAMAY_STARTED_BY";
+
+/// Ends every process that carries `mark`, also one started meanwhile.
+#[cfg(unix)]
+fn end_marked(mark: &str) {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let wanted = format!("{MARK}={mark}");
+    for _ in 0..5 {
+        let Ok(mut sys) = System::new() else {
+            return;
+        };
+        let _ = sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+        );
+        let mut found = false;
+        for p in sys.processes().values() {
+            let ended = matches!(
+                p.status(),
+                sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+            );
+            if !ended && p.environ().iter().any(|v| v.to_str() == Some(&wanted)) {
+                found = true;
+                let _ = p.kill();
+            }
+        }
+        if !found {
+            return;
+        }
+    }
 }
 
 /// A started program with everything it started. Dropping it ends them all
@@ -914,18 +962,55 @@ pub(crate) fn together(cmd: &mut process_wrap::tokio::TokioCommandWrap) {
 pub(crate) struct Together {
     child: Box<dyn process_wrap::tokio::TokioChildWrapper>,
     end: bool,
+    #[cfg(unix)]
+    mark: String,
+    /// The first process, which its group is named after.
+    #[cfg(unix)]
+    first: Option<u32>,
 }
 
 impl Together {
-    pub(crate) fn new(child: Box<dyn process_wrap::tokio::TokioChildWrapper>, end: bool) -> Self {
-        Self { child, end }
+    #[cfg_attr(windows, allow(unused_variables))]
+    pub(crate) fn new(
+        child: Box<dyn process_wrap::tokio::TokioChildWrapper>,
+        end: bool,
+        mark: String,
+    ) -> Self {
+        Self {
+            #[cfg(unix)]
+            first: child.id(),
+            child,
+            end,
+            #[cfg(unix)]
+            mark,
+        }
+    }
+
+    /// Ends the program and everything it started.
+    pub(crate) fn end_all(&mut self) {
+        // Once the first process has ended and was waited for, its number is
+        // free; a process that has it now is not of this group.
+        #[cfg(unix)]
+        let group = self.child.id().is_some()
+            || self
+                .first
+                .and_then(|p| i32::try_from(p).ok())
+                .and_then(rustix::process::Pid::from_raw)
+                .is_some_and(|p| rustix::process::test_kill_process(p).is_err());
+        #[cfg(not(unix))]
+        let group = true;
+        if group {
+            let _ = self.child.start_kill();
+        }
+        #[cfg(unix)]
+        end_marked(&self.mark);
     }
 }
 
 impl Drop for Together {
     fn drop(&mut self) {
         if self.end {
-            let _ = self.child.start_kill();
+            self.end_all();
         }
     }
 }
@@ -1470,7 +1555,7 @@ impl Procs {
                 cmd.command_mut().stderr(Stdio::piped());
             }
         }
-        together(&mut cmd);
+        let mark = together(&mut cmd);
         if !detached {
             cmd.wrap(KillOnDrop);
         }
@@ -1504,7 +1589,7 @@ impl Procs {
                 p.streams_open = streams;
             }
         }
-        let program = Together::new(child, !detached);
+        let program = Together::new(child, !detached, mark);
         let me = self.clone();
         handle.spawn(async move { me.supervise(n, program, rx).await });
         Ok(pid)
@@ -1671,17 +1756,14 @@ impl Procs {
         mut program: Together,
         mut rx: tokio::sync::mpsc::UnboundedReceiver<Control>,
     ) {
-        let child = &mut program.child;
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         let mut rx_open = true;
         let status = loop {
             tokio::select! {
-                s = child.inner_mut().wait() => break s.ok(),
+                s = program.child.inner_mut().wait() => break s.ok(),
                 c = rx.recv(), if rx_open => {
                     match c {
-                        Some(_) => {
-                            let _ = child.start_kill();
-                        }
+                        Some(_) => program.end_all(),
                         // Galamay quit and left it running.
                         None => rx_open = false,
                     }
@@ -1698,7 +1780,7 @@ impl Procs {
                         }
                     };
                     if kill {
-                        let _ = child.start_kill();
+                        program.end_all();
                     }
                 }
             }
@@ -1714,7 +1796,7 @@ impl Procs {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let _ = child.start_kill();
+        program.end_all();
         let wait_streams = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let open = self.lock().procs.get(&n).map_or(0, |p| p.streams_open);

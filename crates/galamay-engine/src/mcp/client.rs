@@ -450,7 +450,7 @@ fn spawn(
         c.stdout(Stdio::piped());
         c.stderr(Stdio::piped());
     });
-    crate::procs::together(&mut cmd);
+    let mark = crate::procs::together(&mut cmd);
     cmd.wrap(KillOnDrop);
     let mut child = cmd
         .spawn()
@@ -459,9 +459,12 @@ fn spawn(
     let stdout = child.stdout().take();
     let stderr = child.stderr().take();
     match (stdin, stdout, stderr) {
-        (Some(i), Some(o), Some(e)) => {
-            Ok((Box::new(crate::procs::Together::new(child, true)), i, o, e))
-        }
+        (Some(i), Some(o), Some(e)) => Ok((
+            Box::new(crate::procs::Together::new(child, true, mark)),
+            i,
+            o,
+            e,
+        )),
         _ => Err("the server program's input and output could not be opened".into()),
     }
 }

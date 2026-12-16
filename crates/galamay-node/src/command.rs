@@ -231,6 +231,17 @@ pub(crate) fn risk_of(program: &Path, args: &[String]) -> crate::risk::Risk {
 }
 
 impl Inner {
+    /// The git program the git tools run: found as a command's program is,
+    /// so never one in a folder the AI may write to.
+    pub(crate) fn find_git(&self) -> Result<PathBuf, String> {
+        let name = if cfg!(windows) { "git.exe" } else { "git" };
+        self.find_program(name, Path::new(""))
+            .map(|p| crate::git::plain(&p))
+            .map_err(|_| {
+                "Git was not found: no git program is in a folder on PATH (folders you gave the AI to change are not looked in). Install Git, or run git with proc.run.".to_string()
+            })
+    }
+
     /// The real location of `p`, when it exists.
     fn real(&self, p: &Path) -> Option<PathBuf> {
         let text = p.to_str()?;
@@ -328,6 +339,21 @@ impl Inner {
         Err(not_found(program))
     }
 
+    /// How risky the command is. The name of a file the AI may have written
+    /// says nothing about it, so such a program is never called safe.
+    pub(crate) fn class_of(&self, program: &Path, args: &[String]) -> crate::risk::Risk {
+        let risk = risk_of(program, args);
+        if risk.class == galamay_protocol::wire::CommandClass::Safe
+            && self.any_in_write_grant(program)
+        {
+            return crate::risk::Risk {
+                class: galamay_protocol::wire::CommandClass::Caution,
+                why: "the program is in a folder you gave the AI to change",
+            };
+        }
+        risk
+    }
+
     /// Whether the program, or a step of where it leads, lies where the AI
     /// may write.
     fn any_in_write_grant(&self, program: &Path) -> bool {
@@ -349,6 +375,7 @@ impl Inner {
             class: preview
                 .class
                 .unwrap_or(galamay_protocol::wire::CommandClass::Caution),
+            why: preview.class_why.clone().unwrap_or_default(),
             by_name: !a.program.contains(['/', '\\']),
             name: if cfg!(windows) {
                 name.to_lowercase()
@@ -468,7 +495,7 @@ impl Inner {
         }
         // The class is read from the program that will run (its resolved
         // file name) and the arguments exactly as given.
-        let risk = risk_of(&program, &a.args);
+        let risk = self.class_of(&program, &a.args);
         let preview = CommandPreview {
             program: program_shown,
             args: args_shown,

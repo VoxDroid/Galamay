@@ -339,6 +339,20 @@ mod unix {
     }
 
     #[test]
+    fn a_program_the_ai_may_have_written_is_never_called_safe() {
+        let e = ready();
+        let own = std::path::PathBuf::from(e.p("ls"));
+        std::fs::write(&own, "#!/bin/sh\necho no\n").unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for args in [&["-la"][..], &["--version"]] {
+            let p = plan(&e, own.to_str().unwrap(), args);
+            let c = p.command.unwrap();
+            assert_eq!(c.class, Some(CommandClass::Caution));
+            assert!(c.class_why.unwrap().contains("you gave the AI to change"));
+        }
+    }
+
+    #[test]
     fn a_link_is_judged_by_its_name_and_by_what_it_leads_to() {
         let e = ready();
         let d = outside(&e);

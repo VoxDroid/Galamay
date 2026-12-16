@@ -179,6 +179,9 @@ pub struct Planned {
 pub struct RunFacts {
     /// How risky the command is.
     pub class: galamay_protocol::wire::CommandClass,
+    /// Why it has that class.
+    #[serde(default)]
+    pub why: String,
     /// The AI named the program with a bare name (no `/` or `\`), which
     /// Galamay looks up only in the folders of `PATH`, never in the working
     /// folder and never in a folder inside a read and write grant.

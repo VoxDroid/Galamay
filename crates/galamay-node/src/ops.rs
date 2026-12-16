@@ -1013,7 +1013,7 @@ impl Inner {
             detached: false,
             end: None,
             class: Some(
-                crate::command::risk_of(&program, &args.args)
+                self.class_of(&program, &args.args)
                     .class
                     .as_str()
                     .to_string(),

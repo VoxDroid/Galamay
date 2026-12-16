@@ -51,7 +51,7 @@ pub struct CoreOptions {
 
 enum Slot {
     Starting,
-    Running(Engine),
+    Running(Box<Engine>),
     Failed {
         kind: FailureKind,
         message: String,
@@ -295,7 +295,7 @@ impl AppCore {
                 drop(p);
                 let rx = engine.subscribe();
                 tokio::spawn(forward(Arc::downgrade(self), rx));
-                *slot = Slot::Running(engine);
+                *slot = Slot::Running(Box::new(engine));
                 Ok(())
             }
             Err(e) => {
@@ -347,7 +347,7 @@ impl AppCore {
     pub(crate) async fn engine(&self) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
         let guard = self.slot.read().await;
         RwLockReadGuard::try_map(guard, |s| match s {
-            Slot::Running(e) => Some(e),
+            Slot::Running(e) => Some(&**e),
             _ => None,
         })
         .map_err(|_| AppError::engine_down())
