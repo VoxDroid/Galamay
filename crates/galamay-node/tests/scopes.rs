@@ -97,6 +97,10 @@ fn a_granted_folder_deleted_and_recreated_under_the_same_name_is_not_granted() {
     let gone = e.base().join("gone");
     fs::create_dir(&gone).unwrap();
     e.node.add_scope(&fwd(&gone), Access::ReadWrite).unwrap();
+    // Some filesystems give the new folder the old number; the birth time
+    // tells them apart, and the system clock behind it moves in ticks of a few
+    // milliseconds. A granted folder is never that young.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     fs::remove_dir(&gone).unwrap();
     fs::create_dir(&gone).unwrap();
     let inside = format!("{}/a.txt", fwd(&gone));
