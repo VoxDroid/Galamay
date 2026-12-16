@@ -1545,9 +1545,12 @@ mod full_name_tests {
     /// names: then the short path names nothing.
     #[cfg(windows)]
     fn fixture() -> Option<(tempfile::TempDir, PathBuf, PathBuf, PathBuf)> {
+        // The temporary folder itself may be given by a short name.
+        let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let temp = temp.to_str().unwrap().trim_start_matches(r"\\?\");
         let tmp = tempfile::Builder::new()
             .prefix("galamay-full-")
-            .tempdir()
+            .tempdir_in(temp)
             .unwrap();
         let base = tmp.path().to_path_buf();
         let dir = base.join("Long Folder Name").join("Another Long Folder");
