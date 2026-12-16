@@ -19,7 +19,7 @@ use galamay_engine::{
     Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary,
     TodoList, WatchInfo,
 };
-use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
 use galamay_engine::{ExtraBackends, ExtraTools, WindowChoice};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
@@ -788,6 +788,16 @@ impl AppCore {
         Ok(self.engine().await?.pending_plans())
     }
 
+    /// How many answers the AI waits for: calls to approve and plans.
+    pub async fn waiting(&self) -> usize {
+        let calls: usize = self
+            .approvals()
+            .await
+            .map(|a| a.iter().map(|p| p.calls.len()).sum())
+            .unwrap_or(0);
+        calls + self.pending_plans().await.map_or(0, |p| p.len())
+    }
+
     /// The size of a result for each site.
     pub async fn site_sizes(&self) -> Result<Vec<SiteSize>, AppError> {
         Ok(self.engine().await?.site_sizes())
@@ -807,6 +817,17 @@ impl AppCore {
     ) -> Result<Option<String>, AppError> {
         let chat = validate::chat_id(chat)?;
         Ok(self.engine().await?.set_chat_access(chat, level).await?)
+    }
+
+    /// Switches a group of tools on or off in one chat.
+    pub async fn set_chat_tools(
+        &self,
+        chat: &str,
+        group: ToolGroup,
+        on: bool,
+    ) -> Result<Option<String>, AppError> {
+        let chat = validate::chat_id(chat)?;
+        Ok(self.engine().await?.set_chat_tools(chat, group, on).await?)
     }
 
     /// Turns plan mode on or off in one chat.

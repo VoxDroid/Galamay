@@ -25,8 +25,6 @@ Not seen working outside tests:
 
 Known gaps:
 
-- The side panel does not show a chat's access level or plan mode; the tray count leaves out waiting plans.
-- A write that fails halfway through a patch over several files has no test.
 - Some tests for links that lead out of a folder are skipped where the system cannot make a link.
 
 ## A. Fixes from live use
@@ -112,7 +110,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Per-site result size | done |
 | Access level per chat: read only, read and write, full | done |
 | Plan mode | done |
-| Tool picker per chat | now |
+| Tool picker per chat | done |
 | Lockout after repeated wrong pairing codes | done |
 
 ## F. Other tools

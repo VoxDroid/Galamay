@@ -634,7 +634,19 @@ export interface InstructionsMsg extends Base<'instructions'> {
   text: string;
   /** The user's notes for the granted folders, from `[galamay notes]`, to go once with the first block of a new chat. */
   notes?: string;
+  /** What the user lets the tab's chat do, to show. Changed only in the app. */
+  limits?: ChatLimits;
 }
+/** A chat's access level, its plan mode and the groups of tools that are off (section 7). */
+export interface ChatLimits {
+  access: AccessLevel;
+  plan: boolean;
+  off: ToolGroup[];
+}
+export const ACCESS_LEVELS = ['read_only', 'read_write', 'full'] as const;
+export type AccessLevel = (typeof ACCESS_LEVELS)[number];
+export const TOOL_GROUPS = ['commands', 'git', 'web', 'servers', 'computer', 'databases'] as const;
+export type ToolGroup = (typeof TOOL_GROUPS)[number];
 export interface SendTextMsg extends Base<'send_text'> {
   tab: number;
   task: string;

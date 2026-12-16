@@ -389,6 +389,7 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     siteSizes: vi.fn(() => Promise.resolve(snap.site_sizes ?? [])),
     setDefaultAccess: vi.fn(() => Promise.resolve<string | null>(null)),
     setChatAccess: vi.fn(() => Promise.resolve<string | null>(null)),
+    setChatTools: vi.fn(() => Promise.resolve<string | null>(null)),
     setPlanMode: vi.fn(() => Promise.resolve<string | null>(null)),
     answerPlan: vi.fn(() => Promise.resolve<string | null>(null)),
     setSiteResultChars: vi.fn(() => Promise.resolve(snap.site_sizes ?? [])),

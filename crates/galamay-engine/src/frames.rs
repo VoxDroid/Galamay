@@ -552,6 +552,7 @@ mod tests {
                 tab: i64::MIN,
                 text: String::new(),
                 notes: Some(String::new()),
+                limits: None,
             },
             M::Error {
                 re: Some(re()),
@@ -952,6 +953,11 @@ mod tests {
                 tab: 1,
                 text: rep(c, MAX_INSTRUCTIONS_CHARS),
                 notes: Some(rep(c, galamay_protocol::wire::MAX_NOTES_CHARS)),
+                limits: Some(galamay_protocol::wire::ChatLimits {
+                    access: galamay_protocol::access::AccessLevel::ReadWrite,
+                    plan: false,
+                    off: galamay_protocol::access::ToolGroup::ALL.to_vec(),
+                }),
             });
             assert!(instructions.len() <= MAX_FRAME_BYTES);
         }

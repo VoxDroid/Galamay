@@ -375,7 +375,7 @@ The same way back holds for the smaller questions in the desktop app (an inline 
 
 ### Notifications
 
-A notification from the desktop app says only what needs the user, in one plain sentence with a count ("2 changes wait for your answer."), never a file or folder name, and opens the place where it is answered. It is announced once for each rise in the count, never repeated for what is already there, and Settings can turn it off.
+A notification from the desktop app says only what needs the user, in one plain sentence with a count ("2 requests wait for your answer."), never a file or folder name, and opens the place where it is answered. It is announced once for each rise in the count, never repeated for what is already there, and Settings can turn it off.
 
 Notices about the AI's processes follow the same rule: the engine's sentence, which names the process by its id ("p3 was stopped at its time limit."), never a command line or path.
 

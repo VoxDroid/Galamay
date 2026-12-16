@@ -1676,6 +1676,20 @@ impl SiteMode {
     }
 }
 
+/// What the user lets a chat do (section 7, "Access level per chat", "Plan
+/// mode" and "Tools per chat"): shown in the side panel, changed only in the
+/// desktop app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatLimits {
+    /// The chat's level when plan mode is off.
+    pub access: crate::access::AccessLevel,
+    /// Whether plan mode is on: then only tools that read run.
+    pub plan: bool,
+    /// The groups of tools that are off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<crate::access::ToolGroup>,
+}
+
 /// Most characters of `page_mode_result.error`.
 pub const MAX_PAGE_MODE_ERROR_CHARS: usize = 200;
 /// Most entries of `sites.sites`.
@@ -2259,6 +2273,11 @@ pub enum EngineMessage {
         /// `[galamay notes]`. Absent: none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notes: Option<String>,
+        /// What the user lets the tab's chat do now, for the side panel to
+        /// show (section 7, "Access level per chat"). Absent from a Galamay
+        /// that does not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<ChatLimits>,
     },
     /// Type this into the composer and send it. Answer: `delivery`. The
     /// extension types each `(task, seq)` at most once, even across

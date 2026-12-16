@@ -1,10 +1,10 @@
 <script lang="ts">
   // Each chat and what the AI may do in it: its access level and its plan
-  // switch. Only the user sets these, here; the AI can ask to enter plan
+  // switch, and the groups of tools that are off. Only the user sets these, here; the AI can ask to enter plan
   // mode but never leave it, and nothing it sends can change a level.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { AccessLevel } from '../lib/types.ts';
-  import { ACCESS_LEVELS, ACCESS_WORDS } from '../lib/access.ts';
+  import type { AccessLevel, ToolGroup } from '../lib/types.ts';
+  import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, toolsLine } from '../lib/access.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import Alert from '../lib/components/Alert.svelte';
 
@@ -17,6 +17,13 @@
     const r = await app.setChatAccess(chat, select.value as AccessLevel);
     error = r.ok ? null : r.error.message;
     select.value = app.chatAccess.find((c) => c.chat.chat === chat)?.access ?? select.value;
+  }
+
+  async function tools(e: Event, chat: string, group: ToolGroup): Promise<void> {
+    const box = e.currentTarget as HTMLInputElement;
+    const r = await app.setChatTools(chat, group, box.checked);
+    error = r.ok ? null : r.error.message;
+    box.checked = !(app.chatAccess.find((c) => c.chat.chat === chat)?.off ?? []).includes(group);
   }
 
   async function plan(e: Event, chat: string): Promise<void> {
@@ -53,6 +60,25 @@
             <span>{ACCESS_WORDS.planLabel}</span>
           </label>
         </div>
+        <details class="tools sm" data-testid="chat-tools">
+          <summary data-testid="chat-tools-line">{toolsLine(c.off ?? [])}</summary>
+          <fieldset disabled={busy || id === ''}>
+            <legend class="muted">{ACCESS_WORDS.toolsHelp}</legend>
+            <div class="groups">
+              {#each TOOL_GROUPS as g (g.value)}
+                <label class="group">
+                  <input
+                    type="checkbox"
+                    data-testid="chat-tools-{g.value}"
+                    checked={!(c.off ?? []).includes(g.value)}
+                    onchange={(e) => void tools(e, id, g.value)}
+                  />
+                  <span><span class="name">{g.label}</span> <span class="muted">{g.detail}</span></span>
+                </label>
+              {/each}
+            </div>
+          </fieldset>
+        </details>
         <p class="muted sm" data-testid="chat-access-note">
           {#if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}
         </p>
@@ -94,6 +120,49 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--gm-space-5);
+  }
+
+  .tools > summary {
+    display: flex;
+    align-items: center;
+    width: fit-content;
+    max-width: 100%;
+    min-height: var(--gm-hit-min);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+
+  fieldset {
+    margin: 0;
+    padding: 0 0 var(--gm-space-3);
+    border: 0;
+    min-width: 0;
+  }
+
+  legend {
+    max-width: 760px;
+    padding: 0;
+  }
+
+  .groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+    gap: var(--gm-space-1) var(--gm-space-5);
+    margin-top: var(--gm-space-2);
+  }
+
+  .group {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+    min-height: var(--gm-hit-min);
+  }
+
+  .group .name {
+    display: block;
+    font-weight: var(--gm-weight-strong);
   }
 
   .level,

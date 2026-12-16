@@ -65,6 +65,7 @@
     "allow-site-sizes",
     "allow-set-default-access",
     "allow-set-chat-access",
+    "allow-set-chat-tools",
     "allow-set-plan-mode",
     "allow-answer-plan",
     "allow-set-site-result-chars",

@@ -27,6 +27,7 @@ import {
   type PathStyle,
   type ProbeCheck,
   type ProbeTraceEntry,
+  type ChatLimits,
   type ProcessEntry,
   type Remember,
   type TaskState,
@@ -515,6 +516,8 @@ export interface TabView {
    * one's time goes on locally. Display only.
    */
   processes: { list: ProcessEntry[]; at: number } | null;
+  /** What the user lets the chat the tab shows do, as the app last said; null while it has not. Display only. */
+  limits: ChatLimits | null;
 }
 
 /**

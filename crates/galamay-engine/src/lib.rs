@@ -140,7 +140,7 @@ pub use galamay_node::{
 };
 /// Re-exports of the wire types that appear in the API: approvals and their
 /// decisions, the approval mode, cards and task states.
-pub use galamay_protocol::access::AccessLevel;
+pub use galamay_protocol::access::{AccessLevel, ToolGroup};
 pub use galamay_protocol::wire::{
     Activity, ActivityKind, ActivityWhy, AdapterState, ApprovalMode, Bytes32, CallPreview, Card,
     CardDetail, CardProgress, CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect,

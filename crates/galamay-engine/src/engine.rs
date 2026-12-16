@@ -999,6 +999,24 @@ impl Engine {
         Ok(note)
     }
 
+    /// Switches a group of tools on or off in one chat. The user's switch,
+    /// made in the desktop app. Calls waiting for approval that it covers are
+    /// refused at once, as when the level is lowered.
+    pub async fn set_chat_tools(
+        &self,
+        chat: &str,
+        group: galamay_protocol::access::ToolGroup,
+        on: bool,
+    ) -> Result<Option<String>, EngineError> {
+        let label = self.label_of_chat(chat).await?;
+        let note = self
+            .chats
+            .set_group(chat, label, group, on)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(Some(chat.to_owned())).await?;
+        Ok(note)
+    }
+
     /// Turns plan mode on or off in one chat. The user's switch, made in
     /// the desktop app; the AI can only ask to turn it on (`plan.enter`).
     /// While it is on, only tools that read run, and the AI is asked for a

@@ -8,6 +8,7 @@ import type {
   UpdateView,
   WindowAction,
   AccessLevel,
+  ToolGroup,
   ChatAccess,
   PendingPlan,
   SiteSize,
@@ -170,6 +171,7 @@ export interface Backend {
   /** Sets the level of chats that have none of their own; a note comes back when it could not be kept. */
   setDefaultAccess(level: AccessLevel): Promise<string | null>;
   setChatAccess(chat: string, level: AccessLevel): Promise<string | null>;
+  setChatTools(chat: string, group: ToolGroup, on: boolean): Promise<string | null>;
   setPlanMode(chat: string, on: boolean): Promise<string | null>;
   /** Approves or rejects a plan; a rejection can carry a note for the AI. */
   answerPlan(chat: string, seq: number, approve: boolean, note: string | null): Promise<string | null>;
@@ -313,6 +315,7 @@ export const tauriBackend: Backend = {
   siteSizes: () => call('site_sizes'),
   setDefaultAccess: (level) => call('set_default_access', { level }),
   setChatAccess: (chat, level) => call('set_chat_access', { chat, level }),
+  setChatTools: (chat, group, on) => call('set_chat_tools', { chat, group, on }),
   setPlanMode: (chat, on) => call('set_plan_mode', { chat, on }),
   answerPlan: (chat, seq, approve, note) => call('answer_plan', { chat, seq, approve, note }),
   setSiteResultChars: (site, chars) => call('set_site_result_chars', { site, chars }),

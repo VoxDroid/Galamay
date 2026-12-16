@@ -1,4 +1,4 @@
-//! The notification that changes wait for an answer while the window is
+//! The notification that changes or plans wait for an answer while the window is
 //! hidden. It says how many, never which files or folders. On Windows and
 //! Linux a click on it while it is on screen opens the window at Approvals;
 //! on Windows one from the notification centre starts Galamay through its
@@ -27,9 +27,9 @@ pub fn should_notify(last: &Mutex<usize>, waiting: usize, hidden: bool, on: bool
 /// The notification's text.
 pub fn text(waiting: usize) -> String {
     if waiting == 1 {
-        "1 change waits for your answer.".to_owned()
+        "1 request waits for your answer.".to_owned()
     } else {
-        format!("{waiting} changes wait for your answer.")
+        format!("{waiting} requests wait for your answer.")
     }
 }
 
@@ -160,8 +160,8 @@ mod tests {
 
     #[test]
     fn says_how_many_and_nothing_else() {
-        assert_eq!(text(1), "1 change waits for your answer.");
-        assert_eq!(text(2), "2 changes wait for your answer.");
+        assert_eq!(text(1), "1 request waits for your answer.");
+        assert_eq!(text(2), "2 requests wait for your answer.");
     }
 
     #[test]

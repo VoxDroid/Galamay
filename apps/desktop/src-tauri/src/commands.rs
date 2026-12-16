@@ -11,7 +11,7 @@ use galamay_engine::{
     McpConfig, OutputPage, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RuleDraft,
     SafetySettings, ScopeRemoval, ServerStatus, TodoList, WatchInfo,
 };
-use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use serde::Deserialize;
 use tauri::ipc::Channel;
@@ -677,6 +677,16 @@ pub async fn set_chat_access(
     level: AccessLevel,
 ) -> Result<Option<String>, AppError> {
     core.set_chat_access(&chat, level).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_chat_tools(
+    core: Core<'_>,
+    chat: String,
+    group: ToolGroup,
+    on: bool,
+) -> Result<Option<String>, AppError> {
+    core.set_chat_tools(&chat, group, on).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

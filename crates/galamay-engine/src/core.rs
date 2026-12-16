@@ -1964,6 +1964,7 @@ impl Core {
             .unwrap_or_else(|| Ceiling {
                 access: AccessLevel::ReadOnly,
                 plan: false,
+                off: Default::default(),
             });
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
@@ -2667,17 +2668,30 @@ impl Core {
             .map(|(id, _)| *id)
             .collect();
         for tab in tabs {
-            let text = self.instructions_for_tab(tab);
-            let notes = self.notes_section();
-            let _ = self.send(EngineMessage::Instructions { tab, text, notes });
+            self.send_instructions(tab);
         }
+    }
+
+    /// Sends a tab its instruction block, the folder notes and what the user
+    /// lets its chat do.
+    fn send_instructions(&mut self, tab: TabId) {
+        let text = self.instructions_for_tab(tab);
+        let notes = self.notes_section();
+        let limits = Some(self.chats.limits_of(&self.chat_id_of(tab)));
+        let _ = self.send(EngineMessage::Instructions {
+            tab,
+            text,
+            notes,
+            limits,
+        });
     }
 
     /// The instruction block for a tab: the engine's, with one more line
     /// while plan mode is on in the tab's chat.
     fn instructions_for_tab(&self, tab: TabId) -> String {
-        let text = self.chat_instructions(tab);
-        if self.ceiling_of_tab(tab).plan {
+        let limit = self.ceiling_of_tab(tab);
+        let text = galamay_protocol::text::without_groups(&self.chat_instructions(tab), limit.off);
+        if limit.plan {
             galamay_protocol::text::with_plan_mode_line(&text)
         } else {
             text
@@ -3233,13 +3247,7 @@ impl Core {
         // after `welcome` (`sync_session`); nothing is sent again here.
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
         if state == AdapterState::Ready {
-            let text = self.instructions_for_tab(tab_id);
-            let notes = self.notes_section();
-            let _ = self.send(EngineMessage::Instructions {
-                tab: tab_id,
-                text,
-                notes,
-            });
+            self.send_instructions(tab_id);
         }
         if let Some(chat) = self.tabs.get(&tab_id).map(|t| t.chat.clone()) {
             self.send_processes(&chat, true);
@@ -4568,8 +4576,16 @@ impl Core {
             }
             Api::AccessChanged { chat } => {
                 self.enforce_access();
-                if let Some(chat) = chat {
-                    self.send_instructions_to_chat(&chat);
+                match chat {
+                    Some(chat) => self.send_instructions_to_chat(&chat),
+                    // The default level holds in every chat without its own.
+                    None => {
+                        let chats: std::collections::BTreeSet<String> =
+                            self.tabs.values().map(|t| t.chat.clone()).collect();
+                        for chat in chats {
+                            self.send_instructions_to_chat(&chat);
+                        }
+                    }
                 }
             }
             Api::OpenChats { reply } => {
@@ -4635,9 +4651,7 @@ impl Core {
                     .map(|(id, _)| *id)
                     .collect();
                 for tab in tabs {
-                    let text = self.instructions_for_tab(tab);
-                    let notes = self.notes_section();
-                    let _ = self.send(EngineMessage::Instructions { tab, text, notes });
+                    self.send_instructions(tab);
                 }
             }
             Api::TaskCards { task, reply } => {

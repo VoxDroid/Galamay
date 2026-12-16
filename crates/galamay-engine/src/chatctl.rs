@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use galamay_protocol::access::AccessLevel;
-use galamay_protocol::wire::ChatLabel;
+use galamay_protocol::access::{AccessLevel, GroupsOff, ToolGroup, group_refusal};
+use galamay_protocol::wire::{ChatLabel, ChatLimits};
 use serde::{Deserialize, Serialize};
 
 use crate::events::EngineEvent;
@@ -45,6 +45,9 @@ struct Record {
     /// Whether plan mode is on.
     #[serde(default)]
     plan: bool,
+    /// The groups of tools the user switched off in this chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    off: Vec<ToolGroup>,
     /// The chat as people read it, when it was last set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<ChatLabel>,
@@ -134,6 +137,8 @@ pub struct ChatAccess {
     pub own: bool,
     /// Whether plan mode is on: then only tools that read run.
     pub plan: bool,
+    /// The groups of tools that are off in this chat.
+    pub off: Vec<ToolGroup>,
     /// Whether a chat tab shows this chat now.
     pub open: bool,
 }
@@ -145,16 +150,22 @@ pub struct Ceiling {
     pub access: AccessLevel,
     /// Whether plan mode is on in the chat.
     pub plan: bool,
+    /// The groups of tools that are off in the chat.
+    #[serde(skip)]
+    pub off: GroupsOff,
 }
 
 impl Ceiling {
     /// Whether the call of `tool` with `args` may run under this limit.
     pub fn allows(self, tool: &str, args: &serde_json::Value) -> bool {
-        galamay_protocol::access::allows(self.access, tool, args)
+        !self.off.covers(tool) && galamay_protocol::access::allows(self.access, tool, args)
     }
 
     /// What the AI is told when `tool` is refused.
     pub fn refusal(self, tool: &str) -> String {
+        if let Some(g) = ToolGroup::of(tool).filter(|g| self.off.has(*g)) {
+            return group_refusal(tool, g);
+        }
         galamay_protocol::access::refusal(tool, self.access, self.plan)
     }
 }
@@ -204,12 +215,21 @@ fn default_in(s: &State) -> AccessLevel {
     }
 }
 
+fn off_in(s: &State, chat: &str) -> GroupsOff {
+    let mut off = GroupsOff::default();
+    for g in s.saved.chats.get(chat).map_or(&[][..], |r| &r.off) {
+        off.set(*g, false);
+    }
+    off
+}
+
 fn ceiling_in(s: &State, chat: &str) -> Ceiling {
     let plan = s.saved.chats.get(chat).is_some_and(|r| r.plan);
     let level = level_in(s, chat);
     Ceiling {
         access: if plan { AccessLevel::ReadOnly } else { level },
         plan,
+        off: off_in(s, chat),
     }
 }
 
@@ -324,6 +344,17 @@ impl ChatControls {
         ceiling_in(&lock(&self.0), chat)
     }
 
+    /// What the user lets `chat` do, for the side panel.
+    pub(crate) fn limits_of(&self, chat: &str) -> ChatLimits {
+        let s = lock(&self.0);
+        let c = ceiling_in(&s, chat);
+        ChatLimits {
+            access: level_in(&s, chat),
+            plan: c.plan,
+            off: c.off.list(),
+        }
+    }
+
     /// Sets the default level of chats that have none of their own. This is
     /// the user's choice, made in the desktop app. Returns a note when the
     /// change could not be kept.
@@ -390,6 +421,52 @@ impl ChatControls {
             .map(|why| format!("{why}. The level holds until Galamay is closed.")))
     }
 
+    /// Switches a group of tools on or off in `chat`. The user's switch, in
+    /// the desktop app: off tightens, on is refused when it cannot be saved.
+    pub fn set_group(
+        &self,
+        chat: &str,
+        label: Option<ChatLabel>,
+        group: ToolGroup,
+        on: bool,
+    ) -> Result<Option<String>, String> {
+        check_chat(chat)?;
+        let mut s = lock(&self.0);
+        let mut off = off_in(&s, chat);
+        if off.has(group) != on {
+            return Ok(None);
+        }
+        off.set(group, on);
+        let mut next = s.saved.clone();
+        if !next.chats.contains_key(chat) && next.chats.len() >= CHATS_MAX {
+            return Err(format!(
+                "{CHATS_MAX} chats already have their own settings. Change the default level instead."
+            ));
+        }
+        let rec = next.chats.entry(chat.to_owned()).or_default();
+        rec.off = off.list();
+        if label.is_some() {
+            rec.label = label;
+        }
+        if rec.off.is_empty() && rec.level.is_none() && !rec.plan {
+            next.chats.remove(chat);
+        }
+        let saved = self.0.save(&next);
+        if let Err(why) = &saved {
+            if on {
+                return Err(format!("{why}, so the tools stay off."));
+            }
+        }
+        s.saved = next;
+        let c = ceiling_in(&s, chat);
+        drop(s);
+        self.0.announce(chat, c);
+        self.0.changed.notify_all();
+        Ok(saved
+            .err()
+            .map(|why| format!("{why}. The switch holds until Galamay is closed.")))
+    }
+
     /// Turns plan mode on or off in `chat`. The user's switch, in the
     /// desktop app: on tightens, off is refused when it cannot be saved.
     pub fn set_plan(
@@ -425,7 +502,7 @@ impl ChatControls {
             }
         } else if let Some(rec) = next.chats.get_mut(chat) {
             rec.plan = false;
-            if rec.level.is_none() {
+            if rec.level.is_none() && rec.off.is_empty() {
                 next.chats.remove(chat);
             }
         }
@@ -549,6 +626,7 @@ impl ChatControls {
                     access: level_in(&s, chat),
                     own: rec.level.is_some(),
                     plan: rec.plan,
+                    off: rec.off.clone(),
                     open: false,
                 },
             );
@@ -565,6 +643,7 @@ impl ChatControls {
                     access: level_in(&s, &label.chat),
                     own: rec.is_some_and(|r| r.level.is_some()),
                     plan: rec.is_some_and(|r| r.plan),
+                    off: rec.map(|r| r.off.clone()).unwrap_or_default(),
                     open: true,
                 },
             );

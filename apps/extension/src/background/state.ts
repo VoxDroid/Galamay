@@ -22,6 +22,7 @@ import type {
   DecidedCall,
   Outgoing,
   PathStyle,
+  ChatLimits,
   ProcessEntry,
   Remember,
   SiteMode,
@@ -85,6 +86,8 @@ export interface TabRecord {
   mode?: SiteMode;
   /** The app's newest `processes` for a chat this tab showed, with when it came. */
   processes?: { chat: string; list: ProcessEntry[]; at: number };
+  /** What the app said the user lets a chat this tab showed do. */
+  limits?: ChatLimits & { chat: string };
 }
 
 /**

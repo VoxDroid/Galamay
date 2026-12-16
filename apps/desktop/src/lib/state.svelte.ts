@@ -12,6 +12,7 @@ import { modeInfo } from './modes.ts';
 import { DEFAULT_LOOK, applyLook } from './look.ts';
 import type {
   AccessLevel,
+  ToolGroup,
   ChatAccess,
   PendingPlan,
   SiteSize,
@@ -1307,6 +1308,13 @@ export class AppState {
   setChatAccess(chat: string, level: AccessLevel): Promise<Result> {
     return this.guarded(`access:${chat}`, async () => {
       await this.afterAccessChange(await this.backend.setChatAccess(chat, level));
+    });
+  }
+
+  /** Switches a group of tools on or off in one chat. */
+  setChatTools(chat: string, group: ToolGroup, on: boolean): Promise<Result> {
+    return this.guarded(`access:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.setChatTools(chat, group, on));
     });
   }
 

@@ -63,6 +63,7 @@ fn main() {
         "site_sizes",
         "set_default_access",
         "set_chat_access",
+        "set_chat_tools",
         "set_plan_mode",
         "answer_plan",
         "set_site_result_chars",

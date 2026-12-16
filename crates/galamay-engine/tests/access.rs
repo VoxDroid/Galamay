@@ -8,7 +8,7 @@
 mod common;
 
 use common::*;
-use galamay_engine::{Access, AccessLevel, ApprovalMode, EngineEvent};
+use galamay_engine::{Access, AccessLevel, ApprovalMode, EngineEvent, ToolGroup};
 use serde_json::json;
 
 /// A call that did not run: blocked itself, or skipped because a change
@@ -769,5 +769,79 @@ async fn restarting_a_process_needs_the_full_level() {
         .await;
     assert_eq!(status_of(st["text"].as_str().unwrap(), "x"), "ok");
     assert_eq!(env.engine().processes().await.unwrap()[0].restarts, 1);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn tools_switched_off_in_a_chat_are_refused_there_not_listed_and_kept() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.session().await;
+    let first = c.chat_ready(1).await;
+    assert!(instructions_text(&first).contains("- proc.run("));
+    assert_eq!(first["limits"], json!({"access": "full", "plan": false}));
+    env.engine()
+        .set_chat_tools("chat1", ToolGroup::Commands, false)
+        .await
+        .unwrap();
+    // The chat is told: the tools are gone from its block.
+    let next = c.expect_type("instructions").await;
+    let block = instructions_text(&next);
+    assert!(!block.contains("- proc."), "{block}");
+    assert!(block.contains("off in this chat: commands."), "{block}");
+    assert_eq!(next["limits"]["off"], json!(["commands"]));
+    // Refused whatever the mode, and only that group.
+    let st = c
+        .step(
+            1,
+            1,
+            json!([
+                {"id": "l", "tool": "proc.list", "args": {}},
+                {"id": "m", "tool": "fs.mkdir", "args": {"path": env.at("New")}},
+                run_call(&env, "p")
+            ]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "l"), "blocked", "{text}");
+    assert!(result_of(text, "l").contains("switched off"), "{text}");
+    assert_eq!(status_of(text, "p"), "blocked", "{text}");
+    let row = |rows: Vec<galamay_engine::ChatAccess>| {
+        rows.into_iter().find(|r| r.chat.chat == "chat1").unwrap()
+    };
+    let r = row(env.engine().chat_access().await.unwrap());
+    assert!(r.off == [ToolGroup::Commands] && !r.own);
+    env.restart().await;
+    let r = row(env.engine().chat_access().await.unwrap());
+    assert_eq!(r.off, [ToolGroup::Commands]);
+    // On again: nothing is kept for the chat any more.
+    env.engine()
+        .set_chat_tools("chat1", ToolGroup::Commands, true)
+        .await
+        .unwrap();
+    assert!(env.engine().chat_access().await.unwrap().is_empty());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn switching_tools_off_refuses_what_waits_for_approval() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    let mut c = env.ready(1).await;
+    c.calls(1, 1, json!([run_call(&env, "p")])).await;
+    let ap = c.approval(1).await;
+    env.engine()
+        .set_chat_tools("chat1", ToolGroup::Commands, false)
+        .await
+        .unwrap();
+    let st = c.send_text(1).await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "p"), "blocked", "{text}");
+    c.deliver(&st).await;
+    c.decide(&task_of(&ap), &["p"], true, "once").await;
+    c.error("not_waiting").await;
     env.stop().await;
 }

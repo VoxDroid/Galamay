@@ -15,6 +15,7 @@ import {
   type CallPreview,
   type Card,
 } from "../../src/shared/protocol.ts";
+import { limitsWords } from "../../src/ui/lib/text.ts";
 import { mayLowerMode, parsePanelMessage } from "../../src/shared/internal.ts";
 import {
   NOT_WAITING_WORDS,
@@ -690,5 +691,24 @@ describe("moving a whole folder", () => {
     expect(TASK_REMEMBER_WORDS).toBe(
       "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.",
     );
+  });
+});
+
+describe('what the app says a chat may do', () => {
+  const base = { v: 3, id: 'm1', type: 'instructions', tab: 1, text: '[galamay instructions]' };
+
+  it('is read from instructions, with groups this version does not know left out', () => {
+    const r = validateEngineMessage({ ...base, limits: { access: 'read_write', plan: false, off: ['git', 'something_new'] } });
+    expect(r.ok && r.value.type === 'instructions' ? r.value.limits : null).toEqual({ access: 'read_write', plan: false, off: ['git'] });
+    expect(validateEngineMessage({ ...base, limits: { access: 'root', plan: false } }).ok).toBe(false);
+    expect(validateEngineMessage(base).ok).toBe(true);
+  });
+
+  it('is said in plain words, plan mode first', () => {
+    expect(limitsWords({ access: 'full', plan: true, off: [] }).name).toBe('Plan mode');
+    expect(limitsWords({ access: 'read_only', plan: false, off: ['commands', 'web'] })).toMatchObject({
+      name: 'Read only',
+      off: 'Tools off in this chat: Commands, Web.',
+    });
   });
 });

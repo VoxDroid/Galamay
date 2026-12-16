@@ -95,6 +95,9 @@ import {
   type CardDetail,
   type CallPreview,
   type CommandPreview,
+  type ChatLimits,
+  ACCESS_LEVELS,
+  TOOL_GROUPS,
   type Attachment,
   type ExternalPreview,
   type ProcessEntry,
@@ -375,6 +378,17 @@ function attachments(o: Obj, p: string): Attachment[] {
   return list;
 }
 
+/** What the chat may do. A group this version does not know is left out: it is only shown. */
+function limits(v: unknown, path: string): ChatLimits {
+  const o = obj(v, path);
+  const off = has(o, 'off') ? arr(o, 'off', path, 0, 64) : [];
+  return {
+    access: oneOf(o, 'access', path, ACCESS_LEVELS),
+    plan: bool(o, 'plan', path),
+    off: TOOL_GROUPS.filter((g) => off.includes(g)),
+  };
+}
+
 function command(v: unknown, path: string): CommandPreview {
   const o = obj(v, path);
   let together = 0;
@@ -535,6 +549,7 @@ function buildEngine(o: Obj): EngineMessage {
         tab: tab(o, p),
         text: chars(o, 'text', p, 1, INSTRUCTIONS_CHARS),
         ...(has(o, 'notes') ? { notes: notesText(o, p) } : {}),
+        ...(has(o, 'limits') ? { limits: limits(o['limits'], `${p}.limits`) } : {}),
       };
     case 'send_text':
       return {

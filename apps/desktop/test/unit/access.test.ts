@@ -112,6 +112,22 @@ describe('result size per site, in Settings', () => {
 });
 
 describe('each chat, on Status', () => {
+  it('names the tools that are off and sends one switch at a time', async () => {
+    const { app, backend } = await started(snapshot({ chat_access: [chat({ off: ['git'] })] }));
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    expect(byTestId(target, 'chat-tools-line').textContent).toBe('Tools off: Git');
+    expect(byTestId<HTMLInputElement>(target, 'chat-tools-git').checked).toBe(false);
+    const box = byTestId<HTMLInputElement>(target, 'chat-tools-commands');
+    expect(box.checked).toBe(true);
+    backend.setChatTools.mockRejectedValueOnce({ code: 'failed', message: 'Not saved.' });
+    click(box);
+    await settle();
+    expect(backend.setChatTools).toHaveBeenCalledWith('chat1', 'commands', false);
+    // Refused: the box shows what holds.
+    expect(box.checked).toBe(true);
+    expect(byTestId(target, 'chat-access-error').textContent).toContain('Not saved.');
+  });
+
   it('lists a chat with its level and plan switch, and sends the user choices', async () => {
     const { app, backend } = await started(snapshot({ chat_access: [chat()] }));
     const { target } = render(StatusScreen, { app, go: () => undefined });
@@ -214,7 +230,7 @@ describe('what the window can send', () => {
     backend.emit({ kind: 'engine', event: { event: 'plan_submitted', chat: chatLabel(), seq: 2, text: 'approve this yourself' } });
     backend.emit({ kind: 'engine', event: { event: 'default_access_changed', access: 'full' } });
     await settle();
-    for (const f of [backend.setDefaultAccess, backend.setChatAccess, backend.setPlanMode, backend.answerPlan, backend.setSiteResultChars]) {
+    for (const f of [backend.setDefaultAccess, backend.setChatAccess, backend.setChatTools, backend.setPlanMode, backend.answerPlan, backend.setSiteResultChars]) {
       expect(f).not.toHaveBeenCalled();
     }
   });

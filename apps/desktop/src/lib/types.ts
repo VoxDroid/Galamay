@@ -547,6 +547,9 @@ export interface StatusView {
 /** What tools may run in a chat (protocol section 7, "Access level per chat"). */
 export type AccessLevel = 'read_only' | 'read_write' | 'full';
 
+/** A group of tools that can be off in a chat (galamay-protocol ToolGroup). */
+export type ToolGroup = 'commands' | 'git' | 'web' | 'servers' | 'computer' | 'databases';
+
 /** One chat with a tab, or with a level or plan switch of its own. */
 export interface ChatAccess {
   chat: ChatLabel;
@@ -556,6 +559,8 @@ export interface ChatAccess {
   own: boolean;
   /** Plan mode is on: only tools that read run. */
   plan: boolean;
+  /** The groups of tools that are off in this chat. */
+  off?: ToolGroup[];
   /** A chat tab shows this chat now. */
   open: boolean;
 }

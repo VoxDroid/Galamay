@@ -8,6 +8,7 @@
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
   import ApprovalModeRow from '../components/ApprovalModeRow.svelte';
+  import ChatLimitsLine from '../components/ChatLimitsLine.svelte';
   import EarlierTasks from '../components/EarlierTasks.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
   import Mark from '../components/Mark.svelte';
@@ -213,6 +214,7 @@
       {/snippet}
     </Switches>
     {/key}
+    {#if tabInfo?.limits}<ChatLimitsLine limits={tabInfo.limits} />{/if}
     <ApprovalModeRow
       mode={snapshot.approvalMode}
       pending={snapshot.modePending}
