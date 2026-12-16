@@ -45,6 +45,10 @@ const ALLOWED = new Set([
   'Unicode-3.0',
   'BSD-2-Clause',
   'BSD-3-Clause',
+  'BSL-1.0',
+  'CDLA-Permissive-2.0',
+  'BlueOak-1.0.0',
+  'OFL-1.1',
 ]);
 
 /** Allowed, with a note that goes with the list. */
@@ -53,12 +57,8 @@ const WITH_NOTE = new Set(['MPL-2.0']);
 /** Why a licence that is not allowed needs a decision. */
 const WHY: Record<string, string> = {
   '0BSD': 'Permissive, with no conditions at all, but not on the list of accepted licences. Fine to ship as it is; confirm it and add it to the list.',
-  'BSL-1.0': 'The Boost licence is permissive (a notice is needed only in source copies) but not on the list. Confirm it and add it to the list.',
-  'CDLA-Permissive-2.0': 'A permissive licence for data (root certificates), not on the list. It asks to keep the licence text with redistributed data. Confirm it.',
-  'OFL-1.1': 'The SIL Open Font License covers the bundled fonts. Allowed to bundle and redistribute with the app if the copyright and licence text stay with the fonts (they do: OFL.txt beside each font); the fonts must not be sold on their own. None of the three fonts reserves a font name.',
   'Unlicense': 'Public domain dedication, not on the list. Confirm it.',
   'BSD-1-Clause': 'A BSD variant, not on the list. Confirm it.',
-  'BlueOak-1.0.0': 'Permissive, not on the list. Confirm it.',
   'Python-2.0': 'Permissive, but not on the list and uncommon in a package of this kind. Confirm it.',
   'CC-BY-4.0': 'Needs attribution wherever it is shown. Decide how to credit it.',
 };
@@ -506,7 +506,7 @@ export function render(all: All): string {
   out.push('');
   out.push('This file is generated. Do not edit it by hand: run `node scripts/third-party-licenses.ts` from the repository root (see CONTRIBUTING.md). `node scripts/third-party-licenses.ts --check` fails when the file is out of date with `Cargo.lock`, `pnpm-lock.yaml` and the installed packages.');
   out.push('');
-  out.push('Galamay itself is MIT OR Apache-2.0. The libraries below are used under their own licences. Accepted without a decision: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-DFS-2016, Unicode-3.0, MPL-2.0 and CC0-1.0. For a package with a choice of licences (`A OR B`), one accepted choice is enough.');
+  out.push('Galamay itself is MIT OR Apache-2.0. The libraries below are used under their own licences. Accepted without a decision: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-DFS-2016, Unicode-3.0, MPL-2.0, CC0-1.0, BSL-1.0, BlueOak-1.0.0, CDLA-Permissive-2.0 and, for fonts, OFL-1.1. For a package with a choice of licences (`A OR B`), one accepted choice is enough.');
   out.push('');
   out.push('## Needs a decision');
   out.push('');
@@ -524,6 +524,8 @@ export function render(all: All): string {
   }
   out.push('');
   out.push('## Accepted, with a note');
+  out.push('');
+  out.push('The fonts (OFL-1.1) may be bundled with the app as long as their copyright and licence text stay with them (OFL.txt beside each font, and LICENSES.txt in a release) and they are not sold on their own. CDLA-Permissive-2.0 covers the root certificates and asks to keep its text with them, which LICENSES.txt does.');
   out.push('');
   out.push('MPL-2.0 is accepted. Its terms work per file: if a file of such a package is changed, that file stays under MPL-2.0 and its source must be offered with any program that includes it; files of Galamay that only use the package are not covered. Galamay does not change these packages. Used under MPL-2.0 (a package that also offers an accepted licence of the list is not shown):');
   out.push('');

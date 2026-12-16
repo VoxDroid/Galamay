@@ -29,10 +29,6 @@ Known gaps:
 - A write that fails halfway through a patch over several files has no test.
 - Some tests for links that lead out of a folder are skipped where the system cannot make a link.
 
-To decide:
-
-- The licences listed under "Needs a decision" in `THIRD-PARTY-LICENSES.md`.
-
 ## A. Fixes from live use
 
 Built and tested; each still needs the user's own try on the real site (see B).
@@ -194,7 +190,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | Protocol document brought up to date with the newest fields | done |
-| Licence review of third-party libraries (list generated; the entries under "Needs a decision" wait for the user) | now |
+| Licence review of third-party libraries (done for everything that ships; two packages used only for development are still listed under "Needs a decision") | done |
 | A new window: own title bar, five places, the arm that holds up what waits, a Look page with a simple mode | done |
 | Setup program, MSI and portable zip for Windows | done |
 | A page in the app on how to use Galamay | done |

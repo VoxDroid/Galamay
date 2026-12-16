@@ -72,7 +72,8 @@ but not these browser suites: run them yourself.
 
 `THIRD-PARTY-LICENSES.md` lists every library Galamay uses, with its version,
 licence and source, and puts anything outside the accepted licences (MIT,
-Apache-2.0, BSD, ISC, Zlib, Unicode, MPL-2.0, CC0) under "Needs a decision" at
+Apache-2.0, BSD, ISC, Zlib, Unicode, MPL-2.0, CC0, BSL-1.0, BlueOak,
+CDLA-Permissive-2.0, and OFL for fonts) under "Needs a decision" at
 the top. It is generated, never edited by hand. Whenever `Cargo.lock` or
 `pnpm-lock.yaml` changes, run this from the repository root (it needs `cargo`
 and a finished `pnpm install --frozen-lockfile`) and commit the result:

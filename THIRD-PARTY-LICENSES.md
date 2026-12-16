@@ -2,7 +2,7 @@
 
 This file is generated. Do not edit it by hand: run `node scripts/third-party-licenses.ts` from the repository root (see CONTRIBUTING.md). `node scripts/third-party-licenses.ts --check` fails when the file is out of date with `Cargo.lock`, `pnpm-lock.yaml` and the installed packages.
 
-Galamay itself is MIT OR Apache-2.0. The libraries below are used under their own licences. Accepted without a decision: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-DFS-2016, Unicode-3.0, MPL-2.0 and CC0-1.0. For a package with a choice of licences (`A OR B`), one accepted choice is enough.
+Galamay itself is MIT OR Apache-2.0. The libraries below are used under their own licences. Accepted without a decision: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-DFS-2016, Unicode-3.0, MPL-2.0, CC0-1.0, BSL-1.0, BlueOak-1.0.0, CDLA-Permissive-2.0 and, for fonts, OFL-1.1. For a package with a choice of licences (`A OR B`), one accepted choice is enough.
 
 ## Needs a decision
 
@@ -10,22 +10,12 @@ These are not on the list of accepted licences. "Where" says whether the package
 
 | Name | Version | Licence | Where | Why |
 | --- | --- | --- | --- | --- |
-| clipboard-win | 5.5.0 | BSL-1.0 | Rust, ships in the programs | The Boost licence is permissive (a notice is needed only in source copies) but not on the list. Confirm it and add it to the list. |
-| error-code | 3.4.0 | BSL-1.0 | Rust, ships in the programs | The Boost licence is permissive (a notice is needed only in source copies) but not on the list. Confirm it and add it to the list. |
-| webpki-root-certs | 1.0.12 | CDLA-Permissive-2.0 | Rust, ships in the programs | A permissive licence for data (root certificates), not on the list. It asks to keep the licence text with redistributed data. Confirm it. |
-| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | Rust, ships in the programs | A permissive licence for data (root certificates), not on the list. It asks to keep the licence text with redistributed data. Confirm it. |
-| @isaacs/nonrecursive-glob-match | 1.1.0 | BlueOak-1.0.0 | JavaScript, development tool | Permissive, not on the list. Confirm it. |
 | @promptbook/utils | 0.69.5 | CC-BY-4.0 | JavaScript, development tool | Needs attribution wherever it is shown. Decide how to credit it. |
 | css-value | 0.0.1 |  | JavaScript, development tool | Not on the list of accepted licences (no licence stated). Read its terms and decide. |
-| glob | 14.0.8 | BlueOak-1.0.0 | JavaScript, development tool | Permissive, not on the list. Confirm it. |
-| lru-cache | 11.5.4 | BlueOak-1.0.0 | JavaScript, development tool | Permissive, not on the list. Confirm it. |
-| minimatch | 10.2.6 | BlueOak-1.0.0 | JavaScript, development tool | Permissive, not on the list. Confirm it. |
-| minimatch | 11.0.11 | BlueOak-1.0.0 | JavaScript, development tool | Permissive, not on the list. Confirm it. |
-| minipass | 7.1.3 | BlueOak-1.0.0 | JavaScript, development tool | Permissive, not on the list. Confirm it. |
-| path-scurry | 3.0.3 | BlueOak-1.0.0 | JavaScript, development tool | Permissive, not on the list. Confirm it. |
-| atkinson-hyperlegible-mono, atkinson-hyperlegible-next, fraunces | bundled in the desktop app | OFL-1.1 | Font, desktop app | The SIL Open Font License covers the bundled fonts. Allowed to bundle and redistribute with the app if the copyright and licence text stay with the fonts (they do: OFL.txt beside each font); the fonts must not be sold on their own. None of the three fonts reserves a font name. |
 
 ## Accepted, with a note
+
+The fonts (OFL-1.1) may be bundled with the app as long as their copyright and licence text stay with them (OFL.txt beside each font, and LICENSES.txt in a release) and they are not sold on their own. CDLA-Permissive-2.0 covers the root certificates and asks to keep its text with them, which LICENSES.txt does.
 
 MPL-2.0 is accepted. Its terms work per file: if a file of such a package is changed, that file stays under MPL-2.0 and its source must be offered with any program that includes it; files of Galamay that only use the package are not covered. Galamay does not change these packages. Used under MPL-2.0 (a package that also offers an accepted licence of the list is not shown):
 

@@ -13,16 +13,16 @@ const item = (license: string): Parameters<typeof judge>[0] => ({ name: 'x', ver
 
 describe('licence judgement', () => {
   it('accepts the listed licences and any choice that contains one', () => {
-    for (const l of ['MIT', 'Apache-2.0', 'ISC', 'Zlib', 'BSD-3-Clause', 'Unicode-3.0', 'CC0-1.0', 'MIT OR Apache-2.0', '(MIT OR CC0-1.0)', 'MIT OR GPL-3.0-only', 'Apache-2.0 WITH LLVM-exception']) {
+    for (const l of ['MIT', 'Apache-2.0', 'ISC', 'Zlib', 'BSD-3-Clause', 'Unicode-3.0', 'CC0-1.0', 'BSL-1.0', 'CDLA-Permissive-2.0', 'OFL-1.1', 'MIT OR Apache-2.0', '(MIT OR CC0-1.0)', 'MIT OR GPL-3.0-only', 'Apache-2.0 WITH LLVM-exception']) {
       assert.deepEqual(judge(item(l)).blocked, [], l);
     }
   });
 
   it('needs a decision for anything else, and for an AND with one unlisted part', () => {
     assert.deepEqual(judge(item('GPL-3.0-only')).blocked, ['GPL-3.0-only']);
-    assert.deepEqual(judge(item('MIT AND BSL-1.0')).blocked, ['BSL-1.0']);
+    assert.deepEqual(judge(item('MIT AND LGPL-2.1-only')).blocked, ['LGPL-2.1-only']);
     assert.deepEqual(judge(item('LGPL-2.1-only OR GPL-3.0-only')).blocked, ['LGPL-2.1-only', 'GPL-3.0-only']);
-    assert.deepEqual(judge(item('CDLA-Permissive-2.0')).blocked, ['CDLA-Permissive-2.0']);
+    assert.deepEqual(judge(item('CC-BY-4.0')).blocked, ['CC-BY-4.0']);
     assert.deepEqual(judge(item('')).blocked, ['no licence stated']);
   });
 
