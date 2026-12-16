@@ -5,9 +5,9 @@
  * the run, and Galamay's own data folder inside a granted folder.
  */
 import path from 'node:path';
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, symlinkSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { test, expect, mock, userSends, reply, parseResults } from '../lib/harness.ts';
 import { snapshot, diff, fwd, setReadOnly, isReadOnly } from '../lib/files.ts';
@@ -291,7 +291,7 @@ test('files change between the approval and the click: the stale approval does n
   // 3: the folder is swapped for a junction to a folder outside the scope.
   await expect(panel.getByTestId('approval')).toBeVisible();
   await rm(path.join(dir, 'junk'), { recursive: true });
-  execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', path.join(dir, 'junk'), outside], { stdio: 'ignore' });
+  symlinkSync(outside, path.join(dir, 'junk'), 'junction');
   await allowAll(panel);
   await waitState(g, task, 'done');
   const res = (await mock.results(page)).map((r) => [...parseResults(r).values()][0]!.status);
