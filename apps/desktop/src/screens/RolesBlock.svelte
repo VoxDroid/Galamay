@@ -216,6 +216,10 @@
     min-width: 0;
   }
 
+  legend {
+    padding: 0;
+  }
+
   .groups {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
