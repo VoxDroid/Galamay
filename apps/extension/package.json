@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT OR Apache-2.0",
-  "description": "Galamay browser extension (Manifest V3, Chrome and Edge)",
+  "description": "Galamay browser extension (Manifest V3, Chrome, Edge and Firefox)",
   "type": "module",
   "scripts": {
     "assets": "node scripts/sync-assets.ts",

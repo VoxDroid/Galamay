@@ -27,14 +27,14 @@ export const MODES: readonly ModeInfo[] = [
     label: 'Auto',
     short: 'Most file changes go ahead, deleting included. Commands ask, unless one of your rules allows them.',
     does:
-      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask.",
+      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask, unless one of your rules allows them.",
   },
   {
     value: 'bypass',
     label: 'Bypass',
-    short: 'Nothing asks, commands included. Ends when Galamay quits.',
+    short: 'Nothing asks, commands included, except the clipboard and screenshots. Ends when Galamay quits.',
     does:
-      'Nothing asks, commands included. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.',
+      'Nothing asks, commands included, except the clipboard and screenshots. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.',
   },
 ];
 

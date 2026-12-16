@@ -80,7 +80,7 @@
       if (!stopped.ok) error = stopped.error.message;
     }
     note = on
-      ? 'Commands are on in this folder. Each command still asks you first, except in Bypass.'
+      ? 'Commands are on in this folder. Each command still asks you first, except in Bypass or where one of your rules allows it.'
       : them.length > 0
         ? 'Commands are off in this folder, and its processes were stopped.'
         : 'Commands are off in this folder. Processes already running go on; stop them under Settings, Processes.';
@@ -321,7 +321,7 @@
                 }}
               >
                 {COMMAND_SENTENCE} A command runs with your rights and can read and change any file you can. Each command asks you first,
-                except in Bypass.
+                except in Bypass or where one of your rules allows it.
               </Confirm>
             </div>
           {:else if commandsAsk?.path === s.path && commandsAsk.turn === 'off'}

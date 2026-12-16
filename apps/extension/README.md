@@ -20,18 +20,18 @@ Supported chat sites: **Google AI Studio** (`aistudio.google.com`),
 signed-in browser on 2026-12-09, and each is tested against sanitized
 copies of those pages (`test/fixtures/providers/`): unit tests in jsdom, and
 browser tests that serve the copies at the site's real address. Galamay
-was run by hand on the live sites once, on 2026-12-09: it worked on Gemini,
-ChatGPT, Grok and claude.ai; on AI Studio it failed, which is fixed but not
-yet checked live again. DeepSeek, Mistral Le Chat, Kimi, OpenRouter and T3
-Chat were added later the same day and have not been run live; their browser tests are written but
-have not been run yet. On
+has been run on all ten live sites: on 2026-12-15 Gemini, Google AI Studio,
+claude.ai and T3 Chat passed the long test in full, and DeepSeek, Kimi,
+Mistral Le Chat and OpenRouter ran until the site's own limit for free use;
+ChatGPT and Grok were run by hand on 2026-12-09. The tools added after that
+have been tested with the mock chat only. On
 DeepSeek the side panel says while the site's own web search is on. The sites can change at any time. What each
 site does, what is not confirmed yet, the sites' terms and a checklist for
 trying them by hand are in `docs/providers.md`.
 
-Gemini has a second page design that was not recorded and is not supported.
-On it Galamay finds no message box and the side panel says so; it reads and
-types nothing there. On ChatGPT, project chats and GPT chats (addresses
+Gemini has two page designs, Chat and Task, and Galamay works in both. On a
+design it does not know, it finds no message box and the side panel says so;
+it reads and types nothing there. On ChatGPT, project chats and GPT chats (addresses
 `/g/<name>/c/<id>`) were not recorded and are left off. On ChatGPT and Grok,
 Galamay works on the start page and on `/c/<id>` chats only.
 
@@ -59,14 +59,12 @@ no host access. The extension pages may connect only to
 `ws://127.0.0.1:47615` to `47624`.
 
 - **Production** (`dist/production`): the providers of the supported chat
-  sites, the content script for exactly `https://aistudio.google.com/*`,
-  `https://gemini.google.com/*`, `https://chatgpt.com/*`,
-  `https://grok.com/*` and `https://claude.ai/*` (a build test checks the
-  list), minified, no source maps.
+  sites, the content script for exactly the ten sites named above (a build
+  test checks the list), minified, no source maps.
 - **Development** (`dist/development`): the same providers, plus the mock
   chat on `http://127.0.0.1:47690` and `http://127.0.0.1:47691` (the second
   one without chat ids in its addresses), the content script for those
-  seven origins, source maps, and counters the browser tests read to measure how
+  twelve origins, source maps, and counters the browser tests read to measure how
   the panel keeps up with a long task.
 
 When a build is loaded, the browser's extensions page lists a line under
@@ -296,8 +294,8 @@ call can be decided in either (`docs/protocol.md` section 9, "Approval").
   Galamay app's approval mode (Manual, Accept edits, Auto or Bypass) with one
   line saying what it lets through without asking, in the desktop app's
   words (`docs/protocol.md` section 7, "Approval modes"), and under it what
-  holds in every mode: changes only inside granted folders, and everything
-  can still be undone. It says "not known
+  holds in every mode: file changes only inside granted folders, which can
+  be undone, and commands, which cannot. It says "not known
   yet" until the app names its mode in the session. The panel can only step
   the mode down, toward Manual, and only once the app's word is trusted
   (after `synced`); a mode that asks less is turned on in the Galamay app,
@@ -506,7 +504,8 @@ selectors, a spec can say:
   `adapter.setMode(mode)` presses the switch, only on the start page of a
   new chat with no message, waits up to 3 s for it to read as chosen and
   picks the design again; it answers `ok`, `already`, `not_available` or
-  `not_start_page`, and nothing calls it yet but tests.
+  `not_start_page`. The app calls it when an agent asks through the control
+  server; with the setting for it on, also in a chat that has messages.
 - **What is never pressed** (`neverPress`): a selector for the site's own
   permission card, or any other part of the site that is the user's to answer
   (Kimi's crowded-site dialog, T3 Chat's bot check). Every press the adapter makes goes through one place that

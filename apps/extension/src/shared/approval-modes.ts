@@ -24,11 +24,11 @@ export const MODE_WORDS: Readonly<Record<ApprovalMode, ModeWords>> = {
   },
   auto: {
     name: "Auto",
-    line: "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask.",
+    line: "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask, unless one of your rules allows them.",
   },
   bypass: {
     name: "Bypass",
-    line: "Nothing asks, commands included. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.",
+    line: "Nothing asks, commands included, except the clipboard and screenshots. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.",
   },
 };
 

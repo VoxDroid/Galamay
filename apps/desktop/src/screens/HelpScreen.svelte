@@ -111,7 +111,7 @@
     <p>
       Commands are off until you turn them on for a read and write folder on the Folders screen. A command runs a program with your
       rights: it is not limited to your granted folders, can use the network, and Galamay cannot undo what it does. Each command asks
-      first, except in Bypass. Settings, Processes shows what runs, with its output, and stops any of them.
+      first, except in Bypass or where one of your rules allows it. Settings, Processes shows what runs, with its output, and stops any of them.
     </p>
   </section>
 

@@ -167,8 +167,9 @@ asking:
   asking until the AI has read a file's content in this task; then they ask.
   After the AI has read a file's content, changes in places where programs
   run files by themselves (such as .git, .vscode, build and test
-  configuration, scripts) ask too. Commands ask.
-- **Bypass**: nothing asks, commands included. Blocked folders stay blocked,
+  configuration, scripts) ask too. Commands ask, unless one of your rules allows them.
+- **Bypass**: nothing asks, commands included, except the clipboard and
+  screenshots. Blocked folders stay blocked,
   file changes can be undone, commands cannot. Galamay goes back to Manual
   when it restarts.
 
@@ -197,7 +198,7 @@ window shows the new mode at once and says that the extension changed it.
 
 ## Keyboard
 
-- Ctrl+1 to Ctrl+6 open Status, Pairing, Folders, Approvals, History and
+- Ctrl+1 to Ctrl+6 open Home, Pairing, Folders, Approvals, History and
   Settings, Ctrl+7 Processes, Ctrl+8 Help and Ctrl+9 About; the focus goes
   to the section's heading. Not while the close or quit question is open.
 - Escape is Cancel in every open question: the close question, a
@@ -240,7 +241,7 @@ undo report lists commands it could not reverse with the engine's reason.
 
 ## Processes
 
-The Processes section (Ctrl+7) lists the AI's processes: running ones
+The Processes page, behind Settings (Ctrl+7), lists the AI's processes: running ones
 first, then ended ones, then those of earlier runs of Galamay under "From
 earlier runs" (for example "left running when Galamay quit; Galamay can no
 longer stop it", with its Windows process id). Each row shows the command,
@@ -254,9 +255,9 @@ log file in the program Windows uses for text; only a file inside the
 engine's log folder is opened, found by the task and step, never a path
 from the window. **Stop** asks first and always works; a command in the
 foreground also has **5 more minutes** and **To background**; a time limit
-in minutes can be set or cleared. The tab shows how many run, the tray
+in minutes can be set or cleared. Settings shows how many run, the tray
 tooltip names that count, and a notice from the engine (failed, stopped at
-its limit, too much output) shows on Status and, while the window is
+its limit, too much output) shows on Home and, while the window is
 hidden and notifications are on, as a Windows notification naming only the
 process id.
 
@@ -281,7 +282,7 @@ command in the foreground (600 seconds by default, 60 to 3,600).
 
 ## Tool servers
 
-The Tool servers section lists the connected servers (protocol section 6,
+The Tool servers page, behind Settings, lists the connected servers (protocol section 6,
 "Connected servers") from `Engine::mcp_config` and `mcp_servers`, read again
 on `ServersChanged`: each with its state (Connected, Connecting, Failed with
 the engine's reason, Off), its tool count, **Try again** when it failed,
@@ -306,6 +307,11 @@ engine gives them ("Not all of it is shown." when it cut them), with what
 the server says of the tool marked as the server's words. It needs a held
 press and has no "allow for the task" box.
 
+Under the list are ready-made connections (`src/lib/ready-servers.ts`):
+Blender, Roblox Studio, a web browser, Chrome DevTools, documents,
+programming guides, GitHub and Figma, each with its steps. They ask the same
+question before anything starts.
+
 ## Attachments
 
 Settings, under "Attachments", kept by the engine in
@@ -318,10 +324,13 @@ upload limits.
 
 About shows the version, "Developed by VoxDroid", the project's address
 (opened in the default browser only when clicked, through a fixed address
-in the app; Galamay makes no network request of its own), the licence (MIT
-or Apache 2.0) and the data folder with Copy. Help has short sections on
-pairing, folders, approvals and modes, commands and processes, History and
-Undo, and what to do when a chat site changed.
+in the app), the licence (MIT or Apache 2.0), the data folder with Copy, and
+the updates: the only request the app makes by itself is its look for a newer
+version on GitHub, and it can be turned off there. Help, named "How to use
+Galamay", has the first steps with what is done already, requests to copy and
+try, and short answers on pairing, folders, approvals and modes, commands and
+processes, tool servers, History and Undo, and what to do when a chat site
+changed.
 
 ## History filter
 

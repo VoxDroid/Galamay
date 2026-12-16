@@ -190,13 +190,13 @@ describe("the row in the side panel", () => {
       "copying or moving a single file without replacing one",
     );
     expect(MODE_WORDS.bypass.line).toBe(
-      "Nothing asks, commands included. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.",
+      "Nothing asks, commands included, except the clipboard and screenshots. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.",
     );
     expect(MODE_WORDS.accept_edits.line).toBe(
       "New files and folders, and copying or moving a single file without replacing one, go ahead without asking. Replacing a file goes ahead without asking until the AI has read a file's content in this task. Deleting and moving a folder always ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands always ask.",
     );
     expect(MODE_WORDS.auto.line).toBe(
-      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask.",
+      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask, unless one of your rules allows them.",
     );
     expect(EVERY_MODE_WORDS).toBe(
       "In every mode, file changes happen only inside folders you granted and can still be undone. Commands run only in folders where you turned them on, are not limited to your granted folders, and cannot be undone.",
