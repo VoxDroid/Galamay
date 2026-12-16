@@ -51,7 +51,7 @@ export function buildManifest(providers: readonly ProviderSpec[], version: strin
   const manifest: Record<string, unknown> = {
     manifest_version: 3,
     name: 'Galamay',
-    description: 'Lets the AI chat you already use work with files on this computer, through the Galamay app.',
+    description: 'Turns web AI chats like ChatGPT and Gemini into agents on your computer, together with the Galamay app.',
     version,
     minimum_chrome_version: '116',
     icons,

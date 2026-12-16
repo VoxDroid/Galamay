@@ -30,6 +30,7 @@
     <Mark size={48} />
     <h1 id="about-title" class="display d2">Galamay</h1>
   </div>
+  <p class="lg" data-testid="about-pitch">Turns web AI chats like ChatGPT and Gemini into agents on your computer.</p>
   <dl class="facts">
     <div><dt class="muted">Version</dt><dd data-testid="about-version">{app.appVersion}</dd></div>
     <div><dt class="muted">Made by</dt><dd>Developed by VoxDroid</dd></div>

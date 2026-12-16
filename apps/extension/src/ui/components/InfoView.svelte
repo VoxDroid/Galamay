@@ -35,6 +35,7 @@
 
   {#if view === 'about'}
     <h2 id="info-title" class="display d3">About Galamay</h2>
+    <p data-testid="about-pitch">Turns web AI chats like ChatGPT and Gemini into agents on your computer.</p>
     <dl class="facts sm">
       <div>
         <dt class="muted">Version</dt>
@@ -60,6 +61,17 @@
     </p>
   {:else}
     <h2 id="info-title" class="display d3">Help</h2>
+
+    <h3 class="strong">What you can ask for</h3>
+    <p class="sm">
+      Write in the chat as always. The AI can work with files in the folders you granted, run commands where you allow them, and use programs
+      such as Blender and Roblox Studio that you connected in the app. Some things to ask:
+    </p>
+    <ul class="sm">
+      <li>"Sort the photos in my folder by month."</li>
+      <li>"Run the tests, find out why they fail and fix it."</li>
+      <li>"Build a small wooden house in my Blender scene."</li>
+    </ul>
 
     <h3 class="strong">Pairing</h3>
     <p class="sm">

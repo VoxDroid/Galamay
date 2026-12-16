@@ -58,7 +58,7 @@
     if (waiting > 0) return 'Nothing changes until you answer.';
     if (app.engine.state !== 'running' || !s) return 'This takes a moment.';
     if (!paired)
-      return 'Galamay lets an AI chat in your browser work with files on this computer, inside folders you choose. First, connect the Galamay extension in your browser to this app.';
+      return 'Galamay turns web AI chats like ChatGPT and Gemini into agents on this computer. They can edit your files, run commands and use other programs, and Galamay asks you first. Start by connecting its browser extension to this app.';
     if (!connected)
       return 'Open Chrome or Edge with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.';
     if (folders === 0)

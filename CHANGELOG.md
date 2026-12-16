@@ -6,6 +6,12 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The app and the extension say more plainly what Galamay is for, with more
+  examples of what to ask, also for Blender, Roblox Studio and a web browser,
+  and how a coding agent passes work to a chat.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

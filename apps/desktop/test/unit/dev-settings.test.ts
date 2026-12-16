@@ -153,13 +153,13 @@ describe('For developers: the control server', () => {
     expect(server.checked).toBe(false);
     expect(server.closest('label')?.textContent).toContain('Control server');
     expect(text(byTestId(target, 'control-server-help'))).toBe(
-      "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events to help find faults. It cannot approve a request, grant a folder, change the mode or change any setting.",
+      "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events, to find faults or to pass work to a chat. It cannot approve a request, grant a folder, change the mode or change any setting.",
     );
     expect(send.checked).toBe(false);
     expect(send.disabled).toBe(true);
     expect(send.closest('label')?.textContent).toContain('Allow sending messages into chats');
     expect(text(byTestId(target, 'control-send-help'))).toBe(
-      'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it for testing, on chats you do not mind it writing in.',
+      'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it only with a program you trust, on chats you do not mind it writing in.',
     );
     expect(target.querySelector('[data-testid="control-endpoint"]')).toBeNull();
     expect(target.textContent).not.toContain(TOKEN);

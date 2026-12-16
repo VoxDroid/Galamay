@@ -13,14 +13,20 @@
     { ask: 'Make a file called shopping.md with what I need for pancakes.', what: 'It makes one new file, after you allow it.' },
     { ask: 'Put the photos in my folder into one folder for each month.', what: 'It moves files. You can undo all of it at once.' },
     { ask: 'Find every file that mentions "invoice" and write a short list of them in invoices.md.', what: 'It reads many files and writes one.' },
+    { ask: 'Run the tests in my project, find out why they fail and fix it.', what: 'It runs commands and edits the code. Turn commands on for the folder first.' },
+  ];
+  const PROGRAMS: readonly { ask: string; what: string }[] = [
+    { ask: 'Build a small wooden house in my Blender scene.', what: 'It works in the Blender you have open.' },
+    { ask: 'Make the door in my Roblox game open when someone touches it.', what: 'It writes the script in Roblox Studio.' },
+    { ask: 'Open my site in the browser and check that the form works.', what: 'It uses a web browser of its own.' },
   ];
 </script>
 
 <section aria-labelledby="help-title" class="screen">
   <h1 id="help-title" class="display d2">How to use Galamay</h1>
   <p class="lg">
-    You talk to an AI chat in your browser, as always. When it needs something on this computer, it asks Galamay, and Galamay asks
-    you.
+    Galamay turns web AI chats like ChatGPT and Gemini into agents on this computer. You talk to the chat in your browser, as always.
+    When it needs a file, a command or another program here, it asks Galamay, and Galamay asks you.
   </p>
 
   <ol class="first" data-testid="guide-steps">
@@ -33,8 +39,8 @@
     </li>
     <li>
       <p class="strong">Grant a folder</p>
-      {#if granted}<p class="muted">Done. The AI sees nothing outside the folders you granted.</p>{:else}
-        <p>The AI sees nothing outside the folders you grant. Start with a folder of copies.</p>
+      {#if granted}<p class="muted">Done. The AI can open files only in the folders you granted.</p>{:else}
+        <p>The AI can open files only in the folders you grant. Start with a folder of copies.</p>
         <button type="button" class="btn btn-ink" onclick={() => go('folders')}>Go to folders</button>
       {/if}
     </li>
@@ -72,10 +78,24 @@
   <section aria-labelledby="help-more">
     <h2 id="help-more" class="display d1">Use it with other programs</h2>
     <p>
-      The AI can also work in Blender, Roblox Studio, a web browser and more. Each has its steps under Settings, Tool servers. Keep
-      the other program open while the AI uses it, and ask in the same words as always: "In Blender, add a table."
+      The AI can also work in Blender, Roblox Studio, a web browser and any other program that offers its tools through MCP. Each has its
+      steps under Settings, Tool servers. Keep the other program open while the AI uses it, and ask in the same words as always:
     </p>
+    <ul class="examples">
+      {#each PROGRAMS as e (e.ask)}
+        <li><q>{e.ask}</q> <CopyButton text={e.ask} what="Copy the example" /><br /><span class="sm muted">{e.what}</span></li>
+      {/each}
+    </ul>
     <div><button type="button" class="btn btn-outline" data-testid="guide-servers" onclick={() => go('servers')}>Connect a program</button></div>
+  </section>
+
+  <section aria-labelledby="help-agents">
+    <h2 id="help-agents" class="display d1">Let one AI pass work to another</h2>
+    <p>
+      A coding agent on this computer can send a job to a chat in your browser and read the answer. For example, it asks Gemini Task,
+      which works on a computer in the cloud, to look for bugs in your public repository. Switch it on under Settings, For developers:
+      turn on the control server, then allow sending messages. The agent can never approve a change for you.
+    </p>
   </section>
 
   <h2 class="display d2">Short answers</h2>

@@ -944,7 +944,7 @@ export const EXTRA_CALL_WORDS = {
 export const CONTROL_WORDS = {
   legend: 'For developers',
   label: 'Control server',
-  help: "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events to help find faults. It cannot approve a request, grant a folder, change the mode or change any setting.",
+  help: "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events, to find faults or to pass work to a chat. It cannot approve a request, grant a folder, change the mode or change any setting.",
   onQuestion: 'Turn the control server on?',
   onDetail: "Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events.",
   onConfirm: 'Turn on the control server',
@@ -953,7 +953,7 @@ export const CONTROL_WORDS = {
   tokenChanges: 'The token changes every time the control server starts.',
   sendLabel: 'Allow sending messages into chats',
   sendHelp:
-    'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it for testing, on chats you do not mind it writing in.',
+    'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it only with a program you trust, on chats you do not mind it writing in.',
   sendQuestion: 'Allow sending?',
   sendDetail: 'A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.',
   sendConfirm: 'Allow sending',
