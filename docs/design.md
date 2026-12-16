@@ -228,6 +228,10 @@ In the desktop window Galamay is a living arm: the icon's arm, drawn again for e
 - **It keeps clear.** It rests only where no text is under it, and stays out of the window where there is no room beside the words. While it moves it may pass over them.
 - **It sleeps.** One clock runs while something moves and stops when nothing does.
 
+The README wears the same arm. `node design/readme/render.mjs` draws its banner, dividers, diagram and footer from `arm.js`, the fonts, the glyphs and `tokens.css`, so they change with the app and are never drawn by hand. The banner moves once and then rests; a reader who asks for less motion gets the still picture. The screenshots are the real app: `pnpm readme:shots` in `apps/desktop` takes them, light and dark.
+
+The tag on the arm has room for a few words, so it names files without their folders ("Move tickets.pdf into Bookings"). The whole paths are on the card in Approvals, where the answer is given.
+
 ## Look
 
 The desktop app's Look page (Settings, Look) sets how the window looks. Each choice is applied at once and kept in the app's settings file.
