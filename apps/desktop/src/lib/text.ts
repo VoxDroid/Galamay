@@ -145,6 +145,12 @@ export function startFolderNotFullPath(): string {
   return `The folder it starts in must be given with its full path, such as ${example}.`;
 }
 
+/** A folder as a person would type it on this system. */
+export function exampleFolder(): string {
+  if (pathStyle === 'windows') return 'C:\\Users\\you\\Documents';
+  return /Mac/u.test(navigator.userAgent) ? '/Users/you/Documents' : '/home/you/Documents';
+}
+
 /** Joins neighbouring plain runs; escapes stay one piece each. */
 export function merge(units: readonly Piece[]): Piece[] {
   const out: Piece[] = [];

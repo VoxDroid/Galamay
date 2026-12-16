@@ -36,7 +36,7 @@
     {
       value: 'tray',
       label: 'Keep running in the tray',
-      detail: 'The window closes and Galamay stays connected. Open it again from the tray icon.',
+      detail: 'The window closes and Galamay stays connected. Open it again from the tray icon, or by starting Galamay again.',
     },
     {
       value: 'quit',

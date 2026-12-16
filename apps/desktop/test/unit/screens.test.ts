@@ -1219,6 +1219,12 @@ describe('Paths on Windows', () => {
     expect(backend.removeFolder).toHaveBeenCalledWith('C:/Users/me/Downloads');
   });
 
+  it('suggests a folder as this system writes them', async () => {
+    const { app } = await started(snapshot({ path_style: 'posix' }));
+    const { target } = render(FoldersScreen, { app });
+    expect(byTestId<HTMLInputElement>(target, 'typed-path').placeholder).toBe('/home/you/Documents');
+  });
+
   it('grants a typed path as typed, and shows it with backslashes', async () => {
     const { app, backend } = await started(snapshot({ path_style: 'windows' }));
     const { target } = render(FoldersScreen, { app });

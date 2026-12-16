@@ -5,6 +5,7 @@
   // the question, leaves the window open and keeps nothing.
   import type { AppState } from '../lib/state.svelte.ts';
   import Mark from '../lib/components/Mark.svelte';
+  import { onWindows } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -40,9 +41,9 @@
     <h2 id="close-title" class="display d1">Keep Galamay running?</h2>
   </div>
   <p id="close-text">
-    Galamay can keep running in the tray, at the bottom right of the screen, so your browser stays connected and
-    requests from a chat can still reach you. Open the window again from the tray icon. To stop it completely, choose
-    Quit Galamay there.
+    Galamay can keep running in the tray, {onWindows() ? 'at the bottom right of the screen' : 'among the small icons at the edge of the screen'},
+    so your browser stays connected and requests from a chat can still reach you. Open the window again from the tray icon, or by starting
+    Galamay again. To stop it completely, choose Quit Galamay in the icon's menu.
   </p>
   <label class="remember sm">
     <input type="checkbox" bind:checked={remember} disabled={busy} data-testid="close-remember" />
