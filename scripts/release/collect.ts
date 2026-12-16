@@ -3,9 +3,10 @@
 //
 //   node scripts/release/collect.ts <folder>
 //
-// Both installers and the program of the portable zip come from
-// `tauri build --config src-tauri/tauri.release.json`, the extension from
-// `pnpm build` and `pnpm build:firefox`.
+// Each system gathers what it built: Linux and macOS their packages, Windows
+// its installers, the portable zip, the extension and the licence texts. The
+// packages come from `tauri build --config src-tauri/tauri.release.json`, the
+// extension from `pnpm build` and `pnpm build:firefox`.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -15,6 +16,32 @@ import { current } from './version.ts';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const version = current();
 const out = path.resolve(process.argv[2] ?? path.join(ROOT, 'target/release-files/publish'));
+
+// On macOS one program for both kinds of processor.
+const bundles = path.join(ROOT, 'target', process.platform === 'darwin' ? 'universal-apple-darwin/release' : 'release', 'bundle');
+const packages: Partial<Record<NodeJS.Platform, readonly (readonly [string, string])[]>> = {
+  linux: [
+    [`deb/Galamay_${version}_amd64.deb`, `Galamay-${version}-linux.deb`],
+    [`rpm/Galamay-${version}-1.x86_64.rpm`, `Galamay-${version}-linux.rpm`],
+    [`appimage/Galamay_${version}_amd64.AppImage`, `Galamay-${version}-linux.AppImage`],
+  ],
+  darwin: [[`dmg/Galamay_${version}_universal.dmg`, `Galamay-${version}-macos.dmg`]],
+};
+const mine = packages[process.platform];
+if (mine) {
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  for (const [from, to] of mine) copyFileSync(path.join(bundles, from), path.join(out, to));
+  // What an installed copy on macOS updates itself from. Without the
+  // variable, macOS puts a second file beside each for its own attributes.
+  if (process.platform === 'darwin')
+    execFileSync('tar', ['-czf', path.join(out, `Galamay-${version}-macos.app.tar.gz`), 'Galamay.app'], {
+      cwd: path.join(bundles, 'macos'),
+      env: { ...process.env, COPYFILE_DISABLE: '1' },
+    });
+  console.log(readdirSync(out).sort().join('\n'));
+  process.exit(0);
+}
 
 const licences = path.join(ROOT, 'target/release-files/LICENSES.txt');
 const setup = path.join(ROOT, 'target/release/bundle/nsis', `Galamay_${version}_x64-setup.exe`);

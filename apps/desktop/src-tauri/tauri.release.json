@@ -12,8 +12,7 @@
     "resources": { "../../../target/release-files/LICENSES.txt": "LICENSES.txt" },
     "license": "MIT OR Apache-2.0",
     "linux": {
-      "deb": { "section": "utils", "recommends": ["libayatana-appindicator3-1"] },
-      "rpm": { "recommends": ["libayatana-appindicator-gtk3"] },
+      "deb": { "section": "utils" },
       "appimage": { "bundleMediaFramework": false }
     },
     "macOS": { "minimumSystemVersion": "12.0", "signingIdentity": "-" },
