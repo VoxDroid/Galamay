@@ -34,6 +34,8 @@ export const TOOL_WORDS: Readonly<Record<string, string | undefined>> = {
   'fs.unzip': 'Unpack a zip',
   'fs.restore': 'Put back an earlier version',
   'proc.restart': 'Restart a command',
+  'proc.shell': 'Run a line in a terminal',
+  'proc.write': 'Type into a command',
   'proc.ports': 'List the open ports',
   'git.status': 'Show what changed in Git',
   'git.diff': 'Show the changes in Git',

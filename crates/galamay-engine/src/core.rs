@@ -2938,9 +2938,12 @@ impl Core {
         }
         c.outcome = Some(outcome.clone());
         // A command's card says how it ended, then its last output.
-        let ending = (outcome.tool == "proc.run" || outcome.tool == "proc.restart")
-            .then(|| self.procs.card_text(&id))
-            .flatten();
+        let ending = matches!(
+            outcome.tool.as_str(),
+            "proc.run" | "proc.restart" | "proc.shell"
+        )
+        .then(|| self.procs.card_text(&id))
+        .flatten();
         if let Some(card) = task.card_mut(&id) {
             mapping::apply_outcome(card, &outcome);
             if let Some(t) = ending {
@@ -5586,29 +5589,79 @@ fn run_server_call(
     }
 }
 
-/// What the plan of a call of `proc.restart` needs afterwards.
+/// What the plan of a call the engine completed (`proc.restart`,
+/// `proc.shell`, `proc.write`) needs afterwards.
 #[derive(Debug, Clone)]
 enum Restart {
     /// Not a restart.
     No,
     /// Planned as the `proc.run` of this process.
     Of(String),
-    /// Cannot be restarted, and why.
+    /// Planned as the `proc.run` of a terminal's shell.
+    Line,
+    /// Cannot be restarted, run or typed, and why.
     Refused(String),
 }
 
-/// Turns each valid `proc.restart` of a batch into the `proc.run` the node
-/// plans, from what Galamay kept of the process; one that cannot be
-/// restarted stays as it is and is blocked, with the reason.
+/// Turns each valid `proc.restart` and `proc.shell` of a batch into the
+/// `proc.run` the node plans, from what Galamay kept of the process or the
+/// terminal, and gives each `proc.write` the process it types into; one that
+/// cannot be done stays as it is and is blocked, with the reason.
 fn restart_requests(
     procs: &Procs,
     chat: &str,
     requests: Vec<Request>,
 ) -> (Vec<Request>, Vec<Restart>) {
     let mut marks = Vec::with_capacity(requests.len());
+    let mut lines: Vec<String> = Vec::new();
     let out = requests
         .into_iter()
         .map(|r| {
+            if r.tool == "proc.shell" {
+                let Ok(ProcCall::Shell(call)) = galamay_node::parse_proc_call(&r.tool, &r.args)
+                else {
+                    marks.push(Restart::No);
+                    return r;
+                };
+                // The second line would start where the first one ends, which
+                // nobody knows yet, so nobody could approve it.
+                if lines.contains(&call.terminal) {
+                    marks.push(Restart::Refused(format!(
+                        "One reply may hold one line for the terminal {}: where the next one starts is known only when this one has ended. Join them with ; or send the next one after the results.",
+                        call.terminal
+                    )));
+                    return r;
+                }
+                lines.push(call.terminal.clone());
+                return match procs.terminals().request(chat, &call, &r.id) {
+                    Ok(q) => {
+                        marks.push(Restart::Line);
+                        q
+                    }
+                    Err(why) => {
+                        marks.push(Restart::Refused(why));
+                        r
+                    }
+                };
+            }
+            if r.tool == "proc.write" {
+                let Ok(ProcCall::Write { id, .. }) =
+                    galamay_node::parse_proc_call(&r.tool, &r.args)
+                else {
+                    marks.push(Restart::No);
+                    return r;
+                };
+                return match procs.input_request(&id, chat, r.clone()) {
+                    Ok(q) => {
+                        marks.push(Restart::No);
+                        q
+                    }
+                    Err(why) => {
+                        marks.push(Restart::Refused(why));
+                        r
+                    }
+                };
+            }
             if r.tool != "proc.restart" {
                 marks.push(Restart::No);
                 return r;
@@ -5640,6 +5693,7 @@ fn apply_restarts(plans: &mut [Planned], marks: &[Restart]) {
     for (p, m) in plans.iter_mut().zip(marks) {
         match m {
             Restart::No => {}
+            Restart::Line => p.tool = "proc.shell".into(),
             Restart::Of(id) => {
                 let rest = p
                     .summary
@@ -5713,6 +5767,7 @@ fn restart_call(
         label: ctx.label.clone(),
         tab: ctx.tab,
         card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
+        shell: None,
     };
     let n = match ctx
         .procs
@@ -5739,6 +5794,174 @@ fn restart_call(
         Waited::Ended => Status::Error,
     };
     done(status, body, outcome.step)
+}
+
+/// Runs one call of `proc.shell`: the node checks and journals it as the
+/// `proc.run` of its shell, which starts where the terminal's last line
+/// ended.
+#[allow(clippy::too_many_arguments)]
+fn shell_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Outcome {
+    let done = |status: Status, body: String, step: Option<u32>| Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status,
+        body,
+        step,
+        skipped_after: None,
+    };
+    let call = match galamay_node::parse_proc_call(&req.tool, &req.args) {
+        Ok(ProcCall::Shell(c)) => c,
+        Ok(_) => return done(Status::Error, "Nothing was run.".into(), None),
+        Err(why) => return done(Status::Error, why, None),
+    };
+    let terminals = ctx.procs.terminals();
+    let run = match terminals.request(&ctx.chat, &call, &req.id) {
+        Ok(r) => r,
+        Err(why) => return done(Status::Blocked, format!("Nothing was run: {why}"), None),
+    };
+    let started = {
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        node.execute_run(task, &run, approvals)
+    };
+    let (outcome, start) = match started {
+        Ok(v) => v,
+        Err(e) => return error_outcome(req, format!("Nothing was run: {e}")),
+    };
+    let Some(start) = start else {
+        return Outcome {
+            tool: req.tool.clone(),
+            ..outcome
+        };
+    };
+    let shell = run
+        .args
+        .get("program")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let begun = ctx.procs.state_file().and_then(|state| {
+        let rc = RunContext {
+            chat: ctx.chat.clone(),
+            label: ctx.label.clone(),
+            tab: ctx.tab,
+            card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
+            shell: Some(terminals.start(&ctx.chat, &call, shell, state)),
+        };
+        ctx.procs.start(&start, &rc)
+    });
+    let n = match begun {
+        Ok(n) => n,
+        Err(why) => {
+            let _ = node.run_not_started(task, start.step, &why);
+            return done(
+                Status::Error,
+                format!("The line could not start: {why}"),
+                outcome.step,
+            );
+        }
+    };
+    let waited = ctx.procs.wait_run(n, None, None, start.stop_at_limit, stop);
+    let (ok, body) = ctx.procs.run_result(n, None);
+    let status = match waited {
+        Waited::Running => Status::Running,
+        Waited::Ended if ok => Status::Ok,
+        Waited::Ended => Status::Error,
+    };
+    let at = terminals.describe(&ctx.chat, &call.terminal);
+    done(status, format!("{at}{body}"), outcome.step)
+}
+
+/// Runs one call of `proc.write`: the node checks and journals it, then the
+/// text goes to the process and its answer comes back.
+fn write_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    req: &Request,
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Outcome {
+    let done = |status: Status, body: String, step: Option<u32>| Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status,
+        body,
+        step,
+        skipped_after: None,
+    };
+    let Ok(ProcCall::Write {
+        id,
+        text,
+        enter,
+        end,
+        wait_secs,
+        until,
+    }) = galamay_node::parse_proc_call(&req.tool, &req.args)
+    else {
+        return done(Status::Error, "Nothing was typed.".into(), None);
+    };
+    let full = match ctx.procs.input_request(&id, &ctx.chat, req.clone()) {
+        Ok(r) => r,
+        Err(why) => return done(Status::Blocked, format!("Nothing was typed: {why}"), None),
+    };
+    let Some(galamay_node::CallContext::Input { instance, .. }) = full.context else {
+        return done(Status::Error, "Nothing was typed.".into(), None);
+    };
+    let started = {
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        node.execute_input(task, &full, approvals)
+    };
+    let (outcome, start) = match started {
+        Ok(v) => v,
+        Err(e) => return error_outcome(req, format!("Nothing was typed: {e}")),
+    };
+    let Some(start) = start else {
+        return outcome;
+    };
+    let typed = ctx.procs.type_text(
+        instance,
+        &text,
+        enter,
+        end,
+        wait_secs,
+        until.as_deref(),
+        stop,
+    );
+    let (ok, note) = match &typed {
+        Ok(()) => (true, "typed"),
+        Err(why) => (false, why.as_str()),
+    };
+    let _ = node.external_ended(task, start.step, ok, note);
+    let read = ctx.procs.ai_read(
+        &id,
+        &ctx.chat,
+        &galamay_node::ReadForm::New,
+        0,
+        None,
+        stop,
+        None,
+    );
+    let output = match read {
+        Ok((body, _)) => body,
+        Err(why) => why,
+    };
+    match typed {
+        Ok(()) => done(Status::Ok, output, outcome.step),
+        Err(why) => done(Status::Error, format!("{why}\n\n{output}"), outcome.step),
+    }
 }
 
 /// Runs one watch call (`fs.watch`, `fs.watch.read`, `fs.watch.stop`). The
@@ -5800,6 +6023,12 @@ fn run_proc_call(
     if req.tool == "proc.restart" {
         return restart_call(node, gate, ctx, task, index, req, approvals, stop);
     }
+    if req.tool == "proc.shell" {
+        return shell_call(node, gate, ctx, task, index, req, approvals, stop);
+    }
+    if req.tool == "proc.write" {
+        return write_call(node, gate, ctx, task, req, approvals, stop);
+    }
     if req.tool.starts_with("fs.watch") {
         return run_watch_call(node, gate, ctx, task, req, done);
     }
@@ -5822,6 +6051,7 @@ fn run_proc_call(
             label: ctx.label.clone(),
             tab: ctx.tab,
             card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
+            shell: None,
         };
         let n = match ctx.procs.start(&start, &rc) {
             Ok(n) => n,
@@ -5864,7 +6094,7 @@ fn run_proc_call(
             Ok(body) => done(Status::Ok, body, None),
             Err(why) => done(Status::Blocked, why, None),
         },
-        ProcCall::Restart { .. } => done(
+        ProcCall::Shell(_) | ProcCall::Write { .. } | ProcCall::Restart { .. } => done(
             Status::Error,
             "Nothing was run: a restart is run as its own call.".into(),
             None,

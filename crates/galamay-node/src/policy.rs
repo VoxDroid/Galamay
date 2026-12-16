@@ -12,9 +12,9 @@ use crate::node::Inner;
 // when it is very long, so one plan has a fixed largest size; decisions use
 // the real paths, never this text.
 use crate::paths::{self, Parsed, Resolved, display, fold, is_within};
-use crate::text::{bytes, thousands};
+use crate::text::{bytes, cut_shown_end, shown_str, thousands};
 use crate::tools::{self, ToolCall};
-use crate::types::{Access, Effect, FolderContents, Kind, Planned, Request, Verdict};
+use crate::types::{Access, CallContext, Effect, FolderContents, Kind, Planned, Request, Verdict};
 
 /// Most entries examined below a folder before moving or deleting it.
 pub(crate) const SUBTREE_LIMIT: usize = 100_000;
@@ -348,6 +348,10 @@ pub(crate) fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect
 
 fn kind_of(call: &ToolCall) -> Kind {
     match call {
+        ToolCall::Run(_)
+        | ToolCall::Proc(crate::tools::ProcCall::Shell(_) | crate::tools::ProcCall::Write { .. }) => {
+            Kind::Run
+        }
         ToolCall::List { .. }
         | ToolCall::Stat { .. }
         | ToolCall::Read { .. }
@@ -373,7 +377,6 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::Watch(_)
         | ToolCall::ToolsList { .. }
         | ToolCall::Help { .. } => Kind::Read,
-        ToolCall::Run(_) => Kind::Run,
         ToolCall::Delete { .. } => Kind::Delete,
         ToolCall::Edit { .. }
         | ToolCall::EditMany { .. }
@@ -749,7 +752,7 @@ impl Inner {
                 };
                 let cwd = c.res.path;
                 let (program, line, preview) = self
-                    .plan_run(a, cwd.clone(), index)
+                    .plan_run(a, cwd.clone(), index, req.context.as_ref())
                     .map_err(|e| (rough(), e))?;
                 let name = program
                     .file_name()
@@ -764,12 +767,24 @@ impl Inner {
                 } else {
                     ""
                 };
-                let summary = if shown_args.is_empty() {
+                let summary = if let Some(CallContext::Terminal { name: t, .. }) = &req.context {
+                    let text = a.args.last().map(String::as_str).unwrap_or_default();
+                    let (text, _) = cut_shown_end(&shown_str(text), 300);
+                    format!(
+                        "Run in the terminal {t} ({name}): {text}, in {}",
+                        display(&cwd)
+                    )
+                } else if shown_args.is_empty() {
                     format!("Run {name}{how} in {}", display(&cwd))
                 } else {
                     format!("Run {name} {shown_args}{how} in {}", display(&cwd))
                 };
-                run_facts = Some(self.run_facts(a, &program, &preview));
+                // What a word means in a terminal depends on its earlier
+                // lines, so no rule of the Auto allow-list covers its lines.
+                // A program with its input open does what is typed later.
+                if req.context.is_none() && !a.input {
+                    run_facts = Some(self.run_facts(a, &program, &preview));
+                }
                 command = Some(preview);
                 let eff = vec![effect("run", Some(&cwd), None)];
                 (
@@ -795,8 +810,67 @@ impl Inner {
                     ),
                 ));
             }
+            ToolCall::Proc(crate::tools::ProcCall::Shell(_)) => {
+                return Err((
+                    "Run a line in a terminal".into(),
+                    "Nothing was run: this terminal cannot take a line now.".into(),
+                ));
+            }
+            ToolCall::Proc(crate::tools::ProcCall::Write {
+                id,
+                text,
+                enter,
+                end,
+                ..
+            }) => {
+                let Some(CallContext::Input { program, cwd, .. }) = &req.context else {
+                    return Err((
+                        format!("Type into process {id}"),
+                        format!(
+                            "{id} takes no input: only a process of this chat that runs and was started with input true does."
+                        ),
+                    ));
+                };
+                let preview = self
+                    .plan_input(id, program, cwd, text)
+                    .map_err(|e| (rough(), e))?;
+                let name = program
+                    .file_name()
+                    .map(|n| shown_str(&n.to_string_lossy()))
+                    .unwrap_or_default();
+                let mut summary = if text.is_empty() && !*enter {
+                    format!("Close the input of {id} ({name})")
+                } else if text.is_empty() {
+                    format!("Press Enter in {id} ({name})")
+                } else {
+                    let (shown, _) = cut_shown_end(&shown_str(text), 300);
+                    format!("Type into {id} ({name}): {shown}")
+                };
+                if !text.is_empty() && !*enter {
+                    summary.push_str(", without Enter");
+                }
+                if *end && !(text.is_empty() && !*enter) {
+                    summary.push_str(", then close its input");
+                }
+                let (note, _) = crate::extras::shown_text(text, 4_000);
+                command = Some(preview);
+                (
+                    Kind::Run,
+                    Action::Extra {
+                        tool: req.tool.clone(),
+                        arguments: req.args.clone(),
+                        note,
+                    },
+                    summary,
+                    vec![effect("run", Some(cwd), None)],
+                )
+            }
             ToolCall::Proc(p) => {
                 let summary = match p {
+                    // Planned above.
+                    crate::tools::ProcCall::Shell(_) | crate::tools::ProcCall::Write { .. } => {
+                        rough()
+                    }
                     crate::tools::ProcCall::Read { id, .. } => {
                         format!("Read the output of process {id}")
                     }

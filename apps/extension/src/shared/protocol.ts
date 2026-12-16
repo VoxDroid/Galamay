@@ -286,7 +286,12 @@ export interface CommandPreview {
   wait_secs: number;
   at_limit: AtLimit;
   limit_secs?: number;
+  /** For `proc.write`: the running process the text in `line` goes to. */
+  input?: string;
+  /** For `proc.shell`: the terminal the line runs in. */
+  terminal?: string;
 }
+export const COMMAND_NAME_CHARS = 32;
 export const COMMAND_PROGRAM_CHARS = 1024;
 export const COMMAND_LINE_CHARS = 8191;
 export const COMMAND_ARGS_MAX = 100;

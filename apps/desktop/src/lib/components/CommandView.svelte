@@ -1,5 +1,6 @@
 <script lang="ts">
-  // The command a `proc.run` call runs, in full: what Galamay will start,
+  // The command a call runs, or the text it types into a running one, in
+  // full: what Galamay will start,
   // every argument as the AI gave it, and the exact line Windows passes to
   // the program. Nothing is shortened. All of it is plain text.
   import type { CommandPreview } from '../types.ts';
@@ -35,22 +36,35 @@
     <dt class="muted">Program</dt>
     <dd data-testid="command-program"><PathText value={command.program} copy="Copy the program" /></dd>
   </div>
+  {#if command.terminal}
+    <div>
+      <dt class="muted">Terminal</dt>
+      <dd data-testid="command-terminal"><SafeText value={command.terminal} max={64} /></dd>
+    </div>
+  {/if}
+  {#if command.input}
+    <div>
+      <dt class="muted">Process</dt>
+      <dd data-testid="command-input"><SafeText value={command.input} max={64} /></dd>
+    </div>
+  {:else}
+    <div>
+      <dt class="muted">Arguments</dt>
+      <dd>
+        {#if command.args.length === 0}
+          <span class="muted">None</span>
+        {:else}
+          <ol class="args mono" data-testid="command-args">
+            {#each command.args as a, i (i)}
+              <li><SafeText value={a} max={9000} /></li>
+            {/each}
+          </ol>
+        {/if}
+      </dd>
+    </div>
+  {/if}
   <div>
-    <dt class="muted">Arguments</dt>
-    <dd>
-      {#if command.args.length === 0}
-        <span class="muted">None</span>
-      {:else}
-        <ol class="args mono" data-testid="command-args">
-          {#each command.args as a, i (i)}
-            <li><SafeText value={a} max={9000} /></li>
-          {/each}
-        </ol>
-      {/if}
-    </dd>
-  </div>
-  <div>
-    <dt class="muted">Exact line</dt>
+    <dt class="muted">{command.input ? 'Text' : 'Exact line'}</dt>
     <dd class="line">
       <code class="mono" data-testid="command-line"><SafeText value={command.line} max={9000} /></code>
       <CopyButton text={visibleProse(command.line)} what="Copy the line" testid="command-line-copy" />
@@ -65,7 +79,9 @@
   <div>
     <dt class="muted">How it runs</dt>
     <dd data-testid="command-how">
-      {#if command.background}
+      {#if command.input}
+        The program already runs. It gets this text as if you typed it.
+      {:else if command.background}
         In the background.{#if command.limit_secs !== undefined}
           Stopped after {secs(command.limit_secs)} at the latest.{:else} No time limit.{/if}
       {:else}

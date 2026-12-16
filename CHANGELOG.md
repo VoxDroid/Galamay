@@ -6,6 +6,14 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Terminals: the AI can run a line in a shell (`proc.shell`), and the folder
+  and the environment variables it leaves stay for the next line. Every line
+  asks as any command does.
+- The AI can type into a command that runs (`proc.write`), when it was started
+  with its input open. The approval shows the whole text.
+
 ### Changed
 
 - The app and the extension say more plainly what Galamay is for, with more

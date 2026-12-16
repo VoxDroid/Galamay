@@ -75,8 +75,9 @@ impl AccessLevel {
 /// - `ReadWrite`: changes files inside the granted folders (`git.commit`
 ///   and `notes.write` too), or stops a process Galamay started, which can
 ///   start nothing.
-/// - `Full`: runs a program (`proc.run`, and `proc.restart`, which starts
-///   the same program again), or can run code through a connected server.
+/// - `Full`: runs a program (`proc.run`, `proc.shell`, and `proc.restart`,
+///   which starts the same program again), types into one (`proc.write`), or
+///   can run code through a connected server.
 ///
 /// A tool of a connected server (`mcp.<server>.<tool>`) is `Full` whatever
 /// the server says about it, and so is a name that is no tool.
@@ -114,6 +115,8 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("proc.list", AccessLevel::ReadOnly),
     ("proc.restart", AccessLevel::Full),
     ("proc.ports", AccessLevel::ReadOnly),
+    ("proc.write", AccessLevel::Full),
+    ("proc.shell", AccessLevel::Full),
     ("galamay.help", AccessLevel::ReadOnly),
     ("tools.list", AccessLevel::ReadOnly),
     ("plan.enter", AccessLevel::ReadOnly),

@@ -1043,3 +1043,278 @@ async fn a_link_that_leads_elsewhere_once_it_was_approved_is_not_run() {
     c.deliver(&st).await;
     env.stop().await;
 }
+
+/// A command that answers every line it reads with `got <line>`, and says
+/// `bye` when its input closes. It keeps its input open when `input`.
+fn echoer(env: &Env, id: &str, input: bool) -> serde_json::Value {
+    let (program, args) = if cfg!(windows) {
+        (
+            "powershell",
+            json!([
+                "-NoProfile",
+                "-Command",
+                "'ready'; while ($null -ne ($l = [Console]::In.ReadLine())) { 'got ' + $l }; 'bye'"
+            ]),
+        )
+    } else {
+        (
+            "sh",
+            json!([
+                "-c",
+                "echo ready; while read -r l; do echo \"got $l\"; done; echo bye; sleep 1"
+            ]),
+        )
+    };
+    json!({"id": id, "tool": "proc.run", "args": {
+        "program": program, "args": args, "cwd": env.dir(),
+        "background": true, "input": input, "wait_secs": 30, "until": "ready"
+    }})
+}
+
+fn call(id: &str, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    json!({"id": id, "tool": tool, "args": args})
+}
+
+/// The result of one call sent alone, with its status.
+async fn one(c: &mut Client, step: u64, call: serde_json::Value) -> (String, String) {
+    let id = call["id"].as_str().unwrap().to_owned();
+    let st = c.step(1, step, json!([call])).await;
+    let text = st["text"].as_str().unwrap();
+    (
+        status_of(text, &id).to_string(),
+        result_of(text, &id).to_string(),
+    )
+}
+
+#[tokio::test]
+async fn the_ai_types_into_a_process_that_was_started_with_its_input_open() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let (s, body) = one(&mut c, 1, echoer(&env, "r", true)).await;
+    assert_eq!(s, "ok", "{body}");
+    assert!(env.engine().processes().await.unwrap()[0].takes_input);
+    let (s, body) = one(
+        &mut c,
+        2,
+        call(
+            "w",
+            "proc.write",
+            json!({"id": "p1", "text": "one\ntwo", "until": "got two", "wait_secs": 20}),
+        ),
+    )
+    .await;
+    assert_eq!(s, "ok", "{body}");
+    assert!(
+        body.contains("got one") && body.contains("got two"),
+        "{body}"
+    );
+    // Closing the input lets it end by itself.
+    let (s, body) = one(
+        &mut c,
+        3,
+        call(
+            "e",
+            "proc.write",
+            json!({"id": "p1", "end": true, "until": "bye", "wait_secs": 20}),
+        ),
+    )
+    .await;
+    assert_eq!(s, "ok", "{body}");
+    assert!(body.contains("bye"), "{body}");
+    assert!(!env.engine().processes().await.unwrap()[0].takes_input);
+    let (s, body) = one(
+        &mut c,
+        4,
+        call("x", "proc.write", json!({"id": "p1", "text": "late"})),
+    )
+    .await;
+    assert_eq!(s, "blocked", "{body}");
+    // One started without it, and one that is not there.
+    let (s, body) = one(&mut c, 5, echoer(&env, "q", false)).await;
+    assert_eq!(s, "ok", "{body}");
+    let (s, body) = one(
+        &mut c,
+        6,
+        call("y", "proc.write", json!({"id": "p2", "text": "x"})),
+    )
+    .await;
+    assert_eq!(s, "blocked", "{body}");
+    let (s, body) = one(
+        &mut c,
+        7,
+        call("z", "proc.write", json!({"id": "p9", "text": "x"})),
+    )
+    .await;
+    assert_eq!(s, "blocked", "{body}");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn typed_text_asks_with_all_of_it_shown_and_stops_when_commands_go_off() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let (s, body) = one(&mut c, 1, echoer(&env, "r", true)).await;
+    assert_eq!(s, "ok", "{body}");
+    env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
+    c.calls(
+        1,
+        2,
+        json!([call(
+            "w",
+            "proc.write",
+            json!({"id": "p1", "text": "first\nsecond"})
+        )]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let shown = &ap["calls"][0];
+    assert_eq!(shown["tool"], "proc.write", "{ap}");
+    assert_eq!(shown["risk"], "run");
+    assert_eq!(shown["command"]["input"], "p1");
+    assert_eq!(shown["command"]["line"], "first\nsecond");
+    assert_ne!(shown["command"]["class"], "safe");
+    let task = ap["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["w"], false, "once").await;
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "w"), "denied");
+    c.deliver(&st).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    env.engine().set_commands(&env.dir(), false).await.unwrap();
+    let (s, body) = one(
+        &mut c,
+        3,
+        call("x", "proc.write", json!({"id": "p1", "text": "x"})),
+    )
+    .await;
+    assert_eq!(s, "blocked", "{body}");
+    env.stop().await;
+}
+
+/// The line for this system's usual shell.
+fn line<'a>(windows: &'a str, unix: &'a str) -> &'a str {
+    if cfg!(windows) { windows } else { unix }
+}
+
+#[tokio::test]
+async fn a_terminal_keeps_its_folder_and_environment_between_lines() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    std::fs::create_dir(std::path::Path::new(&env.dir()).join("sub dir")).unwrap();
+    let mut c = env.ready(1).await;
+    let sh = |id: &str, args: serde_json::Value| call(id, "proc.shell", args);
+    // A new terminal needs a folder.
+    let (s, body) = one(&mut c, 1, sh("a", json!({"command": "echo hi"}))).await;
+    assert_eq!(s, "blocked", "{body}");
+    assert!(body.contains("needs cwd"), "{body}");
+    let cmd = line(
+        "cd 'sub dir'; $env:GREETING = 'kept \u{e9}'; 'line one'",
+        "cd 'sub dir'; export GREETING='kept \u{e9}'; echo 'line one'",
+    );
+    let (s, body) = one(
+        &mut c,
+        2,
+        sh(
+            "b",
+            json!({"command": cmd, "cwd": env.dir(), "wait_secs": 60}),
+        ),
+    )
+    .await;
+    assert_eq!(s, "ok", "{body}");
+    assert!(body.contains("line one"), "{body}");
+    assert!(body.contains("terminal: main ("), "{body}");
+    assert!(body.contains("sub dir\n"), "{body}");
+    let cmd = line(
+        "\"<$env:GREETING>\"; (Get-Location).Path; \"[$env:GALAMAY_LINE$env:GALAMAY_STATE]\"",
+        "echo \"<$GREETING>\"; pwd; echo \"[$GALAMAY_LINE$GALAMAY_STATE]\"",
+    );
+    let (s, body) = one(&mut c, 3, sh("c", json!({"command": cmd, "wait_secs": 60}))).await;
+    assert_eq!(s, "ok", "{body}");
+    assert!(body.contains("<kept \u{e9}>"), "{body}");
+    assert!(body.contains("\n[]"), "{body}");
+    assert!(body.matches("sub dir").count() >= 2, "{body}");
+    // A failing line says so with its code, and the folder stays.
+    let cmd = line("cmd /c exit 3", "(exit 3)");
+    let (s, body) = one(&mut c, 4, sh("d", json!({"command": cmd, "wait_secs": 60}))).await;
+    assert_eq!(s, "error", "{body}");
+    assert!(body.contains('3') && body.contains("sub dir"), "{body}");
+    // fresh drops the environment and keeps the folder.
+    let cmd = line("\"<$env:GREETING>\"", "echo \"<$GREETING>\"");
+    let (s, body) = one(
+        &mut c,
+        5,
+        sh("e", json!({"command": cmd, "fresh": true, "wait_secs": 60})),
+    )
+    .await;
+    assert_eq!(s, "ok", "{body}");
+    assert!(body.contains("<>") && body.contains("sub dir"), "{body}");
+    // Nothing of the environment is left on the disk.
+    let left = walk(env.data.path())
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "terminal"))
+        .count();
+    assert_eq!(left, 0);
+    // A line of a terminal is not restarted as a process.
+    let (s, body) = one(&mut c, 6, call("f", "proc.restart", json!({"id": "p1"}))).await;
+    assert_eq!(s, "blocked", "{body}");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn one_reply_holds_one_line_for_a_terminal_and_each_is_shown_as_it_is() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Manual).await.unwrap();
+    let mut c = env.ready(1).await;
+    let a = json!({"command": "echo one", "cwd": env.dir(), "wait_secs": 60});
+    let mut b = a.clone();
+    b["command"] = json!("echo two");
+    c.calls(
+        1,
+        1,
+        json!([call("a", "proc.shell", a), call("b", "proc.shell", b)]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    assert_eq!(ap["calls"].as_array().unwrap().len(), 1, "{ap}");
+    let shown = &ap["calls"][0];
+    assert_eq!(shown["tool"], "proc.shell");
+    assert_eq!(shown["command"]["terminal"], "main");
+    assert!(
+        shown["command"]["line"]
+            .as_str()
+            .unwrap()
+            .contains("echo one"),
+        "{ap}"
+    );
+    let task = ap["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["a"], true, "once").await;
+    let st = c.send_text(1).await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "a"), "ok", "{text}");
+    assert_eq!(status_of(text, "b"), "blocked", "{text}");
+    assert!(result_of(text, "b").contains("one line"), "{text}");
+    c.deliver(&st).await;
+    env.stop().await;
+}
+
+/// Every file below `dir`.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.path().is_dir() {
+            out.extend(walk(&e.path()));
+        } else {
+            out.push(e.path());
+        }
+    }
+    out
+}

@@ -56,6 +56,7 @@ mod shared;
 mod sites;
 mod skills;
 mod taskstore;
+mod terminal;
 mod todo;
 mod watch;
 mod web;

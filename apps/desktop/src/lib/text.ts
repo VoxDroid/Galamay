@@ -633,6 +633,8 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'fs.watch.read': { words: 'Read the changes of a watch', glyph: 'read' },
   'fs.watch.stop': { words: 'Stop a watch', glyph: 'stop' },
   'proc.restart': { words: 'Restart a command', glyph: 'running' },
+  'proc.shell': { words: 'Run a line in a terminal', glyph: 'running' },
+  'proc.write': { words: 'Type into a command', glyph: 'running' },
   'proc.ports': { words: 'List the open ports', glyph: 'list' },
   'git.status': { words: 'Show what changed in Git', glyph: 'list' },
   'git.diff': { words: 'Show the changes in Git', glyph: 'read' },
@@ -659,7 +661,7 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
 
 /** Whether a tool runs a command, whose effects Galamay cannot undo. */
 export function isCommand(tool: string): boolean {
-  return tool === 'proc.run';
+  return tool === 'proc.run' || tool === 'proc.shell' || tool === 'proc.write';
 }
 
 /** What an effect does, as a short phrase that comes before its path. */

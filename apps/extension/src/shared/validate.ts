@@ -53,6 +53,7 @@ import {
   COMMAND_ARGS_CHARS,
   COMMAND_ARGS_MAX,
   COMMAND_LINE_CHARS,
+  COMMAND_NAME_CHARS,
   COMMAND_PROGRAM_CHARS,
   PROCESSES_MAX,
   PROCESS_COMMAND_CHARS,
@@ -392,6 +393,13 @@ function command(v: unknown, path: string): CommandPreview {
     at_limit: oneOf(o, 'at_limit', path, AT_LIMIT),
   };
   if (has(o, 'limit_secs')) c.limit_secs = int(o, 'limit_secs', path, 0);
+  for (const k of ['input', 'terminal'] as const) {
+    if (!has(o, k)) continue;
+    const name = chars(o, k, path, 1, COMMAND_NAME_CHARS);
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) fail(`${path}.${k}`, 'must hold only letters, digits, _ and -');
+    c[k] = name;
+  }
+  if (c.input !== undefined && c.terminal !== undefined) fail(path, 'must not have both input and terminal');
   return c;
 }
 

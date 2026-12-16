@@ -1013,7 +1013,7 @@ impl Inner {
             detached: false,
             end: None,
             class: Some(
-                self.class_of(&program, &args.args)
+                self.class_in(&program, &args.args, r.context.as_ref())
                     .class
                     .as_str()
                     .to_string(),
@@ -1039,6 +1039,7 @@ impl Inner {
             until: args.until,
             stop_at_limit: args.stop_at_limit,
             limit_secs: args.limit_secs,
+            input: args.input,
             allowed_by,
         });
         Ok((String::new(), Some(step)))

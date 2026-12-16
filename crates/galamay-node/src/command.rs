@@ -16,7 +16,7 @@ use crate::node::Inner;
 use crate::paths::{self, display, display_full, is_within};
 use crate::text::shown_str;
 use crate::tools::RunArgs;
-use crate::types::Access;
+use crate::types::{Access, CallContext};
 
 /// Longest command line, in UTF-16 code units: what Windows accepts. Kept
 /// everywhere, so that a line can always be shown whole.
@@ -354,6 +354,79 @@ impl Inner {
         risk
     }
 
+    /// The class of a command, with what the engine knows of it: a line of
+    /// a terminal whose environment earlier lines changed is never safe,
+    /// because a word of it may run something else than usual.
+    pub(crate) fn class_in(
+        &self,
+        program: &Path,
+        args: &[String],
+        context: Option<&CallContext>,
+    ) -> crate::risk::Risk {
+        let risk = self.class_of(program, args);
+        if risk.class == galamay_protocol::wire::CommandClass::Safe
+            && matches!(context, Some(CallContext::Terminal { carried: true, .. }))
+        {
+            return crate::risk::Risk {
+                class: galamay_protocol::wire::CommandClass::Caution,
+                why: "earlier lines of this terminal changed its environment",
+            };
+        }
+        risk
+    }
+
+    /// Plans `proc.write`: the text goes to a process that runs already, so
+    /// what is checked is that commands are still on for its folder. The
+    /// preview shows the whole text.
+    pub(crate) fn plan_input(
+        &self,
+        id: &str,
+        program: &Path,
+        cwd: &Path,
+        text: &str,
+    ) -> Result<CommandPreview, String> {
+        let on = matches!(self.scope_of(cwd), Ok(Some((i, _))) if self.scopes[i].commands);
+        if !on {
+            return Err(format!(
+                "Commands are no longer on for {}, the folder {id} runs in, so nothing is typed into it.",
+                display(cwd)
+            ));
+        }
+        if self.elevated {
+            return Err("Galamay runs with administrator rights, so it runs no commands. Start Galamay normally.".into());
+        }
+        let program_shown = shown_str(&display_full(program));
+        if program_shown.chars().count() > galamay_protocol::wire::MAX_COMMAND_PROGRAM_CHARS {
+            return Err("The program's path is too long to show.".into());
+        }
+        let max = galamay_protocol::wire::MAX_COMMAND_LINE_CHARS;
+        let (line, _) = crate::extras::shown_text(text, max);
+        if line.chars().count() > max {
+            return Err("The text holds too many characters that must be shown escaped.".into());
+        }
+        // A line is never empty (section 3); without text only the end of a
+        // line, or of the input, is sent.
+        let line = if line.is_empty() {
+            "(no text)".to_string()
+        } else {
+            line
+        };
+        let risk = crate::risk::classify_input(file_name(program), text);
+        Ok(CommandPreview {
+            program: program_shown,
+            args: Vec::new(),
+            line,
+            background: true,
+            wait_secs: BACKGROUND_WAIT,
+            at_limit: AtLimit::Background,
+            limit_secs: None,
+            class: Some(risk.class),
+            class_why: Some(risk.why.to_string()),
+            input: Some(id.to_string()),
+            terminal: None,
+        })
+    }
+
     /// Whether the program, or a step of where it leads, lies where the AI
     /// may write.
     fn any_in_write_grant(&self, program: &Path) -> bool {
@@ -399,6 +472,7 @@ impl Inner {
         a: &RunArgs,
         cwd: PathBuf,
         scope_index: usize,
+        context: Option<&CallContext>,
     ) -> Result<(PathBuf, String, CommandPreview), String> {
         let scope = &self.scopes[scope_index];
         if !scope.commands {
@@ -495,7 +569,7 @@ impl Inner {
         }
         // The class is read from the program that will run (its resolved
         // file name) and the arguments exactly as given.
-        let risk = self.class_of(&program, &a.args);
+        let risk = self.class_in(&program, &a.args, context);
         let preview = CommandPreview {
             program: program_shown,
             args: args_shown,
@@ -514,6 +588,11 @@ impl Inner {
             limit_secs: a.limit_secs,
             class: Some(risk.class),
             class_why: Some(risk.why.to_string()),
+            input: None,
+            terminal: match context {
+                Some(CallContext::Terminal { name, .. }) => Some(name.clone()),
+                _ => None,
+            },
         };
         Ok((program, line, preview))
     }

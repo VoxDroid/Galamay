@@ -162,7 +162,15 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
     ),
     (
         "proc.run",
-        "Runs one program directly, with no shell, in cwd (a folder marked commands). For pipes, &&, redirection or variables, run a shell as the program, for example program \"powershell\" with args [\"-NoProfile\",\"-Command\",\"...\"]. A command is not limited to the granted folders and Galamay cannot undo it. stdin is closed: never run anything that waits for input. It waits up to wait_secs (default 120) for the program to end; if it still runs then, it goes on in the background and the result gives its process id (at_limit \"stop\" ends it instead). background true returns after up to wait_secs (default 5, at most 60) or as soon as a line contains until: use it for servers and watchers, with limit_secs (60 to 86400) to stop it at the latest. Exit code 0 is ok; any other is error. The result shows the first 2,000 and last 5,000 characters of output.",
+        "Runs one program directly, with no shell, in cwd (a folder marked commands). For pipes, &&, redirection or variables use proc.shell. A command is not limited to the granted folders and Galamay cannot undo it. Its input is closed, so a program that waits for input gets none; with input true (background only) it stays open and proc.write types into it. It waits up to wait_secs (default 120) for the program to end; if it still runs then, it goes on in the background and the result gives its process id (at_limit \"stop\" ends it instead). background true returns after up to wait_secs (default 5, at most 60) or as soon as a line contains until: use it for servers and watchers, with limit_secs (60 to 86400) to stop it at the latest. Exit code 0 is ok; any other is error. The result shows the first 2,000 and last 5,000 characters of output.",
+    ),
+    (
+        "proc.shell",
+        "Runs one line, or several, in a shell: powershell on Windows (pwsh if asked for with shell), bash on Linux and macOS (zsh and sh too). The folder it ends in and the environment variables it sets stay for the next line of the same terminal; shell variables, aliases and functions do not. cwd is needed the first time and later only to change folder; it must be in a folder marked commands. terminal names one (default main, at most 4 in a chat), each with its own folder and environment; fresh true starts it over. One line per terminal in a reply: join steps with ; or &&. It waits like proc.run (wait_secs, at_limit) and the user approves every line. Its input is closed. Windows PowerShell has no &&.",
+    ),
+    (
+        "proc.write",
+        "Types text into one of your processes that was started by proc.run with background true and input true, then returns the output that follows. A line end is added unless enter is false. It waits until a line contains until, or until output came and stopped, at most wait_secs (default 5). end true closes the input after the text, which tells many programs to finish. The user approves every text. Programs do not see a terminal: start python with -i, node with -i. Never type a password or key: ask the user to do that themselves.",
     ),
     (
         "proc.read",

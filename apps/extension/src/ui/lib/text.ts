@@ -356,6 +356,8 @@ const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
   'fs.unzip': 'write',
   'fs.restore': 'write',
   'proc.restart': 'running',
+  'proc.shell': 'running',
+  'proc.write': 'running',
   'proc.ports': 'list',
   'git.status': 'list',
   'git.diff': 'read',
