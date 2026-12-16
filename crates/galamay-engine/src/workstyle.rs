@@ -337,6 +337,7 @@ impl WorkStyle {
         chat: &str,
         label: &ChatLabel,
         mask: bool,
+        commands: &str,
     ) -> String {
         {
             let st = self.state();
@@ -345,6 +346,7 @@ impl WorkStyle {
             }
         }
         let (mut block, mut uses) = self.make_block(label, mask);
+        block.push_str(commands);
         let mut text = splice(base, &block);
         if text.chars().count() > MAX_INSTRUCTIONS_CHARS {
             // No room for it: the AI gets the plain block, and the app says

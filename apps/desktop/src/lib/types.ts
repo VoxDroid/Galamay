@@ -107,6 +107,15 @@ export interface SavedPrompt {
   text: string;
 }
 
+/** One of the user's own commands (galamay-engine SavedCommand). */
+export interface SavedCommand {
+  name: string;
+  description: string;
+  program: string;
+  args: string[];
+  cwd: string;
+}
+
 /** One skill folder (galamay-engine SkillInfo). */
 export interface SkillInfo {
   name: string;

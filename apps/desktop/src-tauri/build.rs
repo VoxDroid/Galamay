@@ -82,6 +82,8 @@ fn main() {
         "remove_command_rule",
         "allow_command_always",
         "set_workstyle_settings",
+        "my_commands",
+        "set_my_commands",
         "prompts",
         "set_prompts",
         "skills",

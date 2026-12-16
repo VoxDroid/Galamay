@@ -1,6 +1,6 @@
 // Instruction files and skills: the settings, the Skills screen, and what a
 // chat was given at its start on Status and in an opened task.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import SkillsScreen from '../../src/screens/SkillsScreen.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
@@ -226,6 +226,42 @@ describe('What a chat was given at its start', () => {
     const { target } = render(StatusScreen, { app, go: () => undefined });
     await settle();
     expect(target.querySelector('[data-testid="instruction-use"]')).toBeNull();
+  });
+});
+
+describe("the user's own commands", () => {
+  const TEST = { name: 'test', description: 'Runs one test file', program: 'cargo', args: ['test', '--test', '{file}'], cwd: 'C:/work' };
+
+  it('shows the whole command line, adds one and deletes one only on the second press', async () => {
+    const { app, backend } = await started(snapshot());
+    vi.mocked(backend.myCommands).mockResolvedValue([TEST]);
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    expect(byTestId(target, 'my-command-line').textContent).toBe('cargo test --test {file}');
+    click(byTestId(target, 'my-command-add'));
+    await settle();
+    const type = (id: string, value: string): void => {
+      const el = byTestId<HTMLInputElement>(target, id);
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    type('my-command-name', 'my.Build');
+    type('my-command-description', 'Builds it');
+    type('my-command-program', 'npm');
+    type('my-command-args', 'run\nbuild\n--mode={mode}\n');
+    type('my-command-cwd', 'C:/work');
+    await settle();
+    expect(byTestId(target, 'my-command-values').textContent).toBe('The AI fills in: mode.');
+    click(byTestId(target, 'my-command-save'));
+    await settle();
+    const build = { name: 'build', description: 'Builds it', program: 'npm', args: ['run', 'build', '--mode={mode}'], cwd: 'C:/work' };
+    expect(backend.setMyCommands).toHaveBeenLastCalledWith([TEST, build]);
+    click(target.querySelector('[data-testid="my-command-delete"]') as Element);
+    await settle();
+    expect(backend.setMyCommands).toHaveBeenCalledTimes(1);
+    click(target.querySelector('[data-testid="my-command-delete"]') as Element);
+    await settle();
+    expect(backend.setMyCommands).toHaveBeenLastCalledWith([build]);
   });
 });
 

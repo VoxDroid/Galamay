@@ -1895,6 +1895,18 @@ describe('Chats on several sites, the paired browser and the task list', () => {
     await tab(b, 'status');
     await tab(b, 'skills');
     await until('it is kept', async () => await b.$('[data-testid="prompt-row"][data-name="notes"]').isExisting());
+    await clickTestId(b, 'my-command-add');
+    await (await byTestId(b, 'my-command-name')).setValue('test');
+    await (await byTestId(b, 'my-command-description')).setValue('Runs one test file');
+    await (await byTestId(b, 'my-command-program')).setValue('cargo');
+    await (await byTestId(b, 'my-command-args')).setValue('test\n--test\n{file}');
+    await (await byTestId(b, 'my-command-cwd')).setValue(fwd(dirs.root));
+    await (await byTestId(b, 'my-command-form')).scrollIntoView({ block: 'center' });
+    await shots(b, '43e-commands-form');
+    await clickTestId(b, 'my-command-save');
+    await byTestId(b, 'my-command-row');
+    await (await byTestId(b, 'my-commands')).scrollIntoView({ block: 'center' });
+    await shots(b, '43f-commands');
     await tab(b, 'status');
   });
 

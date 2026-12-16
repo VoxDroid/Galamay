@@ -1366,6 +1366,19 @@ impl AppCore {
             .await?)
     }
 
+    /// The user's own commands, in their order.
+    pub async fn my_commands(&self) -> Result<Vec<galamay_engine::SavedCommand>, AppError> {
+        Ok(self.engine().await?.my_commands())
+    }
+
+    /// Replaces the user's own commands; the engine checks them.
+    pub async fn set_my_commands(
+        &self,
+        commands: Vec<galamay_engine::SavedCommand>,
+    ) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_my_commands(commands).await?)
+    }
+
     /// The user's saved prompts, in their order.
     pub async fn prompts(&self) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {
         Ok(self.engine().await?.prompts())

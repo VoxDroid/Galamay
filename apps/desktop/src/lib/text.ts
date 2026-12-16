@@ -882,6 +882,30 @@ export const PROMPT_WORDS = {
   sure: 'Delete it?',
 } as const;
 
+/** What the block of the user's own commands says. */
+export const COMMAND_WORDS = {
+  title: 'Your commands',
+  explain:
+    'Commands you want the AI to have at hand, such as building a project or running one test. The AI asks for one by its name. It is approved and run like any other command: you see the whole command line first.',
+  none: 'No commands yet.',
+  off: 'Commands are off for every folder, so the AI is not told of these. Turn them on for a folder under Folders.',
+  nameHelp: 'Up to 32 of a-z, 0-9, - and _. The AI calls it my.name.',
+  argsHelp: 'Write {word} where the AI should fill something in, like {file}. Do not write secrets here: the file is not protected.',
+  folderHelp: 'A folder you granted, with commands on.',
+  sure: 'Delete it?',
+} as const;
+
+/** The values a command's arguments ask the AI for, each once (as the engine reads them). */
+export function commandValues(args: string[]): string[] {
+  const all = args.flatMap((a) => [...a.matchAll(/\{([a-z][a-z0-9_]{0,31})\}/g)].map((m) => m[1] ?? ''));
+  return [...new Set(all)];
+}
+
+/** A saved command as one line, an argument with a space or a quote in it in quotes. */
+export function commandLine(c: { program: string; args: string[] }): string {
+  return [c.program, ...c.args].map((a) => (a === '' || /[\s"]/.test(a) ? JSON.stringify(a) : a)).join(' ');
+}
+
 /** What the Skills screen says. */
 export const SKILL_WORDS = {
   explain:

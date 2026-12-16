@@ -71,6 +71,7 @@ pub struct Engine {
     dir: std::path::PathBuf,
     attach_settings: std::sync::Mutex<AttachmentSettings>,
     prompts: crate::prompts::Prompts,
+    my_commands: crate::mycommands::MyCommands,
     safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
     rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
@@ -194,7 +195,10 @@ impl Engine {
         let (changed_tx, mut changed_rx) = mpsc::unbounded_channel();
         let (mcp, mcp_warning) = Mcp::open(&dir, &cfg.app_version, changed_tx);
         let attach_settings = AttachmentSettings::load(&dir);
-        let (prompts, prompts_warning) = crate::prompts::Prompts::open(&dir);
+        let (prompts, prompts_warning) =
+            crate::prompts::Prompts::open(&crate::prompts::PROMPTS, &dir);
+        let (my_commands, commands_warning) =
+            crate::mycommands::MyCommands::open(&crate::mycommands::COMMANDS, &dir);
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
         let (rules, rules_warning) = CommandRules::open(&dir);
@@ -273,6 +277,7 @@ impl Engine {
             .with_controls(chats.clone(), site_settings.clone())
             .with_rules(rules.clone())
             .with_prompts(prompts.clone())
+            .with_my_commands(my_commands.clone())
             .with_extras(crate::extras::ExtraState::new(cfg.extras.clone()))
             .run(),
         );
@@ -361,6 +366,7 @@ impl Engine {
             .chain(sites_warning)
             .chain(rules_warning)
             .chain(prompts_warning)
+            .chain(commands_warning)
             .chain(mcp_warning)
             .chain(control_warning)
             .collect();
@@ -386,6 +392,7 @@ impl Engine {
             dir,
             attach_settings: std::sync::Mutex::new(attach_settings),
             prompts,
+            my_commands,
             safety_settings,
             rules,
             control_settings: control_settings_shared,
@@ -839,6 +846,21 @@ impl Engine {
         Ok(settings)
     }
 
+    /// The user's own commands (section 6, "Your own commands"), in their
+    /// order.
+    pub fn my_commands(&self) -> Vec<crate::SavedCommand> {
+        self.my_commands.list()
+    }
+
+    /// Replaces the user's own commands. A chat is told the list when it
+    /// starts; a call always uses the list as it is then.
+    pub async fn set_my_commands(&self, list: Vec<crate::SavedCommand>) -> Result<(), EngineError> {
+        let p = self.my_commands.clone();
+        blocking(move || p.set(list))
+            .await?
+            .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))
+    }
+
     /// The user's saved prompts (section 6, "Prompt library"), in their
     /// order.
     pub fn prompts(&self) -> Vec<crate::SavedPrompt> {
@@ -850,7 +872,7 @@ impl Engine {
         let p = self.prompts.clone();
         blocking(move || p.set(list))
             .await?
-            .map_err(EngineError::Refused)?;
+            .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))?;
         self.core_tx
             .send(CoreMsg::Api(Api::PromptsChanged))
             .await

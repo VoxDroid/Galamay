@@ -211,7 +211,7 @@
               <textarea id="tell-note" rows="3" maxlength="2000" bind:value={tellNote} data-testid="process-tell-note"></textarea>
               <p class="faint">Sent in its chat as your message. Leave it empty to ask the AI to look at this process.</p>
               <div class="actions">
-                <button type="submit" class="btn" data-testid="process-tell-send" disabled={busyFor(p)}>Send</button>
+                <button type="submit" class="btn btn-ink" data-testid="process-tell-send" disabled={busyFor(p)}>Send</button>
                 <button
                   type="button"
                   class="btn btn-outline"

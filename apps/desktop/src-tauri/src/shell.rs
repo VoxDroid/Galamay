@@ -515,6 +515,8 @@ pub fn run() {
             commands::remove_command_rule,
             commands::allow_command_always,
             commands::set_workstyle_settings,
+            commands::my_commands,
+            commands::set_my_commands,
             commands::prompts,
             commands::set_prompts,
             commands::skills,

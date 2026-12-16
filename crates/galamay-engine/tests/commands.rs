@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use galamay_engine::{Access, ApprovalMode, LocalTime, ProcessSettings};
+use galamay_engine::{Access, ApprovalMode, LocalTime, ProcessSettings, SavedCommand};
 use serde_json::json;
 
 fn run(env: &Env, id: &str, args: serde_json::Value) -> serde_json::Value {
@@ -1439,4 +1439,86 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[tokio::test]
+async fn a_command_of_the_users_asks_and_runs_as_the_command_it_stands_for() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let (program, args) = native(
+        "cmd",
+        &["/c".to_owned(), "echo".to_owned(), "hello-{who}".to_owned()],
+    );
+    let saved = SavedCommand {
+        name: "hello".into(),
+        description: "Greets someone".into(),
+        program,
+        args,
+        cwd: env.dir(),
+    };
+    env.engine()
+        .set_my_commands(vec![saved.clone()])
+        .await
+        .unwrap();
+    let mut bad = saved.clone();
+    bad.name = "Not a name".into();
+    env.engine().set_my_commands(vec![bad]).await.unwrap_err();
+    assert_eq!(env.engine().my_commands(), [saved]);
+
+    // With commands off the AI is not told of it, and a call is refused as any command.
+    env.pair().await;
+    let mut c = env.session().await;
+    let told = c.chat_ready(1).await;
+    assert!(!told["text"].as_str().unwrap().contains("my.hello"));
+    let st = c
+        .step(
+            1,
+            1,
+            json!([{"id": "a", "tool": "my.hello", "args": {"who": "you"}}]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_ne!(status_of(text, "a"), "ok", "{text}");
+
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    let told = c.new_chat(2, "second").await;
+    assert!(
+        told["text"]
+            .as_str()
+            .unwrap()
+            .contains("my.hello(who): Greets someone"),
+        "{told}"
+    );
+    // It waits for the user as `proc.run` does, and shows what will run.
+    c.user(2, "Greet them").await;
+    c.calls(
+        2,
+        1,
+        json!([{"id": "b", "tool": "my.hello", "args": {"who": "you"}}]),
+    )
+    .await;
+    let asked = c.approval(2).await;
+    let shown = &asked["calls"][0];
+    assert_eq!(shown["tool"], "proc.run", "{asked}");
+    assert!(shown.to_string().contains("hello-you"), "{asked}");
+    let task = asked["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["b"], true, "once").await;
+    let st = c.send_text(2).await;
+    let text = st["text"].as_str().unwrap().to_owned();
+    assert_eq!(status_of(&text, "b"), "ok", "{text}");
+    assert!(result_of(&text, "b").contains("hello-you"), "{text}");
+    c.deliver(&st).await;
+
+    // One that does not fit runs nothing and says why.
+    c.calls(
+        2,
+        2,
+        json!([{"id": "d", "tool": "my.hello", "args": {"who": "you", "program": "other"}}]),
+    )
+    .await;
+    let st = c.send_text(2).await;
+    let text = st["text"].as_str().unwrap();
+    assert_ne!(status_of(text, "d"), "ok", "{text}");
+    assert!(text.contains("takes no argument \"program\""), "{text}");
+    env.stop().await;
 }

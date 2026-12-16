@@ -38,10 +38,12 @@ mod frames;
 mod gitrun;
 mod instrfiles;
 pub mod link;
+mod liststore;
 mod mapping;
 mod mask;
 pub mod mcp;
 mod modestore;
+mod mycommands;
 mod notes;
 mod pairing;
 mod pairlock;
@@ -97,6 +99,7 @@ pub use mcp::config::{
 };
 pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
+pub use mycommands::{COMMANDS_FILE, MAX_COMMANDS, SavedCommand};
 #[allow(deprecated)]
 pub use pairing::PAIRING_MAX_WRONG;
 pub use pairing::{

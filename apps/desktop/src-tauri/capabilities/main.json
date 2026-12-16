@@ -84,6 +84,8 @@
     "allow-remove-command-rule",
     "allow-allow-command-always",
     "allow-set-workstyle-settings",
+    "allow-my-commands",
+    "allow-set-my-commands",
     "allow-prompts",
     "allow-set-prompts",
     "allow-skills",

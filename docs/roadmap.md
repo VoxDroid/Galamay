@@ -123,8 +123,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | System information | done |
 | SQLite read-only queries | done |
 | Clipboard read and write, asks every time | done |
-| Batch script tool | later |
-| User-defined script tools, locked until approved | later |
+| Commands of the user's own, called by name with values the AI fills in; made only in the app, approved like any command (a script of several steps is such a command) | done |
 | Code intelligence (symbol navigation) | later |
 | Attach open tabs or a page capture to the chat | later |
 | Scheduled runs | later |

@@ -607,6 +607,21 @@ pub async fn set_workstyle_settings(
     core.set_workstyle_settings(settings).await
 }
 
+/// The user's own commands, in their order.
+#[tauri::command]
+pub async fn my_commands(core: Core<'_>) -> Result<Vec<galamay_engine::SavedCommand>, AppError> {
+    core.my_commands().await
+}
+
+/// Replaces the user's own commands.
+#[tauri::command]
+pub async fn set_my_commands(
+    core: Core<'_>,
+    commands: Vec<galamay_engine::SavedCommand>,
+) -> Result<(), AppError> {
+    core.set_my_commands(commands).await
+}
+
 /// The user's saved prompts, in their order.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn prompts(core: Core<'_>) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {

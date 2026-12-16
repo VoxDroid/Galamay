@@ -718,6 +718,8 @@ pub(crate) struct Core {
     attach: crate::attach::AttachStore,
     attach_settings: crate::attach::AttachmentSettings,
     prompts: crate::prompts::Prompts,
+    /// The user's own commands.
+    my_commands: crate::mycommands::MyCommands,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
     /// The access level and plan switch of each chat.
@@ -815,7 +817,8 @@ impl Core {
             mcp,
             attach,
             attach_settings,
-            prompts: crate::prompts::Prompts::none(),
+            prompts: crate::prompts::Prompts::none(&crate::prompts::PROMPTS),
+            my_commands: crate::mycommands::MyCommands::none(&crate::mycommands::COMMANDS),
             safety,
             todos,
             chats: ChatControls::in_memory(),
@@ -839,6 +842,12 @@ impl Core {
     }
 
     /// Gives the core the user's allow-list.
+    /// The user's own commands.
+    pub(crate) fn with_my_commands(mut self, list: crate::mycommands::MyCommands) -> Self {
+        self.my_commands = list;
+        self
+    }
+
     /// The user's saved prompts.
     pub(crate) fn with_prompts(mut self, prompts: crate::prompts::Prompts) -> Self {
         self.prompts = prompts;
@@ -1892,7 +1901,14 @@ impl Core {
         self.queue_send(&task_id, reply_too_large_message(o.chars, MAX_REPLY_CHARS));
     }
 
-    fn start_step(&mut self, task_id: &str, calls: Vec<Call>) {
+    fn start_step(&mut self, task_id: &str, mut calls: Vec<Call>) {
+        // A call of one of the user's own commands is the `proc.run` it
+        // stands for from here on.
+        let mine = self.my_commands.list();
+        let refused: Vec<String> = calls
+            .iter_mut()
+            .filter_map(|c| crate::mycommands::resolve(&mine, c))
+            .collect();
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -1903,6 +1919,7 @@ impl Core {
         task.steps += 1;
         task.step_no += 1;
         task.format_errors = 0;
+        task.notes.extend(refused);
         let no = task.next_batch;
         task.next_batch += 1;
         let step = task.step_no;
@@ -3290,6 +3307,11 @@ impl Core {
             &chat,
             &self.label_of(tab),
             self.safety.mask_secrets,
+            &if self.commands_on {
+                crate::mycommands::block(&self.my_commands.list())
+            } else {
+                String::new()
+            },
         )
     }
 

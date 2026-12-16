@@ -4,18 +4,12 @@
 //! it. Only the user changes them, in the desktop app; the AI never sees the
 //! list, only a text the user sends.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-
+use crate::liststore::{Kind, ListStore};
 pub use galamay_protocol::wire::SavedPrompt;
 use galamay_protocol::wire::{MAX_PROMPTS, MAX_PROMPTS_CHARS, check_prompts};
 
 /// The file in the data folder.
 pub const PROMPTS_FILE: &str = "prompts.json";
-/// What a file that cannot be read is kept as when a new list is saved.
-const DAMAGED_FILE: &str = "prompts.damaged.json";
-/// Larger than any list the rules allow.
-const FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What a new install starts with.
 fn starters() -> Vec<SavedPrompt> {
@@ -50,87 +44,16 @@ fn starters() -> Vec<SavedPrompt> {
 }
 
 /// The user's prompts, shared by the engine's API and its core.
-#[derive(Clone)]
-pub(crate) struct Prompts {
-    dir: Option<PathBuf>,
-    list: Arc<Mutex<Vec<SavedPrompt>>>,
-}
+pub(crate) type Prompts = ListStore<SavedPrompt>;
 
-impl Prompts {
-    /// No prompts and no file.
-    pub(crate) fn none() -> Self {
-        Self {
-            dir: None,
-            list: Arc::default(),
-        }
-    }
-
-    /// Reads the file. Without one, the starters; a file that cannot be read
-    /// gives an empty list and a warning.
-    pub(crate) fn open(dir: &Path) -> (Self, Option<String>) {
-        let (list, warning) = match read(&dir.join(PROMPTS_FILE)) {
-            Ok(Some(l)) => (l, None),
-            Ok(None) => (starters(), None),
-            Err(e) => (
-                Vec::new(),
-                Some(format!(
-                    "Your saved prompts could not be read ({e}). The file is kept as {DAMAGED_FILE} when you save new ones."
-                )),
-            ),
-        };
-        (
-            Self {
-                dir: Some(dir.to_path_buf()),
-                list: Arc::new(Mutex::new(list)),
-            },
-            warning,
-        )
-    }
-
-    /// The prompts, in the user's order.
-    pub(crate) fn list(&self) -> Vec<SavedPrompt> {
-        self.list
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// Checks and saves a new list in place of the old one.
-    pub(crate) fn set(&self, new: Vec<SavedPrompt>) -> Result<(), String> {
-        check_prompts(&new)?;
-        let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(dir) = &self.dir {
-            let file = dir.join(PROMPTS_FILE);
-            if read(&file).is_err() {
-                // Kept for the user; a failure here must not lose it.
-                std::fs::rename(&file, dir.join(DAMAGED_FILE)).map_err(|e| {
-                    format!("the damaged file of prompts could not be put aside ({e})")
-                })?;
-            }
-            let tmp = dir.join(format!("{PROMPTS_FILE}.tmp"));
-            let bytes = serde_json::to_vec_pretty(&new).map_err(|e| e.to_string())?;
-            std::fs::write(&tmp, bytes)
-                .and_then(|()| std::fs::rename(&tmp, &file))
-                .map_err(|e| format!("the prompts could not be saved ({e})"))?;
-        }
-        *list = new;
-        Ok(())
-    }
-}
-
-/// The list in `file`; `None` when there is no file.
-fn read(file: &Path) -> Result<Option<Vec<SavedPrompt>>, String> {
-    match std::fs::metadata(file) {
-        Ok(m) if m.len() > FILE_MAX_BYTES => return Err("the file is too large".into()),
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.to_string()),
-    }
-    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
-    let list: Vec<SavedPrompt> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    check_prompts(&list)?;
-    Ok(Some(list))
-}
+/// The kind of list they are.
+pub(crate) static PROMPTS: Kind<SavedPrompt> = Kind {
+    what: "saved prompts",
+    file: PROMPTS_FILE,
+    damaged: "prompts.damaged.json",
+    check: check_prompts,
+    starters,
+};
 
 // The limits keep one `settings` message well inside a frame.
 const _: () = assert!(MAX_PROMPTS_CHARS * 6 + MAX_PROMPTS * 100 < 1024 * 1024);
@@ -150,16 +73,16 @@ mod tests {
     #[test]
     fn starters_are_there_until_the_user_saves_a_list() {
         let dir = tempfile::tempdir().unwrap();
-        let (p, w) = Prompts::open(dir.path());
+        let (p, w) = Prompts::open(&PROMPTS, dir.path());
         assert!(w.is_none());
         check_prompts(&p.list()).unwrap();
         assert!(p.list().iter().any(|x| x.name == "handoff"));
         p.set(Vec::new()).unwrap();
         // An empty list is the user's choice and stays empty.
-        assert!(Prompts::open(dir.path()).0.list().is_empty());
+        assert!(Prompts::open(&PROMPTS, dir.path()).0.list().is_empty());
         p.set(vec![one("a", "line 1\nline 2")]).unwrap();
         assert_eq!(
-            Prompts::open(dir.path()).0.list(),
+            Prompts::open(&PROMPTS, dir.path()).0.list(),
             vec![one("a", "line 1\nline 2")]
         );
     }
@@ -167,7 +90,7 @@ mod tests {
     #[test]
     fn a_bad_list_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let (p, _) = Prompts::open(dir.path());
+        let (p, _) = Prompts::open(&PROMPTS, dir.path());
         p.set(vec![one("a", "x")]).unwrap();
         for bad in [
             vec![one("A b", "x")],
@@ -186,11 +109,11 @@ mod tests {
     fn a_damaged_file_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(PROMPTS_FILE), "[{").unwrap();
-        let (p, w) = Prompts::open(dir.path());
+        let (p, w) = Prompts::open(&PROMPTS, dir.path());
         assert!(p.list().is_empty() && w.is_some());
         p.set(vec![one("a", "x")]).unwrap();
         assert_eq!(
-            std::fs::read_to_string(dir.path().join(DAMAGED_FILE)).unwrap(),
+            std::fs::read_to_string(dir.path().join(PROMPTS.damaged)).unwrap(),
             "[{"
         );
     }

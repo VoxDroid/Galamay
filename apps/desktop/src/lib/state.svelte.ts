@@ -54,7 +54,7 @@ import type {
   StatusView,
   TodoList,
   ChatInstructions,
-  SavedPrompt,
+  SavedCommand, SavedPrompt,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -124,6 +124,9 @@ export class AppState {
   /** The skill folders found; null until the Skills screen first loads them. */
   skills = $state<SkillInfo[] | null>(null);
   skillsError = $state<string | null>(null);
+  /** The user's own commands; null until the Skills screen first loads them. */
+  myCommands = $state<SavedCommand[] | null>(null);
+  myCommandsError = $state<string | null>(null);
   /** The user's saved prompts; null until the Skills screen first loads them. */
   prompts = $state<SavedPrompt[] | null>(null);
   promptsError = $state<string | null>(null);
@@ -1257,6 +1260,23 @@ export class AppState {
     const off = (this.workstyleSettings?.disabled_skills ?? []).filter((n) => n !== name);
     if (!on) off.push(name);
     return this.setWorkstyleSettings({ disabled_skills: off.sort() });
+  }
+
+  /** Reads the user's own commands again. Left unknown when that fails, as with the prompts. */
+  async loadMyCommands(): Promise<void> {
+    try {
+      this.myCommands = await this.backend.myCommands();
+      this.myCommandsError = null;
+    } catch (e) {
+      this.myCommandsError = AppFailure.from(e).message;
+    }
+  }
+
+  setMyCommands(list: SavedCommand[]): Promise<Result> {
+    return this.guarded('my-commands', async () => {
+      await this.backend.setMyCommands(list);
+      this.myCommands = list;
+    });
   }
 
   /** Reads the saved prompts again. Left unknown when that fails, so a save never replaces prompts not shown. */

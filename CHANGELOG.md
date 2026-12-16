@@ -22,6 +22,8 @@ All notable changes to Galamay. The format follows
   another name of yours and Galamay sends the whole text, or put one into the
   message box from the side panel. Five are there to start from, two of them to
   hand a long chat off to a new one.
+- Commands of your own, under Settings, Skills: give a program with its arguments
+  a name, and the AI can ask for it. You still approve the whole command line.
 - "Tell the AI" on a process in the app: send its chat a message about it, or ask
   the AI to look at it.
 - Tool servers that use the older HTTP transport (SSE) connect, and the AI can

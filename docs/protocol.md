@@ -751,6 +751,16 @@ The user keeps texts they send often in the desktop app, each under a name, and 
 - The side panel lists the names with the first line of each text. "Insert" puts the text into the message box, with what the user had typed there as its input, and sends nothing.
 - `handoff` and `resume` carry work from one chat to the next over the notes of a folder (`notes.write`, `notes.read`), which ask as always.
 
+### Your own commands
+
+The user keeps commands in the desktop app, each a name, a line on what it does, a program, its arguments and a folder (`Engine::my_commands()`, `Engine::set_my_commands()`, `galamayd` commands `my_commands` and `set_my_commands`). Only the user makes or changes one: no tool, no message of the link and not the control server can. They are kept in `commands.json` in the data folder, in plain text; a damaged file is handled as that of the prompts is.
+
+- The AI calls one as `my.<name>`. `{word}` in an argument (a lower-case letter, then up to 31 of `a-z 0-9 _`) is a value the AI gives under that name. The program and the folder take none, and any other brace is text.
+- Before the calls of a reply are planned, such a call is replaced by the `proc.run` it stands for: program, arguments and folder are the user's, with the values put in. From there on there is only that `proc.run`: the switch for commands, the access level, the checks, the risk class, the approval with the whole command line, the modes, the allow-list, the journal and the result's tool name are those of the command. A name gives no right a `proc.run` would not have.
+- A value is text (a number is taken as text) of at most 2,000 characters with no control character, and stays inside its argument. A value that an argument starts with may not start with `-`. Besides the values, only `background`, `wait_secs` and `until` may be given. Anything else, or a name the user does not have, runs nothing, and the next results message says why.
+- Limits: 30 commands; a name of 1 to 32 of `a-z 0-9 - _`, used once; a description of one line, at most 160 characters; at most 50 arguments of at most 2,000 characters.
+- While commands are on for some folder, the instruction block of a new chat lists them between `[commands]` and `[/commands]`, one per line: name, the values it takes, and what it does. The program and its arguments are not told. With a program that is a shell, a value becomes part of a shell line, so the line in the approval is what counts.
+
 ### Plan mode
 
 `plan.enter` (no arguments) turns plan mode on for the chat; `plan.submit` (`text`: 1 to 12,000 characters, line breaks allowed) sends the plan to the user and waits for the answer. Both are engine tools (kind `control`, never run by the node). Plan mode is described in section 7, "Plan mode". `plan.enter` is the only way the AI can change a chat's limits, and it only tightens them: nothing the AI calls or writes can end plan mode or raise a level.

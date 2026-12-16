@@ -8,6 +8,7 @@
   import PathText from '../lib/components/PathText.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import PromptsBlock from './PromptsBlock.svelte';
+  import CommandsBlock from './CommandsBlock.svelte';
   import { SKILL_WORDS, plural } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
@@ -94,6 +95,9 @@
 
   <hr class="hair" />
   <PromptsBlock {app} />
+
+  <hr class="hair" />
+  <CommandsBlock {app} />
 </section>
 
 <style>
