@@ -151,7 +151,7 @@ The app looks for newer versions by itself and installs one when you say so
 (Settings, About). A portable copy tells you about a new version, and you
 unpack it over the old folder after quitting Galamay. The extension is not in
 a store yet, so it does not update by itself: unpack the new one over the old
-folder and press Reload on the extensions page. Firefox is built and not tried yet; see the
+folder and press Reload on the extensions page. Firefox has an add-on signed by Mozilla; see the
 [extension's README](apps/extension/README.md#firefox).
 
 <p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>
@@ -231,7 +231,7 @@ the file tools.
   browser; on macOS the tests of its engine, and nobody has used it there for a day's work yet.
   Screenshots for the AI work on Windows only.
 - **No store listing.** The extension is loaded by hand.
-- **Firefox** is built, and has not been tried in a real Firefox.
+- **Firefox** is tested in a real Firefox on a mock chat; not yet by a person on the chat sites.
 - The project is young. What comes next is in the [roadmap](docs/roadmap.md).
 
 <p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>

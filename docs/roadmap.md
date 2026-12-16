@@ -16,7 +16,7 @@ site yet is listed here and under B.
 
 Not seen working outside tests:
 
-- The Firefox build in a real Firefox.
+- Firefox on the real chat sites (a real Firefox goes the whole way on a mock chat in every CI run).
 - The real clipboard, screen capture and system information (tests use stand-ins).
 - A fetch over https (the tests use plain http).
 - Attaching an image or a file on each site.
@@ -163,8 +163,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Firefox build (built, add-on id `galamay@voxdroid`; not run in a real Firefox yet) | now |
-| Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (needs the Mozilla keys once; not run yet) | now |
+| Firefox build (add-on id `galamay@voxdroid`), checked in a real Firefox: pairing, the instructions, an approval, a result after Firefox stopped the idle background page | done |
+| Firefox used on the real chat sites | next |
+| Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (0.1.0 and 0.2.0 were signed) | done |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Reliable work in a background tab | next |

@@ -84,6 +84,12 @@ jobs:
         working-directory: apps/extension
         run: pnpm build
 
+      # The runner has a Firefox. The pages are the extension's own and a mock chat.
+      - name: Extension in a real Firefox
+        if: runner.os == 'Linux'
+        working-directory: apps/extension
+        run: pnpm firefox:check
+
       - name: Desktop typecheck
         working-directory: apps/desktop
         run: pnpm typecheck

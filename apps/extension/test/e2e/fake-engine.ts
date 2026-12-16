@@ -610,7 +610,7 @@ export class FakeEngine {
     const hostOk = host === `127.0.0.1:${this.port}` || host === `localhost:${this.port}`;
     const originOk =
       typeof origin === 'string' &&
-      origin.startsWith('chrome-extension://') &&
+      /^(chrome|moz)-extension:\/\//.test(origin) &&
       (FakeEngine.extensionOrigin === null || origin === FakeEngine.extensionOrigin);
     const pairedOk = this.pairedOrigin === null || origin === this.pairedOrigin;
     const accepted = path === '/link' && hostOk && originOk && pairedOk;
