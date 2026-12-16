@@ -303,7 +303,7 @@ export type BgToContent =
   /** Look at the page and answer with `probe_result` and the same `rid`; with `trace`, the page's trace too. Reads only: nothing on the page changes. */
   | { k: 'probe'; rid: string; trace?: true }
   /** Type `text` into the message box and send it as the user's own message (the app's `say`); answered with `say_result`. */
-  | { k: 'say'; rid: string; text: string }
+  | { k: 'say'; rid: string; text: string; conv?: Conv }
   /** Press the site's own mode switch (the app's `set_page_mode`); answered with `mode_result`. `anyChat`: also in a chat that holds messages. */
   | { k: 'set_mode'; rid: string; mode: SiteMode; anyChat: boolean };
 
@@ -638,6 +638,9 @@ export function mayLowerMode(inForce: ApprovalMode | null, to: ApprovalMode): bo
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
+
+/** A `say` for one conversation; null when the conversation is not one. */
+const sayIn = (rid: string, text: string, c: Conv | null): BgToContent | null => (c ? { k: 'say', rid, text, conv: c } : null);
 const isStr = (x: unknown, max = MAX_TEXT): x is string => typeof x === 'string' && x.length <= max;
 const isChatId = (x: unknown): x is string | null => x === null || (typeof x === 'string' && x.length > 0 && x.length <= 256);
 const isTurn = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 1;
@@ -980,7 +983,9 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       return isStr(x['rid'], 128) && x['rid'] !== '' ? { k: 'probe', rid: x['rid'], ...(x['trace'] === true ? { trace: true as const } : {}) } : null;
     case 'say':
       // At most 8,000 characters, 16,000 UTF-16 units: the app's own limit.
-      return isStr(x['rid'], 128) && x['rid'] !== '' && isStr(x['text'], 16_000) && x['text'] !== '' ? { k: 'say', rid: x['rid'], text: x['text'] } : null;
+      if (!isStr(x['rid'], 128) || x['rid'] === '' || !isStr(x['text'], 16_000) || x['text'] === '') return null;
+      if (x['conv'] === undefined) return { k: 'say', rid: x['rid'], text: x['text'] };
+      return isObj(x['conv']) ? sayIn(x['rid'], x['text'], conv(x['conv'])) : null;
     case 'set_mode': {
       const mode = x['mode'];
       if (!isStr(x['rid'], 128) || x['rid'] === '' || typeof x['anyChat'] !== 'boolean') return null;

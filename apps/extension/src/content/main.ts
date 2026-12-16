@@ -362,10 +362,10 @@ function run(spec: ProviderSpec): void {
       case 'say': {
         // The app's message as the user: never held, never a result, no record of a send of Galamay's.
         const { rid } = m;
-        void adapter.say(m.text).then((r) => {
+        void adapter.say(m.text, m.conv).then((r) => {
           post(r.ok ? { k: 'say_result', rid, ok: true } : { k: 'say_result', rid, ok: false, error: r.error.slice(0, 500) });
           // A message that failed for a reason on the page, not because Galamay is off or the chat is busy.
-          if (!r.ok && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy') probeSelf();
+          if (!r.ok && r.error !== 'chat_changed' && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy') probeSelf();
         });
         break;
       }

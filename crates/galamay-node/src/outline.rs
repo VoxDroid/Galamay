@@ -114,6 +114,10 @@ const LANGUAGES: [Language; 13] = [
     },
 ];
 
+/// Lines longer than this, in bytes, define nothing here: they are data or
+/// made by a tool, and every pattern would go through all of them.
+const MAX_LINE: usize = 2_000;
+
 /// The patterns of a file's language.
 #[derive(Clone, Copy)]
 pub(crate) struct Definitions(&'static [Regex]);
@@ -146,6 +150,9 @@ impl Definitions {
     /// `File::read`), and a line that names nothing by itself (an `impl`)
     /// counts when the word is in it.
     pub(crate) fn in_line(self, line: &str, name: Option<&str>) -> bool {
+        if line.len() > MAX_LINE {
+            return false;
+        }
         self.0.iter().any(|re| {
             let Some(c) = re.captures(line) else {
                 return false;
@@ -261,6 +268,7 @@ mod tests {
         let d = for_file(Path::new("a.rs")).unwrap();
         assert!(d.in_line("impl Foo for Bar {", Some("Bar")));
         assert!(!d.in_line("impl Foo for Bar {", Some("Ba")));
+        assert!(!d.in_line(&format!("fn x() {{}} // {}", "é".repeat(MAX_LINE)), None));
         assert!(for_file(Path::new("a.bin")).is_none());
         assert!(for_file(Path::new("Makefile")).is_none());
     }

@@ -109,7 +109,10 @@ impl SavedCommand {
                 }
             }
             // The user left a place for a value there, not for an option.
-            if text.starts_with('-') && !a.starts_with('-') {
+            // A lone `-` in front of a value is no option of the user's either.
+            let own = a.starts_with("--") || (a.starts_with('-') && !a.starts_with("-{"));
+            let made = text.starts_with('-') && !a.starts_with('-');
+            if made || (text.starts_with("--") && !own) {
                 return Err(format!(
                     "the argument {a} may not start with -, as the program would take it for an option"
                 ));
@@ -338,7 +341,10 @@ mod tests {
 
     #[test]
     fn a_call_that_does_not_fit_stays_as_it_is_and_says_why() {
-        let list = [command("test", &["test", "{name}"])];
+        let list = [
+            command("test", &["test", "{name}"]),
+            command("lone", &["-{name}"]),
+        ];
         for (tool, args, why) in [
             ("my.other", json!({}), "my.test"),
             ("my.test", json!({}), "is missing"),
@@ -349,6 +355,11 @@ mod tests {
                 "may not start with -",
             ),
             ("my.test", json!({"name": ""}), "is empty"),
+            (
+                "my.lone",
+                json!({"name": "-config=evil"}),
+                "may not start with",
+            ),
             ("my.test", json!({"name": "a\nb"}), "line break"),
             (
                 "my.test",

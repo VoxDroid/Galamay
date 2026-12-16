@@ -697,13 +697,16 @@ function onSay(engineId: string, tab: number, text: string, chat?: string): void
     // A new session meanwhile: the app that asked is gone.
     if (link.sessionGeneration !== gen) return false;
     // The tab went on to another conversation: the message is not for that one.
-    if (chat !== undefined && state.tabs[String(tab)]?.chat !== chat) {
+    const now = state.tabs[String(tab)];
+    if (chat !== undefined && now?.chat !== chat) {
       reply(engineId, false, 'chat_changed');
       return false;
     }
     const rid = crypto.randomUUID();
     says.set(rid, { engineId, gen, tab });
-    if (toTab(tab, { k: 'say', rid, text })) return true;
+    // The page looks again itself: it may have moved on before this worker heard of it.
+    const conv = chat !== undefined && now !== undefined ? { chatId: now.chatId, session: now.session } : undefined;
+    if (toTab(tab, { k: 'say', rid, text, ...(conv !== undefined ? { conv } : {}) })) return true;
     says.delete(rid);
     reply(engineId, false, 'tab_not_available');
     return false;
