@@ -616,6 +616,7 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'http.request': { words: 'Send a web request', glyph: 'running' },
   'fs.find': { words: 'Find files by name', glyph: 'list' },
   'fs.search': { words: 'Search inside files', glyph: 'read' },
+  'fs.outline': { words: 'Show what code files define', glyph: 'list' },
   'fs.tree': { words: 'Show a folder as a tree', glyph: 'list' },
   'fs.count': { words: 'Count files and lines', glyph: 'list' },
   'fs.hash': { words: "Check a file's fingerprint", glyph: 'file' },

@@ -268,8 +268,25 @@ fn make_builtin() -> Vec<ToolDef> {
                 opt("depth", Number),
                 opt("offset", Number),
             ],
-            "Find lines that contain text, in a file or below a folder.",
+            "Lines with text, in a file or folder. Code: see fs.outline.",
         ),
+        {
+            let mut d = builtin(
+                "fs.outline",
+                Read,
+                true,
+                vec![
+                    req("path", Path),
+                    opt("name", Text),
+                    opt("pattern", Text),
+                    opt("depth", Number),
+                    opt("offset", Number),
+                ],
+                "Functions and types of code files; or where name is defined.",
+            );
+            d.shown_when = ShownWhen::Folded;
+            d
+        },
         builtin(
             "fs.tree",
             Read,
@@ -773,6 +790,7 @@ mod tests {
             [
                 "fs.read",
                 "fs.search",
+                "fs.outline",
                 "fs.attach",
                 "fs.diff",
                 "git.diff",

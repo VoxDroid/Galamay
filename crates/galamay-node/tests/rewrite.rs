@@ -287,3 +287,48 @@ fn a_file_that_fails_puts_back_the_files_changed_before_it() {
     assert_eq!(fs::read_to_string(e.sp("b.txt")).unwrap(), "one\n");
     assert_no_temps(&e.sp(""));
 }
+
+#[test]
+fn an_outline_shows_what_files_define_and_finds_a_name() {
+    let e = Env::new();
+    fs::create_dir_all(e.sp("src")).unwrap();
+    fs::write(
+        e.sp("src/a.rs"),
+        "use x;\npub fn go() {\n    go();\n}\nstruct Big;\n",
+    )
+    .unwrap();
+    fs::write(e.sp("src/b.py"), "def go():\n    pass\n").unwrap();
+    fs::write(e.sp("notes.txt"), "fn go() in a text\n").unwrap();
+    let o = e.ok1("t", "fs.outline", json!({"path": e.p("")}));
+    for line in [
+        "src/a.rs:2| pub fn go() {",
+        "src/a.rs:5| struct Big;",
+        "src/b.py:1| def go():",
+    ] {
+        assert!(o.body.contains(line), "{}", o.body);
+    }
+    assert!(!o.body.contains("notes.txt"), "{}", o.body);
+    assert!(
+        o.body.contains("3 definitions. Searched 2 files."),
+        "{}",
+        o.body
+    );
+    let o = e.ok1(
+        "t",
+        "fs.outline",
+        json!({"path": e.p("src"), "name": "go", "pattern": "*.rs"}),
+    );
+    assert!(
+        o.body.contains("a.rs:2|") && !o.body.contains("b.py:1") && !o.body.contains("Big"),
+        "{}",
+        o.body
+    );
+    let o = e.ok1(
+        "t",
+        "fs.outline",
+        json!({"path": e.p("src"), "name": "nothing"}),
+    );
+    assert!(o.body.starts_with("No lines in"), "{}", o.body);
+    let o = e.run1("t", "fs.outline", json!({"path": e.p("notes.txt")}));
+    assert!(o.body.contains("does not know the language"), "{}", o.body);
+}

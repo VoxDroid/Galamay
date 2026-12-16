@@ -124,7 +124,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | SQLite read-only queries | done |
 | Clipboard read and write, asks every time | done |
 | Commands of the user's own, called by name with values the AI fills in; made only in the app, approved like any command (a script of several steps is such a command) | done |
-| Code intelligence (symbol navigation) | later |
+| Code navigation: an outline of a file or folder, and where a name is defined, for the common languages (by patterns, not a parser) | done |
 | Attach open tabs or a page capture to the chat | later |
 | Scheduled runs | later |
 | Browser automation and DevTools (own switch, off by default) | later |
@@ -173,7 +173,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |
 | Qwen, Z.ai, Perplexity | later |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
-| Public compatibility table | later |
+| Public compatibility table: each site, how far it was tested and what is known not to work (`docs/providers.md`, short in the README) | done |
 | Other languages | later |
 
 ## J. Unattended work
