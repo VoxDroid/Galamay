@@ -86,6 +86,11 @@
     min-width: 0;
   }
 
+  /* The link's words begin where the line's do. */
+  .words .text-btn {
+    margin-left: calc(-1 * var(--gm-space-1));
+  }
+
   .detail {
     overflow-wrap: anywhere;
   }

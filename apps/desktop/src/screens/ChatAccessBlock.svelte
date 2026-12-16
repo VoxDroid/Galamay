@@ -60,6 +60,9 @@
             <span>{ACCESS_WORDS.planLabel}</span>
           </label>
         </div>
+        <p class="muted sm" data-testid="chat-access-note">
+          {#if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}
+        </p>
         <details class="tools sm" data-testid="chat-tools">
           <summary data-testid="chat-tools-line">{toolsLine(c.off ?? [])}</summary>
           <fieldset disabled={busy || id === ''}>
@@ -79,9 +82,6 @@
             </div>
           </fieldset>
         </details>
-        <p class="muted sm" data-testid="chat-access-note">
-          {#if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}
-        </p>
       </li>
     {/each}
   </ul>
@@ -149,7 +149,7 @@
   .groups {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
-    gap: var(--gm-space-1) var(--gm-space-5);
+    gap: var(--gm-space-3) var(--gm-space-5);
     margin-top: var(--gm-space-2);
   }
 

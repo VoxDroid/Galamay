@@ -1580,6 +1580,7 @@ describe('Commands', () => {
     const two = render(ApprovalsScreen, { app: second.app });
     expect(byTestId(two.target, 'command-input').textContent).toContain('p3');
     expect(byTestId(two.target, 'command-line').textContent).toContain('second');
+    expect(byTestId(two.target, 'command-preview').textContent).toContain('Text, 2 lines');
     expect(two.target.querySelector('[data-testid="command-args"]')).toBeNull();
     expect(byTestId(two.target, 'command-how').textContent).toContain('already runs');
   });

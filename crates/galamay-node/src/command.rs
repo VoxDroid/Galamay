@@ -377,12 +377,15 @@ impl Inner {
 
     /// Plans `proc.write`: the text goes to a process that runs already, so
     /// what is checked is that commands are still on for its folder. The
-    /// preview shows the whole text.
+    /// preview shows the whole text, after what was typed before without
+    /// Enter (`pending`): the program reads both as one line, so both are
+    /// shown and judged together.
     pub(crate) fn plan_input(
         &self,
         id: &str,
         program: &Path,
         cwd: &Path,
+        pending: &str,
         text: &str,
     ) -> Result<CommandPreview, String> {
         let on = matches!(self.scope_of(cwd), Ok(Some((i, _))) if self.scopes[i].commands);
@@ -400,9 +403,14 @@ impl Inner {
             return Err("The program's path is too long to show.".into());
         }
         let max = galamay_protocol::wire::MAX_COMMAND_LINE_CHARS;
-        let (line, _) = crate::extras::shown_text(text, max);
-        if line.chars().count() > max {
-            return Err("The text holds too many characters that must be shown escaped.".into());
+        let whole = format!("{pending}{text}");
+        let (line, complete) = crate::extras::shown_text(&whole, max);
+        if !complete || line.chars().count() > max {
+            return Err(if pending.is_empty() {
+                "The text holds too many characters that must be shown escaped.".into()
+            } else {
+                "With what was typed before without Enter, the text is too long to show. End that line first: proc.write with text \"\" and enter true.".to_string()
+            });
         }
         // A line is never empty (section 3); without text only the end of a
         // line, or of the input, is sent.
@@ -411,7 +419,7 @@ impl Inner {
         } else {
             line
         };
-        let risk = crate::risk::classify_input(file_name(program), text);
+        let risk = crate::risk::classify_input(file_name(program), &whole);
         Ok(CommandPreview {
             program: program_shown,
             args: Vec::new(),

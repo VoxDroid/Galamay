@@ -20,6 +20,9 @@
     const s = n % 60;
     return s === 0 ? `${String(m)} minutes` : `${String(m)} minutes ${String(s)} seconds`;
   }
+
+  // Line breaks in typed text are kept, so the rest can be out of sight: the count says it is there.
+  const lines = $derived(command.line.split('\n').length);
 </script>
 
 <dl class="command sm" data-testid="command-preview">
@@ -64,7 +67,7 @@
     </div>
   {/if}
   <div>
-    <dt class="muted">{command.input ? 'Text' : 'Exact line'}</dt>
+    <dt class="muted">{command.input ? (lines > 1 ? `Text, ${String(lines)} lines` : 'Text') : 'Exact line'}</dt>
     <dd class="line">
       <code class="mono" data-testid="command-line"><SafeText value={command.line} max={9000} /></code>
       <CopyButton text={visibleProse(command.line)} what="Copy the line" testid="command-line-copy" />

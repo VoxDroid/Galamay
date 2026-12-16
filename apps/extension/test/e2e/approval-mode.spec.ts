@@ -6,6 +6,25 @@
 import { test, expect, pair, openChat, openPanel, userSends } from './fixtures.ts';
 import { USER_SPOKE } from './fake-engine.ts';
 
+test.describe('what a chat may do', () => {
+  test('is shown as the app names it, follows a change, and cannot be changed here', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { tab } = await openChat(context, engine);
+    const panel = await openPanel(context, extensionId, tab);
+    const text = '[galamay instructions]\nTools.\n[/galamay instructions]';
+    const line = panel.getByTestId('chat-limits');
+    await expect(line).toHaveCount(0);
+    engine.send({ type: 'instructions', tab, text, limits: { access: 'read_write', plan: false, off: ['commands', 'web'] } });
+    await expect(line).toHaveAttribute('data-access', 'read_write');
+    await expect(panel.getByTestId('chat-limits-name')).toHaveText('Read and write');
+    await expect(panel.getByTestId('chat-limits-off')).toHaveText('Tools off in this chat: Commands, Web.');
+    await expect(line.locator('button, input, select, a')).toHaveCount(0);
+    engine.send({ type: 'instructions', tab, text, limits: { access: 'full', plan: true } });
+    await expect(panel.getByTestId('chat-limits-name')).toHaveText('Plan mode');
+    await expect(panel.getByTestId('chat-limits-off')).toHaveCount(0);
+  });
+});
+
 test.describe('the approval mode', () => {
   test('shows the mode the app names; Bypass carries a warning; the panel can only step it down', async ({ context, extensionId, engine }) => {
     engine.approvalMode = 'bypass';

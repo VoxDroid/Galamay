@@ -39,6 +39,9 @@ pub enum CallContext {
         program: std::path::PathBuf,
         /// Its working folder.
         cwd: std::path::PathBuf,
+        /// What was typed before and not ended with Enter: the program reads
+        /// it as the start of the same line.
+        pending: String,
     },
 }
 

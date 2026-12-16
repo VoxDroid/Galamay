@@ -823,7 +823,13 @@ impl Inner {
                 end,
                 ..
             }) => {
-                let Some(CallContext::Input { program, cwd, .. }) = &req.context else {
+                let Some(CallContext::Input {
+                    program,
+                    cwd,
+                    pending,
+                    ..
+                }) = &req.context
+                else {
                     return Err((
                         format!("Type into process {id}"),
                         format!(
@@ -832,7 +838,7 @@ impl Inner {
                     ));
                 };
                 let preview = self
-                    .plan_input(id, program, cwd, text)
+                    .plan_input(id, program, cwd, pending, text)
                     .map_err(|e| (rough(), e))?;
                 let name = program
                     .file_name()
@@ -851,6 +857,9 @@ impl Inner {
                 }
                 if *end && !(text.is_empty() && !*enter) {
                     summary.push_str(", then close its input");
+                }
+                if !pending.is_empty() {
+                    summary.push_str(", after text typed before without Enter");
                 }
                 let (note, _) = crate::extras::shown_text(text, 4_000);
                 command = Some(preview);

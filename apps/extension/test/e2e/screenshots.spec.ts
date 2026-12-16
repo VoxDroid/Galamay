@@ -110,6 +110,8 @@ test.describe('screenshots', () => {
     const { tab } = await openChat(context, engine);
     const panel = await newPanel(context, extensionId, tab);
     await expect(panel.getByTestId('no-task')).toBeVisible();
+    engine.send({ type: 'instructions', tab, text: '[galamay instructions]\nTools.\n[/galamay instructions]', limits: { access: 'full', plan: false, off: ['commands', 'web'] } });
+    await expect(panel.getByTestId('chat-limits')).toBeVisible();
     await shoot(panel, '06-panel-ready');
 
     engine.send({ type: 'task_state', tab, task: 't1', state: 'running' });

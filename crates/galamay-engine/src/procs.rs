@@ -798,6 +798,8 @@ struct Proc {
     input: bool,
     /// Its standard input, while it is open.
     stdin: Option<tokio::sync::mpsc::UnboundedSender<Typed>>,
+    /// What was typed after the last line end.
+    unended: String,
     /// The line of a terminal it runs, with the environment it got.
     shell: Option<(ShellStart, Vars)>,
 }
@@ -872,6 +874,21 @@ impl Proc {
 
 /// Writes what is typed to the standard input of a process, in order, until
 /// the input closes or the program stops reading it.
+/// What of `typed` the program may still read as the start of a line: all
+/// after the last line end that no `\`, `` ` `` or `^` carries on.
+fn unended(typed: &str) -> &str {
+    let mut from = 0;
+    for (i, _) in typed.match_indices('\n') {
+        if !typed[..i]
+            .trim_end_matches('\r')
+            .ends_with(['\\', '`', '^'])
+        {
+            from = i + 1;
+        }
+    }
+    &typed[from..]
+}
+
 async fn type_into(
     mut to: tokio::process::ChildStdin,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<Typed>,
@@ -1496,6 +1513,7 @@ impl Procs {
                     streams_open: 0,
                     input: run.input,
                     stdin: None,
+                    unended: String::new(),
                     shell: None,
                 },
             );
@@ -2917,6 +2935,7 @@ impl Procs {
             instance: p.n,
             program: p.program.clone(),
             cwd: p.cwd.clone(),
+            pending: p.unended.clone(),
         });
         Ok(r)
     }
@@ -2956,6 +2975,11 @@ impl Procs {
                 p.stdin = None;
                 return Err(format!("The input of {} is closed.", p.id));
             }
+            p.unended.push_str(text);
+            if enter {
+                p.unended.push('\n');
+            }
+            p.unended = unended(&p.unended).to_string();
             if end {
                 p.stdin = None;
             }
@@ -3554,6 +3578,20 @@ fn load_settings(dir: &Path) -> (ProcessSettings, Option<String>) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_typed_without_enter_stays_the_start_of_the_line() {
+        for (typed, open) in [
+            ("", ""),
+            ("r", "r"),
+            ("r\n", ""),
+            ("a\nb", "b"),
+            ("a\nrm \\\n-rf", "rm \\\n-rf"),
+            ("a `\r\nb\nc", "c"),
+        ] {
+            assert_eq!(unended(typed), open, "{typed:?}");
+        }
+    }
 
     fn texts(v: Vec<(String, bool)>) -> Vec<(String, bool)> {
         v

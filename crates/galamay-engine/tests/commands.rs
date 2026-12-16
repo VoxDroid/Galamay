@@ -1196,6 +1196,63 @@ async fn typed_text_asks_with_all_of_it_shown_and_stops_when_commands_go_off() {
     env.stop().await;
 }
 
+#[tokio::test]
+async fn text_typed_in_pieces_is_shown_and_judged_as_one_line() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let (s, body) = one(
+        &mut c,
+        1,
+        call(
+            "r",
+            "proc.run",
+            json!({
+                "program": line("powershell", "bash"),
+                "args": line("-NoProfile -Command -", "-s").split(' ').collect::<Vec<_>>(),
+                "cwd": env.dir(), "background": true, "input": true
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(s, "ok", "{body}");
+    // Only what follows the last line end is still open.
+    let (s, body) = one(
+        &mut c,
+        2,
+        call(
+            "w",
+            "proc.write",
+            json!({"id": "p1", "text": "# \nr", "enter": false, "wait_secs": 0}),
+        ),
+    )
+    .await;
+    assert_eq!(s, "ok", "{body}");
+    env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
+    c.calls(
+        1,
+        3,
+        json!([call(
+            "x",
+            "proc.write",
+            json!({"id": "p1", "text": "m -rf ./nothing-here"})
+        )]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let shown = &ap["calls"][0];
+    assert_eq!(shown["command"]["line"], "rm -rf ./nothing-here", "{ap}");
+    assert_eq!(shown["command"]["class"], "dangerous", "{ap}");
+    let task = ap["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["x"], false, "once").await;
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(st["text"].as_str().unwrap(), "x"), "denied");
+    c.deliver(&st).await;
+    env.stop().await;
+}
+
 /// The line for this system's usual shell.
 fn line<'a>(windows: &'a str, unix: &'a str) -> &'a str {
     if cfg!(windows) { windows } else { unix }

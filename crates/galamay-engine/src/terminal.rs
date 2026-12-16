@@ -84,11 +84,17 @@ pub(crate) struct Terminals {
 }
 
 /// Variables a shell sets for itself: they say nothing about what the line
-/// changed, and are not handed on.
+/// changed, and are not handed on. `PSModulePath` is one, because PowerShell
+/// writes it as it starts, and because one kept from a line could put other
+/// code in the place of the commands of every later line: each line gets
+/// Galamay's own.
 fn own_variable(name: &str) -> bool {
     let up = name.to_ascii_uppercase();
     up.starts_with("GALAMAY_")
-        || matches!(up.as_str(), "_" | "SHLVL" | "PWD" | "OLDPWD")
+        || matches!(
+            up.as_str(),
+            "_" | "SHLVL" | "PWD" | "OLDPWD" | "PSMODULEPATH"
+        )
         || name.starts_with('=')
 }
 
@@ -166,10 +172,9 @@ fn parse_state(bytes: &[u8]) -> Option<(PathBuf, Vars)> {
 /// Whether the line changed a variable it was given, set a new one or took
 /// one away.
 fn changed(before: &Vars, after: &Vars) -> bool {
-    // PowerShell writes this one itself as it starts.
     let of = |m: &Vars| -> Vars {
         m.iter()
-            .filter(|(k, _)| !own_variable(k) && !k.eq_ignore_ascii_case("PSModulePath"))
+            .filter(|(k, _)| !own_variable(k))
             .map(|(k, v)| (folded(k), v.clone()))
             .collect()
     };
@@ -372,6 +377,9 @@ impl ShellStart {
         if let Some(env) = &self.env {
             c.env_clear();
             c.envs(env);
+            if let Some(own) = std::env::var_os("PSModulePath") {
+                c.env("PSModulePath", own);
+            }
         }
         c.env("GALAMAY_LINE", &self.line);
         c.env("GALAMAY_STATE", &self.state);
@@ -439,6 +447,9 @@ mod tests {
         assert_eq!(env.get("A").unwrap(), "1\n2");
         assert_eq!(env.get("B").unwrap(), "x=y");
         assert_eq!(env.len(), 2);
+        // Where PowerShell looks for its commands is never handed on.
+        let (_, env) = parse_state(b"/x\0PSModulePath=/mine\0A=1\0").unwrap();
+        assert_eq!(env.into_keys().collect::<Vec<_>>(), ["A"]);
         // An `env` that knows no -0.
         let (_, env) = parse_state(b"/x\0A=1\nB=2\n").unwrap();
         assert_eq!(env.len(), 2);

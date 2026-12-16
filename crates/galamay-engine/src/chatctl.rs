@@ -217,6 +217,14 @@ fn default_in(s: &State) -> AccessLevel {
 
 fn off_in(s: &State, chat: &str) -> GroupsOff {
     let mut off = GroupsOff::default();
+    if s.damaged {
+        // Which groups the user switched off is lost: none is on until the
+        // user sets the default level again.
+        for g in ToolGroup::ALL {
+            off.set(g, false);
+        }
+        return off;
+    }
     for g in s.saved.chats.get(chat).map_or(&[][..], |r| &r.off) {
         off.set(*g, false);
     }
@@ -265,8 +273,8 @@ impl Inner {
 impl ChatControls {
     /// Opens the record kept in `dir`. A missing file gives the defaults
     /// (new chats start with full access). A file that cannot be read makes
-    /// every chat without a level of its own read only until the user sets
-    /// the default again, and the second value says so.
+    /// every chat without a level of its own read only, and switches every
+    /// group of tools off, until the user sets the default again; and the second value says so.
     pub(crate) fn open(dir: &Path, shared: Option<Arc<Shared>>) -> (ChatControls, Option<String>) {
         let path = dir.join(CHAT_ACCESS_FILE);
         let (saved, damaged, warning) = match std::fs::read(&path) {
@@ -275,7 +283,7 @@ impl ChatControls {
                 Saved::default(),
                 true,
                 Some(format!(
-                    "The chat access levels could not be read ({e}). Chats without a level of their own are read only until you set the default level in Settings."
+                    "The chat access levels could not be read ({e}). Until you set the default level in Settings, chats without a level of their own are read only and the tools you can switch per chat are off. Check after that what each chat may use."
                 )),
             ),
             Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
@@ -284,7 +292,7 @@ impl ChatControls {
                     Saved::default(),
                     true,
                     Some(
-                        "The file of chat access levels is damaged. Chats without a level of their own are read only until you set the default level in Settings."
+                        "The file of chat access levels is damaged. Until you set the default level in Settings, chats without a level of their own are read only and the tools you can switch per chat are off. Check after that what each chat may use."
                             .to_owned(),
                     ),
                 ),
@@ -432,6 +440,9 @@ impl ChatControls {
     ) -> Result<Option<String>, String> {
         check_chat(chat)?;
         let mut s = lock(&self.0);
+        if s.damaged {
+            return Err("The file of chat access levels could not be read, so the tools stay off. Set the default level in Settings first.".into());
+        }
         let mut off = off_in(&s, chat);
         if off.has(group) != on {
             return Ok(None);
@@ -626,7 +637,7 @@ impl ChatControls {
                     access: level_in(&s, chat),
                     own: rec.level.is_some(),
                     plan: rec.plan,
-                    off: rec.off.clone(),
+                    off: off_in(&s, chat).list(),
                     open: false,
                 },
             );
@@ -643,7 +654,7 @@ impl ChatControls {
                     access: level_in(&s, &label.chat),
                     own: rec.is_some_and(|r| r.level.is_some()),
                     plan: rec.is_some_and(|r| r.plan),
-                    off: rec.map(|r| r.off.clone()).unwrap_or_default(),
+                    off: off_in(&s, &label.chat).list(),
                     open: true,
                 },
             );
@@ -863,7 +874,15 @@ mod tests {
         assert!(w.is_some());
         assert_eq!(c.level_of("anything"), AccessLevel::ReadOnly);
         assert_eq!(c.default_level(), AccessLevel::ReadOnly);
+        // Which tools were off is lost too, so none is on.
+        let k = c.ceiling_of("anything");
+        for tool in ["web.fetch", "git.status", "proc.read", "sqlite.query"] {
+            assert!(!k.allows(tool, &serde_json::Value::Null), "{tool}");
+        }
+        assert!(k.allows("fs.read", &serde_json::Value::Null));
+        assert!(c.set_group("anything", None, ToolGroup::Web, true).is_err());
         c.set_default(AccessLevel::Full).unwrap();
+        assert!(c.ceiling_of("anything").off.is_empty());
         assert_eq!(c.level_of("anything"), AccessLevel::Full);
     }
 

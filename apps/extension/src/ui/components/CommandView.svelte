@@ -11,6 +11,8 @@
 
   let { command, folder }: { command: CommandPreview; folder: string | null } = $props();
 
+  // Line breaks in typed text are kept, so the rest can be out of sight: the count says it is there.
+  const lines = $derived(command.line.split('\n').length);
   const secs = (n: number): string => durationText(n * 1000);
   const how = $derived.by(() => {
     if (command.input !== undefined) return `The program ${command.input} already runs. It gets this text as if you typed it.`;
@@ -48,7 +50,7 @@
       </div>
     {/if}
     <div>
-      <dt class="muted">{command.input !== undefined ? 'Text' : 'Command line'}</dt>
+      <dt class="muted">{command.input !== undefined ? (lines > 1 ? `Text, ${lines} lines` : 'Text') : 'Command line'}</dt>
       <dd><RawText value={command.line} testid="command-line" /></dd>
     </div>
     {#if folder !== null}
