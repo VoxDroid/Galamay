@@ -230,6 +230,9 @@ async fn a_watch_ends_without_reads_when_the_task_ends_and_when_the_grant_goes()
     let a = watch_id(st["text"].as_str().unwrap(), "w");
     start(&mut c, &env, 1, 2, "b", false).await;
     assert_eq!(env.engine().watches().await.unwrap().len(), 2);
+    // The engine knows that the last results arrived; without that it rightly
+    // sends them again when the clock jumps.
+    c.sync().await;
     // No read for the idle time: it ends on its next look.
     env.advance(WATCH_IDLE_STOP + Duration::from_secs(5)).await;
     let until = Instant::now() + Duration::from_secs(15);
