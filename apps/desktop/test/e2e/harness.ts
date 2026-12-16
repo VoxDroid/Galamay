@@ -297,6 +297,19 @@ export async function until(what: string, f: () => Promise<boolean> | boolean, m
   }
 }
 
+/** Gives the page another size, with `scale` pixels for each of its own; without a size it fits the window again. */
+export async function viewport(browser: Browser, size: { width: number; height: number; scale?: number } | null): Promise<void> {
+  const r = await fetch(`http://127.0.0.1:${String(browser.options.port)}/session/${browser.sessionId}/ms/cdp/execute`, {
+    method: 'POST',
+    body: JSON.stringify(
+      size
+        ? { cmd: 'Emulation.setDeviceMetricsOverride', params: { width: size.width, height: size.height, deviceScaleFactor: size.scale ?? 1, mobile: false } }
+        : { cmd: 'Emulation.clearDeviceMetricsOverride', params: {} },
+    ),
+  });
+  if (!r.ok) throw new Error(`the page did not take its size: ${await r.text()}`);
+}
+
 /** Saves a screenshot of the window's page. */
 export async function shot(browser: Browser, name: string): Promise<void> {
   mkdirSync(SHOTS, { recursive: true });

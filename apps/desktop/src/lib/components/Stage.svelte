@@ -11,7 +11,7 @@
   import type { AppState } from '../state.svelte.ts';
   import { Stage, TAG_WIDTH, type Rect, type Rest } from '../stage.ts';
   import { hasArm } from '../look.ts';
-  import { cutEnd, nativePathsIn, proseParts, toolInfo } from '../text.ts';
+  import { cutEnd, proseParts, tagWords, toolInfo } from '../text.ts';
   import Glyph from './Glyph.svelte';
   import Pieces from './Pieces.svelte';
   import type { GlyphName } from '../../generated/glyphs.ts';
@@ -35,8 +35,7 @@
       return { key: `many:${String(calls.length + plans)}`, glyph: 'needs-approval', text: `${String(calls.length + plans)} questions are waiting`, tone: 'ask' };
     }
     if (first) {
-      const paths = first.c.effects.flatMap((e) => [e.path, e.from, e.to]);
-      return { key: `${first.task}:${first.c.call_id}`, glyph: toolInfo(first.c.tool).glyph, text: nativePathsIn(first.c.summary, paths), tone: 'ask' };
+      return { key: `${first.task}:${first.c.call_id}`, glyph: toolInfo(first.c.tool).glyph, text: tagWords(first.c), tone: 'ask' };
     }
     return plans === 1 ? { key: 'plan', glyph: 'needs-approval', text: 'A plan is waiting for your answer', tone: 'ask' } : null;
   });

@@ -296,6 +296,39 @@ export function nativePathsIn(text: string, paths: readonly (string | null | und
   return out;
 }
 
+/** The last part of a path in the engine's form, '' for a drive or the root. An escape in a name stays whole. */
+function lastPart(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
+
+/**
+ * What a call would do, in the few words the arm's tag has room for: the
+ * engine's summary with every known path cut to its name, and a move or copy
+ * that keeps the name told by the folder it goes into. It leaves out where
+ * the files are, so it never stands where something is allowed.
+ */
+export function tagWords(call: Pick<CallPreview, 'summary' | 'effects'>): string {
+  const only = call.effects.length === 1 ? call.effects[0] : undefined;
+  if (only && (only.op === 'move' || only.op === 'copy') && only.from && only.to) {
+    const from = splitShortened(shownPath(only.from)).path;
+    const to = splitShortened(shownPath(only.to)).path;
+    const name = lastPart(to);
+    const folder = lastPart(to.slice(0, Math.max(0, to.lastIndexOf('/'))));
+    if (from !== to && name !== '' && folder !== '' && lastPart(from) === name) return `${OP_WORDS[only.op]} ${name} into ${folder}`;
+  }
+  const names = new Map<string, string>();
+  for (const p of call.effects.flatMap((e) => [e.path, e.from, e.to])) {
+    if (!p) continue;
+    for (const form of [p, splitShortened(p).path, shownPath(p)]) {
+      const name = lastPart(form);
+      if (name !== '' && name !== form) names.set(form, name);
+    }
+  }
+  let out = call.summary;
+  for (const [form, name] of [...names].sort((a, b) => b[0].length - a[0].length)) out = out.split(form).join(name);
+  return out;
+}
+
 /**
  * A path in the engine's form with `\` for `/`. A backslash made here that
  * would stand right before `u{` (in the path, or in `after`, the text that
@@ -570,6 +603,33 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'proc.list': { words: 'List processes', glyph: 'list' },
   'web.fetch': { words: 'Read a web page', glyph: 'read' },
   'http.request': { words: 'Send a web request', glyph: 'running' },
+  'fs.find': { words: 'Find files by name', glyph: 'list' },
+  'fs.search': { words: 'Search inside files', glyph: 'read' },
+  'fs.tree': { words: 'Show a folder as a tree', glyph: 'list' },
+  'fs.count': { words: 'Count files and lines', glyph: 'list' },
+  'fs.hash': { words: "Check a file's fingerprint", glyph: 'file' },
+  'fs.diff': { words: 'Compare two files', glyph: 'read' },
+  'fs.attach': { words: 'Attach files to the chat', glyph: 'file' },
+  'fs.edit': { words: 'Edit a file', glyph: 'write' },
+  'fs.replace': { words: 'Find and replace', glyph: 'write' },
+  'fs.patch': { words: 'Apply a patch', glyph: 'write' },
+  'fs.zip': { words: 'Pack files into a zip', glyph: 'write' },
+  'fs.unzip': { words: 'Unpack a zip', glyph: 'write' },
+  'fs.restore': { words: 'Put back an earlier version', glyph: 'write' },
+  'notebook.read': { words: 'Read a notebook', glyph: 'read' },
+  'notebook.edit': { words: 'Edit a notebook', glyph: 'write' },
+  'fs.watch': { words: 'Watch for changes', glyph: 'read' },
+  'fs.watch.read': { words: 'Read the changes of a watch', glyph: 'read' },
+  'fs.watch.stop': { words: 'Stop a watch', glyph: 'stop' },
+  'proc.restart': { words: 'Restart a command', glyph: 'running' },
+  'proc.ports': { words: 'List the open ports', glyph: 'list' },
+  'git.status': { words: 'Show what changed in Git', glyph: 'list' },
+  'git.diff': { words: 'Show the changes in Git', glyph: 'read' },
+  'git.log': { words: 'Show the Git history', glyph: 'list' },
+  'git.commit': { words: 'Commit with Git', glyph: 'write' },
+  'clipboard.read': { words: 'Read the clipboard', glyph: 'read' },
+  'clipboard.write': { words: 'Put text on the clipboard', glyph: 'write' },
+  'screen.capture': { words: 'Take a picture of the screen', glyph: 'read' },
 };
 
 /** Whether a tool runs a command, whose effects Galamay cannot undo. */

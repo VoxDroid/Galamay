@@ -36,6 +36,7 @@ import {
   textOf,
   until,
   untilText,
+  viewport,
   windowShown,
   openDetails,
   recordCopies,
@@ -110,6 +111,21 @@ describe('Galamay, from first start to undo', () => {
     await tab(b, 'history');
     await byTestId(b, 'no-history');
     await shots(b, '04-history-empty');
+  });
+
+  it('keeps the mark of the open place on it when the window grows', async () => {
+    const off = (): Promise<number> =>
+      b.execute(() => {
+        const mark = document.querySelector('.marker')?.getBoundingClientRect();
+        const place = document.querySelector('[data-place="status"]')?.getBoundingClientRect();
+        return mark && place ? Math.abs(mark.top - place.top) + Math.abs(mark.bottom - place.bottom) : 999;
+      });
+    await tab(b, 'status');
+    for (const height of [700, 1100, 640]) {
+      await viewport(b, { width: 1120, height });
+      await until(`the mark to fit at ${String(height)}`, async () => (await off()) < 2);
+    }
+    await viewport(b, null);
   });
 
   it('pairs with the extension using the code on screen', async () => {

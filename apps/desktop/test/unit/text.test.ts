@@ -22,6 +22,7 @@ import {
   shownPath,
   size,
   splitShortened,
+  tagWords,
   toolInfo,
   visiblePath,
   visibleProse,
@@ -311,6 +312,16 @@ describe('paths as shown on this system', () => {
     expect(nativePathsIn(`Move ${quoted}`, [odd])).toBe(`Move ${win(quoted)}`);
     setPathStyle('posix');
     expect(nativePathsIn(`Move ${from}`, [from])).toBe(`Move ${from}`);
+  });
+
+  it('tells the tag what a call would do by the names alone', () => {
+    const move = (from: string, to: string): string => tagWords(preview({ summary: `Move ${from} to ${to}`, effects: [{ op: 'move', from, to }] }));
+    expect(move('C:/a/trip/tickets.pdf', 'C:/a/trip/Bookings/tickets.pdf')).toBe('Move tickets.pdf into Bookings');
+    expect(move('C:/a/old.txt', 'C:/a/new.txt')).toBe('Move old.txt to new.txt');
+    expect(move('/tickets.pdf', '/x/tickets.pdf')).toBe('Move tickets.pdf into x');
+    const odd = `C:/a/x${esc('202E')}y`;
+    expect(tagWords(preview({ summary: `Delete ${odd}`, effects: [{ op: 'delete', path: odd }] }))).toBe(`Delete x${esc('202E')}y`);
+    expect(tagWords(preview({ summary: 'Run npm test', effects: [] }))).toBe('Run npm test');
   });
 });
 

@@ -65,7 +65,8 @@
   });
 
   // The marker beside the menu stretches to the new place and draws in after.
-  let marker = $state({ top: 0, bottom: 0, down: true });
+  // Both edges are told from the top, so a window of another height does not move them.
+  let marker = $state({ top: 0, end: 0, down: true });
   let rail = $state<HTMLElement | null>(null);
   // Another text size or spacing moves the places too.
   const placed = $derived({ at: place, text: app.look.text, spacing: app.look.spacing });
@@ -73,9 +74,9 @@
     const { at } = placed;
     void tick().then(() => {
       const b = rail?.querySelector<HTMLElement>(`[data-place="${at}"]`);
-      if (!rail || !b) return;
+      if (!b) return;
       const top = b.offsetTop;
-      marker = { top, bottom: rail.clientHeight - top - b.offsetHeight, down: top > marker.top };
+      marker = { top, end: top + b.offsetHeight, down: top > marker.top };
     });
   });
 
@@ -135,7 +136,7 @@
         class:down={marker.down}
         aria-hidden="true"
         style:top={`${String(marker.top)}px`}
-        style:bottom={`${String(marker.bottom)}px`}
+        style:bottom={`calc(100% - ${String(marker.end)}px)`}
       ></span>
       {#each PLACES as p (p.id)}
         <button
