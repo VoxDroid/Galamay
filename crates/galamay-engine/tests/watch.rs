@@ -230,11 +230,17 @@ async fn a_watch_ends_without_reads_when_the_task_ends_and_when_the_grant_goes()
     let a = watch_id(st["text"].as_str().unwrap(), "w");
     start(&mut c, &env, 1, 2, "b", false).await;
     assert_eq!(env.engine().watches().await.unwrap().len(), 2);
-    // The engine knows that the last results arrived; without that it rightly
-    // sends them again when the clock jumps.
+    // No read for the idle time: it ends on its next look. The time passes in
+    // steps in which the extension is heard from, as in life: the engine has
+    // its word that the last results arrived, and does not drop a silent link.
     c.sync().await;
-    // No read for the idle time: it ends on its next look.
-    env.advance(WATCH_IDLE_STOP + Duration::from_secs(5)).await;
+    let step = Duration::from_secs(45);
+    let mut passed = Duration::ZERO;
+    while passed < WATCH_IDLE_STOP + Duration::from_secs(5) {
+        env.advance(step).await;
+        c.sync().await;
+        passed += step;
+    }
     let until = Instant::now() + Duration::from_secs(15);
     while !env.engine().watches().await.unwrap().is_empty() {
         assert!(Instant::now() < until, "idle watches did not end");
