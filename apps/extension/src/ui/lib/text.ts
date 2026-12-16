@@ -4,6 +4,7 @@ import type { AdapterState, CallPreview, Card, CardStatus, EffectOp, Risk, TaskS
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { NEEDS_YOU_WORDS } from '../../shared/activity.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
+import { toolWords } from '../../shared/tool-words.ts';
 import type { AppSettings, ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
 
@@ -315,55 +316,69 @@ export function withdrawnText(why: Withdrawn): string {
 
 /** A tool, in words and with its glyph. Unknown tools show their name, escaped. */
 export function toolInfo(tool: string): { words: string; glyph: GlyphName; known: boolean } {
-  const known = TOOLS[tool];
-  if (known) return { ...known, known: true };
+  const glyph = TOOL_GLYPHS[tool];
+  const words = toolWords(tool);
+  if (words !== null) return { words, glyph: glyph ?? 'running', known: true };
   // Shown with proseParts(words, true): on one line, hidden characters escaped before white space is flattened.
   return { words: proseParts(tool, true).length > 0 ? tool : 'Unknown tool', glyph: 'file', known: false };
 }
 
-const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {
-  'fs.list': { words: 'List a folder', glyph: 'list' },
-  'fs.stat': { words: 'Look at a file', glyph: 'file' },
-  'fs.read': { words: 'Read a file', glyph: 'read' },
-  'fs.find': { words: 'Find files by name', glyph: 'list' },
-  'fs.search': { words: 'Search inside files', glyph: 'read' },
-  'fs.tree': { words: 'Show a folder as a tree', glyph: 'list' },
-  'fs.mkdir': { words: 'Create a folder', glyph: 'mkdir' },
-  'fs.write': { words: 'Write a file', glyph: 'write' },
-  'fs.edit': { words: 'Edit a file', glyph: 'write' },
-  'fs.replace': { words: 'Find and replace', glyph: 'write' },
-  'fs.patch': { words: 'Apply a patch', glyph: 'write' },
-  'notebook.read': { words: 'Read a notebook', glyph: 'read' },
-  'notebook.edit': { words: 'Edit a notebook', glyph: 'write' },
-  'fs.watch': { words: 'Watch for changes', glyph: 'read' },
-  'fs.watch.read': { words: 'Read the changes of a watch', glyph: 'read' },
-  'fs.watch.stop': { words: 'Stop a watch', glyph: 'deny' },
-  'fs.copy': { words: 'Copy a file', glyph: 'copy' },
-  'fs.move': { words: 'Move or rename', glyph: 'move' },
-  'fs.delete': { words: 'Delete', glyph: 'delete' },
-  'proc.run': { words: 'Run a command', glyph: 'running' },
-  'proc.read': { words: "Read a command's output", glyph: 'read' },
-  'proc.stop': { words: 'Stop a command', glyph: 'deny' },
-  'proc.list': { words: 'List the commands', glyph: 'list' },
-  'tools.list': { words: "List a server's tools", glyph: 'list' },
-  'fs.count': { words: 'Count files and lines', glyph: 'list' },
-  'fs.hash': { words: "Check a file's fingerprint", glyph: 'file' },
-  'fs.diff': { words: 'Compare two files', glyph: 'read' },
-  'fs.attach': { words: 'Attach files to the chat', glyph: 'file' },
-  'fs.zip': { words: 'Pack files into a zip', glyph: 'write' },
-  'fs.unzip': { words: 'Unpack a zip', glyph: 'write' },
-  'fs.restore': { words: 'Put back an earlier version', glyph: 'write' },
-  'proc.restart': { words: 'Restart a command', glyph: 'running' },
-  'proc.ports': { words: 'List the open ports', glyph: 'list' },
-  'git.status': { words: 'Show what changed in Git', glyph: 'list' },
-  'git.diff': { words: 'Show the changes in Git', glyph: 'read' },
-  'git.log': { words: 'Show the Git history', glyph: 'list' },
-  'git.commit': { words: 'Commit with Git', glyph: 'write' },
-  'clipboard.read': { words: 'Read the clipboard', glyph: 'read' },
-  'clipboard.write': { words: 'Put text on the clipboard', glyph: 'write' },
-  'screen.capture': { words: 'Take a picture of the screen', glyph: 'read' },
-  'web.fetch': { words: 'Read a web page', glyph: 'read' },
-  'http.request': { words: 'Send a web request', glyph: 'running' },
+const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
+  'fs.list': 'list',
+  'fs.stat': 'file',
+  'fs.read': 'read',
+  'fs.find': 'list',
+  'fs.search': 'read',
+  'fs.tree': 'list',
+  'fs.mkdir': 'mkdir',
+  'fs.write': 'write',
+  'fs.edit': 'write',
+  'fs.replace': 'write',
+  'fs.patch': 'write',
+  'notebook.read': 'read',
+  'notebook.edit': 'write',
+  'fs.watch': 'read',
+  'fs.watch.read': 'read',
+  'fs.watch.stop': 'deny',
+  'fs.copy': 'copy',
+  'fs.move': 'move',
+  'fs.delete': 'delete',
+  'proc.run': 'running',
+  'proc.read': 'read',
+  'proc.stop': 'deny',
+  'proc.list': 'list',
+  'tools.list': 'list',
+  'fs.count': 'list',
+  'fs.hash': 'file',
+  'fs.diff': 'read',
+  'fs.attach': 'file',
+  'fs.zip': 'write',
+  'fs.unzip': 'write',
+  'fs.restore': 'write',
+  'proc.restart': 'running',
+  'proc.ports': 'list',
+  'git.status': 'list',
+  'git.diff': 'read',
+  'git.log': 'list',
+  'git.commit': 'write',
+  'clipboard.read': 'read',
+  'clipboard.write': 'write',
+  'screen.capture': 'read',
+  'web.fetch': 'read',
+  'http.request': 'running',
+  'todo.write': 'write',
+  'todo.read': 'read',
+  'notes.read': 'read',
+  'notes.write': 'write',
+  'skills.list': 'list',
+  'skills.read': 'read',
+  'plan.enter': 'list',
+  'plan.submit': 'list',
+  'galamay.help': 'read',
+  'project.instructions': 'read',
+  'sys.info': 'read',
+  'sqlite.query': 'read',
+  'sqlite.schema': 'list',
 };
 
 /** What an effect does, as a short phrase that comes before its path. */

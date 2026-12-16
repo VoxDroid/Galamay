@@ -839,7 +839,7 @@ nothing in it you care about.
 13. Collapsing. After step 4, check that the first message shows the line
     "Galamay instructions" with Show in place of the block (ChatGPT and
     Grok: the message is shown whole) and that your own words are shown,
-    and that the results message shows "Galamay: 1 result, fs.list ok" with
+    and that the results message shows "Galamay: 1 result, List a folder: done" with
     Show. Press Show and Hide with the mouse and with Tab and Enter; Show
     reveals the message exactly as it was sent. Check the line in the
     site's light and dark theme, and that it is no wider than the message.

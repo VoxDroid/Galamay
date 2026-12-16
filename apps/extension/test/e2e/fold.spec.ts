@@ -159,7 +159,7 @@ ${galamayBlock(calls)}`;
     await expect(box).toHaveAttribute('data-galamay-fold', 'closed');
     await expect(box).toBeHidden();
     await expect(reply.getByText('I will read one file and write another.')).toBeVisible();
-    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toContain('Galamay request: 2 calls (fs.read, fs.write)');
+    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toContain('Galamay request: 2 calls (Read a file, Write a file)');
     const all = await chips(page);
     const index = all.findIndex((c) => c.word.startsWith('Galamay request'));
     expect(all[index]?.mark).toMatchObject({ alt: '', width: '16', height: '16' });
@@ -189,7 +189,7 @@ ${galamayBlock(calls)}`;
     const results = page.locator('.msg[data-role="user"]').nth(1).locator('.msg-text');
     await expect(results).toHaveAttribute('data-galamay-fold', 'closed');
     await expect(results).toBeHidden();
-    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'Galamay: 1 result, fs.list ok']);
+    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'Galamay: 1 result, List a folder: done']);
 
     // Show with the mouse reveals exactly what the page drew; Hide with the keyboard collapses it again.
     await clickChip(page, 1);
@@ -203,7 +203,7 @@ ${galamayBlock(calls)}`;
     // The page draws everything again after a reload: collapsed again, the words from the drawn text.
     await page.reload();
     await expect(page.locator('.msg[data-role="user"]').nth(1).locator('.msg-text')).toHaveAttribute('data-galamay-fold', 'closed');
-    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'Galamay: 1 result, fs.list ok']);
+    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'Galamay: 1 result, List a folder: done']);
   });
 
   test('one text per message: a results message is collapsed; a first message is hidden whole and the words of the user are shown after the chip', async ({ context, extensionId, engine }) => {
@@ -218,7 +218,7 @@ ${galamayBlock(calls)}`;
     await expect(msgs.nth(0)).toHaveAttribute('data-galamay-fold', 'closed');
     await expect.poll(async () => (await chips(page)).map((c) => [c.word, c.rest ?? null])).toEqual([
       ['Galamay instructions', 'List my downloads'],
-      ['Galamay: 1 result, fs.list ok', null],
+      ['Galamay: 1 result, List a folder: done', null],
     ]);
   });
 
@@ -283,7 +283,7 @@ test.describe('recorded sites (unconfirmed live)', () => {
     const bubble = page.locator('div[data-user-message-row]').last().locator('[data-bubble-text]');
     await expect(bubble).toHaveAttribute('data-galamay-fold', 'closed');
     await expect(bubble).toBeHidden();
-    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay: 1 result, fs.list ok']);
+    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay: 1 result, List a folder: done']);
     await clickChip(page, 0);
     await expect(bubble).toBeVisible();
   });

@@ -36,6 +36,7 @@ import tokens from '../generated/tokens.css?inline';
 import foldCss from './fold.css?inline';
 import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { INSTRUCTIONS_END, INSTRUCTIONS_START, RESULTS_END, RESULTS_START } from '../shared/internal.ts';
+import { toolWords } from '../shared/tool-words.ts';
 import type { ProviderSpec } from '../providers/spec.ts';
 import { markImage, type MarkUrls } from './mark.ts';
 
@@ -159,9 +160,22 @@ export function userWords(text: string): string | null {
   return rest.trim() === '' ? null : rest;
 }
 
+/** The states of a result in words, as the app's history says them. */
+const STATUS_WORDS: Readonly<Record<(typeof STATUSES)[number], string>> = {
+  ok: 'done',
+  error: 'failed',
+  denied: 'denied',
+  blocked: 'blocked',
+  skipped: 'skipped',
+  running: 'running',
+};
+
+/** A tool in words; a name nobody knows stays as it is (its characters were checked). */
+const named = (tool: string): string => toolWords(tool) ?? tool;
+
 /**
  * The chip's words for a results message, from its text with its line
- * breaks: "Galamay: 1 result, fs.read ok", or counted by status when the
+ * breaks: "Galamay: 1 result, Read a file: done", or counted by status when the
  * list is long. Without line breaks (a site that draws lines its own way and
  * nothing better known) the results cannot be told apart safely, and the
  * words are only "Galamay results".
@@ -175,10 +189,10 @@ export function resultsLabel(text: string | null): string {
   }
   if (found.length === 0) return RESULTS_LABEL;
   const head = `Galamay: ${found.length} ${found.length === 1 ? 'result' : 'results'}`;
-  const each = `${head}, ${found.map((r) => (r.tool === '-' ? r.status : `${r.tool} ${r.status}`)).join(', ')}`;
+  const each = `${head}, ${found.map((r) => (r.tool === '-' ? STATUS_WORDS[r.status] : `${named(r.tool)}: ${STATUS_WORDS[r.status]}`)).join(', ')}`;
   if (each.length <= LABEL_MAX) return each;
   const counts = STATUSES.map((s) => [s, found.filter((r) => r.status === s).length] as const).filter(([, n]) => n > 0);
-  return `${head}, ${counts.map(([s, n]) => `${n} ${s}`).join(', ')}`;
+  return `${head}, ${counts.map(([s, n]) => `${n} ${STATUS_WORDS[s]}`).join(', ')}`;
 }
 
 export const INSTRUCTIONS_LABEL = 'Galamay instructions';
@@ -232,13 +246,13 @@ export function parseRequest(code: string, language: string): string[] | null {
   return tools;
 }
 
-/** The chip's words for a request: "Galamay request: fs.list", "Galamay request: 3 calls (fs.read, fs.write, fs.move)", or only the count when that is long. */
+/** The chip's words for a request: "Galamay request: List a folder", "Galamay request: 2 calls (Read a file, Write a file)", or only the count when that is long. */
 export function requestLabel(tools: readonly string[]): string {
   if (tools.length === 1) {
-    const one = `Galamay request: ${tools[0] ?? ''}`;
+    const one = `Galamay request: ${named(tools[0] ?? '')}`;
     return one.length <= LABEL_MAX ? one : 'Galamay request: 1 call';
   }
-  const each = `Galamay request: ${tools.length} calls (${tools.join(', ')})`;
+  const each = `Galamay request: ${tools.length} calls (${tools.map(named).join(', ')})`;
   return each.length <= LABEL_MAX ? each : `Galamay request: ${tools.length} calls`;
 }
 

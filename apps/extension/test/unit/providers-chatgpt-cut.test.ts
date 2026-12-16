@@ -332,7 +332,7 @@ describe('Galamay\'s own text, drawn cut', () => {
     if (!msg) throw new Error('no message');
     // The page holds only the start: the second result is not in it.
     expect(msg.textContent).not.toContain('The user said no.');
-    expect(chip(msg)).toEqual({ word: 'Galamay: 2 results, fs.list ok, fs.read denied', rest: null, hidden: true });
+    expect(chip(msg)).toEqual({ word: 'Galamay: 2 results, List a folder: done, Read a file: denied', rest: null, hidden: true });
   });
 
   it('the start of the sent text counts from OWN_TEXT_CUT_MIN_CHARS on, and not before', async () => {

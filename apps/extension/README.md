@@ -186,10 +186,10 @@ The instruction block and the results Galamay types are long, and they stay
 in the chat as the user's messages; the AI's requests can be long too. On
 the page each is shown as one line, with the Galamay mark first and a Show
 button last: "Galamay instructions"; for results the count and the tool and
-status of each ("Galamay: 1 result, fs.read ok"; past 60 characters, a
+status of each ("Galamay: 1 result, Read a file: done"; past 60 characters, a
 count by status); for a request in a reply the tool, or the count and the
-tools ("Galamay request: fs.list", "Galamay request: 3 calls (fs.read,
-fs.write, fs.move)"; past 60 characters, the count only). Show reveals it
+tools ("Galamay request: List a folder", "Galamay request: 2 calls (Read a
+file, Write a file)"; past 60 characters, the count only). Show reveals it
 exactly as the site drew it; Hide collapses it again. "Collapse Galamay's
 text in the chat" in the side panel turns this off (on by default, kept in
 `chrome.storage.local`, applied at once to every open chat page). Where

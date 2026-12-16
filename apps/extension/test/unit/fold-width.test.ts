@@ -49,7 +49,7 @@ describe('the chip\'s words are never empty', () => {
     expect(chipWords('results', '')).toBe('Galamay results');
     expect(chipWords('instructions', '   ')).toBe('Galamay instructions');
     expect(chipWords('request', '')).toBe('Galamay request');
-    expect(chipWords('results', 'Galamay: 1 result, fs.list ok')).toBe('Galamay: 1 result, fs.list ok');
+    expect(chipWords('results', 'Galamay: 1 result, List a folder: done')).toBe('Galamay: 1 result, List a folder: done');
     expect([RESULTS_LABEL, INSTRUCTIONS_LABEL, REQUEST_LABEL]).toEqual(['Galamay results', 'Galamay instructions', 'Galamay request']);
   });
 
