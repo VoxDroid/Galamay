@@ -86,6 +86,19 @@ const PICTURES = {
         <p class="muted" style="margin-top:10px">It decides everything.</p></div>`,
     arms: [{ holds: 't', at: [500, 50], from: [706, 196] }],
   },
+  // What GitHub and other sites show for a link to the repository (repository
+  // settings, Social preview): 1280 by 640 pixels, drawn at twice the size so
+  // that it can be read in a small card.
+  'social-preview': {
+    width: 640,
+    height: 320,
+    html: `<div style="position:absolute;inset:0;background:var(--gm-bg)"></div>
+      <div style="position:absolute;left:36px;top:50px;width:340px">
+        <h1 class="display" style="font-size:77px;line-height:82px">Galamay</h1>
+        <p style="font-size:24px;line-height:33px;margin-top:20px">Your AI chat works on<br>the files you choose.<br>It asks you first.</p>
+      </div><canvas class="back"></canvas>${tag('t', 206, 'move', 'Move report.docx into Old')}<canvas class="front"></canvas>`,
+    arms: [{ holds: 't', at: [474, 72], from: [676, 246] }],
+  },
   footer: { height: 168, arms: [{ s: 0.6, from: [WIDTH + 40, 144], L: 700 }] },
 };
 
@@ -170,10 +183,11 @@ for (const [name, p] of Object.entries(PICTURES)) {
   for (const theme of p.themes ? ['light', 'dark'] : ['']) {
     const file = path.join(out, [name, theme].filter(Boolean).join('-'));
     const dpr = 2;
-    const page = await browser.newPage({ viewport: { width: WIDTH, height: p.height }, deviceScaleFactor: dpr });
+    const width = p.width ?? WIDTH;
+    const page = await browser.newPage({ viewport: { width, height: p.height }, deviceScaleFactor: dpr });
     page.on('pageerror', (e) => console.error(name, e));
-    await page.setContent(`<html data-theme="${theme || 'light'}"><style>${css}</style><body><div class="scene" style="height:${p.height}px${p.mirror ? ';transform:scaleX(-1)' : ''}">${p.html ?? '<canvas class="back"></canvas><canvas class="front"></canvas>'}</div></body></html>`);
-    await page.evaluate(stage, [arm, p.arms, WIDTH, p.height, dpr]);
+    await page.setContent(`<html data-theme="${theme || 'light'}"><style>${css}</style><body style="width:${width}px"><div class="scene" style="width:${width}px;height:${p.height}px${p.mirror ? ';transform:scaleX(-1)' : ''}">${p.html ?? '<canvas class="back"></canvas><canvas class="front"></canvas>'}</div></body></html>`);
+    await page.evaluate(stage, [arm, p.arms, width, p.height, dpr]);
     const shot = () => page.screenshot({ omitBackground: true });
     if (p.moving) {
       const tmp = mkdtempSync(path.join(tmpdir(), 'galamay-readme-'));
