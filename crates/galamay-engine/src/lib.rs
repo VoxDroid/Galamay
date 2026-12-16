@@ -51,6 +51,7 @@ mod ports;
 mod probe;
 mod procs;
 mod prompts;
+mod roles;
 mod rules;
 mod safety;
 mod secure;
@@ -116,6 +117,7 @@ pub use procs::{
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
 pub use prompts::{PROMPTS_FILE, SavedPrompt};
+pub use roles::{MAX_ROLES, ROLES_FILE, Role};
 pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
 pub use settings_log::SETTINGS_LOG_FILE;

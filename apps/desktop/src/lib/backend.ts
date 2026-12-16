@@ -42,7 +42,7 @@ import type {
   PendingApproval,
   TodoList,
   ChatInstructions,
-  SavedCommand, SavedPrompt,
+  Role, SavedCommand, SavedPrompt,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -161,6 +161,10 @@ export interface Backend {
   openSkillFolder(folder: string): Promise<void>;
   /** The user's own commands, in their order. */
   myCommands(): Promise<SavedCommand[]>;
+  /** The user's roles, in their order. */
+  roles(): Promise<Role[]>;
+  /** Replaces the roles; a chat that has one keeps it as it was given. */
+  setRoles(roles: Role[]): Promise<void>;
   /** Replaces the user's own commands. */
   setMyCommands(commands: SavedCommand[]): Promise<void>;
   /** The user's saved prompts, in their order. */
@@ -186,6 +190,8 @@ export interface Backend {
   setChatAccess(chat: string, level: AccessLevel): Promise<string | null>;
   setChatTools(chat: string, group: ToolGroup, on: boolean): Promise<string | null>;
   setPlanMode(chat: string, on: boolean): Promise<string | null>;
+  /** Gives a chat a role, or with null takes it away. */
+  setChatRole(chat: string, role: string | null): Promise<string | null>;
   /** Approves or rejects a plan; a rejection can carry a note for the AI. */
   answerPlan(chat: string, seq: number, approve: boolean, note: string | null): Promise<string | null>;
   /** Sets the size of a result for one site, or with null puts it back; returns every site's size. */
@@ -319,6 +325,9 @@ export const tauriBackend: Backend = {
   probeChat: (tab) => call('probe_chat', { tab }),
   setWorkstyleSettings: (settings) => call('set_workstyle_settings', { settings }),
   myCommands: () => call('my_commands'),
+  roles: () => call('roles'),
+  setRoles: (roles) => call('set_roles', { roles }),
+  setChatRole: (chat, role) => call('set_chat_role', { chat, role }),
   setMyCommands: (commands) => call('set_my_commands', { commands }),
   prompts: () => call('prompts'),
   setPrompts: (prompts) => call('set_prompts', { prompts }),

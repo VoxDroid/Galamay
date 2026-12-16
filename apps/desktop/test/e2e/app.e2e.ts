@@ -1907,7 +1907,31 @@ describe('Chats on several sites, the paired browser and the task list', () => {
     await byTestId(b, 'my-command-row');
     await (await byTestId(b, 'my-commands')).scrollIntoView({ block: 'center' });
     await shots(b, '43f-commands');
+    await until('the starting roles', async () => (await b.$$('[data-testid="role-row"]')).length === 3);
+    await (await byTestId(b, 'roles')).scrollIntoView({ block: 'start' });
+    await shots(b, '43g-roles');
+    await clickTestId(b, 'role-add');
+    await (await byTestId(b, 'role-name')).setValue('Tester');
+    await clickTestId(b, 'role-tools-web');
+    await (await byTestId(b, 'role-words')).setValue('Only run the tests and tell me what fails.');
+    await (await byTestId(b, 'role-form')).scrollIntoView({ block: 'center' });
+    await shots(b, '43h-roles-form');
+    await clickTestId(b, 'role-save');
+    await until('the new role', async () => (await b.$$('[data-testid="role-row"]')).length === 4);
     await tab(b, 'status');
+  });
+
+  it('gives a chat a role in one step, and takes it away', async () => {
+    const row = b.$('//*[@data-testid="chat-access-row"][contains(., "Grok")]');
+    const pick = row.$('[data-testid="chat-role"]');
+    await pick.selectByVisibleText('Writer');
+    await until('the level of the role', async () => (await row.getAttribute('data-level')) === 'read_write');
+    expect(await row.$('[data-testid="chat-tools-line"]').getText()).toBe('Tools off: Commands, Tool servers, Databases');
+    await row.scrollIntoView({ block: 'center' });
+    await shots(b, '43i-chat-role');
+    await pick.selectByVisibleText('No role');
+    await until('the level of new chats', async () => (await row.getAttribute('data-level')) === 'full');
+    expect(await row.$('[data-testid="chat-tools-line"]').getText()).toBe('Tools: all on');
   });
 
   it('switches a group of tools off in one chat only, and a call of it is refused there', async () => {

@@ -2724,7 +2724,11 @@ impl Core {
     /// while plan mode is on in the tab's chat.
     fn instructions_for_tab(&self, tab: TabId) -> String {
         let limit = self.ceiling_of_tab(tab);
-        let text = galamay_protocol::text::without_groups(&self.chat_instructions(tab), limit.off);
+        let mut text =
+            galamay_protocol::text::without_groups(&self.chat_instructions(tab), limit.off);
+        if let Some(t) = self.tabs.get(&tab) {
+            text = crate::roles::with_words(&text, &self.chats.words_of(&t.chat));
+        }
         if limit.plan {
             galamay_protocol::text::with_plan_mode_line(&text)
         } else {

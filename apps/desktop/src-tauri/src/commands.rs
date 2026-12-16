@@ -607,6 +607,28 @@ pub async fn set_workstyle_settings(
     core.set_workstyle_settings(settings).await
 }
 
+/// The user's roles, in their order.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn roles(core: Core<'_>) -> Result<Vec<galamay_engine::Role>, AppError> {
+    core.roles().await
+}
+
+/// Replaces the user's roles.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_roles(core: Core<'_>, roles: Vec<galamay_engine::Role>) -> Result<(), AppError> {
+    core.set_roles(roles).await
+}
+
+/// Gives a chat a role, or takes it away.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_chat_role(
+    core: Core<'_>,
+    chat: String,
+    role: Option<String>,
+) -> Result<Option<String>, AppError> {
+    core.set_chat_role(&chat, role.as_deref()).await
+}
+
 /// The user's own commands, in their order.
 #[tauri::command]
 pub async fn my_commands(core: Core<'_>) -> Result<Vec<galamay_engine::SavedCommand>, AppError> {

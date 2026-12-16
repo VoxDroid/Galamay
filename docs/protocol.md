@@ -1071,6 +1071,14 @@ The other tools (files, notes, the task list, notebooks, instructions, skills, h
 
 A group only takes away. A call of a tool whose group is off is `blocked` when planned, with a result that says so, and is checked again before it runs and while it waits for approval, exactly as a call above the chat's level; a tool whose group is on still follows the access level, the approval mode and the settings. The instruction block of that chat leaves the tools out and has one more line, "The user switched these tools off in this chat: commands, Git.". Only the desktop app can change it. It is kept as `off` with the levels in `chat-access.json`. While that file is damaged every group is off in every chat, until the user sets the default level again. Switching on is refused when it cannot be saved, switching off holds until Galamay closes.
 
+### Roles
+
+A role is an access level, the groups of tools that are off and up to 1,500 characters of the user's words for the AI, under one name, so a chat is set up for one kind of work in one step. The user makes roles in the desktop app (Settings, Skills; `Engine::roles()`, `Engine::set_roles()`; `roles.json`, at most 30, three to start from) and gives one to a chat on Home, under Chats (`Engine::set_chat_role(chat, name)`). Only the desktop app can do either: no call of the AI, no message of the extension and no tool of the control server.
+
+Giving a role sets the chat's level and groups as if the user had set each by hand, and everything above holds for them: the stricter of level and approval mode, and calls that wait and are not allowed any more are refused at once. Plan mode stays as it is. The chat keeps a copy, as `role` in `chat-access.json`: a later change of the role, or deleting it, changes no chat. The user can still change the level or a group by hand afterwards. Taking the role away puts the chat back at the level of new chats with every group on. A role that lets the chat do more than before is refused when it cannot be saved.
+
+The words go into the chat's instruction block, after the line "What the user wants from you in this chat:", before its last line. They are the user's instructions and widen nothing. Words that hold a marker of Galamay's instruction block are refused.
+
 ### Plan mode
 
 Plan mode is a switch of a chat. While it is on, the chat's limit is `read_only` whatever its level, the instruction block sent to that chat's tab has one more line saying so and asking for a plan first ("Plan mode is on in this chat: only tools that read run. Look at what you need, then send your plan with plan.submit and wait; do not start the work until the user approves it."), and the AI sends its plan with `plan.submit`. The desktop app shows the text of the plan with **Approve** and **Reject** (with an optional note, at most 1,000 characters).

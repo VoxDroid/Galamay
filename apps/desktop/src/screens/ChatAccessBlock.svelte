@@ -7,10 +7,29 @@
   import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, toolsLine } from '../lib/access.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import { ROLE_WORDS } from '../lib/text.ts';
+  import { onMount } from 'svelte';
 
   let { app }: { app: AppState } = $props();
 
   let error = $state<string | null>(null);
+
+  onMount(() => {
+    void app.loadRoles();
+  });
+
+  /** The roles to pick from, with the one the chat has when it was renamed or deleted since. */
+  const names = (has: string | null): string[] => {
+    const all = (app.roles ?? []).map((r) => r.name);
+    return has === null || all.includes(has) ? all : [has, ...all];
+  };
+
+  async function role(e: Event, chat: string): Promise<void> {
+    const select = e.currentTarget as HTMLSelectElement;
+    const r = await app.setChatRole(chat, select.value === '' ? null : select.value);
+    error = r.ok ? null : r.error.message;
+    select.value = app.chatAccess.find((c) => c.chat.chat === chat)?.role ?? '';
+  }
 
   async function level(e: Event, chat: string): Promise<void> {
     const select = e.currentTarget as HTMLSelectElement;
@@ -45,6 +64,19 @@
       <li class="row" data-testid="chat-access-row" data-plan={c.plan} data-level={c.access}>
         <p class="who"><ChatName chat={c.chat} /></p>
         <div class="controls">
+          {#if names(c.role ?? null).length > 0}
+            <label class="level">
+              <span class="muted sm">{ROLE_WORDS.pick}</span>
+              <span class="select"
+                ><select data-testid="chat-role" disabled={busy || id === ''} onchange={(e) => void role(e, id)}>
+                  <option value="" selected={!c.role}>{ROLE_WORDS.noRole}</option>
+                  {#each names(c.role ?? null) as n (n)}
+                    <option value={n} selected={n === c.role}>{n}</option>
+                  {/each}
+                </select></span
+              >
+            </label>
+          {/if}
           <label class="level">
             <span class="muted sm">Access</span>
             <span class="select"

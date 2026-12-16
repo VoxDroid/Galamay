@@ -72,6 +72,8 @@ pub struct Engine {
     attach_settings: std::sync::Mutex<AttachmentSettings>,
     prompts: crate::prompts::Prompts,
     my_commands: crate::mycommands::MyCommands,
+    /// The user's roles.
+    roles: crate::roles::Roles,
     safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
     rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
@@ -197,6 +199,7 @@ impl Engine {
         let attach_settings = AttachmentSettings::load(&dir);
         let (prompts, prompts_warning) =
             crate::prompts::Prompts::open(&crate::prompts::PROMPTS, &dir);
+        let (roles, roles_warning) = crate::roles::Roles::open(&crate::roles::ROLES, &dir);
         let (my_commands, commands_warning) =
             crate::mycommands::MyCommands::open(&crate::mycommands::COMMANDS, &dir);
         let safety_settings = SafetySettings::load(&dir);
@@ -367,6 +370,7 @@ impl Engine {
             .chain(rules_warning)
             .chain(prompts_warning)
             .chain(commands_warning)
+            .chain(roles_warning)
             .chain(mcp_warning)
             .chain(control_warning)
             .collect();
@@ -393,6 +397,7 @@ impl Engine {
             attach_settings: std::sync::Mutex::new(attach_settings),
             prompts,
             my_commands,
+            roles,
             safety_settings,
             rules,
             control_settings: control_settings_shared,
@@ -844,6 +849,47 @@ impl Engine {
             .await
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// The user's roles (section 7, "Roles"), in their order.
+    pub fn roles(&self) -> Vec<crate::Role> {
+        self.roles.list()
+    }
+
+    /// Replaces the roles. A chat that has one keeps it as it was given.
+    pub async fn set_roles(&self, list: Vec<crate::Role>) -> Result<(), EngineError> {
+        let p = self.roles.clone();
+        blocking(move || p.set(list))
+            .await?
+            .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))
+    }
+
+    /// Gives a chat the role named `role`, or with `None` takes its role
+    /// away. The user's choice, made in the desktop app: no call of the AI
+    /// and no message of the extension or the control server can. Calls
+    /// waiting for approval that it does not allow are refused at once.
+    pub async fn set_chat_role(
+        &self,
+        chat: &str,
+        role: Option<&str>,
+    ) -> Result<Option<String>, EngineError> {
+        let role = match role {
+            None => None,
+            Some(name) => Some(
+                self.roles
+                    .list()
+                    .into_iter()
+                    .find(|r| r.name == name)
+                    .ok_or_else(|| EngineError::Refused(format!("No role is named {name}.")))?,
+            ),
+        };
+        let label = self.label_of_chat(chat).await?;
+        let note = self
+            .chats
+            .set_role(chat, label, role.as_ref())
+            .map_err(EngineError::Refused)?;
+        self.access_changed(Some(chat.to_owned())).await?;
+        Ok(note)
     }
 
     /// The user's own commands (section 6, "Your own commands"), in their

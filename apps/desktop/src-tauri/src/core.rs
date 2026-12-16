@@ -1366,6 +1366,26 @@ impl AppCore {
             .await?)
     }
 
+    /// The user's roles, in their order.
+    pub async fn roles(&self) -> Result<Vec<galamay_engine::Role>, AppError> {
+        Ok(self.engine().await?.roles())
+    }
+
+    /// Replaces the user's roles; the engine checks them.
+    pub async fn set_roles(&self, roles: Vec<galamay_engine::Role>) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_roles(roles).await?)
+    }
+
+    /// Gives a chat the role of that name, or with `None` takes it away.
+    pub async fn set_chat_role(
+        &self,
+        chat: &str,
+        role: Option<&str>,
+    ) -> Result<Option<String>, AppError> {
+        let chat = validate::chat_id(chat)?;
+        Ok(self.engine().await?.set_chat_role(chat, role).await?)
+    }
+
     /// The user's own commands, in their order.
     pub async fn my_commands(&self) -> Result<Vec<galamay_engine::SavedCommand>, AppError> {
         Ok(self.engine().await?.my_commands())

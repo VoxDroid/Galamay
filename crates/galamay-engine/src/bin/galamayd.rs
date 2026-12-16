@@ -123,6 +123,15 @@ enum Cmd {
     ReconnectMcpServer {
         name: String,
     },
+    Roles,
+    SetRoles {
+        roles: Vec<galamay_engine::Role>,
+    },
+    SetChatRole {
+        chat: String,
+        #[serde(default)]
+        role: Option<String>,
+    },
     MyCommands,
     SetMyCommands {
         commands: Vec<galamay_engine::SavedCommand>,
@@ -455,6 +464,12 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
             .set_attachment_settings(settings)
             .await
             .map(|s| to_json(&s)),
+        Cmd::Roles => Ok(to_json(&engine.roles())),
+        Cmd::SetRoles { roles } => engine.set_roles(roles).await.map(|()| Value::Null),
+        Cmd::SetChatRole { chat, role } => engine
+            .set_chat_role(&chat, role.as_deref())
+            .await
+            .map(|n| to_json(&n)),
         Cmd::MyCommands => Ok(to_json(&engine.my_commands())),
         Cmd::SetMyCommands { commands } => engine
             .set_my_commands(commands)

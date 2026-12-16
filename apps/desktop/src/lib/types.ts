@@ -107,6 +107,16 @@ export interface SavedPrompt {
   text: string;
 }
 
+/** A role the user can give a chat (galamay-engine Role). */
+export interface Role {
+  name: string;
+  /** What the AI is told in a chat with this role. */
+  words: string;
+  access: AccessLevel;
+  /** The groups of tools that are off. */
+  off: ToolGroup[];
+}
+
 /** One of the user's own commands (galamay-engine SavedCommand). */
 export interface SavedCommand {
   name: string;
@@ -583,6 +593,8 @@ export interface ChatAccess {
   plan: boolean;
   /** The groups of tools that are off in this chat. */
   off?: ToolGroup[];
+  /** The name of the role the user gave this chat. */
+  role?: string | null;
   /** A chat tab shows this chat now. */
   open: boolean;
 }

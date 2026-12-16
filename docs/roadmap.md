@@ -152,7 +152,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Editable instructions and a prompt library, with prompts put in from the side panel | done |
 | Slash shortcuts: `/name` at the start of a message sends a saved prompt (on a mock chat; a site's own menu for `/` is not tried yet) | done |
 | Hand a long chat off to a new one, and go on there: the prompts `handoff` and `resume`, over a folder's notes | done |
-| Modes or personas | later |
+| Roles: an access level, the tools that are off and a few words for the AI under one name, given to a chat in one step | done |
 | Hooks: the user's own script before or after a tool | later |
 | Git worktree per task | later |
 | A second chat given part of the work | later |

@@ -54,7 +54,7 @@ import type {
   StatusView,
   TodoList,
   ChatInstructions,
-  SavedCommand, SavedPrompt,
+  Role, SavedCommand, SavedPrompt,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -127,6 +127,9 @@ export class AppState {
   /** The user's own commands; null until the Skills screen first loads them. */
   myCommands = $state<SavedCommand[] | null>(null);
   myCommandsError = $state<string | null>(null);
+  /** The user's roles; null until a screen first loads them. */
+  roles = $state<Role[] | null>(null);
+  rolesError = $state<string | null>(null);
   /** The user's saved prompts; null until the Skills screen first loads them. */
   prompts = $state<SavedPrompt[] | null>(null);
   promptsError = $state<string | null>(null);
@@ -1279,6 +1282,23 @@ export class AppState {
     });
   }
 
+  /** Reads the roles again. Left unknown when that fails, as with the prompts. */
+  async loadRoles(): Promise<void> {
+    try {
+      this.roles = await this.backend.roles();
+      this.rolesError = null;
+    } catch (e) {
+      this.rolesError = AppFailure.from(e).message;
+    }
+  }
+
+  setRoles(list: Role[]): Promise<Result> {
+    return this.guarded('roles', async () => {
+      await this.backend.setRoles(list);
+      this.roles = list;
+    });
+  }
+
   /** Reads the saved prompts again. Left unknown when that fails, so a save never replaces prompts not shown. */
   async loadPrompts(): Promise<void> {
     try {
@@ -1363,6 +1383,13 @@ export class AppState {
   setChatTools(chat: string, group: ToolGroup, on: boolean): Promise<Result> {
     return this.guarded(`access:${chat}`, async () => {
       await this.afterAccessChange(await this.backend.setChatTools(chat, group, on));
+    });
+  }
+
+  /** Gives a chat a role, or with null takes it away. */
+  setChatRole(chat: string, role: string | null): Promise<Result> {
+    return this.guarded(`access:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.setChatRole(chat, role));
     });
   }
 
