@@ -28,7 +28,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg0QUQ4NDY3OUExNzM1MjQKUldRa05SZWFaNFN0aEJmcDRyQjEyeW0rTWxYNnVCWXBBeHdMNXdOYXZ4WHpKWFFOZE9jVWZYYjUK",
       "endpoints": ["https://github.com/VoxDroid/Galamay/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
       "windows": { "installMode": "passive" }
