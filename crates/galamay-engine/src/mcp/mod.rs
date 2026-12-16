@@ -137,6 +137,8 @@ pub(crate) struct CallWatch<'a> {
     /// Called with the time limit in seconds when the call is sent, then
     /// with progress at most once a second.
     pub report: &'a dyn Fn(Option<u64>, Option<galamay_protocol::wire::CardProgress>),
+    /// Whether values that look like secrets are masked.
+    pub mask_secrets: bool,
 }
 
 /// Progress tokens of calls, unique for the engine's run.
@@ -522,8 +524,10 @@ fn as_tool_result(method: Method, r: &Value) -> Value {
 }
 
 /// A tool result as text and files (section 6, "Connected servers"). The
-/// text starts at character `offset`.
-fn result_output(server: &str, tool: &str, r: &Value, offset: usize) -> CallOutput {
+/// text starts at character `offset`. With `mask`, secrets are masked in the
+/// whole text before a part of it is taken: a part may start behind the word
+/// that shows its first value to be one.
+fn result_output(server: &str, tool: &str, r: &Value, offset: usize, mask: bool) -> CallOutput {
     let mut text = String::new();
     let mut files = Vec::new();
     let stem = format!("{server}-{tool}").replace(['/', '.'], "-");
@@ -587,6 +591,10 @@ fn result_output(server: &str, tool: &str, r: &Value, offset: usize) -> CallOutp
     }
     let ok = r.get("isError").and_then(Value::as_bool) != Some(true);
     let mut text = text.trim_end().to_string();
+    let mut masked = 0;
+    if mask {
+        (text, masked) = crate::mask::mask(&text);
+    }
     let total = text.chars().count();
     if offset > 0 {
         if offset >= total {
@@ -608,6 +616,9 @@ fn result_output(server: &str, tool: &str, r: &Value, offset: usize) -> CallOutp
         text.push_str(&format!(
             "\n[Cut: the server returned {total} characters; only the first {RESULT_CHARS} are shown.]"
         ));
+    }
+    if masked > 0 {
+        text.push_str(&format!("\n{}", crate::mask::notice(masked, false)));
     }
     if text.is_empty() && files.is_empty() {
         text = if ok {
@@ -1020,7 +1031,9 @@ impl Mcp {
             match done.recv_timeout(Duration::from_millis(100)) {
                 Ok(Ok(Ok(result))) => {
                     let result = as_tool_result(method, &result);
-                    return result_output(server, tool, &result, offset);
+                    // A tool's result is masked with the rest of the message.
+                    let mask = watch.mask_secrets && method != Method::Tool;
+                    return result_output(server, tool, &result, offset, mask);
                 }
                 Ok(Ok(Err(e))) => {
                     return CallOutput::failed(format!("The call failed: {e}."));
@@ -1178,21 +1191,28 @@ mod tests {
             {"type": "resource_link", "uri": "file:///x", "name": "x"},
             {"type": "image", "data": "!!!", "mimeType": "image/png"}
         ]});
-        let out = result_output("files", "shot", &r, 0);
+        let out = result_output("files", "shot", &r, 0, false);
         assert!(out.ok);
         assert!(out.text.starts_with("hello\nLink: x file:///x"));
         assert!(out.text.contains("could not decode"));
         assert_eq!(out.files.len(), 1);
         assert_eq!(out.files[0].mime, "image/png");
-        let err = result_output("files", "shot", &json!({"isError": true, "content": []}), 0);
+        let err = result_output(
+            "files",
+            "shot",
+            &json!({"isError": true, "content": []}),
+            0,
+            false,
+        );
         assert!(!err.ok);
-        let structured = result_output("f", "t", &json!({"structuredContent": {"n": 1}}), 0);
+        let structured = result_output("f", "t", &json!({"structuredContent": {"n": 1}}), 0, false);
         assert!(structured.text.contains("\"n\": 1"));
         let long = result_output(
             "f",
             "t",
             &json!({"content": [{"type": "text", "text": "x".repeat(RESULT_CHARS + 5)}]}),
             0,
+            false,
         );
         assert!(long.text.contains("[Cut:"));
     }
@@ -1244,8 +1264,9 @@ mod tests {
         );
         assert!(request_for("resources.read", Method::ReadResource, &json!({})).is_err());
 
-        let out =
-            |method, r: Value| result_output("files", "x", &as_tool_result(method, &r), 0).text;
+        let out = |method, r: Value| {
+            result_output("files", "x", &as_tool_result(method, &r), 0, false).text
+        };
         assert_eq!(
             out(
                 Method::ListResources,
@@ -1282,13 +1303,25 @@ mod tests {
 
         // A long resource is read on from an offset.
         let long = json!({"content": [{"type": "text", "text": "é".repeat(RESULT_CHARS + 5)}]});
-        let rest = result_output("f", "t", &long, RESULT_CHARS);
+        let rest = result_output("f", "t", &long, RESULT_CHARS, false);
         assert!(
             rest.ok
                 && rest
                     .text
                     .starts_with("ééééé\n[Characters 8000 to 8005 of 8005")
         );
-        assert!(!result_output("f", "t", &long, 9_000).ok);
+        assert!(!result_output("f", "t", &long, 9_000, false).ok);
+
+        // A part that starts behind the name of a secret does not show it.
+        let secret = "API_KEY=abcdEFGH1234ijklMNOP5678\n";
+        let env =
+            json!({"content": [{"type": "text", "text": format!("{secret}{}", "x".repeat(50))}]});
+        let part = result_output("f", "t", &env, 8, true);
+        assert!(part.ok && !part.text.contains("EFGH1234"), "{}", part.text);
+        assert!(
+            part.text.contains("Galamay masked 1 value"),
+            "{}",
+            part.text
+        );
     }
 }

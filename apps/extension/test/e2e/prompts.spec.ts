@@ -28,6 +28,22 @@ test('a prompt takes the place of its name, with the instructions in front', asy
   expect((await engine.waitFor('user_message', () => true, 10_000, before)).text).toBe('/unknown thing');
 });
 
+test('a name the page wrote into the message box itself is not taken for the user calling a prompt', async ({ context, extensionId, engine }) => {
+  engine.prompts = PROMPTS;
+  await pair(context, extensionId, engine);
+  const { page } = await openChat(context, engine);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const box = document.querySelector<HTMLTextAreaElement>('#composer');
+    if (!box) throw new Error('no message box');
+    box.value = '/review';
+    box.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  });
+  await page.locator('#send').click();
+  const said = await engine.waitFor('user_message');
+  expect(said.text).toBe('/review');
+});
+
 test('the side panel puts a prompt into the message box around what is typed there, and sends nothing', async ({ context, extensionId, engine }) => {
   engine.prompts = PROMPTS;
   await pair(context, extensionId, engine);

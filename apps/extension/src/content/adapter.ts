@@ -2299,7 +2299,14 @@ export class ChatAdapter {
 
   private readonly onNavigate = (): void => this.evaluate();
 
+  /**
+   * Whether the user pressed a key in the message box since the last send. Without it a page could
+   * put `/name` there itself and take any click of the user's for a press on send.
+   */
+  private keyed = false;
+
   private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (this.on && !this.keyed && this.trusted(e) && e.target instanceof this.win.Node && this.one(this.spec.composer.selector)?.contains(e.target) === true) this.keyed = true;
     if (!this.on || !this.trusted(e) || e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing) return;
     // Where plain Enter is a new line, only Ctrl+Enter (Cmd+Enter) sends.
     if (this.spec.sendKey === 'mod-enter' && !e.ctrlKey && !e.metaKey) return;
@@ -2342,7 +2349,7 @@ export class ChatAdapter {
    */
   private planUserSend(typed: string, via: Intent['via']): { intent: Intent; composed: string | null } {
     // A saved prompt called by its name; only in what the user typed, never in what the app says for an agent.
-    const userText = via === 'enter' ? expandPrompt(typed, this.prompts) : typed;
+    const userText = via === 'enter' && this.keyed ? expandPrompt(typed, this.prompts) : typed;
     const changed = userText === typed ? null : userText;
     const now = Date.now();
     this.pruneIntents(now);
@@ -2376,6 +2383,7 @@ export class ChatAdapter {
     // Galamay's own text waiting in the composer: the page sends it as it is, and it is that send.
     if (this.ownText(userText) !== null) return;
     const { intent, composed } = this.planUserSend(userText, 'enter');
+    this.keyed = false;
     if (composed === null) return;
     e.preventDefault();
     e.stopImmediatePropagation();

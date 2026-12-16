@@ -688,7 +688,7 @@ const says = new Map<string, { engineId: string; gen: number; tab: number }>();
  * status of Galamay typing: the page reports the message as the user's.
  * Answered with `delivery`.
  */
-function onSay(engineId: string, tab: number, text: string): void {
+function onSay(engineId: string, tab: number, text: string, chat?: string): void {
   const gen = link.sessionGeneration;
   const t = state.tabs[String(tab)];
   if (t === undefined) return reply(engineId, false, 'unknown_tab');
@@ -696,6 +696,11 @@ function onSay(engineId: string, tab: number, text: string): void {
   pacer.run(t.provider, () => {
     // A new session meanwhile: the app that asked is gone.
     if (link.sessionGeneration !== gen) return false;
+    // The tab went on to another conversation: the message is not for that one.
+    if (chat !== undefined && state.tabs[String(tab)]?.chat !== chat) {
+      reply(engineId, false, 'chat_changed');
+      return false;
+    }
     const rid = crypto.randomUUID();
     says.set(rid, { engineId, gen, tab });
     if (toTab(tab, { k: 'say', rid, text })) return true;
@@ -788,7 +793,7 @@ function onEngine(m: EngineMessage): void {
       onProbe(m.id, m.tab, m.trace === true);
       return;
     case 'say':
-      onSay(m.id, m.tab, m.text);
+      onSay(m.id, m.tab, m.text, m.chat);
       return;
     case 'set_page_mode':
       onSetPageMode(m.id, m.tab, m.mode, m.any_chat === true);

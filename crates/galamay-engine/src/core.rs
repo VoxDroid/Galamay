@@ -4376,7 +4376,11 @@ impl Core {
         };
         let chars = text.chars().count();
         let sent = self.now();
-        match self.send(EngineMessage::Say { tab, text }) {
+        match self.send(EngineMessage::Say {
+            tab,
+            text,
+            chat: chat.map(str::to_owned),
+        }) {
             Some(id) => {
                 self.shared.note(
                     "control",
@@ -5615,6 +5619,7 @@ fn run_server_call(
         task_stop: stop,
         call_stop,
         report: &report,
+        mask_secrets: ctx.mask_secrets,
     };
     let out = if galamay_node::web::is_web_tool(&req.tool) {
         // The call runs from the request itself: the journal and the

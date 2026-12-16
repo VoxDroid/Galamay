@@ -2476,6 +2476,10 @@ pub enum EngineMessage {
         tab: TabId,
         /// The text, 1 to [`MAX_SAY_CHARS`] characters.
         text: String,
+        /// The conversation the tab must still show, as `chat_ready` named
+        /// it; left out for any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<String>,
     },
     /// Asks the extension to press the mode switch of a site's page (Gemini:
     /// Chat or Task), and nothing else on the page. Sent only when a control

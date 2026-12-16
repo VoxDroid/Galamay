@@ -742,6 +742,8 @@ export const SAY_CHARS = 8000;
 export interface SayMsg extends Base<'say'> {
   tab: number;
   text: string;
+  /** The conversation the tab must still show, as `chat_ready` named it; absent for any. */
+  chat?: string;
 }
 /** Asks the page of `tab` to press the site's mode switch; answered with `page_mode_result`. Without `any_chat`, only an empty new chat is switched. */
 export interface SetPageModeMsg extends Base<'set_page_mode'> {

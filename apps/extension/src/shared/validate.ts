@@ -661,7 +661,7 @@ function buildEngine(o: Obj): EngineMessage {
     case 'probe':
       return { ...base, type, tab: tab(o, p), ...(has(o, 'trace') ? { trace: bool(o, 'trace', p) } : {}) };
     case 'say':
-      return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, SAY_CHARS) };
+      return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, SAY_CHARS), ...(has(o, 'chat') ? { chat: str(o, 'chat', p, 1, 64) } : {}) };
     case 'set_page_mode':
       return {
         ...base,

@@ -69,14 +69,15 @@ pub(crate) struct Client {
     outbox: mpsc::UnboundedSender<Value>,
     /// The task that reads the event stream of the older HTTP transport; it
     /// ends with the connection.
-    stream: Option<tokio::task::AbortHandle>,
+    stream: Option<Reader>,
 }
 
-impl Drop for Client {
+/// The task that reads an event stream; it ends when this is dropped.
+struct Reader(tokio::task::AbortHandle);
+
+impl Drop for Reader {
     fn drop(&mut self) {
-        if let Some(s) = &self.stream {
-            s.abort();
-        }
+        self.0.abort();
     }
 }
 
@@ -597,6 +598,9 @@ async fn read_stderr(stderr: tokio::process::ChildStderr, tail: Arc<Mutex<VecDeq
     }
 }
 
+/// How long an event stream may take to name the address for messages.
+const ENDPOINT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Opens the event stream of the older HTTP transport and waits for the
 /// address it names for messages. The task returned reads the stream until
 /// it ends, which ends the connection.
@@ -605,7 +609,7 @@ async fn open_stream(
     waiting: Waiting,
     outbox: mpsc::UnboundedSender<Value>,
     notes: &mpsc::UnboundedSender<Note>,
-) -> Result<tokio::task::AbortHandle, String> {
+) -> Result<Reader, String> {
     let mut b = hyper::Request::get(http.url.clone())
         .header(hyper::header::ACCEPT, "text/event-stream")
         .header(hyper::header::CACHE_CONTROL, "no-store");
@@ -669,11 +673,11 @@ async fn open_stream(
         }
         let _ = notes.send(Note::Closed(why));
     });
-    let abort = task.abort_handle();
-    if ready_rx.await.is_err() {
-        return Err("the event stream named no address for messages".into());
+    let reader = Reader(task.abort_handle());
+    match tokio::time::timeout(ENDPOINT_WAIT, ready_rx).await {
+        Ok(Ok(())) => Ok(reader),
+        _ => Err("the event stream named no address for messages".into()),
     }
-    Ok(abort)
 }
 
 /// The address for messages an event stream at `base` named. It must be on
@@ -684,10 +688,15 @@ fn message_address(base: &hyper::Uri, named: &str) -> Result<hyper::Uri, String>
         base.scheme_str().unwrap_or("https"),
         base.authority().map_or("", |a| a.as_str())
     );
-    let full = if named.contains("://") {
+    let path_end = named.find(['/', '?', '#']).unwrap_or(named.len());
+    // A scheme comes before any slash: `://` in a query is text.
+    let absolute = named[..path_end].ends_with(':') && named[path_end..].starts_with("//");
+    let full = if absolute {
         named.to_owned()
     } else if named.starts_with('/') {
         format!("{origin}{named}")
+    } else if named.starts_with('?') {
+        format!("{origin}{}{named}", base.path())
     } else {
         let dir = base.path().rsplit_once('/').map_or("", |(d, _)| d);
         format!("{origin}{dir}/{named}")
@@ -1248,6 +1257,11 @@ mod tests {
         let ok = |n: &str| message_address(&base, n).map(|u| u.to_string());
         assert_eq!(ok("/m?x=1").unwrap(), "https://example.com/m?x=1");
         assert_eq!(ok("m").unwrap(), "https://example.com/a/m");
+        assert_eq!(ok("?s=1").unwrap(), "https://example.com/a/sse?s=1");
+        assert_eq!(
+            ok("/m?to=https://evil.com/").unwrap(),
+            "https://example.com/m?to=https://evil.com/"
+        );
         assert_eq!(
             ok("https://example.com/m").unwrap(),
             "https://example.com/m"

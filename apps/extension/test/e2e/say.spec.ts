@@ -36,6 +36,17 @@ test.describe('say', () => {
     expect((await sent(page)).filter((t) => t.startsWith('[galamay'))).toEqual([]);
   });
 
+  test('for a chat the tab shows no more: chat_changed, nothing typed', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page, tab } = await openChat(context, engine);
+    const id = engine.send({ type: 'say', tab, text: 'for another chat', chat: 'another-chat' });
+    expect(await engine.waitFor('delivery', (m) => m.re === id, 20_000)).toMatchObject({ ok: false, error: 'chat_changed' });
+    expect(await sent(page)).toEqual([]);
+    const chat = engine.all('chat_ready').at(-1)?.chat;
+    const own = engine.send({ type: 'say', tab, text: 'for this one', chat });
+    expect(await engine.waitFor('delivery', (m) => m.re === own, 20_000)).toMatchObject({ ok: true });
+  });
+
   test('a text with the [galamay marker is the user\'s message too', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
     const { tab } = await openChat(context, engine);

@@ -79,6 +79,9 @@ impl SavedCommand {
                 Some(_) => return Err(format!("\"{w}\" must be text")),
                 None => return Err(format!("\"{w}\" is missing")),
             };
+            if v.is_empty() {
+                return Err(format!("\"{w}\" is empty"));
+            }
             if v.chars().count() > MAX_VALUE {
                 return Err(format!("\"{w}\" is longer than {MAX_VALUE} characters"));
             }
@@ -92,7 +95,7 @@ impl SavedCommand {
         let mut args = Vec::with_capacity(self.args.len());
         for a in &self.args {
             let mut text = String::new();
-            for (i, part) in parts(a).into_iter().enumerate() {
+            for part in parts(a) {
                 match part {
                     Part::Text(t) => text.push_str(t),
                     Part::Value(name) => {
@@ -101,15 +104,15 @@ impl SavedCommand {
                             .find(|(n, _)| *n == name)
                             .map(|(_, v)| v.as_str())
                             .unwrap_or_default();
-                        // The user left a place for a value there, not for an option.
-                        if i == 0 && v.starts_with('-') {
-                            return Err(format!(
-                                "\"{name}\" may not start with -, as the program would take it for an option"
-                            ));
-                        }
                         text.push_str(v);
                     }
                 }
+            }
+            // The user left a place for a value there, not for an option.
+            if text.starts_with('-') && !a.starts_with('-') {
+                return Err(format!(
+                    "the argument {a} may not start with -, as the program would take it for an option"
+                ));
             }
             args.push(Value::String(text));
         }
@@ -345,6 +348,7 @@ mod tests {
                 json!({"name": "--config=evil"}),
                 "may not start with -",
             ),
+            ("my.test", json!({"name": ""}), "is empty"),
             ("my.test", json!({"name": "a\nb"}), "line break"),
             (
                 "my.test",

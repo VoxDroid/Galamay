@@ -218,6 +218,7 @@ async fn the_user_tells_the_ai_about_a_process_in_its_own_chat_only() {
         told.unwrap();
         assert_eq!(say["tab"], 1);
         assert_eq!(say["text"], want);
+        assert_eq!(say["chat"], c.chat(1));
     }
 
     // Nothing is sent for a process that is not there, a message that cannot be typed, or a long one.

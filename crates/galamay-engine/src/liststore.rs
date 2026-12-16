@@ -3,6 +3,7 @@
 //! user's own commands.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
@@ -30,6 +31,10 @@ pub(crate) struct ListStore<T: 'static> {
     kind: &'static Kind<T>,
     dir: Option<PathBuf>,
     list: Arc<Mutex<Vec<T>>>,
+    /// The file could not be read at the start, so what it holds is not in
+    /// `list`: it is put aside before anything is written, even when it can
+    /// be read again by then.
+    unread: Arc<AtomicBool>,
 }
 
 impl<T> Clone for ListStore<T> {
@@ -38,6 +43,7 @@ impl<T> Clone for ListStore<T> {
             kind: self.kind,
             dir: self.dir.clone(),
             list: self.list.clone(),
+            unread: self.unread.clone(),
         }
     }
 }
@@ -49,6 +55,7 @@ impl<T: Clone + Serialize + DeserializeOwned> ListStore<T> {
             kind,
             dir: None,
             list: Arc::new(Mutex::new(Vec::new())),
+            unread: Arc::default(),
         }
     }
 
@@ -71,6 +78,7 @@ impl<T: Clone + Serialize + DeserializeOwned> ListStore<T> {
                 kind,
                 dir: Some(dir.to_path_buf()),
                 list: Arc::new(Mutex::new(list)),
+                unread: Arc::new(AtomicBool::new(warning.is_some())),
             },
             warning,
         )
@@ -91,9 +99,10 @@ impl<T: Clone + Serialize + DeserializeOwned> ListStore<T> {
         if let Some(dir) = &self.dir {
             let what = self.kind.what;
             let file = dir.join(self.kind.file);
-            if read(self.kind, &file).is_err() {
+            let unread = self.unread.load(Ordering::Relaxed) && file.exists();
+            if unread || read(self.kind, &file).is_err() {
                 // Kept for the user; a failure here must not lose it.
-                std::fs::rename(&file, dir.join(self.kind.damaged)).map_err(|e| {
+                std::fs::rename(&file, free_name(dir, self.kind.damaged)).map_err(|e| {
                     format!("the damaged file of your {what} could not be put aside ({e})")
                 })?;
             }
@@ -103,9 +112,24 @@ impl<T: Clone + Serialize + DeserializeOwned> ListStore<T> {
                 .and_then(|()| std::fs::rename(&tmp, &file))
                 .map_err(|e| format!("your {what} could not be saved ({e})"))?;
         }
+        self.unread.store(false, Ordering::Relaxed);
         *list = new;
         Ok(())
     }
+}
+
+/// `name` in `dir`, or the first of `name-2`, `name-3`, ... that is free, so
+/// a file put aside earlier stays.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, "json"));
+    (2..)
+        .map(|n| dir.join(format!("{stem}-{n}.{ending}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
 }
 
 /// The list in `file`; `None` when there is no file.
@@ -120,4 +144,40 @@ fn read<T: DeserializeOwned>(kind: &Kind<T>, file: &Path) -> Result<Option<Vec<T
     let list: Vec<T> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     (kind.check)(&list)?;
     Ok(Some(list))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    static NUMBERS: Kind<u8> = Kind {
+        what: "numbers",
+        file: "n.json",
+        damaged: "n.damaged.json",
+        check: |_| Ok(()),
+        starters: Vec::new,
+    };
+
+    #[test]
+    fn a_file_that_could_not_be_read_is_put_aside_even_when_it_can_be_read_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("n.json");
+        let text = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        std::fs::write(&file, "damaged").unwrap();
+        let (store, warning) = ListStore::open(&NUMBERS, dir.path());
+        assert!(warning.is_some());
+        // What made it unreadable has passed.
+        std::fs::write(&file, "[1,2]").unwrap();
+        store.set(vec![3]).unwrap();
+        assert_eq!(text("n.damaged.json"), "[1,2]");
+        store.set(vec![4]).unwrap();
+        assert_eq!(text("n.damaged.json"), "[1,2]");
+        // A second damaged file does not take the place of the first.
+        std::fs::write(&file, "again").unwrap();
+        store.set(vec![5]).unwrap();
+        assert_eq!(text("n.damaged.json"), "[1,2]");
+        assert_eq!(text("n.damaged-2.json"), "again");
+        assert_eq!(ListStore::open(&NUMBERS, dir.path()).0.list(), [5]);
+    }
 }
