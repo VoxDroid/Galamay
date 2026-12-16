@@ -231,13 +231,13 @@ test('stop during a batch: no further call starts, and nothing is typed into the
       .map((c: { id: string }) => c.id),
   );
   expect(started.size, `calls started after stop: ${[...started].join(', ')}`).toBe(0);
-  const copies = (await readdir(dir)).filter((n) => n.startsWith('copy '));
+  // The journal answers after that call has ended, so it is read first.
   const done = (await journal(g, task)).filter((e) => e.status === 'done').length;
+  const copies = (await readdir(dir)).filter((n) => n.startsWith('copy '));
   expect(copies.length).toBe(done);
   expect(done).toBeLessThan(40);
-  const cards = g.engine.cards(task);
-  const notRun = [...cards.values()].filter((c) => c.status === 'failed');
-  expect(notRun.length).toBe(40 - done);
+  const notRun = (): number => [...g.engine.cards(task).values()].filter((c) => c.status === 'failed').length;
+  await expect.poll(notRun, { timeout: 15_000 }).toBe(40 - done);
   expect(await mock.results(page)).toHaveLength(0);
   // Undo takes back the copies that were made.
   const undo = await g.engine.cmd('undo', { task });

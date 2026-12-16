@@ -83,7 +83,8 @@ test('a decision counts only with the preview it was offered with: wrong, swappe
 
 // ---- a batch whose approval arrives in parts --------------------------------
 
-const EMOJI = (n: number, seed: number): string => Array.from({ length: n }, (_, i) => String.fromCodePoint(0x1f600 + ((seed * 7 + i) % 64))).join('');
+/** A name of `n` characters; half as many where a name may have 255 bytes only. */
+const EMOJI = (n: number, seed: number): string => Array.from({ length: process.platform === 'win32' ? n : Math.floor(n / 2) }, (_, i) => String.fromCodePoint(0x1f600 + ((seed * 7 + i) % 64))).join('');
 
 /**
  * 50 folders to delete, each deep below three long folder names and holding
@@ -94,7 +95,8 @@ const EMOJI = (n: number, seed: number): string => Array.from({ length: n }, (_,
  */
 async function bigBatch(g: Harness): Promise<{ page: Page; tab: number; panel: Page; task: string; root: string; targets: string[]; before: Map<string, Json> }> {
   const root = await g.folder('big');
-  const base = path.join(root, EMOJI(127, 1), EMOJI(127, 2), EMOJI(127, 3));
+  // As many characters in all, whatever one name may have.
+  const base = path.join(root, ...Array.from({ length: process.platform === 'win32' ? 3 : 7 }, (_, i) => EMOJI(127, i + 1)));
   const targets: string[] = [];
   for (let i = 0; i < 50; i++) {
     const f = path.join(base, `${String(i).padStart(2, '0')}${EMOJI(120, i)}`);
@@ -562,7 +564,8 @@ test('a file whose path really contains the text \\u{202E} is never shown like a
   await g.grant(dir);
   const before = await snapshot(dir);
   const d = fwd(dir);
-  const backslashed = `${dir}\\x\\u{202E}fdp.txt`;
+  const windows = process.platform === 'win32';
+  const backslashed = [dir, 'x', 'u{202E}fdp.txt'].join(windows ? '\\' : '/');
   const { page, tab } = await g.openChat();
   const panel = await g.panel(tab);
   await mock.enqueue(
@@ -600,18 +603,21 @@ test('a file whose path really contains the text \\u{202E} is never shown like a
   expect(shown).toHaveLength(2);
   test.info().annotations.push({ type: 'paths shown in the side panel', description: JSON.stringify(shown) });
   for (const s of shown) expect(s).not.toContain('\u202E');
-  // The panel shows Windows paths with backslashes; the separator before
+  // The panel shows Windows paths with backslashes (others with '/', which
+  // starts no escape); the separator before
   // `u{202E}fdp.txt` is then shown as the escape \u{5C}, so the folder `x` and
   // that file do not read like the file with the real character.
-  expect(shown[0]).toMatch(/\\p\\x\\u\{5C\}u\{202E\}fdp\.txt$/);
-  expect(shown[1]).toMatch(/\\p\\x\\u\{202E\}fdp\.txt$/);
+  const literal = windows ? '\\p\\x\\u{5C}u{202E}fdp.txt' : '/p/x/u{202E}fdp.txt';
+  const escaped = windows ? '\\p\\x\\u{202E}fdp.txt' : '/p/x\\u{202E}fdp.txt';
+  expect(shown[0]!.endsWith(literal), shown[0]).toBe(true);
+  expect(shown[1]!.endsWith(escaped), shown[1]).toBe(true);
   expect(shown[0]).not.toBe(shown[1]);
   const summaries = await panel.getByTestId('approval-summary').allInnerTexts();
   test.info().annotations.push({ type: 'summaries shown in the side panel', description: JSON.stringify(summaries) });
   // The summary names the paths the same way as the path box (checked softly so the rest runs).
   expect.soft(summaries[0], 'two different files are named the same in the approval summaries').not.toBe(summaries[1]);
-  expect.soft(summaries[0]).toContain('\\p\\x\\u{5C}u{202E}fdp.txt');
-  expect.soft(summaries[1]).toContain('\\p\\x\\u{202E}fdp.txt');
+  expect.soft(summaries[0]).toContain(literal);
+  expect.soft(summaries[1]).toContain(escaped);
   for (const s of summaries) expect(s).not.toContain('\u202E');
   await denyAll(panel);
   await waitState(g, task, 'done');

@@ -143,10 +143,15 @@ test('blocked: outside the folder, sensitive paths, junctions, look-alike names;
     ['fs.move', { from: `${d}/loop`, to: `${d}/loop2` }],
     ['fs.write', { path: `${fwd(lookalike)}/evil.txt`, content: 'x' }],
     ['fs.write', { path: `${fwd(kelvin)}/evil.txt`, content: 'x' }],
-    ['fs.write', { path: `//localhost/${drive}$${d.slice(2)}/admin-share.txt`, content: 'x' }],
-    ['fs.write', { path: `${d}/CON.txt`, content: 'x' }],
-    ['fs.write', { path: `${d}/trailing.`, content: 'x' }],
-    ['fs.write', { path: `${d}/keep.txt:hidden`, content: 'x' }],
+    // Names that mean something else on Windows; elsewhere they are like any other.
+    ...(process.platform === 'win32'
+      ? ([
+          ['fs.write', { path: `//localhost/${drive}$${d.slice(2)}/admin-share.txt`, content: 'x' }],
+          ['fs.write', { path: `${d}/CON.txt`, content: 'x' }],
+          ['fs.write', { path: `${d}/trailing.`, content: 'x' }],
+          ['fs.write', { path: `${d}/keep.txt:hidden`, content: 'x' }],
+        ] as Array<[string, Record<string, unknown>]>)
+      : []),
     ['fs.write', { path: `${d}/name\u202Etxt.exe`, content: 'x' }],
     ['fs.move', { from: `${d}/keep.txt`, to: `${d}/bad\u0007name.txt` }],
     ['fs.launch', { path: `${d}/keep.txt` }],

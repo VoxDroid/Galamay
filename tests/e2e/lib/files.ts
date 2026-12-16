@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readdir, readFile, writeFile, lstat, rm, chmod, mkdtemp } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { SUITE_ROOT } from './paths.ts';
@@ -295,7 +296,7 @@ export async function setReadOnly(p: string, ro: boolean): Promise<void> {
 }
 
 export function isReadOnly(p: string): boolean {
-  if (process.platform !== 'win32') return false;
+  if (process.platform !== 'win32') return (statSync(p).mode & 0o222) === 0;
   const out = execFileSync('attrib', [p], { encoding: 'utf8' });
   // attrib prints the attribute letters in columns before the path, as in "A    R       C:\x".
   return out.slice(0, out.indexOf(':') - 1).split(/\s+/).includes('R');
