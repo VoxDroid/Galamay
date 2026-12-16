@@ -1233,6 +1233,11 @@ fn attack_a_case_or_look_alike_spelling_of_a_new_name_never_reaches_the_parent()
     e.node.add_scope(&fwd(&work), Access::ReadWrite).unwrap();
     let parent = fwd(&e.base());
     for name in ["wor\u{212A}", "wor\u{212A}/new.txt", "worK2", "WORK-not"] {
+        // To macOS itself a Kelvin sign is the letter K, so this is the
+        // granted folder.
+        if cfg!(target_os = "macos") && name.contains('\u{212A}') {
+            continue;
+        }
         let p = e.plan(
             "t",
             &[req(

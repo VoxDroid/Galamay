@@ -4,7 +4,6 @@
 //! server requests refused, a changed tool list sent again, and a stop.
 //! The server is this test program, run as [`run_stub`].
 
-#![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -563,6 +562,7 @@ fn run_stub() {
     }
 }
 
+#[cfg(windows)]
 /// The visible top-level windows of the whole machine, one line each.
 fn visible_windows() -> std::collections::BTreeSet<String> {
     let out = std::process::Command::new("powershell")
@@ -584,6 +584,7 @@ fn visible_windows() -> std::collections::BTreeSet<String> {
 /// the desktop app has none), and compares the machine's visible windows
 /// before and while it runs. Run by hand:
 /// `cargo test -p galamay-engine --test servers -- --ignored --nocapture uvx`.
+#[cfg(windows)]
 #[test]
 #[ignore = "starts uvx mcp-for-blender from this machine; run by hand"]
 fn a_uvx_server_opens_no_visible_window() {
@@ -628,6 +629,7 @@ fn a_uvx_server_opens_no_visible_window() {
 }
 
 /// The console-less half of [`a_uvx_server_opens_no_visible_window`].
+#[cfg(windows)]
 #[tokio::test]
 async fn uvx_inner() {
     use std::os::windows::process::CommandExt;

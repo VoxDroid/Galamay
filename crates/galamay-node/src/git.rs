@@ -15,6 +15,8 @@ use crate::text::quote;
 /// and a bound on what it keeps of the output.
 #[derive(Debug, Clone)]
 pub struct GitRun {
+    /// The git program, as a full path.
+    pub program: PathBuf,
     /// The working folder.
     pub cwd: PathBuf,
     /// Every argument, the safe settings first.
@@ -43,6 +45,7 @@ pub type GitRunner = Arc<dyn Fn(&GitRun) -> Result<GitOutput, String> + Send + S
 /// hooks folder.
 pub(crate) fn run(
     runner: Option<&GitRunner>,
+    program: &Path,
     cwd: &Path,
     empty: &Path,
     args: &[String],
@@ -57,6 +60,7 @@ pub(crate) fn run(
     // Filter drivers named in the repository's settings run programs on
     // file content; each one found is turned off.
     let query = GitRun {
+        program: program.to_path_buf(),
         cwd: crate::git::plain(cwd),
         args: [
             all.clone(),
@@ -90,6 +94,7 @@ pub(crate) fn run(
     }
     all.extend(args.iter().cloned());
     runner(&GitRun {
+        program: program.to_path_buf(),
         cwd: plain(cwd),
         args: all,
         stdin: stdin.map(<[u8]>::to_vec),
@@ -128,11 +133,13 @@ fn safe_settings(empty: &Path) -> Vec<String> {
 /// The top folder of the repository that holds `dir`.
 pub(crate) fn top_level(
     runner: Option<&GitRunner>,
+    program: &Path,
     dir: &Path,
     empty: &Path,
 ) -> Result<PathBuf, String> {
     let out = run(
         runner,
+        program,
         dir,
         empty,
         &["rev-parse".into(), "--show-toplevel".into()],

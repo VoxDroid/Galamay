@@ -607,6 +607,28 @@ fn is_assignment(w: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Why a command that sets such a variable is not only reading.
+const STEERS: &str = "it sets a variable that can change what a program runs";
+
+/// Whether an assignment sets a variable that programs or the system take
+/// code, options or another program from.
+fn steers_programs(w: &str) -> bool {
+    let name = w.split('=').next().unwrap_or("").to_ascii_uppercase();
+    let name = name.trim_end_matches('+');
+    [
+        "LD_", "DYLD_", "GIT_", "PYTHON", "PERL5", "RUBY", "NODE_", "LESS", "BASH_", "NPM_",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
+        || ["PAGER", "EDITOR", "_OPTS", "_OPTIONS"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        || matches!(
+            name,
+            "PATH" | "ENV" | "IFS" | "SHELL" | "VISUAL" | "BROWSER" | "PROMPT_COMMAND" | "HOME"
+        )
+}
+
 /// Words that start or join a shell's control lines and run nothing.
 const KEYWORDS: &[&str] = &[
     "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac", "!", "{", "}",
@@ -628,6 +650,11 @@ fn simple(words: &[String], d: Dialect, depth: u8) -> Acc {
         };
         let lc = first.to_lowercase();
         if d == Dialect::Posix && is_assignment(first) {
+            if steers_programs(first) {
+                let mut acc = simple(&w[1..], d, depth + 1);
+                acc.raise(Caution, STEERS);
+                return acc;
+            }
             w = &w[1..];
             continue;
         }
@@ -777,6 +804,16 @@ impl Args {
             .any(|a| *a == f || a.starts_with(&format!("{f}=")))
     }
 
+    /// `--name`, also cut short (`--recur`, `--har`), as GNU programs and git
+    /// take it, or with `=...`. Only for options that make a command worse.
+    fn cut(&self, name: &str) -> bool {
+        self.lc.iter().any(|a| {
+            a.strip_prefix("--")
+                .map(|w| w.split('=').next().unwrap_or(w))
+                .is_some_and(|w| !w.is_empty() && name.starts_with(w))
+        })
+    }
+
     /// A PowerShell parameter written whole or as a unique start of
     /// `full` (`-r`, `-rec`, `-recurse`), at least `min` letters long.
     fn ps(&self, full: &str, min: usize) -> bool {
@@ -847,6 +884,19 @@ fn sensitive(args: &Args) -> bool {
         "keychain",
         "credentials.json",
         "secring",
+        ".pypirc",
+        ".cargo/credentials",
+        ".azure",
+        ".vault-token",
+        ".config/gh",
+        "github cli/hosts",
+        ".config/gcloud",
+        ".pgpass",
+        ".my.cnf",
+        ".password-store",
+        "_history",
+        "consolehost_history",
+        "/proc/self/environ",
     ];
     args.lc.iter().any(|a| {
         let p = a.replace('\\', "/");
@@ -1031,7 +1081,11 @@ fn by_name(name: &str, args: &[String], d: Dialect, depth: u8) -> Acc {
         name,
         "sudo" | "doas" | "su" | "pkexec" | "runas" | "gsudo" | "psexec" | "psexec64" | "sudoedit"
     );
-    if a.only_version_or_help() && !elevating && !is_wrapper(name) {
+    // `python help` runs a file of that name, and `make help` what a Makefile
+    // says, so only an option counts for a program that runs code.
+    let asks = a.only_version_or_help()
+        && (a.lc[0].starts_with(['-', '/']) || !crate::allow::runs_code(name));
+    if asks && !elevating && !is_wrapper(name) {
         return Acc::safe();
     }
 
@@ -1065,7 +1119,375 @@ fn by_name(name: &str, args: &[String], d: Dialect, depth: u8) -> Acc {
 
     let own = program(name, &a, args, d, depth);
     acc.merge(own);
+    if let Some(started) = runs_another(name, args, depth) {
+        acc.merge(started);
+        // Said even where the command is caution for another reason: a rule
+        // for that reason must not let this through.
+        if acc.class != Dangerous {
+            acc = Acc::of(Caution, RUNS_ANOTHER);
+        }
+    } else if let Some(why) = changes_after_all(name, args, &a) {
+        acc.raise(Caution, why);
+    }
     acc
+}
+
+/// Why a command whose options name another program is not only reading.
+const RUNS_ANOTHER: &str = "its options can run another program";
+
+/// Why a command of a program that is on no list is not called safe.
+pub const UNKNOWN: &str = "Galamay does not know this program";
+
+/// Why a command that prints the environment is not only reading.
+const SHOWS_ENV: &str = "it shows the environment, which can hold passwords and keys";
+
+/// Whether `arg` is the long option `full` (such as `--output`), also cut
+/// short, as many programs take it, and also with `=value`.
+fn is_long(arg: &str, full: &str) -> bool {
+    let a = arg.split('=').next().unwrap_or(arg);
+    a.len() >= 4 && a.starts_with("--") && full.starts_with(a)
+}
+
+/// Whether a word of short options such as `-xO` holds `c`.
+fn holds_short(arg: &str, c: char) -> bool {
+    arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains(c)
+}
+
+/// The class of what a program's options make it run, when they do. These
+/// are programs that otherwise only read or have one known effect.
+fn runs_another(name: &str, raw: &[String], depth: u8) -> Option<Acc> {
+    let long = |names: &[&str]| raw.iter().any(|a| names.iter().any(|n| is_long(a, n)));
+    let short = |cs: &[char]| raw.iter().any(|a| cs.iter().any(|c| holds_short(a, *c)));
+    let found = match name {
+        "fd" | "fdfind" => {
+            let at = raw.iter().position(|a| {
+                holds_short(a, 'x') || holds_short(a, 'X') || a.starts_with("--exec")
+            })?;
+            let mut acc = Acc::of(Caution, RUNS_ANOTHER);
+            acc.merge(simple(&raw[at + 1..], Dialect::Posix, depth + 1));
+            return Some(acc);
+        }
+        "rg" => long(&["--pre", "--hostname-bin"]) || raw.iter().any(|a| a.starts_with("--pre=")),
+        "ag" | "ack" | "bat" | "batcat" | "git-grep" => {
+            long(&["--pager", "--ackrc"]) || raw.iter().any(|a| a == "--pager")
+        }
+        "less" | "more" => {
+            raw.iter().any(|a| a.starts_with('+'))
+                || long(&["--lesskey-file", "--lesskey-src", "--lesskey-content"])
+                || short(&['k'])
+        }
+        "man" => short(&['P', 'H', 'C']) || long(&["--pager", "--html", "--config-file"]),
+        "sort" => long(&["--compress-program"]),
+        "sdiff" | "diff3" => long(&["--diff-program"]),
+        "rsync" => short(&['e']) || long(&["--rsh", "--rsync-path"]),
+        "zip" => raw.iter().any(|a| a.starts_with("-TT")) || long(&["--unzip-command"]),
+        "tar" | "bsdtar" => {
+            long(&[
+                "--use-compress-program",
+                "--checkpoint-action",
+                "--to-command",
+                "--info-script",
+                "--new-volume-script",
+                "--rsh-command",
+                "--rmt-command",
+            ]) || short(&['I', 'F'])
+                || raw
+                    .first()
+                    .is_some_and(|a| !a.starts_with('-') && a.contains(['I', 'F']))
+        }
+        "nc" | "ncat" | "netcat" => {
+            short(&['e', 'c']) || long(&["--exec", "--sh-exec", "--lua-exec"])
+        }
+        "socat" => raw.iter().any(|a| {
+            let a = a.to_lowercase();
+            a.contains("exec:") || a.contains("system:") || a.contains("shell:")
+        }),
+        "aria2c" => {
+            raw.iter().any(|a| a.starts_with("--on-")) || long(&["--conf-path", "--input-file"])
+        }
+        "curl" => short(&['K']) || long(&["--config"]),
+        "wget" => short(&['e']) || long(&["--execute", "--config", "--use-askpass"]),
+        "git" => git_runs_another(raw),
+        _ => false,
+    };
+    found.then(|| Acc::of(Caution, RUNS_ANOTHER))
+}
+
+/// Whether a git command names a program for git to run, or a setting or an
+/// address that holds one.
+fn git_runs_another(raw: &[String]) -> bool {
+    let has = |w: &str| raw.iter().any(|a| a.eq_ignore_ascii_case(w));
+    let long = |names: &[&str]| raw.iter().any(|a| names.iter().any(|n| is_long(a, n)));
+    let short = |c: char| raw.iter().any(|a| holds_short(a, c));
+    let setting = |a: &String| {
+        let a = a.to_lowercase();
+        a.starts_with("alias.")
+            || a.starts_with("include")
+            || a.starts_with("core.") && !a.starts_with("core.autocrlf")
+            || [
+                "cmd",
+                "command",
+                "program",
+                "helper",
+                "pager",
+                "editor",
+                "driver",
+                "textconv",
+                "external",
+                "clean",
+                "smudge",
+                "process",
+                "uploadpack",
+                "receivepack",
+                "askpass",
+            ]
+            .iter()
+            .any(|e| a.split('=').next().unwrap_or("").ends_with(e))
+    };
+    raw.iter().any(|a| {
+        a.starts_with("--exec-path=") || a.starts_with("--config-env") || a.contains("ext::")
+    }) || long(&[
+        "--upload-pack",
+        "--receive-pack",
+        "--exec",
+        "--extcmd",
+        "--open-files-in-pager",
+        "--ext-diff",
+        "--textconv",
+    ]) || has("grep") && short('O')
+        || has("rebase") && short('x')
+        || has("difftool") && short('x')
+        || has("clone") && (short('u') || short('c') || long(&["--config", "--template"]))
+        || has("submodule") && has("foreach")
+        || has("bisect") && has("run")
+        || has("config") && raw.iter().any(setting)
+}
+
+/// Why a command of a program that usually only reads is not only reading.
+fn changes_after_all(name: &str, raw: &[String], a: &Args) -> Option<&'static str> {
+    const WRITES: &str = "it writes a file";
+    let files = || {
+        raw.iter()
+            .filter(|x| *x == "-" || !x.starts_with('-') && !x.starts_with('+'))
+            .count()
+    };
+    let long = |n: &str| raw.iter().any(|x| is_long(x, n));
+    let short = |c: char| raw.iter().any(|x| holds_short(x, c));
+    let changes = match name {
+        "tar" | "bsdtar" => (long("--index-file"), WRITES),
+        "uniq" => (files() > 1, WRITES),
+        "xxd" => {
+            // The numbers that follow these options are not files.
+            let values = raw
+                .windows(2)
+                .filter(|w| {
+                    matches!(
+                        w[0].as_str(),
+                        "-l" | "-s" | "-c" | "-g" | "-o" | "-n" | "-R"
+                    )
+                })
+                .count();
+            (short('r') || files() > values + 1, WRITES)
+        }
+        "sdiff" | "base64" => (short('o') || long("--output"), WRITES),
+        "tree" => (short('o') || short('R') || long("--output"), WRITES),
+        "less" => (short('o') || short('O') || long("--log-file"), WRITES),
+        "yq" => (
+            short('i') || short('s') || long("--inplace") || long("--split-exp"),
+            WRITES,
+        ),
+        "file" => (short('C') || long("--compile"), WRITES),
+        "git" => (raw.iter().any(|x| is_long(x, "--output")), WRITES),
+        "sort" => (long("--output"), WRITES),
+        "hostname" => (
+            files() > 0 || short('F') || short('b'),
+            "it changes the computer's name",
+        ),
+        "tzutil" => (a.has("/s"), "it changes the time zone"),
+        "export" | "declare" | "local" | "alias" => (a.contains("="), "it sets a variable"),
+        _ => return None,
+    };
+    changes.0.then_some(changes.1)
+}
+
+/// Whether a `sed` command only prints: its script is given in the
+/// arguments and holds nothing but commands known to only print. Everything
+/// not read with confidence counts as no (`e` runs programs, `w` writes
+/// files, and both can also stand after `s`).
+fn sed_only_prints(raw: &[String]) -> bool {
+    let mut scripts: Vec<&str> = Vec::new();
+    let mut words: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        let t = raw[i].as_str();
+        i += 1;
+        if t == "--" {
+            words.extend(raw[i..].iter().map(String::as_str));
+            break;
+        }
+        if t.starts_with("--") {
+            if t == "--expression" {
+                let Some(s) = raw.get(i) else { return false };
+                scripts.push(s);
+                i += 1;
+            } else if let Some(s) = t.strip_prefix("--expression=") {
+                scripts.push(s);
+            } else if !matches!(
+                t,
+                "--quiet"
+                    | "--silent"
+                    | "--regexp-extended"
+                    | "--posix"
+                    | "--unbuffered"
+                    | "--null-data"
+                    | "--zero-terminated"
+                    | "--separate"
+            ) {
+                return false;
+            }
+        } else if t.len() > 1 && t.starts_with('-') {
+            let (plain, e) = match t[1..].strip_suffix('e') {
+                Some(p) => (p, true),
+                None => (&t[1..], false),
+            };
+            if !plain.chars().all(|c| "nErsuz".contains(c)) {
+                return false;
+            }
+            if e {
+                let Some(s) = raw.get(i) else { return false };
+                scripts.push(s);
+                i += 1;
+            }
+        } else {
+            words.push(t);
+        }
+    }
+    if scripts.is_empty() {
+        let Some(first) = words.first() else {
+            return true;
+        };
+        scripts.push(first);
+    }
+    // Joined as sed joins them: a command may go on in the next one.
+    sed_script_only_prints(&scripts.join("\n"))
+}
+
+fn sed_script_only_prints(text: &str) -> bool {
+    /// The text up to `end`, with the place after it.
+    fn part(c: &[char], mut i: usize, end: char) -> Option<usize> {
+        let start = i;
+        while i < c.len() {
+            if c[i] == '\\' {
+                i += 2;
+            } else if c[i] == '\n' {
+                return None;
+            } else if c[i] == end {
+                // Whether `end` inside brackets ends the part differs
+                // between versions of sed, so such a part is not read.
+                let t: String = c[start..i].iter().collect();
+                let open = t.matches('[').count();
+                let sure =
+                    open <= t.matches(']').count() && !t.contains("[]") && !t.contains("[^]");
+                return sure.then_some(i + 1);
+            } else {
+                i += 1;
+            }
+        }
+        None
+    }
+    fn address(c: &[char], i: usize) -> Option<usize> {
+        match c.get(i) {
+            Some('$') => Some(i + 1),
+            Some('/') => {
+                let mut j = part(c, i + 1, '/')?;
+                while matches!(c.get(j), Some('I' | 'M')) {
+                    j += 1;
+                }
+                Some(j)
+            }
+            Some(d) if d.is_ascii_digit() || matches!(d, '+' | '~') => {
+                let mut j = i + 1;
+                while c.get(j).is_some_and(|x| x.is_ascii_digit() || *x == '~') {
+                    j += 1;
+                }
+                Some(j)
+            }
+            _ => Some(i),
+        }
+    }
+    let c: Vec<char> = text.chars().collect();
+    let blank = |mut i: usize| {
+        while matches!(c.get(i), Some(' ' | '\t')) {
+            i += 1;
+        }
+        i
+    };
+    let mut i = 0;
+    loop {
+        while c
+            .get(i)
+            .is_some_and(|x| x.is_ascii_whitespace() || matches!(x, ';' | '{' | '}'))
+        {
+            i += 1;
+        }
+        if i >= c.len() {
+            return true;
+        }
+        let Some(mut j) = address(&c, i) else {
+            return false;
+        };
+        j = blank(j);
+        if c.get(j) == Some(&',') {
+            match address(&c, blank(j + 1)) {
+                Some(k) => j = blank(k),
+                None => return false,
+            }
+        }
+        while c.get(j) == Some(&'!') {
+            j = blank(j + 1);
+        }
+        let Some(cmd) = c.get(j) else {
+            return false;
+        };
+        j += 1;
+        match cmd {
+            '{' => {
+                i = j;
+                continue;
+            }
+            'p' | 'd' | 'n' | 'N' | 'h' | 'H' | 'g' | 'G' | 'x' | 'D' | 'P' | '=' => {}
+            'q' | 'Q' | 'l' => {
+                j = blank(j);
+                while c.get(j).is_some_and(char::is_ascii_digit) {
+                    j += 1;
+                }
+            }
+            's' | 'y' => {
+                let Some(end) = c.get(j).copied() else {
+                    return false;
+                };
+                if end == '\\' || end.is_whitespace() {
+                    return false;
+                }
+                let Some(k) = part(&c, j + 1, end).and_then(|k| part(&c, k, end)) else {
+                    return false;
+                };
+                j = k;
+                while *cmd == 's'
+                    && c.get(j)
+                        .is_some_and(|x| x.is_ascii_digit() || matches!(x, 'g' | 'p' | 'i' | 'I'))
+                {
+                    j += 1;
+                }
+            }
+            _ => return false,
+        }
+        j = blank(j);
+        if !matches!(c.get(j), None | Some(';' | '\n' | '}')) {
+            return false;
+        }
+        i = j;
+    }
 }
 
 fn is_wrapper(name: &str) -> bool {
@@ -1111,23 +1533,69 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "ash" | "csh" | "tcsh" | "busybox" => {
             sh_wrapper(name, raw, depth)
         }
+        // Many programs in one file, the first argument being which.
+        "coreutils" | "gnucoreutils" | "toybox" => {
+            match raw
+                .first()
+                .and_then(|t| t.strip_prefix("--coreutils-prog="))
+            {
+                Some(p) => {
+                    let mut words = vec![p.to_owned()];
+                    words.extend_from_slice(&raw[1..]);
+                    simple(&words, Dialect::Posix, depth + 1)
+                }
+                None => skip_options_then(raw, depth),
+            }
+        }
         "wsl" => wsl_wrapper(raw, depth),
         "eval" => script(&raw.join(" "), Dialect::Posix, depth + 1),
-        "call" | "exec" | "command" | "builtin" | "nohup" | "setsid" | "stdbuf" | "ionice"
-        | "caffeinate" | "chrt" | "taskset" | "unbuffer" | "script" => {
+        "call" | "command" | "builtin" | "nohup" | "setsid" | "unbuffer" => {
             if name == "command" && (a.has("-v") || a.has("-V")) {
                 return Acc::safe();
             }
-            skip_options_then(raw, &[], depth)
+            skip_options_then(raw, depth)
+        }
+        "exec" | "stdbuf" | "ionice" | "caffeinate" | "chrt" | "taskset" => {
+            after_options_with_values(raw, depth)
+        }
+        "script" => {
+            let mut acc = after_options_with_values(raw, depth);
+            if let Some(p) = raw
+                .iter()
+                .position(|t| holds_short(t, 'c') || is_long(t, "--command"))
+            {
+                let given = raw[p].split_once('=').map(|(_, v)| v.to_owned());
+                if let Some(text) = given.or_else(|| raw.get(p + 1).cloned()) {
+                    acc.merge(script(&text, Dialect::Posix, depth + 1));
+                }
+            }
+            acc.raise(Caution, "it writes what a program prints to a file");
+            acc
         }
         "env" => {
             let mut rest = raw;
             let mut i = 0;
+            let mut acc = Acc::safe();
             while i < rest.len() {
                 let t = &rest[i];
+                if is_assignment(t) && steers_programs(t) {
+                    acc.raise(Caution, STEERS);
+                }
+                if holds_short(t, 'S') || is_long(t, "--split-string") {
+                    // One argument that env splits into a command itself.
+                    let text = [&t[1..], &rest[i + 1..].join(" ")].join(" ");
+                    let text = text.trim_start_matches(|c| c != 'S' && c != '=' && c != ' ');
+                    acc.merge(script(
+                        text.get(1..).unwrap_or(""),
+                        Dialect::Posix,
+                        depth + 1,
+                    ));
+                    acc.raise(Caution, RUNS_ANOTHER);
+                    return acc;
+                }
                 if is_assignment(t) || t == "-i" || t == "--ignore-environment" || t == "-0" {
                     i += 1;
-                } else if t == "-u" || t == "--unset" || t == "-C" || t == "--chdir" {
+                } else if t == "-u" || t == "--unset" || t == "-C" || t == "--chdir" || t == "-P" {
                     i += 2;
                 } else if t.starts_with('-') && t != "-" {
                     i += 1;
@@ -1136,10 +1604,12 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
                 }
             }
             if i >= rest.len() {
-                return Acc::safe();
+                acc.raise(Caution, SHOWS_ENV);
+                return acc;
             }
             rest = &rest[i..];
-            simple(rest, Dialect::Posix, depth + 1)
+            acc.merge(simple(rest, Dialect::Posix, depth + 1));
+            acc
         }
         "nice" | "timeout" | "time" => {
             // `nice -n 5 cmd`, `timeout 30 cmd`, `time cmd`
@@ -1153,9 +1623,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
                     i += 2;
                 } else if t.starts_with('-') && t.len() > 1 {
                     i += 1;
-                } else if name == "timeout"
-                    && i == raw.iter().position(|x| !x.starts_with('-')).unwrap_or(0)
-                    && t.chars().next().is_some_and(|c| c.is_ascii_digit())
+                } else if name == "timeout" && t.chars().next().is_some_and(|c| c.is_ascii_digit())
                 {
                     i += 1;
                     break;
@@ -1235,7 +1703,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         "rm" | "del" | "erase" | "rd" | "rmdir" | "remove-item" | "ri" | "rimraf" | "unlink"
         | "trash" | "srm" => {
             let recursive = a.short('r')
-                || a.long("recursive")
+                || a.cut("recursive")
                 || a.has("/s")
                 || a.ps("recurse", 1)
                     && matches!(
@@ -1243,7 +1711,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
                         "remove-item" | "ri" | "rm" | "del" | "erase" | "rd" | "rmdir"
                     )
                 || name == "rimraf"
-                || a.long("no-preserve-root");
+                || a.cut("no-preserve-root");
             if recursive {
                 Acc::of(Dangerous, "it deletes files and folders recursively")
             } else if wildcard_all(a) {
@@ -1268,7 +1736,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
             }
         }
         "rsync" => {
-            if a.contains("--delete") || a.contains("--remove-source") {
+            if a.contains("--del") || a.contains("--remove-s") {
                 Acc::of(Dangerous, "it deletes files in the destination")
             } else if a.long("dry-run") || a.short('n') && a.lc.iter().any(|x| x == "-n") {
                 Acc::safe()
@@ -1284,7 +1752,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         | "remove-partition" | "new-partition" | "convert" | "labelcheck" => {
             if name == "convert" && !a.contains("/fs") {
                 // `convert` of images is not this.
-                return Acc::of(Caution, "Galamay does not know this program");
+                return Acc::of(Caution, UNKNOWN);
             }
             Acc::of(Dangerous, "it changes or erases a disk or a partition")
         }
@@ -1472,7 +1940,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
 
         // ---- permissions
         "chmod" | "chown" | "chgrp" | "chattr" | "setfacl" | "chcon" | "takeown" => {
-            if a.short('r') || a.long("recursive") || a.has("/r") {
+            if a.short('r') || a.cut("recursive") || a.has("/r") {
                 Acc::of(Dangerous, "it changes permissions or owners recursively")
             } else {
                 Acc::of(Caution, "it changes permissions or owners")
@@ -1635,6 +2103,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
             (Some("auth"), Some("status")) if !a.has("-t") && !a.has("--show-token") => Acc::safe(),
             (Some("auth"), Some("status")) => Acc::of(Dangerous, "it prints an access token"),
             (Some("repo"), Some("delete")) => Acc::of(Dangerous, "it deletes a repository"),
+            _ if a.cut("web") || a.short('w') => Acc::of(Caution, "it opens a browser"),
             (_, Some("list" | "view" | "status" | "diff" | "checks")) | (Some("status"), _) => {
                 Acc::safe()
             }
@@ -1695,6 +2164,11 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         | "flyctl" | "fly" => Acc::of(Caution, "it works with a cloud service"),
 
         // ---- network
+        "curl" | "wget" | "http" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod"
+            if web_changes(name, raw) =>
+        {
+            Acc::of(Caution, "it sends data or writes files over the network")
+        }
         "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod"
         | "bitsadmin" | "aria2c" | "http" | "start-bitstransfer" | "ftp" | "tftp" | "telnet"
         | "nc" | "ncat" | "netcat" | "socat" | "ssh" | "scp" | "sftp" | "rsh" => {
@@ -1745,8 +2219,21 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         }
 
         // ---- archives and copies
+        "tar" | "bsdtar" if a.cut("remove-files") => {
+            Acc::of(Dangerous, "it deletes the files it packs")
+        }
+        "zip" if a.short('m') || a.cut("move") => {
+            Acc::of(Dangerous, "it deletes the files it packs")
+        }
+        "7z" | "7za" | "7zr" | "rar" if a.any(&["-sdel", "-df", "-dr", "-dw"]) => {
+            Acc::of(Dangerous, "it deletes the files it packs")
+        }
         "tar" | "bsdtar" => {
-            if a.short('t') || a.long("list") {
+            // The first word may hold the letters without a dash.
+            let lists = a.lc.first().is_some_and(|w| {
+                !w.starts_with('-') && w.contains('t') && !w.contains(['c', 'x', 'r', 'u', 'a'])
+            });
+            if lists || a.short('t') && !a.short('x') || a.long("list") {
                 Acc::safe()
             } else {
                 Acc::of(Caution, "it writes files")
@@ -1754,12 +2241,19 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         }
         "7z" | "7za" | "7zr" | "unzip" | "zip" | "unrar" | "rar" | "gzip" | "gunzip" | "bzip2"
         | "xz" | "zstd" | "expand" | "compact" => {
-            if a.has("l")
-                || a.has("-l")
-                || a.has("t")
-                || a.has("-t")
-                || a.has("-v") && name == "unzip"
-            {
+            let first = a.lc.first().map_or("", String::as_str);
+            let lists = match name {
+                // For zip, `-t` is a date and `-T` tests by running unzip.
+                "zip" | "expand" | "compact" => false,
+                "7z" | "7za" | "7zr" | "rar" | "unrar" => {
+                    matches!(first, "l" | "t" | "lb" | "lt" | "v" | "vb" | "vt")
+                }
+                _ => {
+                    matches!(first, "-l" | "-t" | "--list" | "--test")
+                        || name == "unzip" && first == "-v"
+                }
+            };
+            if lists {
                 Acc::safe()
             } else {
                 Acc::of(Caution, "it writes files")
@@ -1773,8 +2267,10 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         "sed" | "gsed" => {
             if a.short('i') || a.long("in-place") {
                 Acc::of(Caution, "it edits files in place")
-            } else {
+            } else if sed_only_prints(raw) {
                 Acc::safe()
+            } else {
+                Acc::of(Caution, "its script may write files or run programs")
             }
         }
         "sort" => {
@@ -1834,8 +2330,18 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
                 Acc::safe()
             }
         }
-        "ping" | "tracert" | "traceroute" | "pathping" | "nslookup" | "dig" | "host"
-        | "netstat" | "ss" | "getmac" => Acc::safe(),
+        "ping" | "tracert" | "traceroute" | "tracepath" | "pathping" | "nslookup" | "dig"
+        | "host" | "whois" => Acc::of(Caution, "it uses the network"),
+        "netstat" | "ss" | "getmac" => Acc::safe(),
+        "printenv" => Acc::of(Caution, SHOWS_ENV),
+        // Without a dash, `e` prints the environment of other programs.
+        "ps" if d != Dialect::Ps
+            && a.positional()
+                .iter()
+                .any(|w| w.contains('e') && w.chars().all(|c| c.is_ascii_alphabetic())) =>
+        {
+            Acc::of(Caution, SHOWS_ENV)
+        }
         "find-cmd" => Acc::safe(),
 
         _ => {
@@ -1852,8 +2358,77 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
             if SAFE.contains(&name) {
                 return Acc::safe();
             }
-            Acc::of(Caution, "Galamay does not know this program")
+            Acc::of(Caution, UNKNOWN)
         }
+    }
+}
+
+/// Whether a web request sends something or writes a file, beyond fetching a
+/// page and printing it.
+fn web_changes(name: &str, raw: &[String]) -> bool {
+    let long = |names: &[&str]| raw.iter().any(|a| names.iter().any(|n| is_long(a, n)));
+    let short = |cs: &[char]| raw.iter().any(|a| cs.iter().any(|c| holds_short(a, *c)));
+    match name {
+        "curl" => {
+            short(&['o', 'O', 'J', 'd', 'F', 'T', 'X', 'c', 'D'])
+                || long(&[
+                    "--output",
+                    "--output-dir",
+                    "--remote-name",
+                    "--remote-name-all",
+                    "--data",
+                    "--data-raw",
+                    "--data-ascii",
+                    "--data-binary",
+                    "--data-urlencode",
+                    "--json",
+                    "--form",
+                    "--form-string",
+                    "--upload-file",
+                    "--request",
+                    "--cookie-jar",
+                    "--dump-header",
+                    "--trace",
+                    "--trace-ascii",
+                    "--stderr",
+                    "--etag-save",
+                    "--hsts",
+                    "--alt-svc",
+                    "--libcurl",
+                ])
+        }
+        "wget" => {
+            short(&['O', 'o', 'a', 'P'])
+                || long(&[
+                    "--output-document",
+                    "--output-file",
+                    "--append-output",
+                    "--directory-prefix",
+                    "--post-data",
+                    "--post-file",
+                    "--body-data",
+                    "--body-file",
+                    "--method",
+                    "--save-cookies",
+                    "--warc-file",
+                ])
+        }
+        // HTTPie: `name=value` and `name@file` words are sent.
+        "http" => {
+            short(&['o', 'd'])
+                || long(&["--output", "--download", "--raw", "--session"])
+                || raw.iter().any(|a| {
+                    matches!(a.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
+                        || !a.starts_with("http") && a.contains(['=', '@'])
+                })
+        }
+        // PowerShell takes the start of a parameter's name.
+        _ => raw.iter().any(|a| {
+            let a = a.to_lowercase();
+            ["-outf", "-inf", "-b", "-m", "-form", "-cust"]
+                .iter()
+                .any(|p| a.starts_with(p))
+        }),
     }
 }
 
@@ -1907,7 +2482,6 @@ const SAFE: &[&str] = &[
     "driverquery",
     "ps",
     "pstree",
-    "printenv",
     "grep",
     "egrep",
     "fgrep",
@@ -2030,7 +2604,34 @@ fn net_program(a: &Args) -> Acc {
     }
 }
 
-fn skip_options_then(raw: &[String], _value_options: &[&str], depth: u8) -> Acc {
+/// The class of the command after the options of a launcher whose options
+/// take values (`ionice -c 3 rm x`, `taskset 0x1 rm x`). Which words are
+/// values is not known for sure, so every word that could be the program is
+/// read as it, and the worst counts.
+fn after_options_with_values(raw: &[String], depth: u8) -> Acc {
+    let mut acc = Acc::safe();
+    for (i, t) in raw.iter().enumerate() {
+        if t.starts_with('-') && t.len() > 1 {
+            continue;
+        }
+        let after_bare_option = i > 0 && {
+            let p = &raw[i - 1];
+            p.len() == 2 && p.starts_with('-') || p.starts_with("--") && !p.contains('=')
+        };
+        let number = t.starts_with(|c: char| c.is_ascii_digit())
+            && t.chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, 'x' | ',' | '-' | ':'));
+        if !number {
+            acc.merge(simple(&raw[i..], Dialect::Posix, depth + 1));
+        }
+        if !number && !after_bare_option {
+            break;
+        }
+    }
+    acc
+}
+
+fn skip_options_then(raw: &[String], depth: u8) -> Acc {
     let mut i = 0;
     while i < raw.len() && raw[i].starts_with('-') && raw[i].len() > 1 {
         i += 1;
@@ -2117,7 +2718,7 @@ fn cmd_if_tail(words: &[String]) -> Option<&[String]> {
 
 fn sh_wrapper(name: &str, raw: &[String], depth: u8) -> Acc {
     if name == "busybox" {
-        return skip_options_then(raw, &[], depth);
+        return skip_options_then(raw, depth);
     }
     let mut i = 0;
     while i < raw.len() {
@@ -2362,13 +2963,8 @@ fn interpreter(name: &str, a: &Args, raw: &[String], d: Dialect) -> Acc {
                 if matches!(module.as_str(), "pip" | "pipx" | "uv") {
                     return py_pm(module, &Args::new(&raw[p + 2..]));
                 }
-                if matches!(
-                    module.as_str(),
-                    "json.tool" | "platform" | "sysconfig" | "site" | "this"
-                ) && !a.contains("-o")
-                {
-                    return Acc::safe();
-                }
+                // Any other module may be a file in the working folder,
+                // where Python looks first.
             }
         }
     }
@@ -2513,12 +3109,12 @@ fn git(raw: &[String]) -> Acc {
     match sub.as_str() {
         "push" => {
             let force = rest.short('f')
-                || rest.long("force")
-                || rest.long("force-with-lease")
-                || rest.long("force-if-includes")
-                || rest.long("mirror")
-                || rest.long("delete")
-                || rest.long("prune")
+                || rest.cut("force")
+                || rest.cut("force-with-lease")
+                || rest.cut("force-if-includes")
+                || rest.cut("mirror")
+                || rest.cut("delete")
+                || rest.cut("prune")
                 || rest.has("-d")
                 || rest.lc.iter().any(|x| {
                     x.starts_with('+')
@@ -2535,7 +3131,7 @@ fn git(raw: &[String]) -> Acc {
             }
         }
         "reset" => {
-            if rest.long("hard") || rest.long("merge") {
+            if rest.cut("hard") || rest.cut("merge") {
                 one(Dangerous, "it throws away changes in the working folder")
             } else {
                 one(Caution, "it moves the branch or the index")
@@ -2549,9 +3145,9 @@ fn git(raw: &[String]) -> Acc {
             }
         }
         "checkout" | "restore" | "switch" => {
-            if rest.long("force")
+            if rest.cut("force")
                 || rest.short('f')
-                || rest.long("discard-changes")
+                || rest.cut("discard-changes")
                 || (sub == "checkout" && (rest.has("--") && rest.has(".") || rest.has(".")))
                 || (sub == "restore" && rest.has(".") && !rest.long("staged"))
             {
@@ -2561,8 +3157,14 @@ fn git(raw: &[String]) -> Acc {
             }
         }
         "branch" => {
-            if rest.short('d') && !rest.is_empty() && (rest.has("-d") || rest.has("-D"))
-                || rest.long("delete")
+            if rest.cut("set-upstream-to")
+                || rest.cut("unset-upstream")
+                || rest.cut("edit-description")
+                || rest.short('u')
+            {
+                one(Caution, "it changes git settings")
+            } else if rest.short('d') && !rest.is_empty() && (rest.has("-d") || rest.has("-D"))
+                || rest.cut("delete")
             {
                 one(Caution, "it deletes a branch")
             } else if rest.is_empty()
@@ -2590,7 +3192,7 @@ fn git(raw: &[String]) -> Acc {
                 one(Caution, "it creates, renames or deletes a branch")
             }
         }
-        "stash" => match rest.first_positional() {
+        "stash" => match rest.lc.first().map(String::as_str) {
             Some("list" | "show") => acc,
             Some("clear" | "drop") => one(Caution, "it deletes saved changes"),
             _ => one(Caution, "it saves or restores changes"),
@@ -2646,15 +3248,17 @@ fn git(raw: &[String]) -> Acc {
         | "credential-manager"
         | "credential-manager-core" => one(Dangerous, "it reads or changes stored credentials"),
         "status" | "log" | "diff" | "show" | "rev-parse" | "rev-list" | "describe" | "ls-files"
-        | "ls-tree" | "ls-remote" | "blame" | "annotate" | "shortlog" | "grep" | "cat-file"
-        | "whatchanged" | "count-objects" | "fsck" | "var" | "version" | "help" | "diff-tree"
-        | "diff-index" | "diff-files" | "merge-base" | "name-rev" | "for-each-ref" | "show-ref"
+        | "ls-tree" | "blame" | "annotate" | "shortlog" | "grep" | "cat-file" | "whatchanged"
+        | "count-objects" | "fsck" | "var" | "version" | "help" | "diff-tree" | "diff-index"
+        | "diff-files" | "merge-base" | "name-rev" | "for-each-ref" | "show-ref"
         | "verify-commit" | "verify-tag" | "check-ignore" | "check-attr" | "show-branch"
         | "cherry" | "range-diff" | "get-tar-commit-id" | "instaweb-show" | "ls-ref"
         | "patch-id" | "unpack-file" | "diff-pairs" => {
-            if rest.long("output") || rest.has("-o") && sub != "grep" && sub != "log" {
+            if rest.cut("output") || rest.has("-o") && sub != "grep" && sub != "log" {
                 one(Caution, "it writes a file")
-            } else if rest.long("ext-diff") || rest.long("textconv") {
+            } else if sub == "help" && (rest.cut("web") || rest.short('w')) {
+                one(Caution, "it opens a browser")
+            } else if rest.cut("ext-diff") || rest.cut("textconv") {
                 one(Caution, "it may run a diff program")
             } else {
                 acc
@@ -2672,11 +3276,11 @@ fn git(raw: &[String]) -> Acc {
                 one(Caution, "it creates a tag")
             }
         }
+        "ls-remote" => one(Caution, "it uses the network"),
         "remote" => match rest.first_positional() {
-            None | Some("show" | "get-url") => acc,
-            _ if rest.has("-v") || rest.has("--verbose") && rest.first_positional().is_none() => {
-                acc
-            }
+            None | Some("get-url") => acc,
+            Some("show") if rest.positional().len() == 1 || rest.has("-n") => acc,
+            Some("show" | "update") => one(Caution, "it uses the network"),
             _ => one(Caution, "it changes remotes"),
         },
         "worktree" | "submodule" => match rest.first_positional() {
@@ -2882,18 +3486,18 @@ fn cloud_cli(name: &str, a: &Args) -> Acc {
             _ => Acc::of(Caution, "it changes a cluster"),
         },
         "terraform" | "tofu" => match sub {
-            "plan" | "show" | "version" | "validate" | "output" | "providers" | "graph" | "fmt"
-            | "init" | "workspace"
-                if !a.has("destroy") =>
-            {
-                if sub == "init" || sub == "workspace" {
-                    Acc::of(Caution, "it prepares or switches a working state")
-                } else {
-                    Acc::safe()
-                }
+            "version" | "output" => Acc::safe(),
+            "init" | "workspace" if !a.has("destroy") => {
+                Acc::of(Caution, "it prepares or switches a working state")
             }
+            // These start the providers the folder names, and a data source
+            // of kind `external` runs any program.
+            "plan" | "show" | "validate" | "providers" | "graph" => {
+                Acc::of(Caution, "it runs programs the configuration names")
+            }
+            "fmt" => Acc::of(Caution, "it rewrites files"),
             "destroy" => Acc::of(Dangerous, "it destroys infrastructure"),
-            "apply" if a.any(&["-destroy", "--destroy", "-auto-approve"]) => Acc::of(
+            "apply" if a.contains("-destroy") || a.contains("-auto-approve") => Acc::of(
                 Dangerous,
                 "it changes or destroys infrastructure without asking",
             ),
@@ -2953,6 +3557,73 @@ mod tests {
     }
 
     #[test]
+    fn what_looks_like_reading_and_is_not_is_never_safe() {
+        for (program, args) in [
+            ("uniq", &["-", "out"][..]),
+            ("xxd", &["-", "out"]),
+            ("git", &["remote", "-v", "add", "x", "https://a.example"]),
+            ("git", &["remote", "-v", "set-url", "origin", "x"]),
+            ("git", &["remote", "show", "origin"]),
+            ("git", &["stash", "-m", "list"]),
+            ("git", &["branch", "-v", "--set-upstream-to=x"]),
+            ("git", &["ls-remote", "https://a.example/x"]),
+            ("git", &["help", "--web", "log"]),
+            ("gh", &["pr", "view", "1", "--web"]),
+            ("nslookup", &["words.a.example"]),
+            ("terraform", &["plan"]),
+            ("tofu", &["plan"]),
+            ("tofu", &["fmt"]),
+            ("tar", &["-tf", "a.tar", "--index-file=/home/u/.profile"]),
+            ("env", &[]),
+            ("printenv", &[]),
+            ("ps", &["auxe"]),
+            ("ps", &["eww"]),
+            ("cat", &["/home/u/.config/gh/hosts.yml"]),
+            ("cat", &["/home/u/.bash_history"]),
+            ("python", &["version"]),
+            ("make", &["help"]),
+            ("node", &["help"]),
+        ] {
+            assert_ne!(class_of(program, args), Safe, "{program} {args:?}");
+        }
+        for (program, args) in [
+            ("git", &["remote", "-v"][..]),
+            ("git", &["stash", "list"]),
+            ("git", &["branch", "-vv"]),
+            ("git", &["log", "--oneline"]),
+            ("uniq", &["-c", "a.txt"]),
+            ("ps", &["aux"]),
+            ("ps", &["-ef"]),
+            ("python", &["--version"]),
+            ("git", &["help"]),
+            ("gh", &["pr", "view", "1"]),
+        ] {
+            assert_eq!(class_of(program, args), Safe, "{program} {args:?}");
+        }
+    }
+
+    #[test]
+    fn options_cut_short_count_as_the_whole_option() {
+        for (program, args) in [
+            ("rm", &["--recur", "dir"][..]),
+            ("chmod", &["--recur", "777", "dir"]),
+            ("git", &["push", "origin", "--del", "main"]),
+            ("git", &["push", "--mir"]),
+            ("git", &["push", "--prun"]),
+            ("git", &["reset", "--har"]),
+            ("rsync", &["-a", "--del", "a/", "b/"]),
+            ("rsync", &["-a", "--remove-sent-files", "a/", "b/"]),
+            ("timeout", &["-s", "KILL", "5", "rm", "-rf", "x"]),
+            ("tar", &["-czf", "a.tgz", "--remove-files", "dir"]),
+            ("zip", &["-mr", "a.zip", "dir"]),
+            ("7z", &["a", "-sdel", "a.7z", "dir"]),
+            ("tofu", &["apply", "-auto-approve=true"]),
+        ] {
+            assert_eq!(class_of(program, args), Dangerous, "{program} {args:?}");
+        }
+    }
+
+    #[test]
     fn safe_commands_only_read() {
         check(&[
             ("C:/Windows/System32/whoami.exe", &[], Safe),
@@ -2994,7 +3665,6 @@ mod tests {
             ("sc", &["query", "Spooler"], Safe),
             ("docker", &["ps"], Safe),
             ("kubectl", &["get", "pods"], Safe),
-            ("terraform", &["plan"], Safe),
             ("rustup", &["show"], Safe),
             ("dotnet", &["--list-sdks"], Safe),
             ("systemctl", &["status", "nginx"], Safe),
@@ -3646,5 +4316,69 @@ mod tests {
             let r = classify(p, &a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
             assert!(r.why.chars().count() <= galamay_protocol::wire::MAX_COMMAND_CLASS_WHY_CHARS);
         }
+    }
+
+    #[test]
+    fn options_that_run_or_write_are_seen() {
+        check(&[
+            ("sed", &["s/a/b/g", "f"], Safe),
+            ("sed", &["-n", "/^fn /,/^}/p", "f"], Safe),
+            ("sed", &["-ne", "1,5p;$p", "f"], Safe),
+            ("sed", &["-E", "s|a/b|c|gI", "f"], Safe),
+            ("sed", &["1e id", "f"], Caution),
+            ("sed", &["-n", "w out", "f"], Caution),
+            ("sed", &["s/a/b/e", "f"], Caution),
+            ("sed", &["s/a/b/gw out", "f"], Caution),
+            ("sed", &["s/[/]/e id;/", "f"], Caution),
+            ("sed", &["-n", "-e", "p", "-e", "e id", "f"], Caution),
+            ("sed", &["-f", "x.sed", "f"], Caution),
+            ("sed", &["-i.bak", "s/a/b/", "f"], Caution),
+            ("fd", &["main"], Safe),
+            ("fd", &["-e", "rs", "-x", "wc"], Caution),
+            ("fd", &["x", "--exec-batch", "rm", "-rf"], Dangerous),
+            ("rg", &["-n", "todo"], Safe),
+            ("rg", &["--pre", "sh", "x"], Caution),
+            ("less", &["+!id", "f"], Caution),
+            ("man", &["-P", "sh", "ls"], Caution),
+            ("sort", &["--compress-prog", "sh", "f"], Caution),
+            ("uniq", &["in"], Safe),
+            ("uniq", &["in", "out"], Caution),
+            ("xxd", &["-l", "16", "f"], Safe),
+            ("xxd", &["-r", "in", "out"], Caution),
+            ("tree", &["-o", "out"], Caution),
+            ("hostname", &["other"], Caution),
+            ("tar", &["tf", "a.tar"], Safe),
+            (
+                "tar",
+                &["-tf", "a.tar", "--checkpoint-action=exec=sh"],
+                Caution,
+            ),
+            ("unzip", &["-l", "a.zip"], Safe),
+            ("unzip", &["a.zip", "l"], Caution),
+            ("7z", &["x", "a.7z", "l"], Caution),
+            ("zip", &["-T", "a.zip", "-TT", "sh"], Caution),
+            ("python3", &["-m", "platform"], Caution),
+            ("git", &["grep", "-n", "x"], Safe),
+            ("git", &["grep", "-Osh", "x"], Caution),
+            ("git", &["ls-remote", "--upload-pack=sh", "."], Caution),
+            ("git", &["log", "--outp=f"], Caution),
+            ("git", &["diff", "--ext-d"], Caution),
+            ("git", &["--exec-path=/x", "status"], Caution),
+            ("ionice", &["-c", "3", "rm", "-rf", "x"], Dangerous),
+            ("taskset", &["0x1", "rm", "-rf", "x"], Dangerous),
+            ("chrt", &["-f", "10", "rm", "-rf", "x"], Dangerous),
+            ("stdbuf", &["-o", "L", "rm", "-rf", "x"], Dangerous),
+            ("stdbuf", &["-oL", "grep", "a", "f"], Safe),
+            ("script", &["-c", "rm -rf x", "out"], Dangerous),
+            ("coreutils", &["rm", "-rf", "x"], Dangerous),
+            ("coreutils", &["--coreutils-prog=rm", "-rf", "x"], Dangerous),
+            ("toybox", &["rm", "-rf", "x"], Dangerous),
+            ("env", &["A=1", "ls"], Safe),
+            ("env", &["LD_PRELOAD=./x.so", "ls"], Caution),
+            ("env", &["-S", "rm -rf x"], Dangerous),
+            ("env", &["-Srm -rf x"], Dangerous),
+            ("sh", &["-c", "PATH=.:$PATH ls"], Caution),
+            ("sh", &["-c", "A=1 ls"], Safe),
+        ]);
     }
 }

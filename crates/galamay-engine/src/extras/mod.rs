@@ -228,6 +228,7 @@ fn fail(body: impl Into<String>) -> RunOutput {
 }
 
 /// Text from the system escaped for display (section 7 item 11).
+#[cfg(windows)]
 pub(crate) fn escape_for_display(s: &str) -> String {
     shown_text(s, usize::MAX / 2).0
 }

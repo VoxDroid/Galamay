@@ -10,7 +10,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
-  import { nativePath, nativePathsIn, when } from '../lib/text.ts';
+  import { exampleFolder, nativePathsIn, when } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
   let { app }: { app: AppState } = $props();
@@ -136,7 +136,7 @@
     e.preventDefault();
     const t = typed.trim();
     if (t === '') {
-      error = `Type the location of a folder first, for example ${nativePath('C:/Users/you/Documents')}.`;
+      error = `Type the location of a folder first, for example ${exampleFolder()}.`;
       return;
     }
     error = null;
@@ -260,7 +260,7 @@
             id="typed-path"
             type="text"
             data-testid="typed-path"
-            placeholder={nativePath('C:/Users/you/Documents')}
+            placeholder={exampleFolder()}
             autocomplete="off"
             spellcheck="false"
             bind:value={typed}

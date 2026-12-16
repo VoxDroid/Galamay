@@ -88,6 +88,11 @@ export function setPathStyle(style: PathStyle): void {
   pathStyle = style;
 }
 
+/** Whether Galamay runs on Windows. */
+export function onWindows(): boolean {
+  return pathStyle === 'windows';
+}
+
 /** A separator that, written as a backslash, would stand right before `u{`. */
 const SEPARATOR_BEFORE_ESCAPE = /\/(?=u\{)/g;
 
@@ -138,6 +143,12 @@ export function programNotFullPath(): string {
 export function startFolderNotFullPath(): string {
   const example = pathStyle === 'windows' ? 'C:\\Projects\\notes' : '/home/projects/notes';
   return `The folder it starts in must be given with its full path, such as ${example}.`;
+}
+
+/** A folder as a person would type it on this system. */
+export function exampleFolder(): string {
+  if (pathStyle === 'windows') return 'C:\\Users\\you\\Documents';
+  return /Mac/u.test(navigator.userAgent) ? '/Users/you/Documents' : '/home/you/Documents';
 }
 
 /** Joins neighbouring plain runs; escapes stay one piece each. */
@@ -813,11 +824,11 @@ export const RULE_WORDS = {
   intro:
     'In Auto mode a command asks for your answer unless it matches a rule here. A rule names a program and the arguments it may have. A dangerous command always asks, whatever rules there are, and only you can add or remove a rule.',
   empty: 'There are no rules. Every command asks.',
-  nameHelp:
-    'Write a program name such as git, and Galamay lets through only the program it finds through PATH under that name, never a file of that name in a folder the AI can write to. Or write the full path of one program, such as C:/Tools/lint.exe; that file must lie outside the folders you gave the AI to read and change.',
+  nameHelp: (): string =>
+    `Write a program name such as git, and Galamay lets through only the program it finds through PATH under that name, never a file of that name in a folder the AI can write to. Or write the full path of one program, such as ${onWindows() ? 'C:/Tools/lint.exe' : '/usr/local/bin/lint'}; that file must lie outside the folders you gave the AI to read and change.`,
   codeHelp:
     'A shell, an interpreter, or a tool that runs a project\'s own scripts (cmd, powershell, python, node, npm, cargo, make and the like) can only have a rule with exact arguments, because the AI can write what they run.',
-  anyWarning: 'With any arguments, Auto mode runs this program with whatever arguments the AI gives it.',
+  anyWarning: 'With any arguments, Auto mode runs every command of a program Galamay does not know, unless it is dangerous. For a program it knows, such as git, it runs only the commands that read; the rest still asks.',
   offerExact: 'Always allow this program with these arguments',
   offerAny: 'Always allow this program with any arguments',
   offerNote: 'Auto mode will then run it without asking. You can remove the rule in Settings, under Commands.',
@@ -935,7 +946,7 @@ export const CONTROL_WORDS = {
   label: 'Control server',
   help: "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events to help find faults. It cannot approve a request, grant a folder, change the mode or change any setting.",
   onQuestion: 'Turn the control server on?',
-  onDetail: "Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.",
+  onDetail: "Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events.",
   onConfirm: 'Turn on the control server',
   address: 'Address',
   token: 'Token',

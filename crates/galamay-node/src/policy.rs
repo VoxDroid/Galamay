@@ -2458,7 +2458,8 @@ impl Inner {
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| p.clone())
             };
-            let top = crate::git::top_level(self.opts.git.as_ref(), &dir, &empty)?;
+            let top =
+                crate::git::top_level(self.opts.git.as_ref(), &self.find_git()?, &dir, &empty)?;
             let rel = crate::git::relative(&p, &top).ok_or_else(|| {
                 format!(
                     "{} is not inside the repository {} as git sees it.",
@@ -2751,6 +2752,11 @@ pub(crate) enum Stamp {
     /// A folder too large, or unreadable, to fingerprint. Never matches, so
     /// such a call always needs a fresh preview.
     FolderUnchecked,
+    /// A link: where it leads, and what that file was.
+    Link {
+        to: Option<std::path::PathBuf>,
+        file: Option<(u64, Option<i128>)>,
+    },
     Other,
     /// Nothing was there. Something that appears later does not match.
     Absent,
@@ -2781,7 +2787,13 @@ impl Stamp {
             return (stamp, Some(walk.contents));
         }
         let stamp = if t.is_symlink() {
-            Stamp::Other
+            Stamp::Link {
+                to: p.canonicalize().ok().or_else(|| fs::read_link(p).ok()),
+                file: fs::metadata(p)
+                    .ok()
+                    .filter(fs::Metadata::is_file)
+                    .map(|m| (m.len(), m.modified().ok().and_then(crate::text::nanos))),
+            }
         } else if t.is_file() {
             Stamp::File {
                 len: m.len(),
@@ -2804,6 +2816,7 @@ impl Stamp {
             Stamp::Unreadable => "something Galamay could not look at".into(),
             Stamp::Folder { .. } => "a folder with certain contents".into(),
             Stamp::FolderUnchecked => "a folder".into(),
+            Stamp::Link { .. } => "a link".into(),
             Stamp::Other => "neither a file nor a folder".into(),
             Stamp::File { len, mtime } => {
                 let when = mtime

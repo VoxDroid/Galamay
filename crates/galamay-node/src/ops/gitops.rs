@@ -155,8 +155,18 @@ impl Inner {
     ) -> OpResult {
         let empty = self.data_dir.join("git-empty");
         let runner = self.opts.git.clone();
+        let program = self.find_git().map_err(Fail::new)?;
         let git = |top: &Path, args: Vec<String>, stdin: Option<&[u8]>, reading: bool| {
-            crate::git::run(runner.as_ref(), top, &empty, &args, stdin, reading).map_err(Fail::new)
+            crate::git::run(
+                runner.as_ref(),
+                &program,
+                top,
+                &empty,
+                &args,
+                stdin,
+                reading,
+            )
+            .map_err(Fail::new)
         };
         let sv = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<String>>();
         match g {

@@ -192,7 +192,7 @@ fn find_on_path(name: &str, skip: &[PathBuf]) -> Option<PathBuf> {
     } else {
         name.to_owned()
     };
-    for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
+    for dir in std::env::split_paths(&galamay_node::childenv::search_path()) {
         if !dir.is_absolute()
             || skip.iter().any(|s| same_or_inside(&dir, s))
             || dir.to_string_lossy().to_lowercase().contains("windowsapps")
@@ -200,11 +200,30 @@ fn find_on_path(name: &str, skip: &[PathBuf]) -> Option<PathBuf> {
             continue;
         }
         let candidate = dir.join(&file);
-        if candidate.is_file() {
+        // Also where its links lead, and whether it is a program at all.
+        let Ok(real) = candidate.canonicalize() else {
+            continue;
+        };
+        let written = skip.iter().any(|s| {
+            same_or_inside(&real, s) || s.canonicalize().is_ok_and(|s| same_or_inside(&real, &s))
+        });
+        if !written && may_run(&real) {
             return Some(candidate);
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn may_run(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn may_run(p: &Path) -> bool {
+    p.is_file()
 }
 
 /// The first line of what the program prints for `arg`, with no shell, no
@@ -215,6 +234,7 @@ fn first_line_of(program: &Path, arg: &str) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::clean_env(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -777,6 +777,8 @@ fn planning_changes_nothing_on_disk() {
 #[test]
 fn preview_effects_show_resolved_paths() {
     let e = Env::new();
+    // Linux and macOS go through `x` to its parent, so it must be there.
+    fs::create_dir(e.sp("x")).unwrap();
     fs::write(e.sp("a.txt"), "a").unwrap();
     let p = e.plan(
         "t",

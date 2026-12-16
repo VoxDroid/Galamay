@@ -61,7 +61,7 @@
     try {
       await app.backend.openNewestRelease();
     } catch {
-      error = 'Windows could not open the page.';
+      error = 'The page could not be opened.';
     }
   }
 

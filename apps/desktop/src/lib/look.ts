@@ -23,7 +23,7 @@ export const TEXT_SIZES: Choice<Look['text']>[] = [
 ];
 
 export const THEMES: Choice<Look['theme']>[] = [
-  { value: 'system', label: 'Same as Windows', detail: 'Changes when Windows does.' },
+  { value: 'system', label: 'Same as your system', detail: 'Changes when your system does.' },
   { value: 'light', label: 'Light', detail: 'Ink on paper.' },
   { value: 'dark', label: 'Dark', detail: 'Paper on ink.' },
 ];

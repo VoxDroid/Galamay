@@ -1491,7 +1491,7 @@ describe('Commands, processes, About and Help', () => {
     await byTestId(b, 'process-stop-confirm');
     await clickTestId(b, 'process-stop-confirm-yes');
     await until('it to stop', async () => (await row.getAttribute('data-running')) === 'false');
-    expect(await b.$('[data-testid="menu-running"]').isExisting()).toBe(false);
+    await until('the menu to say nothing runs', async () => !(await b.$('[data-testid="menu-running"]').isExisting()));
   });
 
   it('lists the command in History as something that cannot be undone', async () => {
@@ -2119,7 +2119,7 @@ describe('Safety and the control server', () => {
     await clickTestId(b, 'control-server');
     expect(await textOf(b, 'control-on-confirm')).toContain('Turn the control server on?');
     expect(await textOf(b, 'control-on-confirm')).toContain(
-      'Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.',
+      'Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events.',
     );
     expect(await b.execute(() => document.activeElement?.textContent.trim() ?? '')).toBe('Cancel');
     expect(endpointFile()).toBeNull();

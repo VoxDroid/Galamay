@@ -2,7 +2,6 @@
 //! matches a rule of the user's runs in Auto mode without asking, and every
 //! other command asks as before.
 
-#![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -13,6 +12,8 @@ use galamay_node::allow::{RuleDraft, RuleScope};
 use serde_json::json;
 
 fn run(env: &Env, id: &str, program: &str, args: serde_json::Value) -> serde_json::Value {
+    let given: Vec<String> = serde_json::from_value(args).unwrap();
+    let (program, args) = native(program, &given);
     json!({"id": id, "tool": "proc.run", "args": {"program": program, "args": args, "cwd": env.dir()}})
 }
 
@@ -113,12 +114,16 @@ async fn rules_are_looked_at_only_in_auto_mode() {
 async fn a_dangerous_command_asks_in_auto_mode_even_with_a_rule_for_it() {
     let mut env = ready_env().await;
     // The user wrote a rule for this exact dangerous command line.
+    let (program, args) = native(
+        "cmd",
+        &["/c", "dir & rd /s /q nothing-here"].map(str::to_owned),
+    );
     env.engine()
-        .add_command_rule(draft(
-            "cmd",
-            RuleScope::Exact,
-            &["/c", "dir & rd /s /q nothing-here"],
-        ))
+        .add_command_rule(RuleDraft {
+            program,
+            scope: RuleScope::Exact,
+            args,
+        })
         .unwrap();
     env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
     let mut c = env.ready(1).await;
@@ -202,7 +207,12 @@ async fn the_approval_offers_to_remember_a_command_and_the_rule_then_matches_it(
         .allow_command_always(&task, call.clone(), false)
         .await
         .unwrap();
-    assert_eq!(rule.program, "hostname.exe");
+    let name = if cfg!(windows) {
+        "hostname.exe"
+    } else {
+        "hostname"
+    };
+    assert_eq!(rule.program, name);
     assert_eq!(rule.scope, RuleScope::Exact);
     assert_eq!(env.engine().command_rules(), std::slice::from_ref(&rule));
     // The other choice makes another rule, and the same choice again the same one.

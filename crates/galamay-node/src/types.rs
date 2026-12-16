@@ -179,14 +179,22 @@ pub struct Planned {
 pub struct RunFacts {
     /// How risky the command is.
     pub class: galamay_protocol::wire::CommandClass,
+    /// Why it has that class.
+    #[serde(default)]
+    pub why: String,
     /// The AI named the program with a bare name (no `/` or `\`), which
     /// Galamay looks up only in the folders of `PATH`, never in the working
     /// folder and never in a folder inside a read and write grant.
     pub by_name: bool,
-    /// The resolved program's file name in lower case, such as `git.exe`.
+    /// The program's file name: on Windows the resolved one in lower case,
+    /// such as `git.exe`; elsewhere the name it was found by, such as `ls`,
+    /// even when that is a link.
     pub name: String,
-    /// The resolved program's full path, in lower case with `/` between
-    /// folders and without the `\\?\` prefix.
+    /// The program, or the file it leads to, runs whatever code it is given.
+    #[serde(default)]
+    pub runs_code: bool,
+    /// The program's full path, with `/` between folders; on Windows the
+    /// resolved one, in lower case and without the `\\?\` prefix.
     pub path: String,
     /// The program lies inside a read and write grant, where the AI could
     /// replace it.
@@ -782,7 +790,7 @@ pub struct RunStart {
     pub program: std::path::PathBuf,
     /// The arguments, as given.
     pub args: Vec<String>,
-    /// The command line Windows passes to the program.
+    /// The command line as people read it.
     pub line: String,
     /// The working folder, resolved.
     pub cwd: std::path::PathBuf,

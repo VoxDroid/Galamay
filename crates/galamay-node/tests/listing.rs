@@ -262,9 +262,11 @@ fn names_whose_escapes_make_them_much_longer() {
     let e = Env::new();
     // Direction-changing characters are allowed in names everywhere and are
     // shown as 8-character escapes. A name of 200 of them is 1,600
-    // characters in a listing.
-    let mut created: Vec<String> = (0..40)
-        .map(|i| format!("{i:02}{}.txt", "\u{202E}".repeat(200)))
+    // characters in a listing. (A name on Linux holds 255 bytes, and each of
+    // them takes three, so there are more files with fewer of them.)
+    let (files, long) = if cfg!(windows) { (40, 200) } else { (99, 80) };
+    let mut created: Vec<String> = (0..files)
+        .map(|i| format!("{i:02}{}.txt", "\u{202E}".repeat(long)))
         .collect();
     created.push("plain.txt".into());
     created.push("a\u{2066}b\u{2069}c\u{200F}.txt".into());

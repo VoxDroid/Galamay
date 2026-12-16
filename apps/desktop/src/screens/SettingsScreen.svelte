@@ -36,7 +36,7 @@
     {
       value: 'tray',
       label: 'Keep running in the tray',
-      detail: 'The window closes and Galamay stays connected. Open it again from the tray icon.',
+      detail: 'The window closes and Galamay stays connected. Open it again from the tray icon, or by starting Galamay again.',
     },
     {
       value: 'quit',
@@ -364,11 +364,11 @@
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="settings-error" />{/if}
 
   <fieldset class="boxes" disabled={busy}>
-    <legend class="display d1">When Windows starts</legend>
+    <legend class="display d1">When you sign in</legend>
     <label class="box">
       <input type="checkbox" checked={app.startAtLogin} data-testid="start-at-login" onchange={(e) => void toggle(e, (on) => app.setStartAtLogin(on), () => app.startAtLogin)} />
       <span>
-        <span class="strong">Start Galamay when you sign in to Windows</span>
+        <span class="strong">Start Galamay when you sign in to your computer</span>
         <span class="muted">Your browser can then connect without you opening Galamay first.</span>
       </span>
     </label>
@@ -376,7 +376,7 @@
       <input type="checkbox" checked={app.startInTray} data-testid="start-in-tray" onchange={(e) => void toggle(e, (on) => app.setStartInTray(on), () => app.startInTray)} />
       <span>
         <span class="strong">Start in the tray</span>
-        <span class="muted">When Windows starts Galamay, the window stays closed and Galamay waits in the tray. It opens if Galamay could not start.</span>
+        <span class="muted">When Galamay starts this way, the window stays closed and Galamay waits in the tray. It opens if Galamay could not start.</span>
       </span>
     </label>
   </fieldset>
@@ -399,7 +399,7 @@
       />
       <span>
         <span class="strong">Tell me when changes wait for my answer</span>
-        <span class="muted">A Windows notification says how many, never which files. Click it to open Approvals.</span>
+        <span class="muted">A notification says how many, never which files. Click it to open Approvals.</span>
       </span>
     </label>
   </fieldset>
@@ -443,7 +443,7 @@
         ><span class="strong">Leave background processes running</span>
         <span class="muted"
           >Background processes started from now on keep running after Galamay quits. Galamay then can no longer stop them, watch them or
-          show their output; only Windows can.</span
+          show their output; only your system's own task manager can.</span
         ></span
       >
     </label>

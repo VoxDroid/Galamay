@@ -195,11 +195,14 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Setup program, MSI and portable zip for Windows | done |
 | A page in the app on how to use Galamay | done |
 | First-run self-check | next |
-| Release by tag: a version tag runs the checks, builds the installers, the portable zip and both extensions, and publishes them on GitHub Releases (written; runs for the first time with the first tag) | now |
+| Release by tag: a version tag runs the checks, builds the installers, the portable zip and both extensions, and publishes them on GitHub Releases | done |
 | Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | done |
 | Comparison document checked and published | later |
 | CI on every push, when the repository is public | done |
-| macOS and Linux builds | later |
+| Linux: deb, rpm and AppImage, tried on Ubuntu's GNOME desktop and on Fedora | done |
+| macOS: one disk image for both processors, built, tested and started by GitHub | done |
+| macOS used by a person for a day's work, and what that shows put right | next |
+| Screenshots for the AI on Linux and macOS | later |
 | `npx` install route | later |
 | Chrome Web Store and Firefox add-on listing, code signing (the only items with a fee) | later |
 

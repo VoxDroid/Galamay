@@ -1,9 +1,12 @@
-//! Starting Galamay when the user signs in to Windows: one string value in
-//! the current user's `Run` key. Only that key is written (never the
-//! machine's, even when Galamay runs as administrator), and Windows is asked
-//! each time whether the value is there, so nothing about it is kept in the
-//! data folder. Turning it off also removes the value Task Manager keeps for
-//! it under `StartupApproved`, if there is one, so nothing is left behind.
+//! Starting Galamay when the user signs in.
+//!
+//! On Windows: one string value in the current user's `Run` key. Only that
+//! key is written (never the machine's, even when Galamay runs as
+//! administrator). Turning it off also removes the value Task Manager keeps
+//! for it under `StartupApproved`, if there is one, so nothing is left
+//! behind. On Linux: one file in the user's `autostart` folder; on macOS one
+//! in the user's `LaunchAgents` folder. The system is asked each time
+//! whether it is there, so nothing about it is kept in the data folder.
 
 use std::path::Path;
 
@@ -28,6 +31,7 @@ pub fn entry(given_data_dir: Option<&Path>, data_dir_flag: &str) -> (String, Vec
 
 /// One argument quoted for a Windows command line: in double quotes, with
 /// the backslashes before a quote or the end doubled, as programs split it.
+#[cfg(any(windows, test))]
 fn quoted(arg: &str) -> String {
     let mut out = String::from('"');
     let mut slashes = 0;
@@ -54,6 +58,7 @@ fn quoted(arg: &str) -> String {
 }
 
 /// The command line the `Run` value holds.
+#[cfg(any(windows, test))]
 fn command_line(exe: &str, args: &[String]) -> String {
     std::iter::once(exe)
         .chain(args.iter().map(String::as_str))
@@ -72,16 +77,20 @@ impl Autostart {
     /// For the running executable, with the value name and arguments
     /// [`entry`] gives.
     pub fn new(name: &str, args: &[String]) -> Self {
-        let command = std::env::current_exe()
-            .ok()
-            .and_then(|e| e.to_str().map(|e| command_line(e, args)));
+        // An AppImage runs from a folder that is gone when it ends; the file
+        // itself is what starts it.
+        let exe = std::env::var_os("APPIMAGE")
+            .filter(|_| cfg!(target_os = "linux"))
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::current_exe().ok());
+        let command = exe.and_then(|e| e.to_str().map(|e| imp::command(e, args)));
         Self {
             name: name.to_owned(),
             command,
         }
     }
 
-    /// Whether Windows starts Galamay at sign-in.
+    /// Whether the system starts Galamay at sign-in.
     pub fn is_on(&self) -> bool {
         imp::is_on(&self.name)
     }
@@ -97,12 +106,12 @@ impl Autostart {
             Ok(self.is_on())
         } else if on {
             Err(AppError::Failed(
-                "Windows did not let Galamay add itself to the programs that start when you sign in."
+                "The system did not let Galamay add itself to the programs that start when you sign in."
                     .into(),
             ))
         } else {
             Err(AppError::Failed(
-                "Windows did not let Galamay remove itself from the programs that start when you sign in."
+                "The system did not let Galamay remove itself from the programs that start when you sign in."
                     .into(),
             ))
         }
@@ -112,6 +121,10 @@ impl Autostart {
 #[cfg(windows)]
 mod imp {
     use windows_registry::CURRENT_USER;
+
+    pub fn command(exe: &str, args: &[String]) -> String {
+        super::command_line(exe, args)
+    }
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const APPROVED: &str =
@@ -170,17 +183,160 @@ mod imp {
     }
 }
 
+/// The file's name for an entry: plain for the usual data folder, otherwise
+/// with a number made from the entry's name, which may hold any character.
+#[cfg(any(not(windows), test))]
+fn file_stem(name: &str) -> String {
+    if name == "Galamay" {
+        return "com.galamay.desktop".to_owned();
+    }
+    // FNV-1a: the same on every start.
+    let n = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("com.galamay.desktop.{n:016x}")
+}
+
+/// A file that starts Galamay, written in the form the system reads.
 #[cfg(not(windows))]
 mod imp {
-    pub fn is_on(_name: &str) -> bool {
-        false
+    use std::path::PathBuf;
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn command(exe: &str, args: &[String]) -> String {
+        super::desktop_entry(exe, args)
     }
-    pub fn add(_name: &str, _command: &str) -> bool {
-        false
+
+    #[cfg(target_os = "macos")]
+    pub fn command(exe: &str, args: &[String]) -> String {
+        super::launch_agent(exe, args)
     }
-    pub fn remove(_name: &str) -> bool {
-        true
+
+    #[cfg(not(target_os = "macos"))]
+    fn file(name: &str) -> Option<PathBuf> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+        Some(
+            config
+                .join("autostart")
+                .join(format!("{}.desktop", super::file_stem(name))),
+        )
     }
+
+    #[cfg(target_os = "macos")]
+    fn file(name: &str) -> Option<PathBuf> {
+        Some(
+            PathBuf::from(std::env::var_os("HOME")?)
+                .join("Library/LaunchAgents")
+                .join(format!("{}.plist", super::file_stem(name))),
+        )
+    }
+
+    pub fn is_on(name: &str) -> bool {
+        // The desktop's own settings turn an entry off inside its file.
+        file(name)
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .is_some_and(|t| {
+                !t.lines().any(|l| {
+                    let l: String = l.chars().filter(|c| !c.is_whitespace()).collect();
+                    l == "Hidden=true" || l == "X-GNOME-Autostart-enabled=false"
+                })
+            })
+    }
+
+    pub fn add(name: &str, text: &str) -> bool {
+        let Some(f) = file(name) else {
+            return false;
+        };
+        f.parent()
+            .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+            && std::fs::write(&f, text.replace("{label}", &super::file_stem(name))).is_ok()
+    }
+
+    pub fn remove(name: &str) -> bool {
+        file(name).is_some_and(|f| match std::fs::remove_file(f) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        })
+    }
+}
+
+/// One argument in the `Exec` line of a desktop entry: quoted as its
+/// specification says, then escaped as every value in the file is.
+#[cfg(any(not(windows), test))]
+fn exec_word(arg: &str) -> String {
+    let mut quoted = String::from('"');
+    for c in arg.chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            // A percent sign starts a field code.
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    value(&quoted)
+}
+
+/// A value of a desktop entry.
+#[cfg(any(not(windows), test))]
+fn value(v: &str) -> String {
+    v.replace('\\', r"\\")
+        .replace('\n', r"\n")
+        .replace('\r', r"\r")
+        .replace('\t', r"\t")
+}
+
+/// The file Linux desktops start Galamay from. When the program is gone,
+/// `TryExec` makes the desktop pass the entry over.
+#[cfg(any(not(windows), test))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn desktop_entry(exe: &str, args: &[String]) -> String {
+    let exec = std::iter::once(exe)
+        .chain(args.iter().map(String::as_str))
+        .map(exec_word)
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Galamay\nIcon=galamay\nTryExec={}\nExec={exec}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        value(exe)
+    )
+}
+
+/// The file macOS starts Galamay from.
+#[cfg(any(target_os = "macos", test))]
+fn launch_agent(exe: &str, args: &[String]) -> String {
+    let words: String = std::iter::once(exe)
+        .chain(args.iter().map(String::as_str))
+        .map(|a| {
+            let a = a
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            format!("    <string>{a}</string>\n")
+        })
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{label}}</string>
+  <key>ProgramArguments</key>
+  <array>
+{words}  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#
+    )
 }
 
 #[cfg(test)]
@@ -214,5 +370,49 @@ mod tests {
         );
         assert_eq!(quoted(r#"a\"b"#), r#""a\\\"b""#);
         assert_eq!(quoted(r"a\b"), r#""a\b""#);
+    }
+
+    #[test]
+    fn each_data_folder_has_a_file_of_its_own() {
+        assert_eq!(file_stem("Galamay"), "com.galamay.desktop");
+        let a = file_stem("Galamay (/data/one)");
+        assert_ne!(a, file_stem("Galamay (/data/two)"));
+        assert_eq!(a, file_stem("Galamay (/data/one)"));
+        assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'));
+    }
+
+    #[test]
+    fn a_desktop_entry_quotes_what_it_starts() {
+        let t = desktop_entry(
+            "/home/x/My Apps/Galamay.AppImage",
+            &[
+                "--autostart".to_owned(),
+                r#"--data-dir=/a $b"c\d 5%"#.to_owned(),
+            ],
+        );
+        assert!(t.starts_with("[Desktop Entry]\n"), "{t}");
+        assert!(
+            t.contains("\nTryExec=/home/x/My Apps/Galamay.AppImage\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                r#"Exec="/home/x/My Apps/Galamay.AppImage" "--autostart" "--data-dir=/a \\$b\\"c\\\\d 5%%""#
+            ),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_launch_agent_holds_each_argument_as_text() {
+        let t = launch_agent(
+            "/Applications/Galamay.app/x",
+            &["--data-dir=/a&<b>".to_owned()],
+        );
+        assert!(
+            t.contains("<string>--data-dir=/a&amp;&lt;b&gt;</string>"),
+            "{t}"
+        );
+        assert!(t.contains("<string>{label}</string>"), "{t}");
     }
 }

@@ -18,7 +18,19 @@ const version = current();
 const base = process.argv[3] ?? `https://github.com/VoxDroid/Galamay/releases/download/v${version}`;
 // An installed copy asks for its own kind first (the updater plugin's names).
 const setup = `Galamay-${version}-windows-setup.exe`;
-const installers = { 'windows-x86_64-nsis': setup, 'windows-x86_64-msi': `Galamay-${version}-windows.msi`, 'windows-x86_64': setup };
+const appimage = `Galamay-${version}-linux.AppImage`;
+const mac = `Galamay-${version}-macos.app.tar.gz`;
+const installers = {
+  'windows-x86_64-nsis': setup,
+  'windows-x86_64-msi': `Galamay-${version}-windows.msi`,
+  'windows-x86_64': setup,
+  'linux-x86_64-deb': `Galamay-${version}-linux.deb`,
+  'linux-x86_64-rpm': `Galamay-${version}-linux.rpm`,
+  'linux-x86_64-appimage': appimage,
+  'linux-x86_64': appimage,
+  'darwin-x86_64': mac,
+  'darwin-aarch64': mac,
+};
 
 const config = JSON.parse(readFileSync(path.join(ROOT, 'apps/desktop/src-tauri/tauri.release.json'), 'utf8')) as { plugins: { updater: { pubkey: string } } };
 const signatures = new Map<string, string>();

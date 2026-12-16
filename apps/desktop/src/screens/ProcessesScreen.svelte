@@ -172,12 +172,12 @@
           <div><dt class="muted">Folder</dt><dd><PathText value={p.cwd} copy="Copy the path" /></dd></div>
           <div><dt class="muted">Chat</dt><dd><ChatName chat={p.chat_label} tab={p.tab} id={p.chat} max={120} testid="process-chat-full" /></dd></div>
           {#if p.id}<div><dt class="muted">Process</dt><dd>{p.id}</dd></div>{/if}
-          {#if p.pid !== null}<div><dt class="muted">Windows process id</dt><dd data-testid="process-pid">{p.pid}</dd></div>{/if}
+          {#if p.pid !== null}<div><dt class="muted">Process id</dt><dd data-testid="process-pid">{p.pid}</dd></div>{/if}
           {#if p.ports?.length}
             <div>
               <dt class="muted">Listens on</dt>
               <dd data-testid="process-ports-detail">
-                {#each p.ports as x, i (i)}<span class="block">{x.port} on {x.address}, <SafeText value={x.name} max={80} /> (Windows process id {x.pid})</span>{/each}
+                {#each p.ports as x, i (i)}<span class="block">{x.port} on {x.address}, <SafeText value={x.name} max={80} /> (process id {x.pid})</span>{/each}
               </dd>
             </div>
           {/if}

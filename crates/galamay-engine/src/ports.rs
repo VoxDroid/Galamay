@@ -5,7 +5,7 @@
 //! its own: `listeners` (MIT) gives each listening TCP socket with the id
 //! and name of the process that owns it, and `sysinfo` (MIT) gives the
 //! parent of each process, to tell what a process Galamay started has
-//! started in turn. Windows only; on another system the list is empty.
+//! started in turn.
 
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ pub(crate) struct Listening {
     pub port: u16,
     /// The address it listens on, such as `127.0.0.1` or `::`.
     pub address: String,
-    /// The Windows process id that owns the socket.
+    /// The process id that owns the socket.
     pub pid: u32,
     /// The program's file name.
     pub name: String,
@@ -23,7 +23,6 @@ pub(crate) struct Listening {
 
 /// Every TCP socket that listens, oldest port first. A socket whose owner
 /// cannot be read is not listed.
-#[cfg(windows)]
 pub(crate) fn listening() -> Vec<Listening> {
     let Ok(all) = listeners::get_all() else {
         return Vec::new();
@@ -45,11 +44,6 @@ pub(crate) fn listening() -> Vec<Listening> {
     out
 }
 
-#[cfg(not(windows))]
-pub(crate) fn listening() -> Vec<Listening> {
-    Vec::new()
-}
-
 /// Who started whom, as the system knows it now.
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
@@ -59,13 +53,6 @@ pub(crate) struct Tree {
 
 impl Tree {
     /// Reads every process.
-    #[cfg(not(windows))]
-    pub(crate) fn read() -> Tree {
-        Tree::default()
-    }
-
-    /// Reads every process.
-    #[cfg(windows)]
     pub(crate) fn read() -> Tree {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
         // sysinfo 0.40 can fail to start; with no tree no process is taken
@@ -157,7 +144,6 @@ mod tests {
         assert!(!t.within(1, 9));
     }
 
-    #[cfg(windows)]
     #[test]
     #[allow(clippy::unwrap_used, clippy::expect_used)]
     fn this_program_is_in_the_tree_and_a_listening_socket_is_found() {

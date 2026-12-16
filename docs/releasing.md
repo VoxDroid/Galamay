@@ -1,8 +1,8 @@
 # Releasing Galamay
 
-A version tag makes a release. GitHub runs every check, builds the Windows
-installers, the portable zip and both extensions, signs the installers for the updater, and
-publishes the files on the Releases page. Installed copies of the app find
+A version tag makes a release. GitHub runs every check, builds the app for
+Windows, Linux and macOS and both extensions, signs the installers for the
+updater, and publishes the files on the Releases page. Installed copies of the app find
 the new version there.
 
 ## Once, before the first release
@@ -57,6 +57,9 @@ draft until all of them are there.
 | `Galamay-<version>-windows-setup.exe` | The setup program, for one user, without administrator rights |
 | `Galamay-<version>-windows.msi` | The MSI, for every user of the computer, with administrator rights |
 | `Galamay-<version>-windows-portable.zip` | The program in a folder of its own, which keeps its data there |
+| `Galamay-<version>-linux.deb`, `.rpm`, `.AppImage` | The packages for Linux, 64-bit Intel and AMD |
+| `Galamay-<version>-macos.dmg` | The disk image for macOS, for both processors |
+| `Galamay-<version>-macos.app.tar.gz` | What an installed copy on macOS updates itself from |
 | `galamay-extension-<version>-chrome-edge.zip` | The extension for Chrome and Edge, to load unpacked |
 | `galamay-extension-<version>-firefox.xpi` | The extension for Firefox, signed by Mozilla (with the keys above) |
 | `galamay-extension-<version>-firefox-unsigned.zip` | The same, unsigned |
@@ -75,7 +78,9 @@ installer must carry a signature made with the key above, and the signature
 must name the version that was offered, so an old installer cannot be passed
 off as a new one. A copy made by the setup program is updated by the setup
 program, one made by the MSI by the MSI (Windows asks for administrator
-rights). A portable copy only says that there is a new version; its zip has
+rights). On Linux a deb is updated by a deb, an rpm by an rpm (the system asks
+for the administrator's password) and an AppImage replaces itself; on macOS
+the app in Applications is replaced. A portable copy only says that there is a new version; its zip has
 no update signature, only its checksum and the proof of where it was built.
 
 In the workflow, one job builds and has no key. A second one, on a fresh
@@ -116,3 +121,14 @@ extensions; it also makes the portable zip), `pnpm exec tauri signer sign
 `node scripts/release/feed.ts <folder>` do what the workflow does next. A
 plain `pnpm build` makes the program without an installer and without the
 updater.
+
+## Linux and macOS
+
+`.github/workflows/packages.yml` builds their packages, installs the deb and
+opens the disk image, and starts each once. It also runs for a pull request
+that changes how they are made. They are built on the oldest Ubuntu that has
+WebKitGTK 4.1, so that they run on older systems too.
+
+The macOS app is signed for this computer only (ad hoc), not with an Apple
+certificate, which has a yearly fee. Macs therefore ask before the first
+start.

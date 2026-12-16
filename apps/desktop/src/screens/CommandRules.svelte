@@ -68,7 +68,7 @@
   <form class="card form" novalidate onsubmit={add} data-testid="rule-form">
     <h3 class="strong">Add a rule</h3>
     <label>Program <input type="text" bind:value={program} data-testid="rule-program" autocomplete="off" disabled={!ready} /></label>
-    <p class="sm muted" data-testid="rule-name-help">{RULE_WORDS.nameHelp}</p>
+    <p class="sm muted" data-testid="rule-name-help">{RULE_WORDS.nameHelp()}</p>
     <fieldset class="scope">
       <legend class="strong sm">Arguments it may have</legend>
       <label><input type="radio" name="scope" value="exact" bind:group={scope} data-testid="rule-scope-exact" /> Exactly these</label>

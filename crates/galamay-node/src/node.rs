@@ -1762,6 +1762,16 @@ impl Inner {
                 if let Err(why) = policy::check_stamps(&p.stamps, written) {
                     return outcome(r, Status::Blocked, why, None);
                 }
+                // The name may stand for another program by now.
+                let program = |p: &Planned| p.command.as_ref().map(|c| c.program.clone());
+                if program(&p.planned) != program(&planned) {
+                    return outcome(
+                        r,
+                        Status::Blocked,
+                        "The program is no longer the one the preview showed. Nothing was run; ask again.".into(),
+                        None,
+                    );
+                }
             }
         }
         // A call that was offered for approval runs only if that same call

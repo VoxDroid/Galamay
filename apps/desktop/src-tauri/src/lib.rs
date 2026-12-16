@@ -23,6 +23,7 @@ pub mod core;
 pub mod error;
 pub mod model;
 mod notify;
+mod opener;
 mod portable;
 mod shell;
 pub mod sites;
