@@ -261,6 +261,14 @@ function run(spec: ProviderSpec): void {
       case 'instructions':
         adapter.holdInstructions(m.text);
         break;
+      case 'prompts':
+        adapter.setPrompts(m.list);
+        break;
+      case 'insert':
+        void adapter.insertPrompt(m.prompt).then((ok) => {
+          if (!ok) post({ k: 'insert_failed' });
+        });
+        break;
       case 'again': {
         // Only where Galamay works: anywhere else nothing is added to a message.
         if (!engage.wanted) break;

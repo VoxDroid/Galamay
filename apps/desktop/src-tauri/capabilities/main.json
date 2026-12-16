@@ -83,6 +83,8 @@
     "allow-remove-command-rule",
     "allow-allow-command-always",
     "allow-set-workstyle-settings",
+    "allow-prompts",
+    "allow-set-prompts",
     "allow-skills",
     "allow-open-skills-folder",
     "allow-open-skill-folder",

@@ -1360,6 +1360,19 @@ impl AppCore {
             .await?)
     }
 
+    /// The user's saved prompts, in their order.
+    pub async fn prompts(&self) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {
+        Ok(self.engine().await?.prompts())
+    }
+
+    /// Replaces the user's saved prompts; the engine checks them.
+    pub async fn set_prompts(
+        &self,
+        prompts: Vec<galamay_engine::SavedPrompt>,
+    ) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_prompts(prompts).await?)
+    }
+
     /// Every skill folder found, with whether it can be used and why not.
     pub async fn skills(&self) -> Result<Vec<SkillInfo>, AppError> {
         Ok(self.engine().await?.skills().await?)

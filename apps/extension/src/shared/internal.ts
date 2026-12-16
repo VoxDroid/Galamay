@@ -33,6 +33,10 @@ import {
   type TaskState,
   type TaskActivity,
   type UndoFailure,
+  PROMPT_CHARS,
+  PROMPT_NAME_CHARS,
+  PROMPTS_MAX,
+  type SavedPrompt,
 } from './protocol.ts';
 import { isB64Value } from './auth.ts';
 import { readActivity, type Activity } from './activity.ts';
@@ -200,6 +204,8 @@ export type ContentToBg =
   | { k: 'instructions_delivered'; chatId: string; hash: string }
   /** The block will go in front of the next message in this chat again (the user asked in the side panel): forget that it went there. */
   | { k: 'instructions_again'; chatId: string }
+  /** A saved prompt asked for in the side panel could not be put into the message box. */
+  | { k: 'insert_failed' }
   /** The conversation's title as the page shows it now (debounced); empty means none. */
   | { k: 'title'; title: string }
   /** Whether the tab is in the background, and the site's mode (null: the site has none); sent when either changes. */
@@ -286,6 +292,10 @@ export type BgToContent =
   | { k: 'skip_card'; on: boolean }
   /** Put Galamay's instructions in front of the next message in the chat shown once more (the user asked in the side panel). */
   | { k: 'again' }
+  /** The user's saved prompts, for `/name` at the start of their message. */
+  | { k: 'prompts'; list: SavedPrompt[] }
+  /** Put this prompt into the message box, around what the user has typed there. Nothing is sent. */
+  | { k: 'insert'; prompt: SavedPrompt }
   /** What Galamay is doing for this chat now, for the chip's live line; null: nothing. */
   | { k: 'activity'; a: Activity | null }
   /** "Send now" in the side panel: Galamay's text typed but not sent goes out with the send button. */
@@ -325,6 +335,8 @@ export type PanelToBg =
   | { k: 'set_mode'; mode: ApprovalMode }
   /** Sends Galamay's instructions again in front of the next message in the chat of `tab`. */
   | { k: 'again'; tab: number }
+  /** Put the saved prompt `name` into the chat's message box. */
+  | { k: 'insert'; tab: number; name: string }
   /** "Send now": the results Galamay typed but could not send in this tab go out. */
   | { k: 'send_now'; tab: number }
   /** "Continue" for a paused task, where the app allows it. */
@@ -539,6 +551,12 @@ export interface AppSettings {
   aiAttachments: boolean;
 }
 
+/** A saved prompt as the side panel lists it: its name and what it asks, in one line. */
+export interface PromptView {
+  name: string;
+  line: string;
+}
+
 export interface Settings {
   mode: Mode;
   /** Providers (ids) on whose sites Galamay is switched off while it is on elsewhere. */
@@ -593,6 +611,8 @@ export interface Snapshot {
   approvalMode: ApprovalMode | null;
   /** The app's attachment settings (`settings`), from its newest message in this session; null until the first. */
   appSettings: AppSettings | null;
+  /** The user's saved prompts. */
+  prompts: PromptView[];
   /** A lower mode was asked for and the app has not answered yet. */
   modePending: boolean;
   /** What came of the last change of mode asked here, when it was not done. */
@@ -732,6 +752,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
         : null;
     case 'instructions_again':
       return isChatId(x['chatId']) && x['chatId'] !== null ? { k: 'instructions_again', chatId: x['chatId'] } : null;
+    case 'insert_failed':
+      return { k: 'insert_failed' };
     case 'send_blocked': {
       const reason = x['reason'];
       return typeof reason === 'string' && (SEND_BLOCKED as readonly string[]).includes(reason)
@@ -835,6 +857,8 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     }
     case 'again':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'again', tab: x['tab'] } : null;
+    case 'insert':
+      return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 && isStr(x['name'], PROMPT_NAME_CHARS) ? { k: 'insert', tab: x['tab'], name: x['name'] } : null;
     case 'probe':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'probe', tab: x['tab'] } : null;
     case 'send_now':
@@ -855,6 +879,11 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     default:
       return null;
   }
+}
+
+function savedPrompt(x: unknown): SavedPrompt | null {
+  // Two UTF-16 units at most for a character.
+  return isObj(x) && isStr(x['name'], PROMPT_NAME_CHARS) && isStr(x['text'], 2 * PROMPT_CHARS) ? { name: x['name'], text: x['text'] } : null;
 }
 
 /** Chat ids, at most `MAX_CHOSEN`; anything else is left out. */
@@ -934,6 +963,15 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       return typeof x['on'] === 'boolean' ? { k: 'skip_card', on: x['on'] } : null;
     case 'again':
       return { k: 'again' };
+    case 'prompts': {
+      if (!Array.isArray(x['list']) || x['list'].length > PROMPTS_MAX) return null;
+      const list = x['list'].map(savedPrompt);
+      return list.every((p) => p !== null) ? { k: 'prompts', list } : null;
+    }
+    case 'insert': {
+      const prompt = savedPrompt(x['prompt']);
+      return prompt === null ? null : { k: 'insert', prompt };
+    }
     case 'activity':
       return x['a'] === null ? { k: 'activity', a: null } : ((a) => (a === null ? null : { k: 'activity' as const, a }))(readActivity(x['a']));
     case 'send_typed':

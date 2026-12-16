@@ -601,6 +601,21 @@ pub async fn set_workstyle_settings(
     core.set_workstyle_settings(settings).await
 }
 
+/// The user's saved prompts, in their order.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn prompts(core: Core<'_>) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {
+    core.prompts().await
+}
+
+/// Replaces the user's saved prompts.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_prompts(
+    core: Core<'_>,
+    prompts: Vec<galamay_engine::SavedPrompt>,
+) -> Result<(), AppError> {
+    core.set_prompts(prompts).await
+}
+
 /// Every skill folder found, with whether it can be used and why not.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn skills(core: Core<'_>) -> Result<Vec<SkillInfo>, AppError> {

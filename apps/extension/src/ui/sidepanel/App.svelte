@@ -17,6 +17,7 @@
   import Switches from '../components/Switches.svelte';
   import TaskPanel from '../components/TaskPanel.svelte';
   import ActivityLine from '../components/ActivityLine.svelte';
+  import PromptList from '../components/PromptList.svelte';
   import SiteAccess from '../components/SiteAccess.svelte';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
@@ -128,6 +129,10 @@
     if (activeTab !== null) bg?.post({ k: 'again', tab: activeTab });
   }
 
+  function insertPrompt(name: string): void {
+    if (activeTab !== null) bg?.post({ k: 'insert', tab: activeTab, name });
+  }
+
   function lowerMode(mode: ApprovalMode): void {
     bg?.post({ k: 'set_mode', mode });
   }
@@ -222,6 +227,7 @@
       canChange={connected && snapshot.session !== null}
       onlower={lowerMode}
     />
+    {#if chatPage !== null && snapshot.prompts.length > 0}<PromptList prompts={snapshot.prompts} oninsert={insertPrompt} />{/if}
 
     <hr class="hair" />
 

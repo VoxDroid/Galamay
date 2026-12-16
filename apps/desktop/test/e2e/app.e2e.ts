@@ -1877,6 +1877,24 @@ describe('Chats on several sites, the paired browser and the task list', () => {
     await shots(b, '43-status-two-chats');
   });
 
+  it('keeps the prompts the user writes, with a few to start from', async () => {
+    await tab(b, 'skills');
+    await until('the starting prompts', async () => (await b.$$('[data-testid="prompt-row"]')).length === 5);
+    await (await byTestId(b, 'prompts')).scrollIntoView({ block: 'start' });
+    await shots(b, '43c-prompts');
+    await clickTestId(b, 'prompt-add');
+    await (await byTestId(b, 'prompt-name')).setValue('/notes');
+    await (await byTestId(b, 'prompt-text')).setValue('Write the release notes for {input}.');
+    await (await byTestId(b, 'prompt-form')).scrollIntoView({ block: 'center' });
+    await shots(b, '43d-prompts-form');
+    await clickTestId(b, 'prompt-save');
+    await until('the new prompt', async () => (await b.$$('[data-testid="prompt-row"]')).length === 6);
+    await tab(b, 'status');
+    await tab(b, 'skills');
+    await until('it is kept', async () => await b.$('[data-testid="prompt-row"][data-name="notes"]').isExisting());
+    await tab(b, 'status');
+  });
+
   it('switches a group of tools off in one chat only, and a call of it is refused there', async () => {
     const row = b.$('//*[@data-testid="chat-access-row"][contains(., "Grok")]');
     await row.$('[data-testid="chat-tools-line"]').click();

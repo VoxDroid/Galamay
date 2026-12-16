@@ -54,6 +54,7 @@ import type {
   StatusView,
   TodoList,
   ChatInstructions,
+  SavedPrompt,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -123,6 +124,9 @@ export class AppState {
   /** The skill folders found; null until the Skills screen first loads them. */
   skills = $state<SkillInfo[] | null>(null);
   skillsError = $state<string | null>(null);
+  /** The user's saved prompts; null until the Skills screen first loads them. */
+  prompts = $state<SavedPrompt[] | null>(null);
+  promptsError = $state<string | null>(null);
   /** The AI's running watches on files and folders, the newest first. */
   watches = $state<WatchInfo[]>([]);
   /** The process settings, while the engine runs. */
@@ -1249,6 +1253,23 @@ export class AppState {
     const off = (this.workstyleSettings?.disabled_skills ?? []).filter((n) => n !== name);
     if (!on) off.push(name);
     return this.setWorkstyleSettings({ disabled_skills: off.sort() });
+  }
+
+  /** Reads the saved prompts again. Left unknown when that fails, so a save never replaces prompts not shown. */
+  async loadPrompts(): Promise<void> {
+    try {
+      this.prompts = await this.backend.prompts();
+      this.promptsError = null;
+    } catch (e) {
+      this.promptsError = AppFailure.from(e).message;
+    }
+  }
+
+  setPrompts(list: SavedPrompt[]): Promise<Result> {
+    return this.guarded('prompts', async () => {
+      await this.backend.setPrompts(list);
+      this.prompts = list;
+    });
   }
 
   openSkillsFolder(): Promise<Result> {

@@ -200,6 +200,8 @@ pub(crate) enum Api {
     SetAttachmentSettings {
         settings: crate::attach::AttachmentSettings,
     },
+    /// The user's saved prompts changed.
+    PromptsChanged,
     SetSafetySettings {
         settings: crate::safety::SafetySettings,
     },
@@ -710,6 +712,7 @@ pub(crate) struct Core {
     mcp: crate::mcp::Mcp,
     attach: crate::attach::AttachStore,
     attach_settings: crate::attach::AttachmentSettings,
+    prompts: crate::prompts::Prompts,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
     /// The access level and plan switch of each chat.
@@ -805,6 +808,7 @@ impl Core {
             mcp,
             attach,
             attach_settings,
+            prompts: crate::prompts::Prompts::none(),
             safety,
             todos,
             chats: ChatControls::in_memory(),
@@ -828,6 +832,12 @@ impl Core {
     }
 
     /// Gives the core the user's allow-list.
+    /// The user's saved prompts.
+    pub(crate) fn with_prompts(mut self, prompts: crate::prompts::Prompts) -> Self {
+        self.prompts = prompts;
+        self
+    }
+
     pub(crate) fn with_rules(mut self, rules: crate::rules::CommandRules) -> Self {
         self.rules = rules;
         self
@@ -3430,6 +3440,7 @@ impl Core {
             EngineMessage::Settings {
                 long_results_as_file: self.attach_settings.long_results_as_file,
                 ai_attachments: self.attach_settings.ai_attachments,
+                prompts: self.prompts.list(),
             },
         ];
         for (id, tab, state, reason) in listed {
@@ -4635,6 +4646,16 @@ impl Core {
                     let _ = self.send(EngineMessage::Settings {
                         long_results_as_file: settings.long_results_as_file,
                         ai_attachments: settings.ai_attachments,
+                        prompts: self.prompts.list(),
+                    });
+                }
+            }
+            Api::PromptsChanged => {
+                if self.session.is_some() {
+                    let _ = self.send(EngineMessage::Settings {
+                        long_results_as_file: self.attach_settings.long_results_as_file,
+                        ai_attachments: self.attach_settings.ai_attachments,
+                        prompts: self.prompts.list(),
                     });
                 }
             }

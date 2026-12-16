@@ -123,6 +123,10 @@ enum Cmd {
     ReconnectMcpServer {
         name: String,
     },
+    Prompts,
+    SetPrompts {
+        prompts: Vec<galamay_engine::SavedPrompt>,
+    },
     AttachmentSettings,
     SetAttachmentSettings {
         settings: AttachmentSettings,
@@ -447,6 +451,8 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
             .set_attachment_settings(settings)
             .await
             .map(|s| to_json(&s)),
+        Cmd::Prompts => Ok(to_json(&engine.prompts())),
+        Cmd::SetPrompts { prompts } => engine.set_prompts(prompts).await.map(|()| Value::Null),
         Cmd::Shutdown => Ok(Value::Null),
     };
     match result {

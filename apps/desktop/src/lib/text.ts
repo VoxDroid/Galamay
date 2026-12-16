@@ -869,6 +869,19 @@ export const INSTRUCTION_WORDS = {
   skillsListed: (n: number): string => `${plural(n, 'skill', 'skills')} listed by name.`,
 } as const;
 
+/** What the Skills screen says of the prompt library. */
+export const PROMPT_WORDS = {
+  title: 'Your prompts',
+  explain:
+    'Texts you send again and again. In a chat, start your message with the name, like /review, and Galamay sends the text in its place. The side panel can also put one into the message box for you to change first.',
+  none: 'No prompts yet.',
+  name: 'Name',
+  nameHelp: 'Up to 32 of a-z, 0-9, - and _.',
+  text: 'Text',
+  textHelp: 'Write {input} where the rest of your message should go. Without it, the rest goes at the end.',
+  sure: 'Delete it?',
+} as const;
+
 /** What the Skills screen says. */
 export const SKILL_WORDS = {
   explain:

@@ -55,6 +55,7 @@ describe('the wire', () => {
     expect(st.ok && st.value.type === 'send_text' && st.value.attachments?.length).toBe(1);
     expect(validateEngineMessage(fixture('attachment_part')).ok).toBe(true);
     expect(validateEngineMessage(fixture('settings'))).toMatchObject({ ok: true, value: { long_results_as_file: false, ai_attachments: true } });
+    expect(validateEngineMessage(fixture('settings.prompts'))).toMatchObject({ ok: true, value: { prompts: [{ name: 'review', text: 'Review the changes.\n\n{input}' }] } });
     expect(validateEngineMessage(fixture('error.unknown_attachment'))).toMatchObject({ ok: true, value: { code: 'unknown_attachment' } });
     expect(validateExtensionMessage(fixture('get_attachment'))).toMatchObject({ ok: true, value: { attachment: 'a1', offset: 0 } });
   });
@@ -80,6 +81,10 @@ describe('the wire', () => {
     ['a part that is not base64', (m) => (m['data'] = 'not base64!'), 'attachment_part'],
     ['a part without padding', (m) => (m['data'] = 'iVBORw0KGgo'), 'attachment_part'],
     ['a part without re', (m) => delete m['re'], 'attachment_part'],
+    ['a prompt with a capital in its name', (m) => (((m['prompts'] as M[])[0] as M)['name'] = 'Review'), 'settings.prompts'],
+    ['a prompt of 8,001', (m) => (((m['prompts'] as M[])[0] as M)['text'] = 'x'.repeat(8_001)), 'settings.prompts'],
+    ['two prompts of one name', (m) => (m['prompts'] = [(m['prompts'] as M[])[0], (m['prompts'] as M[])[0]]), 'settings.prompts'],
+    ['an empty list of prompts', (m) => (m['prompts'] = []), 'settings.prompts'],
     ['settings without ai_attachments', (m) => delete m['ai_attachments'], 'settings'],
   ];
   it.each(refused)('refuses %s', (_, change, name) => {

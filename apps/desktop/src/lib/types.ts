@@ -101,6 +101,12 @@ export interface WorkStyleSettings {
   disabled_skills: string[];
 }
 
+/** One prompt of the user's library (galamay-protocol SavedPrompt). */
+export interface SavedPrompt {
+  name: string;
+  text: string;
+}
+
 /** One skill folder (galamay-engine SkillInfo). */
 export interface SkillInfo {
   name: string;

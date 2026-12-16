@@ -112,6 +112,11 @@ import {
   type UndoFailure,
   type TaskStateMsg,
   type ActivityWhy,
+  PROMPT_CHARS,
+  PROMPT_NAME_CHARS,
+  PROMPTS_CHARS,
+  PROMPTS_MAX,
+  type SavedPrompt,
 } from './protocol.ts';
 import { newChatUrlOk, siteOriginOk } from './sites.ts';
 import { isB64Value, isTagValue } from './auth.ts';
@@ -379,6 +384,19 @@ function attachments(o: Obj, p: string): Attachment[] {
 }
 
 /** What the chat may do. A group this version does not know is left out: it is only shown. */
+function prompts(o: Obj, path: string): SavedPrompt[] {
+  const list = arr(o, 'prompts', path, 1, PROMPTS_MAX).map((v, i) => {
+    const at = `${path}.prompts[${i}]`;
+    const x = obj(v, at);
+    const name = str(x, 'name', at, 1, PROMPT_NAME_CHARS);
+    if (!/^[a-z0-9_-]+$/.test(name)) fail(`${at}.name`, 'must be a-z, 0-9, - and _');
+    return { name, text: chars(x, 'text', at, 1, PROMPT_CHARS) };
+  });
+  if (new Set(list.map((x) => x.name)).size !== list.length) fail(`${path}.prompts`, 'names must differ');
+  if (list.reduce((n, x) => n + Array.from(x.text).length, 0) > PROMPTS_CHARS) fail(`${path}.prompts`, 'are too long together');
+  return list;
+}
+
 function limits(v: unknown, path: string): ChatLimits {
   const o = obj(v, path);
   const off = has(o, 'off') ? arr(o, 'off', path, 0, 64) : [];
@@ -618,7 +636,7 @@ function buildEngine(o: Obj): EngineMessage {
       return { ...base, type, re: requireRe(re), task: task(o, p), attachment: attachmentId(o, p), offset, data, last: bool(o, 'last', p) };
     }
     case 'settings':
-      return { ...base, type, long_results_as_file: bool(o, 'long_results_as_file', p), ai_attachments: bool(o, 'ai_attachments', p) };
+      return { ...base, type, long_results_as_file: bool(o, 'long_results_as_file', p), ai_attachments: bool(o, 'ai_attachments', p), ...(has(o, 'prompts') ? { prompts: prompts(o, p) } : {}) };
     case 'processes':
       return {
         ...base,

@@ -67,6 +67,7 @@ pub struct Engine {
     servers: JoinHandle<()>,
     dir: std::path::PathBuf,
     attach_settings: std::sync::Mutex<AttachmentSettings>,
+    prompts: crate::prompts::Prompts,
     safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
     rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
@@ -190,6 +191,7 @@ impl Engine {
         let (changed_tx, mut changed_rx) = mpsc::unbounded_channel();
         let (mcp, mcp_warning) = Mcp::open(&dir, &cfg.app_version, changed_tx);
         let attach_settings = AttachmentSettings::load(&dir);
+        let (prompts, prompts_warning) = crate::prompts::Prompts::open(&dir);
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
         let (rules, rules_warning) = CommandRules::open(&dir);
@@ -267,6 +269,7 @@ impl Engine {
             )
             .with_controls(chats.clone(), site_settings.clone())
             .with_rules(rules.clone())
+            .with_prompts(prompts.clone())
             .with_extras(crate::extras::ExtraState::new(cfg.extras.clone()))
             .run(),
         );
@@ -354,6 +357,7 @@ impl Engine {
             .chain(chats_warning)
             .chain(sites_warning)
             .chain(rules_warning)
+            .chain(prompts_warning)
             .chain(mcp_warning)
             .chain(control_warning)
             .collect();
@@ -378,6 +382,7 @@ impl Engine {
             servers,
             dir,
             attach_settings: std::sync::Mutex::new(attach_settings),
+            prompts,
             safety_settings,
             rules,
             control_settings: control_settings_shared,
@@ -770,6 +775,24 @@ impl Engine {
             .await
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// The user's saved prompts (section 6, "Prompt library"), in their
+    /// order.
+    pub fn prompts(&self) -> Vec<crate::SavedPrompt> {
+        self.prompts.list()
+    }
+
+    /// Replaces the saved prompts; the extension is told at once.
+    pub async fn set_prompts(&self, list: Vec<crate::SavedPrompt>) -> Result<(), EngineError> {
+        let p = self.prompts.clone();
+        blocking(move || p.set(list))
+            .await?
+            .map_err(EngineError::Refused)?;
+        self.core_tx
+            .send(CoreMsg::Api(Api::PromptsChanged))
+            .await
+            .map_err(|_| EngineError::Stopped)
     }
 
     /// Asks a tab's page what the extension finds on it (section 3,

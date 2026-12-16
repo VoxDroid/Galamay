@@ -37,7 +37,8 @@ import { ATTACH_TIMES, WAY_WORDS, attachGeneric, type AttachTimes } from './atta
 /** How long a send waits for the send button while its files upload. */
 const UPLOAD_WAIT_MS = 60_000;
 import { ATTACHMENTS_MAX } from '../shared/protocol.ts';
-import type { AdapterState } from '../shared/protocol.ts';
+import type { AdapterState, SavedPrompt } from '../shared/protocol.ts';
+import { expandPrompt, fillPrompt } from '../shared/prompts.ts';
 import { specForVariant, specRegExp, type Insertion, type ProviderSpec, type SiteMode, type SpecVariant } from '../providers/spec.ts';
 import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
@@ -470,6 +471,7 @@ export class ChatAdapter {
   private readonly reported = new Map<string, number>();
   /** Conversation key -> highest turn used in it: a new turn is always above it. */
   private readonly floors = new Map<string, number>();
+  private prompts: readonly SavedPrompt[] = [];
   /** The message that carried the instruction block in a chat without an id yet. */
   private newChatMsg: (MsgRef & { compact: string; sent: string | null }) | null = null;
   /**
@@ -1048,6 +1050,32 @@ export class ChatAdapter {
     const chat = this.chatId();
     this.gate.forget(chat);
     return chat;
+  }
+
+  /** The user's saved prompts, for `/name` at the start of a message they send. */
+  setPrompts(list: readonly SavedPrompt[]): void {
+    this.prompts = list;
+  }
+
+  /**
+   * Puts a saved prompt into the message box because the user asked for it
+   * in the side panel; what they had typed there becomes its input. Nothing
+   * is sent. False when the box does not take it (it is then as it was).
+   */
+  async insertPrompt(prompt: SavedPrompt): Promise<boolean> {
+    if (!this.started || this.typing > 0 || !this.onRoute()) return false;
+    const composer = this.one(this.spec.composer.selector);
+    if (!composer) return false;
+    const typed = this.readComposer(composer);
+    // Galamay's own text waiting there is not the user's.
+    if (this.ownText(typed) !== null) return false;
+    this.typing++;
+    try {
+      return (await this.writeComposer(composer, fillPrompt(prompt, typed))) === 'ok';
+    } finally {
+      this.typing--;
+      this.maybeHalt();
+    }
   }
 
   holdInstructions(text: string): boolean {
@@ -2312,7 +2340,10 @@ export class ChatAdapter {
    * `composed` is the text to put in the composer instead (the block in
    * front), or null when `userText` goes out as it is.
    */
-  private planUserSend(userText: string, via: Intent['via']): { intent: Intent; composed: string | null } {
+  private planUserSend(typed: string, via: Intent['via']): { intent: Intent; composed: string | null } {
+    // A saved prompt called by its name; only in what the user typed, never in what the app says for an agent.
+    const userText = via === 'enter' ? expandPrompt(typed, this.prompts) : typed;
+    const changed = userText === typed ? null : userText;
     const now = Date.now();
     this.pruneIntents(now);
     const chat = this.chatId();
@@ -2322,7 +2353,7 @@ export class ChatAdapter {
     if (block === null || blockOnItsWay) {
       const intent: Intent = { at: now, via, chatId: chat, text: userText, sent: userText, block: null };
       this.intents.push(intent);
-      return { intent, composed: null };
+      return { intent, composed: changed };
     }
     // The exact block is already at the start (the user sends again what Galamay put in): it goes
     // out with this message, so no second copy is put in. Text that only looks like a block does

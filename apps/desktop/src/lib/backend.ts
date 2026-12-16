@@ -42,6 +42,7 @@ import type {
   PendingApproval,
   TodoList,
   ChatInstructions,
+  SavedPrompt,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -156,6 +157,10 @@ export interface Backend {
   openSkillsFolder(): Promise<void>;
   /** Opens the folder of one listed skill in Explorer. */
   openSkillFolder(folder: string): Promise<void>;
+  /** The user's saved prompts, in their order. */
+  prompts(): Promise<SavedPrompt[]>;
+  /** Replaces the saved prompts; the chats get them at once. */
+  setPrompts(prompts: SavedPrompt[]): Promise<void>;
   /** The user-wide instructions as written. */
   userInstructions(): Promise<string>;
   /** Replaces the user-wide instructions; empty text removes the file. */
@@ -306,6 +311,8 @@ export const tauriBackend: Backend = {
   selfCheck: () => call('self_check'),
   probeChat: (tab) => call('probe_chat', { tab }),
   setWorkstyleSettings: (settings) => call('set_workstyle_settings', { settings }),
+  prompts: () => call('prompts'),
+  setPrompts: (prompts) => call('set_prompts', { prompts }),
   skills: () => call('skills'),
   openSkillsFolder: () => call('open_skills_folder'),
   openSkillFolder: (folder) => call('open_skill_folder', { folder }),

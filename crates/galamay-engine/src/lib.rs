@@ -48,6 +48,7 @@ mod pairlock;
 mod ports;
 mod probe;
 mod procs;
+mod prompts;
 mod rules;
 mod safety;
 mod secure;
@@ -111,6 +112,7 @@ pub use procs::{
     DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
+pub use prompts::{PROMPTS_FILE, SavedPrompt};
 pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
 pub use settings_log::SETTINGS_LOG_FILE;
