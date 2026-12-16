@@ -230,6 +230,8 @@ In the desktop window Galamay is a living arm: the icon's arm, drawn again for e
 
 The README wears the same arm. `node design/readme/render.mjs` draws its banner, dividers, diagram and footer from `arm.js`, the fonts, the glyphs and `tokens.css`, so they change with the app and are never drawn by hand. The banner moves once and then rests; a reader who asks for less motion gets the still picture. The screenshots are the real app: `pnpm readme:shots` in `apps/desktop` takes them, light and dark.
 
+On Home the arm is part of the page: it scrolls with it and goes under the bars that lie over it.
+
 The tag on the arm has room for a few words, so it names files without their folders ("Move tickets.pdf into Bookings"). The whole paths are on the card in Approvals, where the answer is given.
 
 ## Look
@@ -386,6 +388,7 @@ Notices about the AI's processes follow the same rule: the engine's sentence, wh
 
 ### Tool servers in the desktop app
 
+- Ready-made connections come first: a grid of programs, each with its steps in order, the commands to copy, and one example to ask a chat once it is connected. They use the same question before anything starts as a server typed by hand. The list is `apps/desktop/src/lib/ready-servers.ts`; a program goes in only with the command its own maker gives, and with its usage reports off where the maker offers that.
 - What a server says (its own name, its tools' descriptions, whether a tool only reads or may destroy) is always introduced as the server's words ("The server says: ..."), in plain text, never as Galamay's.
 - Adding a program asks in the inline confirmation style with "Galamay will start this program with your rights each time it runs."; "Allow without asking" for a tool asks the same way and names what it gives up.
 - A server tool's approval shows the arguments whole in mono on `--gm-sunk`, under the sentence that Galamay does not control the tool.

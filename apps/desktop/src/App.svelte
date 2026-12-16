@@ -219,7 +219,7 @@
         {:else if app.screen === 'sites'}
           <SitesScreen {app} />
         {:else if app.screen === 'help'}
-          <HelpScreen />
+          <HelpScreen {app} {go} />
         {:else if app.screen === 'about'}
           <AboutScreen {app} />
         {:else if app.screen === 'look'}

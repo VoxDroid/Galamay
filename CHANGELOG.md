@@ -21,7 +21,9 @@ The first release.
   it wants to do.
 - It works on Google AI Studio, Gemini, ChatGPT, Grok, claude.ai, DeepSeek,
   Mistral Le Chat, Kimi, OpenRouter and T3 Chat.
-- Tool servers (MCP), web pages and web requests, project instruction files,
+- Tool servers (MCP), with ready-made steps for Blender, Roblox Studio, a web
+  browser, Chrome DevTools, documents, programming guides, GitHub and Figma.
+- Web pages and web requests, project instruction files,
   skills, folder notes, and files attached to the chat.
 - Values that look like passwords and keys are masked before anything goes to
   a chat, and keys, credentials and browser profiles are blocked even inside

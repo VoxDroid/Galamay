@@ -630,6 +630,20 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'clipboard.read': { words: 'Read the clipboard', glyph: 'read' },
   'clipboard.write': { words: 'Put text on the clipboard', glyph: 'write' },
   'screen.capture': { words: 'Take a picture of the screen', glyph: 'read' },
+  'todo.write': { words: 'Update its task list', glyph: 'write' },
+  'todo.read': { words: 'Read its task list', glyph: 'read' },
+  'notes.read': { words: "Read the folder's notes", glyph: 'read' },
+  'notes.write': { words: "Write in the folder's notes", glyph: 'write' },
+  'skills.list': { words: 'List the skills', glyph: 'list' },
+  'skills.read': { words: 'Read a skill', glyph: 'read' },
+  'plan.enter': { words: 'Start a plan', glyph: 'list' },
+  'plan.submit': { words: 'Show you its plan', glyph: 'list' },
+  'galamay.help': { words: 'Look up how a tool works', glyph: 'read' },
+  'tools.list': { words: "List a server's tools", glyph: 'list' },
+  'project.instructions': { words: "Read the folder's instructions", glyph: 'read' },
+  'sys.info': { words: 'Look at this computer', glyph: 'read' },
+  'sqlite.query': { words: 'Ask a database', glyph: 'read' },
+  'sqlite.schema': { words: 'Look at a database', glyph: 'list' },
 };
 
 /** Whether a tool runs a command, whose effects Galamay cannot undo. */

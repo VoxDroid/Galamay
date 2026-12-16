@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   allowAllLabel,
@@ -215,6 +217,14 @@ describe('words', () => {
     expect(when(new Date(2026, 11, 7, 23, 5).getTime() / 1000, now)).toMatch(/^Yesterday /);
     expect(when(new Date(2026, 0, 2, 9, 5).getTime() / 1000, now)).toMatch(/2026/);
     expect(when(Number.NaN, now)).toBe('unknown time');
+  });
+
+  it('has words for every tool the app has', () => {
+    const access = readFileSync(path.resolve(import.meta.dirname, '../../../../crates/galamay-protocol/src/access.rs'), 'utf8');
+    const table = /TOOL_CLASSES: [^=]+= &\[([\s\S]*?)\n\];/.exec(access)?.[1] ?? '';
+    const tools = [...table.matchAll(/\("([a-z.]+)"/g)].map((m) => m[1] ?? '');
+    expect(tools.length).toBeGreaterThan(40);
+    expect(tools.filter((x) => !toolInfo(x).known)).toEqual([]);
   });
 
   it('names known tools in words and shows unknown ones safely', () => {

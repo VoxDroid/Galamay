@@ -18,6 +18,7 @@
   import { groupByChat, instructionUseFor, todoListFor } from '../lib/chat.ts';
   import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, plural, when } from '../lib/text.ts';
   import { hasArm } from '../lib/look.ts';
+  import CopyButton from '../lib/components/CopyButton.svelte';
   import { onMount } from 'svelte';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
@@ -65,6 +66,7 @@
     return 'Galamay is connected and nothing is waiting for you.';
   });
 
+  const FIRST_ASK = 'List what is in my folder and tell me what each file is.';
   let stopError = $state<string | null>(null);
 </script>
 
@@ -251,9 +253,21 @@
     </div>
   {/if}
 
+  {#if paired && connected && folders > 0 && app.history.length === 0}
+    <div class="try" data-testid="try-it">
+      <h2 class="display d1">Try it</h2>
+      <p>Open a chat on one of the sites and ask, for example: <q>{FIRST_ASK}</q></p>
+      <div class="try-actions">
+        <button type="button" class="btn btn-ink" onclick={() => go('sites')}>Open a chat</button>
+        <CopyButton text={FIRST_ASK} what="Copy the example" />
+      </div>
+    </div>
+  {/if}
+
   <ChatAccessBlock {app} />
   {@render details()}
 
+  <div><button type="button" class="text-btn" data-testid="how-to" onclick={() => go('help')}>How to use Galamay</button></div>
   <p class="faint xs version">Galamay {app.appVersion}</p>
 </section>
 
@@ -300,6 +314,19 @@
     margin-top: var(--gm-space-4);
     min-height: 46px;
     padding: 0 var(--gm-space-6);
+  }
+
+  .try {
+    display: grid;
+    gap: var(--gm-space-3);
+    max-width: 760px;
+  }
+
+  .try-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-4);
   }
 
   .lately {

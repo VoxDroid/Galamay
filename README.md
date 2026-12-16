@@ -80,7 +80,8 @@ or as Windows is set; roomy or compact.
 | **Files** | List, search, read, write, edit, move, copy, delete, zip and unzip, compare two files, put back an earlier version, work in notebooks |
 | **Commands** | Run programs in folders where you allow it, show what they print, keep them running, stop them. Each one shows its exact line and its risk first. A command cannot be undone. |
 | **Git** | Status, differences, log, and commits that always ask |
-| **More tools** | Your own tool servers (MCP), web pages and web requests, files attached to the chat |
+| **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
+| **The web** | Web pages and web requests, files attached to the chat |
 | **Memory** | Project instruction files, skills, and notes for each folder |
 | **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, and a plan mode in which the AI first says what it wants to do |
 | **Care** | Values that look like passwords and keys are masked before they reach a chat. Keys, credentials and browser profiles are blocked even inside a granted folder. |

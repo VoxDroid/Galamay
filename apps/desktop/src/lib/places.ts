@@ -10,6 +10,7 @@ export interface Place {
 }
 
 export const SETTINGS_PLACES: Place[] = [
+  { id: 'help', label: 'How to use Galamay', detail: 'First steps, things to ask, and short answers', glyph: 'read' },
   { id: 'look', label: 'Look', detail: 'Movement, text size, colours and spacing', glyph: 'read' },
   { id: 'pairing', label: 'Pairing', detail: 'Connect the browser extension, or cut the link', glyph: 'pair' },
   { id: 'sites', label: 'Sites', detail: 'The chat sites Galamay works on', glyph: 'chats' },
@@ -20,7 +21,6 @@ export const SETTINGS_PLACES: Place[] = [
   { id: 'skills', label: 'Skills', detail: 'Instructions the AI can use', glyph: 'file' },
   { id: 'general', label: 'Window and startup', detail: 'Closing, the tray, notifications, keyboard', glyph: 'home' },
   { id: 'developers', label: 'For developers', detail: 'Extra tools and the control server', glyph: 'list' },
-  { id: 'help', label: 'Help', detail: 'Short answers', glyph: 'needs-approval' },
   { id: 'about', label: 'About', detail: 'Version, licences and the data folder', glyph: 'done' },
 ];
 

@@ -53,6 +53,8 @@
   let reduced = $state(false);
   /** Where the arm rests, for the pages that scroll under it. */
   let onHome = $state(false);
+  /** Where the page begins, below any bar over it: on Home the arm is part of the page and goes under the bar with it. */
+  let pageTop = $state(0);
 
   /** The words on the tag, with hidden characters shown as everywhere else. */
   const words = $derived(cutEnd(proseParts(shown?.text ?? '', true), 140));
@@ -92,11 +94,17 @@
     return { kind: 'wait', x: 15, y };
   }
 
+  function measurePage(): void {
+    const page = document.querySelector('main');
+    pageTop = page ? Math.max(0, rectOf(page).y) : 0;
+  }
+
   function settle(): void {
     if (!stage || !root) return;
     const item = waiting;
     onHome = app.screen === 'status';
     if (item) shown = item;
+    measurePage();
     // The words are drawn first: the tag's height comes from them.
     void tick().then(() => {
       if (!stage) return;
@@ -121,6 +129,9 @@
       settle();
     });
     size.observe(root);
+    // A bar over the page makes it shorter, and everything in it lies lower.
+    const page = document.querySelector('main');
+    if (page) size.observe(page);
     const move = (e: PointerEvent): void => {
       const b = root?.getBoundingClientRect();
       if (b) s.pointer(e.clientX - b.left, e.clientY - b.top + scrolled);
@@ -184,7 +195,7 @@
 </script>
 
 {#if hasArm(app.look)}
-  <div class="stage" bind:this={root} aria-hidden="true" data-testid="stage">
+  <div class="stage" bind:this={root} aria-hidden="true" data-testid="stage" style:clip-path={onHome && pageTop > 0 ? `inset(${String(pageTop)}px 0 0 0)` : null}>
     <div class="layers" style:transform={onHome ? `translateY(${-scrolled}px)` : null}>
       <canvas bind:this={back}></canvas>
       <button type="button" class="tag" tabindex="-1" data-tone={shown?.tone} bind:this={tag} hidden onclick={onopen}>

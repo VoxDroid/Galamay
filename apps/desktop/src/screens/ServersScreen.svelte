@@ -10,6 +10,7 @@
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import ReadyServers from './ReadyServers.svelte';
   import { refocus } from '../lib/focus.ts';
   import { isBareProgramName, isFullPath, plural, programNotFullPath, startFolderNotFullPath } from '../lib/text.ts';
   import { onMount } from 'svelte';
@@ -267,7 +268,7 @@
   {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} testid="servers-note" />{/if}
 
   {#if config.servers.length === 0}
-    <p class="muted" data-testid="servers-empty">No tool servers. Add one to give the AI its tools.</p>
+    <p class="muted" data-testid="servers-empty">No tool servers yet. Pick one below, or add your own.</p>
   {:else}
     <ul class="list" data-testid="server-list">
       {#each config.servers as s (s.name)}
@@ -418,9 +419,13 @@
     </ul>
   {/if}
 
+  <!-- The form takes their place, so it opens right under the list its Edit buttons are in. -->
+  {#if !form}<ReadyServers {app} />{/if}
+
+  <h2 class="display d1">Any other tool server</h2>
   {#if form}
     <form class="card form" novalidate onsubmit={submit} data-testid="server-form">
-      <h2 class="display d1">{form.was ? `Change ${form.was}` : 'Add a tool server'}</h2>
+      <h3 class="display d1">{form.was ? `Change ${form.was}` : 'Add a tool server'}</h3>
       <label>Name <input type="text" bind:value={form.name} data-testid="server-name" autocomplete="off" /></label>
       <fieldset class="kind">
         <legend class="strong sm">What it is</legend>

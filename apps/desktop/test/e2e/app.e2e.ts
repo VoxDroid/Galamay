@@ -696,6 +696,34 @@ describe('Galamay, from first start to undo', () => {
     expect(await textOf(b, 'mode-line')).toContain('Approval mode: Manual.');
   });
 
+  it('keeps the arm on Home under the bar that says Bypass is on', async () => {
+    await viewport(b, { width: 1000, height: 560 });
+    await tab(b, 'settings');
+    await clickTestId(b, 'mode-bypass');
+    await clickTestId(b, 'mode-confirm-yes');
+    await byTestId(b, 'bypass-band');
+    await tab(b, 'status');
+    // The part of the arm's picture that shows begins where the page does, below the bar.
+    const gap = (): Promise<number> =>
+      b.execute(() => {
+        const stage = document.querySelector<HTMLElement>('[data-testid="stage"]');
+        const page = document.querySelector('main')?.getBoundingClientRect();
+        const bar = document.querySelector('[data-testid="bypass-band"]')?.getBoundingClientRect();
+        const cut = /inset\(([\d.]+)px/.exec(stage?.style.clipPath ?? '')?.[1];
+        if (!stage || !page || !bar || cut === undefined) return 999;
+        const from = stage.getBoundingClientRect().top + Number(cut);
+        return from < bar.bottom ? 998 : Math.abs(from - page.top);
+      });
+    await until('the arm to begin below the bar', async () => (await gap()) < 1);
+    await b.execute(() => document.querySelector('main')?.scrollTo({ top: 90 }));
+    await sleep(1500);
+    expect(await gap()).toBeLessThan(1);
+    await shots(b, '28c-home-bypass-scrolled');
+    await clickTestId(b, 'bypass-off');
+    await until('the bar to go', async () => !(await b.$('[data-testid="bypass-band"]').isExisting()));
+    await viewport(b, null);
+  });
+
   it('unpairs once however fast it is confirmed', async () => {
     await tab(b, 'pairing');
     await clickTestId(b, 'unpair');
