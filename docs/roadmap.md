@@ -192,7 +192,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | A new window: own title bar, five places, the arm that holds up what waits, a Look page with a simple mode | done |
 | Setup program, MSI and portable zip for Windows | done |
 | A page in the app on how to use Galamay | done |
-| First-run self-check | now |
+| First-run self-check | done |
 | Release by tag: a version tag runs the checks, builds the installers, the portable zip and both extensions, and publishes them on GitHub Releases | done |
 | Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | done |
 | Comparison document checked and published | later |

@@ -9,6 +9,7 @@ import type {
   WindowAction,
   AccessLevel,
   ToolGroup,
+  CheckLine,
   ChatAccess,
   PendingPlan,
   SiteSize,
@@ -145,6 +146,7 @@ export interface Backend {
   /** Sets the control server; returns its status read again, with the endpoint while it runs. */
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
+  selfCheck(): Promise<CheckLine[]>;
   probeChat(tab: number): Promise<ProbeReport | null>;
   /** Sets the instruction files and skills settings; returns those in force. */
   setWorkstyleSettings(settings: WorkStyleSettings): Promise<WorkStyleSettings>;
@@ -301,6 +303,7 @@ export const tauriBackend: Backend = {
   captureWindows: () => call('capture_windows'),
   chooseWindow: (task, callId, window) => call('choose_window', { task, call_id: callId, window }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
+  selfCheck: () => call('self_check'),
   probeChat: (tab) => call('probe_chat', { tab }),
   setWorkstyleSettings: (settings) => call('set_workstyle_settings', { settings }),
   skills: () => call('skills'),

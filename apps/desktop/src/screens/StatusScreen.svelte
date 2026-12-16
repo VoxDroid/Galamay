@@ -14,6 +14,7 @@
   import InstructionUseView from '../lib/components/InstructionUseView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
+  import SelfCheck from '../lib/components/SelfCheck.svelte';
   import ChatAccessBlock from './ChatAccessBlock.svelte';
   import { groupByChat, instructionUseFor, todoListFor } from '../lib/chat.ts';
   import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, plural, when } from '../lib/text.ts';
@@ -65,6 +66,9 @@
       return 'Galamay can only work inside folders you grant. Until you grant one, a chat can ask but nothing on this computer can be read or changed.';
     return 'Galamay is connected and nothing is waiting for you.';
   });
+
+  /** Set up, and nothing was asked yet: the first run. */
+  const firstRun = $derived(paired && connected && folders > 0 && app.history.length === 0);
 
   const FIRST_ASK = 'List what is in my folder and tell me what each file is.';
   let stopError = $state<string | null>(null);
@@ -183,6 +187,7 @@
         <dd><PathText value={app.dataDir} raw /></dd>
       </div>
     </dl>
+    {#if !firstRun}<div class="check"><SelfCheck {app} {go} /></div>{/if}
     </details>
   {/if}
   {/snippet}
@@ -253,7 +258,11 @@
     </div>
   {/if}
 
-  {#if paired && connected && folders > 0 && app.history.length === 0}
+  {#if firstRun}
+    <div class="try">
+      <h2 class="display d1">Is everything working?</h2>
+      <SelfCheck {app} {go} auto />
+    </div>
     <div class="try" data-testid="try-it">
       <h2 class="display d1">Try it</h2>
       <p>Open a chat on one of the sites and ask, for example: <q>{FIRST_ASK}</q></p>
@@ -314,6 +323,10 @@
     margin-top: var(--gm-space-4);
     min-height: 46px;
     padding: 0 var(--gm-space-6);
+  }
+
+  .check {
+    margin-top: var(--gm-space-5);
   }
 
   .try {

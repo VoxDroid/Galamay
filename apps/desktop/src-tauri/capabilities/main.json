@@ -69,6 +69,7 @@
     "allow-set-plan-mode",
     "allow-answer-plan",
     "allow-set-site-result-chars",
+    "allow-self-check",
     "allow-probe-chat",
     "allow-sites-overview",
     "allow-open-site",

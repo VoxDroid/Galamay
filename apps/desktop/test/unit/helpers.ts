@@ -21,6 +21,7 @@ import type {
   ControlSettings,
   ControlStatus,
   ProbeReport,
+  CheckLine,
   SitesView,
   RuleDraft,
   SafetySettings,
@@ -375,6 +376,14 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     captureWindows: vi.fn((): Promise<WindowChoice[]> => Promise.resolve([])),
     chooseWindow: vi.fn(() => Promise.resolve()),
     setControlSettings: vi.fn((s: ControlSettings) => Promise.resolve<ControlStatus>({ ...s, allow_send: s.enabled && s.allow_send, endpoint: s.enabled ? ENDPOINT : null })),
+    selfCheck: vi.fn(() =>
+      Promise.resolve<CheckLine[]>([
+        { check: 'storage', state: 'ok', detail: 'Galamay can save its settings and what undo needs.' },
+        { check: 'extension', state: 'ok', detail: 'Paired and connected.' },
+        { check: 'folders', state: 'ok', detail: '1 folder can be opened.' },
+        { check: 'page', state: 'todo', detail: 'No chat that uses Galamay is open.' },
+      ]),
+    ),
     probeChat: vi.fn((tab: number) => Promise.resolve<ProbeReport | null>(probe({ tab }))),
     setWorkstyleSettings: vi.fn((s: WorkStyleSettings) => Promise.resolve(s)),
     skills: vi.fn((): Promise<SkillInfo[]> => Promise.resolve([])),

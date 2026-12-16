@@ -13,6 +13,7 @@ import { DEFAULT_LOOK, applyLook } from './look.ts';
 import type {
   AccessLevel,
   ToolGroup,
+  CheckLine,
   ChatAccess,
   PendingPlan,
   SiteSize,
@@ -147,6 +148,8 @@ export class AppState {
   siteSizes = $state<SiteSize[]>([]);
   /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
   probes = $state<Record<number, ProbeReport>>({});
+  /** What the last self-check found; null until one ran. */
+  selfCheck = $state.raw<CheckLine[] | null>(null);
   /** The tool servers as set, and how each is doing; null until the screen first loads them. */
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
@@ -1413,6 +1416,13 @@ export class AppState {
       if (!this.control) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
       const { enabled, allow_send, allow_mode_switch } = this.control;
       this.control = await this.backend.setControlSettings({ enabled, allow_send, allow_mode_switch, ...change });
+    });
+  }
+
+  /** Tries what Galamay needs; the lines are kept in `selfCheck`. */
+  runSelfCheck(): Promise<Result> {
+    return this.guarded('self-check', async () => {
+      this.selfCheck = await this.backend.selfCheck();
     });
   }
 

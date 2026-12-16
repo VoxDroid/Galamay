@@ -9,7 +9,7 @@
 // in the browser extension (apps/extension/src/ui/lib/visible.ts); the table
 // in test/fixtures/visible-table.json holds both apps to them.
 
-import type { CallPreview, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
+import type { CallPreview, CheckLine, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
 
 const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
@@ -1017,4 +1017,26 @@ export const SITE_CHECK_WORDS = {
   checking: 'Checking the page.',
   fine: 'Checked just now: the page looks as expected.',
   noAnswer: "The browser did not answer. Is the chat's tab still open?",
+} as const;
+
+export const SELF_CHECK_LOOK: Record<CheckLine['state'], StatusLook> = {
+  ok: { palette: 'done', glyph: 'done', word: 'works' },
+  todo: { palette: 'waiting', glyph: 'waiting', word: 'to do' },
+  problem: { palette: 'failed', glyph: 'failed', word: 'problem' },
+};
+
+export const SELF_CHECK_WORDS = {
+  what: 'Galamay tries its data folder, the link with the browser, your folders and the open chat pages. It writes nothing in your folders.',
+  running: 'Checking.',
+  fine: 'Everything works.',
+  notAll: 'Some lines need a look.',
+  start: 'Check that everything works',
+  again: 'Check again',
+  names: { storage: 'Saving', extension: 'Browser extension', folders: 'Your folders', page: 'Chat pages' },
+  places: {
+    storage: null,
+    extension: { screen: 'pairing', label: 'Go to pairing' },
+    folders: { screen: 'folders', label: 'Go to folders' },
+    page: { screen: 'sites', label: 'See the sites' },
+  },
 } as const;

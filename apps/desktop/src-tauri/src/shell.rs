@@ -500,6 +500,7 @@ pub fn run() {
             commands::set_plan_mode,
             commands::answer_plan,
             commands::set_site_result_chars,
+            commands::self_check,
             commands::probe_chat,
             crate::sites::sites_overview,
             crate::sites::open_site,

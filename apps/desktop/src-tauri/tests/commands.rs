@@ -1951,6 +1951,43 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_self_check_tries_each_part_and_asks_the_open_page() {
+    use galamay_desktop::selfcheck::{CheckKind as K, CheckState as S};
+    let mut env = Env::new().await;
+    let found = env.core.self_check().await.unwrap();
+    let states: Vec<_> = found.iter().map(|l| (l.check, l.state)).collect();
+    assert_eq!(
+        states,
+        [
+            (K::Storage, S::Ok),
+            (K::Extension, S::Todo),
+            (K::Folders, S::Todo),
+            (K::Page, S::Todo)
+        ]
+    );
+    env.grant(Access::ReadWrite).await;
+    let mut c = chat(&mut env, "Look at my folder").await;
+    for ok in [true, false] {
+        let core = env.core.clone();
+        let asked = tokio::spawn(async move { core.self_check().await });
+        let probe = c.expect_type("probe").await;
+        c.send(json!({
+            "type": "probe_result", "re": probe["id"], "tab": 1, "provider": "chatgpt", "ok": ok,
+            "checks": [], "busy": false, "composer_chars": 0
+        }))
+        .await;
+        let found = asked.await.unwrap().unwrap();
+        assert_eq!(found[2].state, S::Ok, "{found:?}");
+        assert_eq!(
+            found[3].state,
+            if ok { S::Ok } else { S::Problem },
+            "{found:?}"
+        );
+    }
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_site_check_reaches_the_window_and_no_answer_is_not_an_error() {
     let mut env = Env::new().await;
     // A tab the engine has never heard of, and one that cannot exist.

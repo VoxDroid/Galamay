@@ -67,6 +67,7 @@ fn main() {
         "set_plan_mode",
         "answer_plan",
         "set_site_result_chars",
+        "self_check",
         "probe_chat",
         "sites_overview",
         "open_site",

@@ -15,6 +15,9 @@ All notable changes to Galamay. The format follows
   with its input open. The approval shows the whole text.
 - Tools per chat: commands, Git, the web, tool servers, this computer and
   databases can each be switched off in one chat, on Home under Chats.
+- A self-check on Home: Galamay tries its data folder, the link with the
+  browser, your folders and the open chat pages, and says what to do about
+  each. It runs by itself once the setup is finished.
 - The side panel shows the chat's access level, plan mode and the tools that
   are off.
 

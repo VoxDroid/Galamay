@@ -547,6 +547,13 @@ export interface StatusView {
 /** What tools may run in a chat (protocol section 7, "Access level per chat"). */
 export type AccessLevel = 'read_only' | 'read_write' | 'full';
 
+/** One line of the self-check (src-tauri/src/selfcheck.rs). */
+export interface CheckLine {
+  check: 'storage' | 'extension' | 'folders' | 'page';
+  state: 'ok' | 'todo' | 'problem';
+  detail: string;
+}
+
 /** A group of tools that can be off in a chat (galamay-protocol ToolGroup). */
 export type ToolGroup = 'commands' | 'git' | 'web' | 'servers' | 'computer' | 'databases';
 

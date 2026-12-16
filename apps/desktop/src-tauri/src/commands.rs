@@ -719,6 +719,11 @@ pub async fn set_site_result_chars(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn self_check(core: Core<'_>) -> Result<Vec<crate::selfcheck::CheckLine>, AppError> {
+    core.self_check().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn probe_chat(core: Core<'_>, tab: i64) -> Result<Option<ProbeReport>, AppError> {
     core.probe_chat(tab).await
 }
