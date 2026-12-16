@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
+import RolesBlock from '../../src/screens/RolesBlock.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import { ACCESS_LEVELS } from '../../src/lib/access.ts';
 import type { ChatAccess, PendingPlan, SiteSize } from '../../src/lib/types.ts';
@@ -153,6 +154,51 @@ describe('each chat, on Status', () => {
     const none = await started();
     const other = render(StatusScreen, { app: none.app, go: () => undefined });
     expect(other.target.querySelector('[data-testid="chat-access"]')).toBeNull();
+  });
+
+  it('gives a chat a role and takes it away, and shows one that was deleted since', async () => {
+    const { app, backend } = await started(snapshot({ chat_access: [chat({ role: 'Old one' })] }));
+    backend.roles.mockResolvedValue([{ name: 'Reviewer', words: 'Read.', access: 'read_only', off: [] }]);
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    await settle();
+    const pick = byTestId<HTMLSelectElement>(target, 'chat-role');
+    expect([...pick.options].map((o) => o.value)).toEqual(['', 'Old one', 'Reviewer']);
+    expect(pick.value).toBe('Old one');
+    change(pick, 'Reviewer');
+    await settle();
+    expect(backend.setChatRole).toHaveBeenCalledWith('chat1', 'Reviewer');
+    change(pick, '');
+    await settle();
+    expect(backend.setChatRole).toHaveBeenLastCalledWith('chat1', null);
+  });
+
+  it('keeps the roles the user makes', async () => {
+    const { app, backend } = await started();
+    const reviewer = { name: 'Reviewer', words: 'Read.', access: 'read_only' as const, off: [] };
+    backend.roles.mockResolvedValue([reviewer]);
+    const { target } = render(RolesBlock, { app });
+    await settle();
+    expect(byTestId(target, 'role-row').textContent).toContain('Read only. Tools: all on');
+    click(byTestId(target, 'role-add'));
+    await settle();
+    const field = byTestId<HTMLInputElement>(target, 'role-name');
+    field.value = ' Writer ';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    change(byTestId<HTMLSelectElement>(target, 'role-access'), 'read_write');
+    click(byTestId(target, 'role-tools-git'));
+    await settle();
+    click(byTestId(target, 'role-save'));
+    await settle();
+    expect(backend.setRoles).toHaveBeenCalledWith([reviewer, { name: 'Writer', words: '', access: 'read_write', off: ['git'] }]);
+    expect(allByTestId(target, 'role-row')).toHaveLength(2);
+    // Deleting asks once more.
+    const del = allByTestId(target, 'role-delete')[0] as HTMLElement;
+    click(del);
+    await settle();
+    expect(backend.setRoles).toHaveBeenCalledTimes(1);
+    click(del);
+    await settle();
+    expect(backend.setRoles).toHaveBeenLastCalledWith([{ name: 'Writer', words: '', access: 'read_write', off: ['git'] }]);
   });
 
   it('has no control for a chat the engine could not name', async () => {

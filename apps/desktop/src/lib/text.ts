@@ -883,6 +883,25 @@ export const PROMPT_WORDS = {
   sure: 'Delete it?',
 } as const;
 
+/** What the block of roles and the role picker of a chat say. */
+export const ROLE_WORDS = {
+  title: 'Your roles',
+  explain:
+    'A role sets up a chat for one kind of work in one step: what the AI may do, which tools are off, and a few words about what you want. Give a chat its role on Home, under Chats.',
+  none: 'No roles yet.',
+  name: 'Name',
+  nameHelp: 'Up to 40 characters.',
+  words: 'What the AI is told',
+  wordsHelp: 'Up to 1,500 characters. Leave it empty to set only what the AI may do.',
+  access: 'Access',
+  tools: 'Tools',
+  toolsHelp: 'The AI cannot use what you switch off.',
+  keeps: 'A chat keeps its role as it was when you gave it. Give it again after a change.',
+  sure: 'Delete it?',
+  pick: 'Role',
+  noRole: 'No role',
+} as const;
+
 /** What the block of the user's own commands says. */
 export const COMMAND_WORDS = {
   title: 'Your commands',

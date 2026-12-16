@@ -825,6 +825,55 @@ async fn tools_switched_off_in_a_chat_are_refused_there_not_listed_and_kept() {
     env.stop().await;
 }
 
+/// A role sets the level, the groups and the AI's words at once, outlives a
+/// restart and a change of the list, and leaves nothing behind.
+#[tokio::test]
+async fn a_role_sets_a_chat_up_in_one_step() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    c.calls(1, 1, json!([run_call(&env, "p")])).await;
+    c.approval(1).await;
+    let why = env
+        .engine()
+        .set_chat_role("chat1", Some("Nobody"))
+        .await
+        .unwrap_err();
+    assert!(why.to_string().contains("No role is named"), "{why}");
+    env.engine()
+        .set_chat_role("chat1", Some("Writer"))
+        .await
+        .unwrap();
+    // What waits and is not allowed any more is refused.
+    let st = c.send_text(1).await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "p"), "blocked", "{text}");
+    c.deliver(&st).await;
+    let row = |rows: Vec<galamay_engine::ChatAccess>| {
+        rows.into_iter().find(|r| r.chat.chat == "chat1").unwrap()
+    };
+    // The list changes; the chat keeps what it was given.
+    env.engine().set_roles(Vec::new()).await.unwrap();
+    env.restart().await;
+    assert!(env.engine().roles().is_empty());
+    let r = row(env.engine().chat_access().await.unwrap());
+    assert_eq!(r.role.as_deref(), Some("Writer"));
+    assert_eq!(r.access, AccessLevel::ReadWrite);
+    assert!(r.off.contains(&ToolGroup::Commands));
+    let mut c = env.session().await;
+    let block = instructions_text(&c.chat_ready(1).await);
+    assert!(block.contains("You help me write"), "{block}");
+    assert!(block.trim_end().ends_with("[/galamay instructions]"));
+    env.engine().set_chat_role("chat1", None).await.unwrap();
+    let block = instructions_text(&c.expect_type("instructions").await);
+    assert!(!block.contains("You help me write") && block.contains("- proc.run("));
+    let r = row(env.engine().chat_access().await.unwrap());
+    assert!(r.role.is_none() && !r.own && r.off.is_empty());
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn switching_tools_off_refuses_what_waits_for_approval() {
     let mut env = Env::new().await;

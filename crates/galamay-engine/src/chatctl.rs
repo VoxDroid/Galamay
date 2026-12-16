@@ -48,9 +48,27 @@ struct Record {
     /// The groups of tools the user switched off in this chat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     off: Vec<ToolGroup>,
+    /// The role the user gave this chat: its name, and its words for the AI.
+    /// Its level and groups are in `level` and `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<RoleOf>,
     /// The chat as people read it, when it was last set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<ChatLabel>,
+}
+
+impl Record {
+    /// Whether nothing is set for the chat any more.
+    fn is_empty(&self) -> bool {
+        self.level.is_none() && !self.plan && self.off.is_empty() && self.role.is_none()
+    }
+}
+
+/// What a chat keeps of its role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RoleOf {
+    name: String,
+    words: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +157,8 @@ pub struct ChatAccess {
     pub plan: bool,
     /// The groups of tools that are off in this chat.
     pub off: Vec<ToolGroup>,
+    /// The name of the role the user gave this chat.
+    pub role: Option<String>,
     /// Whether a chat tab shows this chat now.
     pub open: bool,
 }
@@ -459,7 +479,7 @@ impl ChatControls {
         if label.is_some() {
             rec.label = label;
         }
-        if rec.off.is_empty() && rec.level.is_none() && !rec.plan {
+        if rec.is_empty() {
             next.chats.remove(chat);
         }
         let saved = self.0.save(&next);
@@ -476,6 +496,75 @@ impl ChatControls {
         Ok(saved
             .err()
             .map(|why| format!("{why}. The switch holds until Galamay is closed.")))
+    }
+
+    /// The words for the AI of the role `chat` has; empty without one.
+    pub(crate) fn words_of(&self, chat: &str) -> String {
+        lock(&self.0)
+            .saved
+            .chats
+            .get(chat)
+            .and_then(|r| r.role.as_ref())
+            .map(|r| r.words.clone())
+            .unwrap_or_default()
+    }
+
+    /// Gives `chat` a role: its level, its groups of tools and its words, in
+    /// one step. `None` takes the role away, and the chat is back at the
+    /// level of new chats with every group on. Plan mode stays as it is. The
+    /// user's choice, made in the desktop app. Refused when it cannot be
+    /// saved and lets the chat do more than before.
+    pub fn set_role(
+        &self,
+        chat: &str,
+        label: Option<ChatLabel>,
+        role: Option<&crate::Role>,
+    ) -> Result<Option<String>, String> {
+        check_chat(chat)?;
+        let mut s = lock(&self.0);
+        if s.damaged {
+            return Err("The file of chat access levels could not be read. Set the default level in Settings first.".into());
+        }
+        let was = (level_in(&s, chat), off_in(&s, chat));
+        let mut next = s.saved.clone();
+        if !next.chats.contains_key(chat) && next.chats.len() >= CHATS_MAX {
+            return Err(format!(
+                "{CHATS_MAX} chats already have their own settings. Change the default level instead."
+            ));
+        }
+        let rec = next.chats.entry(chat.to_owned()).or_default();
+        let mut off = GroupsOff::default();
+        for g in role.map_or(&[][..], |r| &r.off) {
+            off.set(*g, false);
+        }
+        rec.off = off.list();
+        rec.level = role.map(|r| r.access);
+        rec.role = role.map(|r| RoleOf {
+            name: r.name.clone(),
+            words: r.words.clone(),
+        });
+        if label.is_some() {
+            rec.label = label;
+        }
+        if rec.is_empty() {
+            next.chats.remove(chat);
+        }
+        let level = role.map_or(next.default, |r| r.access);
+        let loosens = level > was.0 || was.1.list().into_iter().any(|g| !off.has(g));
+        let saved = self.0.save(&next);
+        if let Err(why) = &saved {
+            if loosens {
+                return Err(format!("{why}, so nothing was changed."));
+            }
+        }
+        s.saved = next;
+        let c = ceiling_in(&s, chat);
+        drop(s);
+        self.0.announce(chat, c);
+        self.0.changed.notify_all();
+        Ok(saved
+            .err()
+            .map(|why| format!("{why}. The role holds until Galamay is closed.")))
     }
 
     /// Turns plan mode on or off in `chat`. The user's switch, in the
@@ -513,7 +602,7 @@ impl ChatControls {
             }
         } else if let Some(rec) = next.chats.get_mut(chat) {
             rec.plan = false;
-            if rec.level.is_none() && rec.off.is_empty() {
+            if rec.is_empty() {
                 next.chats.remove(chat);
             }
         }
@@ -638,6 +727,7 @@ impl ChatControls {
                     own: rec.level.is_some(),
                     plan: rec.plan,
                     off: off_in(&s, chat).list(),
+                    role: rec.role.as_ref().map(|r| r.name.clone()),
                     open: false,
                 },
             );
@@ -655,6 +745,7 @@ impl ChatControls {
                     own: rec.is_some_and(|r| r.level.is_some()),
                     plan: rec.is_some_and(|r| r.plan),
                     off: off_in(&s, &label.chat).list(),
+                    role: rec.and_then(|r| r.role.as_ref()).map(|r| r.name.clone()),
                     open: true,
                 },
             );

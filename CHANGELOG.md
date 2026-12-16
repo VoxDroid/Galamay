@@ -13,6 +13,9 @@ All notable changes to Galamay. The format follows
   asks as any command does.
 - The AI can type into a command that runs (`proc.write`), when it was started
   with its input open. The approval shows the whole text.
+- Roles: set a chat up for one kind of work in one step, with what the AI may
+  do, which tools are off and a few words about what you want. Reviewer, Writer
+  and Builder are there to start from.
 - Tools per chat: commands, Git, the web, tool servers, this computer and
   databases can each be switched off in one chat, on Home under Chats.
 - A self-check on Home: Galamay tries its data folder, the link with the
