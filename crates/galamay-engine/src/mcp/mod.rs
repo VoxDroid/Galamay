@@ -28,6 +28,9 @@ use config::{McpConfig, ServerConfig, ServerRule};
 
 /// How long connecting and listing the tools may take.
 const CONNECT_SECS: u64 = 30;
+/// The same for a program: launchers such as `uvx` and `npx` download the
+/// server the first time they start it.
+const START_SECS: u64 = 180;
 /// Most tools taken from one server.
 const MAX_TOOLS: usize = 500;
 /// Most pages of `tools/list`.
@@ -483,11 +486,13 @@ impl Mcp {
                 let (tools, skipped) = list_tools(&client, &s, &notes_tx).await?;
                 Ok::<_, String>((client, hello, tools, skipped))
             };
-            let got = match tokio::time::timeout(Duration::from_secs(CONNECT_SECS), work).await {
+            let secs = match s.transport {
+                config::Transport::Stdio { .. } => START_SECS,
+                config::Transport::Http { .. } => CONNECT_SECS,
+            };
+            let got = match tokio::time::timeout(Duration::from_secs(secs), work).await {
                 Ok(r) => r,
-                Err(_) => Err(format!(
-                    "the server did not answer within {CONNECT_SECS} seconds"
-                )),
+                Err(_) => Err(format!("the server did not answer within {secs} seconds")),
             };
             {
                 let mut live = lock(&me.inner.live);

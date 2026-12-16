@@ -425,7 +425,10 @@ fn spawn(
     use std::process::Stdio;
     use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
-    let mut cmd = TokioCommandWrap::with_new(program, |c| {
+    // The path is also the first word of the command line, and `cmd.exe` takes
+    // the `/c` of `System32/cmd.exe` there for its own switch.
+    let program = program.replace('/', "\\");
+    let mut cmd = TokioCommandWrap::with_new(&program, |c| {
         c.args(args);
         if let Some(d) = cwd {
             c.current_dir(d);
@@ -806,6 +809,23 @@ impl Events {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd_started_with_forward_slashes_reads_its_own_arguments() {
+        use tokio::io::AsyncReadExt;
+        let root = std::env::var("SystemRoot").unwrap().replace('\\', "/");
+        let (_child, _stdin, mut stdout, _stderr) = spawn(
+            &format!("{root}/System32/cmd.exe"),
+            &["/c".to_string(), "ver".to_string()],
+            None,
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        let mut said = String::new();
+        stdout.read_to_string(&mut said).await.unwrap();
+        assert!(said.contains("Windows"), "{said:?}");
+    }
 
     #[test]
     fn events_are_split_across_chunks() {
