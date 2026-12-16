@@ -6,6 +6,8 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
 The first release.
 
 ### What Galamay does
