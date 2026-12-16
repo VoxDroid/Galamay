@@ -572,6 +572,10 @@ pub fn run() {
         if let RunEvent::Reopen { .. } = event {
             show_main(app);
         }
+        #[cfg(target_os = "linux")]
+        if matches!(event, RunEvent::Exit) {
+            updates::on_exit(app);
+        }
         if let RunEvent::ExitRequested { api, code, .. } = event {
             // Closing the last window does not quit; only Quit does.
             let quitting = app.state::<Arc<AppCore>>().is_quitting();

@@ -1491,7 +1491,7 @@ describe('Commands, processes, About and Help', () => {
     await byTestId(b, 'process-stop-confirm');
     await clickTestId(b, 'process-stop-confirm-yes');
     await until('it to stop', async () => (await row.getAttribute('data-running')) === 'false');
-    expect(await b.$('[data-testid="menu-running"]').isExisting()).toBe(false);
+    await until('the menu to say nothing runs', async () => !(await b.$('[data-testid="menu-running"]').isExisting()));
   });
 
   it('lists the command in History as something that cannot be undone', async () => {

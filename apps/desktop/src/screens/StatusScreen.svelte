@@ -267,7 +267,7 @@
   <ChatAccessBlock {app} />
   {@render details()}
 
-  <div><button type="button" class="text-btn" data-testid="how-to" onclick={() => go('help')}>How to use Galamay</button></div>
+  <div class="how"><button type="button" class="text-btn" data-testid="how-to" onclick={() => go('help')}>How to use Galamay</button></div>
   <p class="faint xs version">Galamay {app.appVersion}</p>
 </section>
 
@@ -365,6 +365,11 @@
   .late-words {
     display: grid;
     min-width: 0;
+  }
+
+  /* Its words begin where those of "Connection details" do. */
+  .how {
+    margin-left: calc(-1 * var(--gm-space-1));
   }
 
   .more > summary {

@@ -285,7 +285,8 @@ pub async fn install(app: &AppHandle, version: &str) -> Result<(), AppError> {
             let closing = app.clone();
             let _ =
                 tauri::async_runtime::spawn_blocking(move || stop_for_installer(&closing)).await;
-            app.restart();
+            start_again(app);
+            return Ok(());
         }
         #[cfg(windows)]
         {
@@ -295,7 +296,8 @@ pub async fn install(app: &AppHandle, version: &str) -> Result<(), AppError> {
     }
     if app.state::<Arc<AppCore>>().is_quitting() {
         // The engine has stopped, so start afresh with the version that is here.
-        app.restart();
+        start_again(app);
+        return Ok(());
     }
     Err(failed(
         app,
@@ -351,6 +353,40 @@ pub async fn keep_looking(app: AppHandle) {
         }
         tokio::time::sleep(EVERY).await;
     }
+}
+
+/// Set when Galamay starts again as it ends.
+#[cfg(target_os = "linux")]
+static AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// Ends Galamay and starts it again.
+fn start_again(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    if app.env().appimage.is_some() {
+        AGAIN.store(true, Ordering::SeqCst);
+        app.exit(0);
+        return;
+    }
+    app.restart();
+}
+
+/// The last thing Galamay does. An AppImage is started again here, with the
+/// variables it would have had without this one: the version before would
+/// otherwise leave its folder in those that say where libraries are.
+#[cfg(target_os = "linux")]
+pub fn on_exit(app: &AppHandle) {
+    if !AGAIN.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let env = app.env();
+    let Some(file) = &env.appimage else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(file);
+    cmd.args(env.args_os.iter().skip(1))
+        .current_dir(std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from));
+    galamay_engine::clean_env(&mut cmd);
+    let _ = cmd.spawn();
 }
 
 #[cfg(test)]
