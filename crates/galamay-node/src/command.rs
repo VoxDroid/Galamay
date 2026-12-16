@@ -1,5 +1,12 @@
 //! Commands (section 7 item 15): where they may run, finding the program,
-//! and the command line Windows passes to it.
+//! and the command line as people read it: on Windows the one the system
+//! passes to the program, elsewhere the words quoted as a shell would need
+//! them (no shell reads it; the program gets the arguments as they are).
+//!
+//! On Linux and macOS a program is often a link whose own name matters: `ls`
+//! may lead to `coreutils`, `cargo` to `rustup`. So the program stays the
+//! path that was found, and every check looks at each step of where it
+//! leads as well ([`reached`]).
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +18,8 @@ use crate::text::shown_str;
 use crate::tools::RunArgs;
 use crate::types::Access;
 
-/// Longest command line Windows accepts, in UTF-16 code units.
+/// Longest command line, in UTF-16 code units: what Windows accepts. Kept
+/// everywhere, so that a line can always be shown whole.
 pub(crate) const LINE_MAX: usize = 8_191;
 /// Default wait of a command in the foreground, in seconds.
 pub(crate) const FOREGROUND_WAIT: u64 = 120;
@@ -69,8 +77,44 @@ pub(crate) fn is_batch(program: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
-/// The command line Windows gets for `program` and `args`.
+/// One word as a POSIX shell would need it written.
+fn posix_word(w: &str) -> String {
+    let plain = !w.is_empty()
+        && w.chars().all(|c| {
+            c.is_alphanumeric()
+                || matches!(
+                    c,
+                    '-' | '_' | '.' | ',' | ':' | '=' | '/' | '@' | '+' | '%' | '^'
+                )
+        });
+    if plain {
+        w.to_owned()
+    } else {
+        format!("'{}'", w.replace('\'', r"'\''"))
+    }
+}
+
+/// The line for `program` and `args` on Linux and macOS.
+fn posix_line(program: &Path, args: &[String]) -> String {
+    let mut out = posix_word(&program.to_string_lossy());
+    for a in args {
+        out.push(' ');
+        out.push_str(&posix_word(a));
+    }
+    out
+}
+
+/// The command line for `program` and `args`, as this system has it.
 pub(crate) fn command_line(program: &Path, args: &[String]) -> String {
+    if cfg!(windows) {
+        windows_line(program, args)
+    } else {
+        posix_line(program, args)
+    }
+}
+
+/// The command line Windows gets for `program` and `args`.
+fn windows_line(program: &Path, args: &[String]) -> String {
     let prog = program.to_string_lossy();
     let mut out = String::new();
     if is_batch(program) {
@@ -103,6 +147,89 @@ fn has_ext(p: &Path, exts: &[&str]) -> bool {
 
 const RUNNABLE: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
+/// Programs that do the work of many, by the name they are started with. A
+/// link to one is judged by its own name alone.
+const MANY_IN_ONE: [&str; 5] = ["coreutils", "busybox", "toybox", "gnucoreutils", "rustup"];
+
+/// Programs that give other rights to what they start.
+const OTHER_RIGHTS: [&str; 11] = [
+    "sudo.exe",
+    "runas.exe",
+    "sudo",
+    "sudo-rs",
+    "sudoedit",
+    "su",
+    "su-rs",
+    "doas",
+    "pkexec",
+    "run0",
+    "runuser",
+];
+
+/// The program and each step of where its links lead, the real file last.
+/// On Windows the program is already the real file.
+fn reached(program: &Path) -> Vec<PathBuf> {
+    let mut out = vec![program.to_path_buf()];
+    if cfg!(windows) {
+        return out;
+    }
+    let mut at = program.to_path_buf();
+    // The system follows at most 40 links.
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&at) else {
+            break;
+        };
+        at = at.parent().unwrap_or(Path::new("/")).join(to);
+        // The folder is made real, so that a check of where it lies holds.
+        if let (Some(dir), Some(name)) = (at.parent(), at.file_name()) {
+            if let Ok(dir) = dir.canonicalize() {
+                at = dir.join(name);
+            }
+        }
+        out.push(at.clone());
+    }
+    if let Ok(real) = program.canonicalize() {
+        if !out.contains(&real) {
+            out.push(real);
+        }
+    }
+    out
+}
+
+fn file_name(p: &Path) -> &str {
+    p.file_name().and_then(|n| n.to_str()).unwrap_or_default()
+}
+
+/// Whether the system would start this file at all.
+#[cfg(unix)]
+fn may_execute(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn may_execute(p: &Path) -> bool {
+    p.is_file()
+}
+
+/// How risky the command is: the worst of what the program's name says and
+/// what the file it leads to says.
+pub(crate) fn risk_of(program: &Path, args: &[String]) -> crate::risk::Risk {
+    let mut risk = crate::risk::classify(&program.to_string_lossy(), args);
+    for step in reached(program).iter().skip(1) {
+        let name = file_name(step);
+        if name == file_name(program) || MANY_IN_ONE.contains(&name) {
+            continue;
+        }
+        let other = crate::risk::classify(&step.to_string_lossy(), args);
+        if other.class > risk.class {
+            risk = other;
+        }
+    }
+    risk
+}
+
 impl Inner {
     /// The real location of `p`, when it exists.
     fn real(&self, p: &Path) -> Option<PathBuf> {
@@ -126,9 +253,16 @@ impl Inner {
             } else {
                 cwd.join(p)
             };
-            return self
-                .real(&joined)
+            let found = if cfg!(windows) {
+                self.real(&joined)
+            } else {
+                self.with_real_folder(&joined)
+            };
+            return found
                 .ok_or_else(|| format!("The program {} does not exist.", display(&joined)));
+        }
+        if !cfg!(windows) {
+            return self.find_by_name(program);
         }
         let own = std::env::current_exe()
             .ok()
@@ -166,10 +300,38 @@ impl Inner {
                 }
             }
         }
-        Err(format!(
-            "No program named {} was found in the folders of PATH (Galamay never looks in the working folder, nor in PATH folders inside granted read and write folders). Give its full path, or install it and restart Galamay.",
-            crate::text::quote(program, 64)
-        ))
+        Err(not_found(program))
+    }
+
+    /// `p` with its folder made real and its own name kept, when it exists.
+    fn with_real_folder(&self, p: &Path) -> Option<PathBuf> {
+        let name = p.file_name()?;
+        let at = self.real(p.parent()?)?.join(name);
+        at.exists().then_some(at)
+    }
+
+    /// Finds a bare name in the folders of PATH on Linux and macOS. A link
+    /// keeps its own name, and one that leads into a read and write grant
+    /// is passed over.
+    fn find_by_name(&self, program: &str) -> Result<PathBuf, String> {
+        for entry in std::env::split_paths(&crate::childenv::search_path()) {
+            if !entry.is_absolute() {
+                continue;
+            }
+            let Some(at) = self.with_real_folder(&entry.join(program)) else {
+                continue;
+            };
+            if may_execute(&at) && !self.any_in_write_grant(&at) {
+                return Ok(at);
+            }
+        }
+        Err(not_found(program))
+    }
+
+    /// Whether the program, or a step of where it leads, lies where the AI
+    /// may write.
+    fn any_in_write_grant(&self, program: &Path) -> bool {
+        reached(program).iter().any(|p| self.in_write_grant(p))
     }
 
     /// What a planned command is, for the Auto allow-list (section 6,
@@ -182,18 +344,22 @@ impl Inner {
         preview: &CommandPreview,
     ) -> crate::types::RunFacts {
         let plain = crate::git::plain(program);
+        let name = file_name(&plain);
         crate::types::RunFacts {
             class: preview
                 .class
                 .unwrap_or(galamay_protocol::wire::CommandClass::Caution),
             by_name: !a.program.contains(['/', '\\']),
-            name: plain
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_lowercase(),
+            name: if cfg!(windows) {
+                name.to_lowercase()
+            } else {
+                name.to_owned()
+            },
+            runs_code: reached(program)
+                .iter()
+                .any(|p| crate::allow::runs_code(file_name(p))),
             path: crate::allow::normal_path(&plain.to_string_lossy()),
-            writable: self.in_write_grant(program),
+            writable: self.any_in_write_grant(program),
             args: a.args.clone(),
         }
     }
@@ -207,9 +373,6 @@ impl Inner {
         cwd: PathBuf,
         scope_index: usize,
     ) -> Result<(PathBuf, String, CommandPreview), String> {
-        if !cfg!(windows) {
-            return Err("Commands run only on Windows in this version of Galamay.".into());
-        }
         let scope = &self.scopes[scope_index];
         if !scope.commands {
             return Err(format!(
@@ -228,36 +391,44 @@ impl Inner {
         if !program.is_file() {
             return Err(format!("{shown} is not a file."));
         }
-        if !has_ext(&program, &RUNNABLE) {
+        if !may_execute(&program) {
+            return Err(format!(
+                "{shown} is not marked as a program. To run a script, run its interpreter as the program."
+            ));
+        }
+        if cfg!(windows) && !has_ext(&program, &RUNNABLE) {
             return Err(format!(
                 "{shown} is not a program Galamay runs: it must end in .exe, .com, .cmd or .bat. To run a script, run its interpreter as the program."
             ));
         }
-        if let Some(why) = paths::sensitive_reason(&program) {
-            return Err(format!("{shown} is protected: {why}."));
+        let steps = reached(&program);
+        for step in &steps {
+            if let Some(why) = paths::sensitive_reason(step) {
+                return Err(format!("{shown} is protected: {why}."));
+            }
+            if is_within(step, &self.data_dir) || self.inside_data_dir(step).unwrap_or(true) {
+                return Err(format!(
+                    "{shown} is inside Galamay's own data folder, which no command may run from."
+                ));
+            }
+            let name = file_name(step).to_ascii_lowercase();
+            if OTHER_RIGHTS.contains(&name.as_str()) {
+                return Err(format!(
+                    "{name} runs programs with other rights, so Galamay does not run it."
+                ));
+            }
         }
-        if is_within(&program, &self.data_dir) || self.inside_data_dir(&program).unwrap_or(true) {
-            return Err(format!(
-                "{shown} is inside Galamay's own data folder, which no command may run from."
-            ));
-        }
-        if std::env::current_exe()
+        // An AppImage runs from a folder of its own; the file it came from
+        // is Galamay too.
+        let own = std::env::current_exe()
             .ok()
-            .is_some_and(|e| paths::same_entry(&e, &program))
-        {
+            .into_iter()
+            .chain(std::env::var_os("APPIMAGE").map(PathBuf::from));
+        let real = steps.last().unwrap_or(&program);
+        if own.into_iter().any(|e| paths::same_entry(&e, real)) {
             return Err("A command may not run Galamay itself.".into());
         }
-        let name = program
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if name == "sudo.exe" || name == "runas.exe" {
-            return Err(format!(
-                "{name} runs programs with other rights, so Galamay does not run it."
-            ));
-        }
-        if is_batch(&program) {
+        if cfg!(windows) && is_batch(&program) {
             if let Some((i, _)) = a
                 .args
                 .iter()
@@ -274,7 +445,7 @@ impl Inner {
         let units = line.encode_utf16().count();
         if units > LINE_MAX {
             return Err(format!(
-                "The command line would be {units} characters long, and Windows takes at most {LINE_MAX}."
+                "The command line would be {units} characters long, and at most {LINE_MAX} are taken."
             ));
         }
         // The line people and the AI read names the program without the
@@ -297,7 +468,7 @@ impl Inner {
         }
         // The class is read from the program that will run (its resolved
         // file name) and the arguments exactly as given.
-        let risk = crate::risk::classify(&program.to_string_lossy(), &a.args);
+        let risk = risk_of(&program, &a.args);
         let preview = CommandPreview {
             program: program_shown,
             args: args_shown,
@@ -321,9 +492,32 @@ impl Inner {
     }
 }
 
+fn not_found(program: &str) -> String {
+    format!(
+        "No program named {} was found in the folders of PATH (Galamay never looks in the working folder, nor in PATH folders inside granted read and write folders). Give its full path, or install it and restart Galamay.",
+        crate::text::quote(program, 64)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_outside_windows_is_quoted_as_a_shell_needs_it() {
+        let args: Vec<String> = ["a b", "", "it's", "$HOME", "--x=1", "a;b", "src/*.rs"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            posix_line(Path::new("/usr/bin/x"), &args),
+            r"/usr/bin/x 'a b' '' 'it'\''s' '$HOME' --x=1 'a;b' 'src/*.rs'"
+        );
+        assert_eq!(
+            posix_line(Path::new("/opt/My App/x"), &[]),
+            "'/opt/My App/x'"
+        );
+    }
 
     #[test]
     fn command_lines_follow_the_c_runtime_rules() {
@@ -333,12 +527,12 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(
-            command_line(p, &args),
+            windows_line(p, &args),
             r#""C:\Tools\x.exe" "a b" "" "say \"hi\"" C:\dir\ plain"#
         );
         let b = Path::new(r"C:\Tools\run.cmd");
         assert_eq!(
-            command_line(b, &["a,b".into(), "c".into()]),
+            windows_line(b, &["a,b".into(), "c".into()]),
             r#"cmd.exe /e:ON /v:OFF /d /c ""C:\Tools\run.cmd" "a,b" c""#
         );
         assert!(!"a&b".chars().all(batch_safe));

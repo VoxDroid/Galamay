@@ -9,10 +9,14 @@
 mod common;
 
 use std::fs;
+#[cfg(windows)]
 use std::path::Path;
 
 use common::*;
-use galamay_node::{Access, NodeOptions, Status, Verdict};
+use galamay_node::Verdict;
+#[cfg(windows)]
+use galamay_node::{Access, NodeOptions, Status};
+#[cfg(windows)]
 use serde_json::json;
 
 /// The short (8.3) spelling of an existing path, with `/` between names, or

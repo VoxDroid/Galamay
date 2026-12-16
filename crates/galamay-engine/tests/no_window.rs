@@ -28,15 +28,10 @@ fn every_spawn_in_the_engine_hides_its_window() {
             continue;
         }
         starters += builds;
-        // Each Windows build of a command sets the flag once.
+        // Each Windows build of a command sets the flag once, by itself or
+        // through `procs::together`, which this file checks below.
         let flagged = text.matches(".creation_flags(CREATE_NO_WINDOW)").count()
-            + text
-                .matches("CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED)")
-                .count();
-        let windows_builds = builds
-            - text
-                .matches("let mut c = tokio::process::Command::new(")
-                .count();
+            + text.matches("together(&mut cmd);").count();
         // process-wrap 8 hides `CreationFlags` from `JobObject` while it
         // spawns, so the flags must be set after the job object's.
         if let (Some(job), Some(flags)) = (
@@ -50,10 +45,13 @@ fn every_spawn_in_the_engine_hides_its_window() {
             );
         }
         assert!(
-            flagged >= windows_builds,
-            "{} starts {windows_builds} program(s) on Windows but sets CREATE_NO_WINDOW {flagged} time(s)",
+            flagged >= builds,
+            "{} starts {builds} program(s) on Windows but sets CREATE_NO_WINDOW {flagged} time(s)",
             f.display()
         );
     }
+    let procs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/procs.rs"))
+        .unwrap_or_default();
+    assert!(procs.contains("CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED)"));
     assert!(starters >= 4, "the scan found the engine's spawns");
 }

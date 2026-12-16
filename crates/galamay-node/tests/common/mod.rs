@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 
 use galamay_node::{
@@ -268,5 +269,34 @@ pub fn assert_no_temps(root: &Path) {
                 .starts_with(galamay_node::TEMP_PREFIX),
             "temporary left behind: {k}"
         );
+    }
+}
+
+/// A small Windows command as the tests write it, in the words of this
+/// system: `cmd /c` becomes `sh -c`, and `ping` (which waits) `sleep`.
+pub fn native(program: &str, args: &[String]) -> (String, Vec<String>) {
+    let sh = |line: String| ("sh".to_owned(), vec!["-c".to_owned(), line]);
+    if cfg!(windows) {
+        return (program.to_owned(), args.to_vec());
+    }
+    match (program, args) {
+        ("cmd", [c, line]) if c == "/c" => {
+            let parts: Vec<String> = line
+                .split('&')
+                .map(|p| {
+                    let p = p.trim();
+                    let mut w = p.split(' ');
+                    match w.next() {
+                        Some("ping") => format!("sleep {}", w.nth(1).unwrap_or("1")),
+                        Some("rd") => format!("rm -rf {}", w.next_back().unwrap_or("x")),
+                        Some("dir") => "ls".to_owned(),
+                        _ => p.to_owned(),
+                    }
+                })
+                .collect();
+            sh(parts.join("; "))
+        }
+        ("ping", [_, n, ..]) => sh(format!("echo Pinging; sleep {n}")),
+        _ => (program.to_owned(), args.to_vec()),
     }
 }

@@ -1117,7 +1117,6 @@ async fn chat_read_gives_the_last_messages_masked_and_capped() {
     env.stop().await;
 }
 
-#[cfg(windows)]
 #[tokio::test]
 async fn processes_and_their_output() {
     let mut env = Env::new().await;
@@ -1131,12 +1130,18 @@ async fn processes_and_their_output() {
         json!([])
     );
     let secret = "abcdefgh12345678abcdefgh";
+    let (program, args) = native(
+        "cmd",
+        &[
+            "/c".to_owned(),
+            format!("echo first& echo API_TOKEN={secret}& echo last"),
+        ],
+    );
     c.step(
         1,
         1,
         json!([{"id": "r", "tool": "proc.run", "args": {
-            "program": "cmd", "cwd": env.dir(),
-            "args": ["/c", format!("echo first& echo API_TOKEN={secret}& echo last")],
+            "program": program, "cwd": env.dir(), "args": args,
             "background": true, "wait_secs": 10, "until": "last"}}]),
     )
     .await;

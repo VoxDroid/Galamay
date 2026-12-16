@@ -192,7 +192,7 @@ fn find_on_path(name: &str, skip: &[PathBuf]) -> Option<PathBuf> {
     } else {
         name.to_owned()
     };
-    for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
+    for dir in std::env::split_paths(&galamay_node::childenv::search_path()) {
         if !dir.is_absolute()
             || skip.iter().any(|s| same_or_inside(&dir, s))
             || dir.to_string_lossy().to_lowercase().contains("windowsapps")
@@ -215,6 +215,7 @@ fn first_line_of(program: &Path, arg: &str) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::clean_env(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

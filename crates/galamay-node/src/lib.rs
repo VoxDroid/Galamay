@@ -28,6 +28,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod allow;
+pub mod childenv;
 mod command;
 mod content;
 mod db;

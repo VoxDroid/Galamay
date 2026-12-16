@@ -2,7 +2,6 @@
 //! every `proc.run`, a command in the foreground and in the background,
 //! reading, listing and stopping it, and the process news in results.
 
-#![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -13,6 +12,10 @@ use serde_json::json;
 
 fn run(env: &Env, id: &str, args: serde_json::Value) -> serde_json::Value {
     let mut a = args;
+    let given: Vec<String> = serde_json::from_value(a["args"].clone()).unwrap_or_default();
+    let (program, args) = native(a["program"].as_str().unwrap(), &given);
+    a["program"] = json!(program);
+    a["args"] = json!(args);
     a["cwd"] = json!(env.dir());
     json!({"id": id, "tool": "proc.run", "args": a})
 }
@@ -257,12 +260,15 @@ async fn a_foreground_command_past_its_wait_goes_on_in_the_background() {
 async fn find_program_searches_path_as_proc_run_does() {
     let env = Env::new().await;
     env.grant(Access::ReadWrite).await;
-    let cmd = env.engine().find_program("cmd").await.unwrap().unwrap();
-    assert!(
-        cmd.to_ascii_lowercase().ends_with("/system32/cmd.exe"),
-        "{cmd}"
-    );
+    let (name, end) = if cfg!(windows) {
+        ("cmd", "/system32/cmd.exe")
+    } else {
+        ("sh", "/bin/sh")
+    };
+    let cmd = env.engine().find_program(name).await.unwrap().unwrap();
+    assert!(cmd.to_ascii_lowercase().ends_with(end), "{cmd}");
     assert!(!cmd.contains('?'), "{cmd}");
+    #[cfg(windows)]
     assert_eq!(
         env.engine().find_program("cmd.exe").await.unwrap(),
         Some(cmd)
@@ -635,7 +641,8 @@ async fn a_restart_asks_as_a_command_does_and_says_what_it_restarts() {
             .starts_with("Restart p1: "),
         "{call}"
     );
-    assert!(call["command"]["line"].as_str().unwrap().contains("ping"));
+    let waits = if cfg!(windows) { "ping" } else { "sleep" };
+    assert!(call["command"]["line"].as_str().unwrap().contains(waits));
     // Nothing was stopped while it waits for an answer.
     let now = env.engine().processes().await.unwrap();
     assert!(now[0].running && now[0].pid.unwrap() == before);
@@ -755,9 +762,14 @@ async fn the_user_restarts_a_process_from_the_app_and_a_process_that_ended_too()
 }
 
 /// A background command that listens on a free TCP port of this computer
-/// and prints `port N`. The program is `powershell` itself.
+/// and prints `port N`. The program is `powershell` itself (elsewhere
+/// `python3`).
 fn listener_args() -> Vec<String> {
     use base64::Engine as _;
+    if !cfg!(windows) {
+        let script = "import socket,time;l=socket.create_server(('127.0.0.1',0));print('port',l.getsockname()[1],flush=True);time.sleep(120)";
+        return vec!["-c".into(), script.into()];
+    }
     let script = "$l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$l.Start();'port '+$l.LocalEndpoint.Port;Start-Sleep 120";
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     vec![
@@ -768,7 +780,13 @@ fn listener_args() -> Vec<String> {
 }
 
 fn listener(env: &Env, id: &str, through_cmd: bool) -> serde_json::Value {
-    let (program, args) = if through_cmd {
+    let (program, args) = if !cfg!(windows) && through_cmd {
+        // Not its last command, so that the shell stays and has a child.
+        let line = format!("python3 -c \"{}\"; true", listener_args()[1]);
+        ("sh", vec!["-c".to_string(), line])
+    } else if !cfg!(windows) {
+        ("python3", listener_args())
+    } else if through_cmd {
         let mut a = vec!["/c".to_string(), "powershell".to_string()];
         a.extend(listener_args());
         ("cmd", a)

@@ -95,8 +95,12 @@ pub struct Offers {
 }
 
 /// A path as rules and facts keep it: no `\\?\` prefix, `/` between folders,
-/// lower case (file names on Windows are case-insensitive).
+/// lower case (file names on Windows are case-insensitive). Elsewhere a path
+/// is kept as it is.
 pub fn normal_path(p: &str) -> String {
+    if !cfg!(windows) {
+        return p.to_owned();
+    }
     let p = p.strip_prefix(r"\\?\UNC\").map_or_else(
         || p.strip_prefix(r"\\?\").unwrap_or(p).to_string(),
         |rest| format!(r"\\{rest}"),
@@ -249,10 +253,20 @@ fn stem(name: &str) -> String {
     n
 }
 
-/// Whether the program is one that runs code (see [`RUNS_CODE`]).
+/// Whether the program is one that runs code (see [`RUNS_CODE`]), also under
+/// a name with its version, such as `python3.14` or `gcc-15`.
 pub fn runs_code(program: &str) -> bool {
     let s = stem(program);
-    RUNS_CODE.contains(&s.as_str())
+    let bare = s.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
+    RUNS_CODE.contains(&s.as_str()) || RUNS_CODE.contains(&bare)
+}
+
+fn is_full_path(p: &str) -> bool {
+    if cfg!(windows) {
+        is_drive_path(p) || is_unc_path(p)
+    } else {
+        p.starts_with('/') && p.len() > 1 && !p.ends_with('/') && !p.contains("//")
+    }
 }
 
 fn name_chars_ok(n: &str) -> bool {
@@ -278,18 +292,29 @@ pub fn check_draft(d: &RuleDraft) -> Result<String, String> {
     }
     let program = if raw.contains(['/', '\\']) {
         let p = normal_path(raw);
-        if !(is_drive_path(&p) || is_unc_path(&p)) {
-            return Err("A path must be a full path, such as C:/Tools/lint.exe. To allow a program found through PATH, write only its name.".into());
+        if !is_full_path(&p) {
+            let example = if cfg!(windows) {
+                "C:/Tools/lint.exe"
+            } else {
+                "/usr/local/bin/lint"
+            };
+            return Err(format!(
+                "A path must be a full path, such as {example}. To allow a program found through PATH, write only its name."
+            ));
         }
         if p.split('/').any(|c| c == ".." || c == ".") {
             return Err("A path may not hold . or .. parts.".into());
         }
-        if !RUNNABLE.iter().any(|e| p.ends_with(e)) {
+        if cfg!(windows) && !RUNNABLE.iter().any(|e| p.ends_with(e)) {
             return Err("A path must end in .exe, .com, .cmd or .bat.".into());
         }
         p
     } else {
-        let n = raw.to_lowercase();
+        let n = if cfg!(windows) {
+            raw.to_lowercase()
+        } else {
+            raw.to_owned()
+        };
         if !name_chars_ok(&n) {
             return Err("A program name holds only letters, digits and . _ - + (at most 64). To allow a program by its folder, write its full path.".into());
         }
@@ -322,6 +347,9 @@ pub fn check_draft(d: &RuleDraft) -> Result<String, String> {
 }
 
 fn name_matches(rule: &str, file: &str) -> bool {
+    if !cfg!(windows) {
+        return rule == file;
+    }
     if RUNNABLE.iter().any(|e| rule.ends_with(e)) {
         return rule == file;
     }
@@ -344,6 +372,10 @@ impl CommandRule {
             f.by_name && name_matches(&self.program, &f.name)
         };
         if !program_ok {
+            return false;
+        }
+        // A link whose own name says nothing of it may lead to a shell.
+        if self.scope != RuleScope::Exact && f.runs_code {
             return false;
         }
         match self.scope {
@@ -390,6 +422,7 @@ fn quote_arg(a: &str) -> String {
 pub fn offers(f: &RunFacts) -> Offers {
     let ok = f.class != CommandClass::Dangerous
         && !f.writable
+        && !f.runs_code
         && !runs_code(&f.name)
         && f.args.len() <= MAX_RULE_ARGS
         && f.args
@@ -409,7 +442,7 @@ pub fn draft_from(f: &RunFacts, scope: RuleScope) -> Result<RuleDraft, String> {
     if f.writable {
         return Err("The program is inside a folder you gave the AI to change, so the AI could replace it. No rule can allow it.".into());
     }
-    if runs_code(&f.name) {
+    if f.runs_code || runs_code(&f.name) {
         return Err("This program runs code that the AI can write, so no rule is offered for it. A rule for it with exact arguments can be added in Safety settings.".into());
     }
     let o = offers(f);
@@ -438,7 +471,7 @@ fn program_of(f: &RunFacts) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -447,6 +480,7 @@ mod tests {
             class: CommandClass::Caution,
             by_name,
             name: name.to_string(),
+            runs_code: false,
             path: format!("c:/tools/{name}"),
             writable: false,
             args: args.iter().map(|s| (*s).to_string()).collect(),
@@ -686,5 +720,52 @@ mod tests {
             "c:/program files/git/cmd/git.exe"
         );
         assert_eq!(normal_path(r"\\?\UNC\srv\share\x.exe"), "//srv/share/x.exe");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+
+    fn draft(program: &str, scope: RuleScope) -> RuleDraft {
+        RuleDraft {
+            program: program.into(),
+            scope,
+            args: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn names_and_paths_are_kept_as_they_are_written() {
+        for good in ["lint", "Lint", "/usr/bin/lint", "/opt/My App/Lint", "7z"] {
+            assert_eq!(check_draft(&draft(good, RuleScope::Any)).unwrap(), good);
+        }
+        for bad in [
+            "",
+            "a b",
+            ".hidden",
+            "tools/lint",
+            "./lint",
+            "/",
+            "/usr/bin/",
+            "//host/lint",
+            "/usr/../lint",
+            "c:/tools/lint.exe",
+        ] {
+            assert!(check_draft(&draft(bad, RuleScope::Any)).is_err(), "{bad}");
+        }
+        assert_eq!(normal_path("/Opt/A\\b"), "/Opt/A\\b");
+    }
+
+    #[test]
+    fn a_program_that_runs_code_is_known_by_its_version_too() {
+        for name in ["python3.14", "node", "gcc-15", "/usr/bin/pip3.12", "bash"] {
+            assert!(check_draft(&draft(name, RuleScope::Any)).is_err(), "{name}");
+            assert!(
+                check_draft(&draft(name, RuleScope::Exact)).is_ok(),
+                "{name}"
+            );
+        }
+        assert!(!runs_code("lint-2"));
     }
 }

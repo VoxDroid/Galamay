@@ -682,7 +682,6 @@ async fn the_help_page_reads_and_listing_ports_reads_but_stopping_a_port_and_res
 
 /// A dangerous command asks whatever the level and the mode, bypass apart:
 /// a level only takes away, it never lets a call go ahead on its own.
-#[cfg(windows)]
 #[tokio::test]
 async fn a_dangerous_command_still_asks_at_the_full_level() {
     for mode in [
@@ -699,11 +698,12 @@ async fn a_dangerous_command_still_asks_at_the_full_level() {
             .set_chat_access("chat1", AccessLevel::Full)
             .await
             .unwrap();
+        let (program, args) = native("cmd", &["/c", "rd /s /q nothing-here"].map(str::to_owned));
         c.calls(
             1,
             1,
             json!([{"id": "r", "tool": "proc.run", "args": {
-                "program": "cmd", "args": ["/c", "rd /s /q nothing-here"], "cwd": env.dir()
+                "program": program, "args": args, "cwd": env.dir()
             }}]),
         )
         .await;
@@ -716,7 +716,6 @@ async fn a_dangerous_command_still_asks_at_the_full_level() {
 
 /// Starting a program again is running one: below the full level the call is
 /// refused by the level, and the process goes on as it was.
-#[cfg(windows)]
 #[tokio::test]
 async fn restarting_a_process_needs_the_full_level() {
     let mut env = Env::new().await;
@@ -724,13 +723,17 @@ async fn restarting_a_process_needs_the_full_level() {
     env.engine().set_commands(&env.dir(), true).await.unwrap();
     env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
     let mut c = env.ready(1).await;
+    let (program, args) = native(
+        "cmd",
+        &["/c", "echo started& ping -n 60 127.0.0.1 >nul"].map(str::to_owned),
+    );
     let st = c
         .step(
             1,
             1,
             json!([{"id": "r", "tool": "proc.run", "args": {
-                "program": "cmd",
-                "args": ["/c", "echo started& ping -n 60 127.0.0.1 >nul"],
+                "program": program,
+                "args": args,
                 "cwd": env.dir(), "background": true, "wait_secs": 10, "until": "started"
             }}]),
         )

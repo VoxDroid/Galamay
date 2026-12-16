@@ -30,7 +30,7 @@ pub(crate) fn runner() -> GitRunner {
 /// The git program: the first `git.exe` (or `git`) in a folder of `PATH`
 /// given as a full path.
 fn find_git() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = galamay_node::childenv::search_path();
     let names: &[&str] = if cfg!(windows) {
         &["git.exe"]
     } else {
@@ -54,6 +54,7 @@ fn raw(program: &Path, run: &GitRun) -> Result<GitOutput, String> {
     let (cwd, args, stdin, reading) = (&run.cwd, &run.args, run.stdin.as_deref(), run.reading);
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(cwd);
+    crate::clean_env(&mut cmd);
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
             cmd.env_remove(&k);

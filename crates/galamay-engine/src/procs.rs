@@ -147,7 +147,7 @@ pub struct ListenPort {
     pub port: u16,
     /// The address it listens on, such as `127.0.0.1` or `::`.
     pub address: String,
-    /// The Windows process id of the program that listens: the process
+    /// The process id of the program that listens: the process
     /// itself or something it started.
     pub pid: u32,
     /// That program's file name.
@@ -855,8 +855,8 @@ fn secs_text(d: Duration) -> String {
 }
 
 /// Whether Galamay runs with administrator rights: `whoami` lists the high
-/// or system integrity level. A check that cannot be made counts as yes, so
-/// commands are refused (fail closed).
+/// or system integrity level; on Linux and macOS it runs as root. A check
+/// that cannot be made counts as yes, so commands are refused (fail closed).
 pub(crate) fn elevated() -> bool {
     #[cfg(windows)]
     {
@@ -880,10 +880,66 @@ pub(crate) fn elevated() -> bool {
             _ => true,
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        true
+        rustix::process::geteuid().is_root()
     }
+}
+
+/// Puts the program and everything it starts where one call ends them all:
+/// a job object on Windows, a process group elsewhere.
+pub(crate) fn together(cmd: &mut process_wrap::tokio::TokioCommandWrap) {
+    #[cfg(windows)]
+    {
+        use process_wrap::tokio::{CreationFlags, JobObject};
+        use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        // process-wrap 8 takes its wrappers out while it spawns, so
+        // `JobObject` cannot see `CreationFlags` and sets only
+        // CREATE_SUSPENDED, which dropped CREATE_NO_WINDOW: from the desktop
+        // app (no console) a console program then got a visible window.
+        // `CreationFlags` therefore comes after `JobObject` and carries
+        // CREATE_SUSPENDED itself; the job object still resumes the process
+        // once it is in the job. A GUI program still shows its own windows;
+        // the flag only concerns a console.
+        cmd.wrap(JobObject);
+        cmd.wrap(CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED));
+    }
+    #[cfg(unix)]
+    cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
+}
+
+/// A started program with everything it started. Dropping it ends them all
+/// when `end` says so: on Linux and macOS dropping the child alone would end
+/// only the first process of its group.
+pub(crate) struct Together {
+    child: Box<dyn process_wrap::tokio::TokioChildWrapper>,
+    end: bool,
+}
+
+impl Together {
+    pub(crate) fn new(child: Box<dyn process_wrap::tokio::TokioChildWrapper>, end: bool) -> Self {
+        Self { child, end }
+    }
+}
+
+impl Drop for Together {
+    fn drop(&mut self) {
+        if self.end {
+            let _ = self.child.start_kill();
+        }
+    }
+}
+
+/// How the program ended: its exit code, or 128 and the signal that ended
+/// it, as a shell says it.
+fn exit_code(s: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        s.code().or_else(|| s.signal().map(|n| 128 + n))
+    }
+    #[cfg(not(unix))]
+    s.code()
 }
 
 /// The local time and its offset from UTC, as results show it.
@@ -1358,16 +1414,9 @@ impl Procs {
         }
     }
 
-    #[cfg(not(windows))]
-    fn spawn(&self, _n: u64, _run: &RunStart, _detached: bool) -> Result<u32, String> {
-        Err("Commands run only on Windows in this version of Galamay.".into())
-    }
-
-    #[cfg(windows)]
     fn spawn(&self, n: u64, run: &RunStart, detached: bool) -> Result<u32, String> {
-        use process_wrap::tokio::{CreationFlags, JobObject, KillOnDrop, TokioCommandWrap};
+        use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
         use std::process::Stdio;
-        use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|_| "Galamay's engine is not running.".to_string())?;
@@ -1390,6 +1439,7 @@ impl Procs {
             c.args(&run.args);
             c.current_dir(&run.cwd);
             c.stdin(Stdio::null());
+            crate::clean_env(c.as_std_mut());
             for (k, _) in std::env::vars_os() {
                 let key = k.to_string_lossy().to_ascii_uppercase();
                 if key.starts_with("GALAMAY_")
@@ -1420,11 +1470,7 @@ impl Procs {
                 cmd.command_mut().stderr(Stdio::piped());
             }
         }
-        // See the same lines in `mcp::client::spawn`: the order and
-        // CREATE_SUSPENDED keep CREATE_NO_WINDOW. A GUI program still shows
-        // its own windows; the flag only concerns a console.
-        cmd.wrap(JobObject);
-        cmd.wrap(CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED));
+        together(&mut cmd);
         if !detached {
             cmd.wrap(KillOnDrop);
         }
@@ -1458,8 +1504,9 @@ impl Procs {
                 p.streams_open = streams;
             }
         }
+        let program = Together::new(child, !detached);
         let me = self.clone();
-        handle.spawn(async move { me.supervise(n, child, rx).await });
+        handle.spawn(async move { me.supervise(n, program, rx).await });
         Ok(pid)
     }
 
@@ -1547,7 +1594,6 @@ impl Procs {
         self.inner.cv.notify_all();
     }
 
-    #[cfg(windows)]
     async fn read_stream<R: tokio::io::AsyncRead + Unpin>(&self, n: u64, err: bool, mut r: R) {
         use tokio::io::AsyncReadExt;
         let mut dec = Decoder::default();
@@ -1579,7 +1625,6 @@ impl Procs {
     }
 
     /// Follows the output file of a process that writes to it directly.
-    #[cfg(windows)]
     async fn tail_file(&self, n: u64, path: PathBuf) {
         use std::io::Read;
         let mut dec = Decoder::default();
@@ -1620,13 +1665,13 @@ impl Procs {
 
     /// Waits for the process to end, ends what it left in its job, and
     /// records the end.
-    #[cfg(windows)]
     async fn supervise(
         &self,
         n: u64,
-        mut child: Box<dyn process_wrap::tokio::TokioChildWrapper>,
+        mut program: Together,
         mut rx: tokio::sync::mpsc::UnboundedReceiver<Control>,
     ) {
+        let child = &mut program.child;
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         let mut rx_open = true;
         let status = loop {
@@ -1658,7 +1703,7 @@ impl Procs {
                 }
             }
         };
-        let code = status.and_then(|s| s.code()).map(i64::from);
+        let code = status.and_then(exit_code).map(i64::from);
         // The first process exited: give what it left a moment, then end
         // everything still in its job, so the output closes.
         let grace = tokio::time::Instant::now() + LEFTOVER_GRACE;
@@ -1679,7 +1724,7 @@ impl Procs {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        drop(child);
+        drop(program);
         self.finish(n, code);
         // A detached process's file is read to its end once more.
         let detached = self.lock().procs.get(&n).is_some_and(|p| p.detached);

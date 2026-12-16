@@ -86,15 +86,18 @@ fn unzip_keeps_a_changed_folder_on_undo() {
 fn dangerous_archives_are_refused_before_anything_is_written() {
     let e = Env::new();
     type Entries<'a> = Vec<(&'a str, &'a [u8])>;
-    let cases: Vec<(&str, Entries)> = vec![
+    let mut cases: Vec<(&str, Entries)> = vec![
         ("slip.zip", vec![("../evil.txt", b"x")]),
         ("deep.zip", vec![("a/../../evil.txt", b"x")]),
         ("abs.zip", vec![("/evil.txt", b"x")]),
         ("drive.zip", vec![("C:/evil.txt", b"x")]),
         ("stream.zip", vec![("a.txt:hidden", b"x")]),
         ("device.zip", vec![("CON", b"x")]),
-        ("dup.zip", vec![("A.txt", b"x"), ("a.txt", b"y")]),
     ];
+    // Where names differ only in letter case, they are one file.
+    if cfg!(any(windows, target_os = "macos")) {
+        cases.push(("dup.zip", vec![("A.txt", b"x"), ("a.txt", b"y")]));
+    }
     for (name, entries) in &cases {
         make_zip(&e.sp(name), entries);
         let o = e.run1(

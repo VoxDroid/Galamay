@@ -149,3 +149,14 @@ pub use galamay_protocol::wire::{
 // The node sizes every result body to the length at which section 5 cuts a
 // body, so nothing it returns is ever cut. The two limits must not drift.
 const _: () = assert!(galamay_node::RESULT_BODY_CHARS == galamay_protocol::text::MAX_BODY_CHARS);
+
+/// Gives a program Galamay starts the variables it would have had without
+/// Galamay (see `galamay_node::childenv`).
+pub fn clean_env(cmd: &mut std::process::Command) {
+    for (k, v) in galamay_node::childenv::changes() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+}

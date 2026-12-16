@@ -412,27 +412,30 @@ type Spawned = (
     tokio::process::ChildStderr,
 );
 
-/// Starts a server program in its own job object, with no window; it ends
-/// when the connection is dropped, with everything it started.
-#[cfg(windows)]
+/// Starts a server program with no window; it ends when the connection is
+/// dropped, with everything it started.
 fn spawn(
     program: &str,
     args: &[String],
     cwd: Option<&str>,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<Spawned, String> {
-    use process_wrap::tokio::{CreationFlags, JobObject, KillOnDrop, TokioCommandWrap};
+    use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
     use std::process::Stdio;
-    use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
     // The path is also the first word of the command line, and `cmd.exe` takes
     // the `/c` of `System32/cmd.exe` there for its own switch.
-    let program = program.replace('/', "\\");
+    let program = if cfg!(windows) {
+        program.replace('/', "\\")
+    } else {
+        program.to_owned()
+    };
     let mut cmd = TokioCommandWrap::with_new(&program, |c| {
         c.args(args);
         if let Some(d) = cwd {
             c.current_dir(d);
         }
+        crate::clean_env(c.as_std_mut());
         for (k, _) in std::env::vars_os() {
             let key = k.to_string_lossy().to_ascii_uppercase();
             if key.starts_with("GALAMAY_")
@@ -447,14 +450,7 @@ fn spawn(
         c.stdout(Stdio::piped());
         c.stderr(Stdio::piped());
     });
-    // process-wrap 8 takes its wrappers out while it spawns, so `JobObject`
-    // cannot see `CreationFlags` and sets only CREATE_SUSPENDED, which
-    // dropped CREATE_NO_WINDOW: from the desktop app (no console) a console
-    // program then got a visible window. `CreationFlags` therefore comes
-    // after `JobObject` and carries CREATE_SUSPENDED itself; the job object
-    // still resumes the process once it is in the job.
-    cmd.wrap(JobObject);
-    cmd.wrap(CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED));
+    crate::procs::together(&mut cmd);
     cmd.wrap(KillOnDrop);
     let mut child = cmd
         .spawn()
@@ -463,34 +459,9 @@ fn spawn(
     let stdout = child.stdout().take();
     let stderr = child.stderr().take();
     match (stdin, stdout, stderr) {
-        (Some(i), Some(o), Some(e)) => Ok((Box::new(child), i, o, e)),
-        _ => Err("the server program's input and output could not be opened".into()),
-    }
-}
-
-#[cfg(not(windows))]
-fn spawn(
-    program: &str,
-    args: &[String],
-    cwd: Option<&str>,
-    env: &std::collections::BTreeMap<String, String>,
-) -> Result<Spawned, String> {
-    use std::process::Stdio;
-    let mut c = tokio::process::Command::new(program);
-    c.args(args);
-    if let Some(d) = cwd {
-        c.current_dir(d);
-    }
-    c.envs(env);
-    c.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = c
-        .spawn()
-        .map_err(|e| format!("the server program could not start ({e})"))?;
-    match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
-        (Some(i), Some(o), Some(e)) => Ok((Box::new(child), i, o, e)),
+        (Some(i), Some(o), Some(e)) => {
+            Ok((Box::new(crate::procs::Together::new(child, true)), i, o, e))
+        }
         _ => Err("the server program's input and output could not be opened".into()),
     }
 }

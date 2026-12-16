@@ -223,12 +223,14 @@ mod tests {
             class: CommandClass::Caution,
             by_name: true,
             name: name.into(),
+            runs_code: false,
             path: format!("c:/tools/{name}"),
             writable: false,
             args: args.iter().map(|s| (*s).to_string()).collect(),
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn rules_are_added_listed_matched_and_removed() {
         let dir = tempfile::tempdir().unwrap();
@@ -279,14 +281,17 @@ mod tests {
     #[test]
     fn rules_are_kept_when_the_list_is_opened_again() {
         let dir = tempfile::tempdir().unwrap();
+        let (other, lint) = if cfg!(windows) {
+            ("c:/tools/x.exe", "lint.exe")
+        } else {
+            ("/opt/x", "lint")
+        };
         {
             let (rules, _) = CommandRules::open(dir.path());
             rules
                 .add(&draft("lint", RuleScope::Exact, &["--fix", "a b"]), 1)
                 .unwrap();
-            rules
-                .add(&draft("c:/tools/x.exe", RuleScope::Any, &[]), 2)
-                .unwrap();
+            rules.add(&draft(other, RuleScope::Any, &[]), 2).unwrap();
             rules
                 .add(&draft("git", RuleScope::Prefix, &["log"]), 3)
                 .unwrap();
@@ -301,7 +306,7 @@ mod tests {
         );
         assert_eq!(list[0].args, ["--fix", "a b"]);
         assert_eq!(list[1].scope, RuleScope::Prefix);
-        assert!(rules.find(&facts("lint.exe", &["--fix", "a b"])).is_some());
+        assert!(rules.find(&facts(lint, &["--fix", "a b"])).is_some());
         // The removed rule's id stays used.
         let n = rules.add(&draft("lint", RuleScope::Any, &[]), 4).unwrap();
         assert_eq!(n.id, "r4");
@@ -321,6 +326,7 @@ mod tests {
         assert!(warning.unwrap().contains("empty"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_hand_edited_rule_that_this_version_would_not_make_is_left_out() {
         let dir = tempfile::tempdir().unwrap();

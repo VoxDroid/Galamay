@@ -3,7 +3,6 @@
 //! Block starts nothing, offers nothing and refuses every call. The server
 //! is this test program, run as [`run_stub`].
 
-#![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
