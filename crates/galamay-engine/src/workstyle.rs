@@ -348,7 +348,8 @@ impl WorkStyle {
         let (mut block, mut uses) = self.make_block(label, mask);
         block.push_str(commands);
         let mut text = splice(base, &block);
-        if text.chars().count() > MAX_INSTRUCTIONS_CHARS {
+        // The lines about tools that are off and plan mode come on top.
+        if text.chars().count() > MAX_INSTRUCTIONS_CHARS - 1_000 {
             // No room for it: the AI gets the plain block, and the app says
             // so.
             block = String::new();
