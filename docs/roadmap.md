@@ -11,8 +11,8 @@ Order of work: A, B, then C to I in the order written, J, K. Items inside a grou
 ## Built on the night of 2026-12-15
 
 Marked `done` below means built and covered by the quick checks (Rust, extension and desktop unit and
-integration tests). None of it has been used on a live chat site yet, so each item still needs a try in
-the real app.
+integration tests) and, since then, by the window and browser suites. What was not used on a live chat
+site yet is listed here and under B.
 
 Not seen working outside tests:
 
@@ -143,6 +143,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Allow, ask or block per server | done |
 | Resources and prompts | later |
+| Ready-made connections with their steps: Blender, Roblox Studio, a web browser, Chrome DevTools, documents, programming guides, GitHub, Figma. The first six connected for real on 2026-12-16; GitHub (needs a token) and Figma were not tried | done |
 | SSE transport | later |
 | OAuth sign-in to remote servers | later |
 | WebSocket transport | later |
@@ -196,6 +197,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Licence review of third-party libraries (list generated; the entries under "Needs a decision" wait for the user) | now |
 | A new window: own title bar, five places, the arm that holds up what waits, a Look page with a simple mode | done |
 | Setup program, MSI and portable zip for Windows | done |
+| A page in the app on how to use Galamay | done |
 | First-run self-check | next |
 | Release by tag: a version tag runs the checks, builds the installers, the portable zip and both extensions, and publishes them on GitHub Releases (written; runs for the first time with the first tag) | now |
 | Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | done |

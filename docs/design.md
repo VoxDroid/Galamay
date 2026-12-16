@@ -253,7 +253,7 @@ They are the attributes `data-motion`, `data-text`, `data-theme` and `data-spaci
 
 - The window has its own title bar, 50 px high: the mark and the name, the connection in words, light or dark, and the minimize, maximize and close drawings from the glyph set. Its empty part moves the window and a double click fills the screen. The close button does what Alt+F4 does.
 - The menu has five places: Home, Approvals, History, Folders and Settings. Everything that is set once or looked up now and then is a row on Settings, with a sentence on what is there, and its page has a way back at the top. A count beside Approvals says what waits; one beside Settings says which programs run.
-- Home answers one question, "is something waiting for me?", in its headline, with one button when there is. Under it: what runs now, the last three tasks, each chat's access, and the connection's details folded away.
+- Home answers one question, "is something waiting for me?", in its headline, with one button when there is. Under it: what runs now, the last three tasks, something to try while there are none, each chat's access, and the connection's details folded away.
 
 A newer version is one line on Home with one button, and everything else about it is under Settings, About.
 It never takes the arm, which is for questions of the AI only. The installers' pictures are drawn by
@@ -282,7 +282,7 @@ In the side panel the approve and deny buttons sit in the approval prompt (below
 
 - It lives in the task's section of the side panel, above the task's cards, not in a modal. It has a 1.5px keyline edge and `--gm-elev-raised`, and it is the only raised thing on the panel.
 - It opens with one sentence in Text at `--gm-size-lg` that says exactly what will happen, with counts and places: "Move 214 files from Downloads into 6 folders." It never says "The AI wants to".
-- Buttons name the action: **Move**, **Delete**, **Replace file**, **Create folder**, **Create file**, **Copy file** (or **Allow this change**), never "OK", "Yes" or "Approve". Only calls that change files ask for approval, so the approve button is always madder. **Deny** is an outline button beside it. Remembering the answer for the rest of the task is a separate choice that is never pre-selected: "Only this time" or "For the rest of this task" in the side panel, an unticked box in the desktop app.
+- Buttons name the action: **Move**, **Delete**, **Replace file**, **Create folder**, **Create file**, **Copy file** (or **Allow this change**), never "OK", "Yes" or "Approve". Only calls that change files ask for approval, so the approve button is always madder. **Deny** is an outline button beside it. Remembering the answer for the rest of the task is a separate choice that is never pre-selected: an unticked box, "Also allow for this task", in both apps.
 - Deletes and overwrites use hold-to-approve (see Motion). Enter never approves them with a single press.
 - A request with more than one change adds **Allow all N changes** and **Deny all N** below the cards. (The batch sheet below is not built yet.)
 
@@ -395,7 +395,7 @@ Notices about the AI's processes follow the same rule: the engine's sentence, wh
 
 ### Keyboard in the desktop app
 
-Ctrl+1 opens Home, Ctrl+2 Pairing, Ctrl+3 Folders, Ctrl+4 Approvals, Ctrl+5 History, Ctrl+6 Settings, Ctrl+7 Processes, Ctrl+8 Help and Ctrl+9 About, with the focus on the page's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
+Ctrl+1 opens Home, Ctrl+2 Pairing, Ctrl+3 Folders, Ctrl+4 Approvals, Ctrl+5 History, Ctrl+6 Settings, Ctrl+7 Processes, Ctrl+8 How to use Galamay and Ctrl+9 About, with the focus on the page's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
 
 ### Fields and drop-down lists
 
@@ -426,6 +426,7 @@ The UI glyphs live in `design/icons/out/`, two SVGs per glyph (`<name>.svg` and 
 | --- | --- |
 | Tools | folder, file, read, list, write, copy, move, delete, mkdir |
 | Actions | approve, deny, undo, stop, view-raw, pair, settings, history, scope, close, expand |
+| Window and menu | home, chats, tools, win-min, win-max |
 | Status | waiting, needs-approval, running, done, failed, blocked, denied, undone, paused, tainted, connected, disconnected |
 
 Sizes. Use only `--gm-icon-sm` (16px), `--gm-icon-md` (20px) and `--gm-icon-lg` (24px). Never scale a glyph to another size, and never below 16px.

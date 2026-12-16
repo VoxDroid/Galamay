@@ -53,7 +53,8 @@ the short version.
   changed since, it does not run.
 - **Commands only where you allow them.** The AI can run programs only in
   folders you turned commands on for, and only after you approve each
-  command (Bypass mode aside); a command can never be allowed for the rest
+  command (Bypass mode aside, and Auto mode where a rule you made allows
+  it); a command can never be allowed for the rest
   of a task. The approval shows the program Galamay found, every argument
   and the exact command line. Commands run without a shell, with no input,
   in a Windows job object so stopping one stops everything it started, and

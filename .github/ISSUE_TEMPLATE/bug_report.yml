@@ -19,15 +19,16 @@ body:
       label: Steps to reproduce
       placeholder: |
         1. Grant a folder in the desktop app
-        2. Send a message in the mock chat
+        2. Ask the chat to move a file, and name the site
         3. Approve the move in the side panel
     validations:
       required: true
   - type: input
-    id: commit
+    id: version
     attributes:
-      label: Commit
-      description: The commit you built from (`git rev-parse --short HEAD`). There are no releases yet.
+      label: Version
+      description: The version under Settings, About. If you built Galamay yourself, the commit (`git rev-parse --short HEAD`).
+      placeholder: "0.1.0, setup program"
     validations:
       required: true
   - type: dropdown

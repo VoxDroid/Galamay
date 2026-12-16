@@ -593,7 +593,7 @@ background. Open it so the site goes on." while something waits for the page.
 Nothing keeps the site awake: no sound, no pretended focus, no tab switching.
 The app is told that the tab is hidden (`chat_page` `hidden`, protocol section
 3): while a task waits for the AI or the chat in such a tab, its activity
-carries `why: tab_hidden` and Status and the task's page say "This chat's tab
+carries `why: tab_hidden` and Home and the task's page say "This chat's tab
 is in the background. Open it so the site goes on." with the same words as the
 side panel. The states themselves are unchanged.
 
@@ -845,7 +845,7 @@ nothing in it you care about.
     site's light and dark theme, and that it is no wider than the message.
     Reload the page: the messages are collapsed again. Check that the reply
     of step 4 shows its prose, and its code box as the line "Galamay
-    request: fs.list" with Show, and that the box was shown whole while the
+    request: List a folder" with Show, and that the box was shown whole while the
     reply was being written. Check that the Galamay mark at the start of
     each line and of the status chip is sharp and visible in the site's
     light and dark theme. Turn off "Collapse Galamay's text in the chat" in

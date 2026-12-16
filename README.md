@@ -51,7 +51,7 @@ replacing take a press that you hold, so a stray click does nothing.
   <img src="docs/images/app-approvals-light.png" alt="The Approvals page: a request to edit plan.md, with the old line in red and the new line in green" width="100%" />
 </picture>
 
-### Everything can be taken back
+### Every file change can be taken back
 
 History lists your tasks with every step. Undo one step or the whole task, also
 after a restart. Deleted files wait in Galamay's own trash.
