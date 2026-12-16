@@ -30,8 +30,10 @@ Studio. You need no API key: the chat stays where it is, in its own tab, with
 the account you already have.
 
 A small browser extension listens for the AI's requests, and a desktop app
-decides what may happen: only in folders you grant, after asking you, and with
-undo for file changes.
+decides what may happen. It opens files only in folders you grant, asks you
+before a change, and can undo every file change. A command or another program
+can reach further and cannot be undone, so you see exactly what will run
+before you allow it.
 
 ## What you can ask for
 
