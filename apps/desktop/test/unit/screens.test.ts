@@ -1839,7 +1839,7 @@ describe('Processes', () => {
       const detail = byTestId(target, 'process-ports-detail').textContent;
       expect(detail).toContain('5173 on 127.0.0.1');
       expect(detail).toContain('node.exe');
-      expect(detail).toContain('Windows process id 4300');
+      expect(detail).toContain('process id 4300');
       backend.processes.mockClear();
       vi.advanceTimersByTime(5100);
       // The refresh waits a moment to gather changes, on a clock that is not faked here.
@@ -2111,7 +2111,7 @@ describe('Tool servers', () => {
   });
 
   it('connects a ready-made server only after its launcher is found and the question is answered', async () => {
-    const { target, backend } = await screen({ config: [], status: [] });
+    const { target, backend } = await screen({ config: [], status: [], windows: true });
     backend.findProgram.mockResolvedValueOnce(null).mockResolvedValue('C:/uv/uvx.exe');
     click(byTestId(target, 'ready-blender'));
     await settle();
@@ -2165,6 +2165,18 @@ describe('Tool servers', () => {
       transport: { kind: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer test-token' } },
       rule: 'ask',
     });
+  });
+
+  it('offers on Linux and macOS what works there, with their own way to install', async () => {
+    const { target, backend } = await screen({ config: [], status: [] });
+    backend.findProgram.mockResolvedValue(null);
+    expect(target.querySelector('[data-testid="ready-roblox"]')).toBeNull();
+    click(byTestId(target, 'ready-blender'));
+    await settle();
+    const how = byTestId(target, 'ready-launcher').textContent;
+    expect(how).toContain('https://astral.sh/uv/install.sh');
+    expect(how).not.toContain('winget');
+    expect(how).not.toContain('Windows key');
   });
 
   it('gives every ready-made server a name the app takes, and an address that is safe to send to', () => {

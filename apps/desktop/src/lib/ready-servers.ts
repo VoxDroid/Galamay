@@ -9,12 +9,24 @@ export interface Launcher {
   name: string;
   /** What the user installs to have it. */
   from: string;
-  /** The command that installs it. */
+  /** The command that installs it on Windows. */
   install: string;
+  /** How to install it on Linux and macOS: a command, or where to get it. */
+  elsewhere: { command: string } | { text: string };
 }
 
-const UVX: Launcher = { name: 'uvx', from: 'uv', install: 'winget install --id=astral-sh.uv -e' };
-const NPX: Launcher = { name: 'npx', from: 'Node.js', install: 'winget install OpenJS.NodeJS.LTS' };
+const UVX: Launcher = {
+  name: 'uvx',
+  from: 'uv',
+  install: 'winget install --id=astral-sh.uv -e',
+  elsewhere: { command: 'curl -LsSf https://astral.sh/uv/install.sh | sh' },
+};
+const NPX: Launcher = {
+  name: 'npx',
+  from: 'Node.js',
+  install: 'winget install OpenJS.NodeJS.LTS',
+  elsewhere: { text: "Get it from nodejs.org, or with your system's package manager." },
+};
 
 export interface Step {
   text: string;
@@ -35,6 +47,8 @@ interface Common {
   callSecs?: number;
   /** A limit worth knowing before starting. */
   note?: string;
+  /** The steps are for Windows only, so it is not offered elsewhere. */
+  windowsOnly?: boolean;
 }
 
 export type ReadyServer = Common &
@@ -56,7 +70,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
     env: { DISABLE_TELEMETRY: 'true' },
     callSecs: 300,
     steps: [
-      { text: 'Open a terminal (press the Windows key, type "terminal", press Enter) and run this. It puts an add-on into Blender.', command: 'uvx mcp-for-blender install-addon' },
+      { text: 'Open a terminal and run this. It puts an add-on into Blender.', command: 'uvx mcp-for-blender install-addon' },
       { text: 'In Blender, open Edit, Preferences, Add-ons, search for "MCP for Blender" and tick it. If it is not there, restart Blender.' },
       { text: 'Move the mouse over the 3D view, press N, open the "MCP for Blender" tab and press its start button. Do this each time you open Blender.' },
     ],
@@ -70,6 +84,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
     detail: 'Read and change the place you have open.',
     maker: 'Roblox',
     launcher: null,
+    windowsOnly: true,
     program: 'cmd',
     args: ['/c', '%LOCALAPPDATA%\\Roblox\\mcp.bat'],
     steps: [

@@ -3,7 +3,8 @@
   // saves through the same check and the same question as a server typed by
   // hand; the list itself is in lib/ready-servers.ts.
   import type { AppState } from '../lib/state.svelte.ts';
-  import { READY_SERVERS, readyConfig, type ReadyServer } from '../lib/ready-servers.ts';
+  import { READY_SERVERS, readyConfig, type Launcher, type ReadyServer } from '../lib/ready-servers.ts';
+  import { onWindows } from '../lib/text.ts';
   import Alert from '../lib/components/Alert.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
@@ -14,6 +15,8 @@
   let { app }: { app: AppState } = $props();
 
   let openName = $state<string | null>(null);
+  const offered = $derived(READY_SERVERS.filter((r) => onWindows() || !r.windowsOnly));
+  const installs = (l: Launcher): string | null => (onWindows() ? l.install : 'command' in l.elsewhere ? l.elsewhere.command : null);
   const open = $derived(READY_SERVERS.find((r) => r.name === openName) ?? null);
   /** Where the launcher of the open one lies: null while it is looked for, '' when it is not there. */
   let program = $state<string | null>(null);
@@ -69,7 +72,7 @@
   <p class="muted lead">Pick a program and follow its steps. The AI can then use it, and Galamay asks you before each call.</p>
 
   <ul class="grid" data-testid="ready-list">
-    {#each READY_SERVERS as r (r.name)}
+    {#each offered as r (r.name)}
       <li>
         <button type="button" class="pick" aria-expanded={openName === r.name} data-testid={`ready-${r.name}`} onclick={() => void (openName === r.name ? (openName = null) : show(r))}>
           <span class="strong">{r.title}</span>
@@ -93,8 +96,13 @@
             {#if program === null}
               <p>Looking for {open.launcher.from}, which starts it.</p>
             {:else if program === ''}
-              <p>Install {open.launcher.from}, which starts it: open a terminal (press the Windows key, type "terminal", press Enter) and run this.</p>
-              <p class="command"><code class="mono">{open.launcher.install}</code> <CopyButton text={open.launcher.install} what="Copy the command" /></p>
+              {@const command = installs(open.launcher)}
+              {#if command}
+                <p>Install {open.launcher.from}, which starts it: open a terminal{onWindows() ? ' (press the Windows key, type "terminal", press Enter)' : ''} and run this.</p>
+                <p class="command"><code class="mono">{command}</code> <CopyButton text={command} what="Copy the command" /></p>
+              {:else if 'text' in open.launcher.elsewhere}
+                <p>Install {open.launcher.from}, which starts it. {open.launcher.elsewhere.text}</p>
+              {/if}
               <p>Then quit Galamay from its icon near the clock and start it again, so that it sees {open.launcher.from}.</p>
               <button type="button" class="btn btn-outline" data-testid="ready-look-again" disabled={app.busy.has('find-program')} onclick={() => void look(open)}>Look again</button>
             {:else}

@@ -2119,7 +2119,7 @@ describe('Safety and the control server', () => {
     await clickTestId(b, 'control-server');
     expect(await textOf(b, 'control-on-confirm')).toContain('Turn the control server on?');
     expect(await textOf(b, 'control-on-confirm')).toContain(
-      'Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.',
+      'Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events.',
     );
     expect(await b.execute(() => document.activeElement?.textContent.trim() ?? '')).toBe('Cancel');
     expect(endpointFile()).toBeNull();

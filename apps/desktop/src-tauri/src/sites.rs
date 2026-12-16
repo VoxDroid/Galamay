@@ -93,14 +93,9 @@ impl AppCore {
     }
 }
 
-/// Opens `address` in the default browser, through Explorer as the project
-/// page is. Only an address from [`new_chat_address`] is given.
+/// Opens `address` in the default browser, as the project page is. Only an address from [`new_chat_address`] is given.
 fn open_https(address: &str) -> Result<(), AppError> {
-    std::process::Command::new("explorer.exe")
-        .arg(address)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| AppError::Failed("Windows could not open the page.".into()))
+    crate::opener::open(address, "the page")
 }
 
 /// The sites the extension supports and the chats open on them.

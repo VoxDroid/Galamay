@@ -121,7 +121,8 @@ async fn a_data_folder_that_is_a_file_fails_with_a_plain_reason_and_can_be_retri
     // Commands answer that the engine is not running.
     assert!(matches!(core.status().await, Err(AppError::EngineDown(_))));
     assert!(matches!(
-        core.add_folder("C:/x", Access::Read).await,
+        core.add_folder(if cfg!(windows) { "C:/x" } else { "/x" }, Access::Read)
+            .await,
         Err(AppError::EngineDown(_))
     ));
     // The user fixes it and presses Try again.
@@ -1679,7 +1680,13 @@ async fn the_auto_allow_list_is_set_in_the_app_shown_in_the_snapshot_and_kept() 
         .add_command_rule(draft("Hostname", RuleScope::Any, &[]))
         .await
         .unwrap();
-    assert_eq!((a.id.as_str(), a.program.as_str()), ("r1", "hostname"));
+    // Names differ in letter case everywhere but on Windows.
+    let kept = if cfg!(windows) {
+        "hostname"
+    } else {
+        "Hostname"
+    };
+    assert_eq!((a.id.as_str(), a.program.as_str()), ("r1", kept));
     let b = env
         .core
         .add_command_rule(draft("git", RuleScope::Prefix, &["status"]))

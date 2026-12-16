@@ -12,8 +12,10 @@
 //! that was offered; only then is the engine stopped and the installer run. If the installer
 //! cannot even be unpacked, the engine was never stopped.
 //!
-//! Each kind of installer is updated by its own kind (the `nsis` and `msi`
-//! entries of the feed). A portable copy has no installer: it says that a
+//! Each kind of installer is updated by its own kind (the `nsis`, `msi`,
+//! `deb`, `rpm` and `appimage` entries of the feed, and `app` on macOS). On
+//! Linux and macOS the new version takes the place of this one while Galamay
+//! still runs; then the engine is stopped and Galamay starts again. A portable copy has no installer: it says that a
 //! newer version exists, and the user unpacks that one over it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -277,8 +279,19 @@ pub async fn install(app: &AppHandle, version: &str) -> Result<(), AppError> {
     // installer and ends this process: on Windows it returns only when it failed.
     let done = tauri::async_runtime::spawn_blocking(move || update.install(bytes)).await;
     if matches!(done, Ok(Ok(()))) {
-        app.exit(0);
-        return Ok(());
+        #[cfg(not(windows))]
+        {
+            // The new version is in place: stop the engine, then start it.
+            let closing = app.clone();
+            let _ =
+                tauri::async_runtime::spawn_blocking(move || stop_for_installer(&closing)).await;
+            app.restart();
+        }
+        #[cfg(windows)]
+        {
+            app.exit(0);
+            return Ok(());
+        }
     }
     if app.state::<Arc<AppCore>>().is_quitting() {
         // The engine has stopped, so start afresh with the version that is here.

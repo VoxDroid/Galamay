@@ -164,35 +164,6 @@ pub fn request_quit(app: &AppHandle) {
     });
 }
 
-/// Opens a file in the program Windows uses for its type, through
-/// Explorer. Used for a process log the engine wrote.
-pub fn open_file(file: &std::path::Path) -> Result<(), crate::error::AppError> {
-    std::process::Command::new("explorer.exe")
-        .arg(file)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| crate::error::AppError::Failed("Windows could not open the log.".into()))
-}
-
-/// Opens a folder in Explorer.
-pub fn open_folder(folder: &std::path::Path) -> Result<(), crate::error::AppError> {
-    std::process::Command::new("explorer.exe")
-        .arg(folder)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| crate::error::AppError::Failed("Windows could not open the folder.".into()))
-}
-
-/// Opens a text file in Notepad, which every Windows has, so it opens
-/// whatever the file's type is set to.
-pub fn open_text_file(file: &std::path::Path) -> Result<(), crate::error::AppError> {
-    std::process::Command::new("notepad.exe")
-        .arg(file)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| crate::error::AppError::Failed("Windows could not open the file.".into()))
-}
-
 /// Only the app's own pages may load in the window.
 fn allowed(url: &Url) -> bool {
     let app_page = url.scheme() == "tauri"
@@ -596,6 +567,11 @@ pub fn run() {
         }
     };
     app.run(|app, event| {
+        // A click on the Dock icon while the window is closed.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            show_main(app);
+        }
         if let RunEvent::ExitRequested { api, code, .. } = event {
             // Closing the last window does not quit; only Quit does.
             let quitting = app.state::<Arc<AppCore>>().is_quitting();

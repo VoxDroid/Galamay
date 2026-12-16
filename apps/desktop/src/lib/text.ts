@@ -88,6 +88,11 @@ export function setPathStyle(style: PathStyle): void {
   pathStyle = style;
 }
 
+/** Whether Galamay runs on Windows. */
+export function onWindows(): boolean {
+  return pathStyle === 'windows';
+}
+
 /** A separator that, written as a backslash, would stand right before `u{`. */
 const SEPARATOR_BEFORE_ESCAPE = /\/(?=u\{)/g;
 
@@ -935,7 +940,7 @@ export const CONTROL_WORDS = {
   label: 'Control server',
   help: "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events to help find faults. It cannot approve a request, grant a folder, change the mode or change any setting.",
   onQuestion: 'Turn the control server on?',
-  onDetail: "Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.",
+  onDetail: "Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events.",
   onConfirm: 'Turn on the control server',
   address: 'Address',
   token: 'Token',

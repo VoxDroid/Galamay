@@ -1,9 +1,9 @@
-//! The Windows notification that changes wait for an answer while the
-//! window is hidden. It says how many, never which files or folders. A click
-//! on it while it is on screen opens the window at Approvals; one from the
-//! notification centre starts Galamay through its Start menu entry, which
-//! shows the running window. It is shown from Rust only; the window's page
-//! has no way to show notifications.
+//! The notification that changes wait for an answer while the window is
+//! hidden. It says how many, never which files or folders. On Windows and
+//! Linux a click on it while it is on screen opens the window at Approvals;
+//! on Windows one from the notification centre starts Galamay through its
+//! Start menu entry, which shows the running window. It is shown from Rust
+//! only; the window's page has no way to show notifications.
 
 use std::sync::Mutex;
 
@@ -62,12 +62,12 @@ pub fn process_text(what: &str) -> String {
     format!("A process started by the AI: {what}")
 }
 
-/// Shows the notification; `opened` runs when it is clicked.
 /// Shows the notification that `waiting` changes wait for an answer.
 pub fn show(identifier: &str, waiting: usize, opened: impl Fn() + Send + 'static) {
     show_text(identifier, text(waiting), opened);
 }
 
+/// Shows a notification with `body`; `opened` runs when it is clicked.
 #[cfg(windows)]
 pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'static) {
     use tauri_winrt_notification::Toast;
@@ -100,9 +100,37 @@ pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'sta
     });
 }
 
-/// No notifications outside Windows.
+/// Shows a notification with `body`; `opened` runs when it is clicked.
 #[cfg(not(windows))]
-pub fn show_text(_identifier: &str, _body: String, _opened: impl Fn() + Send + 'static) {}
+pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'static) {
+    // A test run shows nothing on the user's screen.
+    if crate::shell::offscreen() {
+        return;
+    }
+    let identifier = identifier.to_owned();
+    std::thread::spawn(move || {
+        let mut n = notify_rust::Notification::new();
+        n.appname("Galamay").summary("Galamay").body(&body);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (notify_rust::set_application(&identifier), opened);
+            let _ = n.show();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            n.icon("galamay")
+                .hint(notify_rust::Hint::DesktopEntry(identifier))
+                .action("default", "Open");
+            if let Ok(shown) = n.show() {
+                shown.wait_for_action(|action| {
+                    if action == "default" {
+                        opened();
+                    }
+                });
+            }
+        }
+    });
+}
 
 #[cfg(test)]
 mod tests {

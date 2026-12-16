@@ -39,6 +39,10 @@ tauri-winrt-notification = "0.8.1"
 # The Run value that starts Galamay at sign-in.
 windows-registry = "0.6.1"
 
+[target.'cfg(not(windows))'.dependencies]
+# The same notification on Linux and macOS.
+notify-rust = "4.18"
+
 [dev-dependencies]
 # Tests only: the pairing exchange and link proofs a test extension runs.
 galamay-protocol = { path = "../../../crates/galamay-protocol" }

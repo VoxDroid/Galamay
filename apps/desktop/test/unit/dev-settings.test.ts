@@ -176,7 +176,7 @@ describe('For developers: the control server', () => {
     const q = byTestId(target, 'control-on-confirm');
     expect(q.querySelector('p')?.textContent).toBe('Turn the control server on?');
     expect(text(q)).toContain(
-      'Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.',
+      'Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events.',
     );
     expect(document.activeElement?.textContent).toBe('Cancel');
 

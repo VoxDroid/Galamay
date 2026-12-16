@@ -372,7 +372,7 @@ pub fn window_control(
     window: tauri::WebviewWindow,
     action: WindowAction,
 ) -> Result<bool, AppError> {
-    let failed = |e: tauri::Error| AppError::Failed(format!("Windows refused: {e}"));
+    let failed = |e: tauri::Error| AppError::Failed(format!("The system refused: {e}"));
     let full = window.is_maximized().map_err(failed)?;
     match action {
         WindowAction::Minimize => window.minimize().map_err(failed)?,
@@ -611,14 +611,14 @@ pub async fn skills(core: Core<'_>) -> Result<Vec<SkillInfo>, AppError> {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_skills_folder(core: Core<'_>) -> Result<(), AppError> {
     let folder = core.skills_folder().await?;
-    shell::open_folder(&folder)
+    crate::opener::open(&folder, "the folder")
 }
 
 /// Opens the folder of one listed skill in Explorer.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_skill_folder(core: Core<'_>, folder: String) -> Result<(), AppError> {
     let folder = core.skill_folder(&folder).await?;
-    shell::open_folder(&folder)
+    crate::opener::open(&folder, "the folder")
 }
 
 /// The user-wide instructions as written.
@@ -637,7 +637,7 @@ pub async fn set_user_instructions(core: Core<'_>, text: String) -> Result<(), A
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_user_instructions(core: Core<'_>) -> Result<(), AppError> {
     let file = core.user_instructions_file().await?;
-    shell::open_text_file(&file)
+    crate::opener::open_text(&file)
 }
 
 /// What each chat was given at its start from the instruction files and
@@ -732,17 +732,13 @@ pub fn open_newest_release() -> Result<(), AppError> {
 }
 
 fn open_page(address: &str) -> Result<(), AppError> {
-    std::process::Command::new("explorer.exe")
-        .arg(address)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| AppError::Failed("Windows could not open the page.".into()))
+    crate::opener::open(address, "the page")
 }
 
-/// Opens a process's log in the program Windows uses for text files. Only a
+/// Opens a process's log in the program the system uses for text files. Only a
 /// file in the engine's log folder is opened.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_process_log(core: Core<'_>, task: String, step: u32) -> Result<(), AppError> {
     let file = core.process_log(&task, step).await?;
-    shell::open_file(&file)
+    crate::opener::open(&file, "the log")
 }

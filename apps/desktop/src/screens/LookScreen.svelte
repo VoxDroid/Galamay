@@ -49,7 +49,7 @@
       </div>
     </fieldset>
   {/each}
-  <p class="muted sm">When Windows is set to show no animations, nothing moves here either.</p>
+  <p class="muted sm">When your system is set to show no animations, nothing moves here either.</p>
 </section>
 
 <style>

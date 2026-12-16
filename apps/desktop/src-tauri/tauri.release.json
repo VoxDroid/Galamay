@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis", "msi", "deb", "rpm", "appimage", "app", "dmg"],
     "publisher": "VoxDroid",
     "category": "Productivity",
     "copyright": "MIT or Apache 2.0, at your choice",
@@ -10,6 +10,13 @@
     "shortDescription": "Lets an AI chat in your browser work on files you choose",
     "longDescription": "Galamay lets an AI chat that runs in the browser work on files on your computer, inside folders you grant, with your approval for every change and undo for all of it.",
     "resources": { "../../../target/release-files/LICENSES.txt": "LICENSES.txt" },
+    "license": "MIT OR Apache-2.0",
+    "linux": {
+      "deb": { "section": "utils", "recommends": ["libayatana-appindicator3-1"] },
+      "rpm": { "recommends": ["libayatana-appindicator-gtk3"] },
+      "appimage": { "bundleMediaFramework": false }
+    },
+    "macOS": { "minimumSystemVersion": "12.0", "signingIdentity": "-" },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "nsis": {
