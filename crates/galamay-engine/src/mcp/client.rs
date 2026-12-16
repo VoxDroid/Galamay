@@ -1,7 +1,8 @@
 //! A client for one MCP server (section 6, "Connected servers"): JSON-RPC
-//! 2.0 over a program's standard input and output, or over streamable HTTP.
+//! 2.0 over a program's standard input and output, over streamable HTTP, or
+//! over the older HTTP with server-sent events.
 //!
-//! Galamay only calls tools. A request from the server (sampling, roots,
+//! Galamay calls tools and reads resources and prompts. A request from the server (sampling, roots,
 //! elicitation and the rest) is answered with "method not found"; `ping` is
 //! answered. Every message is bounded in size, and nothing the server sends
 //! can make the engine panic.
@@ -31,7 +32,7 @@ const STDERR_LINES: usize = 20;
 /// What a server says outside an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Note {
-    /// Its tool list changed.
+    /// Its list of tools, resources or prompts changed.
     ListChanged,
     /// `notifications/progress` for a request that named `token`.
     Progress {
@@ -54,6 +55,8 @@ pub(crate) struct ServerHello {
     pub name: String,
     pub version: String,
     pub has_tools: bool,
+    pub has_resources: bool,
+    pub has_prompts: bool,
 }
 
 /// One open connection.
@@ -64,6 +67,18 @@ pub(crate) struct Client {
     /// Messages that need no answer: replies to the server and
     /// notifications.
     outbox: mpsc::UnboundedSender<Value>,
+    /// The task that reads the event stream of the older HTTP transport; it
+    /// ends with the connection.
+    stream: Option<Reader>,
+}
+
+/// The task that reads an event stream; it ends when this is dropped.
+struct Reader(tokio::task::AbortHandle);
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 enum Conn {
@@ -85,6 +100,11 @@ struct Http {
     headers: Vec<(hyper::header::HeaderName, hyper::header::HeaderValue)>,
     session: Mutex<Option<hyper::header::HeaderValue>>,
     version: Mutex<Option<hyper::header::HeaderValue>>,
+    /// The HTTP status of the last answer that was not a success.
+    refused: std::sync::atomic::AtomicU16,
+    /// Where messages go on the older HTTP transport, as the server's event
+    /// stream named it; the answers come on that stream.
+    endpoint: Mutex<Option<hyper::Uri>>,
 }
 
 /// Handles one message from the server: an answer goes to whoever waits for
@@ -162,7 +182,12 @@ fn take_in_one(
             let _ = outbox.send(reply);
         }
         (Some(method), None) => {
-            if method == "notifications/tools/list_changed" {
+            if matches!(
+                method.as_str(),
+                "notifications/tools/list_changed"
+                    | "notifications/resources/list_changed"
+                    | "notifications/prompts/list_changed"
+            ) {
                 let _ = notes.send(Note::ListChanged);
             } else if method == "notifications/progress" {
                 if let Some(n) = progress_note(m.get("params")) {
@@ -250,23 +275,37 @@ impl Client {
                 Conn::Http(http)
             }
         };
-        let client = Client {
+        let mut client = Client {
             conn,
             waiting,
             next: AtomicU64::new(1),
             outbox,
+            stream: None,
         };
-        let hello = client
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": {"name": "Galamay", "version": app_version}
-                }),
-                &notes,
-            )
-            .await?;
+        let who = json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "Galamay", "version": app_version}
+        });
+        let hello = match client.request("initialize", who.clone(), &notes).await {
+            Ok(h) => h,
+            Err(e) => {
+                let Conn::Http(http) = &client.conn else {
+                    return Err(e);
+                };
+                // What a server that knows only the older transport answers
+                // to a message posted to its address.
+                if !matches!(http.refused.load(Ordering::Relaxed), 400 | 404 | 405) {
+                    return Err(e);
+                }
+                let reader =
+                    open_stream(http, client.waiting.clone(), client.outbox.clone(), &notes)
+                        .await
+                        .map_err(|_| e)?;
+                client.stream = Some(reader);
+                client.request("initialize", who, &notes).await?
+            }
+        };
         let version = hello
             .get("protocolVersion")
             .and_then(Value::as_str)
@@ -287,13 +326,18 @@ impl Client {
                 .map(|s| cut(s, 100))
                 .unwrap_or_default()
         };
+        let can = |what: &str| {
+            hello
+                .get("capabilities")
+                .and_then(|c| c.get(what))
+                .is_some()
+        };
         let server = ServerHello {
             name: field("name"),
             version: field("version"),
-            has_tools: hello
-                .get("capabilities")
-                .and_then(|c| c.get("tools"))
-                .is_some(),
+            has_tools: can("tools"),
+            has_resources: can("resources"),
+            has_prompts: can("prompts"),
         };
         client.notify("notifications/initialized", json!({}));
         Ok((client, server))
@@ -354,6 +398,8 @@ impl Client {
                     let res = h.post(&msg, &waiting, &outbox, &notes).await;
                     // An answer that never came fails the wait.
                     let why = match res {
+                        // The answer comes on the event stream.
+                        Ok(()) if lock(&h.endpoint).is_some() => return,
                         Ok(()) => "the server ended its answer without a result".to_string(),
                         Err(e) => e,
                     };
@@ -552,6 +598,121 @@ async fn read_stderr(stderr: tokio::process::ChildStderr, tail: Arc<Mutex<VecDeq
     }
 }
 
+/// How long an event stream may take to name the address for messages.
+const ENDPOINT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Opens the event stream of the older HTTP transport and waits for the
+/// address it names for messages. The task returned reads the stream until
+/// it ends, which ends the connection.
+async fn open_stream(
+    http: &Arc<Http>,
+    waiting: Waiting,
+    outbox: mpsc::UnboundedSender<Value>,
+    notes: &mpsc::UnboundedSender<Note>,
+) -> Result<Reader, String> {
+    let mut b = hyper::Request::get(http.url.clone())
+        .header(hyper::header::ACCEPT, "text/event-stream")
+        .header(hyper::header::CACHE_CONTROL, "no-store");
+    for (k, v) in &http.headers {
+        b = b.header(k, v);
+    }
+    let req = b
+        .body(Full::new(Bytes::new()))
+        .map_err(|e| format!("the request could not be built ({e})"))?;
+    let resp = http
+        .client
+        .request(req)
+        .await
+        .map_err(|e| format!("the server could not be reached ({e})"))?;
+    let is_stream = resp
+        .headers()
+        .get(hyper::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
+    if !resp.status().is_success() || !is_stream {
+        return Err("the server has no event stream at this address".into());
+    }
+    let mut body = resp.into_body();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let notes = notes.clone();
+    let http = http.clone();
+    let task = tokio::spawn(async move {
+        let mut ready = Some(ready_tx);
+        let mut events = Events::default();
+        let why = 'read: loop {
+            let data = match body.frame().await {
+                None => break "the server ended its event stream".to_string(),
+                Some(Err(e)) => break format!("the event stream broke off ({e})"),
+                Some(Ok(f)) => match f.into_data() {
+                    Ok(d) => d,
+                    Err(_) => continue,
+                },
+            };
+            let list = match events.push(&data) {
+                Ok(l) => l,
+                Err(e) => break e,
+            };
+            for (name, data) in list {
+                if name == "endpoint" {
+                    // Only the first one counts.
+                    let Some(tx) = ready.take() else { continue };
+                    match message_address(&http.url, data.trim()) {
+                        Ok(uri) => {
+                            *lock(&http.endpoint) = Some(uri);
+                            let _ = tx.send(());
+                        }
+                        Err(e) => break 'read e,
+                    }
+                } else if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                    take_in(v, &waiting, &outbox, &notes);
+                }
+            }
+        };
+        for (_, tx) in lock(&waiting).drain() {
+            let _ = tx.send(Err(why.clone()));
+        }
+        let _ = notes.send(Note::Closed(why));
+    });
+    let reader = Reader(task.abort_handle());
+    match tokio::time::timeout(ENDPOINT_WAIT, ready_rx).await {
+        Ok(Ok(())) => Ok(reader),
+        _ => Err("the event stream named no address for messages".into()),
+    }
+}
+
+/// The address for messages an event stream at `base` named. It must be on
+/// the same server: the user's headers, which may hold a key, go there.
+fn message_address(base: &hyper::Uri, named: &str) -> Result<hyper::Uri, String> {
+    let origin = format!(
+        "{}://{}",
+        base.scheme_str().unwrap_or("https"),
+        base.authority().map_or("", |a| a.as_str())
+    );
+    let path_end = named.find(['/', '?', '#']).unwrap_or(named.len());
+    // A scheme comes before any slash: `://` in a query is text.
+    let absolute = named[..path_end].ends_with(':') && named[path_end..].starts_with("//");
+    let full = if absolute {
+        named.to_owned()
+    } else if named.starts_with('/') {
+        format!("{origin}{named}")
+    } else if named.starts_with('?') {
+        format!("{origin}{}{named}", base.path())
+    } else {
+        let dir = base.path().rsplit_once('/').map_or("", |(d, _)| d);
+        format!("{origin}{dir}/{named}")
+    };
+    let uri: hyper::Uri = full
+        .parse()
+        .map_err(|_| "the event stream named an address that is not valid".to_string())?;
+    if named.starts_with("//")
+        || uri.scheme() != base.scheme()
+        || uri.authority() != base.authority()
+    {
+        return Err("the event stream named an address on another server".into());
+    }
+    Ok(uri)
+}
+
 async fn post_outbox(http: Arc<Http>, mut rx: mpsc::UnboundedReceiver<Value>) {
     while let Some(msg) = rx.recv().await {
         let _ = http.send_only(&msg).await;
@@ -616,12 +777,17 @@ impl Http {
             headers: list,
             session: Mutex::new(None),
             version: Mutex::new(None),
+            refused: std::sync::atomic::AtomicU16::new(0),
+            endpoint: Mutex::new(None),
         })
     }
 
     fn build(&self, msg: &Value) -> Result<hyper::Request<Full<Bytes>>, String> {
         use hyper::header::{ACCEPT, CONTENT_TYPE};
-        let mut b = hyper::Request::post(self.url.clone())
+        let to = lock(&self.endpoint)
+            .clone()
+            .unwrap_or_else(|| self.url.clone());
+        let mut b = hyper::Request::post(to)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream");
         for (k, v) in &self.headers {
@@ -650,6 +816,9 @@ impl Http {
             }
         }
         let status = resp.status();
+        if !status.is_success() {
+            self.refused.store(status.as_u16(), Ordering::Relaxed);
+        }
         if status == hyper::StatusCode::NOT_FOUND && lock(&self.session).is_some() {
             return Err("the server ended the session".into());
         }
@@ -685,6 +854,9 @@ impl Http {
         notes: &mpsc::UnboundedSender<Note>,
     ) -> Result<(), String> {
         let resp = self.send(msg).await?;
+        if lock(&self.endpoint).is_some() {
+            return Ok(());
+        }
         let kind = resp
             .headers()
             .get(hyper::header::CONTENT_TYPE)
@@ -704,7 +876,7 @@ impl Http {
                 if total > 4 * MAX_MESSAGE_BYTES {
                     return Err("the server's answer is larger than 64 MB".into());
                 }
-                for event in events.push(&data)? {
+                for (_, event) in events.push(&data)? {
                     if let Ok(v) = serde_json::from_str::<Value>(&event) {
                         take_in(v, waiting, outbox, notes);
                     }
@@ -741,12 +913,14 @@ fn waiting_for(waiting: &Waiting, msg: &Value) -> bool {
 #[derive(Default)]
 struct Events {
     line: Vec<u8>,
+    name: String,
     data: String,
 }
 
 impl Events {
-    /// Takes in `bytes` and returns the data of every event they complete.
-    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
+    /// Takes in `bytes` and returns the name and the data of every event
+    /// they complete.
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
         let mut out = Vec::new();
         for &b in bytes {
             if b != b'\n' {
@@ -762,9 +936,12 @@ impl Events {
             let line = String::from_utf8_lossy(&self.line).into_owned();
             self.line.clear();
             if line.is_empty() {
+                let name = std::mem::take(&mut self.name);
                 if !self.data.is_empty() {
-                    out.push(std::mem::take(&mut self.data));
+                    out.push((name, std::mem::take(&mut self.data)));
                 }
+            } else if let Some(rest) = line.strip_prefix("event:") {
+                self.name = cut(rest.trim(), 60);
             } else if let Some(rest) = line.strip_prefix("data:") {
                 if !self.data.is_empty() {
                     self.data.push('\n');
@@ -812,7 +989,13 @@ mod tests {
         let got = e
             .push(b"1}\r\n\r\n: comment\n\ndata: x\ndata: y\n\n")
             .unwrap();
-        assert_eq!(got, vec!["{\"a\":1}".to_string(), "x\ny".to_string()]);
+        assert_eq!(
+            got,
+            vec![
+                ("message".to_string(), "{\"a\":1}".to_string()),
+                (String::new(), "x\ny".to_string())
+            ]
+        );
     }
 
     /// A streamable HTTP server for one test: JSON for `initialize` (with a
@@ -939,6 +1122,159 @@ mod tests {
             seen.contains(&"notifications/initialized session=true auth=true".to_string()),
             "{seen:?}"
         );
+    }
+
+    /// A server of the older transport: 405 for a message posted to its
+    /// address, an event stream for GET that names `address`, and the
+    /// answers to what is posted there on that stream.
+    async fn sse_server(address: &'static str) -> u16 {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::unbounded_channel::<String>();
+        let rx = Arc::new(tokio::sync::Mutex::new(rx));
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let (tx, rx) = (tx.clone(), rx.clone());
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let (head, body) = loop {
+                        let n = sock.read(&mut chunk).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length: "))
+                            .map_or(0, |v| v.trim().parse().unwrap());
+                        if buf.len() >= i + 4 + len {
+                            break (head, buf[i + 4..].to_vec());
+                        }
+                    };
+                    if head.starts_with("get /sse ") {
+                        let start = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: {address}\n\n"
+                        );
+                        sock.write_all(start.as_bytes()).await.unwrap();
+                        let mut rx = rx.lock().await;
+                        while let Some(m) = rx.recv().await {
+                            if m == "end" {
+                                return;
+                            }
+                            let m = format!("event: message\ndata: {m}\n\n");
+                            sock.write_all(m.as_bytes()).await.unwrap();
+                        }
+                        return;
+                    }
+                    let status = if head.starts_with("post /messages?s=1 ")
+                        && head.contains("authorization: bearer t")
+                    {
+                        let msg: Value = serde_json::from_slice(&body).unwrap();
+                        let result = match msg["method"].as_str().unwrap_or("") {
+                            "initialize" => Some(json!({
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": {"tools": {}, "prompts": {}},
+                                "serverInfo": {"name": "old", "version": "1"}
+                            })),
+                            "tools/list" => Some(json!({"tools": [{"name": "t"}]})),
+                            "end" => {
+                                tx.send("end".into()).unwrap();
+                                None
+                            }
+                            _ => None,
+                        };
+                        if let Some(r) = result {
+                            let m = json!({"jsonrpc": "2.0", "id": msg["id"], "result": r});
+                            tx.send(m.to_string()).unwrap();
+                        }
+                        "202 Accepted"
+                    } else {
+                        "405 Method Not Allowed"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    fn sse_transport(port: u16) -> Transport {
+        Transport::Http {
+            url: format!("http://127.0.0.1:{port}/sse"),
+            headers: [("Authorization".to_string(), "Bearer t".to_string())].into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_older_event_stream_transport_works_and_its_end_is_noticed() {
+        let port = sse_server("/messages?s=1").await;
+        let (notes, mut notes_rx) = mpsc::unbounded_channel();
+        let (client, hello) = Client::connect(&sse_transport(port), "1.0", notes.clone())
+            .await
+            .unwrap();
+        assert_eq!(hello.name, "old");
+        assert!(hello.has_tools && hello.has_prompts && !hello.has_resources);
+        let page = client
+            .request("tools/list", json!({}), &notes)
+            .await
+            .unwrap();
+        assert_eq!(page["tools"][0]["name"], "t");
+        // The stream ends while a request waits: the wait ends too.
+        let err = client.request("end", json!({}), &notes).await.unwrap_err();
+        assert!(err.contains("event stream"), "{err}");
+        assert!(matches!(notes_rx.recv().await, Some(Note::Closed(_))));
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_that_names_another_server_is_refused() {
+        let port = sse_server("http://127.0.0.2:9/messages?s=1").await;
+        let (notes, _rx) = mpsc::unbounded_channel();
+        let got = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            Client::connect(&sse_transport(port), "1.0", notes),
+        )
+        .await
+        .unwrap();
+        assert!(got.is_err());
+    }
+
+    #[test]
+    fn the_address_for_messages_stays_on_the_server() {
+        let base: hyper::Uri = "https://example.com/a/sse".parse().unwrap();
+        let ok = |n: &str| message_address(&base, n).map(|u| u.to_string());
+        assert_eq!(ok("/m?x=1").unwrap(), "https://example.com/m?x=1");
+        assert_eq!(ok("m").unwrap(), "https://example.com/a/m");
+        assert_eq!(ok("?s=1").unwrap(), "https://example.com/a/sse?s=1");
+        assert_eq!(
+            ok("/m?to=https://evil.com/").unwrap(),
+            "https://example.com/m?to=https://evil.com/"
+        );
+        assert_eq!(
+            ok("https://example.com/m").unwrap(),
+            "https://example.com/m"
+        );
+        for bad in [
+            "https://evil.com/m",
+            "http://example.com/m",
+            "//evil.com/m",
+            "https://example.com@evil.com/m",
+            "https://example.com:444/m",
+        ] {
+            assert!(ok(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

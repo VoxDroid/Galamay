@@ -7,6 +7,8 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import PromptsBlock from './PromptsBlock.svelte';
+  import CommandsBlock from './CommandsBlock.svelte';
   import { SKILL_WORDS, plural } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
@@ -90,6 +92,12 @@
     </ul>
     {#if skills.length > 0}<p class="sm muted">{plural(skills.length, 'skill folder', 'skill folders')} found.</p>{/if}
   {/if}
+
+  <hr class="hair" />
+  <PromptsBlock {app} />
+
+  <hr class="hair" />
+  <CommandsBlock {app} />
 </section>
 
 <style>

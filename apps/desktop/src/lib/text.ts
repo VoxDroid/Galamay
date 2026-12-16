@@ -616,6 +616,7 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'http.request': { words: 'Send a web request', glyph: 'running' },
   'fs.find': { words: 'Find files by name', glyph: 'list' },
   'fs.search': { words: 'Search inside files', glyph: 'read' },
+  'fs.outline': { words: 'Show what code files define', glyph: 'list' },
   'fs.tree': { words: 'Show a folder as a tree', glyph: 'list' },
   'fs.count': { words: 'Count files and lines', glyph: 'list' },
   'fs.hash': { words: "Check a file's fingerprint", glyph: 'file' },
@@ -868,6 +869,43 @@ export const INSTRUCTION_WORDS = {
   masked: (n: number): string => `, ${plural(n, 'secret', 'secrets')} masked`,
   skillsListed: (n: number): string => `${plural(n, 'skill', 'skills')} listed by name.`,
 } as const;
+
+/** What the Skills screen says of the prompt library. */
+export const PROMPT_WORDS = {
+  title: 'Your prompts',
+  explain:
+    'Texts you send again and again. In a chat, start your message with the name, like /review, and Galamay sends the text in its place. The side panel can also put one into the message box for you to change first.',
+  none: 'No prompts yet.',
+  name: 'Name',
+  nameHelp: 'Up to 32 of a-z, 0-9, - and _.',
+  text: 'Text',
+  textHelp: 'Write {input} where the rest of your message should go. Without it, the rest goes at the end.',
+  sure: 'Delete it?',
+} as const;
+
+/** What the block of the user's own commands says. */
+export const COMMAND_WORDS = {
+  title: 'Your commands',
+  explain:
+    'Commands you want the AI to have at hand, such as building a project or running one test. The AI asks for one by its name. It is approved and run like any other command: you see the whole command line first.',
+  none: 'No commands yet.',
+  off: 'Commands are off for every folder, so the AI is not told of these. Turn them on for a folder under Folders.',
+  nameHelp: 'Up to 32 of a-z, 0-9, - and _. The AI calls it my.name.',
+  argsHelp: 'Write {word} where the AI should fill something in, like {file}. Do not write secrets here: the file is not protected.',
+  folderHelp: 'A folder you granted, with commands on.',
+  sure: 'Delete it?',
+} as const;
+
+/** The values a command's arguments ask the AI for, each once (as the engine reads them). */
+export function commandValues(args: string[]): string[] {
+  const all = args.flatMap((a) => [...a.matchAll(/\{([a-z][a-z0-9_]{0,31})\}/g)].map((m) => m[1] ?? ''));
+  return [...new Set(all)];
+}
+
+/** A saved command as one line, an argument with a space or a quote in it in quotes. */
+export function commandLine(c: { program: string; args: string[] }): string {
+  return [c.program, ...c.args].map((a) => (a === '' || /[\s"]/.test(a) ? JSON.stringify(a) : a)).join(' ');
+}
 
 /** What the Skills screen says. */
 export const SKILL_WORDS = {

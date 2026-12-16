@@ -16,7 +16,7 @@ site yet is listed here and under B.
 
 Not seen working outside tests:
 
-- The Firefox build in a real Firefox.
+- Firefox on the real chat sites (a real Firefox goes the whole way on a mock chat in every CI run).
 - The real clipboard, screen capture and system information (tests use stand-ins).
 - A fetch over https (the tests use plain http).
 - Attaching an image or a file on each site.
@@ -123,9 +123,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | System information | done |
 | SQLite read-only queries | done |
 | Clipboard read and write, asks every time | done |
-| Batch script tool | later |
-| User-defined script tools, locked until approved | later |
-| Code intelligence (symbol navigation) | later |
+| Commands of the user's own, called by name with values the AI fills in; made only in the app, approved like any command (a script of several steps is such a command) | done |
+| Code navigation: an outline of a file or folder, and where a name is defined, for the common languages (by patterns, not a parser) | done |
 | Attach open tabs or a page capture to the chat | later |
 | Scheduled runs | later |
 | Browser automation and DevTools (own switch, off by default) | later |
@@ -136,9 +135,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | Allow, ask or block per server | done |
-| Resources and prompts | later |
+| Resources and prompts, as tools of their server | done |
 | Ready-made connections with their steps: Blender, Roblox Studio, a web browser, Chrome DevTools, documents, programming guides, GitHub, Figma. The first six connected for real on 2026-12-16; GitHub (needs a token) and Figma were not tried | done |
-| SSE transport | later |
+| SSE transport (the older HTTP with server-sent events) | done |
 | OAuth sign-in to remote servers | later |
 | WebSocket transport | later |
 | Control server for other agents: read chats, tasks and site checks, and send a message into a chat; local only, off by default, can never approve, grant or change the mode | done |
@@ -150,9 +149,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Project instruction files | done |
 | Skills | done |
-| Editable instructions and a prompt library | later |
-| Slash shortcuts | later |
-| Resume a task; hand a long chat off to a new one | later |
+| Editable instructions and a prompt library, with prompts put in from the side panel | done |
+| Slash shortcuts: `/name` at the start of a message sends a saved prompt (on a mock chat; a site's own menu for `/` is not tried yet) | done |
+| Hand a long chat off to a new one, and go on there: the prompts `handoff` and `resume`, over a folder's notes | done |
 | Modes or personas | later |
 | Hooks: the user's own script before or after a tool | later |
 | Git worktree per task | later |
@@ -163,8 +162,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Firefox build (built, add-on id `galamay@voxdroid`; not run in a real Firefox yet) | now |
-| Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (needs the Mozilla keys once; not run yet) | now |
+| Firefox build (add-on id `galamay@voxdroid`), checked in a real Firefox: pairing, the instructions, an approval, a result after Firefox stopped the idle background page | done |
+| Firefox used on the real chat sites | next |
+| Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (0.1.0 and 0.2.0 were signed) | done |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Reliable work in a background tab | next |
@@ -173,14 +173,14 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |
 | Qwen, Z.ai, Perplexity | later |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
-| Public compatibility table | later |
+| Public compatibility table: each site, how far it was tested and what is known not to work (`docs/providers.md`, short in the README) | done |
 | Other languages | later |
 
 ## J. Unattended work
 
 | Item | Status |
 | --- | --- |
-| "Tell the AI" button on a running process | later |
+| "Tell the AI" button on a process, with the user's words or a request to look at it | done |
 | Updates while the user is away: off by default, switched on only in the app, capped, never in Bypass | later |
 
 ## K. Polish and release

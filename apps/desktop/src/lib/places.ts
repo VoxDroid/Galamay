@@ -18,7 +18,7 @@ export const SETTINGS_PLACES: Place[] = [
   { id: 'commands', label: 'Commands', detail: 'What may run, how long, and the logs', glyph: 'settings' },
   { id: 'processes', label: 'Processes', detail: 'What runs now, with its output', glyph: 'running' },
   { id: 'servers', label: 'Tool servers', detail: 'More tools for the AI', glyph: 'tools' },
-  { id: 'skills', label: 'Skills', detail: 'Instructions the AI can use', glyph: 'file' },
+  { id: 'skills', label: 'Skills', detail: 'Skills, your saved prompts and commands', glyph: 'file' },
   { id: 'general', label: 'Window and startup', detail: 'Closing, the tray, notifications, keyboard', glyph: 'home' },
   { id: 'developers', label: 'For developers', detail: 'Extra tools and the control server', glyph: 'list' },
   { id: 'about', label: 'About', detail: 'Version, licences and the data folder', glyph: 'done' },

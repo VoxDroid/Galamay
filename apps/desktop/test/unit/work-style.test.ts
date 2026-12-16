@@ -1,6 +1,6 @@
 // Instruction files and skills: the settings, the Skills screen, and what a
 // chat was given at its start on Status and in an opened task.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import SkillsScreen from '../../src/screens/SkillsScreen.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
@@ -226,5 +226,110 @@ describe('What a chat was given at its start', () => {
     const { target } = render(StatusScreen, { app, go: () => undefined });
     await settle();
     expect(target.querySelector('[data-testid="instruction-use"]')).toBeNull();
+  });
+});
+
+describe("the user's own commands", () => {
+  const TEST = { name: 'test', description: 'Runs one test file', program: 'cargo', args: ['test', '--test', '{file}'], cwd: 'C:/work' };
+
+  it('shows the whole command line, adds one and deletes one only on the second press', async () => {
+    const { app, backend } = await started(snapshot());
+    vi.mocked(backend.myCommands).mockResolvedValue([TEST]);
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    expect(byTestId(target, 'my-command-line').textContent).toBe('cargo test --test {file}');
+    click(byTestId(target, 'my-command-add'));
+    await settle();
+    const type = (id: string, value: string): void => {
+      const el = byTestId<HTMLInputElement>(target, id);
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    type('my-command-name', 'my.Build');
+    type('my-command-description', 'Builds it');
+    type('my-command-program', 'npm');
+    type('my-command-args', 'run\nbuild\n--mode={mode}\n');
+    type('my-command-cwd', 'C:/work');
+    await settle();
+    expect(byTestId(target, 'my-command-values').textContent).toBe('The AI fills in: mode.');
+    click(byTestId(target, 'my-command-save'));
+    await settle();
+    const build = { name: 'build', description: 'Builds it', program: 'npm', args: ['run', 'build', '--mode={mode}'], cwd: 'C:/work' };
+    expect(backend.setMyCommands).toHaveBeenLastCalledWith([TEST, build]);
+    click(target.querySelector('[data-testid="my-command-delete"]') as Element);
+    await settle();
+    expect(backend.setMyCommands).toHaveBeenCalledTimes(1);
+    click(target.querySelector('[data-testid="my-command-delete"]') as Element);
+    await settle();
+    expect(backend.setMyCommands).toHaveBeenLastCalledWith([build]);
+  });
+});
+
+describe('the prompt library', () => {
+  const LIST = [
+    { name: 'review', text: 'Review it.' },
+    { name: 'tests', text: 'Run the tests.' },
+  ];
+  const type = (el: HTMLInputElement | HTMLTextAreaElement, v: string): void => {
+    el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const open = async (list = LIST) => {
+    const s = await started();
+    s.backend.prompts.mockResolvedValue(list);
+    const { target } = render(SkillsScreen, { app: s.app });
+    await settle();
+    return { ...s, target };
+  };
+
+  it('adds a prompt, with the slash and capitals of its name put right', async () => {
+    const { target, backend } = await open();
+    click(byTestId(target, 'prompt-add'));
+    await settle();
+    type(byTestId<HTMLInputElement>(target, 'prompt-name'), '/Fix');
+    type(byTestId<HTMLTextAreaElement>(target, 'prompt-text'), 'Fix this.\n');
+    await settle();
+    click(byTestId(target, 'prompt-save'));
+    await settle();
+    expect(backend.setPrompts).toHaveBeenLastCalledWith([...LIST, { name: 'fix', text: 'Fix this.' }]);
+    expect(allByTestId(target, 'prompt-row')).toHaveLength(3);
+    expect(target.querySelector('[data-testid="prompt-form"]')).toBeNull();
+  });
+
+  it('changes a prompt in its place, and keeps the form when saving fails', async () => {
+    const { target, backend } = await open();
+    click(allByTestId(target, 'prompt-edit')[0] as Element);
+    await settle();
+    expect(byTestId<HTMLInputElement>(target, 'prompt-name').value).toBe('review');
+    type(byTestId<HTMLInputElement>(target, 'prompt-name'), 'tests');
+    await settle();
+    backend.setPrompts.mockRejectedValueOnce(fail('Two prompts are named tests.'));
+    click(byTestId(target, 'prompt-save'));
+    await settle();
+    expect(byTestId(target, 'prompts-error').textContent).toContain('Two prompts are named tests.');
+    type(byTestId<HTMLInputElement>(target, 'prompt-name'), 'check');
+    await settle();
+    click(byTestId(target, 'prompt-save'));
+    await settle();
+    expect(backend.setPrompts).toHaveBeenLastCalledWith([{ name: 'check', text: 'Review it.' }, LIST[1]]);
+  });
+
+  it('deletes only on the second press', async () => {
+    const { target, backend } = await open();
+    click(allByTestId(target, 'prompt-delete')[0] as Element);
+    await settle();
+    expect(backend.setPrompts).not.toHaveBeenCalled();
+    click(allByTestId(target, 'prompt-delete')[0] as Element);
+    await settle();
+    expect(backend.setPrompts).toHaveBeenLastCalledWith([LIST[1]]);
+  });
+
+  it('cannot be changed while the prompts could not be read', async () => {
+    const { app, backend } = await started();
+    backend.prompts.mockRejectedValue(fail('Galamay is not running.'));
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    expect(byTestId(target, 'prompts-load-error').textContent).toContain('Galamay is not running.');
+    expect(byTestId<HTMLButtonElement>(target, 'prompt-add').disabled).toBe(true);
   });
 });

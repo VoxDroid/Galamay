@@ -1452,6 +1452,18 @@ describe('say: a message sent as the user', () => {
     expect(r.done).toEqual([{ turn: 1, text: 'Done.', complete: true }]);
   });
 
+  it('for another conversation than the one shown: nothing is typed', async () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    const here = a.conv();
+    await expect(a.say('x', { ...here, chatId: 'another' })).resolves.toEqual({ ok: false, error: 'chat_changed' });
+    if (here.chatId === null) await expect(a.say('x', { chatId: null, session: 'another' })).resolves.toEqual({ ok: false, error: 'chat_changed' });
+    expect(shown()).toEqual([]);
+    const res = a.say('for this one', here);
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
+  });
+
   it('a text with the [galamay marker is still the user\'s message, not Galamay\'s', async () => {
     const { a, r } = makeAdapter();
     adapter = a;

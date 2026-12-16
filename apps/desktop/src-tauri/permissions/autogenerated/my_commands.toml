@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-my-commands"
+description = "Enables the my_commands command without any pre-configured scope."
+commands.allow = ["my_commands"]
+
+[[permission]]
+identifier = "deny-my-commands"
+description = "Denies the my_commands command without any pre-configured scope."
+commands.deny = ["my_commands"]

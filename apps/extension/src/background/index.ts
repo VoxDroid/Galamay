@@ -41,9 +41,10 @@ import { pageActivity, type Activity } from '../shared/activity.ts';
 import { UNKNOWN_PROVIDER, mergeTrace } from '../shared/probe.ts';
 import { ProbeRouter, TabTraces } from './probes.ts';
 import { joinNotes } from '../content/instructions.ts';
+import { promptLine } from '../shared/prompts.ts';
 import { shortId } from '../content/trace.ts';
 import { Announcer } from './announce.ts';
-import { REPLY_MAX_CHARS, type SiteMode, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage } from '../shared/protocol.ts';
+import { REPLY_MAX_CHARS, type SiteMode, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage, type SavedPrompt } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
 import {
   NOT_WAITING_WORDS,
@@ -150,6 +151,8 @@ let dropped = 0;
 let approvalMode: ApprovalMode | null = null;
 /** The app's attachment settings in this session (`settings`). */
 let appSettings: AppSettings | null = null;
+/** The user's saved prompts, from the newest `settings`; null until the first one. Kept while the app is away. */
+let prompts: SavedPrompt[] | null = null;
 
 /** `get_attachment` asked and not answered yet, by its id. */
 const partWaiters = new Map<string, { task: string; attachment: string; offset: number; done: (p: Part) => void; fail: (e: Error) => void }>();
@@ -506,6 +509,7 @@ function snapshot(): Snapshot {
     lastError,
     approvalMode,
     appSettings,
+    prompts: (prompts ?? []).map((p) => ({ name: p.name, line: promptLine(p.text) })),
     modePending: modeAsked !== null,
     modeNote,
     dropped,
@@ -684,7 +688,7 @@ const says = new Map<string, { engineId: string; gen: number; tab: number }>();
  * status of Galamay typing: the page reports the message as the user's.
  * Answered with `delivery`.
  */
-function onSay(engineId: string, tab: number, text: string): void {
+function onSay(engineId: string, tab: number, text: string, chat?: string): void {
   const gen = link.sessionGeneration;
   const t = state.tabs[String(tab)];
   if (t === undefined) return reply(engineId, false, 'unknown_tab');
@@ -692,9 +696,17 @@ function onSay(engineId: string, tab: number, text: string): void {
   pacer.run(t.provider, () => {
     // A new session meanwhile: the app that asked is gone.
     if (link.sessionGeneration !== gen) return false;
+    // The tab went on to another conversation: the message is not for that one.
+    const now = state.tabs[String(tab)];
+    if (chat !== undefined && now?.chat !== chat) {
+      reply(engineId, false, 'chat_changed');
+      return false;
+    }
     const rid = crypto.randomUUID();
     says.set(rid, { engineId, gen, tab });
-    if (toTab(tab, { k: 'say', rid, text })) return true;
+    // The page looks again itself: it may have moved on before this worker heard of it.
+    const conv = chat !== undefined && now !== undefined ? { chatId: now.chatId, session: now.session } : undefined;
+    if (toTab(tab, { k: 'say', rid, text, ...(conv !== undefined ? { conv } : {}) })) return true;
     says.delete(rid);
     reply(engineId, false, 'tab_not_available');
     return false;
@@ -784,7 +796,7 @@ function onEngine(m: EngineMessage): void {
       onProbe(m.id, m.tab, m.trace === true);
       return;
     case 'say':
-      onSay(m.id, m.tab, m.text);
+      onSay(m.id, m.tab, m.text, m.chat);
       return;
     case 'set_page_mode':
       onSetPageMode(m.id, m.tab, m.mode, m.any_chat === true);
@@ -799,6 +811,8 @@ function onEngine(m: EngineMessage): void {
     }
     case 'settings':
       appSettings = { longResultsAsFile: m.long_results_as_file, aiAttachments: m.ai_attachments };
+      prompts = m.prompts ?? [];
+      for (const tab of contentPorts.keys()) toTab(tab, { k: 'prompts', list: prompts });
       break;
     case 'cards':
       applyCards(state, m, now, session);
@@ -1190,6 +1204,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       collapse: state.settings.collapse,
       skipCard: state.settings.skipCard,
     });
+    if (prompts !== null) safePost(port, { k: 'prompts', list: prompts });
     browserApi.enablePanelFor(tab, `${PATHS.sidePanel}?tab=${tab}`);
     announce(t);
     changed();
@@ -1335,6 +1350,9 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     case 'instructions_again':
       // Kept with the tab so a reload before the next message does not bring the old record back.
       delete t.delivered[m.chatId];
+      break;
+    case 'insert_failed':
+      notify(tab, 'not_sent', 'The prompt could not be put into the message box. Check that the chat is ready for a message, then try again.');
       break;
     case 'in_use':
       t.inUse = m.on;
@@ -1489,6 +1507,11 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       // The page knows which chat it shows; it forgets the block went there and tells the background to forget it too.
       toTab(m.tab, { k: 'again' });
       return;
+    case 'insert': {
+      const prompt = prompts?.find((p) => p.name === m.name);
+      if (prompt !== undefined) toTab(m.tab, { k: 'insert', prompt });
+      return;
+    }
     case 'probe':
       // Local: the page looks at itself and the panel's line follows; nothing goes to the app.
       probes.ask(m.tab, () => undefined);

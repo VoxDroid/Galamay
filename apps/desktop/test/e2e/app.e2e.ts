@@ -1493,6 +1493,9 @@ describe('Commands, processes, About and Help', () => {
     await tab(b, 'processes');
     const row = await byTestId(b, 'process-row');
     if (!(await b.$('[data-testid="process-detail"]').isExisting())) await row.$('.row-btn').click();
+    await clickTestId(b, 'process-tell');
+    await (await byTestId(b, 'process-tell-form')).scrollIntoView({ block: 'center' });
+    await shots(b, '32b-processes-tell');
     await clickTestId(b, 'process-stop');
     await byTestId(b, 'process-stop-confirm');
     await clickTestId(b, 'process-stop-confirm-yes');
@@ -1875,6 +1878,36 @@ describe('Chats on several sites, the paired browser and the task list', () => {
       break;
     }
     await shots(b, '43-status-two-chats');
+  });
+
+  it('keeps the prompts the user writes, with a few to start from', async () => {
+    await tab(b, 'skills');
+    await until('the starting prompts', async () => (await b.$$('[data-testid="prompt-row"]')).length === 5);
+    await (await byTestId(b, 'prompts')).scrollIntoView({ block: 'start' });
+    await shots(b, '43c-prompts');
+    await clickTestId(b, 'prompt-add');
+    await (await byTestId(b, 'prompt-name')).setValue('/notes');
+    await (await byTestId(b, 'prompt-text')).setValue('Write the release notes for {input}.');
+    await (await byTestId(b, 'prompt-form')).scrollIntoView({ block: 'center' });
+    await shots(b, '43d-prompts-form');
+    await clickTestId(b, 'prompt-save');
+    await until('the new prompt', async () => (await b.$$('[data-testid="prompt-row"]')).length === 6);
+    await tab(b, 'status');
+    await tab(b, 'skills');
+    await until('it is kept', async () => await b.$('[data-testid="prompt-row"][data-name="notes"]').isExisting());
+    await clickTestId(b, 'my-command-add');
+    await (await byTestId(b, 'my-command-name')).setValue('test');
+    await (await byTestId(b, 'my-command-description')).setValue('Runs one test file');
+    await (await byTestId(b, 'my-command-program')).setValue('cargo');
+    await (await byTestId(b, 'my-command-args')).setValue('test\n--test\n{file}');
+    await (await byTestId(b, 'my-command-cwd')).setValue(fwd(dirs.root));
+    await (await byTestId(b, 'my-command-form')).scrollIntoView({ block: 'center' });
+    await shots(b, '43e-commands-form');
+    await clickTestId(b, 'my-command-save');
+    await byTestId(b, 'my-command-row');
+    await (await byTestId(b, 'my-commands')).scrollIntoView({ block: 'center' });
+    await shots(b, '43f-commands');
+    await tab(b, 'status');
   });
 
   it('switches a group of tools off in one chat only, and a call of it is refused there', async () => {

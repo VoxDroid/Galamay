@@ -452,6 +452,12 @@ pub async fn restart_process(core: Core<'_>, id: String) -> Result<(), AppError>
     core.restart_process(&id).await
 }
 
+/// Sends a message about a process into the chat that started it.
+#[tauri::command]
+pub async fn tell_about_process(core: Core<'_>, id: String, note: String) -> Result<(), AppError> {
+    core.tell_about_process(&id, &note).await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn more_time(core: Core<'_>, id: String, secs: u64) -> Result<(), AppError> {
     core.more_time(&id, secs).await
@@ -599,6 +605,36 @@ pub async fn set_workstyle_settings(
     settings: WorkStyleSettings,
 ) -> Result<WorkStyleSettings, AppError> {
     core.set_workstyle_settings(settings).await
+}
+
+/// The user's own commands, in their order.
+#[tauri::command]
+pub async fn my_commands(core: Core<'_>) -> Result<Vec<galamay_engine::SavedCommand>, AppError> {
+    core.my_commands().await
+}
+
+/// Replaces the user's own commands.
+#[tauri::command]
+pub async fn set_my_commands(
+    core: Core<'_>,
+    commands: Vec<galamay_engine::SavedCommand>,
+) -> Result<(), AppError> {
+    core.set_my_commands(commands).await
+}
+
+/// The user's saved prompts, in their order.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn prompts(core: Core<'_>) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {
+    core.prompts().await
+}
+
+/// Replaces the user's saved prompts.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_prompts(
+    core: Core<'_>,
+    prompts: Vec<galamay_engine::SavedPrompt>,
+) -> Result<(), AppError> {
+    core.set_prompts(prompts).await
 }
 
 /// Every skill folder found, with whether it can be used and why not.

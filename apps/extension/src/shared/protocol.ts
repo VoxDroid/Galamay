@@ -706,10 +706,24 @@ export interface AttachmentPartMsg extends Base<'attachment_part'> {
   data: string;
   last: boolean;
 }
-/** The user's attachment settings in the desktop app. */
+/** Limits of the user's saved prompts (section 6, "Prompt library"). */
+export const PROMPTS_MAX = 100;
+export const PROMPT_NAME_CHARS = 32;
+export const PROMPT_CHARS = 8_000;
+export const PROMPTS_CHARS = 100_000;
+
+/** One prompt of the user's library: a name of `a-z 0-9 - _` and its text. */
+export interface SavedPrompt {
+  name: string;
+  text: string;
+}
+
+/** The user's attachment settings and saved prompts in the desktop app. */
 export interface SettingsMsg extends Base<'settings'> {
   long_results_as_file: boolean;
   ai_attachments: boolean;
+  /** Absent when the user has none. */
+  prompts?: SavedPrompt[];
 }
 /** The processes of a chat, newest first, running ones first; the newest message replaces what is shown. */
 export interface ProcessesMsg extends Base<'processes'> {
@@ -728,6 +742,8 @@ export const SAY_CHARS = 8000;
 export interface SayMsg extends Base<'say'> {
   tab: number;
   text: string;
+  /** The conversation the tab must still show, as `chat_ready` named it; absent for any. */
+  chat?: string;
 }
 /** Asks the page of `tab` to press the site's mode switch; answered with `page_mode_result`. Without `any_chat`, only an empty new chat is switched. */
 export interface SetPageModeMsg extends Base<'set_page_mode'> {

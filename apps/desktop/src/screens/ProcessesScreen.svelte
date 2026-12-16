@@ -61,6 +61,8 @@
   let asking = $state(false);
   let askingRestart = $state(false);
   let limitMinutes = $state('');
+  let telling = $state(false);
+  let tellNote = $state('');
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
 
@@ -81,6 +83,8 @@
     openKey = openKey === key(p) ? null : key(p);
     asking = false;
     askingRestart = false;
+    telling = false;
+    tellNote = '';
     error = null;
     note = null;
   }
@@ -117,6 +121,15 @@
       return;
     }
     await act(() => app.setProcessLimit(p.id, Math.round(n * 60)), `It is stopped ${String(n)} minutes after it started.`);
+  }
+
+  async function tell(p: ProcessInfo): Promise<void> {
+    await act(() => app.tellAboutProcess(p.id, tellNote), 'Sent to the chat.');
+    // What the user wrote stays when it was not sent.
+    if (error !== null) return;
+    telling = false;
+    tellNote = '';
+    refocus(() => document.querySelector<HTMLElement>('[data-testid="process-tell"]'));
   }
 
   const busyFor = (p: ProcessInfo): boolean => app.busy.has(`process:${p.id}`);
@@ -190,6 +203,31 @@
 
         {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="process-error" />{/if}
         {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} testid="process-note" />{/if}
+
+        {#if !p.earlier && p.tab !== null}
+          {#if telling}
+            <form class="tell sm" novalidate data-testid="process-tell-form" onsubmit={(e) => { e.preventDefault(); void tell(p); }}>
+              <label for="tell-note">Message to the AI</label>
+              <textarea id="tell-note" rows="3" maxlength="2000" bind:value={tellNote} data-testid="process-tell-note"></textarea>
+              <p class="faint">Sent in its chat as your message. Leave it empty to ask the AI to look at this process.</p>
+              <div class="actions">
+                <button type="submit" class="btn btn-ink" data-testid="process-tell-send" disabled={busyFor(p)}>Send</button>
+                <button
+                  type="button"
+                  class="btn btn-outline"
+                  onclick={() => {
+                    telling = false;
+                    refocus(() => document.querySelector<HTMLElement>('[data-testid="process-tell"]'));
+                  }}>Cancel</button
+                >
+              </div>
+            </form>
+          {:else}
+            <div class="actions">
+              <button type="button" class="btn btn-outline" data-testid="process-tell" disabled={busyFor(p)} onclick={() => { telling = true; refocus(() => document.getElementById('tell-note')); }}>Tell the AI</button>
+            </div>
+          {/if}
+        {/if}
 
         {#if p.running && !p.earlier}
           {#if asking}
@@ -346,5 +384,15 @@
 
   .limit input {
     width: 6rem;
+  }
+
+  .tell {
+    display: grid;
+    gap: var(--gm-space-2);
+    max-width: 760px;
+  }
+
+  .tell p {
+    margin: 0;
   }
 </style>

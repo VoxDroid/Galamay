@@ -200,6 +200,8 @@ pub(crate) enum Api {
     SetAttachmentSettings {
         settings: crate::attach::AttachmentSettings,
     },
+    /// The user's saved prompts changed.
+    PromptsChanged,
     SetSafetySettings {
         settings: crate::safety::SafetySettings,
     },
@@ -260,10 +262,15 @@ pub(crate) enum Api {
     Chats {
         reply: oneshot::Sender<Vec<ChatInfo>>,
     },
-    /// Type a message into a chat as the user's own (the control server).
+    /// Type a message into a chat as the user's own (the control server,
+    /// and "Tell the AI" in the desktop app).
     Say {
         tab: TabId,
         text: String,
+        /// The conversation the tab must still show; `None` for any.
+        chat: Option<String>,
+        /// Whether the user asked for it in the desktop app.
+        by_user: bool,
         reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
     },
     /// Ask a chat's page to press its mode switch (the control server).
@@ -710,6 +717,9 @@ pub(crate) struct Core {
     mcp: crate::mcp::Mcp,
     attach: crate::attach::AttachStore,
     attach_settings: crate::attach::AttachmentSettings,
+    prompts: crate::prompts::Prompts,
+    /// The user's own commands.
+    my_commands: crate::mycommands::MyCommands,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
     /// The access level and plan switch of each chat.
@@ -736,6 +746,8 @@ pub(crate) struct Core {
 /// A `say` waiting for its `delivery`.
 struct PendingSay {
     tab: TabId,
+    /// Who sent it, for the log.
+    who: &'static str,
     sent: Duration,
     reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
 }
@@ -805,6 +817,8 @@ impl Core {
             mcp,
             attach,
             attach_settings,
+            prompts: crate::prompts::Prompts::none(&crate::prompts::PROMPTS),
+            my_commands: crate::mycommands::MyCommands::none(&crate::mycommands::COMMANDS),
             safety,
             todos,
             chats: ChatControls::in_memory(),
@@ -828,6 +842,18 @@ impl Core {
     }
 
     /// Gives the core the user's allow-list.
+    /// The user's own commands.
+    pub(crate) fn with_my_commands(mut self, list: crate::mycommands::MyCommands) -> Self {
+        self.my_commands = list;
+        self
+    }
+
+    /// The user's saved prompts.
+    pub(crate) fn with_prompts(mut self, prompts: crate::prompts::Prompts) -> Self {
+        self.prompts = prompts;
+        self
+    }
+
     pub(crate) fn with_rules(mut self, rules: crate::rules::CommandRules) -> Self {
         self.rules = rules;
         self
@@ -1875,7 +1901,14 @@ impl Core {
         self.queue_send(&task_id, reply_too_large_message(o.chars, MAX_REPLY_CHARS));
     }
 
-    fn start_step(&mut self, task_id: &str, calls: Vec<Call>) {
+    fn start_step(&mut self, task_id: &str, mut calls: Vec<Call>) {
+        // A call of one of the user's own commands is the `proc.run` it
+        // stands for from here on.
+        let mine = self.my_commands.list();
+        let refused: Vec<String> = calls
+            .iter_mut()
+            .filter_map(|c| crate::mycommands::resolve(&mine, c))
+            .collect();
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -1886,6 +1919,7 @@ impl Core {
         task.steps += 1;
         task.step_no += 1;
         task.format_errors = 0;
+        task.notes.extend(refused);
         let no = task.next_batch;
         task.next_batch += 1;
         let step = task.step_no;
@@ -3273,6 +3307,11 @@ impl Core {
             &chat,
             &self.label_of(tab),
             self.safety.mask_secrets,
+            &if self.commands_on {
+                crate::mycommands::block(&self.my_commands.list())
+            } else {
+                String::new()
+            },
         )
     }
 
@@ -3430,6 +3469,7 @@ impl Core {
             EngineMessage::Settings {
                 long_results_as_file: self.attach_settings.long_results_as_file,
                 ai_attachments: self.attach_settings.ai_attachments,
+                prompts: self.prompts.list(),
             },
         ];
         for (id, tab, state, reason) in listed {
@@ -4239,10 +4279,7 @@ impl Core {
                     "control",
                     None,
                     Some(s.tab),
-                    &format!(
-                        "the message a control client sent to tab {} got no answer",
-                        s.tab
-                    ),
+                    &format!("the message {} sent to tab {} got no answer", s.who, s.tab),
                 );
                 let _ = s.reply.send(Err(EngineError::NoAnswer(
                     "The extension did not answer, so it is not known whether the message was sent. Look at the chat before sending again."
@@ -4317,23 +4354,49 @@ impl Core {
         &mut self,
         tab: TabId,
         text: String,
+        chat: Option<&str>,
+        by_user: bool,
         reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
     ) {
         if let Some(e) = self.control_blocked(tab, "nothing was sent", "message") {
             let _ = reply.send(Err(e));
             return;
         }
+        if chat.is_some_and(|c| self.tabs.get(&tab).is_none_or(|t| t.chat != c)) {
+            let _ = reply.send(Err(EngineError::Refused(
+                "The browser tab shows another chat now, so nothing was sent. Open the chat it belongs to and try again."
+                    .into(),
+            )));
+            return;
+        }
+        let who = if by_user {
+            "the user"
+        } else {
+            "a control client"
+        };
         let chars = text.chars().count();
         let sent = self.now();
-        match self.send(EngineMessage::Say { tab, text }) {
+        match self.send(EngineMessage::Say {
+            tab,
+            text,
+            chat: chat.map(str::to_owned),
+        }) {
             Some(id) => {
                 self.shared.note(
                     "control",
                     None,
                     Some(tab),
-                    &format!("a control client sent {chars} characters into the chat of tab {tab}"),
+                    &format!("{who} sent {chars} characters into the chat of tab {tab}"),
                 );
-                self.says.insert(id, PendingSay { tab, sent, reply });
+                self.says.insert(
+                    id,
+                    PendingSay {
+                        tab,
+                        who,
+                        sent,
+                        reply,
+                    },
+                );
             }
             None => {
                 let _ = reply.send(Err(EngineError::Refused(
@@ -4490,13 +4553,13 @@ impl Core {
     }
 
     fn say_answered(&mut self, say: PendingSay, ok: bool, error: Option<String>) {
-        let tab = say.tab;
+        let (tab, who) = (say.tab, say.who);
         if ok {
             self.shared.note(
                 "control",
                 None,
                 Some(tab),
-                &format!("the message a control client sent to tab {tab} was typed and sent"),
+                &format!("the message {who} sent to tab {tab} was typed and sent"),
             );
             let _ = say.reply.send(Ok(SayOutcome::Sent));
             return;
@@ -4511,7 +4574,7 @@ impl Core {
                 None,
                 Some(tab),
                 &format!(
-                    "the message a control client sent to tab {tab} is in the chat; the tab is in the background, so the page shows it later"
+                    "the message {who} sent to tab {tab} is in the chat; the tab is in the background, so the page shows it later"
                 ),
             );
             let _ = say.reply.send(Ok(SayOutcome::TabHidden));
@@ -4522,7 +4585,7 @@ impl Core {
             None,
             Some(tab),
             &format!(
-                "the message a control client sent to tab {tab} was not sent: {}",
+                "the message {who} sent to tab {tab} was not sent: {}",
                 quoted(&error, 120)
             ),
         );
@@ -4635,6 +4698,16 @@ impl Core {
                     let _ = self.send(EngineMessage::Settings {
                         long_results_as_file: settings.long_results_as_file,
                         ai_attachments: settings.ai_attachments,
+                        prompts: self.prompts.list(),
+                    });
+                }
+            }
+            Api::PromptsChanged => {
+                if self.session.is_some() {
+                    let _ = self.send(EngineMessage::Settings {
+                        long_results_as_file: self.attach_settings.long_results_as_file,
+                        ai_attachments: self.attach_settings.ai_attachments,
+                        prompts: self.prompts.list(),
                     });
                 }
             }
@@ -4695,7 +4768,13 @@ impl Core {
                 v.sort_by_key(|c| c.tab);
                 let _ = reply.send(v);
             }
-            Api::Say { tab, text, reply } => self.start_say(tab, text, reply),
+            Api::Say {
+                tab,
+                text,
+                chat,
+                by_user,
+                reply,
+            } => self.start_say(tab, text, chat.as_deref(), by_user, reply),
             Api::SetPageMode {
                 tab,
                 mode,
@@ -5540,6 +5619,7 @@ fn run_server_call(
         task_stop: stop,
         call_stop,
         report: &report,
+        mask_secrets: ctx.mask_secrets,
     };
     let out = if galamay_node::web::is_web_tool(&req.tool) {
         // The call runs from the request itself: the journal and the

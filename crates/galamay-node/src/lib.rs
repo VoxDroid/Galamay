@@ -42,6 +42,7 @@ mod media;
 mod node;
 mod notebook;
 mod ops;
+mod outline;
 mod patch;
 mod paths;
 mod pdf;

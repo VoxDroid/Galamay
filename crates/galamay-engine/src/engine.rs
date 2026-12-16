@@ -38,6 +38,9 @@ use crate::sites::{SiteSettings, SiteSize};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
 use galamay_protocol::access::AccessLevel;
 
+/// The longest message a user may write about a process, in characters.
+pub const MAX_PROCESS_NOTE_CHARS: usize = 2_000;
+
 /// A pairing code for the user to type into the extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingCode {
@@ -67,6 +70,8 @@ pub struct Engine {
     servers: JoinHandle<()>,
     dir: std::path::PathBuf,
     attach_settings: std::sync::Mutex<AttachmentSettings>,
+    prompts: crate::prompts::Prompts,
+    my_commands: crate::mycommands::MyCommands,
     safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
     rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
@@ -190,6 +195,10 @@ impl Engine {
         let (changed_tx, mut changed_rx) = mpsc::unbounded_channel();
         let (mcp, mcp_warning) = Mcp::open(&dir, &cfg.app_version, changed_tx);
         let attach_settings = AttachmentSettings::load(&dir);
+        let (prompts, prompts_warning) =
+            crate::prompts::Prompts::open(&crate::prompts::PROMPTS, &dir);
+        let (my_commands, commands_warning) =
+            crate::mycommands::MyCommands::open(&crate::mycommands::COMMANDS, &dir);
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
         let (rules, rules_warning) = CommandRules::open(&dir);
@@ -267,6 +276,8 @@ impl Engine {
             )
             .with_controls(chats.clone(), site_settings.clone())
             .with_rules(rules.clone())
+            .with_prompts(prompts.clone())
+            .with_my_commands(my_commands.clone())
             .with_extras(crate::extras::ExtraState::new(cfg.extras.clone()))
             .run(),
         );
@@ -354,6 +365,8 @@ impl Engine {
             .chain(chats_warning)
             .chain(sites_warning)
             .chain(rules_warning)
+            .chain(prompts_warning)
+            .chain(commands_warning)
             .chain(mcp_warning)
             .chain(control_warning)
             .collect();
@@ -378,6 +391,8 @@ impl Engine {
             servers,
             dir,
             attach_settings: std::sync::Mutex::new(attach_settings),
+            prompts,
+            my_commands,
             safety_settings,
             rules,
             control_settings: control_settings_shared,
@@ -640,6 +655,65 @@ impl Engine {
             .map_err(EngineError::Refused)
     }
 
+    /// Sends a message about a process into the chat that started it, as the
+    /// user's own: `note` in the user's words, or, when it is empty, a
+    /// request to look at the process. The message names the process and how
+    /// it stands; its output is not in it, the AI reads that with
+    /// `proc.read`, masked as always. Refused while the chat is busy, a task
+    /// works in it, or its tab shows another chat.
+    pub async fn tell_about_process(&self, id: &str, note: &str) -> Result<(), EngineError> {
+        let note = note.trim();
+        if note.chars().count() > MAX_PROCESS_NOTE_CHARS {
+            return Err(EngineError::Refused(format!(
+                "The message is longer than {MAX_PROCESS_NOTE_CHARS} characters, so nothing was sent."
+            )));
+        }
+        if note
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
+            return Err(EngineError::Refused(
+                "The message holds a character that cannot be typed, so nothing was sent.".into(),
+            ));
+        }
+        let p = self
+            .processes()
+            .await?
+            .into_iter()
+            .find(|p| !p.earlier && p.id == id)
+            .ok_or_else(|| {
+                EngineError::Refused("That process is not in the list any more.".into())
+            })?;
+        let Some(tab) = p.tab else {
+            return Err(EngineError::Refused(
+                "The chat that started it is not open, so nothing was sent.".into(),
+            ));
+        };
+        let stands = if p.running {
+            "it is still running".to_owned()
+        } else if let Some(code) = p.exit_code {
+            format!("it ended with exit code {code}")
+        } else {
+            "it has ended".to_owned()
+        };
+        let text = if note.is_empty() {
+            format!(
+                "Look at process {id} ({stands}): read its output with proc.read, tell me how it is going, and say what you would do if something is wrong."
+            )
+        } else {
+            format!("About process {id} ({stands}): {note}")
+        };
+        self.ask(|reply| Api::Say {
+            tab,
+            text,
+            chat: Some(p.chat),
+            by_user: true,
+            reply,
+        })
+        .await?
+        .map(|_| ())
+    }
+
     /// Gives a command waiting in the foreground `secs` more seconds.
     pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), EngineError> {
         let p = self.procs.clone();
@@ -770,6 +844,39 @@ impl Engine {
             .await
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// The user's own commands (section 6, "Your own commands"), in their
+    /// order.
+    pub fn my_commands(&self) -> Vec<crate::SavedCommand> {
+        self.my_commands.list()
+    }
+
+    /// Replaces the user's own commands. A chat is told the list when it
+    /// starts; a call always uses the list as it is then.
+    pub async fn set_my_commands(&self, list: Vec<crate::SavedCommand>) -> Result<(), EngineError> {
+        let p = self.my_commands.clone();
+        blocking(move || p.set(list))
+            .await?
+            .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))
+    }
+
+    /// The user's saved prompts (section 6, "Prompt library"), in their
+    /// order.
+    pub fn prompts(&self) -> Vec<crate::SavedPrompt> {
+        self.prompts.list()
+    }
+
+    /// Replaces the saved prompts; the extension is told at once.
+    pub async fn set_prompts(&self, list: Vec<crate::SavedPrompt>) -> Result<(), EngineError> {
+        let p = self.prompts.clone();
+        blocking(move || p.set(list))
+            .await?
+            .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))?;
+        self.core_tx
+            .send(CoreMsg::Api(Api::PromptsChanged))
+            .await
+            .map_err(|_| EngineError::Stopped)
     }
 
     /// Asks a tab's page what the extension finds on it (section 3,

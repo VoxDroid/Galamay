@@ -54,6 +54,7 @@ import type {
   StatusView,
   TodoList,
   ChatInstructions,
+  SavedCommand, SavedPrompt,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -123,6 +124,12 @@ export class AppState {
   /** The skill folders found; null until the Skills screen first loads them. */
   skills = $state<SkillInfo[] | null>(null);
   skillsError = $state<string | null>(null);
+  /** The user's own commands; null until the Skills screen first loads them. */
+  myCommands = $state<SavedCommand[] | null>(null);
+  myCommandsError = $state<string | null>(null);
+  /** The user's saved prompts; null until the Skills screen first loads them. */
+  prompts = $state<SavedPrompt[] | null>(null);
+  promptsError = $state<string | null>(null);
   /** The AI's running watches on files and folders, the newest first. */
   watches = $state<WatchInfo[]>([]);
   /** The process settings, while the engine runs. */
@@ -1126,6 +1133,10 @@ export class AppState {
     return this.processAction(id, () => this.backend.restartProcess(id));
   }
 
+  tellAboutProcess(id: string, note: string): Promise<Result> {
+    return this.processAction(id, () => this.backend.tellAboutProcess(id, note));
+  }
+
   moreTime(id: string, secs: number): Promise<Result> {
     return this.processAction(id, () => this.backend.moreTime(id, secs));
   }
@@ -1249,6 +1260,40 @@ export class AppState {
     const off = (this.workstyleSettings?.disabled_skills ?? []).filter((n) => n !== name);
     if (!on) off.push(name);
     return this.setWorkstyleSettings({ disabled_skills: off.sort() });
+  }
+
+  /** Reads the user's own commands again. Left unknown when that fails, as with the prompts. */
+  async loadMyCommands(): Promise<void> {
+    try {
+      this.myCommands = await this.backend.myCommands();
+      this.myCommandsError = null;
+    } catch (e) {
+      this.myCommandsError = AppFailure.from(e).message;
+    }
+  }
+
+  setMyCommands(list: SavedCommand[]): Promise<Result> {
+    return this.guarded('my-commands', async () => {
+      await this.backend.setMyCommands(list);
+      this.myCommands = list;
+    });
+  }
+
+  /** Reads the saved prompts again. Left unknown when that fails, so a save never replaces prompts not shown. */
+  async loadPrompts(): Promise<void> {
+    try {
+      this.prompts = await this.backend.prompts();
+      this.promptsError = null;
+    } catch (e) {
+      this.promptsError = AppFailure.from(e).message;
+    }
+  }
+
+  setPrompts(list: SavedPrompt[]): Promise<Result> {
+    return this.guarded('prompts', async () => {
+      await this.backend.setPrompts(list);
+      this.prompts = list;
+    });
   }
 
   openSkillsFolder(): Promise<Result> {

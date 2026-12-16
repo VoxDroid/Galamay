@@ -143,6 +143,8 @@ struct Search {
     /// With `regex`: the expression, used instead of `want`.
     re: Option<regex::Regex>,
     ignore_case: bool,
+    /// For `fs.outline`: the lines that define something, or this name.
+    defines: Option<Option<String>>,
     offset: u64,
     total: u64,
     /// The result lines from `offset` on, at most a page's worth.
@@ -156,6 +158,14 @@ struct Search {
 impl Search {
     /// Searches one file; `rel` is how its path is shown.
     fn file(&mut self, path: &Path, rel: &str) {
+        let definitions = if self.defines.is_some() {
+            match crate::outline::for_file(path) {
+                Some(d) => Some(d),
+                None => return,
+            }
+        } else {
+            None
+        };
         if self.files >= SEARCH_FILES_MAX || self.read >= SEARCH_BYTES_MAX {
             self.stopped = true;
             return;
@@ -190,6 +200,18 @@ impl Search {
         let rel = find::rel_line(rel);
         for (i, line) in text.split('\n').enumerate() {
             let line = line.strip_suffix('\r').unwrap_or(line);
+            if let Some(d) = definitions {
+                let name = self.defines.as_ref().and_then(|n| n.as_deref());
+                if !d.in_line(line, name) {
+                    continue;
+                }
+                if self.total >= self.offset && self.lines.len() < find::MAX_PAGE_LINES {
+                    self.lines
+                        .push(format!("{rel}:{}| {}", i + 1, snippet(line, 0)));
+                }
+                self.total += 1;
+                continue;
+            }
             if let Some(re) = &self.re {
                 let Some(m) = re.find(line) else {
                     continue;
@@ -220,6 +242,15 @@ impl Search {
             self.total += 1;
         }
     }
+}
+
+/// How a search says what it looked for.
+struct Wording {
+    tool: &'static str,
+    /// After "No lines in <path>".
+    none: String,
+    /// After the number of lines found.
+    found: String,
 }
 
 /// A matching line, cut to [`MATCH_CHARS`] characters around the match at
@@ -410,6 +441,25 @@ impl Inner {
                     &text,
                     ignore_case,
                     regex,
+                    &find::Walk {
+                        pattern: pattern.as_deref(),
+                        depth,
+                        all: false,
+                    },
+                    offset,
+                )
+                .map(|b| (b, None)),
+            Action::Outline {
+                path,
+                name,
+                pattern,
+                depth,
+                offset,
+            } => self
+                .op_outline(
+                    task,
+                    &path,
+                    name,
                     &find::Walk {
                         pattern: pattern.as_deref(),
                         depth,
@@ -884,18 +934,26 @@ impl Inner {
         } else {
             None
         };
-        let shown = display(root);
-        let meta = fs::metadata(root)
-            .map_err(|e| Fail::new(format!("Could not search {shown}: {}.", io_text(&e))))?;
         let want: Vec<char> = if ignore_case {
             crate::paths::fold(text).chars().collect()
         } else {
             text.chars().collect()
         };
-        let mut s = Search {
+        let what = format!(
+            "{}\"{}\"{}",
+            if regex { "the regular expression " } else { "" },
+            quote(text, 64),
+            if ignore_case {
+                ", letter case ignored"
+            } else {
+                ""
+            }
+        );
+        let s = Search {
             want,
             re,
             ignore_case,
+            defines: None,
             offset,
             total: 0,
             lines: Vec::new(),
@@ -904,6 +962,77 @@ impl Inner {
             read: 0,
             stopped: false,
         };
+        self.search_page(
+            task,
+            root,
+            s,
+            w,
+            &Wording {
+                tool: "fs.search",
+                none: format!("contain {what}"),
+                found: format!("matching lines for {what}"),
+            },
+        )
+    }
+
+    /// `fs.outline` (section 6): the lines that define a function, a type or
+    /// a heading in one file, or in the files below a folder; with `name`,
+    /// only those that define it.
+    fn op_outline(
+        &self,
+        task: &str,
+        root: &Path,
+        name: Option<String>,
+        w: &find::Walk<'_>,
+        offset: u64,
+    ) -> Result<String, Fail> {
+        let shown = display(root);
+        if root.is_file() && crate::outline::for_file(root).is_none() {
+            return Err(Fail::new(format!(
+                "fs.outline does not know the language of {shown} by its ending. Read it with fs.read, or look for text with fs.search."
+            )));
+        }
+        let wording = match &name {
+            Some(n) => Wording {
+                tool: "fs.outline",
+                none: format!("define \"{}\"", quote(n, 64)),
+                found: format!("lines that define \"{}\"", quote(n, 64)),
+            },
+            None => Wording {
+                tool: "fs.outline",
+                none: "define a function, a type or a heading that fs.outline knows".into(),
+                found: "definitions".into(),
+            },
+        };
+        let s = Search {
+            want: Vec::new(),
+            re: None,
+            ignore_case: false,
+            defines: Some(name),
+            offset,
+            total: 0,
+            lines: Vec::new(),
+            files: 0,
+            not_searched: 0,
+            read: 0,
+            stopped: false,
+        };
+        self.search_page(task, root, s, w, &wording)
+    }
+
+    /// Runs a search over a file or a folder and gives one page of it.
+    fn search_page(
+        &self,
+        task: &str,
+        root: &Path,
+        mut s: Search,
+        w: &find::Walk<'_>,
+        wording: &Wording,
+    ) -> Result<String, Fail> {
+        let offset = s.offset;
+        let shown = display(root);
+        let meta = fs::metadata(root)
+            .map_err(|e| Fail::new(format!("Could not search {shown}: {}.", io_text(&e))))?;
         let mut notes = if meta.is_dir() {
             let report = find::walk(root, &self.data_dir, w, |f| {
                 if f.is_dir || f.is_link || !f.matches {
@@ -931,23 +1060,13 @@ impl Inner {
                 bytes(SEARCH_BYTES_MAX)
             ));
         }
-        let what = format!(
-            "{}\"{}\"{}{}",
-            if regex { "the regular expression " } else { "" },
-            quote(text, 64),
-            if ignore_case {
-                ", letter case ignored"
-            } else {
-                ""
-            },
-            match w.pattern {
-                Some(p) => format!(", in files named \"{}\"", quote(p, 64)),
-                None => String::new(),
-            }
-        );
+        let named = match w.pattern {
+            Some(p) => format!(", in files named \"{}\"", quote(p, 64)),
+            None => String::new(),
+        };
         let searched = format!("Searched {} files.", thousands(s.files));
         if s.total == 0 {
-            let mut out = format!("No lines in {shown} contain {what}. {searched}");
+            let mut out = format!("No lines in {shown} {}{named}. {searched}", wording.none);
             for n in &notes {
                 out.push('\n');
                 out.push_str(n);
@@ -964,13 +1083,17 @@ impl Inner {
         let total = s.total;
         let head_for = |count: u64, at: u64| {
             format!(
-                "{shown}: {} matching lines for {what}. {searched} This page shows {} of them, from offset {at}.",
+                "{shown}: {} {}{named}. {searched} This page shows {} of them, from offset {at}.",
                 thousands(total),
+                wording.found,
                 thousands(count)
             )
         };
         let tail_for = |next: u64| {
-            format!("There are more: call fs.search with \"offset\": {next} to see the next ones.")
+            format!(
+                "There are more: call {} with \"offset\": {next} to see the next ones.",
+                wording.tool
+            )
         };
         let big = total.saturating_add(1);
         let room = find::page_room(&head_for(big, big), &tail_for(big), &notes);

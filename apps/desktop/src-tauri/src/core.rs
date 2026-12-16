@@ -1186,6 +1186,12 @@ impl AppCore {
         Ok(self.engine().await?.restart_process(id).await?)
     }
 
+    /// Sends a message about a process into the chat that started it.
+    pub async fn tell_about_process(&self, id: &str, note: &str) -> Result<(), AppError> {
+        let id = validate::process_id(id)?;
+        Ok(self.engine().await?.tell_about_process(id, note).await?)
+    }
+
     /// Gives a command waiting in the foreground more time.
     pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), AppError> {
         let id = validate::process_id(id)?;
@@ -1358,6 +1364,32 @@ impl AppCore {
             .await?
             .set_workstyle_settings(settings)
             .await?)
+    }
+
+    /// The user's own commands, in their order.
+    pub async fn my_commands(&self) -> Result<Vec<galamay_engine::SavedCommand>, AppError> {
+        Ok(self.engine().await?.my_commands())
+    }
+
+    /// Replaces the user's own commands; the engine checks them.
+    pub async fn set_my_commands(
+        &self,
+        commands: Vec<galamay_engine::SavedCommand>,
+    ) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_my_commands(commands).await?)
+    }
+
+    /// The user's saved prompts, in their order.
+    pub async fn prompts(&self) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {
+        Ok(self.engine().await?.prompts())
+    }
+
+    /// Replaces the user's saved prompts; the engine checks them.
+    pub async fn set_prompts(
+        &self,
+        prompts: Vec<galamay_engine::SavedPrompt>,
+    ) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_prompts(prompts).await?)
     }
 
     /// Every skill folder found, with whether it can be used and why not.

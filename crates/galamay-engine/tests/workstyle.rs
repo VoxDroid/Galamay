@@ -681,3 +681,26 @@ fn the_default_settings_are_on() {
     assert!(s.project_instructions);
     assert!(s.disabled_skills.is_empty());
 }
+
+#[tokio::test]
+async fn saved_prompts_go_to_the_extension_and_are_kept() {
+    let mut env = Env::new().await;
+    let mut c = env.session().await;
+    env.engine()
+        .set_prompts(vec![galamay_engine::SavedPrompt {
+            name: "fix".into(),
+            text: "Fix {input}".into(),
+        }])
+        .await
+        .unwrap();
+    let m = c
+        .expect("the new prompts", |v| {
+            v["type"] == "settings" && v["prompts"][0]["name"] == "fix"
+        })
+        .await;
+    assert_eq!(m["prompts"].as_array().unwrap().len(), 1);
+    let twice = vec![env.engine().prompts()[0].clone(); 2];
+    assert!(env.engine().set_prompts(twice).await.is_err());
+    assert_eq!(env.engine().prompts().len(), 1);
+    env.stop().await;
+}

@@ -73,6 +73,10 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
         "Finds the lines that contain text in one file, or in the files below a folder whose name matches pattern. text is plain text; with regex: true it is a regular expression (Rust syntax, matched within one line, ^ and $ at line ends). Each match is shown as path:line| text, a page at a time. Files larger than 4 MiB or not UTF-8 text are not searched, and it does not look inside .git and node_modules.",
     ),
     (
+        "fs.outline",
+        "Shows the lines that define something, in one file or in the files below a folder whose name matches pattern: functions, types, classes, SQL objects and Markdown headings, each as path:line| text, a page at a time. With name, only where that name is defined. Use it to see what a long file holds before reading part of it with fs.read and line. It knows Rust, TypeScript, JavaScript, Svelte, Vue, Python, Go, Java, C#, Kotlin, Swift, Scala, Dart, C, C++, Ruby, PHP, Lua, shell, PowerShell, SQL and Markdown by the file's ending, and passes over other files. It goes by patterns, one line at a time, so unusual code can be missed or shown by mistake; fs.search finds every use.",
+    ),
+    (
         "fs.tree",
         "Shows a folder as an indented tree, depth levels down (default 3, at most 8): folders end with /, files show their size. It does not look inside .git and node_modules unless all is true. A page at a time; the last line gives the offset to ask for next.",
     ),

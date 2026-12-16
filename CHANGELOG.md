@@ -18,6 +18,18 @@ All notable changes to Galamay. The format follows
 - A self-check on Home: Galamay tries its data folder, the link with the
   browser, your folders and the open chat pages, and says what to do about
   each. It runs by itself once the setup is finished.
+- Saved prompts, under Settings, Skills in the app: start a message with `/review` or
+  another name of yours and Galamay sends the whole text, or put one into the
+  message box from the side panel. Five are there to start from, two of them to
+  hand a long chat off to a new one.
+- The AI can ask for an outline of code: the functions and types of a file or
+  folder, or where a name is defined, without reading whole files.
+- Commands of your own, under Settings, Skills: give a program with its arguments
+  a name, and the AI can ask for it. You still approve the whole command line.
+- "Tell the AI" on a process in the app: send its chat a message about it, or ask
+  the AI to look at it.
+- Tool servers that use the older HTTP transport (SSE) connect, and the AI can
+  read the resources and prompts a server offers.
 - The side panel shows the chat's access level, plan mode and the tools that
   are off.
 

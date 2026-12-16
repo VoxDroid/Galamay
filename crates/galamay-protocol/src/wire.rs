@@ -238,6 +238,14 @@ pub const MAX_SAY_CHARS: usize = 8_000;
 
 /// Longest `text` of an `instructions`, in characters.
 pub const MAX_INSTRUCTIONS_CHARS: usize = 100_000;
+/// Most prompts in the user's library (section 6, "Prompt library").
+pub const MAX_PROMPTS: usize = 100;
+/// Longest name of a prompt.
+pub const MAX_PROMPT_NAME_CHARS: usize = 32;
+/// Longest text of one prompt, in characters.
+pub const MAX_PROMPT_CHARS: usize = 8_000;
+/// Longest text of all prompts together, in characters.
+pub const MAX_PROMPTS_CHARS: usize = 100_000;
 
 /// Longest `notes` of an `instructions`, in characters.
 pub const MAX_NOTES_CHARS: usize = 8_000;
@@ -1676,6 +1684,63 @@ impl SiteMode {
     }
 }
 
+/// One prompt of the user's library (section 6, "Prompt library").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPrompt {
+    /// 1 to [`MAX_PROMPT_NAME_CHARS`] of `a-z 0-9 - _`, unique in the list.
+    pub name: String,
+    /// The text, with line breaks; `{input}` stands for what the user wrote
+    /// behind the name.
+    pub text: String,
+}
+
+/// Checks a list of prompts against the limits above.
+pub fn check_prompts(list: &[SavedPrompt]) -> Result<(), String> {
+    if list.len() > MAX_PROMPTS {
+        return Err(format!("there are more than {MAX_PROMPTS} prompts"));
+    }
+    let mut names = std::collections::HashSet::new();
+    let mut total = 0usize;
+    for p in list {
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
+        if p.name.is_empty() || p.name.len() > MAX_PROMPT_NAME_CHARS || !p.name.bytes().all(plain) {
+            return Err(format!(
+                "a prompt's name must be 1 to {MAX_PROMPT_NAME_CHARS} of a-z, 0-9, - and _"
+            ));
+        }
+        if !names.insert(p.name.as_str()) {
+            return Err(format!("two prompts are named {}", p.name));
+        }
+        if p.text.trim().is_empty() {
+            return Err(format!("the prompt {} has no text", p.name));
+        }
+        if p.text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
+            return Err(format!(
+                "the prompt {} has characters that are not text",
+                p.name
+            ));
+        }
+        let chars = p.text.chars().count();
+        if chars > MAX_PROMPT_CHARS {
+            return Err(format!(
+                "the prompt {} is longer than {MAX_PROMPT_CHARS} characters",
+                p.name
+            ));
+        }
+        total += chars;
+    }
+    if total > MAX_PROMPTS_CHARS {
+        return Err(format!(
+            "the prompts together are longer than {MAX_PROMPTS_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
 /// What the user lets a chat do (section 7, "Access level per chat", "Plan
 /// mode" and "Tools per chat"): shown in the side panel, changed only in the
 /// desktop app.
@@ -2388,13 +2453,17 @@ pub enum EngineMessage {
         /// Whether these are the last bytes of the file.
         last: bool,
     },
-    /// The user's attachment settings (section 3, "Attachments"): sent
-    /// right after `welcome` before `synced`, and on every change.
+    /// The user's attachment settings (section 3, "Attachments") and saved
+    /// prompts (section 6, "Prompt library"): sent right after `welcome`
+    /// before `synced`, and on every change.
     Settings {
         /// "Send long results as an attached text file". Off by default.
         long_results_as_file: bool,
         /// "Let the AI attach files to the chat". On by default.
         ai_attachments: bool,
+        /// The user's saved prompts; absent when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prompts: Vec<SavedPrompt>,
     },
     /// Type this into the composer of `tab` and send it, as a message the
     /// user wrote themselves: it carries no `[galamay` marker. Sent only
@@ -2407,6 +2476,10 @@ pub enum EngineMessage {
         tab: TabId,
         /// The text, 1 to [`MAX_SAY_CHARS`] characters.
         text: String,
+        /// The conversation the tab must still show, as `chat_ready` named
+        /// it; left out for any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<String>,
     },
     /// Asks the extension to press the mode switch of a site's page (Gemini:
     /// Chat or Task), and nothing else on the page. Sent only when a control
@@ -2682,6 +2755,7 @@ impl WireMessage for EngineMessage {
 
     fn check(&self) -> Result<(), String> {
         match self {
+            Self::Settings { prompts, .. } => check_prompts(prompts),
             Self::Instructions { text, notes, .. } => {
                 within("`instructions` text", text, MAX_INSTRUCTIONS_CHARS)?;
                 match notes {

@@ -13,6 +13,7 @@ pub const TOOLS: &[&str] = &[
     "fs.find",
     "fs.search",
     "fs.mkdir",
+    "fs.outline",
     "fs.tree",
     "fs.count",
     "fs.hash",
@@ -350,6 +351,13 @@ pub(crate) enum ToolCall {
         depth: u64,
         offset: u64,
     },
+    Outline {
+        path: String,
+        name: Option<String>,
+        pattern: Option<String>,
+        depth: u64,
+        offset: u64,
+    },
     Tree {
         path: String,
         depth: u64,
@@ -616,6 +624,7 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             "depth",
             "offset",
         ],
+        "fs.outline" => &["path", "name", "pattern", "depth", "offset"],
         "fs.tree" => &["path", "depth", "all", "offset"],
         "fs.write" => &["path", "content", "overwrite", "append"],
         "fs.edit" => &["path", "edits", "files"],
@@ -843,6 +852,13 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
                 offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
             }
         }
+        "fs.outline" => ToolCall::Outline {
+            path: a.string("path")?.to_string(),
+            name: a.opt_text("name", FIND_TEXT_MAX)?,
+            pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
+            depth: a.opt_uint("depth", FIND_DEPTH_DEFAULT, 1, FIND_DEPTH_MAX)?,
+            offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+        },
         "fs.tree" => ToolCall::Tree {
             path: a.string("path")?.to_string(),
             depth: a.opt_uint("depth", TREE_DEPTH_DEFAULT, 1, TREE_DEPTH_MAX)?,

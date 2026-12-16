@@ -37,7 +37,8 @@ import { ATTACH_TIMES, WAY_WORDS, attachGeneric, type AttachTimes } from './atta
 /** How long a send waits for the send button while its files upload. */
 const UPLOAD_WAIT_MS = 60_000;
 import { ATTACHMENTS_MAX } from '../shared/protocol.ts';
-import type { AdapterState } from '../shared/protocol.ts';
+import type { AdapterState, SavedPrompt } from '../shared/protocol.ts';
+import { expandPrompt, fillPrompt } from '../shared/prompts.ts';
 import { specForVariant, specRegExp, type Insertion, type ProviderSpec, type SiteMode, type SpecVariant } from '../providers/spec.ts';
 import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
@@ -470,6 +471,7 @@ export class ChatAdapter {
   private readonly reported = new Map<string, number>();
   /** Conversation key -> highest turn used in it: a new turn is always above it. */
   private readonly floors = new Map<string, number>();
+  private prompts: readonly SavedPrompt[] = [];
   /** The message that carried the instruction block in a chat without an id yet. */
   private newChatMsg: (MsgRef & { compact: string; sent: string | null }) | null = null;
   /**
@@ -1048,6 +1050,32 @@ export class ChatAdapter {
     const chat = this.chatId();
     this.gate.forget(chat);
     return chat;
+  }
+
+  /** The user's saved prompts, for `/name` at the start of a message they send. */
+  setPrompts(list: readonly SavedPrompt[]): void {
+    this.prompts = list;
+  }
+
+  /**
+   * Puts a saved prompt into the message box because the user asked for it
+   * in the side panel; what they had typed there becomes its input. Nothing
+   * is sent. False when the box does not take it (it is then as it was).
+   */
+  async insertPrompt(prompt: SavedPrompt): Promise<boolean> {
+    if (!this.started || this.typing > 0 || !this.onRoute()) return false;
+    const composer = this.one(this.spec.composer.selector);
+    if (!composer) return false;
+    const typed = this.readComposer(composer);
+    // Galamay's own text waiting there is not the user's.
+    if (this.ownText(typed) !== null) return false;
+    this.typing++;
+    try {
+      return (await this.writeComposer(composer, fillPrompt(prompt, typed))) === 'ok';
+    } finally {
+      this.typing--;
+      this.maybeHalt();
+    }
   }
 
   holdInstructions(text: string): boolean {
@@ -2271,7 +2299,14 @@ export class ChatAdapter {
 
   private readonly onNavigate = (): void => this.evaluate();
 
+  /**
+   * Whether the user pressed a key in the message box since the last send. Without it a page could
+   * put `/name` there itself and take any click of the user's for a press on send.
+   */
+  private keyed = false;
+
   private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (this.on && !this.keyed && this.trusted(e) && e.target instanceof this.win.Node && this.one(this.spec.composer.selector)?.contains(e.target) === true) this.keyed = true;
     if (!this.on || !this.trusted(e) || e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing) return;
     // Where plain Enter is a new line, only Ctrl+Enter (Cmd+Enter) sends.
     if (this.spec.sendKey === 'mod-enter' && !e.ctrlKey && !e.metaKey) return;
@@ -2312,7 +2347,10 @@ export class ChatAdapter {
    * `composed` is the text to put in the composer instead (the block in
    * front), or null when `userText` goes out as it is.
    */
-  private planUserSend(userText: string, via: Intent['via']): { intent: Intent; composed: string | null } {
+  private planUserSend(typed: string, via: Intent['via']): { intent: Intent; composed: string | null } {
+    // A saved prompt called by its name; only in what the user typed, never in what the app says for an agent.
+    const userText = via === 'enter' && this.keyed ? expandPrompt(typed, this.prompts) : typed;
+    const changed = userText === typed ? null : userText;
     const now = Date.now();
     this.pruneIntents(now);
     const chat = this.chatId();
@@ -2322,7 +2360,7 @@ export class ChatAdapter {
     if (block === null || blockOnItsWay) {
       const intent: Intent = { at: now, via, chatId: chat, text: userText, sent: userText, block: null };
       this.intents.push(intent);
-      return { intent, composed: null };
+      return { intent, composed: changed };
     }
     // The exact block is already at the start (the user sends again what Galamay put in): it goes
     // out with this message, so no second copy is put in. Text that only looks like a block does
@@ -2341,10 +2379,14 @@ export class ChatAdapter {
   /** A trusted send action by the user. Puts the held instruction block in front if needed. */
   private userSendIntent(e: Event, composer: Element): void {
     const userText = this.readComposer(composer);
-    if (userText.trim() === '') return;
+    if (userText.trim() === '') {
+      this.keyed = false;
+      return;
+    }
     // Galamay's own text waiting in the composer: the page sends it as it is, and it is that send.
     if (this.ownText(userText) !== null) return;
     const { intent, composed } = this.planUserSend(userText, 'enter');
+    this.keyed = false;
     if (composed === null) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -2388,13 +2430,24 @@ export class ChatAdapter {
    * Never over the chat's busy state: while the AI writes, or the message box
    * holds anything (a draft, an attachment), nothing is typed and the answer
    * is `chat_busy` at once. Not held, not retried here.
+   *
+   * With `to`, only into that conversation: looked at before typing and again
+   * right before the press, else `chat_changed` and nothing is sent.
    */
-  async say(text: string): Promise<SendResult> {
-    return this.sendResult(await this.sayNow(text));
+  async say(text: string, to?: Conv): Promise<SendResult> {
+    return this.sendResult(await this.sayNow(text, to));
   }
 
-  private async sayNow(text: string): Promise<SendResult> {
+  /** Whether the page shows conversation `to`; a chat without an id yet goes by its session. */
+  private shows(to: Conv): boolean {
+    const id = this.chatId();
+    return id === to.chatId && (id !== null || this.sessionToken === to.session);
+  }
+
+  private async sayNow(text: string, to?: Conv): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
+    this.evaluate();
+    if (to !== undefined && !this.shows(to)) return { ok: false, error: 'chat_changed' };
     if (this.typing > 0) return { ok: false, error: 'chat_busy' };
     const state = this.state();
     if (state === 'busy') return { ok: false, error: 'chat_busy' };
@@ -2409,7 +2462,7 @@ export class ChatAdapter {
     this.typing++;
     this.unmatched = new Set();
     try {
-      return this.sendEnded(await this.saySend(composer, text));
+      return this.sendEnded(await this.saySend(composer, text, to));
     } finally {
       this.unmatched = null;
       this.sendWatch = null;
@@ -2418,7 +2471,7 @@ export class ChatAdapter {
     }
   }
 
-  private async saySend(composer: Element, text: string): Promise<SendResult> {
+  private async saySend(composer: Element, text: string, to?: Conv): Promise<SendResult> {
     // In use: the same plan as the user's own send. Not in use: nothing is observed, nothing planned.
     const planned = this.on ? this.planUserSend(text, 'say') : null;
     this.trace.add(`send start kind=say chars=${text.length} first=${planned !== null && planned.composed !== null}`);
@@ -2466,6 +2519,11 @@ export class ChatAdapter {
       this.watchSend(started, intent);
       if (await this.waitFor(sent, 10_000)) return { ok: true };
       return (await this.waitTaken(sent)) ? { ok: true } : notSent();
+    }
+    if (to !== undefined && !this.shows(to)) {
+      await this.clearComposer();
+      dropIntent();
+      return { ok: false, error: 'chat_changed' };
     }
     const btn = this.sendEl();
     if (!canSend || !this.enabled(btn)) {

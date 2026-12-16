@@ -87,6 +87,7 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("fs.read", AccessLevel::ReadOnly),
     ("fs.find", AccessLevel::ReadOnly),
     ("fs.search", AccessLevel::ReadOnly),
+    ("fs.outline", AccessLevel::ReadOnly),
     ("fs.tree", AccessLevel::ReadOnly),
     ("fs.mkdir", AccessLevel::ReadWrite),
     ("fs.write", AccessLevel::ReadWrite),

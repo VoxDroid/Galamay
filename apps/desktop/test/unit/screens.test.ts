@@ -1819,6 +1819,34 @@ describe('Processes', () => {
     }
   });
 
+  it('tells the AI about a process in the words of the user, and keeps them when they were not sent', async () => {
+    const { app, backend } = await started(snapshot({ processes: [proc({ tab: 3 }), proc({ id: '', task: 't0', step: 4, running: false, earlier: true })] }));
+    const { target } = render(ProcessesScreen, { app });
+    const rows = [...target.querySelectorAll('.row-btn')];
+    click(rows[0] as Element);
+    await settle();
+    click(byTestId(target, 'process-tell'));
+    await settle();
+    const box = byTestId<HTMLTextAreaElement>(target, 'process-tell-note');
+    expect(document.activeElement).toBe(box);
+    box.value = 'Use port 5000';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    vi.mocked(backend.tellAboutProcess).mockRejectedValueOnce({ code: 'refused', message: 'The chat is busy.' });
+    click(byTestId(target, 'process-tell-send'));
+    await settle();
+    expect(byTestId(target, 'process-error').textContent).toContain('The chat is busy.');
+    expect(byTestId<HTMLTextAreaElement>(target, 'process-tell-note').value).toBe('Use port 5000');
+    click(byTestId(target, 'process-tell-send'));
+    await settle();
+    expect(backend.tellAboutProcess).toHaveBeenLastCalledWith('p1', 'Use port 5000');
+    expect(byTestId(target, 'process-note').textContent).toContain('Sent to the chat.');
+    expect(target.querySelector('[data-testid="process-tell-form"]')).toBeNull();
+    // Not for one of an earlier run: its chat is not known.
+    click(rows[1] as Element);
+    await settle();
+    expect(target.querySelector('[data-testid="process-tell"]')).toBeNull();
+  });
+
   it('restarts a background process only after asking, and not one that ran in the foreground or an earlier run', async () => {
     const { app, backend } = await started(
       snapshot({ processes: [proc({ restarts: 2 }), proc({ id: 'p2', task: 't2', background: false, can_restart: false, running: false }), proc({ id: '', task: 't0', step: 4, running: false, earlier: true, can_restart: false })] }),

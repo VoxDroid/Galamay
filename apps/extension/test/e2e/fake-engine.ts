@@ -184,6 +184,8 @@ export class FakeEngine {
   pathStyle: PathStyle = 'posix';
   /** The attachment settings sent right after `mode` (section 3, "After welcome"). */
   appSettings = { long_results_as_file: false, ai_attachments: true };
+  /** The user's saved prompts, sent with the settings. */
+  prompts: Array<{ name: string; text: string }> = [];
   /** Files the engine holds, by `task id`: what `get_attachment` is answered from. */
   readonly files = new Map<string, Buffer>();
   /** While set, the part at this offset is answered with these bytes instead (a file that does not match). */
@@ -610,7 +612,7 @@ export class FakeEngine {
     const hostOk = host === `127.0.0.1:${this.port}` || host === `localhost:${this.port}`;
     const originOk =
       typeof origin === 'string' &&
-      origin.startsWith('chrome-extension://') &&
+      /^(chrome|moz)-extension:\/\//.test(origin) &&
       (FakeEngine.extensionOrigin === null || origin === FakeEngine.extensionOrigin);
     const pairedOk = this.pairedOrigin === null || origin === this.pairedOrigin;
     const accepted = path === '/link' && hostOk && originOk && pairedOk;
@@ -900,7 +902,7 @@ export class FakeEngine {
           raw({ type: 'welcome', re: m.id, app_version: this.appVersion, path_style: this.pathStyle });
           // Section 3, "After welcome": the approval mode first, then every task it holds, then `synced`.
           raw({ type: 'mode', mode: this.approvalMode });
-          raw({ type: 'settings', ...this.appSettings });
+          raw({ type: 'settings', ...this.appSettings, ...(this.prompts.length > 0 ? { prompts: this.prompts } : {}) });
           if (this.syncMode === 'auto') this.restate();
           return;
         }

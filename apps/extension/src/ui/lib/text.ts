@@ -329,6 +329,7 @@ const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
   'fs.read': 'read',
   'fs.find': 'list',
   'fs.search': 'read',
+  'fs.outline': 'list',
   'fs.tree': 'list',
   'fs.mkdir': 'mkdir',
   'fs.write': 'write',

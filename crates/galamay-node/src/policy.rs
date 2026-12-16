@@ -128,6 +128,14 @@ pub(crate) enum Action {
         depth: u64,
         offset: u64,
     },
+    /// `fs.outline`: the lines that define something, or `name`.
+    Outline {
+        path: PathBuf,
+        name: Option<String>,
+        pattern: Option<String>,
+        depth: u64,
+        offset: u64,
+    },
     Tree {
         path: PathBuf,
         depth: u64,
@@ -358,6 +366,7 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::ReadLines { .. }
         | ToolCall::Find { .. }
         | ToolCall::Search { .. }
+        | ToolCall::Outline { .. }
         | ToolCall::Tree { .. }
         | ToolCall::ReadMany { .. }
         | ToolCall::NotesRead { .. }
@@ -1078,6 +1087,37 @@ impl Inner {
                         pattern: pattern.clone(),
                         ignore_case: *ignore_case,
                         regex: *regex,
+                        depth: *depth,
+                        offset: *offset,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Outline {
+                path,
+                name,
+                pattern,
+                depth,
+                offset,
+            } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = match name {
+                    Some(n) => format!(
+                        "Find where {} is defined in {}",
+                        crate::text::quote(n, 64),
+                        display(&p)
+                    ),
+                    None => format!("Outline {}", display(&p)),
+                };
+                let eff = vec![effect("read", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::Outline {
+                        path: p,
+                        name: name.clone(),
+                        pattern: pattern.clone(),
                         depth: *depth,
                         offset: *offset,
                     },
@@ -3199,6 +3239,7 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         | Action::ReadLines { path, .. }
         | Action::Find { path, .. }
         | Action::Search { path, .. }
+        | Action::Outline { path, .. }
         | Action::Tree { path, .. }
         | Action::ReadTail { path, .. }
         | Action::NotesRead { file: path, .. }

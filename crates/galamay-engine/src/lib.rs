@@ -38,16 +38,19 @@ mod frames;
 mod gitrun;
 mod instrfiles;
 pub mod link;
+mod liststore;
 mod mapping;
 mod mask;
 pub mod mcp;
 mod modestore;
+mod mycommands;
 mod notes;
 mod pairing;
 mod pairlock;
 mod ports;
 mod probe;
 mod procs;
+mod prompts;
 mod rules;
 mod safety;
 mod secure;
@@ -96,6 +99,7 @@ pub use mcp::config::{
 };
 pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
+pub use mycommands::{COMMANDS_FILE, MAX_COMMANDS, SavedCommand};
 #[allow(deprecated)]
 pub use pairing::PAIRING_MAX_WRONG;
 pub use pairing::{
@@ -111,6 +115,7 @@ pub use procs::{
     DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
+pub use prompts::{PROMPTS_FILE, SavedPrompt};
 pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
 pub use settings_log::SETTINGS_LOG_FILE;

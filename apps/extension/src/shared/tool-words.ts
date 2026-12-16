@@ -7,6 +7,7 @@ export const TOOL_WORDS: Readonly<Record<string, string | undefined>> = {
   'fs.read': 'Read a file',
   'fs.find': 'Find files by name',
   'fs.search': 'Search inside files',
+  'fs.outline': 'Show what code files define',
   'fs.tree': 'Show a folder as a tree',
   'fs.mkdir': 'Create a folder',
   'fs.write': 'Write a file',
