@@ -81,7 +81,8 @@ pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'sta
     let installed = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.to_path_buf()))
-        .is_some_and(|d| !d.ends_with("target/debug") && !d.ends_with("target/release"));
+        .is_some_and(|d| !d.ends_with("target/debug") && !d.ends_with("target/release"))
+        && crate::portable::folder().is_none();
     let id = if installed {
         identifier.to_owned()
     } else {

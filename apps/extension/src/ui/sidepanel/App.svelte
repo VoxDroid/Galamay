@@ -16,6 +16,7 @@
   import Switches from '../components/Switches.svelte';
   import TaskPanel from '../components/TaskPanel.svelte';
   import ActivityLine from '../components/ActivityLine.svelte';
+  import SiteAccess from '../components/SiteAccess.svelte';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
 
@@ -49,6 +50,8 @@
   const notices = $derived((snapshot?.notices ?? []).filter((n) => n.tab === null || n.tab === activeTab).reverse());
   /** The tab shows a chat page Galamay can work in: the "Use Galamay in this chat" button is offered only there. */
   const chatPage = $derived(tabInfo !== null && tabInfo.live && !tabInfo.problems.includes('off_route') ? { inUse: tabInfo.inUse } : null);
+
+  const filesNote = $derived(snapshot ? filesNoteText(snapshot.appSettings, snapshot.providers.find((p) => p.id === tabInfo?.provider) ?? null) : null);
 
   /** Paths are drawn with the app's separators; everything that shows one is drawn again when that changes. */
   function withPathStyle(style: PathStyle): PathStyle {
@@ -136,6 +139,10 @@
     bg?.post({ k: 'collapse', on });
   }
 
+  function setSkipCard(on: boolean): void {
+    bg?.post({ k: 'skip_card', on });
+  }
+
   function checkAgain(): void {
     if (activeTab !== null) bg?.post({ k: 'probe', tab: activeTab });
   }
@@ -159,11 +166,14 @@
     <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>About</button>
   </header>
 
+  <SiteAccess />
+
   {#if info !== null}
     <InfoView view={info} onback={() => (info = null)} />
   {:else if snapshot === null}
     <p class="sm muted">Loading.</p>
   {:else}
+    <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
     {#if tabInfo}
       <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
         <span class="strong">{tabInfo.providerName}</span>
@@ -194,11 +204,14 @@
       onswitch={setSwitch}
       onuse={use}
       oncollapse={setCollapse}
+      onskipcard={setSkipCard}
       onagain={again}
       onpacing={setPacing}
-    />
-    {@const filesNote = filesNoteText(snapshot.appSettings, tabInfo ? (snapshot.providers.find((p) => p.id === tabInfo.provider) ?? null) : null)}
-    {#if filesNote !== null}<p class="sm muted" data-testid="files-note">{filesNote}</p>{/if}
+    >
+      {#snippet more()}
+        {#if filesNote !== null}<p class="sm muted" data-testid="files-note">{filesNote}</p>{/if}
+      {/snippet}
+    </Switches>
     {/key}
     <ApprovalModeRow
       mode={snapshot.approvalMode}
@@ -207,8 +220,6 @@
       canChange={connected && snapshot.session !== null}
       onlower={lowerMode}
     />
-
-    <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
 
     <hr class="hair" />
 

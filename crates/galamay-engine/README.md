@@ -10,8 +10,9 @@ starts with `proc.run` (section 6, "Commands").
 The crate has two faces:
 
 - a Rust API, `Engine`, for the desktop app;
-- `galamayd`, a binary that exposes the same API as newline-delimited JSON on
-  stdin and stdout.
+- `galamayd`, a binary that exposes the part of it listed under "Commands"
+  below as newline-delimited JSON on stdin and stdout. The rest, such as the
+  web, safety and access settings, is for the desktop app.
 
 ## Rust API
 
@@ -37,7 +38,7 @@ engine.stop().await;                         // releases the data folder
 | `recovery()` | What the node's recovery found at start. |
 | `start_warnings()` | Warnings from the start: a damaged pairing record, a pairing record from an earlier version (the extension must pair again), a damaged task record, lines of the record of handled replies that could not be read, or that record not readable or writable at all (then no reply from the AI is acted on in this run). |
 | `subscribe()` | A new receiver of `EngineEvent`s. Events emitted before the call are not delivered. |
-| `status()` | Port, whether the extension is connected (and its version), the paired origin, whether a code is active, the number of open tasks, the path style and the approval mode. |
+| `status()` | Port, whether the extension is connected (and its version), the paired origin, whether a code is active, the lock after wrong codes, the details of the pairing, the number of open tasks, the path style, the approval mode, the access level of new chats and how many chats are in plan mode. |
 | `mode()` / `set_mode(mode)` | The approval mode (`ApprovalMode`: `Manual`, `AcceptEdits`, `Auto`, `Bypass`; `docs/protocol.md` section 7, "Approval modes") / sets it, returning the mode in force. The app may set any mode. A raise applies at once to calls waiting for approval; a lowering takes back what the mode decided in batches that have not started running and offers those calls again (the user's own decisions stay). `bypass` is never kept across a restart, and a change by the extension never raises the mode a restart starts in. A raise that cannot be saved is refused (`EngineError::Refused`); a lowering is set anyway, with a warning. Emits `ModeChanged` and sends `mode` to the extension when the mode changes. |
 | `would_run_without_asking(mode)` | How many calls waiting for approval now a raise to `mode` would let run, counted with the same rule the raise uses; 0 at or below the mode in force. Changes nothing; the count can be out of date by the time the user confirms, and the raise decides from what it finds then. |
 | `start_pairing()` / `cancel_pairing()` | Opens a new code (voiding any earlier one) / voids it. |
@@ -58,10 +59,11 @@ engine.stop().await;                         // releases the data folder
 | `stop_process(id)`, `more_time(id, secs)`, `to_background(id)`, `set_process_limit(id, secs)` | Stop a process and all it started; give a command waiting in the foreground more time; move it to the background now (its result goes to the AI with status `running`); set or remove a time limit counted from its start. |
 | `process_settings()` / `set_process_settings(s)` | `ProcessSettings`: `on_quit` (`stop`, default, or `leave_running`, which applies to background processes started after the change), `local_time` (`while_commands_on`, default, or `off`), `log_retention` (`seven_days`, default, or `forever`) and `max_wait_secs` (60 to 3,600, default 600). Kept in `process-settings.json`. |
 | `clear_process_logs()` | "Clear now": deletes the logs of every process not running; returns how many files. |
-| `mcp_config()` / `set_mcp_config(c)` | The connected MCP servers (`docs/protocol.md` section 6, "Connected servers"): `McpConfig { servers: [ServerConfig { name, enabled, transport, tools, call_secs }] }`, where `transport` is `{"kind":"stdio","program","args","cwd","env"}` or `{"kind":"http","url","headers"}` and `tools` maps a tool's name to `{enabled, allow}`. Kept in `mcp-servers.json`; headers and environment may hold tokens. Setting it checks every rule, saves, and connects again the servers whose connection settings changed. For the desktop app only. |
-| `mcp_servers()` | `ServerStatus` of each server: `state` (`off`, `connecting`, `ready`, `failed`), `error`, the name and version the server gives, its tools (`name`, `call_name`, `description`, `signature`, `enabled`, `allow`, `read_only`, `destructive`) and the tools left out with why. `EngineEvent::ServersChanged` says when to read it again. |
+| `mcp_config()` / `set_mcp_config(c)` | The connected MCP servers (`docs/protocol.md` section 6, "Connected servers"): `McpConfig { servers: [ServerConfig { name, enabled, transport, tools, call_secs, rule }] }` (at most 16), where `rule` is `ask`, `allow` or `block`, `transport` is `{"kind":"stdio","program","args","cwd","env"}` or `{"kind":"http","url","headers"}` and `tools` maps a tool's name to `{enabled, allow}`. Kept in `mcp-servers.json`; headers and environment may hold tokens. Setting it checks every rule, saves, and connects again the servers whose connection settings changed. For the desktop app only. |
+| `mcp_servers()` | `ServerStatus` of each server: `state` (`off`, `connecting`, `ready`, `failed`, or `blocked` by its rule), `enabled`, `rule`, `error`, the name and version the server gives, its tools (`name`, `call_name`, `description`, `signature`, `enabled`, `allow`, `read_only`, `destructive`) and the tools left out with why. `EngineEvent::ServersChanged` says when to read it again. |
 | `reconnect_mcp_server(name)` | Connects a server again ("Try again"). |
-| `attachment_settings()` / `set_attachment_settings(s)` | `AttachmentSettings`: `long_results_as_file` (default false) and `ai_attachments` (default true). Kept in `attachment-settings.json`; the extension is told in a `settings` message. |
+| `attachment_settings()` / `set_attachment_settings(s)` | `AttachmentSettings`: `long_results_as_file` (default false) and `ai_attachments` (default true). Kept in `attachment-settings.json`; the extension is told in a `settings` message. `long_results_as_file` turns a result of more than 3,000 characters into an attached text file with a short summary in the message (and the full text again if the site cannot take the file); `ai_attachments` also covers the images and files the AI itself attaches with `fs.read` and `fs.attach`. |
+| `safety_settings()` / `set_safety_settings(s)` | `SafetySettings`: `mask_secrets` (default true) and `notes_in_new_chats` (default true: the notes of the granted folders go once, in the `notes` of `instructions`, with the first block of a new chat). Kept in `safety-settings.json`. |
 | `stop()` | Stops the AI's processes, or leaves background ones running as `on_quit` says; closes the listener and every connection, lets a running call finish, releases the node. |
 
 `EngineConfig` holds the data folder, the port (`None` scans 47615 to 47624,
@@ -141,10 +143,13 @@ Then the engine's events, as they happen:
 | --- | --- |
 | `connection` | `connected`, `ext_version` (when connected) |
 | `pairing_opened` | `expires_in_secs` |
-| `pairing_closed` | `reason`, `cause`: `paired`, `unfinished`, `attempts`, `expired`, `replaced`, `cancelled` or `error`; once per code, when it ends (`docs/protocol.md` section 2, "Attempts" and "Pending pairing") |
+| `pairing_closed` | `reason`, `cause`: `paired`, `unfinished`, `attempts`, `expired`, `replaced`, `cancelled`, `locked` or `error`; once per code, when it ends (`docs/protocol.md` section 2, "Attempts" and "Pending pairing") |
+| `pairing_locked` | `remaining_secs`; several wrong codes locked pairing (`docs/protocol.md` section 2, "Lock after several wrong codes") |
+| `pairing_unlocked` | the user ended the lock |
 | `paired` | `origin`; only once the session exchange confirmed the new key and it is stored, right before `pairing_closed` with cause `paired` |
 | `unpaired` | |
-| `task` | `task`, `tab`, `state`, `reason` (when there is one), `goal` |
+| `task` | `task`, `tab`, `state`, `reason` (when there is one), `goal`, `chat` |
+| `activity` | what Galamay does for a task now (`docs/protocol.md` section 3, `task_state.activity`) |
 | `cards` | `task`, `tab`, `cards` (section 3 `Card`s) |
 | `approval_pending` | `task`, `tab`, `calls` (section 3 `CallPreview`s still undecided); sent again after each decision, from either side, that leaves calls undecided, and replaces the one before |
 | `approval_closed` | `task` |
@@ -155,6 +160,10 @@ Then the engine's events, as they happen:
 | `process_started`, `process_changed` | `info`: a `ProcessInfo` (id, chat, tab, task, step, card id, program, args, line, folder, background, running, state, exit code, start, run time, last output, time left, who stopped it, lines and bytes, log, pid, detached) |
 | `process_output` | `id`, `lines` (lines so far; at most four of these a second; `process_output` reads them) |
 | `process_notice` | `id`, `what`: a process failed or was stopped at its limit or for too much output |
+| `servers_changed`, `chats_changed` | a connected server, or a chat tab or site, changed |
+| `probe_report` | the extension's answer to a site check |
+| `access_changed`, `default_access_changed` | the access level or plan switch of a chat, or the level of new chats, changed |
+| `plan_submitted`, `plan_closed` | the AI sent a plan that waits for the user, or it no longer waits |
 | `warning` | `message` |
 
 ### Commands
@@ -165,7 +174,7 @@ are refused.
 
 | Command | Fields | Result |
 | --- | --- | --- |
-| `status` | | `{port, connected, ext_version?, paired_origin?, pairing_open, open_tasks, path_style, mode}`; `path_style` is `"windows"` or `"posix"`, the value sent in `welcome`; `mode` is the approval mode |
+| `status` | | `{port, connected, ext_version?, paired_origin?, pairing?, pairing_open, pairing_lock?, open_tasks, path_style, mode, default_access, plans_on}`; `path_style` is `"windows"` or `"posix"`, the value sent in `welcome`; `mode` is the approval mode |
 | `mode` | | the approval mode: `"manual"`, `"accept_edits"`, `"auto"` or `"bypass"` |
 | `set_mode` | `mode`: one of those four | the mode now in force; fails, and changes nothing, for a raise that cannot be saved |
 | `set_commands` | `path`, `on` | the grant (`commands` says whether commands are on) |
@@ -186,12 +195,13 @@ are refused.
 | `would_run_without_asking` | `mode` | how many waiting calls a raise to `mode` would let run; changes nothing |
 | `pair` | | answered with `{"event":"pairing_code","code":"123456","expires_in_secs":120}` instead of a reply |
 | `cancel_pairing` | | `true` if a code was open (an expired one ends as `expired`) |
+| `unlock_pairing` | | `true` if a pairing lock (after several wrong codes) was running and is now ended; the same as the app's "End the lock now". Only this local side can end a lock: no message of the link and no tool of the control server does |
 | `unpair` | | `true` if an extension was paired |
 | `scopes` | | `[{path, access, added_at}]` |
 | `add_scope` | `path`, `access`: `"read"` or `"read_write"` | the new scope |
 | `scope_removal` | `path` | what removing that grant would change, as `scope_removal(path)` above; changes nothing |
 | `remove_scope` | `path` | what is true after removing it, as `remove_scope_report(path)` above (`changes` is empty when nothing was granted there) |
-| `tasks` | | `[{id, goal, state?, reason?, tab?, started_at, updated_at?, journal?}]`, newest first; times in milliseconds; `journal` is the journal's `{id, created_at, tainted, remembered, steps, done, undone}` |
+| `tasks` | | `[{id, goal, state?, reason?, tab?, chat?, started_at, updated_at?, journal?}]`, newest first; times in milliseconds; `journal` is the journal's `{id, created_at, tainted, remembered, steps, done, undone}` |
 | `live_tasks` | | `[{task, tab, state, reason?, goal, steps}]` |
 | `journal` | `task` | the task's journal entries |
 | `undo` | `task`, `step` (optional) | `{task, restored, failed}` |

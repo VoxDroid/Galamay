@@ -80,10 +80,10 @@
       if (!stopped.ok) error = stopped.error.message;
     }
     note = on
-      ? 'Commands are on in this folder. Each command still asks you first, except in Bypass.'
+      ? 'Commands are on in this folder. Each command still asks you first, except in Bypass or where one of your rules allows it.'
       : them.length > 0
         ? 'Commands are off in this folder, and its processes were stopped.'
-        : 'Commands are off in this folder. Processes already running go on; stop them on the Processes screen.';
+        : 'Commands are off in this folder. Processes already running go on; stop them under Settings, Processes.';
   }
 
   async function askRemove(s: ScopeView): Promise<void> {
@@ -321,7 +321,7 @@
                 }}
               >
                 {COMMAND_SENTENCE} A command runs with your rights and can read and change any file you can. Each command asks you first,
-                except in Bypass.
+                except in Bypass or where one of your rules allows it.
               </Confirm>
             </div>
           {:else if commandsAsk?.path === s.path && commandsAsk.turn === 'off'}
@@ -406,7 +406,7 @@
   .explain {
     display: grid;
     gap: var(--gm-space-4);
-    max-width: 660px;
+    max-width: 760px;
   }
 
   .commands {
@@ -414,7 +414,7 @@
     align-items: flex-start;
     gap: var(--gm-space-3);
     margin-top: var(--gm-space-2);
-    max-width: 600px;
+    max-width: 760px;
   }
 
   .commands input {
@@ -447,7 +447,7 @@
     display: grid;
     gap: var(--gm-space-2);
     width: 100%;
-    max-width: 560px;
+    max-width: 760px;
   }
 
   .typed-row {
@@ -459,7 +459,7 @@
     display: grid;
     gap: var(--gm-space-4);
     padding: var(--gm-space-5);
-    max-width: 640px;
+    max-width: 760px;
   }
 
   .choices {

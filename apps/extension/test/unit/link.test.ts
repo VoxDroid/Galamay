@@ -536,6 +536,28 @@ describe('session exchange', () => {
     link.dispose();
   });
 
+  it('sends the sites list once, right after client_info, and nothing when the build has none', async () => {
+    const net = new FakeNet();
+    const key = new Uint8Array(32).map((_, i) => 0xa0 + i);
+    net.engine(47615, { key });
+    const sites = [{ id: 'chatgpt', name: 'ChatGPT', origins: ['https://chatgpt.com'], new_chat_url: 'https://chatgpt.com/' }];
+    const link = new LinkClient({ createSocket: net.create, pairing: new MemoryPairing({ kind: 'key', key }), extVersion: '0.1.0', origin: ORIGIN, sites: () => sites });
+    link.send({ type: 'chat_ready', tab: 7, provider: 'mock', chat: 'c1', state: 'ready' }, true);
+    void link.ensureConnected();
+    await settle();
+    const s = net.on(47615)[0];
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info', 'sites', 'chat_ready']);
+    expect(s?.sent.find((m) => m.type === 'sites')).toMatchObject({ v: 3, type: 'sites', sites });
+    link.dispose();
+    // The default list is empty: no `sites` message at all.
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    expect(types(t.net.on(47615)[0])).toEqual(['hello', 'prove', 'client_info']);
+    t.link.dispose();
+  });
+
   it('never sends client_info, or the browser, to an engine that does not prove itself', async () => {
     const wrongProof = async (_a: Record<string, unknown>, to: ExtensionMessage): Promise<Record<string, unknown> | null> => {
       if (to.type !== 'hello') return null;
@@ -1844,6 +1866,7 @@ describe('pending pairing and the two-key check (section 2)', () => {
       all_started: 'This code is being tried elsewhere and takes no more tries. Start pairing in the Galamay app again for a new code.',
       finishing: 'Another pairing with this code is finishing. If this extension is not paired within a few seconds, start pairing in the Galamay app again.',
       unfinished: INCOMPLETE,
+      locked: 'Pairing is locked after several wrong codes. Wait for the lock to end, then start pairing in the Galamay app again.',
       melted: 'Pairing is not open for this code. Start pairing in the Galamay app again for a new code.',
     };
     for (const [cause, message] of Object.entries(words)) {

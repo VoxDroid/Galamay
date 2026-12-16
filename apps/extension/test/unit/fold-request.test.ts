@@ -111,12 +111,12 @@ describe.each(SITES)('$name', (site) => {
     start(site.spec);
     await settle();
     const chip = chipBefore(box);
-    expect(chip?.word).toBe('Galamay request: fs.list');
+    expect(chip?.word).toBe('Galamay request: List a folder');
     expect(box.getAttribute(FOLD_ATTR)).toBe('closed');
     // Only the code box carries the attribute: nothing else in the reply is hidden.
     expect(reply?.querySelectorAll(`[${FOLD_ATTR}]`)).toHaveLength(1);
     expect(chip?.button.textContent).toBe('Show');
-    expect(chip?.button.getAttribute('aria-label')).toBe('Show Galamay request: fs.list');
+    expect(chip?.button.getAttribute('aria-label')).toBe('Show Galamay request: List a folder');
     expect(replies(site.spec)).toEqual(before);
   });
 
@@ -150,7 +150,7 @@ describe.each(SITES)('$name', (site) => {
     expect(chipBefore(box)).toBeNull();
     a.setCollapse(true);
     await settle();
-    expect(chipBefore(box)?.word).toBe('Galamay request: fs.list');
+    expect(chipBefore(box)?.word).toBe('Galamay request: List a folder');
   });
 
   it('a code box that is not a request (another tag) is not collapsed', async () => {
@@ -197,7 +197,7 @@ describe('the adapter on the mock chat', () => {
     expect(chipBefore(box)).toBeNull();
     stopBtn.remove();
     await settle();
-    expect(chipBefore(box)?.word).toBe('Galamay request: fs.list');
+    expect(chipBefore(box)?.word).toBe('Galamay request: List a folder');
   });
 
   it('an earlier finished reply stays collapsed while a new one is written', async () => {
@@ -209,7 +209,7 @@ describe('the adapter on the mock chat', () => {
     document.querySelector('#messages')?.append(mockReply('a1', 'galamay', '{"calls":[{"tool":"fs.read"}'));
     document.body.append(h('button', { id: 'stop' }));
     await settle();
-    expect(chipBefore(first)?.word).toBe('Galamay request: fs.list');
+    expect(chipBefore(first)?.word).toBe('Galamay request: List a folder');
     const second = document.querySelectorAll('pre')[1] as Element;
     expect(chipBefore(second)).toBeNull();
   });
@@ -237,7 +237,7 @@ describe('while the reply is being written', () => {
     expect(chipBefore(box)).toBeNull();
     busy.on = false;
     f.run();
-    expect(chipBefore(box)?.word).toBe('Galamay request: fs.list');
+    expect(chipBefore(box)?.word).toBe('Galamay request: List a folder');
     f.dispose();
   });
 
@@ -255,7 +255,7 @@ describe('while the reply is being written', () => {
     (box.querySelector('code') as Element).textContent = '{"calls":[{"tool":"fs.read"},{"tool":"fs.write"}]}';
     busy.on = false;
     f.run();
-    expect(chipBefore(box)?.word).toBe('Galamay request: 2 calls (fs.read, fs.write)');
+    expect(chipBefore(box)?.word).toBe('Galamay request: 2 calls (Read a file, Write a file)');
     f.dispose();
   });
 
@@ -327,8 +327,8 @@ describe('what a request is', () => {
   });
 
   it('chip words name the tool, or count the calls and name them when short', () => {
-    expect(requestLabel(['fs.list'])).toBe('Galamay request: fs.list');
-    expect(requestLabel(['fs.read', 'fs.write', 'fs.move'])).toBe('Galamay request: 3 calls (fs.read, fs.write, fs.move)');
+    expect(requestLabel(['fs.list'])).toBe('Galamay request: List a folder');
+    expect(requestLabel(['fs.read', 'fs.write', 'fs.move'])).toBe('Galamay request: 3 calls');
     const long = ['fs.read', 'fs.write', 'fs.move', 'fs.list', 'fs.delete'];
     expect(requestLabel(long)).toBe('Galamay request: 5 calls');
     expect(requestLabel(['x'.repeat(64)])).toBe('Galamay request: 1 call');

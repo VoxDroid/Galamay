@@ -6,9 +6,12 @@
   import SafeText from './SafeText.svelte';
   import PathText from './PathText.svelte';
   import CopyButton from './CopyButton.svelte';
-  import { visibleProse } from '../text.ts';
+  import Chip from './Chip.svelte';
+  import { commandClassLook, visibleProse } from '../text.ts';
 
   let { command, folder }: { command: CommandPreview; folder: string | null } = $props();
+
+  const classLook = $derived(commandClassLook(command.class));
 
   function secs(n: number): string {
     if (n < 120) return `${String(n)} seconds`;
@@ -19,6 +22,15 @@
 </script>
 
 <dl class="command sm" data-testid="command-preview">
+  {#if classLook}
+    <div>
+      <dt class="muted">Risk</dt>
+      <dd class="risk" data-testid="command-class" data-class={command.class}>
+        <Chip look={classLook} />
+        {#if command.class_why}<span data-testid="command-class-why"><SafeText value={command.class_why} max={200} /></span>{/if}
+      </dd>
+    </div>
+  {/if}
   <div>
     <dt class="muted">Program</dt>
     <dd data-testid="command-program"><PathText value={command.program} copy="Copy the program" /></dd>
@@ -86,6 +98,13 @@
   .args {
     margin: 0;
     padding-left: var(--gm-space-5);
+  }
+
+  .risk {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-3);
   }
 
   .line {

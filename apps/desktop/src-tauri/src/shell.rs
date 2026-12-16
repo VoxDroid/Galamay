@@ -20,7 +20,9 @@ use crate::commands::{self, Hub};
 use crate::core::{AppCore, CoreOptions};
 use crate::model::{EngineView, UiEvent};
 use crate::notify::{self, Notified};
+use crate::portable;
 use crate::store::CloseWindow;
+use crate::updates::{self, Updates};
 
 /// The main window's label.
 pub const MAIN: &str = "main";
@@ -79,10 +81,11 @@ fn given_data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The data folder: `--data-dir=`, then `GALAMAY_DATA_DIR`, then the app's
-/// local data folder.
+/// The data folder: always its own folder for a portable copy, which keeps
+/// the program guarded; else `--data-dir=`, then `GALAMAY_DATA_DIR`, then the
+/// app's local data folder.
 fn data_dir(app: &AppHandle) -> PathBuf {
-    if let Some(p) = given_data_dir() {
+    if let Some(p) = portable::folder().or_else(given_data_dir) {
         return p;
     }
     match app.path().app_local_data_dir() {
@@ -171,6 +174,25 @@ pub fn open_file(file: &std::path::Path) -> Result<(), crate::error::AppError> {
         .map_err(|_| crate::error::AppError::Failed("Windows could not open the log.".into()))
 }
 
+/// Opens a folder in Explorer.
+pub fn open_folder(folder: &std::path::Path) -> Result<(), crate::error::AppError> {
+    std::process::Command::new("explorer.exe")
+        .arg(folder)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| crate::error::AppError::Failed("Windows could not open the folder.".into()))
+}
+
+/// Opens a text file in Notepad, which every Windows has, so it opens
+/// whatever the file's type is set to.
+pub fn open_text_file(file: &std::path::Path) -> Result<(), crate::error::AppError> {
+    std::process::Command::new("notepad.exe")
+        .arg(file)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| crate::error::AppError::Failed("Windows could not open the file.".into()))
+}
+
 /// Only the app's own pages may load in the window.
 fn allowed(url: &Url) -> bool {
     let app_page = url.scheme() == "tauri"
@@ -185,8 +207,12 @@ fn allowed(url: &Url) -> bool {
 fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Galamay")
-        .inner_size(1040.0, 760.0)
-        .min_inner_size(720.0, 560.0)
+        .inner_size(1120.0, 820.0)
+        .min_inner_size(860.0, 600.0)
+        // The page draws its own title bar; Windows still gives the window its
+        // shadow, its edges to resize by, and its place in Win+arrow snapping.
+        .decorations(false)
+        .shadow(true)
         // Shown by the page once it has drawn, so it never flashes blank.
         .visible(false)
         .on_navigation(allowed)
@@ -203,6 +229,10 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
             .skip_taskbar(true)
     } else {
         builder.center()
+    };
+    let builder = match portable::webview_folder() {
+        Some(folder) => builder.data_directory(folder),
+        None => builder,
     };
     let window = builder.build()?;
     if offscreen() {
@@ -411,14 +441,25 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 /// Starts the app. Returns when the app exits.
 pub fn run() {
-    let built = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let has_updates = updates::set_up(context.config());
+    let mut builder = tauri::Builder::default()
         // Must come first: a second launch only brings this window forward.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
         }))
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+    if has_updates {
+        // Used from Rust only: the window has no permission for it.
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let built = builder
+        .manage(Updates::new(has_updates))
         .manage({
-            let (name, args) = autostart::entry(given_data_dir().as_deref(), DATA_DIR_FLAG);
+            let (name, args) = autostart::entry(
+                portable::folder().or_else(given_data_dir).as_deref(),
+                DATA_DIR_FLAG,
+            );
             Autostart::new(&name, &args)
         })
         .manage(Hub::default())
@@ -434,6 +475,7 @@ pub fn run() {
             commands::journal,
             commands::start_pairing,
             commands::cancel_pairing,
+            commands::unlock_pairing,
             commands::unpair,
             commands::pick_folder,
             commands::add_folder,
@@ -447,6 +489,12 @@ pub fn run() {
             commands::set_close_window,
             commands::set_start_at_login,
             commands::set_start_in_tray,
+            commands::set_look,
+            commands::window_control,
+            commands::update_state,
+            commands::look_for_update,
+            commands::install_update,
+            commands::set_look_for_updates,
             commands::set_notify_when_hidden,
             commands::set_mode,
             commands::mode_would_run,
@@ -457,6 +505,7 @@ pub fn run() {
             commands::processes,
             commands::process_output,
             commands::stop_process,
+            commands::restart_process,
             commands::more_time,
             commands::to_background,
             commands::set_process_limit,
@@ -464,23 +513,59 @@ pub fn run() {
             commands::clear_process_logs,
             commands::open_process_log,
             commands::open_project_page,
+            commands::open_newest_release,
             commands::mcp_config,
             commands::set_mcp_config,
             commands::mcp_servers,
             commands::reconnect_mcp_server,
             commands::set_attachment_settings,
+            commands::web_settings,
+            commands::set_web_settings,
             commands::set_safety_settings,
+            commands::set_extra_tools,
+            commands::capture_windows,
+            commands::choose_window,
             commands::set_control_settings,
+            commands::chat_access,
+            commands::pending_plans,
+            commands::site_sizes,
+            commands::set_default_access,
+            commands::set_chat_access,
+            commands::set_plan_mode,
+            commands::answer_plan,
+            commands::set_site_result_chars,
             commands::probe_chat,
+            crate::sites::sites_overview,
+            crate::sites::open_site,
             commands::rename_pairing,
             commands::todo_lists,
             commands::resume_task,
             commands::stop_call,
             commands::find_program,
+            commands::command_rules,
+            commands::add_command_rule,
+            commands::remove_command_rule,
+            commands::allow_command_always,
+            commands::set_workstyle_settings,
+            commands::skills,
+            commands::open_skills_folder,
+            commands::open_skill_folder,
+            commands::user_instructions,
+            commands::set_user_instructions,
+            commands::open_user_instructions,
+            commands::instruction_uses,
+            commands::watches,
+            commands::stop_watch,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            let core = AppCore::new(data_dir(&handle), CoreOptions::default());
+            let core = AppCore::new(
+                data_dir(&handle),
+                CoreOptions {
+                    extras: Some(galamay_engine::ExtraBackends::system()),
+                    ..CoreOptions::default()
+                },
+            );
             if std::env::args().any(|a| a == AUTOSTART_FLAG) && core.start_in_tray() {
                 handle
                     .state::<StartHidden>()
@@ -493,6 +578,7 @@ pub fn run() {
                 build_tray(&handle)?;
             }
             let rx = core.subscribe();
+            tauri::async_runtime::spawn(updates::keep_looking(handle.clone()));
             tauri::async_runtime::spawn(pump(handle.clone(), core.clone(), rx));
             tauri::async_runtime::spawn(async move {
                 // A failure is kept in the core and shown by the window.
@@ -501,7 +587,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(on_window_event)
-        .build(tauri::generate_context!());
+        .build(context);
     let app = match built {
         Ok(app) => app,
         Err(e) => {

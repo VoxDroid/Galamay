@@ -6,6 +6,7 @@ use crate::text::{quote, thousands};
 
 /// Every tool, in the order the instructions list them.
 pub const TOOLS: &[&str] = &[
+    "galamay.help",
     "fs.list",
     "fs.stat",
     "fs.read",
@@ -15,6 +16,7 @@ pub const TOOLS: &[&str] = &[
     "fs.tree",
     "fs.count",
     "fs.hash",
+    "fs.attach",
     "fs.write",
     "fs.edit",
     "fs.replace",
@@ -31,13 +33,28 @@ pub const TOOLS: &[&str] = &[
     "fs.unzip",
     "notes.read",
     "notes.write",
+    "fs.patch",
+    "notebook.read",
+    "notebook.edit",
+    "fs.watch",
+    "fs.watch.read",
+    "fs.watch.stop",
     "todo.write",
     "todo.read",
     "proc.run",
+    "proc.restart",
     "proc.read",
     "proc.stop",
     "proc.list",
+    "proc.ports",
     "tools.list",
+    "project.instructions",
+    "skills.list",
+    "skills.read",
+    "web.fetch",
+    "http.request",
+    "plan.enter",
+    "plan.submit",
 ];
 
 /// Largest arguments of a call to a connected server's tool, as JSON.
@@ -130,6 +147,47 @@ pub const LIST_PAGE_SIZE: u64 = 200;
 /// `galamay_protocol::text::MAX_BODY_CHARS`; the engine, which depends on
 /// both crates, checks that when it is compiled.
 pub const RESULT_BODY_CHARS: usize = 8_000;
+/// Fewest characters a result body can be limited to for a site (section 5,
+/// "Result size per site"). It must equal
+/// `galamay_protocol::text::MIN_BODY_CHARS`; the engine checks that when it
+/// is compiled.
+pub const RESULT_BODY_MIN_CHARS: usize = 4_000;
+
+thread_local! {
+    static BODY_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(RESULT_BODY_CHARS) };
+}
+
+/// Runs `f` with every result body the node makes on this thread limited to
+/// `chars` characters instead of [`RESULT_BODY_CHARS`] (brought into the range
+/// [`RESULT_BODY_MIN_CHARS`] to [`RESULT_BODY_CHARS`]). A page of a listing,
+/// a search, a diff or a read is then made to fit, and its last line still
+/// gives the exact offset to ask for next: paging works as it does at the
+/// full size, only with shorter pages. The limit applies to the calls `f`
+/// makes, on this thread, and is put back when `f` ends, also by a panic.
+pub fn with_result_limit<R>(chars: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BODY_LIMIT.with(|c| c.set(self.0));
+        }
+    }
+    let was = BODY_LIMIT.with(|c| c.replace(chars.clamp(RESULT_BODY_MIN_CHARS, RESULT_BODY_CHARS)));
+    let _restore = Restore(was);
+    f()
+}
+
+/// The longest result body now being made on this thread, in characters:
+/// [`RESULT_BODY_CHARS`] unless [`with_result_limit`] says less.
+pub fn result_body_limit() -> usize {
+    BODY_LIMIT.with(std::cell::Cell::get)
+}
+
+/// The most bytes of a file one `fs.read` returns, for the limit in force:
+/// its header and notes take the rest. With the full size it is 6,200, so the
+/// most the tool allows ([`READ_MAX`]) is unchanged.
+pub(crate) fn read_bytes_cap() -> u64 {
+    result_body_limit().saturating_sub(1_800) as u64
+}
 /// Most entries named in [`crate::FolderContents::sample`].
 pub const CONTENTS_SAMPLE: usize = 20;
 /// Longest path shown in a plan, in characters: each effect path, each
@@ -209,6 +267,10 @@ pub(crate) enum ToolCall {
         server: String,
         offset: u64,
     },
+    /// `galamay.help`: the long guidance for a tool or a topic.
+    Help {
+        topic: Option<String>,
+    },
     List {
         path: String,
         /// The entry to start at (from 0) in the listing's order.
@@ -266,6 +328,9 @@ pub(crate) enum ToolCall {
     Hash {
         path: String,
         sha512: bool,
+    },
+    Attach {
+        path: String,
     },
     Find {
         path: String,
@@ -339,6 +404,48 @@ pub(crate) enum ToolCall {
     },
     Delete {
         path: String,
+    },
+    /// `fs.patch`: a unified diff, already parsed. `root` is the folder its
+    /// relative paths start from.
+    Patch {
+        root: Option<String>,
+        files: Vec<crate::patch::FilePatch>,
+    },
+    /// `notebook.read`.
+    NotebookRead {
+        path: String,
+        offset: u64,
+        cell: Option<u64>,
+    },
+    /// `notebook.edit`.
+    NotebookEdit {
+        path: String,
+        edits: Vec<crate::notebook::CellEdit>,
+    },
+    /// `fs.watch`, `fs.watch.read` and `fs.watch.stop`, which the engine runs.
+    Watch(WatchCall),
+}
+
+/// A call of a watch tool (section 6, "Watching"): the engine keeps the
+/// watches, the node only checks the path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchCall {
+    /// `fs.watch`.
+    Start {
+        /// The file or folder, as given.
+        path: String,
+        /// Whether everything below a folder is watched.
+        recursive: bool,
+    },
+    /// `fs.watch.read`.
+    Read {
+        /// The watch id, such as w3.
+        id: String,
+    },
+    /// `fs.watch.stop`.
+    Stop {
+        /// The watch id.
+        id: String,
     },
 }
 
@@ -442,13 +549,49 @@ impl<'a> Args<'a> {
     }
 }
 
+/// Names a model was seen to use for the arguments of `fs.copy` and
+/// `fs.move`: each is read as the argument named first.
+const ALIASES: &[(&str, &[&str])] = &[
+    ("from", &["source", "src"]),
+    ("to", &["destination", "dst"]),
+];
+
+/// The arguments of `fs.copy` or `fs.move` with an alias (`source`, `src`,
+/// `destination`, `dst`) read as `from` or `to`. A value given under two
+/// names that differ is refused instead of choosing one: the call could
+/// otherwise copy or move to a place the AI did not mean.
+fn rename_aliases(tool: &str, map: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    let mut out = map.clone();
+    for (name, aliases) in ALIASES {
+        let mut given: Vec<(&str, &Value)> = Vec::new();
+        for key in std::iter::once(name).chain(aliases.iter()) {
+            if let Some(v) = map.get(*key).filter(|v| !v.is_null()) {
+                given.push((*key, v));
+            }
+        }
+        for alias in *aliases {
+            out.remove(*alias);
+        }
+        if let Some((first_key, first)) = given.first() {
+            if let Some((other_key, _)) = given.iter().find(|(_, v)| v != first) {
+                return Err(format!(
+                    "{tool} got `{first_key}` and `{other_key}` with different values. They name the same argument: give `{name}` once."
+                ));
+            }
+            out.insert((*name).to_string(), (*first).clone());
+        }
+    }
+    Ok(out)
+}
+
 /// Checks a tool name and its arguments. Unknown tools, unknown or missing
 /// arguments and wrong types are refused with a plain message that never
 /// echoes more than a short piece of the input.
 pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let allowed: &[&str] = match tool {
+        "galamay.help" => &["topic"],
         "fs.list" => &["path", "offset"],
-        "fs.stat" | "fs.mkdir" | "fs.delete" => &["path"],
+        "fs.stat" | "fs.mkdir" | "fs.delete" | "fs.attach" => &["path"],
         "fs.read" => &[
             "path",
             "paths",
@@ -494,8 +637,15 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "fs.unzip" => &["path", "to"],
         "notes.read" => &["path"],
         "notes.write" => &["path", "content", "append"],
+        "fs.patch" => &["root", "patch"],
+        "notebook.read" => &["path", "offset", "cell"],
+        "notebook.edit" => &["path", "edits"],
+        "fs.watch" => &["path", "recursive"],
+        "fs.watch.read" | "fs.watch.stop" => &["id"],
         "todo.write" => &["items"],
         "todo.read" => &[],
+        "plan.enter" => &[],
+        "plan.submit" => &["text"],
         "proc.run" => &[
             "program",
             "args",
@@ -516,9 +666,13 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             "wait_secs",
             "until",
         ],
-        "proc.stop" => &["id"],
+        "proc.stop" | "proc.restart" => &["id"],
         "proc.list" => &[],
+        "proc.ports" => &["stop"],
         "tools.list" => &["server", "offset"],
+        "project.instructions" => &["path"],
+        "skills.list" => &[],
+        "skills.read" => &["name"],
         _ => {
             return Err(format!(
                 "There is no tool named `{}`. The tools are: {}.",
@@ -536,6 +690,14 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
                 type_name(other)
             ));
         }
+    };
+    let renamed;
+    let map = match map {
+        Some(m) if matches!(tool, "fs.copy" | "fs.move") => {
+            renamed = rename_aliases(tool, m)?;
+            Some(&renamed)
+        }
+        other => other,
     };
     if let Some(m) = map {
         if tool == "fs.list" && m.contains_key("page") {
@@ -612,6 +774,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             pattern: a.opt_text("pattern", FIND_TEXT_MAX)?,
             depth: a.opt_uint("depth", FIND_DEPTH_MAX, 1, FIND_DEPTH_MAX)?,
             all: a.opt_bool("all", false)?,
+        },
+        "fs.attach" => ToolCall::Attach {
+            path: a.string("path")?.to_string(),
         },
         "fs.hash" => ToolCall::Hash {
             path: a.string("path")?.to_string(),
@@ -759,16 +924,54 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
                 append,
             }
         }
+        "fs.patch" => {
+            let text = a.string("patch")?;
+            ToolCall::Patch {
+                root: a.opt_text("root", 32_768)?,
+                files: crate::patch::parse(text)?,
+            }
+        }
+        "notebook.read" => ToolCall::NotebookRead {
+            path: a.string("path")?.to_string(),
+            offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
+            cell: a.maybe_uint("cell", 0, OFFSET_MAX)?,
+        },
+        "notebook.edit" => ToolCall::NotebookEdit {
+            path: a.string("path")?.to_string(),
+            edits: crate::notebook::parse_edits(a.get("edits"))?,
+        },
+        "fs.watch" => ToolCall::Watch(WatchCall::Start {
+            path: a.string("path")?.to_string(),
+            recursive: a.opt_bool("recursive", false)?,
+        }),
+        "fs.watch.read" => ToolCall::Watch(WatchCall::Read { id: watch_id(&a)? }),
+        "fs.watch.stop" => ToolCall::Watch(WatchCall::Stop { id: watch_id(&a)? }),
         "proc.run" => ToolCall::Run(run_args(&a)?),
+        "galamay.help" => ToolCall::Help {
+            topic: a.opt_text("topic", 64)?,
+        },
         "tools.list" => ToolCall::ToolsList {
             server: a.string("server")?.to_string(),
             offset: a.opt_uint("offset", 0, 0, OFFSET_MAX)?,
         },
-        "proc.read" | "proc.stop" | "proc.list" => ToolCall::Proc(proc_args(tool, &a)?),
+        "proc.read" | "proc.stop" | "proc.list" | "proc.restart" | "proc.ports" => {
+            ToolCall::Proc(proc_args(tool, &a)?)
+        }
         "todo.write" => ToolCall::Proc(ProcCall::TodoWrite {
             items: parse_todos(a.get("items"))?,
         }),
         "todo.read" => ToolCall::Proc(ProcCall::TodoRead),
+        "project.instructions" => ToolCall::Proc(ProcCall::ProjectInstructions {
+            path: a.opt_text("path", 32_768)?,
+        }),
+        "skills.list" => ToolCall::Proc(ProcCall::SkillsList),
+        "skills.read" => ToolCall::Proc(ProcCall::SkillsRead {
+            name: a.text("name", SKILL_NAME_MAX)?,
+        }),
+        "plan.enter" => ToolCall::Proc(ProcCall::PlanEnter),
+        "plan.submit" => ToolCall::Proc(ProcCall::PlanSubmit {
+            text: plan_text(&a)?,
+        }),
         "fs.diff" => ToolCall::Diff {
             path: a.string("path")?.to_string(),
             other: a.opt_text("other", 32_768)?,
@@ -860,6 +1063,28 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     })
 }
 
+/// The `id` of `fs.watch.read` and `fs.watch.stop`: w and a number.
+fn watch_id(a: &Args<'_>) -> Result<String, String> {
+    let id = a.text("id", 16)?;
+    let valid = id.len() >= 2 && id.starts_with('w') && id[1..].bytes().all(|b| b.is_ascii_digit());
+    if !valid {
+        return Err(format!(
+            "`{}` is not a watch id. Watch ids look like w2; fs.watch returns them.",
+            quote(&id, 16)
+        ));
+    }
+    Ok(id)
+}
+
+/// Checks the arguments of a watch tool, as the node does when it plans the
+/// call.
+pub fn parse_watch_call(tool: &str, args: &Value) -> Result<WatchCall, String> {
+    match parse_call(tool, args)? {
+        ToolCall::Watch(w) => Ok(w),
+        _ => Err(format!("{} is not a watch tool.", quote(tool, 64))),
+    }
+}
+
 /// Longest `program` of `proc.run`, in characters.
 pub const PROGRAM_MAX: usize = 1_024;
 /// Most `args` of `proc.run`.
@@ -937,8 +1162,20 @@ pub enum ProcCall {
         /// The process id.
         id: String,
     },
+    /// `proc.restart`. The node never runs it: the engine turns it into a
+    /// `proc.run` of what the process ran.
+    Restart {
+        /// The process id.
+        id: String,
+    },
     /// `proc.list`.
     List,
+    /// `proc.ports`: the ports of the chat's processes, or with `stop` the
+    /// process that holds that port is stopped.
+    Ports {
+        /// The port to free.
+        stop: Option<u16>,
+    },
     /// `todo.write`: each item's text and status.
     TodoWrite {
         /// The items, in order.
@@ -946,6 +1183,26 @@ pub enum ProcCall {
     },
     /// `todo.read`.
     TodoRead,
+    /// `project.instructions`: the instruction files of a folder inside a
+    /// granted folder, or of every granted folder.
+    ProjectInstructions {
+        /// The folder, as the AI wrote it.
+        path: Option<String>,
+    },
+    /// `skills.list`.
+    SkillsList,
+    /// `skills.read`.
+    SkillsRead {
+        /// The skill's name.
+        name: String,
+    },
+    /// `plan.enter`: turns on plan mode for the chat.
+    PlanEnter,
+    /// `plan.submit`: the plan text, for the user to approve or reject.
+    PlanSubmit {
+        /// The plan.
+        text: String,
+    },
 }
 
 /// A call of a git tool (section 6, "Git").
@@ -978,6 +1235,11 @@ pub const COMMIT_PATHS_MAX: usize = 100;
 pub const TODO_ITEMS_MAX: usize = 50;
 /// Longest text of one `todo.write` item, in characters.
 pub const TODO_TEXT_MAX: usize = 300;
+/// Longest skill name `skills.read` accepts, in characters (a longer one
+/// names no skill).
+pub const SKILL_NAME_MAX: usize = 64;
+/// Longest plan of `plan.submit`, in characters.
+pub const PLAN_TEXT_MAX: usize = 12_000;
 
 /// `before` of `fs.diff` and `fs.restore`: `first` (the default) or `last`.
 fn parse_before(a: &Args<'_>) -> Result<bool, String> {
@@ -1008,6 +1270,25 @@ fn check_revision(r: &str) -> Result<(), String> {
             quote(r, 64)
         ))
     }
+}
+
+/// The `text` of `plan.submit`: 1 to [`PLAN_TEXT_MAX`] characters; line
+/// breaks and tabs are fine, other control characters are not.
+fn plan_text(a: &Args<'_>) -> Result<String, String> {
+    let s = a.string("text")?;
+    let n = s.chars().count();
+    if s.trim().is_empty() || n > PLAN_TEXT_MAX {
+        return Err(format!(
+            "Argument `text` of plan.submit must be your plan, 1 to {} characters.",
+            thousands(PLAN_TEXT_MAX as u64)
+        ));
+    }
+    if s.chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err("The plan holds a control character, which is not allowed.".into());
+    }
+    Ok(s.to_owned())
 }
 
 /// The `items` of `todo.write`.
@@ -1147,7 +1428,13 @@ fn run_args(a: &Args<'_>) -> Result<RunArgs, String> {
 fn proc_args(tool: &str, a: &Args<'_>) -> Result<ProcCall, String> {
     match tool {
         "proc.stop" => Ok(ProcCall::Stop { id: process_id(a)? }),
+        "proc.restart" => Ok(ProcCall::Restart { id: process_id(a)? }),
         "proc.list" => Ok(ProcCall::List),
+        "proc.ports" => Ok(ProcCall::Ports {
+            stop: a
+                .maybe_uint("stop", 1, 65_535)?
+                .map(|n| u16::try_from(n).unwrap_or(u16::MAX)),
+        }),
         _ => {
             let id = process_id(a)?;
             let tail = a.maybe_uint("tail", 1, PROC_READ_LINES_MAX)?;

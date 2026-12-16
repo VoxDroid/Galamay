@@ -16,7 +16,8 @@ use galamay_desktop::store::{CloseWindow, OLD_TASKS_FILE};
 use galamay_engine::{
     Access, ApprovalMode, CONTROL_FILE, CONTROL_SETTINGS_FILE, CallPreview, ControlSettings,
     EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle, Remember, Risk, SAFETY_SETTINGS_FILE,
-    SafetySettings, StepStatus, TASKS_FILE, TaskState,
+    SafetySettings, StepStatus, TASKS_FILE, TaskState, USER_FILE_MAX_CHARS,
+    WORKSTYLE_SETTINGS_FILE, WorkStyleSettings,
 };
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -1357,6 +1358,17 @@ async fn a_process_is_named_by_a_short_id_and_its_log_must_be_the_engines() {
             Err(AppError::Invalid(_))
         ));
     }
+    for bad in ["", "p1/../x", "p12345678901234567"] {
+        assert!(matches!(
+            env.core.restart_process(bad).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    // A process Galamay does not have is not started.
+    assert!(matches!(
+        env.core.restart_process("p9").await,
+        Err(AppError::Refused(_))
+    ));
     assert!(matches!(
         env.core.process_output("p9", 1, 10).await,
         Err(AppError::Refused(_))
@@ -1412,6 +1424,35 @@ async fn the_pairing_says_when_it_paired_and_takes_a_name_from_the_user() {
     );
     assert_eq!(env.core.rename_pairing(Some(" ")).await.unwrap(), None);
     assert_eq!(env.core.status().await.unwrap().paired.unwrap().name, None);
+    c.close().await;
+    env.stop().await;
+}
+
+/// The AI's watches (`fs.watch`) are listed with their chat, come with the
+/// snapshot, and the user can stop one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ais_watches_are_listed_in_the_snapshot_and_can_be_stopped() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.session().await;
+    c.chat_ready_on(1, "grok", "Grok", "Fix the importer").await;
+    assert!(env.core.watches().await.unwrap().is_empty());
+    c.user(1, "Watch the folder").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "w", "tool": "fs.watch", "args": {"path": env.dir(), "recursive": true}}]),
+    )
+    .await;
+    until(async || !env.core.watches().await.unwrap().is_empty()).await;
+    let list = env.core.watches().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].chat.site_name.as_deref(), Some("Grok"));
+    assert!(list[0].recursive);
+    assert_eq!(env.core.snapshot().await.watches, list);
+    assert!(env.core.stop_watch("w99").await.is_err());
+    env.core.stop_watch(&list[0].id).await.unwrap();
+    assert!(env.core.watches().await.unwrap().is_empty());
     c.close().await;
     env.stop().await;
 }
@@ -1604,21 +1645,203 @@ async fn masking_is_on_by_default_and_the_choice_is_kept_by_the_engine() {
     let env = Env::new().await;
     assert_eq!(
         env.core.safety_settings().await.unwrap(),
-        SafetySettings { mask_secrets: true }
+        SafetySettings::default()
     );
     assert_eq!(
         env.core.snapshot().await.safety_settings,
-        Some(SafetySettings { mask_secrets: true })
+        Some(SafetySettings::default())
     );
     let off = SafetySettings {
         mask_secrets: false,
+        ..SafetySettings::default()
     };
     assert_eq!(env.core.set_safety_settings(off).await.unwrap(), off);
     assert_eq!(env.core.snapshot().await.safety_settings, Some(off));
     let kept = std::fs::read_to_string(env.data.path().join(SAFETY_SETTINGS_FILE)).unwrap();
     assert!(kept.contains("\"mask_secrets\": false"), "{kept}");
-    let on = SafetySettings { mask_secrets: true };
+    let on = SafetySettings::default();
     assert_eq!(env.core.set_safety_settings(on).await.unwrap(), on);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_auto_allow_list_is_set_in_the_app_shown_in_the_snapshot_and_kept() {
+    use galamay_engine::{COMMAND_RULES_FILE, RuleDraft, RuleScope};
+    let env = Env::new().await;
+    assert!(env.core.snapshot().await.command_rules.is_empty());
+    let draft = |program: &str, scope, args: &[&str]| RuleDraft {
+        program: program.into(),
+        scope,
+        args: args.iter().map(|s| (*s).to_string()).collect(),
+    };
+    let a = env
+        .core
+        .add_command_rule(draft("Hostname", RuleScope::Any, &[]))
+        .await
+        .unwrap();
+    assert_eq!((a.id.as_str(), a.program.as_str()), ("r1", "hostname"));
+    let b = env
+        .core
+        .add_command_rule(draft("git", RuleScope::Prefix, &["status"]))
+        .await
+        .unwrap();
+    assert_eq!(env.core.snapshot().await.command_rules, [a.clone(), b]);
+    assert!(env.data.path().join(COMMAND_RULES_FILE).is_file());
+    // What is not a rule this app makes is refused with a sentence.
+    for bad in [
+        draft("", RuleScope::Any, &[]),
+        draft("powershell", RuleScope::Any, &[]),
+        draft("git", RuleScope::Prefix, &[]),
+        draft("lint.exe", RuleScope::Exact, &["a\0b"]),
+        draft("./lint.exe", RuleScope::Any, &[]),
+    ] {
+        let e = env.core.add_command_rule(bad.clone()).await.unwrap_err();
+        assert!(matches!(e, AppError::Refused(_)), "{bad:?}: {e:?}");
+    }
+    assert_eq!(env.core.command_rules().await.unwrap().len(), 2);
+    // A rule id is checked before the engine is asked.
+    for bad in ["", "1", "r", "rx", "r1; drop", "../r1"] {
+        assert!(
+            matches!(
+                env.core.remove_command_rule(bad).await,
+                Err(AppError::Invalid(_))
+            ),
+            "{bad}"
+        );
+    }
+    assert!(!env.core.remove_command_rule("r9").await.unwrap());
+    assert!(env.core.remove_command_rule("r1").await.unwrap());
+    assert_eq!(env.core.command_rules().await.unwrap().len(), 1);
+    // Nothing waits for an answer, so no rule is made from a command.
+    let e = env
+        .core
+        .allow_command_always("t-none", "c1", &"A".repeat(43), false)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            AppError::Invalid(_)
+                | AppError::Refused(_)
+                | AppError::Changed(_)
+                | AppError::Failed(_)
+        ),
+        "{e:?}"
+    );
+    let e = env
+        .core
+        .allow_command_always("t-none", "c1", "short", false)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, AppError::Invalid(_)), "{e:?}");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instruction_files_are_on_by_default_and_what_a_chat_was_given_is_listed() {
+    let mut env = Env::new().await;
+    std::fs::write(env.path("GALAMAY.md"), "Run the tests first.").unwrap();
+    env.grant(Access::ReadWrite).await;
+    let on = WorkStyleSettings {
+        project_instructions: true,
+        disabled_skills: vec![],
+    };
+    assert_eq!(env.core.workstyle_settings().await.unwrap(), on);
+    assert_eq!(env.core.snapshot().await.workstyle_settings, Some(on));
+    assert_eq!(env.core.user_instructions().await.unwrap(), "");
+
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    let uses = env.core.instruction_uses().await.unwrap();
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0].chat.chat, "chat1");
+    assert_eq!(uses[0].files.len(), 1);
+    assert!(uses[0].files[0].path.ends_with("/GALAMAY.md"));
+    assert_eq!(env.core.snapshot().await.instruction_uses, uses);
+
+    // The user-wide file: kept by the engine, at most 12,000 characters.
+    env.core.set_user_instructions("Be brief.").await.unwrap();
+    assert_eq!(env.core.user_instructions().await.unwrap(), "Be brief.");
+    let file = env.core.user_instructions_file().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Be brief.");
+    assert!(matches!(
+        env.core
+            .set_user_instructions(&"x".repeat(USER_FILE_MAX_CHARS + 1))
+            .await,
+        Err(AppError::Invalid(_))
+    ));
+    assert_eq!(env.core.user_instructions().await.unwrap(), "Be brief.");
+
+    // Off is kept by the engine across a restart.
+    let off = WorkStyleSettings {
+        project_instructions: false,
+        disabled_skills: vec!["b".into(), "a".into()],
+    };
+    let kept = env.core.set_workstyle_settings(off).await.unwrap();
+    assert!(!kept.project_instructions);
+    assert_eq!(kept.disabled_skills, ["a", "b"]);
+    let saved = std::fs::read_to_string(env.data.path().join(WORKSTYLE_SETTINGS_FILE)).unwrap();
+    assert!(saved.contains("\"project_instructions\": false"), "{saved}");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skills_are_listed_and_only_a_listed_folder_can_be_opened() {
+    let env = Env::new().await;
+    let dir = env.data.path().join("skills").join("review");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: review\ndescription: How to review.\n---\nCheck the tests.\n",
+    )
+    .unwrap();
+    let broken = env.data.path().join("skills").join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("SKILL.md"), "no front matter").unwrap();
+
+    let skills = env.core.skills().await.unwrap();
+    assert_eq!(skills.len(), 2);
+    let good = skills.iter().find(|s| s.name == "review").unwrap();
+    assert!(good.enabled && !good.broken && good.problem.is_none());
+    assert_eq!(good.description, "How to review.");
+    let bad = skills.iter().find(|s| s.name == "broken").unwrap();
+    assert!(bad.broken && bad.problem.is_some());
+
+    assert!(env.core.skills_folder().await.unwrap().ends_with("skills"));
+    let folder = env.core.skill_folder(&good.folder).await.unwrap();
+    assert!(folder.ends_with("review"));
+    for bad in [
+        fwd(env.data.path()),
+        fwd(env.root.path()),
+        format!("{}/skills/..", fwd(env.data.path())),
+        String::new(),
+        "x".repeat(40_000),
+    ] {
+        assert!(env.core.skill_folder(&bad).await.is_err(), "{bad}");
+    }
+
+    // Switching one off is a setting the engine keeps and reports.
+    let set = env
+        .core
+        .set_workstyle_settings(WorkStyleSettings {
+            project_instructions: true,
+            disabled_skills: vec!["review".into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(set.disabled_skills, ["review"]);
+    let again = env.core.skills().await.unwrap();
+    assert!(!again.iter().find(|s| s.name == "review").unwrap().enabled);
+    // A list too long, or a name too long, is refused before the engine.
+    assert!(matches!(
+        env.core
+            .set_workstyle_settings(WorkStyleSettings {
+                project_instructions: true,
+                disabled_skills: vec!["x".repeat(65)],
+            })
+            .await,
+        Err(AppError::Invalid(_))
+    ));
     env.stop().await;
 }
 
@@ -1631,6 +1854,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         ControlStatus {
             enabled: false,
             allow_send: false,
+            allow_mode_switch: true,
             endpoint: None
         }
     );
@@ -1642,6 +1866,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: false,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1661,6 +1886,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1675,6 +1901,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: false,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1683,6 +1910,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         ControlStatus {
             enabled: false,
             allow_send: false,
+            allow_mode_switch: true,
             endpoint: None
         }
     );
@@ -1695,6 +1923,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: false,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1706,6 +1935,7 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: false,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1761,5 +1991,220 @@ async fn a_site_check_reaches_the_window_and_no_answer_is_not_an_error() {
     c.close().await;
     until(async || !env.core.status().await.unwrap().connected).await;
     assert_eq!(env.core.probe_chat(1).await.unwrap(), None);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn access_levels_plan_mode_and_site_sizes_are_set_here_and_kept_by_the_engine() {
+    use galamay_engine::{AccessLevel, SITE_SETTINGS_FILE};
+
+    let mut env = Env::new().await;
+    assert_eq!(
+        env.core.snapshot().await.status.unwrap().default_access,
+        AccessLevel::Full
+    );
+
+    // A chat with a tab is listed and takes the level the user sets.
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    let listed = env.core.chat_access().await.unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|a| a.chat.chat == "chat1" && !a.own && !a.plan)
+    );
+    env.core
+        .set_chat_access("chat1", AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let snap = env.core.snapshot().await;
+    let row = snap
+        .chat_access
+        .iter()
+        .find(|a| a.chat.chat == "chat1")
+        .unwrap();
+    assert_eq!(row.access, AccessLevel::ReadOnly);
+    assert!(row.own);
+
+    // Plan mode, and the plan switch of a chat with no name, which is refused.
+    env.core.set_plan_mode("chat1", true).await.unwrap();
+    assert_eq!(env.core.snapshot().await.status.unwrap().plans_on, 1);
+    assert!(matches!(
+        env.core.set_plan_mode("", true).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        env.core.set_chat_access("a\nb", AccessLevel::Full).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        env.core
+            .answer_plan("chat1", 1, false, Some("a\u{0}b"))
+            .await,
+        Err(AppError::Invalid(_))
+    ));
+    env.core.set_plan_mode("chat1", false).await.unwrap();
+
+    // The level of new chats.
+    env.core
+        .set_default_access(AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.core.snapshot().await.status.unwrap().default_access,
+        AccessLevel::ReadWrite
+    );
+
+    // The size of a result for a site: kept, bounded, and put back.
+    let sizes = env
+        .core
+        .set_site_result_chars("chatgpt", Some(5_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        sizes
+            .iter()
+            .find(|s| s.site == "chatgpt")
+            .unwrap()
+            .result_chars,
+        5_000
+    );
+    assert!(env.data.path().join(SITE_SETTINGS_FILE).exists());
+    for bad in [3_999, 8_001] {
+        assert!(
+            env.core
+                .set_site_result_chars("chatgpt", Some(bad))
+                .await
+                .is_err()
+        );
+    }
+    assert!(matches!(
+        env.core
+            .set_site_result_chars("Not A Site", Some(5_000))
+            .await,
+        Err(AppError::Invalid(_))
+    ));
+    let sizes = env
+        .core
+        .set_site_result_chars("chatgpt", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sizes
+            .iter()
+            .find(|s| s.site == "chatgpt")
+            .unwrap()
+            .result_chars,
+        8_000
+    );
+    drop(c);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sites_screen_lists_what_the_extension_said_and_opens_only_those() {
+    let mut env = Env::new().await;
+    // No extension: nothing is listed, and nothing can be opened.
+    let none = env.core.sites_overview().await.unwrap();
+    assert!(none.sites.is_empty() && none.chats.is_empty() && none.probes.is_empty());
+    assert!(env.core.site_address("chatgpt").await.is_err());
+
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    c.send(json!({"type": "sites", "sites": [
+        {"id": "chatgpt", "name": "ChatGPT", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com/"},
+        {"id": "claudeai", "name": "claude.ai", "origins": ["https://claude.ai"], "new_chat_url": "https://claude.ai/new"}
+    ]}))
+    .await;
+    until(async || env.core.sites_overview().await.unwrap().sites.len() == 2).await;
+    let view = env.core.sites_overview().await.unwrap();
+    assert_eq!(
+        view.sites.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["chatgpt", "claudeai"]
+    );
+    // The window is not given the addresses, only ids and names.
+    assert!(!serde_json::to_string(&view).unwrap().contains("https://"));
+    assert_eq!(view.chats.len(), 1);
+    assert!(view.chats[0].present && !view.chats[0].hidden);
+    assert_eq!(view.chats[0].chat.site.as_deref(), Some("chatgpt"));
+
+    // The address comes from the list, by id.
+    assert_eq!(
+        env.core.site_address("claudeai").await.unwrap(),
+        "https://claude.ai/new"
+    );
+    // Anything that is not a listed id is refused, whatever it looks like.
+    for bad in [
+        "",
+        "gemini",
+        "https://evil.example/",
+        "chatgpt/../claudeai",
+        "ChatGPT",
+        "chatgpt ",
+    ] {
+        assert!(
+            matches!(env.core.site_address(bad).await, Err(AppError::Invalid(_))),
+            "{bad:?}"
+        );
+    }
+
+    // A list with an address off the site's origin is not kept by the engine.
+    c.send(json!({"type": "sites", "sites": [
+        {"id": "evil", "name": "Evil", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com.evil.example/"}
+    ]}))
+    .await;
+    c.send(json!({"type": "ping"})).await;
+    c.expect_type("pong").await;
+    assert!(env.core.site_address("evil").await.is_err());
+    assert_eq!(env.core.sites_overview().await.unwrap().sites.len(), 2);
+
+    // The page's report shows in the chats, and the browser leaving empties the list.
+    c.send(json!({"type": "chat_page", "tab": 1, "chat": "chat1", "hidden": true, "mode": "task"}))
+        .await;
+    until(async || env.core.sites_overview().await.unwrap().chats[0].hidden).await;
+    let chat = &env.core.sites_overview().await.unwrap().chats[0];
+    assert_eq!(chat.mode, Some(galamay_engine::SiteMode::Task));
+    c.close().await;
+    until(async || env.core.sites_overview().await.unwrap().sites.is_empty()).await;
+    assert!(env.core.site_address("chatgpt").await.is_err());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_the_chats_reaches_the_window_as_an_event() {
+    let mut env = Env::new().await;
+    let mut c = env.session().await;
+    c.chat_ready(1).await;
+    env.engine_event(|e| matches!(e, EngineEvent::ChatsChanged {}))
+        .await;
+    c.close().await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mode_switch_setting_is_kept_and_defaults_on() {
+    let env = Env::new().await;
+    assert!(env.core.control_status().await.unwrap().allow_mode_switch);
+    let off = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: false,
+            allow_mode_switch: false,
+        })
+        .await
+        .unwrap();
+    assert!(!off.allow_mode_switch);
+    assert!(!env.core.snapshot().await.control.unwrap().allow_mode_switch);
+    let on = env
+        .core
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: false,
+            allow_mode_switch: true,
+        })
+        .await
+        .unwrap();
+    assert!(on.allow_mode_switch);
     env.stop().await;
 }

@@ -26,7 +26,10 @@ describe('page problems in content messages', () => {
   });
 
   it('passes named notes on; an unknown note, or more notes than there are, makes the message invalid', () => {
-    expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'ready', notes: ['web_search', 'web_search'] })).toBeNull();
+    expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'ready', notes: ['web_search', 'background', 'site_asks', 'web_search'] })).toBeNull();
+    expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'needs_user', notes: ['site_asks'] })).toMatchObject({ notes: ['site_asks'] });
+    // A note twice is told once.
+    expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'ready', notes: ['background', 'background'] })).toMatchObject({ notes: ['background'] });
     expect(parseContentMessage({ k: 'state', chatId: null, session: SESSION, state: 'ready', notes: ['web_search'] })).toMatchObject({
       state: 'ready',
       problems: [],

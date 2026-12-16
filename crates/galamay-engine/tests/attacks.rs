@@ -55,6 +55,38 @@ async fn wrong_origin_is_refused() {
     env.stop().await;
 }
 
+/// A Firefox extension's origin (`moz-extension://` and the install's UUID)
+/// pairs and gets sessions like a Chrome one; once paired with it, no other
+/// origin does, whichever browser it is from.
+#[tokio::test]
+async fn a_firefox_extension_pairs_and_is_then_the_only_origin() {
+    const FIREFOX: &str = "moz-extension://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90";
+    const OTHER_FIREFOX: &str = "moz-extension://0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    let env = Env::new().await;
+    let port = env.port();
+    let code = env.engine().start_pairing().unwrap().code;
+    let mut c = Client::connect(port, Some(FIREFOX)).await.unwrap();
+    let token = c.pair(port, &code).await.unwrap();
+    assert_eq!(
+        env.engine()
+            .status()
+            .await
+            .unwrap()
+            .paired_origin
+            .as_deref(),
+        Some(FIREFOX)
+    );
+    let mut s = Client::connect(port, Some(FIREFOX)).await.unwrap();
+    s.hello(port, &token).await.unwrap();
+    let host = format!("127.0.0.1:{port}");
+    for other in [ORIGIN, OTHER_ORIGIN, OTHER_FIREFOX] {
+        assert!(forbidden(
+            &raw_http(port, &upgrade_request("/link", &host, Some(other))).await
+        ));
+    }
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn missing_origin_is_refused() {
     let mut env = Env::new().await;
@@ -698,13 +730,298 @@ async fn guessing_the_pairing_code_fails_after_five_tries() {
     c.send(json!({"type": "pair", "nonce": "short"})).await;
     c.error("bad_message").await;
     assert_eq!(c.closed_with().await, Some(1008));
-    // A new code starts a new count of five.
+    // A new code starts a new count of five, once the lock the five
+    // failures made has ended.
+    assert!(env.engine().start_pairing().is_err());
+    env.advance(Duration::from_secs(61)).await;
     let code = env.engine().start_pairing().unwrap().code;
     let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
     c.pair(port, &code).await.unwrap();
     // The million-code proof is the unit test
     // pairing::tests::guessing_all_million_codes_cannot_pair.
     env.stop().await;
+}
+
+// ---- the lock after several wrong codes -----------------------------------------
+
+/// A code that is not `code`.
+fn wrong(code: &str) -> String {
+    let n: u32 = code.parse().unwrap();
+    format!("{:06}", (n + 1) % 1_000_000)
+}
+
+/// One failed pairing attempt from `origin`: the whole exchange with a wrong
+/// code, on its own connection. Returns the error code it ended with.
+async fn fail_from(port: u16, origin: &str, code: &str) -> String {
+    let mut c = Client::connect(port, Some(origin)).await.unwrap();
+    match c.pair(port, &wrong(code)).await {
+        Err(ExchangeEnd::Error(e)) => e,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What `pair` is answered while pairing is locked: `pairing_closed` and its
+/// cause, on a connection that stays open.
+async fn pair_answer(port: u16) -> Value {
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let id = c
+        .send(json!({"type": "pair", "nonce": b64(&nonce())}))
+        .await;
+    let a = c.answer_to(&id).await.unwrap();
+    assert!(c.quiet(QUIET).await.is_empty());
+    assert!(c.closed.is_none());
+    c.close().await;
+    a
+}
+
+async fn assert_locked(env: &Env) {
+    let st = env.engine().status().await.unwrap();
+    assert!(st.pairing_lock.is_some(), "not locked");
+    assert!(!st.pairing_open);
+    let a = pair_answer(env.port()).await;
+    assert_eq!(a["code"], "pairing_closed", "{a}");
+    assert_eq!(a["cause"], "locked", "{a}");
+    assert!(env.engine().start_pairing().is_err());
+}
+
+#[tokio::test]
+async fn brute_force_stops_after_five_wrong_codes_and_the_engine_answers_without_work() {
+    let env = Env::new().await;
+    let code = env.engine().start_pairing().unwrap().code;
+    let port = env.port();
+    for k in 1..=5 {
+        let e = fail_from(port, ORIGIN, &code).await;
+        assert_eq!(
+            e,
+            if k < 5 { "bad_code" } else { "pairing_closed" },
+            "try {k}"
+        );
+    }
+    assert_locked(&env).await;
+    let st = env.engine().status().await.unwrap();
+    assert_eq!(st.pairing_lock.unwrap().remaining_secs, 60);
+    // The right code is no good either: it is refused at `pair`, before any
+    // share is read, so nothing was computed and no attempt was counted.
+    assert_eq!(
+        Client::connect(port, Some(ORIGIN))
+            .await
+            .unwrap()
+            .pair(port, &code)
+            .await,
+        Err(ExchangeEnd::Error("pairing_closed".into()))
+    );
+    // More tries stay refused and the lock does not move.
+    for _ in 0..10 {
+        assert_eq!(pair_answer(port).await["cause"], "locked");
+    }
+    still_serves_after_unlock(env).await;
+}
+
+/// Ends a lock the way the user does and checks the extension still gets a
+/// session.
+async fn still_serves_after_unlock(mut env: Env) {
+    assert!(env.engine().unlock_pairing());
+    still_serves(&mut env).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn an_exchange_begun_before_the_lock_is_refused_at_its_share() {
+    let env = Env::new().await;
+    let code = env.engine().start_pairing().unwrap().code;
+    let port = env.port();
+    // Opens an exchange (`pair` counts nothing) and holds it.
+    let mut held = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let ne = nonce();
+    let id = held.send(json!({"type": "pair", "nonce": b64(&ne)})).await;
+    let ch = held.answer_to(&id).await.unwrap();
+    assert_eq!(ch["type"], "pair_challenge");
+    for _ in 0..5 {
+        fail_from(port, ORIGIN, &code).await;
+    }
+    let ng = raw32(&ch["nonce"]);
+    let party = Party::new(Role::Extension, &code, ORIGIN, port, &ne, &ng, &seed()).unwrap();
+    let id = held
+        .send(json!({"type": "pair_share", "share": b64(&party.share())}))
+        .await;
+    let a = held.answer_to(&id).await.unwrap();
+    assert_eq!(
+        (a["code"].as_str(), a["cause"].as_str()),
+        (Some("pairing_closed"), Some("locked"))
+    );
+    assert_eq!(held.closed_with().await, Some(1008));
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn wrong_codes_across_codes_and_origins_add_up() {
+    let env = Env::new().await;
+    let port = env.port();
+    // Two on one code from one origin, then the user starts again: the
+    // failures do not belong to the code.
+    let code = env.engine().start_pairing().unwrap().code;
+    fail_from(port, ORIGIN, &code).await;
+    fail_from(port, ORIGIN, &code).await;
+    let code = env.engine().start_pairing().unwrap().code;
+    // Two more from another origin, each on its own connection.
+    fail_from(port, OTHER_ORIGIN, &code).await;
+    fail_from(port, OTHER_ORIGIN, &code).await;
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_none());
+    // The fifth, from a third origin, locks.
+    let third = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    assert_eq!(fail_from(port, third, &code).await, "pairing_closed");
+    assert_locked(&env).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn failures_older_than_ten_minutes_do_not_add_up() {
+    let env = Env::new().await;
+    let port = env.port();
+    let code = env.engine().start_pairing().unwrap().code;
+    for _ in 0..4 {
+        fail_from(port, ORIGIN, &code).await;
+    }
+    env.advance(Duration::from_secs(10 * 60 + 1)).await;
+    // The code ran out meanwhile; a new one, and one more failure.
+    let code = env.engine().start_pairing().unwrap().code;
+    assert_eq!(fail_from(port, ORIGIN, &code).await, "bad_code");
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_none());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_restart_does_not_end_the_lock_or_empty_the_count() {
+    let mut env = Env::new().await;
+    let code = env.engine().start_pairing().unwrap().code;
+    // Three failures, then a restart: they still count.
+    for _ in 0..3 {
+        fail_from(env.port(), ORIGIN, &code).await;
+    }
+    env.restart().await;
+    let code = env.engine().start_pairing().unwrap().code;
+    fail_from(env.port(), ORIGIN, &code).await;
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_none());
+    assert_eq!(fail_from(env.port(), ORIGIN, &code).await, "pairing_closed");
+    assert_locked(&env).await;
+    // Restart while locked: still locked, on a new port, and the old code
+    // does not come back.
+    env.restart().await;
+    assert_locked(&env).await;
+    env.restart().await;
+    assert_locked(&env).await;
+    assert!(
+        env.data
+            .path()
+            .join(galamay_engine::PAIRING_LOCK_FILE)
+            .exists()
+    );
+    // Time ends it, restart or not.
+    env.advance(Duration::from_secs(61)).await;
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_none());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_damaged_lock_record_fails_closed() {
+    let mut env = Env::new().await;
+    env.engine.take().unwrap().stop().await;
+    std::fs::write(
+        env.data.path().join(galamay_engine::PAIRING_LOCK_FILE),
+        b"{ not json",
+    )
+    .unwrap();
+    env.restart().await;
+    assert!(
+        env.engine()
+            .start_warnings()
+            .iter()
+            .any(|w| w.contains("pairing lock"))
+    );
+    assert_locked(&env).await;
+    // The record is mended: the lock still runs after another restart, and
+    // ends in a minute.
+    env.restart().await;
+    assert_locked(&env).await;
+    env.advance(Duration::from_secs(61)).await;
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_none());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_lock_grows_and_a_pairing_after_it_works_and_clears_it() {
+    let mut env = Env::new().await;
+    let port = env.port();
+    // The second lock is five minutes.
+    for want in [60u64, 300] {
+        let code = env.engine().start_pairing().unwrap().code;
+        for _ in 0..5 {
+            fail_from(port, ORIGIN, &code).await;
+        }
+        let left = env.engine().status().await.unwrap().pairing_lock.unwrap();
+        assert_eq!(left.remaining_secs, want);
+        env.advance(Duration::from_secs(want + 1)).await;
+        assert!(env.engine().status().await.unwrap().pairing_lock.is_none());
+    }
+    // After the lock ended the user starts a code, and the real extension
+    // pairs with it.
+    let token = env.pair().await;
+    assert_ne!(token, [0u8; 32]);
+    assert!(
+        !env.data
+            .path()
+            .join(galamay_engine::PAIRING_LOCK_FILE)
+            .exists()
+    );
+    // Paired: the steps start again from the first.
+    let code = env.engine().start_pairing().unwrap().code;
+    for _ in 0..5 {
+        fail_from(port, ORIGIN, &code).await;
+    }
+    assert_eq!(
+        env.engine()
+            .status()
+            .await
+            .unwrap()
+            .pairing_lock
+            .unwrap()
+            .remaining_secs,
+        60
+    );
+    still_serves_after_unlock(env).await;
+}
+
+#[tokio::test]
+async fn nothing_on_the_link_ends_the_lock() {
+    let mut env = Env::new().await;
+    let token = env.pair().await;
+    let port = env.port();
+    let code = env.engine().start_pairing().unwrap().code;
+    for _ in 0..5 {
+        fail_from(port, ORIGIN, &code).await;
+    }
+    assert_locked(&env).await;
+    // The paired extension's session works, and says what it likes: no
+    // message ends the lock, a made-up one is refused.
+    let mut c = env.session().await;
+    c.sync().await;
+    let id = c.send(json!({"type": "unlock_pairing"})).await;
+    let a = c.answer_to(&id).await.unwrap();
+    assert_eq!(a["type"], "error");
+    c.close().await;
+    // Pairing from a connection that proves the old key is just a session.
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    c.hello(port, &token).await.unwrap();
+    c.close().await;
+    assert_locked(&env).await;
+    // A wrong origin cannot even connect.
+    assert!(
+        Client::connect(port, Some("https://evil.example"))
+            .await
+            .is_err()
+    );
+    assert_locked(&env).await;
+    still_serves_after_unlock(env).await;
 }
 
 #[tokio::test]
@@ -1715,8 +2032,8 @@ async fn every_wire_fixture_passes_the_server_decode_path() {
         }
         assert!(c.closed.is_none(), "{t} closed the connection");
     }
-    assert_eq!(seen, 26);
-    assert_eq!(engine_side, 33);
+    assert_eq!(seen, 32);
+    assert_eq!(engine_side, 39);
     still_serves(&mut env).await;
     env.stop().await;
 }

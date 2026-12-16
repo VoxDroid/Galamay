@@ -93,6 +93,27 @@ describe('Announcer: the app has the current title of the chat whenever the tab 
     return { a, sent, use, tab, titles };
   }
 
+  it('says only when a site has no way to attach files, so a site that has one sends nothing new', () => {
+    const sent: Outgoing[] = [];
+    const mk = (can: boolean | undefined): Announcer =>
+      new Announcer({
+        generation: () => 1,
+        send: (m) => {
+          sent.push(m);
+          return 'id';
+        },
+        active: () => false,
+        providerName: () => 'Some Site',
+        ...(can === undefined ? {} : { canAttach: () => can }),
+      });
+    const tab: AnnouncedTab = { tab: 7, provider: 'some', state: 'ready', chat: 'c-1' };
+    mk(true).announce(tab);
+    mk(undefined).announce({ ...tab, tab: 8 });
+    mk(false).announce({ ...tab, tab: 9 });
+    const flags = sent.map((m) => (m.type === 'chat_ready' ? ('can_attach' in m ? m.can_attach : 'absent') : 'other'));
+    expect(flags).toEqual(['absent', 'absent', false]);
+  });
+
   it('the lost case: the title is read before the chat is in use; when it becomes in use the app is told', () => {
     const { a, use, tab, titles } = setup();
     a.announce(tab);
@@ -225,6 +246,25 @@ describe('Announcer: the app has the current title of the chat whenever the tab 
       ['chat_ready', 'sess-1', '(none)'],
       ['chat_title', 'sess-1', 'Later'],
     ]);
+  });
+
+  it('a page reloaded with the chat and state the app has adds nothing; a restarted worker, a new session and a closed tab each tell the chat again', () => {
+    const { a, sent, use, tab } = setup();
+    use.active = true;
+    a.announce(tab);
+    // The page reloads and says hello again: same chat, same state, same session.
+    a.announce({ ...tab });
+    a.announce({ ...tab });
+    expect(sent.filter((m) => m.type === 'chat_ready')).toHaveLength(1);
+    // The service worker restarted: a fresh announcer knows nothing of what was told before, so the chat is told at its first hello.
+    const fresh = setup();
+    fresh.use.active = true;
+    fresh.a.announce(fresh.tab);
+    expect(fresh.sent.filter((m) => m.type === 'chat_ready')).toHaveLength(1);
+    // The page said hello with a state that differs from the one told: the app learns the new state.
+    a.announce({ ...tab, state: 'busy' });
+    const states = sent.flatMap((m) => (m.type === 'chat_ready' ? [m.state] : []));
+    expect(states).toEqual(['ready', 'busy']);
   });
 
   it('a closed tab is announced again from the start', () => {

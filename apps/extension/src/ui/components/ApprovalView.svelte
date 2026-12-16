@@ -14,9 +14,11 @@
   import {
     OP_WORDS,
     RISK_WORDS,
+    APP_ONLY_WORDS,
     SENT_LOOK,
     allowAllLabel,
     allowLabel,
+    appOnly,
     canRememberForTask,
     changesAfter,
     denyCascadeText,
@@ -70,6 +72,8 @@
 
   const openCalls = $derived(approval.calls.filter((c) => approval.sent[c.call_id] === undefined));
   const holdAll = $derived(needsHold(openCalls));
+  // One call that only the app can allow takes Allow all away; Deny all stays.
+  const anyAppOnly = $derived(openCalls.some((c) => appOnly(c)));
   const missing = $derived(partsMissing(approval));
   // While parts are missing, the batch buttons answer only what is shown, and say so.
   const allLabel = $derived(missing > 0 ? `Allow the ${plural(openCalls.length, 'change', 'changes')} shown so far` : allowAllLabel(openCalls.length));
@@ -201,7 +205,9 @@
             <p class="sent sm" data-sent={sent} data-testid="call-sent" role="status">{sentText(sent)}</p>
           {:else}
             <div class="buttons">
-              {#if hold}
+              {#if appOnly(call)}
+                <p class="sm strong" data-testid="app-only-note">{APP_ONLY_WORDS}</p>
+              {:else if hold}
                 <HoldButton
                   label={allowLabel(call)}
                   glyph={call.risk === 'delete' ? 'delete' : 'write'}
@@ -241,7 +247,9 @@
 
   {#if openCalls.length > 1}
     <div class="batch">
-      {#if holdAll}
+      {#if anyAppOnly}
+        <p class="sm strong" data-testid="app-only-batch">{APP_ONLY_WORDS}</p>
+      {:else if holdAll}
         <HoldButton label={allLabel} glyph="approve" disabled={!canAnswer || !allArmed} testid="allow-all" onconfirm={() => decide(openCalls, true, chosen)} />
       {:else}
         <button type="button" class="btn btn-accent" disabled={!canAnswer || !allArmed} data-testid="allow-all" onclick={() => decide(openCalls, true, chosen)}

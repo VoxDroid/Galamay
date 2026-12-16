@@ -2,13 +2,14 @@
 
 ## Supported versions
 
-Galamay has not been released. There are no published builds, so security
-fixes go into the `main` branch only.
+Security fixes go into the newest release and the `main` branch. Installed
+copies offer the newest release by themselves.
 
 | Version              | Supported |
 | -------------------- | --------- |
+| The newest release   | Yes       |
 | `main`               | Yes       |
-| Any other branch     | No        |
+| Older releases       | No        |
 
 ## Reporting a vulnerability
 
@@ -20,9 +21,18 @@ Please report vulnerabilities privately, never in a public issue.
 - If that option is not offered to you, open an issue that asks for a private
   channel and leave every detail of the problem out of it.
 
-Include the commit you built from, your operating system and browser, the
+Include the version or the commit you built from, your operating system and browser, the
 steps to reproduce, and what an attacker could achieve. You will get an answer
 within a week, and credit in the changelog if you want it.
+
+## Updates
+
+The app installs an update only when you start it, and only when the
+installer is signed with the project's update key for the version that was
+offered ([docs/releasing.md](docs/releasing.md#how-an-update-is-trusted)).
+A portable copy never installs one: it opens the download page.
+The window cannot reach the updater; it can only ask the app to look, or to
+install the version it showed.
 
 ## What Galamay does to stay safe
 
@@ -43,7 +53,8 @@ the short version.
   changed since, it does not run.
 - **Commands only where you allow them.** The AI can run programs only in
   folders you turned commands on for, and only after you approve each
-  command (Bypass mode aside); a command can never be allowed for the rest
+  command (Bypass mode aside, and Auto mode where a rule you made allows
+  it); a command can never be allowed for the rest
   of a task. The approval shows the program Galamay found, every argument
   and the exact command line. Commands run without a shell, with no input,
   in a Windows job object so stopping one stops everything it started, and

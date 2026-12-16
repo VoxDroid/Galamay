@@ -22,6 +22,16 @@ pub(crate) const SUBTREE_LIMIT: usize = 100_000;
 /// A call with every path resolved to its real location, ready to run.
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
+    /// `sqlite.query` or `sqlite.schema` on a database file.
+    Sqlite(crate::extras::SqliteAction),
+    /// An extra tool the engine runs (`sys.info`, the clipboard, the
+    /// screen): `arguments` is what it needs, `note` what the journal keeps
+    /// of it.
+    Extra {
+        tool: String,
+        arguments: Value,
+        note: String,
+    },
     /// A call of a connected server's tool, for the engine to make.
     External {
         server: String,
@@ -32,6 +42,10 @@ pub(crate) enum Action {
     ToolsList {
         server: String,
         offset: u64,
+    },
+    /// `galamay.help`: answered from the help pages of the protocol crate.
+    Help {
+        topic: Option<String>,
     },
     /// A command for the engine to start (section 6, "Commands").
     Run {
@@ -101,6 +115,10 @@ pub(crate) enum Action {
         path: PathBuf,
         sha512: bool,
     },
+    /// `fs.attach`: a file for the engine to attach to the next message.
+    Attach {
+        path: PathBuf,
+    },
     Search {
         path: PathBuf,
         text: String,
@@ -152,6 +170,56 @@ pub(crate) enum Action {
     Delete {
         path: PathBuf,
     },
+    /// `notebook.read`.
+    NotebookRead {
+        path: PathBuf,
+        offset: u64,
+        cell: Option<u64>,
+    },
+    /// Changes to several files that happen together or not at all
+    /// (`fs.patch`, `notebook.edit`); `intro` starts the result.
+    Changes {
+        intro: String,
+        ops: Vec<FileOp>,
+    },
+}
+
+/// One file of [`Action::Changes`], with its new content ready.
+#[derive(Debug, Clone)]
+pub(crate) enum FileOp {
+    /// An existing file gets new content.
+    Modify {
+        path: PathBuf,
+        content: String,
+        stat: String,
+    },
+    /// A new file.
+    Create {
+        path: PathBuf,
+        content: String,
+        stat: String,
+    },
+    /// A file goes to Galamay's trash.
+    Remove { path: PathBuf, stat: String },
+}
+
+impl FileOp {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            FileOp::Modify { path, .. }
+            | FileOp::Create { path, .. }
+            | FileOp::Remove { path, .. } => path,
+        }
+    }
+
+    /// What the call did to this file, in words.
+    pub(crate) fn stat(&self) -> &str {
+        match self {
+            FileOp::Modify { stat, .. }
+            | FileOp::Create { stat, .. }
+            | FileOp::Remove { stat, .. } => stat,
+        }
+    }
 }
 
 /// A git tool with its repository: `top` is the repository's top folder,
@@ -192,9 +260,25 @@ struct Checked {
     parsed: Parsed,
     res: Resolved,
     scope_root: PathBuf,
+    /// Inside a skill folder (not a granted folder): readable, never
+    /// writable, and it has no notes.
+    skill: bool,
 }
 
-fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -> PlanResult {
+/// A skill folder is not a granted folder: it keeps no notes.
+fn no_skill_notes(c: &Checked) -> Result<(), String> {
+    if c.skill {
+        return Err("A skill folder keeps no notes.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn blocked(
+    req: &Request,
+    kind: Option<Kind>,
+    summary: String,
+    reason: String,
+) -> PlanResult {
     PlanResult {
         planned: Planned {
             call_id: req.id.clone(),
@@ -209,10 +293,12 @@ fn blocked(req: &Request, kind: Option<Kind>, summary: String, reason: String) -
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            auto_allow: false,
             auto_run: None,
             content: None,
             command: None,
             external: None,
+            run: None,
         },
         action: None,
     }
@@ -252,7 +338,7 @@ fn refuse_hidden_new_names(c: &Checked) -> Result<(), String> {
     Ok(())
 }
 
-fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect {
+pub(crate) fn effect(op: &str, from: Option<&Path>, to: Option<&Path>) -> Effect {
     Effect {
         op: op.to_string(),
         from: from.map(display),
@@ -275,6 +361,7 @@ fn kind_of(call: &ToolCall) -> Kind {
         | ToolCall::ReadHex { .. }
         | ToolCall::Count { .. }
         | ToolCall::Hash { .. }
+        | ToolCall::Attach { .. }
         | ToolCall::Diff { .. }
         | ToolCall::Git(
             tools::GitCall::Status { .. }
@@ -282,11 +369,16 @@ fn kind_of(call: &ToolCall) -> Kind {
             | tools::GitCall::Log { .. },
         )
         | ToolCall::Proc(_)
-        | ToolCall::ToolsList { .. } => Kind::Read,
+        | ToolCall::NotebookRead { .. }
+        | ToolCall::Watch(_)
+        | ToolCall::ToolsList { .. }
+        | ToolCall::Help { .. } => Kind::Read,
         ToolCall::Run(_) => Kind::Run,
         ToolCall::Delete { .. } => Kind::Delete,
         ToolCall::Edit { .. }
         | ToolCall::EditMany { .. }
+        | ToolCall::Patch { .. }
+        | ToolCall::NotebookEdit { .. }
         | ToolCall::Replace { .. }
         | ToolCall::Restore { .. } => Kind::Overwrite,
         ToolCall::Write {
@@ -297,7 +389,7 @@ fn kind_of(call: &ToolCall) -> Kind {
 }
 
 /// A short, safe description of a call whose arguments could not be used.
-fn rough_summary(req: &Request) -> String {
+pub(crate) fn rough_summary(req: &Request) -> String {
     let path = match &req.args {
         Value::Object(m) => m
             .get("path")
@@ -371,8 +463,43 @@ fn holds_masked_text(call: &ToolCall) -> bool {
             .iter()
             .any(|(_, edits)| edits.iter().any(|(o, n)| masked(o) || masked(n))),
         ToolCall::Replace { old, new, .. } => masked(old) || masked(new),
+        ToolCall::Patch { files, .. } => files.iter().any(|f| {
+            f.hunks
+                .iter()
+                .any(|h| h.lines.iter().any(|l| masked(&l.text)))
+        }),
+        ToolCall::NotebookEdit { edits, .. } => edits.iter().any(|e| match e {
+            crate::notebook::CellEdit::Replace { source, .. }
+            | crate::notebook::CellEdit::Insert { source, .. } => masked(source),
+            _ => false,
+        }),
         _ => false,
     }
+}
+
+/// The path of one file of a patch as `check_path` takes it: an absolute
+/// path as it is, a relative one below `root`. A path that goes up with `..`
+/// is refused here, before any other check.
+fn patch_input_path(root: Option<&str>, name: &str) -> Result<String, String> {
+    if name.split(['/', '\\']).any(|c| c == "..") {
+        return Err(format!(
+            "The patch names {}, which goes up with `..`. A patch may name files inside the folders you granted only.",
+            paths::q(name)
+        ));
+    }
+    let bytes = name.as_bytes();
+    let absolute = name.starts_with(['/', '\\', '~'])
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+    if absolute {
+        return Ok(name.to_string());
+    }
+    let Some(root) = root else {
+        return Err(format!(
+            "The patch names the relative path {}. Give root: the folder it starts from.",
+            paths::q(name)
+        ));
+    };
+    Ok(format!("{}/{}", root.trim_end_matches(['/', '\\']), name))
 }
 
 /// The whole text of an existing file for `fs.edit` and `fs.write` with
@@ -421,6 +548,12 @@ impl Inner {
         {
             return self.plan_external(req, state);
         }
+        if crate::web::is_web_tool(&req.tool) {
+            return self.plan_web(req);
+        }
+        if galamay_protocol::extras::is_extra_tool(&req.tool) {
+            return self.plan_extra(req, tainted);
+        }
         let call = match tools::parse_call(&req.tool, &req.args) {
             Ok(c) => c,
             Err(e) => {
@@ -455,6 +588,23 @@ impl Inner {
     /// that tool, and it can never be allowed for the task.
     fn plan_external(&self, req: &Request, _state: &TaskState) -> PlanResult {
         let rough = rough_summary(req);
+        // A blocked server comes first: whatever else was set for its tools
+        // (even a tool the user allowed), no call of them goes ahead.
+        if let Some(server) = self
+            .blocked_servers
+            .iter()
+            .find(|s| req.tool.starts_with(&format!("mcp.{s}.")))
+        {
+            return blocked(
+                req,
+                Some(Kind::External),
+                rough,
+                format!(
+                    "The user blocked the server {} in Galamay's settings, so none of its tools can be called.",
+                    crate::text::quote(server, 32)
+                ),
+            );
+        }
         let Some(t) = self.external.iter().find(|t| t.name == req.tool) else {
             let names: Vec<&str> = self.external.iter().map(|t| t.name.as_str()).collect();
             let mut reason = tools::unknown_tool_reason(&req.tool, &names);
@@ -508,6 +658,14 @@ impl Inner {
                     crate::text::quote(&t.name, 64)
                 ),
             )
+        } else if t.server_allow {
+            (
+                Verdict::NeedsApproval,
+                format!(
+                    "You set the server {} to Allow in Galamay's settings, so Auto mode runs its tools without asking; every other mode asks. It can act outside the granted folders, and Galamay cannot undo what it does.",
+                    crate::text::quote(&t.server, 32)
+                ),
+            )
         } else {
             (
                 Verdict::NeedsApproval,
@@ -540,6 +698,7 @@ impl Inner {
                 tainted: true,
                 moves_folder: false,
                 always_asks: false,
+                auto_allow: t.server_allow && !t.allow,
                 auto_run: None,
                 content: None,
                 command: None,
@@ -551,6 +710,7 @@ impl Inner {
                     read_only: t.read_only,
                     destructive: t.destructive,
                 }),
+                run: None,
             },
             action: Some(Action::External {
                 server: t.server.clone(),
@@ -569,6 +729,7 @@ impl Inner {
     ) -> Result<PlanResult, (String, String)> {
         let rough = || rough_summary(req);
         let mut command = None;
+        let mut run_facts = None;
         let (kind, action, summary, effects): (Kind, Action, String, Vec<Effect>) = match call {
             ToolCall::Run(a) => {
                 let c = self.check_path(&a.cwd, true).map_err(|e| (rough(), e))?;
@@ -608,6 +769,7 @@ impl Inner {
                 } else {
                     format!("Run {name} {shown_args}{how} in {}", display(&cwd))
                 };
+                run_facts = Some(self.run_facts(a, &program, &preview));
                 command = Some(preview);
                 let eff = vec![effect("run", Some(&cwd), None)];
                 (
@@ -622,22 +784,62 @@ impl Inner {
                     eff,
                 )
             }
+            ToolCall::Proc(crate::tools::ProcCall::Restart { id }) => {
+                // The engine runs a restart as a `proc.run` of what the
+                // process ran; a restart that reaches the node as it is
+                // has no process to restart.
+                return Err((
+                    format!("Restart process {id}"),
+                    format!(
+                        "{id} cannot be restarted: only a process of this chat that runs in the background can."
+                    ),
+                ));
+            }
             ToolCall::Proc(p) => {
                 let summary = match p {
                     crate::tools::ProcCall::Read { id, .. } => {
                         format!("Read the output of process {id}")
                     }
                     crate::tools::ProcCall::Stop { id } => format!("Stop process {id}"),
+                    crate::tools::ProcCall::Restart { id } => format!("Restart process {id}"),
                     crate::tools::ProcCall::List => "List your processes".to_string(),
+                    crate::tools::ProcCall::Ports { stop: None } => {
+                        "List the TCP ports your processes listen on".to_string()
+                    }
+                    crate::tools::ProcCall::Ports { stop: Some(n) } => {
+                        format!("Stop the process of yours that listens on TCP port {n}")
+                    }
                     crate::tools::ProcCall::TodoWrite { items } => format!(
                         "Update the task list: {} {}",
                         items.len(),
                         if items.len() == 1 { "item" } else { "items" }
                     ),
                     crate::tools::ProcCall::TodoRead => "Read the task list".to_string(),
+                    crate::tools::ProcCall::ProjectInstructions { .. } => {
+                        "Read the user's instruction files".to_string()
+                    }
+                    crate::tools::ProcCall::SkillsList => "List the skills".to_string(),
+                    crate::tools::ProcCall::SkillsRead { name } => {
+                        format!("Read the skill {}", crate::text::quote(name, 64))
+                    }
+                    crate::tools::ProcCall::PlanEnter => "Turn on plan mode".to_string(),
+                    crate::tools::ProcCall::PlanSubmit { .. } => {
+                        "Send a plan for the user to approve".to_string()
+                    }
                 };
                 (Kind::Read, Action::Proc, summary, Vec::new())
             }
+            ToolCall::Help { topic } => (
+                Kind::Read,
+                Action::Help {
+                    topic: topic.clone(),
+                },
+                match topic {
+                    Some(t) => format!("Read the help for {}", crate::text::quote(t, 64)),
+                    None => "Read the list of help topics".to_string(),
+                },
+                Vec::new(),
+            ),
             ToolCall::ToolsList { server, offset } => {
                 if !self.external.iter().any(|t| &t.server == server) {
                     let mut names: Vec<&str> =
@@ -901,6 +1103,7 @@ impl Inner {
             }
             ToolCall::NotesRead { path } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                no_skill_notes(&c).map_err(|e| (rough(), e))?;
                 let scope = c.scope_root;
                 let file = self.notes_file(&scope);
                 let summary = format!("Read the notes kept for {}", display(&scope));
@@ -913,6 +1116,7 @@ impl Inner {
                 append,
             } => {
                 let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                no_skill_notes(&c).map_err(|e| (rough(), e))?;
                 let scope = c.scope_root;
                 let file = self.notes_file(&scope);
                 let exists = fs::symlink_metadata(&file).is_ok();
@@ -1042,6 +1246,13 @@ impl Inner {
                     summary,
                     eff,
                 )
+            }
+            ToolCall::Attach { path } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Attach {} to the chat", display(&p));
+                let eff = vec![effect("read", Some(&p), None)];
+                (Kind::Read, Action::Attach { path: p }, summary, eff)
             }
             ToolCall::Diff {
                 path,
@@ -1272,6 +1483,262 @@ impl Inner {
                     summary,
                     eff,
                 )
+            }
+            ToolCall::Patch { root, files } => {
+                let shown_files = files
+                    .iter()
+                    .map(|f| crate::text::quote(&f.path, 80))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let rough_p = format!(
+                    "Apply a patch to {} {}: {shown_files}",
+                    files.len(),
+                    if files.len() == 1 { "file" } else { "files" }
+                );
+                if files.len() > tools::REWRITE_FILES_MAX {
+                    return Err((
+                        rough_p,
+                        format!(
+                            "This patch changes {} files. fs.patch changes at most {} files in one call: split it.",
+                            files.len(),
+                            tools::REWRITE_FILES_MAX
+                        ),
+                    ));
+                }
+                let mut ops: Vec<FileOp> = Vec::new();
+                for fp in files {
+                    let input = patch_input_path(root.as_deref(), &fp.path)
+                        .map_err(|e| (rough_p.clone(), e))?;
+                    let c = self
+                        .check_path(&input, true)
+                        .map_err(|e| (rough_p.clone(), e))?;
+                    refuse_link(&c, "patch").map_err(|e| (rough_p.clone(), e))?;
+                    let created_missing = c.res.missing;
+                    let existed = c.res.exists();
+                    let p = c.res.path.clone();
+                    if ops.iter().any(|o| o.path() == p.as_path()) {
+                        return Err((
+                            rough_p,
+                            format!(
+                                "{} is in the patch twice; put all its hunks under one header.",
+                                display(&p)
+                            ),
+                        ));
+                    }
+                    let name = display(&p);
+                    let fail = |e: String| (rough_p.clone(), e);
+                    let counts = |a: &crate::patch::Applied| {
+                        format!(
+                            "{} {} applied, {} added, {} removed",
+                            a.hunks,
+                            if a.hunks == 1 { "hunk" } else { "hunks" },
+                            a.added,
+                            a.removed
+                        )
+                    };
+                    match fp.change {
+                        crate::patch::Change::Modify => {
+                            let old = read_text(&p).map_err(fail)?;
+                            self.stale(&state.task, &p, Some(&old)).map_err(fail)?;
+                            let a = crate::patch::apply(&old, fp, &name).map_err(fail)?;
+                            if a.text == old {
+                                return Err(fail(format!("The patch changes nothing in {name}.")));
+                            }
+                            if a.text.len() > tools::WRITE_MAX {
+                                return Err(fail(format!(
+                                    "{name} would grow past {} bytes, the most Galamay writes.",
+                                    thousands(tools::WRITE_MAX as u64)
+                                )));
+                            }
+                            ops.push(FileOp::Modify {
+                                stat: counts(&a),
+                                content: a.text,
+                                path: p,
+                            });
+                        }
+                        crate::patch::Change::Create => {
+                            refuse_hidden_new_names(&c).map_err(fail)?;
+                            if existed {
+                                return Err(fail(format!(
+                                    "{name} already exists, but the patch creates it. Galamay never replaces a file silently: make the patch change it instead."
+                                )));
+                            }
+                            if created_missing > 1 {
+                                return Err(fail(format!(
+                                    "The folder for {name} does not exist. Create it with fs.mkdir in an earlier message, then send the patch."
+                                )));
+                            }
+                            let a = crate::patch::apply("", fp, &name).map_err(fail)?;
+                            if a.text.len() > tools::WRITE_MAX {
+                                return Err(fail(format!(
+                                    "{name} would be larger than {} bytes, the most Galamay writes.",
+                                    thousands(tools::WRITE_MAX as u64)
+                                )));
+                            }
+                            ops.push(FileOp::Create {
+                                stat: format!("created, {} lines added", a.added),
+                                content: a.text,
+                                path: p,
+                            });
+                        }
+                        crate::patch::Change::Delete => {
+                            let old = read_text(&p).map_err(fail)?;
+                            self.stale(&state.task, &p, Some(&old)).map_err(fail)?;
+                            let a = crate::patch::apply(&old, fp, &name).map_err(fail)?;
+                            if !a.text.is_empty() {
+                                return Err(fail(format!(
+                                    "The patch deletes {name} but does not remove all its lines, so Galamay does not delete it."
+                                )));
+                            }
+                            ops.push(FileOp::Remove {
+                                stat: format!(
+                                    "deleted, {} lines removed (moved to Galamay's trash)",
+                                    a.removed
+                                ),
+                                path: p,
+                            });
+                        }
+                    }
+                }
+                let rank = |o: &FileOp| match o {
+                    FileOp::Modify { .. } => 0,
+                    FileOp::Create { .. } => 1,
+                    FileOp::Remove { .. } => 2,
+                };
+                ops.sort_by_key(rank);
+                let kind = if ops.iter().any(|o| matches!(o, FileOp::Remove { .. })) {
+                    Kind::Delete
+                } else {
+                    Kind::Overwrite
+                };
+                let eff = ops
+                    .iter()
+                    .map(|o| match o {
+                        FileOp::Modify { path, .. } => effect("overwrite", None, Some(path)),
+                        FileOp::Create { path, .. } => effect("write", None, Some(path)),
+                        FileOp::Remove { path, .. } => effect("delete", Some(path), None),
+                    })
+                    .collect();
+                let list = ops
+                    .iter()
+                    .map(|o| display(o.path()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let summary = format!(
+                    "Apply a patch to {} {}: {list}",
+                    ops.len(),
+                    if ops.len() == 1 { "file" } else { "files" }
+                );
+                let intro = format!(
+                    "Applied the patch to {} {}.",
+                    ops.len(),
+                    if ops.len() == 1 { "file" } else { "files" }
+                );
+                (kind, Action::Changes { intro, ops }, summary, eff)
+            }
+            ToolCall::NotebookRead { path, offset, cell } => {
+                let c = self.check_path(path, false).map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!("Read the notebook {}", display(&p));
+                let eff = vec![effect("read", Some(&p), None)];
+                (
+                    Kind::Read,
+                    Action::NotebookRead {
+                        path: p,
+                        offset: *offset,
+                        cell: *cell,
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::NotebookEdit { path, edits } => {
+                let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
+                refuse_link(&c, "edit").map_err(|e| (rough(), e))?;
+                let p = c.res.path;
+                let summary = format!(
+                    "Edit the notebook {}: {} {}",
+                    display(&p),
+                    edits.len(),
+                    if edits.len() == 1 {
+                        "change"
+                    } else {
+                        "changes"
+                    }
+                );
+                let old = read_text(&p).map_err(|e| (summary.clone(), e))?;
+                self.stale(&state.task, &p, Some(&old))
+                    .map_err(|e| (summary.clone(), e))?;
+                let done = crate::notebook::edit(&old, edits).map_err(|e| (summary.clone(), e))?;
+                if done.text == old {
+                    return Err((summary, "These edits change nothing.".into()));
+                }
+                if done.text.len() > tools::WRITE_MAX {
+                    return Err((
+                        summary,
+                        format!(
+                            "{} would grow past {} bytes, the most Galamay writes.",
+                            display(&p),
+                            thousands(tools::WRITE_MAX as u64)
+                        ),
+                    ));
+                }
+                let stat = format!(
+                    "{} {} made; the notebook had {} cells and has {} now",
+                    edits.len(),
+                    if edits.len() == 1 { "edit" } else { "edits" },
+                    done.cells_before,
+                    done.cells_after
+                );
+                let eff = vec![effect("overwrite", None, Some(&p))];
+                (
+                    Kind::Overwrite,
+                    Action::Changes {
+                        intro: "Edited the notebook. Nothing was run.".into(),
+                        ops: vec![FileOp::Modify {
+                            path: p,
+                            content: done.text,
+                            stat,
+                        }],
+                    },
+                    summary,
+                    eff,
+                )
+            }
+            ToolCall::Watch(w) => {
+                use crate::tools::WatchCall;
+                match w {
+                    WatchCall::Start { path, recursive } => {
+                        let p = self.watch_root(path).map_err(|e| (rough(), e))?;
+                        let summary = format!(
+                            "Watch {}{} for changes",
+                            display(&p),
+                            if *recursive {
+                                " and everything below it"
+                            } else {
+                                ""
+                            }
+                        );
+                        (
+                            Kind::Read,
+                            Action::Proc,
+                            summary,
+                            vec![effect("read", Some(&p), None)],
+                        )
+                    }
+                    WatchCall::Read { id } => (
+                        Kind::Read,
+                        Action::Proc,
+                        format!("Read the changes seen by watch {id}"),
+                        Vec::new(),
+                    ),
+                    WatchCall::Stop { id } => (
+                        Kind::Read,
+                        Action::Proc,
+                        format!("Stop watch {id}"),
+                        Vec::new(),
+                    ),
+                }
             }
             ToolCall::Mkdir { path } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
@@ -1540,6 +2007,13 @@ impl Inner {
             verdict = Verdict::NeedsApproval;
             reason = "Notes go into every later chat about this folder, so a change to them needs your approval every time, in every approval mode but Bypass.".into();
         }
+        if req.tool == "fs.patch" && verdict == Verdict::NeedsApproval {
+            reason = if kind == Kind::Delete {
+                "This patch deletes a file, so it needs your approval every time. Changed files are saved first, deleted ones go to Galamay's trash, and one undo puts everything back.".into()
+            } else {
+                "A patch changes your files, so it needs your approval every time. The old content is saved first, and one undo puts everything back.".into()
+            };
+        }
         if req.tool == "git.commit" {
             verdict = Verdict::NeedsApproval;
             reason = "A commit needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
@@ -1576,6 +2050,32 @@ impl Inner {
                     Err(_) => crate::content::summary(),
                 })
             }
+            (Action::Changes { ops, .. }, Verdict::NeedsApproval) => {
+                let olds: Result<Vec<String>, String> = ops
+                    .iter()
+                    .map(|o| match o {
+                        FileOp::Create { .. } => Ok(String::new()),
+                        _ => read_text(o.path()),
+                    })
+                    .collect();
+                Some(match olds {
+                    Ok(olds) => {
+                        let sides: Vec<(String, &str, &str)> = ops
+                            .iter()
+                            .zip(&olds)
+                            .map(|(o, old)| match o {
+                                FileOp::Modify { path, content, .. }
+                                | FileOp::Create { path, content, .. } => {
+                                    (display(path), old.as_str(), content.as_str())
+                                }
+                                FileOp::Remove { path, .. } => (display(path), old.as_str(), ""),
+                            })
+                            .collect();
+                        crate::content::diff_files(&sides)
+                    }
+                    Err(_) => crate::content::summary(),
+                })
+            }
             _ => None,
         };
         let mut summary = summary;
@@ -1584,6 +2084,18 @@ impl Inner {
             .is_some_and(|c| c.kind == galamay_protocol::wire::ContentKind::Summary)
         {
             summary.push_str(". The change is too large, or the file is not text, so it is not shown line by line");
+        }
+        // A command's approval starts with how risky the command is.
+        if let Some(c) = &command {
+            if let Some(class) = c.class {
+                let why = c.class_why.as_deref().unwrap_or_default();
+                reason = format!("{}: {why}. {reason}", class.label());
+                if class == galamay_protocol::wire::CommandClass::Dangerous {
+                    reason.push_str(
+                        " A dangerous command asks in every approval mode except Bypass.",
+                    );
+                }
+            }
         }
         if let (Some(name), true, Verdict::NeedsApproval) = (&auto_run, tainted, verdict) {
             reason = format!(
@@ -1605,13 +2117,34 @@ impl Inner {
                 tainted,
                 moves_folder,
                 always_asks: req.tool == "git.commit" || req.tool == "notes.write",
+                auto_allow: false,
                 auto_run,
                 content,
                 command,
                 external: None,
+                run: run_facts,
             },
             action: Some(action),
         })
+    }
+
+    /// The real path of a file or folder a watch may look at: the rules of a
+    /// read, and not a link.
+    pub(crate) fn watch_root(&self, input: &str) -> Result<PathBuf, String> {
+        let c = self.check_path(input, false)?;
+        refuse_link(&c, "watch")?;
+        if !c.res.exists() {
+            return Err(format!(
+                "{} does not exist, so there is nothing to watch.",
+                display(&c.res.path)
+            ));
+        }
+        Ok(c.res.path)
+    }
+
+    /// The real location of a path to read (section 7 items 1 to 5).
+    pub(crate) fn check_read_path(&self, input: &str) -> Result<PathBuf, String> {
+        self.check_path(input, false).map(|c| c.res.path)
     }
 
     /// Section 7 items 1 to 5 for one path argument.
@@ -1629,6 +2162,19 @@ impl Inner {
             return Err(format!(
                 "{shown} is protected: {why}. Galamay never touches it, even inside a granted folder."
             ));
+        }
+        // A skill folder the user installed (and left on) can be read, never
+        // written: only what is under it as the system resolved it, so a
+        // link inside it that leads out is judged where it leads.
+        if !need_write {
+            if let Some(root) = self.skill_roots.iter().find(|r| is_within(&res.path, r)) {
+                return Ok(Checked {
+                    parsed,
+                    res,
+                    scope_root: root.clone(),
+                    skill: true,
+                });
+            }
         }
         if is_within(&res.path, &self.data_dir) || self.inside_data_dir(&res.path)? {
             return Err(format!(
@@ -1659,7 +2205,21 @@ impl Inner {
             parsed,
             res,
             scope_root,
+            skill: false,
         })
+    }
+
+    /// A path the AI may read inside a granted folder: where it really is
+    /// and the granted folder that holds it. A skill folder is not one.
+    pub(crate) fn check_path_for_read(&self, input: &str) -> Result<(PathBuf, PathBuf), String> {
+        let c = self.check_path(input, false)?;
+        if c.skill {
+            return Err(format!(
+                "{} is a skill folder, not a granted folder.",
+                display(&c.res.path)
+            ));
+        }
+        Ok((c.res.path, c.scope_root))
     }
 
     /// Where the notes of the granted folder `scope` are kept: in the data
@@ -2414,6 +2974,11 @@ pub(crate) fn changed_entries(a: &Action) -> Vec<PathBuf> {
             ..
         } => vec![path.clone()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
+        Action::Changes { ops, .. } => ops
+            .iter()
+            .filter(|o| !matches!(o, FileOp::Create { .. }))
+            .map(|o| o.path().to_path_buf())
+            .collect(),
         Action::Move { from, .. } => vec![from.clone()],
         Action::Delete { path } => vec![path.clone()],
         // The program must still be the file the preview showed.
@@ -2428,6 +2993,11 @@ pub(crate) fn made_entries(a: &Action) -> Vec<PathBuf> {
     match a {
         Action::Write { path, .. } => vec![path.clone()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
+        Action::Changes { ops, .. } => ops
+            .iter()
+            .filter(|o| !matches!(o, FileOp::Remove { .. }))
+            .map(|o| o.path().to_path_buf())
+            .collect(),
         Action::Mkdir { path, create } => {
             let mut v = create.clone();
             v.push(path.clone());
@@ -2539,6 +3109,8 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         | Action::ReadHex { path, .. }
         | Action::Count { path, .. }
         | Action::Hash { path, .. }
+        | Action::Attach { path }
+        | Action::NotebookRead { path, .. }
         | Action::Mkdir { path, .. }
         | Action::Write { path, .. }
         | Action::Delete { path } => vec![path.clone()],
@@ -2560,7 +3132,13 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
         }
         Action::Git(g) => vec![g.shown_path()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
-        Action::Proc | Action::External { .. } | Action::ToolsList { .. } => Vec::new(),
+        Action::Changes { ops, .. } => ops.iter().map(|o| o.path().to_path_buf()).collect(),
+        Action::Sqlite(s) => vec![s.path().to_path_buf()],
+        Action::Proc
+        | Action::Extra { .. }
+        | Action::External { .. }
+        | Action::ToolsList { .. }
+        | Action::Help { .. } => Vec::new(),
     }
 }
 

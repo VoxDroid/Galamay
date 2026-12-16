@@ -136,7 +136,7 @@ describe('OpenRouter', () => {
     a.dispose();
   });
 
-  it('a reply ends once the cost line is there and the button reads Send, after 600 ms of quiet', async () => {
+  it('a reply ends once the cost line is there and the button reads Send, after 1500 ms of quiet', async () => {
     load('openrouter', 'streaming', `/chat?room=${ROOM}`);
     const { a, done } = start(spec);
     a.restore({ instructions: null, delivered: {}, expect: { key: chatKey(a.conv()), turn: 1 }, reported: {}, turns: {} });
@@ -160,7 +160,7 @@ describe('OpenRouter', () => {
     // The page still types out the end.
     bubble.replaceChildren(...frag('<p>Here is the whole answer.</p>'));
     await flush();
-    await vi.advanceTimersByTimeAsync(599);
+    await vi.advanceTimersByTimeAsync(1499);
     expect(done).toEqual([]);
     await vi.advanceTimersByTimeAsync(2);
     expect(done).toEqual([{ turn: 1, text: 'Here is the whole answer.', complete: true }]);

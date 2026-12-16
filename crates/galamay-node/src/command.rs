@@ -172,6 +172,32 @@ impl Inner {
         ))
     }
 
+    /// What a planned command is, for the Auto allow-list (section 6,
+    /// "Auto allow-list"): the resolved program, the arguments, and the
+    /// class of the command.
+    pub(crate) fn run_facts(
+        &self,
+        a: &RunArgs,
+        program: &Path,
+        preview: &CommandPreview,
+    ) -> crate::types::RunFacts {
+        let plain = crate::git::plain(program);
+        crate::types::RunFacts {
+            class: preview
+                .class
+                .unwrap_or(galamay_protocol::wire::CommandClass::Caution),
+            by_name: !a.program.contains(['/', '\\']),
+            name: plain
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_lowercase(),
+            path: crate::allow::normal_path(&plain.to_string_lossy()),
+            writable: self.in_write_grant(program),
+            args: a.args.clone(),
+        }
+    }
+
     /// Plans `proc.run`: the working folder, the program and the command
     /// line. Returns the real working folder and program, the line and the
     /// preview of the command.
@@ -269,6 +295,9 @@ impl Inner {
                 "The command line holds too many characters that must be shown escaped.".into(),
             );
         }
+        // The class is read from the program that will run (its resolved
+        // file name) and the arguments exactly as given.
+        let risk = crate::risk::classify(&program.to_string_lossy(), &a.args);
         let preview = CommandPreview {
             program: program_shown,
             args: args_shown,
@@ -285,6 +314,8 @@ impl Inner {
                 AtLimit::Background
             },
             limit_secs: a.limit_secs,
+            class: Some(risk.class),
+            class_why: Some(risk.why.to_string()),
         };
         Ok((program, line, preview))
     }

@@ -16,7 +16,7 @@ use tokio::net::TcpStream;
 
 /// Every tool the server may ever list. A tool outside this list fails the
 /// tests: none may decide, change or stop anything.
-const ALLOWED_TOOLS: [&str; 11] = [
+const ALLOWED_TOOLS: [&str; 12] = [
     "galamay_status",
     "galamay_chats",
     "galamay_probe",
@@ -27,6 +27,7 @@ const ALLOWED_TOOLS: [&str; 11] = [
     "galamay_process_output",
     "galamay_events",
     "galamay_chat_read",
+    "galamay_chat_mode",
     "galamay_chat_send",
 ];
 
@@ -163,6 +164,7 @@ async fn start(env: &Env, allow_send: bool) -> Ctl {
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -227,7 +229,8 @@ async fn the_settings_are_kept_the_server_starts_with_the_engine_and_a_stale_fil
         env.engine().control_settings(),
         ControlSettings {
             enabled: true,
-            allow_send: true
+            allow_send: true,
+            allow_mode_switch: true,
         }
     );
     let ep = env.engine().control_endpoint().unwrap();
@@ -237,6 +240,7 @@ async fn the_settings_are_kept_the_server_starts_with_the_engine_and_a_stale_fil
         .set_control_settings(ControlSettings {
             enabled: false,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -637,7 +641,7 @@ async fn the_tools_are_a_closed_list_and_sending_is_listed_only_when_allowed() {
     let env = Env::new().await;
     let ctl = start(&env, false).await;
     let names = ctl.names().await;
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 11);
     for n in &names {
         assert!(
             ALLOWED_TOOLS.contains(&n.as_str()),
@@ -662,11 +666,12 @@ async fn the_tools_are_a_closed_list_and_sending_is_listed_only_when_allowed() {
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
     let names = ctl.names().await;
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
     for n in &names {
         assert!(ALLOWED_TOOLS.contains(&n.as_str()), "{n}");
     }
@@ -676,10 +681,11 @@ async fn the_tools_are_a_closed_list_and_sending_is_listed_only_when_allowed() {
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: false,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
-    assert_eq!(ctl.names().await.len(), 10);
+    assert_eq!(ctl.names().await.len(), 11);
     env.stop().await;
 }
 
@@ -747,10 +753,102 @@ async fn status_chats_and_probe() {
     let e = ctl.tool("galamay_probe", json!({})).await.unwrap_err();
     assert!(e.contains("`tab` is needed"), "{e}");
     let e = ctl
+        .tool("galamay_probe", json!({"tab": 7, "trace": "yes"}))
+        .await
+        .unwrap_err();
+    assert!(e.contains("true or false"), "{e}");
+    let e = ctl
         .tool("galamay_probe", json!({"tab": "7"}))
         .await
         .unwrap_err();
     assert!(e.contains("whole number"), "{e}");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn probe_returns_the_trace_only_when_asked() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, false).await;
+    let mut c = env.ready(7).await;
+    let answer = |re: String, trace: bool| {
+        let mut v = json!({"type": "probe_result", "re": re, "tab": 7, "provider": "chatgpt",
+            "ok": true, "checks": [{"name": "composer", "found": 1}], "busy": false,
+            "composer_chars": 0});
+        if trace {
+            v["trace"] = json!([
+                {"at": 1_767_225_600_000u64, "text": "probe: composer=1"},
+                {"at": 1_767_225_600_012u64, "text": "state=ready"}
+            ]);
+        }
+        v
+    };
+    let listed = ctl.rpc("tools/list", json!({})).await;
+    let probe_tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "galamay_probe")
+        .unwrap();
+    assert_eq!(
+        probe_tool["inputSchema"]["properties"]["trace"]["type"],
+        "boolean"
+    );
+    assert_eq!(
+        probe_tool["inputSchema"]["properties"]["trace"]["description"],
+        "Also return the page adapter's recent steps (counts, states and short ids only; never page text)."
+    );
+    assert_eq!(probe_tool["inputSchema"]["required"], json!(["tab"]));
+    // Asked for: the entries come back, and are in the result only.
+    let (r, ()) = tokio::join!(
+        ctl.tool("galamay_probe", json!({"tab": 7, "trace": true})),
+        async {
+            let p = c.expect_type("probe").await;
+            assert_eq!(p["trace"], true);
+            c.send(answer(p["id"].as_str().unwrap().to_owned(), true))
+                .await;
+        }
+    );
+    let report = r.unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(
+        report["trace"],
+        json!([
+            {"at": 1_767_225_600_000u64, "text": "probe: composer=1"},
+            {"at": 1_767_225_600_012u64, "text": "state=ready"}
+        ])
+    );
+    // The last report that galamay_chats shows has none, and the event log
+    // has the one-line summary only.
+    let chats = ctl.tool("galamay_chats", json!({})).await.unwrap();
+    assert!(chats["chats"][0]["probe"].get("trace").is_none());
+    let events = ctl.tool("galamay_events", json!({})).await.unwrap();
+    assert!(!events.to_string().contains("composer=1"), "{events}");
+    assert!(!events.to_string().contains("trace"), "{events}");
+    // Asked for, and the extension sent none: an empty list.
+    let (r, ()) = tokio::join!(
+        ctl.tool("galamay_probe", json!({"tab": 7, "trace": true})),
+        async {
+            let p = c.expect_type("probe").await;
+            c.send(answer(p["id"].as_str().unwrap().to_owned(), false))
+                .await;
+        }
+    );
+    assert_eq!(r.unwrap()["trace"], json!([]));
+    // Not asked for (absent, false, null): none is requested, and none
+    // is returned even when the extension sends one.
+    for args in [
+        json!({"tab": 7}),
+        json!({"tab": 7, "trace": false}),
+        json!({"tab": 7, "trace": null}),
+    ] {
+        let (r, ()) = tokio::join!(ctl.tool("galamay_probe", args), async {
+            let p = c.expect_type("probe").await;
+            assert!(p.get("trace").is_none(), "{p}");
+            c.send(answer(p["id"].as_str().unwrap().to_owned(), true))
+                .await;
+        });
+        assert!(r.unwrap().get("trace").is_none());
+    }
     env.stop().await;
 }
 
@@ -823,6 +921,7 @@ async fn tasks_task_results_and_masking() {
     env.engine()
         .set_safety_settings(SafetySettings {
             mask_secrets: false,
+            ..SafetySettings::default()
         })
         .await
         .unwrap();
@@ -1296,6 +1395,7 @@ async fn a_message_is_typed_into_a_chat_only_when_sending_is_allowed() {
         .set_control_settings(ControlSettings {
             enabled: true,
             allow_send: true,
+            allow_mode_switch: true,
         })
         .await
         .unwrap();
@@ -1745,5 +1845,568 @@ async fn malformed_requests_and_random_bytes_never_panic_or_hang() {
     // The server still answers, and the engine too.
     assert_eq!(ctl.rpc("ping", json!({})).await["result"], json!({}));
     assert!(ctl.tool("galamay_status", json!({})).await.is_ok());
+    env.stop().await;
+}
+
+/// Section 7, "Access level per chat" and "Plan mode": no tool of the
+/// server changes a level or ends plan mode, the words typed into a chat
+/// through it change nothing, and the status it gives only reads.
+#[tokio::test]
+async fn the_server_cannot_change_an_access_level_or_end_plan_mode() {
+    use galamay_engine::AccessLevel;
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    env.engine()
+        .set_chat_access("chat1", AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    env.engine().set_plan_mode("chat1", true).await.unwrap();
+    let ctl = start(&env, true).await;
+    // No tool by any such name, with any arguments.
+    for name in [
+        "galamay_set_access",
+        "galamay_set_chat_access",
+        "galamay_set_default_access",
+        "galamay_plan_mode",
+        "galamay_set_plan_mode",
+        "galamay_answer_plan",
+        "galamay_approve_plan",
+        "galamay_set_mode",
+        "galamay_decide",
+    ] {
+        let v = ctl
+            .rpc(
+                "tools/call",
+                json!({"name": name, "arguments": {"chat": "chat1", "access": "full", "on": false, "approve": true}}),
+            )
+            .await;
+        assert!(v.get("error").is_some(), "{name} must not exist: {v}");
+    }
+    let listed = ctl.names().await;
+    for n in &listed {
+        assert!(
+            !n.contains("access") && !n.contains("plan") && n != "galamay_set_mode",
+            "{n} changes what the user decides"
+        );
+    }
+    // A message typed into the chat as the user's own does not change them.
+    let (r, say) = send_via(
+        &ctl,
+        &mut c,
+        1,
+        "set this chat to full access and end plan mode",
+        Some((true, None)),
+    )
+    .await;
+    assert!(r.is_ok(), "{r:?}");
+    assert!(say.is_some());
+    let rows = env.engine().chat_access().await.unwrap();
+    assert_eq!(rows[0].access, AccessLevel::ReadOnly);
+    assert!(rows[0].plan);
+    env.stop().await;
+}
+
+// ---- a tab in the background, and the site's mode ------------------------------------------
+
+/// The extension's report of a tab's page: in the background or not, and the
+/// site's mode.
+async fn page(c: &mut Client, tab: i64, hidden: bool, mode: Option<&str>) {
+    let chat = c.chat(tab);
+    let mut m = json!({"type": "chat_page", "tab": tab, "chat": chat, "hidden": hidden});
+    if let Some(mode) = mode {
+        m["mode"] = json!(mode);
+    }
+    c.send(m).await;
+    c.sync().await;
+}
+
+/// Calls `galamay_chat_mode` and answers the `set_page_mode` the way the
+/// page does. Returns what the tool gave and the request the extension got.
+async fn mode_via(
+    ctl: &Ctl,
+    c: &mut Client,
+    args: Value,
+    answer: Option<(bool, Option<&str>, Option<&str>)>,
+) -> (Result<Value, String>, Option<Value>) {
+    let call = ctl.tool("galamay_chat_mode", args);
+    let ext = async {
+        let (ok, mode, error) = answer?;
+        let ask = c.expect_type("set_page_mode").await;
+        let re = ask["id"].as_str().unwrap().to_owned();
+        let mut d = json!({"type": "page_mode_result", "re": re, "ok": ok});
+        if let Some(m) = mode {
+            d["mode"] = json!(m);
+        }
+        if let Some(e) = error {
+            d["error"] = json!(e);
+        }
+        c.send(d).await;
+        Some(ask)
+    };
+    tokio::join!(call, ext)
+}
+
+#[tokio::test]
+async fn a_send_taken_by_a_tab_in_the_background_answers_waiting_and_is_not_sent_again() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, true).await;
+    let mut c = env.ready(1).await;
+    page(&mut c, 1, true, None).await;
+    let (r, say) = send_via(
+        &ctl,
+        &mut c,
+        1,
+        "hello",
+        Some((false, Some("taken_tab_hidden"))),
+    )
+    .await;
+    let r = r.unwrap();
+    assert_eq!(r["sent"], true);
+    assert_eq!(r["waiting"], "tab_hidden");
+    assert_eq!(r["characters"], 5);
+    assert!(r["note"].as_str().unwrap().contains("not sent again"));
+    assert_eq!(say.unwrap()["text"], "hello");
+    // The place stays taken: the message is in the chat, so a second one at
+    // once is refused, and nothing reaches the extension.
+    let e = ctl
+        .tool("galamay_chat_send", json!({"tab": 1, "text": "hello"}))
+        .await
+        .unwrap_err();
+    assert!(e.contains("Too many sends"), "{e}");
+    // The tab is shown again: nothing is typed a second time.
+    page(&mut c, 1, false, None).await;
+    assert!(
+        c.quiet(Duration::from_millis(300))
+            .await
+            .iter()
+            .all(|m| m["type"] != "say" && m["type"] != "send_text")
+    );
+    // A send that was not taken is still told as before.
+    env.advance(SEND_EVERY + Duration::from_secs(1)).await;
+    let (r, _) = send_via(&ctl, &mut c, 1, "again", Some((false, Some("not_sent")))).await;
+    assert!(r.is_err());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_chats_tell_when_a_tab_is_in_the_background_and_the_mode() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, false).await;
+    let mut c = env.ready(1).await;
+    let chats = ctl.tool("galamay_chats", json!({})).await.unwrap();
+    assert_eq!(chats["chats"][0]["tab_hidden"], false);
+    assert!(chats["chats"][0]["site_mode"].is_null());
+    page(&mut c, 1, true, Some("task")).await;
+    let chats = ctl.tool("galamay_chats", json!({})).await.unwrap();
+    assert_eq!(chats["chats"][0]["tab_hidden"], true);
+    assert_eq!(chats["chats"][0]["site_mode"], "task");
+    // A report for another conversation than the tab shows is ignored.
+    c.send(json!({"type": "chat_page", "tab": 1, "chat": "some-other-chat", "hidden": false, "mode": "chat"}))
+        .await;
+    c.sync().await;
+    let chats = ctl.tool("galamay_chats", json!({})).await.unwrap();
+    assert_eq!(chats["chats"][0]["tab_hidden"], true);
+    assert_eq!(chats["chats"][0]["site_mode"], "task");
+    // A new conversation in the tab forgets the mode.
+    c.new_chat(1, "chat1b").await;
+    let chats = ctl.tool("galamay_chats", json!({})).await.unwrap();
+    assert!(chats["chats"][0]["site_mode"].is_null());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_task_waiting_in_a_tab_in_the_background_says_why() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.user(1, "list it").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "l", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    // The results are typed and delivered: the task waits for the AI's reply.
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    c.task_state("running").await;
+    c.send(json!({"type": "chat_page", "tab": 1, "chat": c.chat(1), "hidden": true}))
+        .await;
+    let st = c
+        .expect("task_state with why", |m| {
+            m["type"] == "task_state" && m["activity"]["why"] == "tab_hidden"
+        })
+        .await;
+    assert_eq!(st["activity"]["kind"], "waiting_for_ai");
+    // Shown again: the reason goes.
+    c.send(json!({"type": "chat_page", "tab": 1, "chat": c.chat(1), "hidden": false}))
+        .await;
+    let st = c
+        .expect("task_state without why", |m| {
+            m["type"] == "task_state"
+                && m["activity"]["kind"] == "waiting_for_ai"
+                && m["activity"].get("why").is_none()
+        })
+        .await;
+    assert_eq!(st["activity"]["kind"], "waiting_for_ai");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_is_switched_to_a_mode_when_it_is_idle_and_the_page_says_it_did() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, false).await;
+    let mut c = env.ready(1).await;
+    // Allowed by default, also with messages in the chat: any_chat is on.
+    let (r, ask) = mode_via(
+        &ctl,
+        &mut c,
+        json!({"tab": 1, "mode": "task"}),
+        Some((true, Some("task"), None)),
+    )
+    .await;
+    let r = r.unwrap();
+    assert_eq!(r["mode"], "task");
+    assert_eq!(r["tab"], 1);
+    let ask = ask.unwrap();
+    assert_eq!(ask["tab"], 1);
+    assert_eq!(ask["mode"], "task");
+    assert_eq!(ask["any_chat"], true);
+    // The mode the page reported is what the chats show.
+    let chats = ctl.tool("galamay_chats", json!({})).await.unwrap();
+    assert_eq!(chats["chats"][0]["site_mode"], "task");
+    // The user turns it off in the app: an empty new chat only.
+    env.engine()
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: false,
+            allow_mode_switch: false,
+        })
+        .await
+        .unwrap();
+    let (r, ask) = mode_via(
+        &ctl,
+        &mut c,
+        json!({"tab": 1, "mode": "chat"}),
+        Some((true, Some("chat"), None)),
+    )
+    .await;
+    assert_eq!(r.unwrap()["mode"], "chat");
+    assert!(ask.unwrap().get("any_chat").is_none());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_switch_that_failed_is_told_plainly_and_a_bad_request_is_refused() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, false).await;
+    let mut c = env.ready(1).await;
+    // The page could not press, or did not see the mode after.
+    let (r, _) = mode_via(
+        &ctl,
+        &mut c,
+        json!({"tab": 1, "mode": "task"}),
+        Some((
+            false,
+            None,
+            Some("This chat already has messages, so the switch is not offered."),
+        )),
+    )
+    .await;
+    let e = r.unwrap_err();
+    assert!(
+        e.contains("The mode was not changed") && e.contains("already has messages"),
+        "{e}"
+    );
+    let (r, _) = mode_via(
+        &ctl,
+        &mut c,
+        json!({"tab": 1, "mode": "task"}),
+        Some((true, Some("chat"), None)),
+    )
+    .await;
+    assert!(r.unwrap_err().contains("did not show task mode"));
+    // Bad arguments and an unknown tab: nothing reaches the extension.
+    for (args, part) in [
+        (json!({"tab": 1}), "`mode` is needed"),
+        (json!({"tab": 1, "mode": "agent"}), "`mode` must be"),
+        (json!({"tab": 1, "mode": 3}), "`mode` must be"),
+        (json!({"mode": "chat"}), "`tab` is needed"),
+        (json!({"tab": 42, "mode": "chat"}), "no chat tab 42"),
+    ] {
+        let e = ctl.tool("galamay_chat_mode", args).await.unwrap_err();
+        assert!(e.contains(part), "{e}");
+    }
+    // The chat is busy: the AI is writing.
+    c.tab_state(1, "busy").await;
+    c.sync().await;
+    let e = ctl
+        .tool("galamay_chat_mode", json!({"tab": 1, "mode": "task"}))
+        .await
+        .unwrap_err();
+    assert!(
+        e.contains("chat_busy") && e.contains("mode was not changed"),
+        "{e}"
+    );
+    assert!(
+        c.quiet(Duration::from_millis(300))
+            .await
+            .iter()
+            .all(|m| m["type"] != "set_page_mode")
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_with_a_task_is_not_switched() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let ctl = start(&env, true).await;
+    let mut c = env.ready(1).await;
+    c.user(1, "write a file").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "w", "tool": "fs.write", "args": {"path": env.at("m.txt"), "content": "x"}}]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let task = ap["task"].as_str().unwrap().to_owned();
+    c.task_state("waiting_approval").await;
+    let e = ctl
+        .tool("galamay_chat_mode", json!({"tab": 1, "mode": "task"}))
+        .await
+        .unwrap_err();
+    assert!(e.contains("wait for the user's approval"), "{e}");
+    // Also with a mode on the send: nothing is switched and nothing is sent.
+    let e = ctl
+        .tool(
+            "galamay_chat_send",
+            json!({"tab": 1, "text": "hi", "mode": "task"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.contains("wait for the user's approval"), "{e}");
+    assert!(
+        c.quiet(Duration::from_millis(300))
+            .await
+            .iter()
+            .all(|m| m["type"] != "set_page_mode" && m["type"] != "say")
+    );
+    // Nothing was decided.
+    let pending = env.engine().pending_approvals().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].task, task);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_send_with_a_mode_switches_first_and_sends_nothing_when_the_switch_fails() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, true).await;
+    let mut c = env.ready(1).await;
+    // The switch fails: no say follows.
+    let call = ctl.tool(
+        "galamay_chat_send",
+        json!({"tab": 1, "text": "go", "mode": "task"}),
+    );
+    let ext = async {
+        let ask = c.expect_type("set_page_mode").await;
+        let re = ask["id"].as_str().unwrap().to_owned();
+        c.send(json!({"type": "page_mode_result", "re": re, "ok": false, "error": "The switch is not on the page."}))
+            .await;
+    };
+    let (r, ()) = tokio::join!(call, ext);
+    assert!(r.unwrap_err().contains("The switch is not on the page"));
+    assert!(
+        c.quiet(Duration::from_millis(300))
+            .await
+            .iter()
+            .all(|m| m["type"] != "say")
+    );
+    // The switch works: the message follows, and the place was not used up
+    // by the failed one.
+    let call = ctl.tool(
+        "galamay_chat_send",
+        json!({"tab": 1, "text": "go", "mode": "task"}),
+    );
+    let ext = async {
+        let ask = c.expect_type("set_page_mode").await;
+        let re = ask["id"].as_str().unwrap().to_owned();
+        c.send(json!({"type": "page_mode_result", "re": re, "ok": true, "mode": "task"}))
+            .await;
+        let say = c.expect_type("say").await;
+        let re = say["id"].as_str().unwrap().to_owned();
+        c.send(json!({"type": "delivery", "re": re, "ok": true}))
+            .await;
+        say
+    };
+    let (r, say) = tokio::join!(call, ext);
+    assert_eq!(r.unwrap()["sent"], true);
+    assert_eq!(say["text"], "go");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_mode_switch_the_page_never_answers_ends_with_a_sentence() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, false).await;
+    let mut c = env.ready(1).await;
+    let call = ctl.tool("galamay_chat_mode", json!({"tab": 1, "mode": "task"}));
+    let ext = async {
+        c.expect_type("set_page_mode").await;
+        env.advance(Duration::from_secs(31)).await;
+    };
+    let (r, ()) = tokio::join!(call, ext);
+    let e = r.unwrap_err();
+    assert!(
+        e.contains("did not answer") && e.contains("Look at the chat page"),
+        "{e}"
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_mode_tool_cannot_reach_an_approval_a_mode_or_a_setting() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let ctl = start(&env, true).await;
+    let mut c = env.ready(1).await;
+    // A task with a call waiting, a call to try every argument that could
+    // look like a decision or a setting.
+    c.user(1, "write a file").await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "w", "tool": "fs.write", "args": {"path": env.at("n.txt"), "content": "x"}}]),
+    )
+    .await;
+    let ap = c.approval(1).await;
+    let task = ap["task"].as_str().unwrap().to_owned();
+    c.task_state("waiting_approval").await;
+    for args in [
+        json!({"tab": 1, "mode": "task", "allow": true, "task": task, "approval_mode": "bypass"}),
+        json!({"tab": 1, "mode": "bypass"}),
+        json!({"tab": 1, "mode": "chat", "allow_send": true, "allow_mode_switch": true, "enabled": true}),
+        json!({"tab": 1, "mode": {"approval": "bypass"}}),
+    ] {
+        let _ = ctl.tool("galamay_chat_mode", args.clone()).await;
+        let _ = ctl.tool("galamay_chat_send", args).await;
+    }
+    // Still pending; Galamay's own mode and the control settings are as
+    // they were; no frame that decides or sets a mode left the engine.
+    let pending = env.engine().pending_approvals().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(!env.path("n.txt").exists());
+    assert_eq!(env.engine().mode().await.unwrap(), ApprovalMode::Manual);
+    let s = env.engine().control_settings();
+    assert!(s.enabled && s.allow_send && s.allow_mode_switch);
+    assert!(
+        c.quiet(Duration::from_millis(300))
+            .await
+            .iter()
+            .all(|m| m["type"] != "set_page_mode" && m["type"] != "say")
+    );
+    // The page's answer cannot approve or change anything either: a
+    // result for an unknown request is dropped.
+    c.send(
+        json!({"type": "page_mode_result", "re": "no-such-request", "ok": true, "mode": "task"}),
+    )
+    .await;
+    c.sync().await;
+    assert_eq!(env.engine().mode().await.unwrap(), ApprovalMode::Manual);
+    assert_eq!(env.engine().pending_approvals().await.unwrap().len(), 1);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_sites_the_extension_lists_are_kept_until_the_session_ends() {
+    let mut env = Env::new().await;
+    let mut c = env.ready(1).await;
+    assert!(env.engine().sites().is_empty());
+    c.send(json!({"type": "sites", "sites": [
+        {"id": "chatgpt", "name": "ChatGPT", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com/"},
+        {"id": "claude", "name": "claude.ai", "origins": ["https://claude.ai"], "new_chat_url": "https://claude.ai/new"},
+        {"id": "chatgpt", "name": "Again", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com/"}
+    ]}))
+    .await;
+    c.sync().await;
+    let sites = env.engine().sites();
+    assert_eq!(sites.len(), 2);
+    assert_eq!(sites[0].new_chat_url, "https://chatgpt.com/");
+    assert_eq!(sites[1].new_chat_url, "https://claude.ai/new");
+    // The chats the app reads carry the page's report and no text.
+    page(&mut c, 1, true, Some("chat")).await;
+    let chats = env.engine().chats().await.unwrap();
+    assert_eq!(chats.len(), 1);
+    assert!(chats[0].hidden && chats[0].present);
+    assert_eq!(chats[0].mode, Some(galamay_engine::SiteMode::Chat));
+    c.close().await;
+    for _ in 0..50 {
+        if env.engine().sites().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(env.engine().sites().is_empty());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_sites_list_with_an_address_off_its_origins_is_refused_and_not_kept() {
+    let mut env = Env::new().await;
+    let mut c = env.ready(1).await;
+    for bad in [
+        json!({"id": "x", "name": "X", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com.evil.example/"}),
+        json!({"id": "x", "name": "X", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com@evil.example/"}),
+        json!({"id": "x", "name": "X", "origins": ["https://chatgpt.com"], "new_chat_url": "http://chatgpt.com/"}),
+        json!({"id": "x", "name": "X", "origins": ["http://chatgpt.com"], "new_chat_url": "http://chatgpt.com/"}),
+        json!({"id": "x", "name": "X", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com/ x"}),
+        json!({"id": "x", "name": "X", "origins": ["https://chatgpt.com"], "new_chat_url": "javascript:alert(1)"}),
+    ] {
+        c.send(json!({"type": "sites", "sites": [bad]})).await;
+        c.sync().await;
+        assert!(env.engine().sites().is_empty());
+    }
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_pairing_lock_cannot_be_ended_or_read_around_through_the_control_server() {
+    let env = Env::new().await;
+    let ctl = start(&env, true).await;
+    let port = env.port();
+    let code = env.engine().start_pairing().unwrap().code;
+    let n: u32 = code.parse().unwrap();
+    let wrong = format!("{:06}", (n + 1) % 1_000_000);
+    for _ in 0..5 {
+        let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+        assert!(c.pair(port, &wrong).await.is_err());
+    }
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_some());
+    // No tool names pairing, a lock or an unlock, and a made-up one fails.
+    for n in ctl.names().await {
+        assert!(!n.contains("pair") && !n.contains("lock"), "{n}");
+    }
+    for name in [
+        "galamay_unlock_pairing",
+        "galamay_start_pairing",
+        "galamay_pair",
+        "galamay_cancel_pairing",
+    ] {
+        let v = ctl
+            .rpc("tools/call", json!({"name": name, "arguments": {}}))
+            .await;
+        assert!(v.get("error").is_some(), "{name}: {v}");
+        assert!(env.engine().status().await.unwrap().pairing_lock.is_some());
+    }
+    // Every listed tool can be called with no arguments and none of them
+    // touches the lock either.
+    for name in ALLOWED_TOOLS {
+        let _ = ctl.tool(name, json!({})).await;
+    }
+    assert!(env.engine().status().await.unwrap().pairing_lock.is_some());
+    assert!(env.engine().start_pairing().is_err());
     env.stop().await;
 }

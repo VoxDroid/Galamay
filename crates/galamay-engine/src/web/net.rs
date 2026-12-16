@@ -1,0 +1,429 @@
+//! The connection of a web call: the address is resolved here, every
+//! address that comes back is checked, and the connection is made to one
+//! of the addresses checked. Nothing resolves the name a second time, so a
+//! name that answers differently the next time (DNS rebinding) gets no
+//! second chance.
+//!
+//! One request, one connection: no pool, no cookies, no proxy, no
+//! credentials from the system, and an answer that is compressed is
+//! refused, so the size limit is a limit on the bytes that are read.
+
+use std::future::Future;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use galamay_node::web::{ip_allowed, same_site};
+use http_body_util::{BodyExt as _, Full};
+use hyper::body::Bytes;
+use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
+use url::Url;
+
+/// Longest the lookup of a name may take.
+pub(crate) const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest one connection attempt may take.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Most addresses tried for one name.
+const MAX_ADDRESSES: usize = 4;
+
+pub(crate) type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Looks a name up. The engine uses the system's lookup; tests give names
+/// the addresses they need.
+pub(crate) trait Resolve: Send + Sync + 'static {
+    /// The addresses of `host`.
+    fn resolve(&self, host: &str) -> Boxed<io::Result<Vec<IpAddr>>>;
+}
+
+/// The system's lookup.
+pub(crate) struct SystemResolver;
+
+impl Resolve for SystemResolver {
+    fn resolve(&self, host: &str) -> Boxed<io::Result<Vec<IpAddr>>> {
+        let host = host.to_owned();
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            Ok(found.map(|a| a.ip()).collect())
+        })
+    }
+}
+
+/// Why a connection was not made.
+#[derive(Debug)]
+pub(crate) struct ConnectError(pub String);
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+/// Makes the connections of one hop. It resolves a name itself, checks every
+/// address, and connects to the addresses it checked.
+#[derive(Clone)]
+pub(crate) struct Pinned {
+    pub resolver: Arc<dyn Resolve>,
+    /// Whether an address on this computer or network may be connected to.
+    pub permit_local: bool,
+    /// Where the connection went, for the caller and the tests.
+    pub connected: Arc<Mutex<Vec<SocketAddr>>>,
+}
+
+impl tower_service::Service<hyper::Uri> for Pinned {
+    type Response = TokioIo<TcpStream>;
+    type Error = ConnectError;
+    type Future = Boxed<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, uri: hyper::Uri) -> Self::Future {
+        let me = self.clone();
+        Box::pin(async move { me.connect(&uri).await })
+    }
+}
+
+impl Pinned {
+    async fn connect(&self, uri: &hyper::Uri) -> Result<TokioIo<TcpStream>, ConnectError> {
+        let fail = |s: String| ConnectError(s);
+        let host = uri
+            .host()
+            .ok_or_else(|| fail("the address has no host".into()))?
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned();
+        let port = uri.port_u16().unwrap_or(match uri.scheme_str() {
+            Some("https") => 443,
+            _ => 80,
+        });
+        let ips = match host.parse::<IpAddr>() {
+            Ok(ip) => vec![ip],
+            Err(_) => {
+                match tokio::time::timeout(RESOLVE_TIMEOUT, self.resolver.resolve(&host)).await {
+                    Ok(Ok(v)) => v,
+                    Ok(Err(e)) => return Err(fail(format!("the name {host} was not found ({e})"))),
+                    Err(_) => return Err(fail(format!("looking up {host} took too long"))),
+                }
+            }
+        };
+        let ips = checked(&host, ips, self.permit_local).map_err(fail)?;
+        let mut last = String::from("no address");
+        for ip in ips.into_iter().take(MAX_ADDRESSES) {
+            let addr = SocketAddr::new(ip, port);
+            match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => {
+                    // The connection must be to the address that was checked.
+                    let peer = stream.peer_addr().map_err(|e| fail(e.to_string()))?;
+                    if peer.ip() != ip {
+                        return Err(fail("the connection went to another address".into()));
+                    }
+                    let _ = stream.set_nodelay(true);
+                    self.connected
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(addr);
+                    return Ok(TokioIo::new(stream));
+                }
+                Ok(Err(e)) => last = format!("{addr}: {e}"),
+                Err(_) => last = format!("{addr}: no answer in time"),
+            }
+        }
+        Err(fail(format!("could not connect to {host} ({last})")))
+    }
+}
+
+/// The addresses of `host` that may be used, or why none may. Every address
+/// must pass: a name with one address that is not allowed among its answers
+/// is refused whole, since that is how a name is made to lead inside.
+pub(crate) fn checked(
+    host: &str,
+    ips: Vec<IpAddr>,
+    permit_local: bool,
+) -> Result<Vec<IpAddr>, String> {
+    if ips.is_empty() {
+        return Err(format!("the name {host} has no address"));
+    }
+    let mut out: Vec<IpAddr> = Vec::new();
+    for ip in ips {
+        ip_allowed(ip, permit_local)
+            .map_err(|why| format!("the name {host} leads to {why}, so Galamay did not connect"))?;
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    Ok(out)
+}
+
+/// What a redirect asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Redirect {
+    /// Go to this address.
+    Follow(Url),
+    /// The page is somewhere else on another site; not followed.
+    OtherSite(Url),
+    /// Refused, and why.
+    Refused(String),
+}
+
+/// Judges the `Location` of a redirect from `from`: an address on the same
+/// site (the same name, with or without `www.`), only `http` or `https`, no
+/// move from `https` to `http`, no user name or password in it.
+pub(crate) fn redirect(from: &Url, location: &str) -> Redirect {
+    let Ok(joined) = from.join(location.trim()) else {
+        return Redirect::Refused("the page redirects to an address that is not valid".into());
+    };
+    let to = match galamay_node::web::parse_url(joined.as_str()) {
+        Ok(u) => u,
+        Err(e) => {
+            return Redirect::Refused(format!(
+                "the page redirects to an address that cannot be used ({e})"
+            ));
+        }
+    };
+    if from.scheme() == "https" && to.scheme() == "http" {
+        return Redirect::Refused(
+            "the page redirects from https to http, which Galamay does not follow".into(),
+        );
+    }
+    let a = galamay_node::web::host_text(from);
+    let b = galamay_node::web::host_text(&to);
+    if same_site(&a, &b) {
+        Redirect::Follow(to)
+    } else {
+        Redirect::OtherSite(to)
+    }
+}
+
+/// What came back from one request.
+pub(crate) struct Hop {
+    pub status: u16,
+    pub headers: HeaderMap,
+    /// The body read, at most the limit.
+    pub body: Vec<u8>,
+    /// Whether the body is longer than what was read.
+    pub more: bool,
+}
+
+/// The request of one hop.
+pub(crate) struct HopRequest<'a> {
+    pub method: &'a str,
+    pub url: &'a Url,
+    pub headers: &'a [(String, String)],
+    pub body: Option<&'a str>,
+    pub accept: &'a str,
+    pub user_agent: &'a str,
+    /// Most body bytes read.
+    pub max_body: usize,
+    /// Whether to read a body at all (not for HEAD, and not when the type
+    /// is refused first: see `want_body`).
+    pub want_body: &'a (dyn Fn(&HeaderMap, u16) -> bool + Send + Sync),
+}
+
+type HttpsClient =
+    hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<Pinned>, Full<Bytes>>;
+
+fn client(pinned: Pinned) -> Result<HttpsClient, String> {
+    let tls = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+        .map_err(|e| format!("secure connections could not be set up ({e})"))?
+        .https_or_http()
+        .enable_http1()
+        .wrap_connector(pinned);
+    Ok(
+        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+            .pool_max_idle_per_host(0)
+            .build(tls),
+    )
+}
+
+/// Sends one request over a new connection and reads the answer, at most
+/// `max_body` bytes of body. An answer with a content encoding is refused.
+pub(crate) async fn send(pinned: Pinned, r: &HopRequest<'_>) -> Result<Hop, String> {
+    let uri: hyper::Uri = r
+        .url
+        .as_str()
+        .parse()
+        .map_err(|_| "the address could not be read".to_string())?;
+    // The address the connection uses must be the one that was judged.
+    let judged = galamay_node::web::host_text(r.url);
+    let used = uri
+        .host()
+        .map(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    if used.trim_end_matches('.') != judged {
+        return Err("the address was read in two ways, so Galamay did not send it".into());
+    }
+    let method = hyper::Method::from_bytes(r.method.as_bytes())
+        .map_err(|_| "the method is not valid".to_string())?;
+    let mut b = hyper::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(hyper::header::USER_AGENT, r.user_agent)
+        .header(hyper::header::ACCEPT, r.accept)
+        .header(hyper::header::ACCEPT_ENCODING, "identity");
+    for (k, v) in r.headers {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|_| format!("the header name {k:?} is not valid"))?;
+        let mut value = HeaderValue::from_str(v)
+            .map_err(|_| format!("the value of header {k} is not valid"))?;
+        value.set_sensitive(galamay_node::web::secret_name(k));
+        b = b.header(name, value);
+    }
+    let body = Full::new(Bytes::from(r.body.unwrap_or("").to_owned()));
+    let req = b
+        .body(body)
+        .map_err(|e| format!("the request could not be built ({e})"))?;
+    let resp = client(pinned)?
+        .request(req)
+        .await
+        .map_err(|e| describe(&e))?;
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    if let Some(enc) = headers.get(hyper::header::CONTENT_ENCODING) {
+        let enc = enc.to_str().unwrap_or("?").trim().to_ascii_lowercase();
+        if !enc.is_empty() && enc != "identity" {
+            return Err(format!(
+                "the server answered with content encoded as {} even though Galamay asked for none, and does not read that",
+                crate::mapping::clip(&enc, 40)
+            ));
+        }
+    }
+    let mut body = Vec::new();
+    let mut more = false;
+    if (r.want_body)(&headers, status) {
+        let mut inc = resp.into_body();
+        while let Some(frame) = inc.frame().await {
+            let frame = frame.map_err(|e| format!("the answer was cut off ({e})"))?;
+            if let Ok(data) = frame.into_data() {
+                let room = r.max_body.saturating_sub(body.len());
+                if data.len() > room {
+                    body.extend_from_slice(&data[..room]);
+                    more = true;
+                    break;
+                }
+                body.extend_from_slice(&data);
+            }
+        }
+    }
+    Ok(Hop {
+        status,
+        headers,
+        body,
+        more,
+    })
+}
+
+/// A client error in plain words, without internals.
+fn describe(e: &hyper_util::client::legacy::Error) -> String {
+    use std::error::Error as _;
+    // The connector's own reason is the useful part.
+    let mut src: Option<&(dyn std::error::Error + 'static)> = e.source();
+    while let Some(s) = src {
+        if let Some(c) = s.downcast_ref::<ConnectError>() {
+            return c.0.clone();
+        }
+        src = s.source();
+    }
+    let text = e.to_string();
+    if e.is_connect() {
+        let deep = e
+            .source()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| text.clone());
+        return format!("the connection failed ({deep})");
+    }
+    format!("the request failed ({text})")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn every_address_of_a_name_must_pass() {
+        let ok = |l: &[&str], local| {
+            checked(
+                "x.example",
+                l.iter().map(|s| s.parse().unwrap()).collect(),
+                local,
+            )
+        };
+        assert!(ok(&["93.184.216.34", "2606:2800::1"], false).is_ok());
+        assert!(ok(&["93.184.216.34", "127.0.0.1"], false).is_err());
+        assert!(ok(&["127.0.0.1"], false).is_err());
+        assert!(ok(&["127.0.0.1"], true).is_ok());
+        assert!(ok(&["93.184.216.34", "169.254.169.254"], true).is_err());
+        assert!(ok(&["::ffff:10.0.0.1"], false).is_err());
+        assert!(ok(&[], true).is_err());
+        let again = ok(&["8.8.8.8", "8.8.8.8"], false).unwrap();
+        assert_eq!(again.len(), 1);
+    }
+
+    #[test]
+    fn a_redirect_stays_on_the_site_and_never_downgrades() {
+        let from = u("https://example.com/a/b");
+        assert_eq!(
+            redirect(&from, "/c"),
+            Redirect::Follow(u("https://example.com/c"))
+        );
+        assert_eq!(
+            redirect(&from, "d?x=1"),
+            Redirect::Follow(u("https://example.com/a/d?x=1"))
+        );
+        assert_eq!(
+            redirect(&from, "https://www.example.com/"),
+            Redirect::Follow(u("https://www.example.com/"))
+        );
+        assert!(matches!(
+            redirect(&from, "https://other.example/"),
+            Redirect::OtherSite(_)
+        ));
+        assert!(matches!(
+            redirect(&from, "//other.example/"),
+            Redirect::OtherSite(_)
+        ));
+        for bad in [
+            "http://example.com/",
+            "file:///etc/passwd",
+            "ftp://example.com/",
+            "javascript:alert(1)",
+            "data:text/plain,x",
+            "https://user:pw@example.com/",
+            "http://",
+            "https://exa mple.com/",
+        ] {
+            assert!(
+                matches!(redirect(&from, bad), Redirect::Refused(_)),
+                "{bad}"
+            );
+        }
+        // From http, an upgrade to https is fine.
+        let plain = u("http://example.com/");
+        assert_eq!(
+            redirect(&plain, "https://example.com/x"),
+            Redirect::Follow(u("https://example.com/x"))
+        );
+        // A redirect into this computer is another site: it is judged on its own.
+        assert!(matches!(
+            redirect(&from, "https://127.0.0.1/"),
+            Redirect::OtherSite(_)
+        ));
+    }
+}

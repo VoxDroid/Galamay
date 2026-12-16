@@ -10,6 +10,8 @@
 //! - [`validate`]: checks on everything the window sends.
 //! - [`store`]: the app's own small file, its preferences (task goals and
 //!   states are the engine's).
+//! - `portable`: the copy that runs from its own folder without an installer.
+//! - `updates`: looking for a newer release and installing it.
 //! - `commands` and `shell`: the Tauri side (commands, window, tray, single
 //!   instance, quitting).
 
@@ -21,8 +23,11 @@ pub mod core;
 pub mod error;
 pub mod model;
 mod notify;
+mod portable;
 mod shell;
+pub mod sites;
 pub mod store;
+mod updates;
 pub mod validate;
 
 pub use shell::{DATA_DIR_ENV, DATA_DIR_FLAG, run};

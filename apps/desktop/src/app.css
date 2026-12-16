@@ -253,7 +253,9 @@ input:focus-visible,
 }
 
 /* Inputs */
-input[type='text'] {
+input[type='text'],
+input[type='number'],
+textarea {
   font: inherit;
   font-family: var(--gm-font-mono);
   font-size: var(--gm-size-mono);
@@ -371,6 +373,14 @@ input[type='radio']:disabled {
   border-style: dashed;
 }
 
+/* A disabled box that is on stays filled, so it still reads as on while a
+   question about it is open. */
+input[type='checkbox']:disabled:checked,
+input[type='radio']:disabled:checked {
+  background: var(--gm-text-faint);
+  border-color: var(--gm-text-faint);
+}
+
 input::placeholder {
   color: var(--gm-text-faint);
 }
@@ -469,6 +479,10 @@ input::placeholder {
   }
 }
 
+:root:is([data-motion='still'], [data-motion='simple']) .card[data-palette='running']::after {
+  display: none;
+}
+
 /* Things entering grow from their root. */
 @keyframes gm-reach {
   from {
@@ -514,6 +528,13 @@ input::placeholder {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* The page changes colour as one spreading blot of ink (lib/ink.ts). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
 ::selection {

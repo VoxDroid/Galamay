@@ -1,120 +1,166 @@
-<h1 align="center">Galamay</h1>
+<h1 align="center">
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png" />
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/banner-light.png" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.webp" />
+  <img src="docs/images/banner-light.webp" alt="Galamay. Your AI chat works on the files you choose. It asks first, and every file change can be undone." width="100%" />
+</picture>
+</h1>
 
 <p align="center">
-  <img src="design/icon/out/galamay-256.png" alt="Galamay" width="120" />
+  <a href="https://github.com/VoxDroid/Galamay/releases/latest"><img src="https://img.shields.io/badge/download-newest%20release-B4452B?labelColor=1C1214" alt="Download the newest release" /></a>
+  <img src="https://img.shields.io/badge/runs%20on-Windows%2010%20and%2011-B4452B?labelColor=1C1214" alt="Runs on Windows 10 and 11" />
+  <img src="https://img.shields.io/badge/made%20with-Tauri%2C%20Rust%2C%20Svelte-B4452B?labelColor=1C1214" alt="Made with Tauri, Rust and Svelte" />
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache%202.0-B4452B?labelColor=1C1214" alt="License: MIT or Apache 2.0" /></a>
 </p>
 
 <p align="center">
-  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0" /></a>
-  <img src="https://img.shields.io/badge/tested%20on-Windows-5aa9ff" alt="Tested on Windows" />
-  <img src="https://img.shields.io/badge/Tauri%202%20%2B%20Rust%20%2B%20Svelte%205-8b7cf6" alt="Tauri 2, Rust and Svelte 5" />
-  <img src="https://img.shields.io/badge/release-none%20yet-lightgrey" alt="No release yet" />
+  <a href="#install"><b>Install</b></a> &nbsp;&middot;&nbsp;
+  <a href="#what-it-can-do">What it can do</a> &nbsp;&middot;&nbsp;
+  <a href="#chat-sites">Chat sites</a> &nbsp;&middot;&nbsp;
+  <a href="#how-it-works">How it works</a> &nbsp;&middot;&nbsp;
+  <a href="#safety-model">Safety</a> &nbsp;&middot;&nbsp;
+  <a href="#for-developers">For developers</a>
 </p>
 
-Galamay lets an AI chat that runs in the browser work on files on your
-computer, inside folders you grant, with your approval for every change and
-undo for all of it.
+Galamay lets an AI chat that runs in your browser work on files on your
+computer: inside folders you grant, with your approval for every change and
+undo for every file it touches. You keep the chat you already use. A small
+browser extension listens for the AI's requests, and a desktop app decides
+what may happen.
 
-It has two parts. A browser extension (Manifest V3, for Chrome and Edge) runs
-on the chat provider's own page. When the AI's reply contains a fenced
-`galamay` block of tool calls, the extension passes the reply to a desktop
-companion app (Tauri 2, Rust, Svelte 5). The app's engine parses the calls,
-its node runs the file tools inside the granted folders, asking you first
-where the rules say so and journaling every change, and the extension types
-the results back into the chat as the next message.
+The name is Filipino for tentacles. One of them brings you each question.
 
-The project is early. It supports ten chat sites; five of them were run by
-hand on the live site once, and DeepSeek, Mistral Le Chat, Kimi, OpenRouter
-and T3 Chat not yet. See "State" below.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-home-dark.png" />
+  <img src="docs/images/app-home-light.png" alt="Galamay's Home page: the headline says One question for you, and the arm holds up a tag that asks to move tickets.pdf into Bookings" width="100%" />
+</picture>
 
-## How the parts fit
+<p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>
 
-```
- browser                                     desktop
-+----------------------------------+        +--------------------------------------+
-| extension                        |        | desktop app (Tauri) or galamayd      |
-|                                  |  one   |                                      |
-|  content script on the chat page | Web-   |  engine   link server, pairing,      |
-|    reads the AI's replies        | Socket |           tasks, approvals           |
-|    types text into the composer  |--------|  protocol parser, text for the chat  |
-|  side panel                      | 127.0. |  node     scopes, file tools,        |
-|    cards, approvals, undo        | 0.1    |           journal, undo              |
-+----------------------------------+        +--------------------------------------+
-```
+## A look around
 
-The extension makes no decisions; it reads, types and shows. The engine and
-the node run on the desktop and decide everything. The link listens on
-`127.0.0.1` only, on the first free port of 47615 to 47624, and the two
-sides prove to each other that they share a key made when you paired them.
+### It asks before it changes anything
 
-## Repository layout
+Each request shows what will change, line by line, and where. Allow it, deny
+it, or let further new files through for the rest of the task. Deleting and
+replacing take a press that you hold, so a stray click does nothing.
 
-| Path | What it is |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-approvals-dark.png" />
+  <img src="docs/images/app-approvals-light.png" alt="The Approvals page: a request to edit plan.md, with the old line in red and the new line in green" width="100%" />
+</picture>
+
+### Every file change can be taken back
+
+History lists your tasks with every step. Undo one step or the whole task, also
+after a restart. Deleted files wait in Galamay's own trash.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-history-dark.png" />
+  <img src="docs/images/app-history-light.png" alt="The History page: a finished task with its four steps, each with its own Undo, and one button that undoes all of them" width="100%" />
+</picture>
+
+### It looks the way you like
+
+Lively, still, or simple without any movement; three text sizes; light, dark
+or as Windows is set; roomy or compact.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-look-dark.png" />
+  <img src="docs/images/app-look-light.png" alt="The Look page in Settings: choices for movement, text size, colours and spacing" width="100%" />
+</picture>
+
+<p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>
+
+## What it can do
+
+| Area | What there is |
 | --- | --- |
-| `crates/galamay-protocol` | Wire types, the tool-call parser, the text Galamay puts into the chat, and the pairing and session crypto. No I/O. |
-| `crates/galamay-node` | Scopes, permissions, the file tools, the write-ahead journal (SQLite) and undo. |
-| `crates/galamay-engine` | The local WebSocket link, pairing, tasks and the harness loop, and `galamayd`, a headless binary that drives the engine over JSON lines. See its [README](crates/galamay-engine/README.md). |
-| `apps/extension` | The browser extension (TypeScript, Svelte 5, Vite). |
-| `apps/desktop` | The desktop app (Tauri 2, Svelte 5); it hosts the engine. See its [README](apps/desktop/README.md). |
-| `tests/e2e` | End-to-end tests: the real `galamayd`, the real extension in Chromium, a mock chat page and real files. See its [README](tests/e2e/README.md). |
-| `design/` | The app icon and UI glyphs (Blender sources and exports), the fonts and `tokens.css`. |
-| `docs/protocol.md` | The contract between the parts. |
-| `docs/design.md` | The visual design guidelines. |
-| `docs/concept-v2.md`, `docs/concept-v3.md` | Earlier concept documents, kept as history. Where they differ from `docs/protocol.md`, the protocol is right. |
+| **Files** | List, search, read, write, edit, move, copy, delete, zip and unzip, compare two files, put back an earlier version, work in notebooks |
+| **Commands** | Run programs in folders where you allow it, show what they print, keep them running, stop them. Each one shows its exact line and its risk first. A command cannot be undone. |
+| **Git** | Status, differences, log, and commits that always ask |
+| **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
+| **The web** | Web pages and web requests, files attached to the chat |
+| **Memory** | Project instruction files, skills, and notes for each folder |
+| **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, and a plan mode in which the AI first says what it wants to do |
+| **Care** | Values that look like passwords and keys are masked before they reach a chat. Keys, credentials and browser profiles are blocked even inside a granted folder. |
 
-## State
+<p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>
 
-What works, and is covered by tests:
+## Install
 
-- Pairing the extension with the engine by a six-digit code, and the
-  authenticated link after it.
-- The whole loop against the mock chat page of the extension's development
-  build: a reply with tool calls, approval in the side panel or the desktop
-  app, the file operation, the results typed back into the chat, and undo.
-- The file tools `fs.list`, `fs.stat`, `fs.read`, `fs.mkdir`, `fs.write`,
-  `fs.copy`, `fs.move` and `fs.delete`, the scope and sensitive-path rules,
-  the journal, undo and recovery after a crash.
-- The desktop app: pairing, granted folders, approvals, task history and undo
-  of a task or a single step.
+Windows 10 or 11, with Chrome or Edge.
 
-Chat sites:
+1. Download one of these from the
+   [newest release](https://github.com/VoxDroid/Galamay/releases/latest):
 
-- **Five real chat sites:** Google AI Studio, Gemini, ChatGPT, Grok and
-  claude.ai. Their pages were observed by hand in a signed-in browser on
-  2026-12-09 (structure, timings, how the composer takes text). The tests
-  use fixtures rebuilt from that structure: unit tests read them, and
-  browser tests serve them at the sites' real addresses. Galamay was run by
-  hand on the live sites once, the same day: it worked on Gemini, ChatGPT,
-  Grok and claude.ai; on AI Studio it failed, which is fixed but not yet
-  checked live again. Some points the recordings could not show are marked
-  unconfirmed. See [docs/providers.md](docs/providers.md) for what
-  is supported, the known limits, the sites' terms and a list for checking a
-  site by hand.
-- **DeepSeek**, recorded by hand on 2026-12-09 and added the same day, with
-  fixtures and unit tests; its browser tests are written but not run yet,
-  and Galamay has not been run on the live site. The side panel says while
-  DeepSeek's own web search is on.
-- **Mistral Le Chat**, the same: recorded on 2026-12-09, fixtures and unit
-  tests, browser tests written but not run, not run on the live site.
-- **Kimi** (`www.kimi.ai`), the same.
-- **Qwen** was recorded and is left out: its code blocks are redrawn as an
-  editor that shows only part of a long line, so a request could not be read
-  in full (see `docs/providers.md`).
-- **OpenRouter** (`openrouter.ai/chat`), the same. Messages there are billed
-  per token at the price of the room's model; with the free model used for
-  the recording, each reply cost $0.
-- **T3 Chat** (`t3.chat`), the same.
-- Perplexity is recorded and follows.
+   | File | For |
+   | --- | --- |
+   | `Galamay-<version>-windows-setup.exe` | Most people. Installs for your account only, without administrator rights. |
+   | `Galamay-<version>-windows.msi` | Installing for every account on the computer. Needs administrator rights. |
+   | `Galamay-<version>-windows-portable.zip` | Running it without installing. Unpack the zip first, then start `galamay.exe`; what Galamay keeps stays in that folder. Give it a folder of its own. |
 
-What does not exist yet:
-- **Windows only.** It has been built and tested on Windows and nowhere else.
-  Parts of the code handle other systems, but they have never been built or
-  run there.
-- **No releases.** There are no installers and no store listing. Everything
-  is built from source.
-- Galamay version 1, the first release, covers one desktop computer and file
-  tools only. (Its link protocol is wire version 3; `docs/protocol.md` keeps
-  the two numbers apart.)
+   Choose one and stay with it: only one copy runs at a time. Windows may say
+   that it protected your PC, because the files have no paid signing
+   certificate: choose "More info", then "Run anyway". `SHA256SUMS.txt`
+   beside them lets you check the file first.
+2. Download `galamay-extension-<version>-chrome-edge.zip` and unpack it into
+   a folder that stays. Open `chrome://extensions` or `edge://extensions`,
+   turn on developer mode, choose "Load unpacked" and pick that folder.
+3. Start Galamay. Its Home page leads through pairing the extension and
+   granting the first folder.
+
+The app looks for newer versions by itself and installs one when you say so
+(Settings, About). A portable copy tells you about a new version, and you
+unpack it over the old folder after quitting Galamay. The extension is not in
+a store yet, so it does not update by itself: unpack the new one over the old
+folder and press Reload on the extensions page. Firefox is built and not tried yet; see the
+[extension's README](apps/extension/README.md#firefox).
+
+<p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>
+
+## Chat sites
+
+| Site | Tried on the real site |
+| --- | --- |
+| Gemini, Google AI Studio, claude.ai, T3 Chat | Passed the long test in full on 2026-12-15 |
+| DeepSeek, Kimi, Mistral Le Chat, OpenRouter | Ran on 2026-12-15 until the site's own limit for free use, which Galamay reports |
+| ChatGPT, Grok | Run by hand on 2026-12-09, not with the long test |
+
+The long test is ten files one step at a time, a 600-line read, five calls in
+one reply, an exact copy, and an edit with its undo. The tools added after it
+have been tested with a stand-in chat only.
+
+A site can change its page at any time, so Galamay checks the page and says
+when something is not where it expects it. OpenRouter bills messages at the
+price of the room's model. [docs/providers.md](docs/providers.md) has each
+site's known limits, its terms, how to check it by hand, and why Qwen is left
+out.
+
+<p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-dark.png" />
+  <img src="docs/images/how-light.png" alt="In your browser, the extension reads the AI's reply and types the results back; it decides nothing. On your computer, the app checks every call against the folders you granted, asks you, does it, and writes down how to undo it; it decides everything. The arm carries the calls between them." width="100%" />
+</picture>
+
+1. You ask the AI for something. Galamay has told it which tools there are.
+2. The AI answers with a fenced `galamay` block of tool calls. The extension
+   (Manifest V3) passes the reply to the desktop app.
+3. The app's engine reads the calls, and its node checks each one against the
+   folders you granted and the rules, and asks you where they say so.
+4. Every change is written into a journal before it is made. Then the
+   extension types the results into the chat as the next message, and the AI
+   goes on.
+
+The link between the two listens on `127.0.0.1` only, on the first free port
+of 47615 to 47624, and both sides prove to each other that they share a key
+made when you paired them.
+
+<p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>
 
 ## Safety model
 
@@ -142,7 +188,20 @@ What Galamay does not protect against is written down: see
 ["Known limits of version 1"](docs/protocol.md#known-limits-of-version-1) for
 the file tools.
 
-## Prerequisites
+## What is not there yet
+
+- **Windows only.** It has been built and tested on Windows and nowhere else.
+  Parts of the code handle other systems, but they have never been built or
+  run there.
+- **No store listing.** The extension is loaded by hand.
+- **Firefox** is built, and has not been tried in a real Firefox.
+- The project is young. What comes next is in the [roadmap](docs/roadmap.md).
+
+<p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>
+
+## For developers
+
+### Prerequisites
 
 - **Rust**, edition 2024. The workspace declares `rust-version` 1.85, and the
   desktop crate 1.92 (Tauri 2.13 needs it), so building the whole workspace
@@ -163,7 +222,26 @@ the file tools.
   (`cargo install tauri-driver --locked`); `pnpm e2e:setup` downloads the
   matching Edge WebDriver.
 
-## Build and run
+<details>
+<summary><b>Repository layout</b></summary>
+
+| Path | What it is |
+| --- | --- |
+| `crates/galamay-protocol` | Wire types, the tool-call parser, the text Galamay puts into the chat, and the pairing and session crypto. No I/O. |
+| `crates/galamay-node` | Scopes, permissions, the file tools, the write-ahead journal (SQLite) and undo. |
+| `crates/galamay-engine` | The local WebSocket link, pairing, tasks and the harness loop, and `galamayd`, a headless binary that drives the engine over JSON lines. See its [README](crates/galamay-engine/README.md). |
+| `apps/extension` | The browser extension (TypeScript, Svelte 5, Vite). |
+| `apps/desktop` | The desktop app (Tauri 2, Svelte 5); it hosts the engine. See its [README](apps/desktop/README.md). |
+| `tests/e2e` | End-to-end tests: the real `galamayd`, the real extension in Chromium, a mock chat page and real files. See its [README](tests/e2e/README.md). |
+| `design/` | The app icon and UI glyphs (Blender sources and exports), the fonts, the arm, the pictures of this page and `tokens.css`. |
+| `docs/protocol.md` | The contract between the parts. |
+| `docs/design.md` | The visual design guidelines. |
+| `docs/concept-v2.md`, `docs/concept-v3.md` | Earlier concept documents, kept as history. Where they differ from `docs/protocol.md`, the protocol is right. |
+
+</details>
+
+<details>
+<summary><b>Build and run</b></summary>
 
 Install the JavaScript dependencies once, at the repository root (there is
 no root `package.json`; `pnpm-workspace.yaml` lists `apps/*` and `tests/*`):
@@ -189,8 +267,8 @@ grants a folder. The full list is in the
 Extension, in `apps/extension`:
 
 ```
-pnpm build        # production build into dist/production (the five chat sites)
-pnpm build:dev    # development build into dist/development (the mock chat pages and the five sites)
+pnpm build        # production build into dist/production (the ten chat sites)
+pnpm build:dev    # development build into dist/development (the mock chat pages and the ten sites)
 pnpm mock-chat    # serves the mock chat page on http://127.0.0.1:47690
 ```
 
@@ -211,7 +289,10 @@ pnpm build        # emoji check, then tauri build --no-bundle: target/release/ga
 The app keeps its data in `%LOCALAPPDATA%\com.galamay.desktop\engine` unless
 `--data-dir=<folder>` or `GALAMAY_DATA_DIR` says otherwise.
 
-## Tests
+</details>
+
+<details>
+<summary><b>Tests</b></summary>
 
 Rust, from the repository root:
 
@@ -243,16 +324,26 @@ End to end, in `tests/e2e`:
 pnpm e2e          # builds galamayd and the extension, then runs every spec
 ```
 
+The screenshots on this page come from the real app too:
+`pnpm readme:shots` in `apps/desktop` takes them, and
+`node design/readme/render.mjs` draws the rest.
+
 The extension's browser tests and the end-to-end suite use fixed ports: the
 engine's 47615 to 47624 and the mock chat's 47690 (the extension's tests also
 use 47691). Run one suite at a time, with those ports free; a running Galamay
 app on one of them gets in the way.
+
+</details>
+
+<p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>
 
 ## Documents
 
 - [docs/protocol.md](docs/protocol.md) is the contract: the link and pairing,
   every wire message, the call format, the text put into the chat, the tools,
   the scope rules, the journal and the task rules. Code follows it.
+- [docs/roadmap.md](docs/roadmap.md) says what is being built and what waits.
+- [docs/releasing.md](docs/releasing.md) is how a version is released.
 - [docs/design.md](docs/design.md) covers the icon, colour and type tokens,
   motion, components and glyphs.
 - `design/tokens.css` holds the design tokens both apps use.
@@ -310,3 +401,5 @@ conditions.
 The fonts in `design/fonts` are not covered by this licence. They are under
 the SIL Open Font License 1.1, and each family ships with its `OFL.txt` (see
 [design/fonts/README.md](design/fonts/README.md)).
+
+<p align="center"><img src="docs/images/footer.png" alt="" width="100%" /></p>

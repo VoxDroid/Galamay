@@ -100,11 +100,14 @@
     inset: 0;
     background: var(--gm-bg);
     opacity: 0.72;
+    z-index: 6;
   }
 
   .notice {
     position: fixed;
-    top: var(--gm-space-8);
+    /* Clear of the title bar, over the arm and its tag. */
+    top: calc(50px + var(--gm-space-7));
+    z-index: 7;
     left: 0;
     right: 0;
     margin: 0 auto;

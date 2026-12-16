@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use common::*;
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, McpConfig, ServerConfig, ToolSetting, Transport,
+    Access, ApprovalMode, AttachmentSettings, McpConfig, ServerConfig, ServerRule, ToolSetting,
+    Transport,
 };
 use serde_json::{Value, json};
 
@@ -71,6 +72,7 @@ async fn connect(env: &Env, allow_echo: bool) {
                 },
                 tools,
                 call_secs: 20,
+                rule: ServerRule::Ask,
             }],
         })
         .await
@@ -108,7 +110,7 @@ async fn a_server_tool_asks_every_time_and_its_answer_comes_back() {
         text.contains("- mcp.stub.echo(text: string): The stub's echo tool."),
         "{text}"
     );
-    assert!(text.contains("tools.list(server: string"), "{text}");
+    assert!(text.contains("tools.list(server, offset?)"), "{text}");
     assert!(text.contains("not from Galamay"), "{text}");
     // A tool the user switched off is not listed.
     assert!(!text.contains("mcp.stub.fail"), "{text}");
@@ -647,6 +649,7 @@ async fn uvx_inner() {
                 },
                 tools: BTreeMap::new(),
                 call_secs: 20,
+                rule: ServerRule::Ask,
             }],
         })
         .await

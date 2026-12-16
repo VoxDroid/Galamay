@@ -12,12 +12,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, Bytes32, Card, CardStatus, ControlSettings,
-    DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry, LiveTask, McpConfig,
-    NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER, PathStyle,
-    PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport, Remember, Risk,
-    SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary, TodoList,
+    Access, ApprovalMode, AttachmentSettings, Bytes32, Card, CardStatus, CommandRule,
+    ControlSettings, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry,
+    LiveTask, McpConfig, NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER,
+    PathStyle, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport,
+    Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary,
+    TodoList, WatchInfo,
 };
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
+use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
+use galamay_engine::{ExtraBackends, ExtraTools, WindowChoice};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
 use crate::error::AppError;
@@ -25,8 +29,9 @@ use crate::model::{
     ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
     ScopeView, Snapshot, StatusView, UiEvent, UndoOutcome,
 };
-use crate::store::{CloseWindow, PrefsFile};
+use crate::store::{CloseWindow, Look, PrefsFile};
 use crate::validate;
+use crate::validate::MAX_PATH_CHARS;
 
 /// How the app starts its engine.
 #[derive(Debug, Clone, Default)]
@@ -39,6 +44,9 @@ pub struct CoreOptions {
     /// Says whether Galamay runs with administrator rights instead of
     /// checking (for tests); `None` checks the real thing.
     pub elevated: Option<bool>,
+    /// Where the extra tools reach the clipboard, the screens and the
+    /// machine. `None` reaches nothing (tests); the app sets the real ones.
+    pub extras: Option<ExtraBackends>,
 }
 
 enum Slot {
@@ -271,6 +279,9 @@ impl AppCore {
         cfg.port = self.opts.port;
         cfg.node_options = self.opts.node_options.clone();
         cfg.elevated = self.opts.elevated;
+        if let Some(extras) = &self.opts.extras {
+            cfg.extras = extras.clone();
+        }
         cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
@@ -333,7 +344,7 @@ impl AppCore {
         self.slot.read().await.view()
     }
 
-    async fn engine(&self) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
+    pub(crate) async fn engine(&self) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
         let guard = self.slot.read().await;
         RwLockReadGuard::try_map(guard, |s| match s {
             Slot::Running(e) => Some(e),
@@ -382,8 +393,11 @@ impl AppCore {
             paired_origin: s.paired_origin,
             paired: s.pairing,
             pairing,
+            pairing_lock: s.pairing_lock,
             open_tasks: s.open_tasks,
             mode: s.mode,
+            default_access: s.default_access,
+            plans_on: s.plans_on,
         })
     }
 
@@ -508,6 +522,16 @@ impl AppCore {
             } else {
                 None
             },
+            command_rules: if running {
+                self.command_rules().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            extra_tools: if running {
+                self.extra_tools().await.ok()
+            } else {
+                None
+            },
             control: if running {
                 self.control_status().await.ok()
             } else {
@@ -515,6 +539,21 @@ impl AppCore {
             },
             todo_lists: if running {
                 self.todo_lists().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            instruction_uses: if running {
+                self.instruction_uses().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            workstyle_settings: if running {
+                self.workstyle_settings().await.ok()
+            } else {
+                None
+            },
+            watches: if running {
+                self.watches().await.unwrap_or_default()
             } else {
                 Vec::new()
             },
@@ -528,10 +567,27 @@ impl AppCore {
             close_window: self.close_window(),
             start_in_tray: self.start_in_tray(),
             notify_when_hidden: self.notify_when_hidden(),
+            look: self.look(),
+            look_for_updates: self.look_for_updates(),
             bypass_ended: self.bypass_ended.load(Ordering::SeqCst),
             // Filled in by the command, which can ask Windows.
             start_at_login: false,
             path_style,
+            chat_access: if running {
+                self.chat_access().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            pending_plans: if running {
+                self.pending_plans().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            site_sizes: if running {
+                self.site_sizes().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -559,6 +615,13 @@ impl AppCore {
         let engine = self.engine().await?;
         *lock(&self.pairing) = None;
         Ok(engine.cancel_pairing())
+    }
+
+    /// Ends a pairing lock early. Returns whether one was running. Only the
+    /// user in this window reaches it.
+    pub async fn unlock_pairing(&self) -> Result<bool, AppError> {
+        let engine = self.engine().await?;
+        Ok(engine.unlock_pairing())
     }
 
     /// Forgets the paired extension. A second call while one runs is refused.
@@ -710,10 +773,93 @@ impl AppCore {
             })
     }
 
+    // ------------------------------------------------------------------
+    // Access level per chat, plan mode and the size of a result per site
+    // (protocol sections 7 and 5). Set here and nowhere else: the user's
+    // choices.
+
+    /// Every chat with a tab or with a level or plan switch of its own.
+    pub async fn chat_access(&self) -> Result<Vec<ChatAccess>, AppError> {
+        Ok(self.engine().await?.chat_access().await?)
+    }
+
+    /// The plans the AI sent that wait for an answer.
+    pub async fn pending_plans(&self) -> Result<Vec<PendingPlan>, AppError> {
+        Ok(self.engine().await?.pending_plans())
+    }
+
+    /// The size of a result for each site.
+    pub async fn site_sizes(&self) -> Result<Vec<SiteSize>, AppError> {
+        Ok(self.engine().await?.site_sizes())
+    }
+
+    /// Sets the level of chats that have none of their own. Returns a note
+    /// when the choice could not be kept past this run.
+    pub async fn set_default_access(&self, level: AccessLevel) -> Result<Option<String>, AppError> {
+        Ok(self.engine().await?.set_default_access(level).await?)
+    }
+
+    /// Sets the level of one chat.
+    pub async fn set_chat_access(
+        &self,
+        chat: &str,
+        level: AccessLevel,
+    ) -> Result<Option<String>, AppError> {
+        let chat = validate::chat_id(chat)?;
+        Ok(self.engine().await?.set_chat_access(chat, level).await?)
+    }
+
+    /// Turns plan mode on or off in one chat.
+    pub async fn set_plan_mode(&self, chat: &str, on: bool) -> Result<Option<String>, AppError> {
+        let chat = validate::chat_id(chat)?;
+        Ok(self.engine().await?.set_plan_mode(chat, on).await?)
+    }
+
+    /// Approves or rejects a plan; a rejection can carry a note for the AI.
+    pub async fn answer_plan(
+        &self,
+        chat: &str,
+        seq: u64,
+        approve: bool,
+        note: Option<&str>,
+    ) -> Result<Option<String>, AppError> {
+        let chat = validate::chat_id(chat)?;
+        let note = validate::plan_note(note)?;
+        Ok(self
+            .engine()
+            .await?
+            .answer_plan(chat, seq, approve, note)
+            .await?)
+    }
+
+    /// Sets the size of a result for one site, or puts it back with `None`.
+    pub async fn set_site_result_chars(
+        &self,
+        site: &str,
+        chars: Option<usize>,
+    ) -> Result<Vec<SiteSize>, AppError> {
+        let site = validate::site_id(site)?;
+        Ok(self
+            .engine()
+            .await?
+            .set_site_result_chars(site, chars)
+            .await?)
+    }
+
     /// The AI's task list of each chat (`todo.write`), the one written last
     /// first.
     pub async fn todo_lists(&self) -> Result<Vec<TodoList>, AppError> {
         Ok(self.engine().await?.todo_lists().await?)
+    }
+
+    /// The AI's running watches on files and folders (`fs.watch`).
+    pub async fn watches(&self) -> Result<Vec<WatchInfo>, AppError> {
+        Ok(self.engine().await?.watches().await?)
+    }
+
+    /// The user's Stop for one watch.
+    pub async fn stop_watch(&self, id: &str) -> Result<(), AppError> {
+        Ok(self.engine().await?.stop_watch(id).await?)
     }
 
     /// The cards of the calls that run now, by open task. A task that ended
@@ -890,6 +1036,44 @@ impl AppCore {
         }
     }
 
+    /// Whether Galamay looks for updates by itself.
+    pub fn look_for_updates(&self) -> bool {
+        lock(&self.prefs).prefs.look_for_updates
+    }
+
+    /// Sets [`Self::look_for_updates`] and saves it, as [`Self::set_close_window`] does.
+    pub fn set_look_for_updates(&self, value: bool) -> Result<(), AppError> {
+        let mut p = lock(&self.prefs);
+        p.prefs.look_for_updates = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
+    }
+
+    /// How the window looks.
+    pub fn look(&self) -> Look {
+        lock(&self.prefs).prefs.look
+    }
+
+    /// Sets [`Self::look`] and saves it, as [`Self::set_close_window`] does.
+    pub fn set_look(&self, value: Look) -> Result<(), AppError> {
+        let mut p = lock(&self.prefs);
+        p.prefs.look = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
+    }
+
     /// Sets whether Galamay starts in the tray when Windows starts it, and
     /// saves it, as [`Self::set_close_window`] does.
     pub fn set_start_in_tray(&self, value: bool) -> Result<(), AppError> {
@@ -974,6 +1158,13 @@ impl AppCore {
         Ok(self.engine().await?.stop_process(id).await?)
     }
 
+    /// Restarts a process that runs, or ran, in the background: the same
+    /// program, arguments and folder, the same id and output.
+    pub async fn restart_process(&self, id: &str) -> Result<(), AppError> {
+        let id = validate::process_id(id)?;
+        Ok(self.engine().await?.restart_process(id).await?)
+    }
+
     /// Gives a command waiting in the foreground more time.
     pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), AppError> {
         let id = validate::process_id(id)?;
@@ -1051,6 +1242,61 @@ impl AppCore {
             .await?)
     }
 
+    /// The rules of the Auto allow-list.
+    pub async fn command_rules(&self) -> Result<Vec<CommandRule>, AppError> {
+        Ok(self.engine().await?.command_rules())
+    }
+
+    /// Adds a rule to the Auto allow-list, from what the user wrote in
+    /// Safety settings. The engine checks it.
+    pub async fn add_command_rule(&self, draft: RuleDraft) -> Result<CommandRule, AppError> {
+        Ok(self.engine().await?.add_command_rule(draft)?)
+    }
+
+    /// Removes a rule of the Auto allow-list.
+    pub async fn remove_command_rule(&self, id: &str) -> Result<bool, AppError> {
+        let id = validate::rule_id(id)?;
+        Ok(self.engine().await?.remove_command_rule(id).await?)
+    }
+
+    /// Makes a rule from the command on screen, for the user's click on
+    /// "Always allow ...". The command is named with the preview token the
+    /// user saw.
+    pub async fn allow_command_always(
+        &self,
+        task: &str,
+        call_id: &str,
+        preview: &str,
+        any_args: bool,
+    ) -> Result<CommandRule, AppError> {
+        let task = validate::task_id(task)?;
+        let call_id = validate::call_id(call_id)?.to_owned();
+        let preview = Bytes32::parse(preview)
+            .ok_or_else(|| AppError::Invalid("The request on screen is not complete.".into()))?;
+        let call = DecidedCall { call_id, preview };
+        self.engine()
+            .await?
+            .allow_command_always(task, call, any_args)
+            .await
+            .map_err(|e| match e {
+                EngineError::PreviewMismatch { .. } => AppError::request_changed(),
+                other => other.into(),
+            })
+    }
+
+    /// The web settings.
+    pub async fn web_settings(&self) -> Result<galamay_engine::WebSettings, AppError> {
+        Ok(self.engine().await?.web_settings())
+    }
+
+    /// Changes the web settings; returns those in force.
+    pub async fn set_web_settings(
+        &self,
+        settings: galamay_engine::WebSettings,
+    ) -> Result<galamay_engine::WebSettings, AppError> {
+        Ok(self.engine().await?.set_web_settings(settings).await?)
+    }
+
     /// The safety settings.
     pub async fn safety_settings(&self) -> Result<SafetySettings, AppError> {
         Ok(self.engine().await?.safety_settings())
@@ -1064,6 +1310,113 @@ impl AppCore {
         Ok(self.engine().await?.set_safety_settings(settings).await?)
     }
 
+    /// The settings for instruction files and skills.
+    pub async fn workstyle_settings(&self) -> Result<WorkStyleSettings, AppError> {
+        Ok(self.engine().await?.workstyle_settings())
+    }
+
+    /// Changes the settings for instruction files and skills; returns those
+    /// in force. A skill name that is not a safe folder name is dropped by
+    /// the engine.
+    pub async fn set_workstyle_settings(
+        &self,
+        settings: WorkStyleSettings,
+    ) -> Result<WorkStyleSettings, AppError> {
+        if settings.disabled_skills.len() > 500
+            || settings
+                .disabled_skills
+                .iter()
+                .any(|n| n.chars().count() > 64)
+        {
+            return Err(AppError::Invalid(
+                "That is not a list of skills Galamay knows.".into(),
+            ));
+        }
+        Ok(self
+            .engine()
+            .await?
+            .set_workstyle_settings(settings)
+            .await?)
+    }
+
+    /// Every skill folder found, with whether it can be used and why not.
+    pub async fn skills(&self) -> Result<Vec<SkillInfo>, AppError> {
+        Ok(self.engine().await?.skills().await?)
+    }
+
+    /// The folder of the user's own skills, made if it is not there.
+    pub async fn skills_folder(&self) -> Result<PathBuf, AppError> {
+        Ok(self.engine().await?.skills_folder().await?)
+    }
+
+    /// The folder of one listed skill, for "Open folder". A folder the
+    /// engine does not list is refused.
+    pub async fn skill_folder(&self, folder: &str) -> Result<PathBuf, AppError> {
+        if folder.chars().count() > MAX_PATH_CHARS {
+            return Err(AppError::Invalid(
+                "That is not a skill Galamay knows.".into(),
+            ));
+        }
+        Ok(self.engine().await?.skill_folder(folder).await?)
+    }
+
+    /// The user-wide instructions as written.
+    pub async fn user_instructions(&self) -> Result<String, AppError> {
+        Ok(self.engine().await?.user_instructions().await?)
+    }
+
+    /// Replaces the user-wide instructions (at most 12,000 characters).
+    pub async fn set_user_instructions(&self, text: &str) -> Result<(), AppError> {
+        if text.chars().count() > USER_FILE_MAX_CHARS {
+            return Err(AppError::Invalid(format!(
+                "The instructions may hold at most {USER_FILE_MAX_CHARS} characters; this text is longer."
+            )));
+        }
+        Ok(self.engine().await?.set_user_instructions(text).await?)
+    }
+
+    /// The user-wide instruction file, made empty if it is not there.
+    pub async fn user_instructions_file(&self) -> Result<PathBuf, AppError> {
+        Ok(self.engine().await?.user_instructions_file().await?)
+    }
+
+    /// What each chat was given at its start from the instruction files and
+    /// skills.
+    pub async fn instruction_uses(&self) -> Result<Vec<ChatInstructions>, AppError> {
+        Ok(self.engine().await?.instruction_uses())
+    }
+
+    /// The extra tools' switches (all off until the user turns them on).
+    pub async fn extra_tools(&self) -> Result<ExtraTools, AppError> {
+        Ok(self.engine().await?.extra_tools())
+    }
+
+    /// Changes the extra tools' switches; returns those in force.
+    pub async fn set_extra_tools(&self, settings: ExtraTools) -> Result<ExtraTools, AppError> {
+        Ok(self.engine().await?.set_extra_tools(settings).await?)
+    }
+
+    /// The windows the user can pick for a screenshot.
+    pub async fn capture_windows(&self) -> Result<Vec<WindowChoice>, AppError> {
+        Ok(self.engine().await?.capture_windows().await?)
+    }
+
+    /// The user picked a window for the waiting screenshot call.
+    pub async fn choose_window(
+        &self,
+        task: &str,
+        call_id: &str,
+        window: u32,
+    ) -> Result<(), AppError> {
+        let task = validate::task_id(task)?.to_owned();
+        let call_id = validate::call_ids([call_id])?.remove(0);
+        Ok(self
+            .engine()
+            .await?
+            .choose_window(&task, &call_id, window)
+            .await?)
+    }
+
     /// The control server as it is now: its settings and, while it runs,
     /// where it is and its token.
     pub async fn control_status(&self) -> Result<ControlStatus, AppError> {
@@ -1072,6 +1425,7 @@ impl AppCore {
         Ok(ControlStatus {
             enabled: s.enabled,
             allow_send: s.enabled && s.allow_send,
+            allow_mode_switch: s.allow_mode_switch,
             endpoint: engine.control_endpoint(),
         })
     }
@@ -1087,6 +1441,7 @@ impl AppCore {
         let settings = ControlSettings {
             enabled: settings.enabled,
             allow_send: settings.enabled && settings.allow_send,
+            allow_mode_switch: settings.allow_mode_switch,
         };
         self.engine().await?.set_control_settings(settings).await?;
         self.control_status().await

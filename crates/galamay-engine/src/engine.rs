@@ -4,9 +4,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use galamay_node::allow::{CommandRule, RuleDraft};
 use galamay_node::{Access, JournalEntry, Node, RecoveryReport, Scope, ScopeRemoval, UndoReport};
 use galamay_protocol::text::{FolderAccess, GrantedFolder};
-use galamay_protocol::wire::{ApprovalMode, Card, DecidedCall, PathStyle, Remember, TabId};
+use galamay_protocol::wire::{
+    ApprovalMode, Card, DecidedCall, PathStyle, Remember, SiteEntry, TabId,
+};
 
 use crate::frames::MAX_INSTRUCTIONS_CHARS;
 use tokio::net::TcpListener;
@@ -15,9 +18,10 @@ use tokio::task::JoinHandle;
 
 use crate::attach::{AttachStore, AttachmentSettings};
 use crate::callstore::CallStore;
+use crate::chatctl::{ChatAccess, ChatControls, PendingPlan};
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
-use crate::core::{Api, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
+use crate::core::{Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
@@ -25,11 +29,14 @@ use crate::mcp::config::McpConfig;
 use crate::mcp::{Mcp, ServerStatus};
 use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
-use crate::probe::ProbeReport;
+use crate::probe::{ProbeAnswer, ProbeReport};
 use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
+use crate::rules::CommandRules;
 use crate::safety::SafetySettings;
 use crate::shared::{KILL_UNPAIRED, Shared};
+use crate::sites::{SiteSettings, SiteSize};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
+use galamay_protocol::access::AccessLevel;
 
 /// A pairing code for the user to type into the extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,12 +63,26 @@ pub struct Engine {
     warnings: Vec<String>,
     procs: Procs,
     mcp: Mcp,
+    web: crate::web::Web,
     servers: JoinHandle<()>,
     dir: std::path::PathBuf,
     attach_settings: std::sync::Mutex<AttachmentSettings>,
     safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
+    rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
     control: Box<Control>,
+    chats: ChatControls,
+    site_settings: std::sync::Mutex<SiteSettings>,
+}
+
+/// Seconds since 1970.
+pub(crate) fn now_secs() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    )
+    .unwrap_or(0)
 }
 
 impl std::fmt::Debug for Engine {
@@ -78,6 +99,8 @@ pub(crate) fn instructions_for(
     scopes: &[Scope],
     home: Option<&Path>,
     servers: &[galamay_protocol::text::ServerCatalogue],
+    web_on: bool,
+    extras: &galamay_protocol::extras::ExtraTools,
 ) -> String {
     let folders: Vec<GrantedFolder> = scopes
         .iter()
@@ -95,7 +118,12 @@ pub(crate) fn instructions_for(
         .collect();
     let commands_on = folders.iter().any(|f| f.commands);
     galamay_protocol::text::instruction_block_with(
-        &galamay_protocol::tools::shown_tools_for(commands_on, !servers.is_empty()),
+        &galamay_protocol::tools::shown_tools_with(
+            commands_on,
+            !servers.is_empty(),
+            web_on,
+            extras,
+        ),
         &folders,
         servers,
     )
@@ -151,6 +179,8 @@ impl Engine {
         let open_dir = dir.clone();
         let (node, recovery) = blocking(move || Node::open_with(open_dir, opts)).await??;
         let node = Arc::new(node);
+        let extra_settings = crate::extras::load(&dir);
+        node.set_extra_tools(extra_settings)?;
         let n = node.clone();
         let scopes = blocking(move || n.scopes()).await??;
         let ai_home = cfg
@@ -162,7 +192,20 @@ impl Engine {
         let attach_settings = AttachmentSettings::load(&dir);
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
-        let instructions = instructions_for(&scopes, ai_home.as_deref(), &mcp.catalogue());
+        let (rules, rules_warning) = CommandRules::open(&dir);
+        let instructions = instructions_for(
+            &scopes,
+            ai_home.as_deref(),
+            &mcp.catalogue(),
+            crate::web::WebSettings::load(&dir).enabled,
+            &extra_settings,
+        );
+        let workstyle = crate::workstyle::WorkStyle::open(&dir, ai_home.clone());
+        workstyle.set_roots(&scopes);
+        {
+            let (ws, n) = (workstyle.clone(), node.clone());
+            blocking(move || ws.refresh_node(&n)).await?;
+        }
 
         let (pairing, warning) = Pairing::load(&dir);
         let (task_store, task_warnings) = TaskStore::open(&dir);
@@ -185,8 +228,12 @@ impl Engine {
                 task_store,
                 events,
             )
-            .with_ai_home(ai_home),
+            .with_ai_home(ai_home)
+            .with_workstyle(workstyle),
         );
+        let web = crate::web::Web::new(crate::web::WebSettings::load(&dir), &cfg.app_version);
+        let _ = shared.web.set(web.clone());
+        node.set_web_policy(web.policy())?;
         let cfg_elevated = cfg.elevated;
         let p_dir = dir.clone();
         let p_shared = shared.clone();
@@ -195,6 +242,11 @@ impl Engine {
             blocking(move || Procs::open(&p_dir, p_shared, p_node, cfg_elevated)).await?;
         let (core_tx, core_rx) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
+        // The access level of each chat and the size of a result for each
+        // site (sections 5 and 7): the user's, changed only through the
+        // methods of this handle.
+        let (chats, chats_warning) = ChatControls::open(&dir, Some(shared.clone()));
+        let (site_settings, sites_warning) = SiteSettings::load(&dir);
 
         let core = tokio::spawn(
             Core::new(
@@ -213,6 +265,9 @@ impl Engine {
                     crate::todo::Todos::open(&dir),
                 ),
             )
+            .with_controls(chats.clone(), site_settings.clone())
+            .with_rules(rules.clone())
+            .with_extras(crate::extras::ExtraState::new(cfg.extras.clone()))
             .run(),
         );
         // A change in the servers' tools: the node learns the new list, and
@@ -224,17 +279,27 @@ impl Engine {
                 while changed_rx.recv().await.is_some() {
                     while changed_rx.try_recv().is_ok() {}
                     let tools = mcp.external_tools();
+                    let blocked = mcp.blocked_servers();
                     let n = node.clone();
                     let scopes = blocking(move || {
                         n.set_external_tools(tools)?;
+                        n.set_blocked_servers(blocked)?;
                         n.scopes()
                     })
                     .await;
                     let Ok(Ok(scopes)) = scopes else {
                         continue;
                     };
-                    let instructions =
-                        instructions_for(&scopes, shared.ai_home.as_deref(), &mcp.catalogue());
+                    let extras = node.extra_tools().unwrap_or_default();
+                    let web_on = shared.web.get().is_none_or(|w| w.settings().enabled);
+                    let instructions = instructions_for(
+                        &scopes,
+                        shared.ai_home.as_deref(),
+                        &mcp.catalogue(),
+                        web_on,
+                        &extras,
+                    );
+                    shared.workstyle.set_roots(&scopes);
                     let _ = core_tx
                         .send(CoreMsg::Api(Api::ScopesChanged {
                             instructions,
@@ -286,6 +351,9 @@ impl Engine {
             .chain(call_warnings)
             .chain(mode_warning)
             .chain(procs_warning)
+            .chain(chats_warning)
+            .chain(sites_warning)
+            .chain(rules_warning)
             .chain(mcp_warning)
             .chain(control_warning)
             .collect();
@@ -306,12 +374,16 @@ impl Engine {
             warnings,
             procs,
             mcp,
+            web,
             servers,
             dir,
             attach_settings: std::sync::Mutex::new(attach_settings),
             safety_settings,
+            rules,
             control_settings: control_settings_shared,
             control,
+            chats,
+            site_settings: std::sync::Mutex::new(site_settings),
         })
     }
 
@@ -368,6 +440,18 @@ impl Engine {
         self.ask(|reply| Api::TodoLists { reply }).await
     }
 
+    /// The AI's running watches on files and folders (`fs.watch`), with the
+    /// chat's site and title, the newest first.
+    pub async fn watches(&self) -> Result<Vec<crate::watch::WatchInfo>, EngineError> {
+        self.ask(|reply| Api::WatchList { reply }).await
+    }
+
+    /// The user's Stop for one watch.
+    pub async fn stop_watch(&self, id: &str) -> Result<(), EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::WatchStop { id, reply }).await?
+    }
+
     /// Starts pairing (section 2): a new six-digit code valid for 120
     /// seconds and one use. Any earlier code is void: its `pairing_closed`
     /// event (cause `replaced`) comes before this code's `pairing_opened`.
@@ -382,6 +466,17 @@ impl Engine {
             code,
             expires_in: PAIRING_CODE_TTL,
         })
+    }
+
+    /// Ends a running pairing lock (after several wrong codes) early.
+    /// Returns whether one was running. Only the app calls this; the link
+    /// and the control server have no message for it.
+    pub fn unlock_pairing(&self) -> bool {
+        let was = self.shared.pairing().unlock(self.shared.now());
+        if was {
+            self.shared.emit(EngineEvent::PairingUnlocked);
+        }
+        was
     }
 
     /// Voids the active pairing code. Returns whether one was active.
@@ -424,7 +519,10 @@ impl Engine {
             &scopes,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
+            self.web.settings().enabled,
+            &self.extra_tools(),
         );
+        self.shared.workstyle.set_roots(&scopes);
         self.core_tx
             .send(CoreMsg::Api(Api::ScopesChanged {
                 instructions,
@@ -458,6 +556,8 @@ impl Engine {
             &after,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
+            self.web.settings().enabled,
+            &self.extra_tools(),
         )
         .chars()
         .count()
@@ -528,6 +628,18 @@ impl Engine {
             .map_err(EngineError::Refused)
     }
 
+    /// Restarts a process that runs, or ran, in the background: stops it if
+    /// it runs and starts it again with the same program, arguments and
+    /// folder, as the same process with the same output. The node checks the
+    /// command as it checks any command; the click is the approval.
+    pub async fn restart_process(&self, id: &str) -> Result<(), EngineError> {
+        let p = self.procs.clone();
+        let id = id.to_owned();
+        blocking(move || p.restart_by_user(&id))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
     /// Gives a command waiting in the foreground `secs` more seconds.
     pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), EngineError> {
         let p = self.procs.clone();
@@ -564,8 +676,20 @@ impl Engine {
     }
 
     /// Replaces the connected servers and saves them. Only the desktop app
-    /// calls this; nothing from the link can.
+    /// calls this; nothing from the link can. A change of a server's rule
+    /// (Allow, Ask or Block) is written to the settings record first, and a
+    /// change that loosens one is refused if it cannot be written.
     pub async fn set_mcp_config(&self, config: McpConfig) -> Result<(), EngineError> {
+        config.check().map_err(EngineError::Refused)?;
+        let (lines, loosens) = rule_changes(&self.mcp.config(), &config);
+        if let Err(e) = crate::settings_log::append(&self.dir, crate::taskstore::now_ms(), &lines) {
+            if loosens {
+                return Err(EngineError::Io(e));
+            }
+        }
+        for l in &lines {
+            self.shared.note("settings", None, None, l);
+        }
         let m = self.mcp.clone();
         let handle = tokio::runtime::Handle::current();
         blocking(move || {
@@ -574,6 +698,43 @@ impl Engine {
         })
         .await?
         .map_err(EngineError::Refused)
+    }
+
+    /// The web settings (section 6, "Web tools").
+    pub fn web_settings(&self) -> crate::web::WebSettings {
+        self.web.settings()
+    }
+
+    /// Changes the web settings and keeps them. This is the only way to
+    /// change them: no message from the extension, no tool result and no
+    /// control tool can. A host entry that is not a host name is refused
+    /// and nothing changes. The change is written to the settings record
+    /// first; a change that allows more is refused if that fails.
+    pub async fn set_web_settings(
+        &self,
+        settings: crate::web::WebSettings,
+    ) -> Result<crate::web::WebSettings, EngineError> {
+        let new = settings.cleaned().map_err(EngineError::Refused)?;
+        let (lines, loosens) = web_changes(&self.web.settings(), &new);
+        if let Err(e) = crate::settings_log::append(&self.dir, crate::taskstore::now_ms(), &lines) {
+            if loosens {
+                return Err(EngineError::Io(e));
+            }
+        }
+        for l in &lines {
+            self.shared.note("settings", None, None, l);
+        }
+        new.save(&self.dir).map_err(EngineError::Io)?;
+        let was_on = self.web.settings().enabled;
+        self.web.set_settings(new.clone());
+        let n = self.node.clone();
+        let policy = new.policy();
+        blocking(move || n.set_web_policy(policy)).await??;
+        if was_on != new.enabled {
+            // The instruction block lists the web tools only while they are on.
+            self.scopes_changed().await?;
+        }
+        Ok(new)
     }
 
     /// How each connected server is doing, with its tools.
@@ -618,7 +779,21 @@ impl Engine {
     /// is kept for [`Engine::last_probe`] and announced as
     /// [`EngineEvent::ProbeReport`].
     pub async fn probe_chat(&self, tab: TabId) -> Result<ProbeReport, EngineError> {
-        self.ask(|reply| Api::ProbeChat { tab, reply }).await?
+        Ok(self.probe_chat_traced(tab, false).await?.report)
+    }
+
+    /// Like [`Engine::probe_chat`], and with `trace` true also asks the page
+    /// adapter for its recent steps (the `trace` of `probe` and
+    /// `probe_result`: counts, states and short ids, never page text). The
+    /// trace is returned to this caller only: the kept report and the
+    /// [`EngineEvent::ProbeReport`] never hold it.
+    pub async fn probe_chat_traced(
+        &self,
+        tab: TabId,
+        trace: bool,
+    ) -> Result<ProbeAnswer, EngineError> {
+        self.ask(|reply| Api::ProbeChat { tab, trace, reply })
+            .await?
     }
 
     /// The newest probe report of a tab, if the tab was probed.
@@ -650,6 +825,283 @@ impl Engine {
             .await
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// The settings for instruction files and skills (section 6).
+    pub fn workstyle_settings(&self) -> crate::workstyle::WorkStyleSettings {
+        self.shared.workstyle.settings()
+    }
+
+    /// Changes the settings for instruction files and skills and keeps them;
+    /// returns those in force. Only the desktop app calls this: no message
+    /// from the extension and no tool can. A chat already started keeps
+    /// what it was given; the change is for the chats that start after it.
+    pub async fn set_workstyle_settings(
+        &self,
+        settings: crate::workstyle::WorkStyleSettings,
+    ) -> Result<crate::workstyle::WorkStyleSettings, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        let node = self.node.clone();
+        blocking(move || {
+            let set = ws.set_settings(settings)?;
+            ws.refresh_node(&node);
+            Ok(set)
+        })
+        .await?
+        .map_err(EngineError::Io)
+    }
+
+    /// Every skill folder found, with whether it can be used and why not.
+    pub async fn skills(&self) -> Result<Vec<crate::skills::SkillInfo>, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        let node = self.node.clone();
+        blocking(move || {
+            ws.refresh_node(&node);
+            ws.skills()
+        })
+        .await
+    }
+
+    /// The folder of the user's own skills, made if it is not there.
+    pub async fn skills_folder(&self) -> Result<std::path::PathBuf, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        blocking(move || ws.ensure_skills_dir())
+            .await?
+            .map_err(EngineError::Io)
+    }
+
+    /// The folder of one skill, for "Open folder": `folder` is the
+    /// `folder` of an entry [`Engine::skills`] lists, and no other folder is
+    /// given out.
+    pub async fn skill_folder(&self, folder: &str) -> Result<std::path::PathBuf, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        let folder = folder.to_owned();
+        blocking(move || ws.skill_folder(&folder))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// The user-wide instructions as written (empty when there are none).
+    pub async fn user_instructions(&self) -> Result<String, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        blocking(move || ws.user_instructions()).await
+    }
+
+    /// Replaces the user-wide instructions: at most
+    /// [`crate::USER_FILE_MAX_CHARS`] characters; empty text removes the
+    /// file. The next chat to start is given the new text.
+    pub async fn set_user_instructions(&self, text: &str) -> Result<(), EngineError> {
+        let ws = self.shared.workstyle.clone();
+        let text = text.to_owned();
+        blocking(move || ws.set_user_instructions(&text))
+            .await?
+            .map_err(EngineError::Refused)
+    }
+
+    /// The user-wide instruction file, made empty if it is not there, for
+    /// "Open file".
+    pub async fn user_instructions_file(&self) -> Result<std::path::PathBuf, EngineError> {
+        let ws = self.shared.workstyle.clone();
+        blocking(move || ws.ensure_user_file())
+            .await?
+            .map_err(EngineError::Io)
+    }
+
+    /// What each chat was given at its start: the instruction files and
+    /// how many skills, the newest chat first.
+    pub fn instruction_uses(&self) -> Vec<crate::workstyle::ChatInstructions> {
+        self.shared.workstyle.uses()
+    }
+
+    /// The size of a result for each site (section 5, "Result size per
+    /// site"): every known site, then any other the user set.
+    pub fn site_sizes(&self) -> Vec<SiteSize> {
+        self.site_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .list()
+    }
+
+    /// Sets the size of a result for one site, 4,000 to 8,000 characters,
+    /// or puts it back to the site's default with `None`, and keeps it.
+    /// This is the only way to change it: no message from the extension and
+    /// no tool of the control server can. It applies to results made from
+    /// now on.
+    pub async fn set_site_result_chars(
+        &self,
+        site: &str,
+        chars: Option<usize>,
+    ) -> Result<Vec<SiteSize>, EngineError> {
+        let next = {
+            let mut g = self
+                .site_settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut next = g.clone();
+            next.set(site, chars).map_err(EngineError::Refused)?;
+            next.save(&self.dir).map_err(EngineError::Io)?;
+            *g = next.clone();
+            next
+        };
+        self.core_tx
+            .send(CoreMsg::Api(Api::SetSiteSettings {
+                settings: next.clone(),
+            }))
+            .await
+            .map_err(|_| EngineError::Stopped)?;
+        Ok(next.list())
+    }
+
+    /// The access level of a chat that has none of its own (section 7,
+    /// "Access level per chat"). New chats start at full access.
+    pub fn default_access(&self) -> AccessLevel {
+        self.chats.default_level()
+    }
+
+    /// Sets the level of chats that have none of their own. The user's
+    /// choice, made in the desktop app: no call of the AI, tool result,
+    /// message of the extension or tool of the control server can. Returns a
+    /// note when the choice could not be kept past this run.
+    pub async fn set_default_access(
+        &self,
+        level: AccessLevel,
+    ) -> Result<Option<String>, EngineError> {
+        let note = self
+            .chats
+            .set_default(level)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(None).await?;
+        Ok(note)
+    }
+
+    /// Every chat with a tab or with a level or plan switch of its own, with
+    /// what may run in it.
+    pub async fn chat_access(&self) -> Result<Vec<ChatAccess>, EngineError> {
+        let open = self.ask(|reply| Api::OpenChats { reply }).await?;
+        Ok(self.chats.list(&open))
+    }
+
+    /// Sets the access level of one chat: read only, read and write, or
+    /// full. The user's choice, made in the desktop app. Calls waiting for
+    /// approval that the new level does not allow are refused at once; the
+    /// AI is told why in the results.
+    pub async fn set_chat_access(
+        &self,
+        chat: &str,
+        level: AccessLevel,
+    ) -> Result<Option<String>, EngineError> {
+        let label = self.label_of_chat(chat).await?;
+        let note = self
+            .chats
+            .set_level(chat, label, level)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(Some(chat.to_owned())).await?;
+        Ok(note)
+    }
+
+    /// Turns plan mode on or off in one chat. The user's switch, made in
+    /// the desktop app; the AI can only ask to turn it on (`plan.enter`).
+    /// While it is on, only tools that read run, and the AI is asked for a
+    /// plan first.
+    pub async fn set_plan_mode(&self, chat: &str, on: bool) -> Result<Option<String>, EngineError> {
+        let label = self.label_of_chat(chat).await?;
+        let note = self
+            .chats
+            .set_plan(chat, label, on)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(Some(chat.to_owned())).await?;
+        Ok(note)
+    }
+
+    /// The plans the AI sent that the user has not answered.
+    pub fn pending_plans(&self) -> Vec<PendingPlan> {
+        self.chats.pending_plans()
+    }
+
+    /// Answers the plan `seq` of `chat`. Approve ends plan mode (the chat is
+    /// back at its level); reject keeps it on and sends `note`, at most
+    /// [`crate::PLAN_NOTE_MAX`] characters, back to the AI.
+    pub async fn answer_plan(
+        &self,
+        chat: &str,
+        seq: u64,
+        approve: bool,
+        note: Option<&str>,
+    ) -> Result<Option<String>, EngineError> {
+        let kept = self
+            .chats
+            .answer_plan(chat, seq, approve, note)
+            .map_err(EngineError::Refused)?;
+        self.access_changed(Some(chat.to_owned())).await?;
+        Ok(kept)
+    }
+
+    async fn label_of_chat(
+        &self,
+        chat: &str,
+    ) -> Result<Option<galamay_protocol::wire::ChatLabel>, EngineError> {
+        let open = self.ask(|reply| Api::OpenChats { reply }).await?;
+        Ok(open.into_iter().find(|l| l.chat == chat))
+    }
+
+    async fn access_changed(&self, chat: Option<String>) -> Result<(), EngineError> {
+        self.core_tx
+            .send(CoreMsg::Api(Api::AccessChanged { chat }))
+            .await
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    /// The "Extra tools" switches (section 6, "Extra tools"): all off until
+    /// the user turns them on.
+    pub fn extra_tools(&self) -> galamay_protocol::extras::ExtraTools {
+        self.node.extra_tools().unwrap_or_default()
+    }
+
+    /// Changes the "Extra tools" switches and keeps them. The node starts
+    /// answering the tools that are on and blocking the others, and the
+    /// instruction block, which lists only the tools that are on, is sent
+    /// again to every chat tab. This is the only way to change them: no
+    /// message from the extension and no control tool can.
+    pub async fn set_extra_tools(
+        &self,
+        settings: galamay_protocol::extras::ExtraTools,
+    ) -> Result<galamay_protocol::extras::ExtraTools, EngineError> {
+        let was = self.extra_tools();
+        crate::extras::save(&self.dir, &settings).map_err(EngineError::Io)?;
+        let n = self.node.clone();
+        blocking(move || n.set_extra_tools(settings)).await??;
+        if was != settings {
+            self.scopes_changed().await?;
+            self.core_tx
+                .send(CoreMsg::Api(Api::ExtraToolsChanged { settings }))
+                .await
+                .map_err(|_| EngineError::Stopped)?;
+        }
+        Ok(settings)
+    }
+
+    /// The windows the user can choose for a `screen.capture` of a window.
+    pub async fn capture_windows(&self) -> Result<Vec<crate::extras::WindowChoice>, EngineError> {
+        self.ask(|reply| Api::ListWindows { reply }).await?
+    }
+
+    /// The user's choice of `window` for the waiting `screen.capture` call
+    /// `call_id` of `task`: its picture is taken now, and the approval is
+    /// offered again with a small copy of exactly that picture.
+    pub async fn choose_window(
+        &self,
+        task: &str,
+        call_id: &str,
+        window: u32,
+    ) -> Result<(), EngineError> {
+        let (task, call_id) = (task.to_owned(), call_id.to_owned());
+        self.ask(|reply| Api::ChooseWindow {
+            task,
+            call_id,
+            window,
+            reply,
+        })
+        .await?
     }
 
     /// The control server's settings: both off until the user turns them on.
@@ -764,6 +1216,22 @@ impl Engine {
         Ok(summaries(records, journal))
     }
 
+    /// The chat tabs the extension reported and has not closed, by tab
+    /// number: site, title, state, whether the tab is in the background and
+    /// the site's mode. No message text. Changes come as
+    /// [`EngineEvent::ChatsChanged`](crate::EngineEvent).
+    pub async fn chats(&self) -> Result<Vec<ChatView>, EngineError> {
+        let list = self.ask(|reply| Api::Chats { reply }).await?;
+        Ok(list.into_iter().map(ChatView::from).collect())
+    }
+
+    /// The sites the extension listed on its session (section 3, `sites`);
+    /// empty while it is not connected. The app opens a new chat only at an
+    /// address from this list.
+    pub fn sites(&self) -> Vec<SiteEntry> {
+        self.shared.sites()
+    }
+
     /// Tasks that are not ended.
     pub async fn live_tasks(&self) -> Result<Vec<LiveTask>, EngineError> {
         self.ask(|reply| Api::LiveTasks { reply }).await
@@ -823,6 +1291,61 @@ impl Engine {
             calls,
             allow,
             remember,
+            reply,
+        })
+        .await?
+    }
+
+    /// The rules of the Auto allow-list (section 6, "Auto allow-list").
+    pub fn command_rules(&self) -> Vec<CommandRule> {
+        self.rules.list()
+    }
+
+    /// Adds a rule to the Auto allow-list, for the user's own entry in the
+    /// desktop app. The rule is checked: a shell, an interpreter or a
+    /// program that runs project code has only exact arguments, a path must
+    /// be a full path to a program, and a rule already there is returned as
+    /// it is. Nothing from the link or the control server can call this.
+    pub fn add_command_rule(&self, draft: RuleDraft) -> Result<CommandRule, EngineError> {
+        self.rules
+            .add(&draft, now_secs())
+            .map_err(EngineError::Refused)
+    }
+
+    /// Removes a rule. A command that waits for approval because Auto mode
+    /// let it through under this rule is asked again. Returns whether there
+    /// was such a rule.
+    pub async fn remove_command_rule(&self, id: &str) -> Result<bool, EngineError> {
+        let removed = self.rules.remove(id).map_err(EngineError::Refused)?;
+        if removed {
+            self.core_tx
+                .send(CoreMsg::Api(Api::RulesChanged))
+                .await
+                .map_err(|_| EngineError::Stopped)?;
+        }
+        Ok(removed)
+    }
+
+    /// Makes a rule from a command that waits for the user's answer, for
+    /// the user's own click on "Always allow this program with these
+    /// arguments" (`any_args` false) or "... with any arguments" (true).
+    /// The command is named like a decision, with the `preview` token the
+    /// user was shown. The rule is made from what the plan found (the
+    /// resolved program and the arguments), never from text the AI wrote,
+    /// and never for a dangerous command, a program the AI could replace or
+    /// a program that runs code. The command itself is still decided apart,
+    /// with [`Engine::decide`].
+    pub async fn allow_command_always(
+        &self,
+        task: &str,
+        call: DecidedCall,
+        any_args: bool,
+    ) -> Result<CommandRule, EngineError> {
+        let task = task.to_owned();
+        self.ask(|reply| Api::AllowAlways {
+            task,
+            call,
+            any_args,
             reply,
         })
         .await?
@@ -897,6 +1420,8 @@ impl Engine {
         self.servers.abort();
         self.mcp.shutdown();
         let _ = self.shutdown.send(true);
+        // A plan that waits for the user ends with the engine.
+        self.chats.close();
         let _ = self.accept.await;
         let _ = self.reaper.await;
         let (done, wait) = oneshot::channel();
@@ -917,4 +1442,76 @@ impl Engine {
         }
         drop(node);
     }
+}
+
+/// What changed between two sets of servers in what the AI may do: each
+/// server's rule, as a sentence for the settings record, and whether any
+/// change lets more run without asking (a server set to Allow, or a Block
+/// lifted).
+fn rule_changes(old: &McpConfig, new: &McpConfig) -> (Vec<String>, bool) {
+    use crate::mcp::config::ServerRule;
+    let mut lines = Vec::new();
+    let mut loosens = false;
+    for s in &new.servers {
+        let was = old.servers.iter().find(|o| o.name == s.name);
+        let before = was.map_or(ServerRule::Ask, |o| o.rule);
+        if was.is_none() && s.rule == ServerRule::Ask {
+            continue;
+        }
+        if before != s.rule {
+            lines.push(format!(
+                "The rule of tool server {} was set to {} (it was {}).",
+                s.name,
+                s.rule.as_str(),
+                before.as_str()
+            ));
+            loosens |= s.rule == ServerRule::Allow || before == ServerRule::Block;
+        }
+    }
+    (lines, loosens)
+}
+
+/// What changed between two web settings, as sentences for the settings
+/// record, and whether any change allows more.
+fn web_changes(
+    old: &crate::web::WebSettings,
+    new: &crate::web::WebSettings,
+) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut loosens = false;
+    if old.enabled != new.enabled {
+        lines.push(format!(
+            "The web tools were switched {}.",
+            if new.enabled { "on" } else { "off" }
+        ));
+        loosens |= new.enabled;
+    }
+    if old.allow_local != new.allow_local {
+        lines.push(format!(
+            "Local addresses for the web tools were {}.",
+            if new.allow_local {
+                "allowed"
+            } else {
+                "no longer allowed"
+            }
+        ));
+        loosens |= new.allow_local;
+    }
+    for (what, before, after) in [
+        ("reading", &old.read_hosts, &new.read_hosts),
+        ("changing", &old.write_hosts, &new.write_hosts),
+    ] {
+        for h in after.iter().filter(|h| !before.contains(h)) {
+            lines.push(format!(
+                "The host {h} was allowed for {what} without asking in Auto mode."
+            ));
+            loosens = true;
+        }
+        for h in before.iter().filter(|h| !after.contains(h)) {
+            lines.push(format!(
+                "The host {h} is no longer allowed for {what} without asking."
+            ));
+        }
+    }
+    (lines, loosens)
 }

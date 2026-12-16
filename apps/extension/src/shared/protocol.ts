@@ -148,9 +148,14 @@ export const PROGRESS_MESSAGE_CHARS = 200;
 /** What a task is doing now, in the app's own words (at most ACTIVITY_CHARS characters). */
 export const ENGINE_ACTIVITY_KINDS = ['planning', 'waiting_approval', 'running', 'typing_results', 'waiting_for_chat', 'waiting_for_ai', 'paused', 'ended'] as const;
 export type EngineActivityKind = (typeof ENGINE_ACTIVITY_KINDS)[number];
+/** Why an activity waits, besides its kind: `tab_hidden` is a chat whose tab is in the background (section 3, `task_state`). */
+export const ACTIVITY_WHYS = ['tab_hidden'] as const;
+export type ActivityWhy = (typeof ACTIVITY_WHYS)[number];
 export interface TaskActivity {
   kind: EngineActivityKind;
   text: string;
+  /** Absent when the engine gave none, or one this version does not know. */
+  why?: ActivityWhy;
 }
 export const ACTIVITY_CHARS = 300;
 
@@ -183,12 +188,20 @@ export const PREVIEW_EFFECTS_MAX = 5;
 export const PREVIEW_PATH_CHARS = 512;
 /** An `error` `cause` (with code `pairing_closed` only). */
 export const CAUSE_CHARS = 32;
-/** A preview's texts together: `summary`, `reason`, each effect's `op` and paths, every `contents.sample` entry. */
-export const PREVIEW_TEXT_CHARS = 15_376;
+/**
+ * A preview's texts together: `summary`, `reason`, each effect's `op` and paths, every `contents.sample` entry.
+ * 2 * 2,048 + 5 * (16 + 512) + 20 * 512: the engine's `PLANNED_TEXT_MAX` and docs/protocol.md section 3.
+ * The shared fixture limits/engine_messages.json holds both sides to its edge.
+ */
+export const PREVIEW_TEXT_CHARS = 16_976;
 /** `send_text` `text` (section 5). */
 export const SEND_TEXT_CHARS = 24_000;
 /** `instructions` `text`. */
 export const INSTRUCTIONS_CHARS = 100_000;
+/** `instructions` `notes`. */
+export const NOTES_CHARS = 8_000;
+/** First line of `instructions` `notes`. */
+export const NOTES_START = '[galamay notes]';
 /** `task_state` `reason` and `error` `message`. */
 export const NOTE_CHARS = 2000;
 /** `undo_report`: listed failures, and each one's `path` and `reason`. */
@@ -409,12 +422,47 @@ export interface ChatReadyMsg extends Base<'chat_ready'> {
   provider_name?: string;
   /** The conversation's title as the page shows it, at most 120 characters. */
   title?: string;
+  /** Present and false only when the site has no way for Galamay to attach files. */
+  can_attach?: boolean;
 }
 /** The conversation's title changed (debounced); empty means it has none. Only for a chat Galamay is used in. */
 export interface ChatTitleMsg extends Base<'chat_title'> {
   tab: number;
   chat: string;
   title: string;
+}
+/** The two modes of a site that has them (Gemini: Chat and Task). */
+export const SITE_MODES = ['chat', 'task'] as const;
+export type SiteMode = (typeof SITE_MODES)[number];
+/** What the page of a chat tab is like now: whether its tab is in the background, and the site's mode when it has modes. Told after `chat_ready` and on every change. */
+export interface ChatPageMsg extends Base<'chat_page'> {
+  tab: number;
+  chat: string;
+  hidden: boolean;
+  mode?: SiteMode;
+}
+/** The most sites in one `sites` message, origins of one site, and characters of an origin or address. */
+export const SITES_MAX = 32;
+export const SITE_ORIGINS_MAX = 4;
+export const SITE_URL_CHARS = 200;
+export interface SiteEntry {
+  id: string;
+  name: string;
+  origins: string[];
+  new_chat_url: string;
+}
+/** The chat sites this extension supports, with the address of a new chat on each; once per session, after `client_info`. */
+export interface SitesMsg extends Base<'sites'> {
+  sites: SiteEntry[];
+}
+/** The most characters of `page_mode_result.error`. */
+export const PAGE_MODE_ERROR_CHARS = 200;
+/** Answers `set_page_mode`: the mode the page shows after the switch was pressed, or why it was not changed. */
+export interface PageModeResultMsg extends Base<'page_mode_result'> {
+  re: string;
+  ok: boolean;
+  mode?: SiteMode;
+  error?: string;
 }
 /** `provider`: 1 to 32 of a-z 0-9 -. */
 export const PROVIDER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
@@ -488,6 +536,17 @@ export const PROBE_FOUND_MAX = 999;
 /** The most checks a receiver takes in one `probe_result` (the extension sends six). */
 export const PROBE_CHECKS_MAX = 12;
 export const PROBE_COMPOSER_CHARS_MAX = 100_000;
+/** The most entries of a probe's trace (`probe_result.trace`). */
+export const PROBE_TRACE_MAX = 200;
+/** The most characters of one trace entry's text. */
+export const PROBE_TRACE_TEXT_MAX = 160;
+/** A trace text: 1 to `PROBE_TRACE_TEXT_MAX` of `a-z 0-9 space _ : + - = > < . , ( ) / #`. Fixed words, numbers and short ids only, never page content. */
+export const PROBE_TRACE_TEXT_PATTERN = /^[a-z0-9 _:+\-=><.,()/#]{1,160}$/;
+/** One line of the trace of what the page and the background saw and decided: `at` is the time in milliseconds since 1970. */
+export interface ProbeTraceEntry {
+  at: number;
+  text: string;
+}
 /** Answers `probe`: whether the chat page still looks the way the site's adapter expects. Counts only, never page text. */
 export interface ProbeResultMsg extends Base<'probe_result'> {
   re: string;
@@ -497,6 +556,8 @@ export interface ProbeResultMsg extends Base<'probe_result'> {
   checks: ProbeCheck[];
   busy: boolean;
   composer_chars: number;
+  /** Only when the `probe` asked for it (`trace: true`): at most `PROBE_TRACE_MAX` entries, oldest first. */
+  trace?: ProbeTraceEntry[];
 }
 /** The user lowered the approval mode in the side panel; the engine refuses a higher one (`mode_refused`). */
 export interface SetModeMsg extends Base<'set_mode'> {
@@ -518,6 +579,9 @@ export type ExtensionMessage =
   | ChatReadyMsg
   | ChatClosedMsg
   | ChatTitleMsg
+  | ChatPageMsg
+  | SitesMsg
+  | PageModeResultMsg
   | UserMessageMsg
   | AssistantDoneMsg
   | DeliveryMsg
@@ -563,6 +627,8 @@ export interface WelcomeMsg extends Base<'welcome'> {
 export interface InstructionsMsg extends Base<'instructions'> {
   tab: number;
   text: string;
+  /** The user's notes for the granted folders, from `[galamay notes]`, to go once with the first block of a new chat. */
+  notes?: string;
 }
 export interface SendTextMsg extends Base<'send_text'> {
   tab: number;
@@ -646,9 +712,17 @@ export interface SayMsg extends Base<'say'> {
   tab: number;
   text: string;
 }
+/** Asks the page of `tab` to press the site's mode switch; answered with `page_mode_result`. Without `any_chat`, only an empty new chat is switched. */
+export interface SetPageModeMsg extends Base<'set_page_mode'> {
+  tab: number;
+  mode: SiteMode;
+  any_chat?: boolean;
+}
 /** Asks whether the page of `tab` still looks the way its adapter expects; answered with `probe_result`. */
 export interface ProbeMsg extends Base<'probe'> {
   tab: number;
+  /** Asks for the trace of the page and the extension for this tab too (see `ProbeResultMsg.trace`). Absent or false: no trace. */
+  trace?: boolean;
 }
 export interface PongMsg extends Base<'pong'> {
   re: string;
@@ -678,6 +752,7 @@ export type EngineMessage =
   | AttachmentPartMsg
   | SettingsMsg
   | ProbeMsg
+  | SetPageModeMsg
   | SayMsg
   | PongMsg
   | ErrorMsg;

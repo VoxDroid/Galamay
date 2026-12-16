@@ -1,13 +1,14 @@
 <script lang="ts">
   // Who makes Galamay, its version and licence, and where its data is.
-  // Nothing here reaches the network; the project's page opens in the
-  // browser only when asked.
+  // The only thing here that reaches the network is the look for a newer
+  // version, on GitHub; the project's page opens in the browser when asked.
   import type { AppState } from '../lib/state.svelte.ts';
   import { AppFailure } from '../lib/backend.ts';
   import Mark from '../lib/components/Mark.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import Updates from './Updates.svelte';
 
   let { app }: { app: AppState } = $props();
 
@@ -45,7 +46,7 @@
       <dd><PathText value={app.dataDir} copy="Copy the folder path" copyTestid="about-data-dir-copy" /></dd>
     </div>
   </dl>
-  <p class="muted sm">Galamay makes no network request of its own. The project page opens in your browser only when you click it.</p>
+  <Updates {app} />
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="about-error" />{/if}
 </section>
 

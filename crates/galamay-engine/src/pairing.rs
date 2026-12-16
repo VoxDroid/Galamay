@@ -30,6 +30,11 @@
 //!   voided since can neither pair nor count against the new code, and is
 //!   told which of these happened.
 //!
+//! - Failed attempts also count for the whole engine ([`crate::pairlock`]):
+//!   five within ten minutes, against any code, lock pairing for a growing
+//!   time. A locked engine refuses `pair`, `pair_share` and a new code
+//!   before it does any work for them.
+//!
 //! There is one pairing record. Pairing again replaces it. A record written
 //! by link version 1 or 2 is treated as no pairing, with a start warning.
 
@@ -45,6 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::EngineError;
 use crate::events::PairingClosedCause;
+use crate::pairlock::{Counted, PairLock, PairingLockStatus};
 use crate::secure::{ct_eq, hex, pairing_code, unhex32};
 
 /// How long a pairing code is valid (section 2).
@@ -210,6 +216,8 @@ pub(crate) enum ClosedWhy {
     Finishing,
     /// A pairing with this code got its right tag but did not finish.
     Unfinished,
+    /// Several wrong codes in a row locked pairing for a while.
+    Locked,
 }
 
 impl ClosedWhy {
@@ -240,6 +248,9 @@ impl ClosedWhy {
             Self::Unfinished => {
                 "A pairing with this code did not finish, so the code is used up. Start pairing in the Galamay app to get a new code."
             }
+            Self::Locked => {
+                "Pairing is locked after several wrong codes. Wait for the lock to end, then start pairing in the Galamay app to get a new code."
+            }
         }
     }
 
@@ -255,6 +266,7 @@ impl ClosedWhy {
             Self::AllStarted => ClosedCause::AllStarted,
             Self::Finishing => ClosedCause::Finishing,
             Self::Unfinished => ClosedCause::Unfinished,
+            Self::Locked => ClosedCause::Locked,
         }
     }
 
@@ -266,6 +278,7 @@ impl ClosedWhy {
             PairingClosedCause::Expired => Self::Expired,
             PairingClosedCause::Replaced => Self::Replaced,
             PairingClosedCause::Cancelled => Self::Cancelled,
+            PairingClosedCause::Locked => Self::Locked,
             _ => Self::NoneActive,
         }
     }
@@ -331,6 +344,8 @@ pub(crate) struct Pairing {
     record: Option<Record>,
     ended: Vec<CodeEnded>,
     history: VecDeque<(u64, PairingClosedCause)>,
+    /// The lock after several wrong codes, kept across restarts.
+    lock: PairLock,
 }
 
 enum Loaded {
@@ -371,6 +386,11 @@ impl Pairing {
                 None
             }
         };
+        let (lock, lock_warning) = PairLock::load(data_dir);
+        let warning = match (warning, lock_warning) {
+            (Some(a), Some(b)) => Some(format!("{a} {b}")),
+            (a, b) => a.or(b),
+        };
         (
             Self {
                 path,
@@ -379,6 +399,7 @@ impl Pairing {
                 record,
                 ended: Vec::new(),
                 history: VecDeque::new(),
+                lock,
             },
             warning,
         )
@@ -433,7 +454,14 @@ impl Pairing {
     /// begun under it can no longer pair; a pairing pending under it is
     /// dropped.
     pub(crate) fn start(&mut self, now: Duration) -> Result<String, EngineError> {
+        if let Some(left) = self.lock.remaining(now) {
+            return Err(EngineError::Refused(format!(
+                "Pairing is locked after several wrong codes. It can be tried again in {}, or you can end the lock in the Galamay app.",
+                wait_text(left)
+            )));
+        }
         let code = pairing_code()?;
+        self.lock.new_code(now);
         self.expire(now);
         self.end(
             PairingClosedCause::Replaced,
@@ -510,6 +538,9 @@ impl Pairing {
     /// still take an attempt, or why not. Never counts an attempt. The
     /// exchange is bound to that code: its share counts only against it.
     pub(crate) fn query(&mut self, now: Duration) -> Result<u64, ClosedWhy> {
+        if self.lock.remaining(now).is_some() {
+            return Err(ClosedWhy::Locked);
+        }
         let a = self.usable(now)?;
         if a.pending.is_some() {
             return Err(ClosedWhy::Finishing);
@@ -532,6 +563,9 @@ impl Pairing {
         serial: u64,
         now: Duration,
     ) -> Result<Attempt, ClosedWhy> {
+        if self.lock.remaining(now).is_some() {
+            return Err(ClosedWhy::Locked);
+        }
         let a = self.of_serial(serial, now)?;
         if a.pending.is_some() {
             return Err(ClosedWhy::Finishing);
@@ -568,13 +602,26 @@ impl Pairing {
             Err(why) => return Failed::Closed(why),
         };
         a.failed += 1;
-        if a.failed >= PAIRING_MAX_ATTEMPTS {
+        let void = a.failed >= PAIRING_MAX_ATTEMPTS;
+        let locked = matches!(self.lock.record_failure(now), Counted::Locked(_));
+        if void {
             self.end(
                 PairingClosedCause::Attempts,
                 "All five attempts with this code failed or were not finished, so the code is void."
                     .into(),
             );
             return Failed::Closed(ClosedWhy::Void);
+        }
+        if locked {
+            // A pairing that is already pending finishes or times out on
+            // its own; any other code ends now.
+            if self.active.as_ref().is_some_and(|a| a.pending.is_none()) {
+                self.end(
+                    PairingClosedCause::Locked,
+                    "Pairing was locked after several wrong codes.".into(),
+                );
+            }
+            return Failed::Closed(ClosedWhy::Locked);
         }
         Failed::BadCode
     }
@@ -706,6 +753,7 @@ impl Pairing {
         }
         let origin = record.origin.clone();
         self.record = Some(record);
+        self.lock.clear();
         self.end(PairingClosedCause::Paired, "An extension paired.".into());
         Ok(Some(Promoted { origin }))
     }
@@ -722,6 +770,24 @@ impl Pairing {
         if held {
             self.end(PairingClosedCause::Unfinished, UNFINISHED_REASON.into());
         }
+    }
+
+    /// The lock after several wrong codes, while there is one.
+    pub(crate) fn lock_status(&mut self, now: Duration) -> Option<PairingLockStatus> {
+        self.lock.status(now)
+    }
+
+    /// The user ends a running lock early. Returns whether there was one.
+    /// Only the app calls this: no message of the link or the control
+    /// server reaches it.
+    pub(crate) fn unlock(&mut self, now: Duration) -> bool {
+        self.lock.unlock(now)
+    }
+
+    /// A lock that began since the last call, and for how long. The engine
+    /// reports it once as the `pairing_locked` event.
+    pub(crate) fn take_lock_notice(&mut self) -> Option<Duration> {
+        self.lock.take_announce()
     }
 
     /// Whether a connection from `origin` may start the session exchange:
@@ -848,6 +914,16 @@ impl Pairing {
         }
         Ok(was)
     }
+}
+
+/// How long a lock still runs, in words: "40 seconds" or "5 minutes".
+pub(crate) fn wait_text(left: Duration) -> String {
+    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    if secs < 60 {
+        return format!("{secs} second{}", if secs == 1 { "" } else { "s" });
+    }
+    let mins = secs.div_ceil(60);
+    format!("{mins} minute{}", if mins == 1 { "" } else { "s" })
 }
 
 fn parse_record(bytes: &[u8]) -> Loaded {
@@ -981,6 +1057,9 @@ mod tests {
             let a = begin(&mut p, T0).unwrap();
             let _ = p.fail_attempt(a.serial, T0);
         }
+        // The five failures also locked pairing: a late share is told so.
+        assert_eq!(p.begin_attempt(s, T0).unwrap_err(), ClosedWhy::Locked);
+        assert!(p.unlock(T0));
         assert_eq!(p.begin_attempt(s, T0).unwrap_err(), ClosedWhy::Void);
         // A code started after a void one takes nothing from the old share.
         p.start(T0).unwrap();
@@ -1251,6 +1330,8 @@ mod tests {
             let a = begin(&mut p, T0).unwrap();
             p.fail_attempt(a.serial, T0);
         }
+        assert_eq!(p.query(T0), Err(ClosedWhy::Locked));
+        assert!(p.unlock(T0));
         assert_eq!(p.query(T0), Err(ClosedWhy::NoneActive));
         p.start(T0).unwrap();
         assert!(p.query(T0).is_ok());
@@ -1369,5 +1450,91 @@ mod tests {
             assert!(!p.is_paired_with(ORIGIN));
             assert_eq!(p.engine_proof(&ex(1)), None);
         }
+    }
+
+    // ---- the lock after several wrong codes ----
+
+    /// `n` failed attempts, each on the code that is open (a new one when
+    /// the last was voided).
+    fn fail_times(p: &mut Pairing, n: usize, now: Duration) -> Option<Failed> {
+        let mut last = None;
+        for _ in 0..n {
+            if p.query(now).is_err() {
+                p.start(now).unwrap();
+            }
+            let a = begin(p, now).unwrap();
+            last = Some(p.fail_attempt(a.serial, now));
+        }
+        last
+    }
+
+    #[test]
+    fn five_failures_across_codes_lock_pairing() {
+        let (_d, mut p) = fresh();
+        p.start(T0).unwrap();
+        assert_eq!(fail_times(&mut p, 3, T0), Some(Failed::BadCode));
+        // The user starts again; the count is not the code's.
+        p.start(T0).unwrap();
+        assert_eq!(fail_times(&mut p, 1, T0), Some(Failed::BadCode));
+        assert!(p.lock_status(T0).is_none());
+        assert_eq!(
+            fail_times(&mut p, 1, T0),
+            Some(Failed::Closed(ClosedWhy::Locked))
+        );
+        assert_eq!(p.lock_status(T0).unwrap().remaining_secs, 60);
+        // The open code ended, as locked, once.
+        assert_eq!(causes(&mut p).last(), Some(&PairingClosedCause::Locked));
+        assert!(!p.is_open(T0));
+        assert_eq!(p.take_lock_notice(), Some(Duration::from_secs(60)));
+        assert_eq!(p.take_lock_notice(), None);
+        // Nothing starts: no query, no share, no code.
+        assert_eq!(p.query(T0), Err(ClosedWhy::Locked));
+        assert_eq!(p.begin_attempt(1, T0).unwrap_err(), ClosedWhy::Locked);
+        assert!(matches!(p.start(T0), Err(EngineError::Refused(m)) if m.contains("locked")));
+        assert_eq!(p.active.as_ref().map(|a| a.started), None);
+    }
+
+    #[test]
+    fn a_lock_ends_with_time_and_a_new_code_then_works() {
+        let (_d, mut p) = fresh();
+        fail_times(&mut p, 5, T0);
+        assert!(p.lock_status(T0).is_some());
+        let later = Duration::from_secs(61);
+        assert!(p.lock_status(later).is_none());
+        p.start(later).unwrap();
+        assert!(p.query(later).is_ok());
+    }
+
+    #[test]
+    fn the_user_can_end_the_lock_and_a_pairing_clears_it() {
+        let (d, mut p) = fresh();
+        fail_times(&mut p, 5, T0);
+        assert!(p.unlock(T0));
+        assert!(!p.unlock(T0));
+        // Ending it is not forgetting it: the next lock is the longer one.
+        fail_times(&mut p, 5, T0);
+        assert_eq!(p.lock_status(T0).unwrap().remaining_secs, 300);
+        assert!(p.unlock(T0));
+        pair(&mut p, [4; 32]);
+        assert!(!d.path().join(crate::pairlock::PAIRING_LOCK_FILE).exists());
+        fail_times(&mut p, 5, T0);
+        assert_eq!(p.lock_status(T0).unwrap().remaining_secs, 60);
+    }
+
+    #[test]
+    fn a_lock_while_a_pairing_is_pending_leaves_that_pairing_alone() {
+        let (_d, mut p) = fresh();
+        p.start(T0).unwrap();
+        let honest = begin(&mut p, T0).unwrap();
+        p.complete(honest.serial, CONN, ORIGIN, [3; 32], T0)
+            .unwrap();
+        // Failures of other exchanges (older ones, still running) lock, but
+        // the pending pairing finishes and clears the lock.
+        for _ in 0..5 {
+            let _ = p.lock.record_failure(T0);
+        }
+        assert!(p.lock_status(T0).is_some());
+        assert!(p.promote(CONN, T0).unwrap().is_some());
+        assert!(p.lock_status(T0).is_none());
     }
 }

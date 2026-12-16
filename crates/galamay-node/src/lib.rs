@@ -27,44 +27,57 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod allow;
 mod command;
 mod content;
 mod db;
 mod durable;
 mod error;
+mod extras;
 mod find;
 mod git;
 mod hash;
+mod media;
 mod node;
+mod notebook;
 mod ops;
+mod patch;
 mod paths;
+mod pdf;
 pub use git::plain as without_verbatim;
 pub use paths::{home_as_tilde, result_body_for_ai, shown_path};
 mod policy;
 pub use policy::auto_run_place;
 mod recovery;
+pub mod risk;
 mod seen;
+mod sqlite;
 mod text;
 mod tools;
 mod types;
 mod undo;
+pub mod watch;
+pub mod web;
 
 pub use error::NodeError;
+pub use extras::{ScreenTarget, parse_screen_target, shown_text};
+pub use galamay_protocol::extras::ExtraTools;
 pub use git::{GitOutput, GitRun, GitRunner};
 pub use node::{CheckpointHook, MAX_CALLS, Node, NodeOptions, skipped_outcome};
 pub use seen::{
     CHANGED_SINCE_READ, CODE_CHANGED_SINCE_READ, CODE_MASKED_TEXT, MASK_TEXT, MASKED_TEXT, code_of,
 };
 pub use tools::{
-    CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS, PREVIEW_TEXT_CHARS,
-    PROC_READ_LINES_MAX, ProcCall, READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS, ReadForm, TOOLS,
-    WAIT_MAX, WRITE_MAX, parse_proc_call, reads_only,
+    CONTENTS_SAMPLE, LIST_PAGE_SIZE, PLAN_TEXT_MAX, PLANNED_TEXT_MAX, PREVIEW_PATH_CHARS,
+    PREVIEW_TEXT_CHARS, PROC_READ_LINES_MAX, ProcCall, READ_DEFAULT, READ_MAX, RESULT_BODY_CHARS,
+    RESULT_BODY_MIN_CHARS, ReadForm, TOOLS, WAIT_MAX, WRITE_MAX, WatchCall, parse_proc_call,
+    parse_watch_call, reads_only, result_body_limit, with_result_limit,
 };
 pub use types::{
     Access, AccessAfter, AllowedBy, Approval, Checkpoint, Effect, ExternalStart, ExternalTool,
-    FolderContents, JournalEntry, Kind, OpenRun, Outcome, Planned, RecoveredStep, RecoveryReport,
-    Remember, RemovalChange, Request, RunEnd, RunStart, Scope, ScopeRemoval, Status, StepStatus,
-    TaskInfo, UndoFailure, UndoReport, Verdict,
+    FolderContents, JournalEntry, Kind, OpenRun, OutFile, Outcome, Planned, RecoveredStep,
+    RecoveryReport, Remember, RemovalChange, Request, RunEnd, RunFacts, RunStart, Scope,
+    ScopeRemoval, Status, StepStatus, TaskInfo, UndoFailure, UndoReport, Verdict,
 };
 
 /// Prefix of the temporary names Galamay creates next to user files while it

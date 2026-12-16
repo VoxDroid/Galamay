@@ -1,10 +1,14 @@
-"""Remove text and time chunks from PNG files, also inside ICO files.
+"""Remove local paths from PNG, ICO and .blend files.
 
-Blender writes the path of the .blend file into every PNG it renders. Run
-this after rendering so no local path is stored in the icons:
+Blender writes the path of the .blend file into every PNG it renders (the
+text and time chunks go), and the user's folder into the file browser of a
+.blend file (it is blanked; a compressed file needs the package zstandard).
+Run this after rendering or saving so no local path is stored in the icons:
 
     python design/icon/strip_metadata.py <file> [<file> ...]
 """
+import io
+import re
 import struct
 import sys
 
@@ -43,10 +47,23 @@ def strip_ico(data: bytes) -> bytes:
     return b"".join(out)
 
 
+def strip_blend(data: bytes) -> bytes:
+    packed = data.startswith(b"\x28\xb5\x2f\xfd")
+    if packed:
+        import zstandard
+
+        data = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data), read_across_frames=True).read()
+    # The same length, so nothing in the file moves.
+    home = re.compile(rb"(?:[A-Za-z]:[\\/]Users|/home|/Users)[\\/][^\x00]*")
+    clean = home.sub(lambda m: b"\x00" * len(m.group()), data)
+    return zstandard.ZstdCompressor(level=19).compress(clean) if packed else clean
+
+
 for path in sys.argv[1:]:
     with open(path, "rb") as handle:
         before = handle.read()
-    after = strip_ico(before) if path.lower().endswith(".ico") else strip_png(before)
+    kind = path.lower().rsplit(".", 1)[-1]
+    after = {"ico": strip_ico, "blend": strip_blend}.get(kind, strip_png)(before)
     if after != before:
         with open(path, "wb") as handle:
             handle.write(after)

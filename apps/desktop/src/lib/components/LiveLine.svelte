@@ -15,7 +15,7 @@
   import Confirm from './Confirm.svelte';
   import Alert from './Alert.svelte';
   import { refocus } from '../focus.ts';
-  import { duration, isServerTool, progressFraction, progressText } from '../text.ts';
+  import { TAB_HIDDEN_WORDS, duration, isServerTool, progressFraction, progressText } from '../text.ts';
 
   let { app, row }: { app: AppState; row: HistoryRow } = $props();
 
@@ -26,6 +26,8 @@
   const working = $derived(kind === 'planning' || kind === 'running' || kind === 'typing_results');
   const sentence = $derived(activity?.text.trim() || (paused ? (row.reason ?? 'This task is paused.') : ''));
   const calls = $derived(app.runningCalls[row.task] ?? []);
+  /** The chat waits because its tab is hidden: the same sentence everywhere. */
+  const tabHidden = $derived(row.live && activity?.why === 'tab_hidden');
 
   let now = $state(Date.now());
   $effect(() => {
@@ -51,7 +53,7 @@
   }
 </script>
 
-{#if sentence !== '' || calls.length > 0}
+{#if sentence !== '' || calls.length > 0 || tabHidden}
   <div class="live-line" data-testid="live-line" data-kind={kind ?? 'unknown'}>
     {#if sentence !== ''}
       <p class="sm now" role="status">
@@ -66,6 +68,10 @@
         {/if}
         <span class="words" data-testid="live-activity"><SafeText value={sentence} max={300} /></span>
       </p>
+    {/if}
+
+    {#if tabHidden}
+      <p class="sm muted" role="status" data-testid="live-tab-hidden">{TAB_HIDDEN_WORDS}</p>
     {/if}
 
     {#each calls as c (c.id)}
@@ -191,6 +197,10 @@
     }
   }
 
+  :global(:root:is([data-motion='still'], [data-motion='simple'])) .spinner {
+    animation: none;
+  }
+
   .call {
     display: grid;
     gap: var(--gm-space-2);
@@ -223,6 +233,10 @@
     background: var(--gm-text-muted);
     transform-origin: left center;
     transition: transform 250ms linear;
+  }
+
+  :global(:root:is([data-motion='still'], [data-motion='simple'])) .bar-fill {
+    transition: none;
   }
 
   @media (prefers-reduced-motion: reduce) {

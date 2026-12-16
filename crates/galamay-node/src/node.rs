@@ -118,6 +118,21 @@ pub(crate) struct Inner {
     pub external: Vec<crate::types::ExternalTool>,
     /// Server calls journaled in the current `execute`, for the engine.
     pub external_starts: Vec<crate::types::ExternalStart>,
+    /// Files the call now running brings for the chat.
+    pub cur_files: RefCell<Vec<crate::types::OutFile>>,
+    /// Files brought by finished calls, by call id, until the engine takes
+    /// them ([`Node::take_files`]).
+    pub out_files: Vec<(String, Vec<crate::types::OutFile>)>,
+    /// The skill folders in the data folder that tools may read (never
+    /// write): each a real path directly under `<data folder>/skills`.
+    pub skill_roots: Vec<PathBuf>,
+    /// Servers the user set to Block: their tools are not registered, and a
+    /// call of one says why it is refused.
+    pub blocked_servers: Vec<String>,
+    /// What the user set for the web tools.
+    pub web: crate::web::WebPolicy,
+    /// Which extra tools the user switched on.
+    pub extras: galamay_protocol::extras::ExtraTools,
 }
 
 /// What `plan` showed for one call (section 7 item 12).
@@ -258,8 +273,10 @@ impl Node {
     /// report says what was found.
     pub fn open_with(
         data_dir: impl AsRef<Path>,
-        opts: NodeOptions,
+        mut opts: NodeOptions,
     ) -> Result<(Node, RecoveryReport), NodeError> {
+        // A home folder given by a short (8.3) name is used in its full form.
+        opts.home = opts.home.map(|h| paths::full_form(&h));
         let dir = data_dir.as_ref();
         fs::create_dir_all(dir).map_err(|e| data_err(dir, &e))?;
         let data = fs::canonicalize(dir).map_err(|e| data_err(dir, &e))?;
@@ -273,6 +290,12 @@ impl Node {
         let blobs = data.join("blobs");
         for d in [&trash, &blobs, &data.join("notes")] {
             fs::create_dir_all(d).map_err(|e| data_err(d, &e))?;
+        }
+        // The folder may lie inside a repository (a portable copy does, when it is
+        // unpacked there): git then leaves all of it out, this file included.
+        let ignore = data.join(".gitignore");
+        if !ignore.exists() {
+            fs::write(&ignore, "*\n").map_err(|e| data_err(&ignore, &e))?;
         }
         let db = Db::open(&data.join("journal.db"), &display(&data))?;
         let data_id = paths::identity(&data).map_err(|e| data_err(dir, &e))?;
@@ -292,6 +315,12 @@ impl Node {
             run_starts: Vec::new(),
             external: Vec::new(),
             external_starts: Vec::new(),
+            cur_files: RefCell::new(Vec::new()),
+            out_files: Vec::new(),
+            skill_roots: Vec::new(),
+            blocked_servers: Vec::new(),
+            web: crate::web::WebPolicy::default(),
+            extras: galamay_protocol::extras::ExtraTools::default(),
             elevated: true,
         };
         inner.load_scopes()?;
@@ -318,6 +347,15 @@ impl Node {
     /// The data folder's real location, with `/` separators.
     pub fn data_dir(&self) -> Result<String, NodeError> {
         Ok(display_full(&self.lock()?.data_dir))
+    }
+
+    /// The real location of a file or folder a watch may look at (the rules
+    /// of a read: inside a granted folder, not protected, not a link), or
+    /// the reason it may not. The engine asks again on every look, so a
+    /// grant that was removed ends the watch.
+    pub fn watch_root(&self, path: &str) -> Result<std::path::PathBuf, String> {
+        let inner = self.lock().map_err(|e| e.to_string())?;
+        inner.watch_root(path)
     }
 
     /// Grants a folder. The folder must exist; it is stored by its real
@@ -581,6 +619,45 @@ impl Node {
         Ok((o, start))
     }
 
+    /// Runs the node's part of a `proc.run` the user asked for by a click in
+    /// the desktop app (the Restart of a process): the same plan and checks
+    /// as for the AI's call, with the click as the approval, and a journal
+    /// row in `task`. It plans and runs in one step and does not touch the
+    /// previews of a batch that waits for an answer in the same task. A call
+    /// the checks block gives the reason as the outcome's body.
+    pub fn execute_run_by_user(
+        &self,
+        task: &str,
+        request: &Request,
+    ) -> Result<(Outcome, Option<RunStart>), NodeError> {
+        if request.tool != "proc.run" {
+            return Err(NodeError::Invalid("only proc.run is run this way".into()));
+        }
+        let mut inner = self.lock()?;
+        inner.run_starts.clear();
+        if let Some(reason) = batch_problem(task, std::slice::from_ref(request)) {
+            return Ok((outcome(request, Status::Blocked, reason, None), None));
+        }
+        let state = inner.db.task_state(task)?;
+        let PlanResult { planned: p, action } = inner.plan_one(request, &state, state.tainted);
+        let Some(action) = action.filter(|_| p.verdict != Verdict::Blocked) else {
+            return Ok((outcome(request, Status::Blocked, p.reason, None), None));
+        };
+        let (stamps, _) = policy::stamps_and_contents(&action);
+        let preview = Preview {
+            planned: p,
+            request_hash: request_hash(request),
+            stamps,
+            paths: policy::effect_paths(&action),
+        };
+        let approvals = [Approval::allow_once(request.id.clone())];
+        let mut written = HashSet::new();
+        let o = inner.execute_one(task, request, &approvals, Some(&preview), &mut written);
+        inner.apply_scope_renames()?;
+        let start = inner.run_starts.pop();
+        Ok((o, start))
+    }
+
     /// Runs a call of a connected server's tool up to the point where the
     /// engine sends it: approval, the check against its preview and the
     /// journal row. The row stays `pending` until [`Node::external_ended`].
@@ -593,9 +670,10 @@ impl Node {
         if !request
             .tool
             .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+            && !crate::web::is_web_tool(&request.tool)
         {
             return Err(NodeError::Invalid(
-                "execute_external runs tools of connected servers only".into(),
+                "execute_external runs tools of connected servers and the web tools only".into(),
             ));
         }
         let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
@@ -604,6 +682,80 @@ impl Node {
             .pop()
             .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
         Ok((o, start))
+    }
+
+    /// The notes kept for each granted folder that has any, with the
+    /// folder's path as shown: for the start of a new chat (section 6,
+    /// "Folder notes"). Each text is cut at the most notes may hold. A
+    /// notes file that cannot be read is left out.
+    pub fn folder_notes(&self) -> Vec<(String, String)> {
+        let Ok(inner) = self.lock() else {
+            return Vec::new();
+        };
+        inner
+            .scopes
+            .iter()
+            .filter_map(|s| {
+                let bytes = fs::read(inner.notes_file(&s.root)).ok()?;
+                let text: String = String::from_utf8_lossy(&bytes)
+                    .chars()
+                    .take(crate::tools::NOTES_MAX)
+                    .collect();
+                (!text.trim().is_empty()).then(|| (display(&s.root), text))
+            })
+            .collect()
+    }
+
+    /// The files the finished call `call_id` brought for the chat, once: the
+    /// image an `fs.read` read, or the file an `fs.attach` named. The node
+    /// only reads them; whether they are attached is the engine's to decide.
+    /// At most 16 calls' files are kept; the oldest go first.
+    pub fn take_files(&self, call_id: &str) -> Vec<crate::types::OutFile> {
+        let Ok(mut inner) = self.lock() else {
+            return Vec::new();
+        };
+        match inner.out_files.iter().position(|(c, _)| c == call_id) {
+            Some(i) => inner.out_files.remove(i).1,
+            None => Vec::new(),
+        }
+    }
+
+    /// Runs an extra tool the engine runs (`sys.info`, the clipboard, the
+    /// screen) up to the point where the engine acts: switch, approval, the
+    /// check against its preview and the journal row. The row stays
+    /// `pending` until [`Node::external_ended`].
+    pub fn execute_extra(
+        &self,
+        task: &str,
+        request: &Request,
+        approvals: &[Approval],
+    ) -> Result<(Outcome, Option<crate::types::ExternalStart>), NodeError> {
+        if !galamay_protocol::extras::runs_in_engine(&request.tool) {
+            return Err(NodeError::Invalid(
+                "execute_extra runs the extra tools the engine runs only".into(),
+            ));
+        }
+        let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
+        let start = self.lock()?.external_starts.pop();
+        let o = out
+            .pop()
+            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
+        Ok((o, start))
+    }
+
+    /// Tells the node which extra tools the user switched on. A call of one
+    /// that is off is blocked.
+    pub fn set_extra_tools(
+        &self,
+        extras: galamay_protocol::extras::ExtraTools,
+    ) -> Result<(), NodeError> {
+        self.lock()?.extras = extras;
+        Ok(())
+    }
+
+    /// The extra tools the user switched on.
+    pub fn extra_tools(&self) -> Result<galamay_protocol::extras::ExtraTools, NodeError> {
+        Ok(self.lock()?.extras)
     }
 
     /// Records how a server call ended: `ok`, or failed with `note`.
@@ -645,6 +797,51 @@ impl Node {
         Ok(())
     }
 
+    /// Registers the skill folders tools may read, replacing the earlier
+    /// list: each is a folder directly under `<data folder>/skills`, found
+    /// by its real location. Anything else in `roots` is left out, so the
+    /// rest of the data folder stays closed. Reading is all a skill folder
+    /// allows: nothing can be written, moved or deleted inside it.
+    pub fn set_skill_roots(&self, roots: &[PathBuf]) -> Result<(), NodeError> {
+        let mut inner = self.lock()?;
+        let skills = inner.data_dir.join("skills");
+        let skills = fs::canonicalize(&skills).unwrap_or(skills);
+        inner.skill_roots = roots
+            .iter()
+            .filter_map(|r| fs::canonicalize(r).ok())
+            .filter(|r| r.is_dir() && r.parent().is_some_and(|p| paths::same_path(p, &skills)))
+            .collect();
+        Ok(())
+    }
+
+    /// The real location of a folder the AI named, and of the granted folder
+    /// that holds it, by the rules every read follows (section 7 items 1 to
+    /// 5). The error says why the folder is not one the AI may use.
+    pub fn resolve_folder(&self, path: &str) -> Result<(PathBuf, PathBuf), String> {
+        let inner = self
+            .lock()
+            .map_err(|_| "Galamay's node stopped unexpectedly.".to_string())?;
+        let c = inner.check_path_for_read(path)?;
+        if !c.0.is_dir() {
+            return Err(format!("{} is not a folder.", display(&c.0)));
+        }
+        Ok(c)
+    }
+
+    /// Registers the servers the user set to Block (section 6, "Connected
+    /// servers"), replacing the earlier list.
+    pub fn set_blocked_servers(&self, servers: Vec<String>) -> Result<(), NodeError> {
+        self.lock()?.blocked_servers = servers;
+        Ok(())
+    }
+
+    /// Sets what the user allows the web tools (section 6, "Web tools"),
+    /// replacing the earlier policy. Until it is set, the tools are refused.
+    pub fn set_web_policy(&self, policy: crate::web::WebPolicy) -> Result<(), NodeError> {
+        self.lock()?.web = policy;
+        Ok(())
+    }
+
     fn execute_inner(
         &self,
         task: &str,
@@ -675,9 +872,14 @@ impl Node {
             let by_engine_only = (r.tool.starts_with("proc.")
                 && !(engine_run && r.tool == "proc.run"))
                 || r.tool.starts_with("todo.")
-                || (r
+                || r.tool == "project.instructions"
+                || r.tool.starts_with("skills.")
+                || r.tool.starts_with("plan.")
+                || (galamay_protocol::extras::runs_in_engine(&r.tool) && !engine_run)
+                || ((r
                     .tool
                     .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+                    || crate::web::is_web_tool(&r.tool))
                     && !engine_run);
             let o = if by_engine_only {
                 outcome(
@@ -936,6 +1138,10 @@ impl Node {
             .task_rows(task)?
             .into_iter()
             .map(|r| JournalEntry {
+                class: match &r.record {
+                    crate::db::OpRecord::Run { class, .. } => class.clone(),
+                    _ => None,
+                },
                 step: r.step,
                 call_id: r.call_id,
                 tool: r.tool,
@@ -991,10 +1197,12 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         tainted: false,
         moves_folder: false,
         always_asks: false,
+        auto_allow: false,
         auto_run: None,
         content: None,
         command: None,
         external: None,
+        run: None,
     };
     policy::bound_text(&mut p);
     p
@@ -1629,7 +1837,33 @@ impl Inner {
                         return outcome(r, Status::Error, format!("Nothing was run: {e}"), None);
                     }
                 }
+                // A rule of the Auto allow-list never lets a command that is
+                // classed dangerous, or a call that is not a command, go
+                // ahead. The engine does not offer such a decision, and the
+                // node refuses it as well.
+                if a.rule.is_some() {
+                    use galamay_protocol::wire::CommandClass::{Caution, Safe};
+                    let fine = planned.kind == Some(Kind::Run)
+                        && a.mode.is_some()
+                        && planned
+                            .command
+                            .as_ref()
+                            .is_some_and(|c| matches!(c.class, Some(Safe | Caution)));
+                    if !fine {
+                        return outcome(
+                            r,
+                            Status::Error,
+                            "Nothing was run: no rule of the allow-list can allow this call."
+                                .into(),
+                            None,
+                        );
+                    }
+                }
                 let by = match (&a.mode, a.remember) {
+                    (Some(_), _) if a.rule.is_some() => {
+                        let (rule, text) = a.rule.clone().unwrap_or_default();
+                        AllowedBy::Rule { rule, text }
+                    }
                     (Some(mode), _) => AllowedBy::Mode { mode: mode.clone() },
                     (None, Remember::Task) => AllowedBy::UserForTask,
                     (None, Remember::Once) => AllowedBy::User,
@@ -1666,12 +1900,18 @@ fn builds_on(
 ) -> Option<String> {
     let builds = r.tool == "fs.edit"
         || r.tool == "fs.replace"
+        || r.tool == "fs.patch"
+        || r.tool == "notebook.edit"
         || (r.tool == "fs.write" && r.args.get("append") == Some(&serde_json::Value::Bool(true)));
     let path = match action {
         Some(policy::Action::Write { path, .. }) => path,
         Some(policy::Action::Rewrite { files }) => files
             .iter()
             .map(|(p, _)| p)
+            .find(|p| changed.contains(*p))?,
+        Some(policy::Action::Changes { ops, .. }) => ops
+            .iter()
+            .map(policy::FileOp::path)
             .find(|p| changed.contains(*p))?,
         _ => return None,
     };

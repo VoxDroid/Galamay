@@ -6,30 +6,47 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
-Nothing has been released yet. The packages carry version 0.1.0, which has
-not been published. What exists so far:
+## [0.1.0] - 2026-12-16
 
-### Added
+The first release.
 
-- The protocol, version 1: the local link, pairing, the wire messages, the
-  tool-call format, the text put into the chat, the tools, the scope rules,
-  the journal and the task rules ([docs/protocol.md](docs/protocol.md)).
-- `galamay-protocol`: wire types, the tool-call parser, the chat text, and
-  the CPace pairing and session proofs, with shared test vectors.
-- `galamay-node`: granted folders recognised by their identity on disk,
-  protected paths, the file tools `fs.list`, `fs.stat`, `fs.read`,
-  `fs.mkdir`, `fs.write`, `fs.copy`, `fs.move` and `fs.delete`, a
-  write-ahead journal in SQLite, undo of a task or a step, and recovery after
-  a crash.
-- `galamay-engine`: the WebSocket link on `127.0.0.1`, pairing by a six-digit
-  code, tasks, approvals and results, and `galamayd`, which drives the
-  engine over JSON lines.
-- The browser extension for Chrome and Edge: the side panel with cards,
-  approvals and undo, the pairing page, and a mock chat provider in the
-  development build. The production build supports no chat site yet.
-- The desktop app on Tauri 2: status, pairing, granted folders, approvals,
-  history and undo.
-- End-to-end tests with the real engine, the real extension in Chromium, the
-  mock chat and real files.
-- The app icon, the UI glyphs, the design tokens and the bundled fonts.
-- Licensed under MIT OR Apache-2.0.
+### What Galamay does
+
+- An AI chat in your browser can work with the files in folders you grant:
+  list, read, search, write, edit, move, copy, delete, zip and more. Every
+  change asks you first, and every file change can be undone.
+- It can run commands in folders where you allow them, show what they print,
+  keep them running and stop them. Commands cannot be undone, and each one
+  shows its exact line and its risk before it runs.
+- Four approval modes, from asking for everything to asking for nothing, an
+  access level for each chat, and a plan mode in which the AI first says what
+  it wants to do.
+- It works on Google AI Studio, Gemini, ChatGPT, Grok, claude.ai, DeepSeek,
+  Mistral Le Chat, Kimi, OpenRouter and T3 Chat.
+- Tool servers (MCP), with ready-made steps for Blender, Roblox Studio, a web
+  browser, Chrome DevTools, documents, programming guides, GitHub and Figma.
+- Web pages and web requests, project instruction files,
+  skills, folder notes, and files attached to the chat.
+- Values that look like passwords and keys are masked before anything goes to
+  a chat, and keys, credentials and browser profiles are blocked even inside
+  a granted folder.
+
+### The app
+
+- A window with five places. On Home, Galamay's arm holds up the question
+  that waits for you.
+- Settings, Look: lively, still or simple without any animation; three text
+  sizes; light, dark or as Windows is set; roomy or compact.
+- A setup program for one account, an MSI for the whole computer, and a
+  portable zip that keeps everything in its own folder.
+- It looks for new versions on GitHub, checks their signature, and installs
+  one when you say so.
+
+### Known limits
+
+- Windows only. The extension is loaded by hand, for Chrome and Edge. The
+  Firefox build has not been tried in a real Firefox.
+- The newest tools have been tested with a stand-in chat, not yet on every
+  real chat site.
+- Windows warns before the first install, because the installer has no paid
+  signing certificate.

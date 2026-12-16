@@ -91,8 +91,8 @@ fn diff_compares_two_files_or_a_file_with_its_saved_version() {
 
 /// A git runner for the tests, as the engine's: the node builds the
 /// arguments, this starts git.
-fn git_env() -> Env {
-    let runner: galamay_node::GitRunner = std::sync::Arc::new(|run: &galamay_node::GitRun| {
+fn git_runner() -> galamay_node::GitRunner {
+    std::sync::Arc::new(|run: &galamay_node::GitRun| {
         use std::io::Write;
         let mut cmd = Command::new("git");
         cmd.args(&run.args).current_dir(&run.cwd);
@@ -122,9 +122,12 @@ fn git_env() -> Env {
             msg.push_str(&String::from_utf8_lossy(&out.stdout));
             Err(format!("Git reported an error: {}", msg.trim()))
         }
-    });
+    })
+}
+
+fn git_env() -> Env {
     Env::with(galamay_node::NodeOptions {
-        git: Some(runner),
+        git: Some(git_runner()),
         ..galamay_node::NodeOptions::default()
     })
 }
@@ -220,6 +223,55 @@ fn git_reads_and_commits_with_hooks_and_filters_off() {
         )],
     );
     assert_eq!(p[0].verdict, Verdict::Blocked);
+}
+
+#[test]
+fn a_commit_of_a_whole_repository_leaves_out_galamays_folder_inside_it() {
+    let e = Env::new();
+    let repo = e.outside.join("repo");
+    fs::create_dir_all(repo.join("tools")).unwrap();
+    if !git_in(&repo, &["init", "-q", "-b", "main"]) {
+        skip("git is not installed");
+        return;
+    }
+    assert!(git_in(&repo, &["config", "user.name", "Test"]));
+    assert!(git_in(&repo, &["config", "user.email", "test@example.com"]));
+    fs::write(repo.join("a.txt"), "one\n").unwrap();
+    let data = repo.join("tools/Galamay");
+    let (node, _) = galamay_node::Node::open_with(
+        &data,
+        galamay_node::NodeOptions {
+            git: Some(git_runner()),
+            home: Some(e.home.clone()),
+            ..galamay_node::NodeOptions::default()
+        },
+    )
+    .unwrap();
+    fs::write(data.join("pairing.json"), "key").unwrap();
+    node.add_scope(&fwd(&repo), galamay_node::Access::ReadWrite)
+        .unwrap();
+    let r = req(
+        "c",
+        "git.commit",
+        json!({"paths": [fwd(&repo)], "message": "All"}),
+    );
+    let p = node.plan("t", std::slice::from_ref(&r)).unwrap().remove(0);
+    assert_eq!(p.verdict, Verdict::NeedsApproval, "{}", p.reason);
+    let o = node
+        .execute(
+            "t",
+            std::slice::from_ref(&r),
+            &[galamay_node::Approval::allow_once(r.id.clone())],
+        )
+        .unwrap()
+        .remove(0);
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    let out = Command::new("git")
+        .args(["ls-files"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "a.txt");
 }
 
 #[test]

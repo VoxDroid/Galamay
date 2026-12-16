@@ -33,12 +33,77 @@ pub fn task_id(s: &str) -> Result<&str, AppError> {
     Ok(s)
 }
 
+/// A chat's id, as the extension names it: 1 to 256 characters, no control
+/// characters.
+pub fn chat_id(s: &str) -> Result<&str, AppError> {
+    let n = s.chars().count();
+    if n == 0 || n > 256 || s.chars().any(char::is_control) {
+        return Err(AppError::Invalid(
+            "That is not a chat Galamay knows.".into(),
+        ));
+    }
+    Ok(s)
+}
+
+/// A note sent back with a plan the user did not approve: at most 1,000
+/// characters, spaces at the ends dropped; line breaks and tabs are kept,
+/// other control characters are refused. `None` or a blank note is none.
+pub fn plan_note(note: Option<&str>) -> Result<Option<&str>, AppError> {
+    let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if note.chars().count() > galamay_engine::PLAN_NOTE_MAX {
+        return Err(AppError::Invalid(format!(
+            "A note can have at most {} characters.",
+            galamay_engine::PLAN_NOTE_MAX
+        )));
+    }
+    if note
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(AppError::Invalid(
+            "A note cannot hold control characters.".into(),
+        ));
+    }
+    Ok(Some(note))
+}
+
 /// A process id such as `p3`: 1 to 16 characters from `A-Z a-z 0-9 _ -`.
 pub fn process_id(s: &str) -> Result<&str, AppError> {
     let n = s.chars().count();
     if n == 0 || n > 16 || !id_chars(s) {
         return Err(AppError::Invalid(
             "That is not a process Galamay knows.".into(),
+        ));
+    }
+    Ok(s)
+}
+
+/// A site id as the extension lists it: 1 to 32 characters from `a-z 0-9 -`
+/// (protocol section 3, `sites`).
+pub fn site_id(s: &str) -> Result<&str, AppError> {
+    let ok = !s.is_empty()
+        && s.len() <= 32
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !ok {
+        return Err(AppError::Invalid(
+            "That is not a site Galamay knows.".into(),
+        ));
+    }
+    Ok(s)
+}
+
+/// A rule id of the Auto allow-list such as `r3`: `r` and 1 to 15 digits.
+pub fn rule_id(s: &str) -> Result<&str, AppError> {
+    let ok = s.len() >= 2
+        && s.len() <= 16
+        && s.starts_with('r')
+        && s[1..].chars().all(|c| c.is_ascii_digit());
+    if !ok {
+        return Err(AppError::Invalid(
+            "That is not a rule Galamay knows.".into(),
         ));
     }
     Ok(s)
@@ -212,6 +277,36 @@ lines"
             &"a".repeat(256),
         ] {
             assert!(program_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn chats_sites_and_notes() {
+        assert!(chat_id("").is_err());
+        assert!(chat_id("a\nb").is_err());
+        assert!(chat_id(&"a".repeat(257)).is_err());
+        assert_eq!(chat_id("abc-123").ok(), Some("abc-123"));
+        assert_eq!(plan_note(None).ok(), Some(None));
+        assert_eq!(plan_note(Some("  ")).ok(), Some(None));
+        assert_eq!(plan_note(Some(" keep New ")).ok(), Some(Some("keep New")));
+        assert!(plan_note(Some("a\u{0}b")).is_err());
+        assert!(plan_note(Some(&"a".repeat(1_001))).is_err());
+    }
+
+    #[test]
+    fn site_ids() {
+        assert_eq!(site_id("chatgpt").ok(), Some("chatgpt"));
+        assert_eq!(site_id("t3-chat").ok(), Some("t3-chat"));
+        for bad in [
+            "",
+            "ChatGPT",
+            "a b",
+            "a/b",
+            "https://chatgpt.com/",
+            "a\nb",
+            &"a".repeat(33),
+        ] {
+            assert!(site_id(bad).is_err(), "{bad:?}");
         }
     }
 

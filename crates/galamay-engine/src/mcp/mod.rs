@@ -24,10 +24,13 @@ use tokio::sync::mpsc;
 
 use crate::attach::NewFile;
 use client::{Client, Note, ServerHello, cut};
-use config::{McpConfig, ServerConfig};
+use config::{McpConfig, ServerConfig, ServerRule};
 
 /// How long connecting and listing the tools may take.
 const CONNECT_SECS: u64 = 30;
+/// The same for a program: launchers such as `uvx` and `npx` download the
+/// server the first time they start it.
+const START_SECS: u64 = 180;
 /// Most tools taken from one server.
 const MAX_TOOLS: usize = 500;
 /// Most pages of `tools/list`.
@@ -65,8 +68,11 @@ pub struct ServerStatus {
     pub name: String,
     /// Whether the user switched it on.
     pub enabled: bool,
-    /// `off`, `connecting`, `ready` or `failed`.
+    /// `off`, `connecting`, `ready`, `failed` or `blocked` (the user set the
+    /// server to Block, so it is not started).
     pub state: &'static str,
+    /// What the user set for the whole server.
+    pub rule: ServerRule,
     /// Why it failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -291,6 +297,7 @@ fn result_output(server: &str, tool: &str, r: &Value) -> CallOutput {
         Ok(bytes) => files.push(NewFile {
             stem: stem.clone(),
             mime: mime.to_owned(),
+            ext: None,
             bytes,
         }),
         Err(_) => text.push_str("[The server returned a file Galamay could not decode.]\n"),
@@ -400,7 +407,11 @@ impl Mcp {
         let old = std::mem::replace(&mut *lock(&self.inner.config), new.clone());
         for s in &new.servers {
             let before = old.servers.iter().find(|o| o.name == s.name);
-            let same = before.is_some_and(|o| o.transport == s.transport && o.enabled == s.enabled);
+            let same = before.is_some_and(|o| {
+                o.transport == s.transport
+                    && o.enabled == s.enabled
+                    && (o.rule == ServerRule::Block) == (s.rule == ServerRule::Block)
+            });
             if same {
                 // Only tool settings or the call time changed.
                 let mut live = lock(&self.inner.live);
@@ -451,11 +462,17 @@ impl Mcp {
             l.skipped.clear();
             l.error = None;
             l.hello = ServerHello::default();
-            l.state = if s.enabled { "connecting" } else { "off" };
+            l.state = if s.rule == ServerRule::Block {
+                "blocked"
+            } else if s.enabled {
+                "connecting"
+            } else {
+                "off"
+            };
             l.generation
         };
         self.signal();
-        if !s.enabled {
+        if !s.enabled || s.rule == ServerRule::Block {
             return;
         }
         let me = self.clone();
@@ -469,11 +486,13 @@ impl Mcp {
                 let (tools, skipped) = list_tools(&client, &s, &notes_tx).await?;
                 Ok::<_, String>((client, hello, tools, skipped))
             };
-            let got = match tokio::time::timeout(Duration::from_secs(CONNECT_SECS), work).await {
+            let secs = match s.transport {
+                config::Transport::Stdio { .. } => START_SECS,
+                config::Transport::Http { .. } => CONNECT_SECS,
+            };
+            let got = match tokio::time::timeout(Duration::from_secs(secs), work).await {
                 Ok(r) => r,
-                Err(_) => Err(format!(
-                    "the server did not answer within {CONNECT_SECS} seconds"
-                )),
+                Err(_) => Err(format!("the server did not answer within {secs} seconds")),
             };
             {
                 let mut live = lock(&me.inner.live);
@@ -574,7 +593,17 @@ impl Mcp {
                 ServerStatus {
                     name: s.name.clone(),
                     enabled: s.enabled,
-                    state: l.map_or(if s.enabled { "connecting" } else { "off" }, |l| l.state),
+                    rule: s.rule,
+                    state: l.map_or(
+                        if s.rule == ServerRule::Block {
+                            "blocked"
+                        } else if s.enabled {
+                            "connecting"
+                        } else {
+                            "off"
+                        },
+                        |l| l.state,
+                    ),
                     error: l.and_then(|l| l.error.clone()),
                     server_name: l.map(|l| l.hello.name.clone()).unwrap_or_default(),
                     server_version: l.map(|l| l.hello.version.clone()).unwrap_or_default(),
@@ -590,7 +619,11 @@ impl Mcp {
         let config = self.config();
         let live = lock(&self.inner.live);
         let mut out = Vec::new();
-        for s in config.servers.iter().filter(|s| s.enabled) {
+        for s in config
+            .servers
+            .iter()
+            .filter(|s| s.enabled && s.rule != ServerRule::Block)
+        {
             let Some(l) = live.get(&s.name).filter(|l| l.state == "ready") else {
                 continue;
             };
@@ -602,12 +635,23 @@ impl Mcp {
                     signature: t.signature.clone(),
                     description: t.description.clone(),
                     allow: t.allow,
+                    server_allow: s.rule == ServerRule::Allow,
                     read_only: t.read_only,
                     destructive: t.destructive,
                 });
             }
         }
         out
+    }
+
+    /// The servers the user set to Block, for the node.
+    pub(crate) fn blocked_servers(&self) -> Vec<String> {
+        self.config()
+            .servers
+            .iter()
+            .filter(|s| s.rule == ServerRule::Block)
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     /// The tools for the instruction block, by server.
@@ -617,7 +661,7 @@ impl Mcp {
         config
             .servers
             .iter()
-            .filter(|s| s.enabled)
+            .filter(|s| s.enabled && s.rule != ServerRule::Block)
             .filter_map(|s| {
                 let l = live.get(&s.name).filter(|l| l.state == "ready")?;
                 let tools: Vec<ToolSpec> = l
@@ -648,12 +692,14 @@ impl Mcp {
         arguments: Value,
         watch: &CallWatch<'_>,
     ) -> CallOutput {
-        let secs = self
-            .config()
-            .servers
-            .iter()
-            .find(|s| s.name == server)
-            .map_or(config::DEFAULT_CALL_SECS, |s| s.call_secs);
+        let config = self.config();
+        let known = config.servers.iter().find(|s| s.name == server);
+        if known.is_some_and(|s| s.rule == ServerRule::Block) {
+            return CallOutput::failed(format!(
+                "Nothing was sent: the user blocked the server {server} in Galamay's settings."
+            ));
+        }
+        let secs = known.map_or(config::DEFAULT_CALL_SECS, |s| s.call_secs);
         let found = lock(&self.inner.live)
             .get(server)
             .and_then(|l| l.client.clone().zip(l.notes.clone()));

@@ -42,6 +42,10 @@ pub(crate) enum OpRecord {
         path: String,
         hash: String,
         temp: String,
+        /// The step of the first row of a call that changes several files
+        /// (`fs.patch`), as for [`OpRecord::Overwrite`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part_of: Option<u32>,
     },
     /// A replaced file: the old content's blob and time, the new SHA-256.
     Overwrite {
@@ -77,6 +81,9 @@ pub(crate) enum OpRecord {
         trash: String,
         is_dir: bool,
         fingerprint: Option<String>,
+        /// As for [`OpRecord::WriteNew`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part_of: Option<u32>,
     },
     /// A command (section 8): never undone. `pid` and `log` are set once it
     /// started; `end` once it ended or was left running.
@@ -96,6 +103,11 @@ pub(crate) enum OpRecord {
         detached: bool,
         #[serde(default)]
         end: Option<crate::types::RunEnd>,
+        /// How risky the command was judged to be when it was planned:
+        /// `safe`, `caution` or `dangerous`. Absent in a row written before
+        /// commands were classed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class: Option<String>,
     },
     /// An extracted archive (`fs.unzip`): the new folder `path`, built in
     /// `temp` and renamed into place; `fingerprint` of the folder as built,
@@ -134,7 +146,9 @@ impl OpRecord {
     /// The step whose undo also undoes this one (see `Overwrite::part_of`).
     pub(crate) fn part_of(&self) -> Option<u32> {
         match self {
-            OpRecord::Overwrite { part_of, .. } => *part_of,
+            OpRecord::Overwrite { part_of, .. }
+            | OpRecord::WriteNew { part_of, .. }
+            | OpRecord::Delete { part_of, .. } => *part_of,
             _ => None,
         }
     }

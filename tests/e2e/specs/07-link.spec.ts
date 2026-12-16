@@ -54,6 +54,7 @@ const WORDS = {
   none_open: 'No Galamay app is waiting for a code. Start pairing in the Galamay app.',
   expired: 'The code expired. Start pairing in the Galamay app again for a new code.',
   attempts: 'Too many tries with this code failed, so it no longer works. Start pairing in the Galamay app again for a new code.',
+  locked: 'Pairing is locked after several wrong codes. Wait for the lock to end, then start pairing in the Galamay app again.',
 } as const;
 
 /** A code that is surely not `code`. */
@@ -521,13 +522,22 @@ test('wrong codes are refused and counted; the fifth failure voids the code at o
   expect(says(fifth.text, WORDS.attempts), fifth.text).toBe(true);
   await expect.poll(() => closedCauses(h, since), { timeout: 5_000 }).toEqual(['attempts']);
   expect((await h.engine.cmd('status')).pairing_open).toBe(false);
-  // The right code, too late: no code is open any more.
+  // Five failures lock pairing (docs/protocol.md, "Lock after several wrong codes"): the right code, too late,
+  // is refused as locked, and the app cannot start a new code while the lock runs.
+  const lock = (await h.engine.cmd('status')).pairing_lock;
+  expect(lock.remaining_secs).toBeGreaterThan(0);
+  expect(lock.remaining_secs).toBeLessThanOrEqual(60);
   const late = await pairTry(page, code);
-  expect(late).toMatchObject({ ok: false, reason: 'pairing_closed', cause: 'none_open' });
-  expect(says(late.text, WORDS.none_open), late.text).toBe(true);
+  expect(late).toMatchObject({ ok: false, reason: 'pairing_closed', cause: 'locked' });
+  expect(says(late.text, WORDS.locked), late.text).toBe(true);
+  const refused = await h.engine.request('pair');
+  expect(refused).toMatchObject({ event: 'reply', ok: false });
+  expect(refused.error).toContain('locked');
   expect(await h.enginePairing()).toBeNull();
   expect(await h.extLinkKey()).toBeNull();
-  // A new code works.
+  // The user ends the lock in the app; a new code then works.
+  expect(await h.engine.unlockPairing()).toBe(true);
+  expect((await h.engine.cmd('status')).pairing_lock).toBeFalsy();
   const fresh = await h.engine.pairingCode();
   expect(await pairTry(page, fresh)).toMatchObject({ ok: true });
   await h.waitConnected();
@@ -828,11 +838,16 @@ test('five pairing exchanges that start and never finish void the code at once, 
   expect(toldAfterMs).toBeLessThan(2_000);
   expect(closedCauses(h, since)).toEqual(['attempts']);
   expect((await h.engine.cmd('status')).pairing_open).toBe(false);
-  // From now on nothing is open here.
+  // The fifth failure locks pairing: nothing is open here, and the engine says why.
   const after = await pairAs(await wsOpen(port, { origin }), { port, origin, code }, 'pair');
-  expect(after.last).toMatchObject({ type: 'error', code: 'pairing_closed', cause: 'none_open' });
+  expect(after.last).toMatchObject({ type: 'error', code: 'pairing_closed', cause: 'locked' });
   after.ws.destroy();
   expect(await h.enginePairing()).toBeNull();
+  expect(await h.engine.request('pair')).toMatchObject({ event: 'reply', ok: false });
+  // The user ends the lock in the app, and a new code is open again.
+  expect(await h.engine.unlockPairing()).toBe(true);
+  await h.engine.pairingCode();
+  expect((await h.engine.cmd('status')).pairing_open).toBe(true);
 });
 
 test('a pair_share for a code that was replaced or cancelled after its pair is refused with how that code ended, and costs the newer code no attempt', async ({ h }) => {
@@ -1308,7 +1323,10 @@ test('a flood that keeps the extension from the real engine while a program wait
     expect(spent.n, `log of the last try:\n${last.log.join('\n')}`).toBe(5 - replayed - last.spentOnReal);
     expect(spent.last).toMatchObject({ type: 'error', code: 'pairing_closed', cause: 'attempts' });
     await expect.poll(() => closedCauses(h, since).at(-1), { timeout: 5_000 }).toBe('attempts');
-    // With the flood gone, the user pairs with the real engine.
+    // The five failures also locked pairing: a new code is refused until the user ends the lock in the app.
+    expect(await h.engine.request('pair')).toMatchObject({ event: 'reply', ok: false });
+    expect(await h.engine.unlockPairing()).toBe(true);
+    // With the flood gone and the lock ended, the user pairs with the real engine.
     expect(await pairTry(page, await h.engine.pairingCode())).toMatchObject({ ok: true });
     await h.waitConnected();
     const key = (await h.extLinkKey())!;

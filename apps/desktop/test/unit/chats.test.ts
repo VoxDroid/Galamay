@@ -186,7 +186,10 @@ describe('Chats on Status', () => {
     expect(groups[0]?.textContent).not.toContain('Write the release notes');
     expect(byTestId(groups[1] as HTMLElement, 'chat-name').textContent).toBe('Gemini: Plan the release');
     expect(groups[1]?.textContent).toContain('Write the release notes');
-    expect(target.textContent).not.toContain('An older task');
+    // A task that ended is under Lately, not with the running ones.
+    expect(groups.some((g) => g.textContent.includes('An older task'))).toBe(false);
+    expect(byTestId(target, 'lately').textContent).toContain('An older task');
+    expect(byTestId(target, 'lately').textContent).not.toContain('Fix the date column');
   });
 
   it('puts two tasks of one chat under one heading, without the note about several chats', async () => {

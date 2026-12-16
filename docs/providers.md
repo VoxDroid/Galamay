@@ -13,18 +13,42 @@ known not to work, and how to check a site by hand.
 
 | Site | Address | Chat pages | Level of testing | Attaching files |
 | --- | --- | --- | --- | --- |
-| Google AI Studio | `https://aistudio.google.com` | `/prompts/...`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand on 2026-12-09; failed when run live that day, fixed since, not run live again | Generic (not yet confirmed live) |
-| Gemini | `https://gemini.google.com` | `/app`, `/app/<id>`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 | Generic (not yet confirmed live) |
+| Google AI Studio | `https://aistudio.google.com` | `/prompts/...`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand on 2026-12-09; failed when run live that day, fixed since; the long live test passed on 2026-12-15 | Generic (not yet confirmed live) |
+| Gemini | `https://gemini.google.com` | `/app`, `/app/<id>`, with or without `/u/<n>/` | Fixtures and browser tests; observed by hand and run live on 2026-12-09; the long live test passed on 2026-12-15 | Generic (not yet confirmed live) |
 | ChatGPT | `https://chatgpt.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 | Generic (not yet confirmed live) |
 | Grok | `https://grok.com` | `/`, `/c/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 | Generic (not yet confirmed live) |
-| claude.ai | `https://claude.ai` | `/new`, `/chat/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09 | Recorded (paste; not yet confirmed live), then generic |
-| DeepSeek | `https://chat.deepseek.com` | `/`, `/a/chat/s/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Generic (not yet confirmed live) |
-| Mistral Le Chat | `https://chat.mistral.ai` | `/work`, `/work/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Generic (not yet confirmed live) |
-| Kimi | `https://www.kimi.ai` | `/`, `/chat/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Generic (not yet confirmed live) |
-| OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Recorded (paste; not yet confirmed live), then generic |
-| T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and unit tests; browser tests written, not run yet; observed by hand on 2026-12-09; **not run live** | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
+| claude.ai | `https://claude.ai` | `/new`, `/chat/<id>` | Fixtures and browser tests; observed by hand and run live on 2026-12-09; the long live test passed on 2026-12-15 | Recorded (paste; not yet confirmed live), then generic |
+| DeepSeek | `https://chat.deepseek.com` | `/`, `/a/chat/s/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
+| Mistral Le Chat | `https://chat.mistral.ai` | `/work`, `/work/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
+| Kimi | `https://www.kimi.ai` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
+| OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Recorded (paste; not yet confirmed live), then generic |
+| T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; the long live test passed on 2026-12-15 | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
 
-Attaching files (files a connected server returns, protocol section 3, "Attachments"): a **recorded** way is one a recording shows, tried first; **generic** is the chain in `src/content/attach.ts` (the site's file input, then a paste, then a drop, each once; a file counts only when the page shows it next to the composer and no error turns it down). The chain is tried on every site, after a recorded way that did not work. When nothing takes every file, nothing is sent and the app is told what was tried. No site's attaching has been confirmed live yet.
+**New-chat addresses.** Each site's spec names one address that starts a new
+chat, `newChatUrl`, taken only from the paths in the table above. The
+extension sends the list (`id`, name, origins, address) to the app once the
+link is proven (protocol section 3, `sites`), and the Sites screen of the app
+opens a new chat there in the default browser. The app asks by site id only
+and keeps no list of its own. The extension and the app both refuse an
+address that is not `https` on one of the site's own origins.
+
+| Site | New-chat address |
+| --- | --- |
+| Google AI Studio | `https://aistudio.google.com/prompts/new_chat` |
+| Gemini | `https://gemini.google.com/app` |
+| ChatGPT | `https://chatgpt.com/` |
+| Grok | `https://grok.com/` |
+| claude.ai | `https://claude.ai/new` |
+| DeepSeek | `https://chat.deepseek.com/` |
+| Mistral Le Chat | `https://chat.mistral.ai/work` |
+| Kimi | `https://www.kimi.ai/` |
+| OpenRouter | `https://openrouter.ai/chat` |
+| T3 Chat | `https://t3.chat/` |
+
+Opening the address signs nothing in and chooses no model: the site does
+what it does for a visitor, and the user signs in and picks a model there.
+
+Attaching files (files a connected server returns, an image or file the AI asks for, and long results when the user turns that on; protocol section 3, "Attachments" and section 6, "Files in the chat"): a **recorded** way is one a recording shows, tried first; **generic** is the chain in `src/content/attach.ts` (the site's file input, then a paste, then a drop, each once; a file counts only when the page shows it next to the composer and no error turns it down). The chain is tried on every site, after a recorded way that did not work. When nothing takes every file, nothing is sent and the app is told what was tried. No site's attaching has been confirmed live yet. A provider's spec may say `attach: 'none'` when a site has no way to take a file at all: nothing is tried, a send with files fails at once with the words that name the site, and the app is told with `chat_ready.can_attach: false`, so the AI hears that attaching is not possible there before it asks. No site is marked that way today.
 
 Recorded, not yet in the build: Perplexity.
 Recorded and left out: Qwen (its code blocks cannot be read reliably, see
@@ -43,8 +67,8 @@ was at capacity and gave no reply). Not recorded: Microsoft Copilot.
   claude.ai it worked. On AI Studio it did not: the user's message was never
   recognised as sent (see the AI Studio section), so the instruction block
   went in front of every message and no reply was passed on. That is fixed
-  and covered by tests built from what the live page did, but AI Studio has
-  not been run live again since.
+  and covered by tests built from what the live page did, and the long live
+  test of 2026-12-15 passed on AI Studio too.
 - **Fixtures.** Pages under `apps/extension/test/fixtures/providers/<site>/`
   rebuilt from that structure, with every private detail removed and every
   id made up. Unit tests (jsdom) read them: the exact text of each code block
@@ -153,13 +177,80 @@ Known limits:
 | Signed out, bot check | Not mapped | **Unconfirmed**: an unknown account index redirects to a signed-in account, and no one signed out to look |
 | Trusted Types | Galamay writes no HTML into pages on any site | **Unconfirmed** whether enforced here: the page has a nonce-based policy, and no probe was made; assumed enforced, as on AI Studio |
 
-**A second design.** Gemini is reported to have a second design of its chat
-page with a Lexical editor. Every recording, on two accounts, showed only
-the Quill design above, and only that one is supported. On another design
-Galamay does not find its composer, does nothing, and the side panel says it
-cannot find the message box. Where an element with `data-lexical-editor` is
-shown, the side panel names the page as a design Galamay does not support;
-that selector is **unconfirmed**, as the design itself was never recorded.
+### Two designs: Chat and Task
+
+Gemini's start page has a two-way switch above the composer, Chat and Task
+(`gem-segmented-button`, `data-value` 0 and 40, each with a button that
+reads `aria-pressed`). A chat started as Task is drawn in a different
+design. The table above is the **Chat design**. The **Task design** was
+recorded on 2026-12-15 from three saved pages only (the start page with the
+switch, a Task start page, a Task chat of ten turns), so **nothing of it was
+seen live**. It is one provider: Galamay picks the design while the Task
+composer is shown (a variant of the spec; the trace says `variant task`)
+and reads the Chat design otherwise. The app does not see which design a
+chat is in.
+
+| Point | Task design | Backed by |
+| --- | --- | --- |
+| Pages and chat id | The same as the Chat design | Recorded address of a Task chat |
+| Composer | A Lexical editor, `div[data-test-id="prompt-input"][data-lexical-editor="true"]` | Recorded, empty |
+| How text goes in | An `insertText` input event, then a paste of at most 4,000 characters, each read back before sending; never the browser's insertion (Lexical loses line breaks with it), as on Kimi | **Unconfirmed**: nothing was typed |
+| Send and stop | `form button[aria-label="Send message"]` or a submit button in the form; `form button[aria-label="Stop response"]` | **Unconfirmed**: guessed from the Chat design's labels; no saved page held either (the composer was empty and the form held only a Dictate button) |
+| Message list | `[data-chat-scrollport]`, also on an empty start page; it does not hold the composer | Recorded |
+| Messages | `section[data-test-id="user-query"]` and `section[data-test-id="model-response"]` | Recorded: nine user turns and ten replies |
+| Message ids | None used (the 16-hex id on a turn's wrapper belongs to the user turn and its reply together) | Recorded; Galamay tells a row drawn again from a new one by its words |
+| User text | One `p` per line inside `div[dir] > div:first-child`; a blank line is a `p` holding a space; not drawn as markdown (no code, emphasis or list in nine messages), so the text is read by lines and compared by white space | Recorded; **unconfirmed** for a fenced block in a sent message |
+| A long user message | An "Expand" button in the second child of `div[dir]` (`userText.cut`); whether the page then holds all the text is unknown | Recorded button; **unconfirmed** behaviour |
+| End of a reply | `data-turn-status="settled"` on the reply, then the text must stay quiet for 1 s | Recorded on all ten replies; **unconfirmed**: its value while a reply is written |
+| What of a reply is read | The whole turn minus the thinking block (its toggle and the hidden panel, id ending "-content"), the feedback toolbar, the status line and the permission card | Recorded structure; the reading checked on the saved chat (no icon word left; two replies contain code identifiers as inline code) |
+| Code blocks | A plain `pre > code`, no language, no trailing line break; a request is folded from a `pre` | **Unconfirmed**: the only `pre` in the saved replies was inside a permission card |
+| New chat | `a[data-test-id="new-chat-button"]` | Recorded |
+| Signed out, limit, bot check | Not mapped | **Unconfirmed** |
+| Older turns of a long chat | Never taken as new messages | **Unconfirmed** |
+
+**The site's own permission card.** A reply can hold
+`[data-test-id="confirmation-action-card"]`, with an "Allow" button
+(`confirmation-primary-button-0`) and a "Don't allow" button
+(`confirmation-secondary-button-0`). **Galamay never presses either, or
+anything else inside the card**: every press goes through one place that
+refuses it, and a unit test fails if any path clicks in the card. While a
+decision button of a card is enabled the chat is `needs_user`, nothing is
+sent into it, and the side panel says "Gemini is asking to allow something.
+Answer it in the chat." An answered card stays in the page with both buttons
+disabled (recorded: two answered cards and one waiting), so it no longer
+counts. The card's text is left out of the reply Galamay reads.
+
+**The mode.** The page reports which mode a chat is in (`chat` or `task`:
+the design picked, and on the start page the button of the switch that reads
+pressed). It goes to the app as `chat_page` `mode` (protocol section 3) and is
+shown on Home and on the Sites screen beside the site's name as "Chat" or
+"Task". A site without two modes sends none. The page looks every 2 s, and
+sends only a change.
+
+**Switching it on request.** The control tool `galamay_chat_mode`, or the
+`mode` option of `galamay_chat_send` (protocol section 10), makes the engine
+send `set_page_mode`. The page presses the site's mode switch
+(`adapter.setMode`) and waits for it to read pressed, then reports
+`page_mode_result` with the mode it reads. It presses nothing but that switch:
+the press goes through the same single place as every press, which refuses
+anything inside the site's permission card (`neverPress`), so Gemini's Allow
+button is never pressed. In an empty new chat it works as before. In a chat
+that has messages it is done only when the request carries `any_chat`, which
+the engine writes only while the user's setting "Let agents switch Gemini
+between Chat and Task" is on (on by default), the chat is ready and nothing
+is being typed or awaited, and the switch is on the page; otherwise the page
+answers in a sentence and presses nothing. A switch that is not found, a chat
+that is not ready, or a mode that does not read pressed after the press is
+reported as a failure in words. It is a change of the site's page and no
+permission of Galamay's. Which composer the page shows right after Task is
+pressed on the Chat design's start page is **unconfirmed**, the Task start
+page that was saved has no switch, so pressing Chat again from there may not
+be possible, and the press in a chat that has messages was tried only on
+hand-made pages, not live.
+
+On a design that is neither (a Lexical editor that is not the Task
+composer) Galamay does not find its composer, does nothing, and names the
+page as a design it does not support; that selector is **unconfirmed**.
 
 ## ChatGPT
 
@@ -172,8 +263,11 @@ that selector is **unconfirmed**, as the design itself was never recorded.
 | How text goes in | The browser's text insertion only | Recorded: exact with 12,000 characters. A paste of that length becomes an attachment, and an `insertText` input event does nothing, so neither is used |
 | Send | Enter sends. The send button (`type="submit"` in the form) exists only while the composer holds text | Recorded |
 | Stop | `button[aria-label="Stop"]` in the form | Recorded in English; **unconfirmed** in other languages |
+| Page shown (2026-12-15) | The site keeps the page left behind alive: after a chat was opened and New chat pressed, two `div[data-app-shell-active-page]` (`"true"` shown, `"false"` kept, with `display: none` wrappers) sit beside the sidebar, each with its own `main`, `form[data-chatgpt-composer]` and the old messages, the kept one first in the document. Galamay looks only inside the one marked `"true"` (`root`), looked up again each time, so it types into and reads back the message box that is shown. The New chat button is also looked for outside it, in the sidebar | Seen live and in a saved page (2026-12-15): the probe found 2 message boxes, and a send ended as `not_inserted` |
 | Message list | `[data-virtualized-turn]`, one per exchange; none exists before the first message | Recorded |
 | User text | `[data-user-message-bubble] div[dir="auto"]` | Recorded |
+| User text drawn as markdown (2026-12-15) | A fenced code block in a sent message becomes `pre > code[data-language]` inside the text element, so the fence lines and the language are not in its text. Other lines stay plain text with line breaks (`- ` list lines stay literal text); a message with real markdown saved earlier is drawn as `p`, `h3`, `ul` and `strong`. Galamay reads the text as it reads a reply (a fence with its language) and compares a sent message by its letters (`ownTextMatch: 'letters'`) | Seen live and in a saved page (2026-12-15); a fence without a language was not seen (**unconfirmed**) |
+| Long messages cut (2026-12-15) | The page keeps only the start of a long user message: its text stops in the middle of a word after about 10,200 characters, and the site's own "Show more" button follows the text wrapper inside the message (`button[aria-expanded="false"][data-markdown-copy="exclude"]`, found by no word of the page's language). While it is there, the start of the page's text counts as Galamay's own text when it is at least 2,000 characters long and the start of what was sent. The first message, with the instruction block, is cut this way, so the block's end and the user's words are not in the page: the chip stands for the block, and the user's words after it come from the text Galamay sent from this page (after a page load, the chip stands alone). Galamay never clicks the button | Seen live and in a saved page (2026-12-15). A saved older page shows the same button on a 2,835-character message, and none on its four short ones; whether that text was cut or only hidden by the site's layout is **unconfirmed** |
 | Replies | `[data-chatgpt-assistant-response]`, text in `[data-dil-response]` while streaming and when done | Recorded |
 | End of a reply | `[data-response-body]` appears in one change with the final-response flag and Stop going, 1.1 to 1.35 s after the text is complete | Recorded timings (P2, P3) |
 | Code blocks | Two renderers. Plain: `code[data-language]` in `[data-code-block-source]`, no `pre`. Highlighted: the exact code in the `data-chatgpt-copy-code` attribute, the language only as a display label. `plaintext` is written as an untagged fence | Recorded and checked byte for byte (P1, P2, P4) |
@@ -181,6 +275,9 @@ that selector is **unconfirmed**, as the design itself was never recorded.
 | Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
 | Turns out of view | Unmounted by the page; Galamay follows the newest turn and never counts turns by what is drawn | Recorded |
 | Signed out, bot check, message limit | Not mapped | **Unconfirmed**: not seen |
+| A chat too long, "Context window full" (2026-12-15) | The site puts a notice above the message box (`aside[role="status"]`, with "New chat" and an upgrade button) and takes no more messages in that chat. Galamay tells it by the heading's words (`states.messageCapText`; English wording only, unconfirmed in other languages), reports `message_cap` and presses nothing in it. Not seen live with the rule loaded. |
+| Two versions of a reply and "Which option do you prefer?" (2026-12-15) | Now and then the site writes two versions of a reply and asks which is better. The last turn holds `div[data-paragen-layer="true"]` with the card (`[data-paragen-exit-chrome]`: a heading, the tabs Option 1 and Option 2 as `div[role="radiogroup"]`, the buttons "I prefer this option" and "Skip") and both versions, each in a `div[role="region"]` holding a `[data-chatgpt-assistant-response]`; the one not shown is `inert`, `aria-hidden="true"` and `invisible`. While the card is shown the chat is `needs_user` (`states.needsUser`, with the page note that the site is asking). By default Galamay presses "Skip" by itself (`skipCard`): the one enabled `button[type="button"]` in the card whose own trimmed text is `skip` (any case), once per card, 1.5 s after the card is shown (a hidden tab waits until it is shown). It presses nothing else in the card: `neverPress` still bars the tabs and "I prefer this option" (the trace says `site_card skip pressed`, or `site_card skip none` when no single such button is found). The user's switch "Skip a site's 'which reply is better' question" in the side panel turns this off (on by default); off, or with the card still there 5 s after the press, the user answers it. While a Skip is still to come, and up to 5 s after it, a finished reply is held (`reply_held why=site_card`), as the site may keep the other version; the version not shown is never read, counted or reported as the reply (`assistantIgnoreWithin`: `[inert], [aria-hidden="true"]`). English wording only: in another language no button matches and the user answers. Which version the site keeps after Skip is **not known** | Seen live and in a saved page (2026-12-15); the press and the hold are tested with a page of the same shape; **unconfirmed live** with Galamay |
+| The words of an earlier reply shown for a moment (2026-12-15) | Seen live: after Galamay sent a tool result, the page showed for about a second the words of an earlier reply (the one holding the call) in the place of the new reply, with its end marker there and the stop button gone. Galamay reported it at once (`waited=0`), so the same call ran again and its same result was sent, six times, until the page drew the real reply. Rule: a finished reply whose words are the same as the last reply reported in this chat, for another turn, is held for 2.5 s (`SAME_REPLY_WAIT_MS`; trace `reply_held why=same_as_last`) and read again; if its words change it goes by the usual rule (the same words for 1.2 s); after the 2.5 s it is reported whatever it says, since an AI may truly repeat itself (so such a repeat comes 2.5 s late). Held per chat. What on the page does this is **not understood**: only the defence is known to work, in tests with a page of the same shape | Seen live; the hold is tested; **unconfirmed live** |
 
 Known limits:
 
@@ -200,11 +297,13 @@ Known limits:
 | How text goes in | The browser's text insertion, then a paste of at most 12,000 characters | Recorded: both exact with 12,000 characters, no attachment; an `insertText` input event does nothing |
 | Send and stop | Enter sends. `button[data-testid="chat-submit"]` while the composer holds text; `button[data-testid="composer-stop"]` while the reply is written | Recorded |
 | Message list | `[data-testid="chat-transcript-scroller"]`; before the first message there is neither it nor a `main` element | Recorded |
-| Messages | Rows `div#response-<uuid>`; the user's row has `data-user-message-row`, its exact text in `[data-bubble-text]`; the reply's text is `[data-response-markdown]` | Recorded |
+| Messages | Rows `div#response-<uuid>`; the user's row has `data-user-message-row`, its text in `[data-bubble-text]`; the reply's text is `[data-response-markdown]` | Recorded |
+| User text drawn as markdown (2026-12-15) | The text element is drawn as markdown, as on ChatGPT: paragraphs as `p`, lists as `ul > li` (the markers are gone), and a fenced code block as a code card `div[data-markdown-code]` with a `bdi` label (the language), a "Copy code" button and `pre > code`, so the fence lines are not in the text and the label is. Galamay reads the text as it reads a reply (the card back as a fence with its language, `userText.markdown`), leaving out buttons and `[data-pdf-exclude]` parts, and compares a sent message by its letters (`ownTextMatch: 'letters'`). Before this the first message, long and with the instruction block, never matched what Galamay had sent: a new chat's id was judged another conversation after 4 s and the reply was lost. The message is not cut (the saved page's text ends with the end of the block and the user's words) | Seen live and in a saved page of that chat (2026-12-15); read back with a test page of the same shape |
 | End of a reply | The footer actions appear when Stop goes, while the text grows for up to 0.4 s more, so the reply ends when the footer is there, Stop is gone, and the text has not changed for 1 s | Recorded timings (P1 to P3) |
 | Code blocks | `[data-markdown-code]`, code `pre > code`. The language is only a display label: "Galamay", "JSON", "Text" (none); written as `galamay`, `json` and an untagged fence | Recorded and checked byte for byte (P1, P2, P4) |
 | Line breaks | `<br>` inside a paragraph | Recorded (P3) |
 | Usage limit | `[data-testid="usage-limit-notice"]` in place of a reply: reported as the message limit, never clicked | Recorded (first round) |
+| Status chip | Set 56 px from the top of the window (`chipTop`), because at the top centre it sat on the chat's title in the page header | Seen live (2026-12-15) |
 | Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
 | Signed out, bot check | Not mapped | **Unconfirmed**: not seen |
 
@@ -224,9 +323,12 @@ Known limits:
 | End of a reply | The final text comes in the same change that sets `data-is-streaming="false"`; Stop goes 5 to 7 ms later | Recorded timings (P1 to P4) |
 | Code blocks | `language-<tag>` on `code`; an untagged block has no label | Recorded and checked byte for byte (P1, P2, P4) |
 | Line breaks | `<br>` inside a paragraph | Recorded (P3) |
+| User text drawn as markdown (2026-12-15) | The user's own text is drawn as markdown: in `[data-testid="user-message"]` the lines are `span > div > p[dir=ltr]` (one `p` per paragraph, `br` for the line breaks inside it), a list is `ul > li` with the markers gone, and a fenced block is a plain `div > div > pre > code` with **no** language, no label and no group role. Galamay reads the text as it reads a reply (`userText.markdown`, buttons and `[data-chrome]` left out) and compares a sent message by its letters (`ownTextMatch: 'letters'`) with the fence's language tag left out of the letters on both sides, since this site drops it. Before this the first message, with the instruction block, matched only by the tolerant rule (`user_claimed how=say match=alike`); results messages matched exactly. A saved page of such a chat read with the adapter: a results message has the key of the text sent (the notice and the result block; the time line and the tool output are taken from the page); the first message holds every fixed line of the block in order, and the places where it differs from a block built from the repo alone are the tool list, the example call, the folders and the section "Tools of servers the user connected", which the engine adds after the tool list | Seen live and in a saved page (2026-12-15); read back with a test page of the same shape; the first message's full key was not compared with a text built by the engine |
+| Page names that are no chat title (2026-12-15) | "New chat" (a new chat was told as titled so); no title is told while the address has no chat id | Seen live |
 | Usage banner | "You've used N% of your weekly limit" above the composer does not block it and is not a message limit | Recorded at up to 63%; what the page shows at 100% is **unconfirmed** |
 | Lists and inline code | Read as markdown lists and backticks (`code` without a `language-` class) | **Unconfirmed**: not produced |
 | Signed out, bot check | Not mapped | **Unconfirmed**: not seen |
+| Message limit (2026-12-15, from a saved page) | The site marks the row above the message box (`[data-composer-send-blocked]`) and puts up a dialog (`[data-perf-overlay="message_limit_modal"]`). Either gives `message_cap`. Galamay presses nothing in them (`neverPress`). Not seen live with Galamay loaded. |
 
 Known limits:
 
@@ -238,7 +340,7 @@ Known limits:
 ## DeepSeek
 
 Observed by hand on 2026-12-09 in one new chat with six messages, on the
-free default model. Galamay has **not been run live** on DeepSeek.
+free default model. What was seen live is marked below.
 
 **Terms and data.** Read DeepSeek's terms of use and privacy policy before
 using Galamay there. Everything Galamay types into the chat (the
@@ -252,12 +354,17 @@ privacy policy.
 | --- | --- | --- |
 | Pages | `/` (a new chat) and `/a/chat/s/<uuid>`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
 | Chat id | `/a/chat/s/<uuid>` 30 to 150 ms after the first send, straight from `/`, with no temporary id | Recorded |
+| Page name that is no chat title (2026-12-15) | The page's own name "DeepSeek - Into the Unknown" was told as a chat's title, also once the chat had its id (`noTitle`) | Seen live |
+| Tab in the background (2026-12-15) | The site did not draw a sent user message for 26 minutes in a hidden tab, until the tab was looked at | Seen live |
+| A reply reported before its code was drawn (2026-12-15) | The reply's code box was reported empty (the app read a `galamay` block with no code) although the stop control had gone and the action bar was there; a saved page of the same chat shows every reply complete, so the box was drawn first and filled later. Galamay now holds a reply back while a code box of it has no code, and while its text changed within the last settle time (`REPLY_SETTLE_MS`, 1.2 s; for this site `settleMs` is 1.2 s too), for at most 20 s (`EMPTY_BLOCK_WAIT_MS`), then reports it as it is. The marker "Read aloud" is looked for only inside the reply followed (it has no `replyDoneScope`), so one of an earlier reply never counts for it | Seen live; the hold is tested with a page of the same shape; **unconfirmed live** |
+| A first message the site took and drew late (2026-12-15) | The site opened the new chat (the address got its id) and emptied the message box at once, and drew the user's row 22 s later. A send is answered `not_sent` only when the composer is empty and neither the address got an id nor the stop control showed; otherwise it waits for the row, up to 28 s from the start of the send (`SEND_TAKEN_WAIT_MS`: the app counts a send as unanswered after 30 s), and the row is then taken as the message sent. The "no message list" and "no message box" checks do not report an error during that wait | Seen live; tested with a page of the same shape; **unconfirmed live** |
 | Composer | The textarea `textarea[name="search"]`; its value set through the element's setter plus an `input` event | Recorded: exact with 5 lines and with 12,000 characters, no attachment |
 | No paste | A paste of more than 2,000 characters becomes a file chip, so Galamay never pastes | Recorded |
 | Longest message | 40,000 characters. A results message that is longer is refused before anything is typed, and the app is told why in plain words | The cap was reported for free input; the recording typed 12,000 characters without reaching one. **Unconfirmed** exactly |
 | Send and stop | Enter sends. One round control with no label: Send while text waits in the composer; while the reply is awaited it is disabled with a spinner, and while it is written it is enabled with the composer empty. Galamay reads it as stop only with the composer empty or the spinner shown | Recorded classes and states |
 | Stop clicked | Galamay's Stop and the user's click on the control while a reply is written | **Unconfirmed**: the click itself was not tried. A user who types into the composer while a reply is written and then clicks the control may be taken as sending |
 | Message list | A virtualised list: only the turns on screen are in the page, older turns leave it. Each turn is an item with `data-virtual-list-item-key` | Recorded |
+| Rows that leave and come back | The key of a user row is only compared (`rowKey`; user keys negative, counting down by 2, replies positive, counting up by 2, as two pages show). A new message is a row whose element, key and words are unseen, never one judged by how many rows the page holds; rows drawn again on scrolling are history | Seen live on 2026-12-15 (a send after three older rows had left was not seen); the fix is checked by unit tests only |
 | Outline on the right | A second, narrow list repeats every user message without that attribute; it is never read | Recorded |
 | Messages | The user's text is `.ds-collapsible-text > div > span`, one text with its line breaks, not drawn as markdown; the reply is `.ds-markdown` | Recorded (a 40-line message read back exactly) |
 | End of a reply | The action bar (with "Read aloud") comes in the same change in which the control goes back to disabled Send; the text does not change after that. The reply ends when the bar is there and the text has been quiet for 0.3 s | Recorded timings (P2 to P4) |
@@ -265,7 +372,8 @@ privacy policy.
 | Line breaks, lists, inline code | `<br>` inside a paragraph; list markers drawn by CSS; inline code in `code` | Recorded |
 | Web search | The page's Search switch (labelled "Search" or "Smart Search", depending on the load) is on after every page load and stays off within the page once switched off. While it is on, the side panel says the AI may mix web content into its replies. Galamay never clicks it | Recorded: on after each of two reloads |
 | DeepThink | Output of the thinking mode is not read specially | **Unconfirmed**: stayed off in every message |
-| Signed out, bot check, limits | Not mapped | **Unconfirmed**: none seen |
+| Message limit, "Messages too frequent" (2026-12-15) | Sent too fast, the site refuses the message and writes "Messages too frequent. Try again later." in a `span` under the bubble of that message, inside its row. Galamay tells it by the words (`states.messageCapText`, `selector: 'span'`, `pattern: '^messages too frequent'`, `inRow: true`) and reports the message limit. The same words inside the user's text (`.ds-collapsible-text > div > span`) or a reply (`.ds-markdown`) are not the notice, and a notice in an older row, with a message after it, does not hold the state (see "A notice in the row of a message" below). English wording only, unconfirmed in other languages | Seen live; unit tests on made-up pages of that shape |
+| Signed out, bot check, other limits | Not mapped | **Unconfirmed**: none seen |
 
 Known limits:
 
@@ -282,7 +390,7 @@ Known limits:
 Observed by hand on 2026-12-09 on a free account, in one new chat with four
 messages, and once more on the new-chat page. The site had just been
 renamed and reworked (it calls itself "Vibe", with "Work" and "Code"), so
-it may change again soon. Galamay has **not been run live** on it.
+it may change again soon. What was seen live is marked below.
 
 **Terms and data.** Read Mistral's terms of use and privacy policy before
 using Galamay there. Everything Galamay types into the chat (the
@@ -295,6 +403,9 @@ privacy policy.
 | Point | Value | Backed by |
 | --- | --- | --- |
 | Pages | `/work` (a new chat) and `/work/<uuid>`; `/chat` redirects to `/work`. Elsewhere (`/knowledge`, `/code`) Galamay reads nothing | Recorded routes |
+| Page name that is no chat title (2026-12-15) | "Vibe Work" (a new chat's page name) was told as the title (`noTitle`) | Seen live |
+| Tab in the background (2026-12-15) | Went `busy` then `needs_user` exactly 90 s after a send in a hidden tab, and went on when the tab was shown | Seen live |
+| Message limit (2026-12-15) | A notice above the composer: a line "You've used your messages for now", a second line, and an upgrade button, with no stable attribute. Galamay tells it by the words of the first line in a `p` that is not inside a message of the chat (`states.messageCapText`, English only), and reports the message limit, even while a stop control is shown. A saved page of the limit shows no stop control (the live chat showed one and went `busy`, then `needs_user` after 96 s, **not reproduced**), and its only submit button with an icon ("Cannot send empty message") is disabled, so neither the send nor the stop selector reads that page as busy | Seen live; the notice's shape seen in a saved page; the other languages **unconfirmed** |
 | Older chat links | `/chat/<uuid>` is left off: Galamay does nothing there | **Unconfirmed**: such links were not opened |
 | Chat id | `/work/<uuid>` about 0.7 s after the first send, without a page load | Recorded |
 | Composer | The ProseMirror editor, `[data-composer-editor] .ProseMirror[contenteditable="true"]`. Sent messages are drawn with ProseMirror too (read-only), so the composer is only ever found inside that wrapper | Recorded |
@@ -321,8 +432,7 @@ Known limits:
 ## Kimi
 
 Observed by hand on 2026-12-09 on www.kimi.ai with a free account, in one
-new chat with four messages, and once more on the new-chat page. Galamay
-has **not been run live** on it. Only `www.kimi.ai` is supported:
+new chat with four messages, and once more on the new-chat page. What was seen live is marked below. Only `www.kimi.ai` is supported:
 `www.kimi.com` runs the same app with a session of its own and was seen
 only signed out, and the regional hosts are left out.
 
@@ -337,6 +447,8 @@ privacy policy.
 | Point | Value | Backed by |
 | --- | --- | --- |
 | Pages | `/` (a new chat) and `/chat/<id>`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
+| Page name that is no chat title (2026-12-15) | A long marketing line that starts "Kimi AI Official Site" was told as the title; the rest of the line changes, so it is matched from its start (`noTitlePattern`) | Seen live |
+| Start page seen as not a chat page (2026-12-15) | Seen live: on the start page where a new chat is typed the page reported `path=off` (no chat page of the site) and the state `error`, with the message box found. The spec accepts `/` and `/chat/<anything>`; the saved page's New chat link points to `/?chat_enter_method=new_chat`, which is `/` and accepted. The start page's address that was not accepted is **not known** and nothing was added for it: it is to be asked for (path only, no ids) | Seen live; address **unconfirmed** |
 | Chat id | First a pending `/chat/pa...` id (not hex, so not taken as an id), then the real one about 2 s later, with `?chat_enter_method=...`, which is not part of the id | Recorded |
 | Composer | The Lexical editor, `.chat-input .chat-input-editor[contenteditable="true"][data-lexical-editor="true"]` | Recorded |
 | How text goes in | An `insertText` input event, then a paste of at most 4,000 bytes. The browser's text insertion is never used: it loses the line breaks | Recorded: the input event and a paste keep line breaks; a paste over 4,000 bytes becomes a TXT attachment and leaves the editor empty. The input event was not tried with 12,000 characters: if it does not take a long text, nothing is sent and the app is told `not_inserted` (**unconfirmed** for long texts) |
@@ -350,14 +462,14 @@ privacy policy.
 | Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
 | Onboarding card | "Hi, I'm Kimi ... Try it": not a state, never clicked | Recorded |
 | Stop clicked | Galamay's Stop clicks the control while it reads `stop` | **Unconfirmed**: not tried |
-| Signed out, bot check, limits | Not mapped. On www.kimi.com a signed-out send opens a sign-in dialog | **Unconfirmed** on www.kimi.ai |
+| Site crowded dialog (2026-12-15) | A dialog of the site's own, "Too many people are chatting", with "Got it" and "Upgrade", in `.modal-mask`. Shown, the chat is `needs_user` (`states.needsUser`: `.modal-mask [data-testid="confirm-dialog"]`), and Galamay presses nothing inside `.modal-mask` (`neverPress`; the trace says `press refused why=never_press`). English wording is not used to find it. Gone, the chat is ready again | Seen live; unit tests on made-up pages of that shape |
+| Signed out, bot check, other limits | Not mapped. On www.kimi.com a signed-out send opens a sign-in dialog | **Unconfirmed** on www.kimi.ai |
 
 ## OpenRouter
 
 Observed by hand on 2026-12-09 at `openrouter.ai/chat` with a signed-in
 account: first the composer alone, then one room with a free model ("Muse
-Ember 1.1 (free)") and four messages, and the new-room page. Galamay has
-**not been run live** on it.
+Ember 1.1 (free)") and four messages, and the new-room page. What was seen live is marked below.
 
 **Cost.** OpenRouter charges per token against the account's credits. Each
 message Galamay types (the instructions, and results with file content in
@@ -376,6 +488,9 @@ privacy policy.
 | Point | Value | Backed by |
 | --- | --- | --- |
 | Pages | `/chat`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
+| Page name that is no chat title (2026-12-15) | "AI Chat Playground - Compare AI Models Side by Side" was told as the title (`noTitle`) | Seen live |
+| Tab in the background (2026-12-15) | Went `busy` then `needs_user` exactly 90 s after a send in a hidden tab | Seen live |
+| An empty room that has its id (2026-12-15) | The site now gives a new room its id before any message. Such a room has no `message-list-content`; the block of preset cards (`[data-testid="playground-model-presets"]`, `emptyChat`) stands in its place. While it is shown and no message of Galamay's waits to be drawn, a missing message list is no problem (before, the page was reported as `error`, "messages" held), and a reply restored from before a reload is let go after 1.5 s (trace `reply_dropped ... why=empty_chat`) instead of leaving the chat `busy`. A restored reply is not let go on "no messages" alone: a page still loading shows none | Seen live and in a saved page of an empty room |
 | Chat id | The room, in the query: on the first send the address becomes `/chat?room=orc-<digits>-<letters and digits>`, about 0.7 s after Enter | Recorded |
 | Composer | `textarea[data-testid="composer-input"]`; Galamay sets its value | Recorded: setting the value works, 12,000 characters included; a paste of 12,000 characters becomes a file attachment, so a paste is never used |
 | Send and stop | Enter sends. One button, `data-testid="send-button"`, labelled "Send message" or "Stop" | Recorded |
@@ -387,13 +502,13 @@ privacy policy.
 | Line breaks in a paragraph | 120 lines in one `p`, drawn as `<br>` | Recorded (P3); whether a line break character follows each `<br>` in a reply was not recorded, and both read the same |
 | Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
 | Stop clicked | Galamay's Stop clicks the button while it reads "Stop" | **Unconfirmed**: not tried |
-| Signed out, limits, credits | Not mapped. An "Insufficient credits" dialog is in the page and never opened | **Unconfirmed** |
+| Message limit, "Rate limit exceeded" (2026-12-15) | A free model's provider refuses a message sent too soon, and the site writes "Rate limit exceeded" in the reply's row (`[data-testid="assistant-message"]`), outside the reply's bubble (`[data-message-bubble="assistant"]`); the reply never finishes. Galamay tells it by the words (`states.messageCapText`, `selector: 'div[data-dd-privacy="hidden"] span'`, `pattern: 'rate limit exceeded'`, `inRow: true`) and reports the message limit. The same words inside the user's text or a reply's bubble are not the notice, and a notice in an older row, with a message after it, does not hold the state (see "A notice in the row of a message" below). English wording only, unconfirmed in other languages | Seen live; unit tests on made-up pages of that shape |
+| Signed out, other limits, credits | Not mapped. An "Insufficient credits" dialog is in the page and never opened | **Unconfirmed** |
 
 ## T3 Chat
 
 Observed by hand on 2026-12-09 at `t3.chat` with a free account, in one new
-chat with four messages, and once more on the new-chat page. Galamay has
-**not been run live** on it.
+chat with four messages, and once more on the new-chat page. What was seen live is marked below.
 
 **Model replies.** With the default model, two of the four test replies
 were partly refusals: one wrapped the requested code block in a warning
@@ -412,19 +527,22 @@ privacy policy.
 | Point | Value | Backed by |
 | --- | --- | --- |
 | Pages | `/` (a new chat) and `/chat/<id>`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
+| Tab in the background (2026-12-15) | Went `busy` then `needs_user` exactly 90 s after a send in a hidden tab | Seen live |
+| A reply reported before its code was drawn (2026-12-15) | Seen live: 1.8 s after the reply was first seen and 1 s after Cancel went, an empty `galamay` block was reported (the reply before it was fine). The site has no done marker, so the hold works on the stop control alone: a reply with a code box that holds no code, or whose text changed within 1.2 s, waits (at most 20 s). Whether the box exists with its code drawn by a later step of the highlighter was not seen in the saved page (it shows only finished boxes: `div.shiki > pre.shiki > code` with a `span.line` per line) | Seen live; the hold is tested with a page of the same shape; **unconfirmed live** |
 | Chat id | The page makes it and puts `/chat/<uuid>` in the address about 40 ms after the send | Recorded |
 | Composer | `#chat-input-form textarea#chat-input`; Galamay sets its value | Recorded: setting the value works, 12,000 characters included; a paste of 12,000 characters becomes an attachment, so a paste is never used |
 | Send and stop | Enter sends. The submit button reads "Send message" with text; while a reply is written "Cancel message" takes its place (it reads "Loading conversation..." for the first 250 ms or so) | Recorded |
 | Message list | `#chat-scroll-container div[role="log"]`, there before the first message with a welcome block in it; only rows with `data-message-id` are messages. 2026-12-15: seen in a saved page, the log sits one level deeper | Recorded (round 3); the deeper place seen in a saved page |
-| User text | The message's `.prose`; line breaks are `<br>` with no line break character | Recorded (P4) |
+| User text | The message's `.prose`; line breaks are `<br>` with no line break character. 2026-12-15, seen in a saved page: the user's own text is drawn as markdown: one `p` per paragraph, a code box drawn as the reply's own (label `data-language-id`, buttons, `pre.shiki > code`), and `ul > li` with the markers gone. Galamay reads it as it reads a reply (`userText.markdown`, buttons and hidden text left out) and compares by letters (`ownTextMatch: 'letters'`); before this the first message, with the instruction block, matched only by the tolerant rule (`match=alike`). Read back from the saved page, the first message starts with the block, holds a `galamay` fence, and ends at the user's words; the instruction block ends exactly at the end of one child of `.prose`, so the chip hides it alone. Its full key was not compared with the text the engine sent | Recorded (P4); the markdown drawing seen in a saved page |
 | Reply | The `[role="article"][aria-label="Assistant message"]`; hidden headings ("Assistant reply") and buttons are not read. Its row comes only with the first words, about 4 s after the send | Recorded |
-| End of a reply | No marker of its own: Cancel is gone and the text has not changed for 0.3 s | Recorded timings (P1 to P4) |
+| End of a reply | No marker of its own: Cancel is gone and the text has not changed for 0.3 s; a code box with no code holds the report back (see above) | Recorded timings (P1 to P4) |
 | Code blocks | Shiki: `pre.shiki > code`, one line element per line and an empty last one, so one line break at the end is removed; the tag is `data-language-id` on the label, "text" for none | Recorded and checked byte for byte (P1, P2, P4) |
 | Long replies | 120 lines in one paragraph | **Unconfirmed**: the model declined |
 | Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
 | Stop clicked | Galamay's Stop clicks "Cancel message" | **Unconfirmed**: not tried |
 | Free plan | Web search and attachments are not available on it | Recorded (the composer's labels) |
-| Signed out, limits | Not mapped | **Unconfirmed** |
+| Bot check (2026-12-15) | After many messages in a short time the site puts up a bot check, a frame `iframe[title="hCaptcha challenge"]`. The page keeps one such frame for every message sent, hidden (an ancestor has `aria-hidden="true"` and `visibility: hidden`), so the state `captcha` holds only while one of them is shown (`states.captcha` matches any shown element, not only the first). The check is shown and hidden by the `aria-hidden` attribute of a frame the page already holds, so the spec lists it in `observe`. Galamay presses nothing in it (`neverPress: 'iframe[title*="hCaptcha"]'`): the user answers it | Seen live; unit tests on made-up pages of that shape |
+| Signed out, other limits | Not mapped | **Unconfirmed** |
 | Brave | Brave's content blocker brings a banner asking to allow the site; the chat worked without that | Recorded; other browsers not tried |
 
 ## Qwen: left out
@@ -443,6 +561,156 @@ cannot tell a cut line from a whole one, so it would pass on a request it
 did not read in full. Until a way to read the whole code is found and
 recorded, Galamay does nothing on Qwen.
 
+## Page titles and a tab in the background
+
+Two things the adapter does on every site, seen live on 2026-12-15.
+
+**Chat titles.** A chat's title is read from the page's title with the
+site's name taken off the end. It is no title when the address has no chat
+id yet (a new chat), when it is one of the site's own page names (`noTitle`,
+exact names, and `noTitlePattern`, one pattern from the start of the title,
+in a site's spec), or when it is only the site's name. An empty title is
+still told, as "no title", so an old wrong one is cleared. Listed so far:
+claude.ai "New chat", DeepSeek, OpenRouter and Mistral (one name each, in
+their sections), Kimi (a pattern). The saved pages of the other sites show
+no default page title beyond the site's name (Gemini's "Google Gemini" is
+already a site name there); a site's start page name seen live is to be
+added the same way.
+
+**A tab in the background.** Several sites stop drawing while the chat's tab
+is not the one in front (DeepSeek drew a sent message only after 26 minutes,
+when the tab was looked at; Mistral, T3 Chat and OpenRouter went from busy to
+needs the user exactly 90 s after a send). While the tab is hidden
+(`document.visibilityState`) the adapter does not judge the page by what it
+draws: the stall rule, a send not seen sent (no site check failure) and a
+message box or list not found do not report a broken page, and the trace says
+so (`tab hidden`, `aside stall why=tab_hidden`). The state stays as it was
+(a reply awaited stays "busy"). When the tab is shown again the stall is
+cleared and its wait starts anew, the page is read at once for a reply
+drawn meanwhile (the recheck, not its timer, a second reading 0.3 s later)
+and the state is judged again. The side panel says "This chat's tab is in the
+background. Open it so the site goes on." while something waits for the page.
+Nothing keeps the site awake: no sound, no pretended focus, no tab switching.
+The app is told that the tab is hidden (`chat_page` `hidden`, protocol section
+3): while a task waits for the AI or the chat in such a tab, its activity
+carries `why: tab_hidden` and Home and the task's page say "This chat's tab
+is in the background. Open it so the site goes on." with the same words as the
+side panel. The states themselves are unchanged.
+
+**A message sent into a hidden tab.** When the control tool `galamay_chat_send`
+types a message and the page takes it, the page waits up to 28 s to see the
+message appear. In a hidden tab it may not. The page then answers `delivery`
+with `taken_tab_hidden` instead of `not_sent`: the text was sent or is on its
+way, and the control tool answers `sent: true` with `waiting: tab_hidden`. The
+text is never typed again, by the extension or the engine, when the tab is
+shown.
+
+**A reply is not reported while it is still being drawn.** A site may show a
+reply as finished (the stop control gone, the action bar there) while a code
+box of it is still empty; DeepSeek and T3 Chat did so on 2026-12-15, and the
+app was given a block with no code. Whatever the site's own end-of-reply
+rule says, Galamay holds the reply back while a code box of it (the spec's
+`codeBlock.block`, else a `pre`) has no code in it, and, on a site without
+`settleAfterDone` (which has its own quiet time), while its text changed
+within the last 1.2 s after it looked finished. It reads the page again on
+the next change or timer, for at most 20 s from the first hold, and then
+reports the reply as it is. The trace says `reply_held why=empty_block` or
+`why=changing` once, and `reply_reported ... waited=<ms>`; `done_marker`
+tells the reply's length and where the marker was found (`in=reply`, or
+`in=turn` inside the turn wrapper the spec names). A reply that really ends
+with an empty code box is reported 20 s late.
+
+A finished reply whose words are the same as the last reply reported in the
+same chat, for another turn, is held for 2.5 s too (`reply_held
+why=same_as_last`), then reported whatever it says. ChatGPT showed an earlier
+reply for a moment in the place of a new one on 2026-12-15 (see its section).
+
+**A message the site took and has not drawn.** When the message box is empty
+after the press and the address got a chat id it did not have, or the stop
+control showed, the site has taken the message. Galamay does not answer
+`not_sent` at 10 s then, but waits for the message's row, up to 28 s from
+the start of the send (`SEND_TAKEN_WAIT_MS`; the engine counts a send as
+unanswered after 30 s), and the row is taken as the message sent. The
+trace says `send taken why=id_arrived` or `why=stop_shown`. While it waits,
+a missing message list or message box is not reported as a problem. The
+message's row is still taken as sent for 60 s after the press, also after
+the answer `not_sent`.
+
+**A notice in the row of a message** (2026-12-15). A site may write the
+notice for a refused message in that message's row, under the bubble
+(DeepSeek, and OpenRouter in the reply's row). `states.messageCapText` told
+by its words, with `inRow: true`, handles that: an element the `selector`
+names, shown, with fewer than 300 characters, whose text matches `pattern`
+(case does not matter). It does not count when it is inside the words of a
+user or assistant message (the spec's `userText`, else `userMessage`, and
+`assistantContent`, else `assistantMessage`), so a message that quotes the
+notice does not trip it; the rest of the row is not left out. It counts only
+when no user or assistant message comes after it: an older notice stays in
+the page after the chat has gone on and must not hold the state. Without
+`inRow` the whole row of a message is left out (Mistral). The state is
+`message_cap`. English wording only, unconfirmed in other languages.
+
+**A send again after a short speed limit** (2026-12-15). Some limit notices
+pass in a short time: DeepSeek "Messages too frequent" and OpenRouter "Rate
+limit exceeded". Their specs say so with `states.messageCapText.retry`
+(`afterMs` 20,000, `times` 3; `control` and `whileShown` optional). The quotas of Mistral,
+claude.ai and ChatGPT have no `retry` and are never tried again. The
+behaviour (`apps/extension/src/content/cap-retry.ts`):
+
+- The notice must show within 30 s of a message Galamay itself sent (a
+  result). A notice after the user's own message, or later, is left alone.
+- Galamay then waits `afterMs`, and twice as long for each further try (20 s,
+  40 s, 80 s: three tries at most). While it waits, the chip and the side
+  panel say how long ("Waiting to send the results again, in 18 s: the site
+  limits how fast messages come (try 1 of 3)") and the page is not reported as
+  needing the user.
+- At the end of each wait it types the same message again only when the page
+  no longer shows the notice, or when the site's own retry control
+  (`retry.control`, a selector; none is set for any site yet) is shown and
+  enabled, or when the spec sets `retry.whileShown: true`. It never presses
+  that control or any other of the site's controls for this (`neverPress`
+  stays). When the notice is still there, the site offers nothing and
+  `whileShown` is not set, it waits for the next try and sends nothing.
+- `whileShown: true` is for a site whose notice stays in the row of the
+  refused message until another message comes, so that it would never be
+  gone (DeepSeek and OpenRouter set it). At the end of each wait the message
+  is then typed again although the notice is still shown. A notice that shows
+  for the new message starts the next, longer wait (20 s, 40 s, 80 s); the
+  notice of the old row is no longer counted once a newer row is there.
+- Nothing is typed again when a reply came for the message, when a reply is
+  being written, when the user spoke, when the chat changed, or when the page
+  shows a bot check, a sign-in, a question of the site or an error.
+- After the last try the state is `message_cap`, as without this.
+
+DeepSeek's and OpenRouter's notices stay under the refused message until
+another message comes, which is why both set `whileShown`; the controller
+does not wait for them to go. Not yet seen live: whether the sites take the
+message the second or third time, and whether 20 s, 40 s and 80 s are the
+right waits. To be settled by a live run (the times, and the control's
+selector if a site offers a retry).
+
+**A bot check among hidden frames** (2026-12-15). `states.captcha` holds
+when any element it matches is shown. A site that keeps a hidden copy of the
+check for every message sent (T3 Chat) would otherwise be judged by the
+first copy, which is hidden. When the check is shown by an attribute of an
+element that is already in the page, the spec names that attribute in
+`observe`, or the change is not seen until something else on the page
+changes.
+
+**The chip says "needs you".** While the site waits for the user, the chip
+on the page says "needs you" in place of "idle", "working" or "paused", with
+its reason after the word; "needs approval", "not sent", "off" and "not
+in use" stay. The reason comes from the adapter's state, one table
+(`NEEDS_YOU_WORDS` in `src/shared/activity.ts`), also used for the side
+panel:
+
+| State | Reason shown |
+| --- | --- |
+| `captcha` | The site is checking that you are a person |
+| `needs_user` | The site is asking something |
+| `message_cap` | The site's message limit is reached |
+| `signed_out` | Signed out of the site |
+
 ## Galamay's text collapsed in the chat
 
 The instruction block and the results Galamay types are shown as one line
@@ -456,15 +724,15 @@ several lines, inside a copy of a recorded user message.
 | Site | Message text | First message (block and the user's words) | Backed by |
 | --- | --- | --- | --- |
 | Google AI Studio | `.turn-content ms-prompt-chunk`, drawn as markdown | The block's paragraphs, lists and code box are collapsed; the user's paragraph stays. As on claude.ai, the chip of a results message says "Galamay results" after a reload | Plain message recorded; the block's code fence seen live drawn as a code box; **unconfirmed live** |
-| Gemini | `.query-text`, one `p.query-text-line` per line | The block's lines are collapsed; the user's lines stay | Lines recorded; **unconfirmed live** |
-| ChatGPT | `div[dir="auto"]`, one text | Not collapsed: there are no line elements to hide the block alone | One text recorded; **unconfirmed live** |
-| Grok | `[data-bubble-text]`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
-| claude.ai | `[data-testid="user-message"]`, one `p` per paragraph | The block's paragraphs are collapsed; the user's paragraph stays. Without its line breaks the chip of a results message says "Galamay results" after a reload | Paragraphs recorded; **unconfirmed live** |
+| Gemini | `.query-text`, one `p.query-text-line` per line; Task design: `div[dir] > div:first-child`, one `p` per line | The block's lines are collapsed; the user's lines stay | Lines recorded; **unconfirmed live** |
+| ChatGPT | `div[dir="auto"]`, one text (a fence as `pre > code`; a long message cut, 2026-12-15) | The whole message is hidden behind the chip; the user's words are shown after it, taken from the text Galamay sent when the page cut the message | One text recorded; the cut seen live and in a saved page; **unconfirmed live** as a collapsed chip |
+| Grok | `[data-bubble-text]`, one text drawn as markdown (a fence as a code card, 2026-12-15) | The whole message is hidden behind the chip; the user's words are shown after it | One text recorded; the markdown drawing seen live and in a saved page; **unconfirmed live** as a collapsed chip |
+| claude.ai | `[data-testid="user-message"]`, drawn as markdown: `span > div` holds one `p` per paragraph, a `ul`, a plain code box (2026-12-15; before, the `p` were directly in the message) | The block's lines (the children of that `div`) are collapsed; the user's paragraph stays. A results message is collapsed whole. Without its line breaks the chip of a results message says "Galamay results" after a reload | Seen live and in a saved page (2026-12-15); the chip itself **unconfirmed live** |
 | DeepSeek | `.ds-collapsible-text`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | Mistral Le Chat | The turn's read-only editor, one `p` per line | The block's lines are collapsed; the user's lines stay | Lines recorded; **unconfirmed live** |
 | Kimi | `.user-content__text`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | OpenRouter | The bubble's collapse region, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
-| T3 Chat | The message's `.prose`, one paragraph with `<br>` | Not collapsed, as ChatGPT | One paragraph recorded; **unconfirmed live** |
+| T3 Chat | The message's `.prose`, drawn as markdown (2026-12-15; before, one paragraph with `<br>`) | The block's lines (the children of `.prose`) are collapsed; the user's paragraph stays. A results message is collapsed whole | Seen in a saved page; the chip itself **unconfirmed live** |
 
 A results message is collapsed whole on every site.
 
@@ -477,7 +745,7 @@ a live page.
 | Site | Code box collapsed (`fold.request`) | Backed by |
 | --- | --- | --- |
 | Google AI Studio | `ms-code-block`, with its expansion header | Recorded (finished-galamay); **unconfirmed live** |
-| Gemini | `code-block`, with its "Code snippet" header | Recorded (finished-galamay); **unconfirmed live** |
+| Gemini | `code-block`, with its "Code snippet" header; Task design: a `pre` | Recorded (finished-galamay); the Task design's box **unconfirmed** (see above) |
 | ChatGPT | `[data-code-block]`, with its header and buttons | Recorded (finished-galamay); **unconfirmed live** |
 | Grok | `[data-markdown-code]`, with its label and Copy button | Recorded (finished-galamay); **unconfirmed live** |
 | claude.ai | `div[role="group"]:has(pre)`, with its label and Copy button | Recorded (finished-galamay); **unconfirmed live** |
@@ -486,6 +754,33 @@ a live page.
 | Kimi | `.segment-code`, with its label and Copy | Recorded (finished-galamay); **unconfirmed live** |
 | OpenRouter | `[class~="group/codeblock"]`, with its header | Recorded (finished-galamay); **unconfirmed live** |
 | T3 Chat | The block around the label and `div.shiki`, with Download, wrap and Copy | Recorded (finished-galamay); **unconfirmed live** |
+
+## Pacing
+
+Galamay holds its own messages (a result after a reply) so that two of them
+are never closer than a shortest time, per site. Your own messages and the
+instructions that go in front of your first message are never held. The
+extension's side panel shows the time for the site of the current tab, in
+seconds, and you can change it (0 to 60); a change you make is kept for that
+site and replaces the default.
+
+Each message waits that time and then a little more, up to a quarter of it,
+chosen at random for each send, so the messages do not come at a fixed
+rhythm. The time is a shortest one: the random part is only ever added.
+
+Defaults, set on 2026-12-15 after a live test, **first guesses to be tuned**
+once more live runs show where each site's limit is:
+
+| Site | Default | Why |
+| --- | --- | --- |
+| DeepSeek | 4 s | Answered "Messages too frequent" after about ten results sent seconds apart |
+| Kimi | 4 s | Showed a "too many people" dialog after about twenty |
+| T3 Chat | 4 s | Showed a bot check after about six |
+| Every other site | 2 s | Not seen to refuse |
+
+OpenRouter's free models have a stricter limit than its paid ones, but
+Galamay does not read which model a chat uses, so OpenRouter keeps the 2 s of
+the other sites.
 
 ## When the instructions cannot go in
 
@@ -544,13 +839,13 @@ nothing in it you care about.
 13. Collapsing. After step 4, check that the first message shows the line
     "Galamay instructions" with Show in place of the block (ChatGPT and
     Grok: the message is shown whole) and that your own words are shown,
-    and that the results message shows "Galamay: 1 result, fs.list ok" with
+    and that the results message shows "Galamay: 1 result, List a folder: done" with
     Show. Press Show and Hide with the mouse and with Tab and Enter; Show
     reveals the message exactly as it was sent. Check the line in the
     site's light and dark theme, and that it is no wider than the message.
     Reload the page: the messages are collapsed again. Check that the reply
     of step 4 shows its prose, and its code box as the line "Galamay
-    request: fs.list" with Show, and that the box was shown whole while the
+    request: List a folder" with Show, and that the box was shown whole while the
     reply was being written. Check that the Galamay mark at the start of
     each line and of the status chip is sharp and visible in the site's
     light and dark theme. Turn off "Collapse Galamay's text in the chat" in

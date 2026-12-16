@@ -14,6 +14,7 @@ use crate::durable::{
 };
 use crate::find;
 use crate::hash::{self, hash_bytes, hash_file};
+use crate::media::Sniffed;
 use crate::node::{Inner, outcome};
 use crate::paths::{display, display_full, entry_order, is_within};
 use crate::policy::Action;
@@ -40,6 +41,9 @@ impl Fail {
 type OpResult = Result<(String, Option<u32>), Fail>;
 
 mod archive;
+mod changes;
+mod extra;
+mod files;
 mod gitops;
 mod reads;
 
@@ -331,7 +335,15 @@ impl Inner {
         action: Action,
     ) -> Outcome {
         let seen = self.seen_before(task, &action);
+        self.cur_files.borrow_mut().clear();
         let o = self.run_action(task, r, planned, action);
+        let files = std::mem::take(&mut *self.cur_files.borrow_mut());
+        if !files.is_empty() && o.status == Status::Ok {
+            self.out_files.push((r.id.clone(), files));
+            while self.out_files.len() > 16 {
+                self.out_files.remove(0);
+            }
+        }
         if let (Some(seen), Status::Ok) = (seen, o.status) {
             self.seen_after(seen);
         }
@@ -354,11 +366,17 @@ impl Inner {
                 offset,
                 max_bytes,
             } => self
-                .op_read(task, &path, offset, max_bytes)
+                .op_read(
+                    task,
+                    &path,
+                    offset,
+                    max_bytes.min(crate::tools::read_bytes_cap()),
+                )
                 .map(|b| (b, None)),
             Action::ReadLines { path, line, lines } => self
                 .op_read_lines(task, &path, line, lines)
                 .map(|b| (b, None)),
+            Action::Attach { path } => self.op_attach(task, &path).map(|b| (b, None)),
             Action::Find {
                 path,
                 pattern,
@@ -405,7 +423,7 @@ impl Inner {
                 path,
                 content,
                 replace: false,
-            } => self.op_write_new(task, r, summary, &path, &content),
+            } => self.op_write_new(task, r, summary, &path, &content, None),
             Action::Write {
                 path,
                 content,
@@ -413,6 +431,7 @@ impl Inner {
             } => self.op_overwrite(task, r, summary, &path, &content, None),
             Action::Rewrite { files } => self.op_rewrite(task, r, summary, &files),
             Action::ReadMany { paths, max_bytes } => {
+                let max_bytes = max_bytes.min(crate::tools::read_bytes_cap());
                 Ok((self.op_read_many(task, &paths, max_bytes), None))
             }
             Action::Zip { sources, to } => self.op_zip(task, r, summary, &sources, &to),
@@ -428,7 +447,12 @@ impl Inner {
                 offset,
                 max_bytes,
             } => self
-                .op_read_hex(task, &path, offset, max_bytes)
+                .op_read_hex(
+                    task,
+                    &path,
+                    offset,
+                    max_bytes.min(crate::tools::read_bytes_cap() / 4),
+                )
                 .map(|b| (b, None)),
             Action::Count {
                 path,
@@ -478,7 +502,11 @@ impl Inner {
                 to,
                 case_rename,
             } => self.op_move(task, r, summary, &from, &to, case_rename),
-            Action::Delete { path } => self.op_delete(task, r, summary, &path),
+            Action::Delete { path } => self.op_delete(task, r, summary, &path, None),
+            Action::NotebookRead { path, offset, cell } => self
+                .op_notebook_read(task, &path, offset, cell)
+                .map(|b| (b, None)),
+            Action::Changes { intro, ops } => self.op_changes(task, r, summary, &intro, &ops),
             Action::Run {
                 program,
                 line,
@@ -493,7 +521,17 @@ impl Inner {
                 tool,
                 arguments,
             } => self.op_external(task, r, summary, server, tool, arguments),
+            Action::Extra {
+                tool,
+                arguments,
+                note,
+            } => self.op_extra(task, r, summary, tool, arguments, note),
+            Action::Sqlite(s) => self.op_sqlite(&s).map(|b| (b, None)),
             Action::ToolsList { server, offset } => Ok((self.tools_list(&server, offset), None)),
+            Action::Help { topic } => Ok((
+                galamay_protocol::help::help_text_with(topic.as_deref(), &self.extras),
+                None,
+            )),
         };
         match result {
             Ok((body, step)) => outcome(r, Status::Ok, body, step),
@@ -559,7 +597,7 @@ impl Inner {
         // last line and note this listing can have (every number in them
         // is at most `total + 1`).
         let big = total.saturating_add(1);
-        let room = RESULT_BODY_CHARS
+        let room = crate::tools::result_body_limit()
             .saturating_sub(chars(&list_head(&shown, total, big, big)))
             .saturating_sub(chars(&list_tail(big)) + 1)
             .saturating_sub(chars(LIST_CUT_NOTE) + 1);
@@ -592,7 +630,7 @@ impl Inner {
             out.push_str(&list_tail(next as u64));
         }
         let out = out.trim_end().to_string();
-        debug_assert!(chars(&out) <= RESULT_BODY_CHARS);
+        debug_assert!(chars(&out) <= crate::tools::result_body_limit());
         Ok(out)
     }
 
@@ -623,6 +661,16 @@ impl Inner {
             return Err(Fail::new(format!(
                 "Offset {offset} is past the end of {shown}, which has {size} bytes. Offsets go from 0 to {size}."
             )));
+        }
+        // What the file is comes from its first bytes, not its name.
+        match self.sniff_file(&mut f).map_err(fail_io)? {
+            Some(Sniffed::Image(kind)) => {
+                return self.op_read_image(task, path, f, kind, offset, size);
+            }
+            Some(Sniffed::Pdf) => {
+                return self.op_read_pdf(task, path, f, offset, max_bytes, size);
+            }
+            _ => {}
         }
         let lead_len = offset.min(3);
         f.seek(SeekFrom::Start(offset - lead_len))
@@ -714,6 +762,18 @@ impl Inner {
         if !meta.is_file() {
             return Err(Fail::new(format!("{shown} is not a regular file.")));
         }
+        if let Ok(head) = crate::media::head_of(path) {
+            if let Some(kind @ (Sniffed::Image(_) | Sniffed::Pdf)) = crate::media::sniff(&head) {
+                return Err(Fail::new(format!(
+                    "{shown} is {}, not a text file, so it has no lines. Call fs.read with just its path.",
+                    if kind == Sniffed::Pdf {
+                        "a PDF"
+                    } else {
+                        "an image"
+                    }
+                )));
+            }
+        }
         if meta.len() > READ_LINES_FILE_MAX {
             return Err(Fail::new(format!(
                 "{shown} has {}, more than fs.read reads by lines ({}). Read it by bytes with offset instead.",
@@ -766,7 +826,9 @@ impl Inner {
             };
             let numbered = format!("{n}| {text}\n");
             let len = chars(&numbered);
-            if last >= line && used + len > READ_LINES_CHARS {
+            if last >= line
+                && used + len > READ_LINES_CHARS.min(crate::tools::result_body_limit() - 1_200)
+            {
                 break;
             }
             used += len;
@@ -800,7 +862,7 @@ impl Inner {
             body.push('\n');
         }
         let body = body.trim_end_matches('\n').to_string();
-        debug_assert!(chars(&body) <= RESULT_BODY_CHARS);
+        debug_assert!(chars(&body) <= crate::tools::result_body_limit());
         Ok(body)
     }
 
@@ -950,6 +1012,12 @@ impl Inner {
             log: None,
             detached: false,
             end: None,
+            class: Some(
+                crate::risk::classify(&s(&program), &args.args)
+                    .class
+                    .as_str()
+                    .to_string(),
+            ),
         };
         let (_, step) = self.begin(task, r, summary, &rec, None)?;
         self.db.set_tainted(task).map_err(|e| {
@@ -1041,7 +1109,7 @@ impl Inner {
                     t.signature
                 )
             };
-            if out.len() + line.len() > crate::tools::RESULT_BODY_CHARS - 200 && !out.is_empty() {
+            if out.len() + line.len() > crate::tools::result_body_limit() - 200 && !out.is_empty() {
                 next = Some(i);
                 break;
             }
@@ -1223,6 +1291,7 @@ impl Inner {
         summary: &str,
         path: &Path,
         content: &str,
+        part_of: Option<u32>,
     ) -> OpResult {
         let shown = display(path);
         let parent = parent_of(path)?;
@@ -1242,6 +1311,7 @@ impl Inner {
             path: s(path),
             hash: hash_bytes(data),
             temp: s(&temp),
+            part_of,
         };
         let (id, step) = self.begin(task, r, summary, &rec, None)?;
         if let Err(e) = write_new(&temp, data) {
@@ -1613,7 +1683,14 @@ impl Inner {
         self.finish_row(id, step, &rec, body)
     }
 
-    fn op_delete(&mut self, task: &str, r: &Request, summary: &str, path: &Path) -> OpResult {
+    fn op_delete(
+        &mut self,
+        task: &str,
+        r: &Request,
+        summary: &str,
+        path: &Path,
+        part_of: Option<u32>,
+    ) -> OpResult {
         let shown = display(path);
         let meta = fs::symlink_metadata(path)
             .map_err(|e| Fail::new(format!("Could not delete {shown}: {}.", io_text(&e))))?;
@@ -1629,6 +1706,7 @@ impl Inner {
             trash: s(&dst),
             is_dir,
             fingerprint: None,
+            part_of,
         };
         let (id, step) = self.begin(task, r, summary, &rec, Some(&Progress::Rename))?;
         if let Err(e) = fs::create_dir(&bin) {
@@ -1660,6 +1738,7 @@ impl Inner {
             trash: s(&dst),
             is_dir,
             fingerprint: hash::fingerprint(&dst, is_dir).ok(),
+            part_of,
         };
         let mut body = format!("Moved {shown} to Galamay's trash. Undo puts it back.");
         if let Some(n) = note {

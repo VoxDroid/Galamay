@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   allowAllLabel,
@@ -14,6 +16,7 @@ import {
   nativePath,
   nativePathsIn,
   oneLine,
+  originText,
   plural,
   proseParts,
   replyTooLargeText,
@@ -21,6 +24,7 @@ import {
   shownPath,
   size,
   splitShortened,
+  tagWords,
   toolInfo,
   visiblePath,
   visibleProse,
@@ -215,6 +219,14 @@ describe('words', () => {
     expect(when(Number.NaN, now)).toBe('unknown time');
   });
 
+  it('has words for every tool the app has', () => {
+    const access = readFileSync(path.resolve(import.meta.dirname, '../../../../crates/galamay-protocol/src/access.rs'), 'utf8');
+    const table = /TOOL_CLASSES: [^=]+= &\[([\s\S]*?)\n\];/.exec(access)?.[1] ?? '';
+    const tools = [...table.matchAll(/\("([a-z.]+)"/g)].map((m) => m[1] ?? '');
+    expect(tools.length).toBeGreaterThan(40);
+    expect(tools.filter((x) => !toolInfo(x).known)).toEqual([]);
+  });
+
   it('names known tools in words and shows unknown ones safely', () => {
     expect(toolInfo('fs.move')).toEqual({ words: 'Move or rename', glyph: 'move', known: true });
     const odd = toolInfo('fs.<b>x\u{202E}y\n</b>');
@@ -310,6 +322,16 @@ describe('paths as shown on this system', () => {
     expect(nativePathsIn(`Move ${quoted}`, [odd])).toBe(`Move ${win(quoted)}`);
     setPathStyle('posix');
     expect(nativePathsIn(`Move ${from}`, [from])).toBe(`Move ${from}`);
+  });
+
+  it('tells the tag what a call would do by the names alone', () => {
+    const move = (from: string, to: string): string => tagWords(preview({ summary: `Move ${from} to ${to}`, effects: [{ op: 'move', from, to }] }));
+    expect(move('C:/a/trip/tickets.pdf', 'C:/a/trip/Bookings/tickets.pdf')).toBe('Move tickets.pdf into Bookings');
+    expect(move('C:/a/old.txt', 'C:/a/new.txt')).toBe('Move old.txt to new.txt');
+    expect(move('/tickets.pdf', '/x/tickets.pdf')).toBe('Move tickets.pdf into x');
+    const odd = `C:/a/x${esc('202E')}y`;
+    expect(tagWords(preview({ summary: `Delete ${odd}`, effects: [{ op: 'delete', path: odd }] }))).toBe(`Delete x${esc('202E')}y`);
+    expect(tagWords(preview({ summary: 'Run npm test', effects: [] }))).toBe('Run npm test');
   });
 });
 
@@ -627,5 +649,22 @@ describe('sizes and folder contents', () => {
     expect(replyTooLargeText(250_000, 170_000)).toBe(
       'A reply in a chat was too long for Galamay to read: it has 250,000 characters and the limit is 170,000. Nothing in it was run, and Galamay told the AI in that chat.',
     );
+  });
+});
+
+describe('a paired origin in friendly words', () => {
+  it('names the browser family and a short id for a Chrome or Edge extension', () => {
+    expect(originText('chrome-extension://abcdefghijklmnopabcdefghijklmnop')).toBe('Chrome or Edge, id abcdefgh');
+  });
+
+  it('names Firefox and the first group of its random id', () => {
+    expect(originText('moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d')).toBe('Firefox, id 1a2b3c4d');
+  });
+
+  it('shows anything else as text, with hidden characters made visible', () => {
+    expect(originText('https://example.org')).toBe('https://example.org');
+    expect(originText('chrome-extension://')).toBe('chrome-extension://');
+    expect(originText('moz-extension://x\u{202E}y')).toContain('\\u{202E}');
+    expect(originText('chrome-extension://abc\ndef')).not.toContain('\n');
   });
 });

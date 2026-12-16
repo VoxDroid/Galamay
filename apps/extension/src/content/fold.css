@@ -5,8 +5,17 @@
  * words, the waiting palette, 20 px high, with a Show or Hide control after
  * the words. It sits in a closed shadow
  * root in the message; the tokens are scoped to `.chip`, so page styles
- * cannot change them and nothing here reaches the page. It never grows
- * wider than the message: the words are cut with an ellipsis first.
+ * cannot change them and nothing here reaches the page.
+ *
+ * Width: the chip keeps the width of its words. Some sites draw the message
+ * in a box that shrinks to fit its content (a flex column that centres or
+ * ends its items, a fit-content bubble); with the message body hidden the
+ * chip is all that is left in it, and a label that is allowed to shrink
+ * counts as no width at all (2026-12-15: only the mark and Show were left).
+ * So the host is as wide as its words (`width: max-content`) and gives that
+ * width to a shrink-to-fit parent, and the words do not wrap. Only when the
+ * space the page really has is narrower than the words (`max-width: 100%`)
+ * are the words cut with an ellipsis.
  *
  * Declarations on :host are !important: for important rules the shadow
  * tree's own styles win over the page's, even over a page's !important.
@@ -15,8 +24,10 @@
   all: initial !important;
   display: block !important;
   box-sizing: border-box !important;
+  width: max-content !important;
   max-width: 100% !important;
   min-width: 0 !important;
+  flex: none !important;
   margin: 0 0 6px !important;
   padding: 0 !important;
   border: 0 !important;
@@ -26,6 +37,11 @@
   filter: none !important;
   clip-path: none !important;
   text-align: start !important;
+}
+
+/* In a row the site lays out, the chip takes the whole row: what follows comes under it. */
+:host([data-galamay-fold-row]) {
+  width: 100% !important;
 }
 
 .chip {
@@ -73,6 +89,8 @@
 
 .word {
   all: initial;
+  /* Its natural width first; it gives way (to the ellipsis) only when the chip is clamped to the space the page has. */
+  flex: 0 1 auto;
   min-width: 0;
   font: inherit;
   color: inherit;

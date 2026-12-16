@@ -230,12 +230,38 @@ export async function clickTestId(browser: Browser, id: string): Promise<void> {
   await el.click();
 }
 
+/** The places of the menu; every other page is a row of Settings. */
+const MENU = new Set(['status', 'approvals', 'history', 'folders', 'settings']);
+
 export async function tab(browser: Browser, name: string): Promise<void> {
+  if (!MENU.has(name)) await clickTestId(browser, 'tab-settings');
   await clickTestId(browser, `tab-${name}`);
+  // The page comes in over a third of a second, and an element that is still invisible reads as ''.
+  await until('the page to be in', () =>
+    browser.execute(() => !(document.querySelector('main')?.getAnimations({ subtree: true }) ?? []).some((a) => a instanceof CSSAnimation && a.animationName.endsWith('page-in') && a.playState === 'running')),
+  );
 }
 
-export async function textOf(browser: Browser, id: string): Promise<string> {
+/** The text an element shows this moment, '' while it is not visible. */
+export async function textNow(browser: Browser, id: string): Promise<string> {
   return (await byTestId(browser, id)).getText();
+}
+
+/**
+ * The text of an element. Things that appear after a click (the questions, the
+ * notices) fade in over 200 ms (the reach animation, opacity 0 at its first
+ * frame), and WebDriver reads '' for an element that is not visible. So an
+ * empty read is repeated, for at most a second, until the text is there.
+ */
+export async function textOf(browser: Browser, id: string): Promise<string> {
+  let text = await textNow(browser, id);
+  if (text !== '') return text;
+  try {
+    await until(`[data-testid="${id}"] to show its text`, async () => (text = await textNow(browser, id)) !== '', 1000);
+  } catch {
+    // Really empty: the caller's own check says so.
+  }
+  return text;
 }
 
 /** Waits until an element shows exactly `expected`, while the page may still be changing. */
@@ -269,6 +295,19 @@ export async function until(what: string, f: () => Promise<boolean> | boolean, m
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await sleep(100);
   }
+}
+
+/** Gives the page another size, with `scale` pixels for each of its own; without a size it fits the window again. */
+export async function viewport(browser: Browser, size: { width: number; height: number; scale?: number } | null): Promise<void> {
+  const r = await fetch(`http://127.0.0.1:${String(browser.options.port)}/session/${browser.sessionId}/ms/cdp/execute`, {
+    method: 'POST',
+    body: JSON.stringify(
+      size
+        ? { cmd: 'Emulation.setDeviceMetricsOverride', params: { width: size.width, height: size.height, deviceScaleFactor: size.scale ?? 1, mobile: false } }
+        : { cmd: 'Emulation.clearDeviceMetricsOverride', params: {} },
+    ),
+  });
+  if (!r.ok) throw new Error(`the page did not take its size: ${await r.text()}`);
 }
 
 /** Saves a screenshot of the window's page. */
@@ -485,9 +524,17 @@ export async function hold(browser: Browser, el: WebdriverIO.Element, ms = 900):
     .perform();
 }
 
-/** The port the app's engine listens on, read from the Status screen. */
+/** Opens the connection's details on Home, which are folded away. */
+export async function openDetails(browser: Browser): Promise<void> {
+  if ((await (await byTestId(browser, 'connection-details')).getAttribute('open')) === null) {
+    await browser.$('[data-testid="connection-details"] > summary').click();
+  }
+}
+
+/** The port the app's engine listens on, read from the connection's details on Home. */
 export async function enginePort(browser: Browser): Promise<number> {
   await tab(browser, 'status');
+  await openDetails(browser);
   const t = await textOf(browser, 'port');
   const n = Number(t.trim());
   if (!Number.isInteger(n) || n <= 0) throw new Error(`no port on screen: ${t}`);

@@ -467,6 +467,26 @@ describe('frame-size bounds (section 3)', () => {
     expect(absent.ok && absent.value.type === 'cards' && absent.value.cards[0] && 'paths' in absent.value.cards[0]).toBe(false);
   });
 
+  it('takes folder notes with the instructions only when they start with their own marker', () => {
+    const block = { tab: 1, text: '[galamay instructions]\nx\n[/galamay instructions]' };
+    const notes = '[galamay notes]\nUse tabs.\n[/galamay notes]';
+    const ok = parseEngineMessage(frame(env('instructions', { ...block, notes })));
+    expect(ok.ok && ok.value.type === 'instructions' ? ok.value.notes : null).toBe(notes);
+    const none = parseEngineMessage(frame(env('instructions', block)));
+    expect(none.ok && none.value.type === 'instructions' && 'notes' in none.value).toBe(false);
+    for (const bad of ['Use tabs.', ' [galamay notes]\nx', '', 7, null]) {
+      expect(parseEngineMessage(frame(env('instructions', { ...block, notes: bad }))).ok, `notes ${JSON.stringify(bad)}`).toBe(false);
+    }
+  });
+
+  it('takes can_attach on a chat_ready as a boolean and nothing else', () => {
+    const ready = { tab: 3, provider: 'mock', chat: 'c1', state: 'ready' };
+    const r = parseExtensionMessage(frame(env('chat_ready', { ...ready, can_attach: false })));
+    expect(r.ok && r.value.type === 'chat_ready' ? r.value.can_attach : null).toBe(false);
+    expect(parseExtensionMessage(frame(env('chat_ready', ready))).ok).toBe(true);
+    expect(parseExtensionMessage(frame(env('chat_ready', { ...ready, can_attach: 'no' }))).ok).toBe(false);
+  });
+
   it('limits a summary and a reason to 2,048 characters, counted as characters', () => {
     const cards = (summary: string): string => frame(env('cards', { tab: 1, task: 't', cards: [{ ...card, summary }] }));
     expect(parseEngineMessage(cards('s'.repeat(2048))).ok).toBe(true);
@@ -500,6 +520,7 @@ describe('frame-size bounds (section 3)', () => {
     bound('raw', (s) => cards({ raw: s }), 4000);
     bound('send_text text', (s) => env('send_text', { tab: 1, task: 't', seq: 1, text: s }), 24_000, 1);
     bound('instructions text', (s) => env('instructions', { tab: 1, text: s }), 100_000, 1);
+    bound('instructions notes', (s) => env('instructions', { tab: 1, text: '[galamay instructions]\nx', notes: `[galamay notes]${s}` }), 7_985);
     const failure = (f: Record<string, unknown>): Record<string, unknown> =>
       env('undo_report', { re: 'x', task: 't', restored: 0, failed: [{ step: 1, path: 'C:/x', reason: 'r', ...f }] });
     bound('undo path', (s) => failure({ path: s }), 512);
@@ -520,7 +541,7 @@ describe('frame-size bounds (section 3)', () => {
     bound('effect to', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, effects: [{ op: 'copy', from: 'C:/f', to: s }] }] }), 512, 1);
     bound('sample entry', (s) => env('approval', { tab: 1, task: 't', calls: [{ ...call, contents: { ...CONTENTS, sample: [s] } }] }), 512, 1);
     // The largest preview the node makes: summary and reason of 2,048, one move of two 512-character
-    // paths and 20 sample entries of 512, in 4-byte characters too. It stays under 15,376 together.
+    // paths and 20 sample entries of 512, in 4-byte characters too. It stays under 16,976 together.
     for (const ch of ['a', '\u{1F600}']) {
       const sample = Array.from({ length: 20 }, (_, i) => `${String(i).padStart(2, '0')}${ch.repeat(510)}`);
       const largest = {
@@ -571,7 +592,7 @@ describe('frame-size bounds (section 3)', () => {
   it('keeps the cause of pairing_closed, a cause it does not know included, and nothing else carries one', () => {
     const err = (extra: Record<string, unknown>): ReturnType<typeof parseEngineMessage> =>
       parseEngineMessage(frame(env('error', { re: 'x3', code: 'pairing_closed', message: 'closed', ...extra })));
-    for (const cause of ['none_open', 'expired', 'replaced', 'cancelled', 'used', 'attempts', 'all_started', 'finishing', 'unfinished', 'not_yet_invented']) {
+    for (const cause of ['none_open', 'expired', 'replaced', 'cancelled', 'used', 'attempts', 'all_started', 'finishing', 'unfinished', 'locked', 'not_yet_invented']) {
       const r = err({ cause });
       expect(r.ok && r.value.type === 'error' && r.value.cause, cause).toBe(cause);
     }

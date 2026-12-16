@@ -46,7 +46,7 @@
   </p>
   <label class="remember sm">
     <input type="checkbox" bind:checked={remember} disabled={busy} data-testid="close-remember" />
-    <span>Remember my choice and stop asking. You can change it in Settings.</span>
+    <span>Remember my choice and stop asking. You can change it in Settings, under Window and startup.</span>
   </label>
   <div class="actions">
     <button type="button" class="btn btn-ink" data-testid="close-hide" bind:this={keep} disabled={busy} onclick={() => void app.answerClose('hide', remember)}
@@ -65,11 +65,14 @@
     inset: 0;
     background: var(--gm-bg);
     opacity: 0.72;
+    z-index: 6;
   }
 
   .notice {
     position: fixed;
-    top: var(--gm-space-8);
+    /* Clear of the title bar, over the arm and its tag. */
+    top: calc(50px + var(--gm-space-7));
+    z-index: 7;
     left: 0;
     right: 0;
     margin: 0 auto;

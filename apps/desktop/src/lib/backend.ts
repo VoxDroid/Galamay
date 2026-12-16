@@ -4,13 +4,26 @@
 
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
+  Look,
+  UpdateView,
+  WindowAction,
+  AccessLevel,
+  ChatAccess,
+  PendingPlan,
+  SiteSize,
   ApprovalMode,
   AttachmentSettings,
+  CommandRule,
   ControlSettings,
   ControlStatus,
   McpConfig,
   ProbeReport,
+  SitesView,
+  RuleDraft,
   SafetySettings,
+  WebSettings,
+  ExtraTools,
+  WindowChoice,
   ServerStatus,
   OutputPage,
   ProcessInfo,
@@ -26,6 +39,10 @@ import type {
   PairingView,
   PendingApproval,
   TodoList,
+  ChatInstructions,
+  SkillInfo,
+  WorkStyleSettings,
+  WatchInfo,
   ScopeView,
   Snapshot,
   StatusView,
@@ -43,11 +60,17 @@ export interface Backend {
   journal(task: string): Promise<JournalEntry[]>;
   startPairing(): Promise<PairingView>;
   cancelPairing(): Promise<boolean>;
+  /** Ends a pairing lock early; true when one was running. */
+  unlockPairing(): Promise<boolean>;
   unpair(): Promise<boolean>;
   /** Names the pairing, or with null takes the name away; returns the name in force. */
   renamePairing(name: string | null): Promise<string | null>;
   /** The AI's task list of each chat. */
   todoLists(): Promise<TodoList[]>;
+  /** The AI's running watches on files and folders. */
+  watches(): Promise<WatchInfo[]>;
+  /** Stops one of the AI's watches. */
+  stopWatch(id: string): Promise<void>;
   pickFolder(): Promise<string | null>;
   addFolder(path: string, access: Access): Promise<ScopeView>;
   setFolderAccess(path: string, access: Access): Promise<ScopeView>;
@@ -71,6 +94,16 @@ export interface Backend {
   setStartAtLogin(on: boolean): Promise<boolean>;
   setStartInTray(value: boolean): Promise<void>;
   setNotifyWhenHidden(value: boolean): Promise<void>;
+  /** Sets how the window looks. */
+  setLook(value: Look): Promise<void>;
+  /** A button or a drag of the window's own title bar; returns whether the window now fills the screen. */
+  windowControl(action: WindowAction): Promise<boolean>;
+  updateState(): Promise<UpdateView>;
+  /** Asks GitHub now whether a newer version exists. */
+  lookForUpdate(): Promise<void>;
+  /** Installs the version the user was shown: it closes Galamay, and the installer opens it again. */
+  installUpdate(version: string): Promise<void>;
+  setLookForUpdates(value: boolean): Promise<void>;
   /** Sets the approval mode; returns the mode in force. */
   setMode(mode: ApprovalMode): Promise<ApprovalMode>;
   /** The notice that Bypass ended with the last run was seen. */
@@ -81,6 +114,8 @@ export interface Backend {
   processes(): Promise<ProcessInfo[]>;
   processOutput(id: string, from: number, max: number): Promise<OutputPage>;
   stopProcess(id: string): Promise<void>;
+  /** Stops the process if it runs, then starts it again as the same process. */
+  restartProcess(id: string): Promise<void>;
   moreTime(id: string, secs: number): Promise<void>;
   toBackground(id: string): Promise<void>;
   setProcessLimit(id: string, secs: number | null): Promise<void>;
@@ -89,17 +124,69 @@ export interface Backend {
   openProcessLog(task: string, step: number): Promise<void>;
   /** Opens the project's page in the default browser. */
   openProjectPage(): Promise<void>;
+  openNewestRelease(): Promise<void>;
   mcpConfig(): Promise<McpConfig>;
   setMcpConfig(config: McpConfig): Promise<void>;
   mcpServers(): Promise<ServerStatus[]>;
   reconnectMcpServer(name: string): Promise<void>;
   setAttachmentSettings(settings: AttachmentSettings): Promise<AttachmentSettings>;
+  webSettings(): Promise<WebSettings>;
+  /** Sets the web settings; returns those in force. A host that is not a name is refused. */
+  setWebSettings(settings: WebSettings): Promise<WebSettings>;
   /** Sets whether values that look like secrets are masked; returns the settings in force. */
   setSafetySettings(settings: SafetySettings): Promise<SafetySettings>;
+  /** Sets which optional tool groups are on; returns those in force. */
+  setExtraTools(settings: ExtraTools): Promise<ExtraTools>;
+  /** The open windows the user can pick for a screenshot. */
+  captureWindows(): Promise<WindowChoice[]>;
+  /** The user's pick of a window for a waiting screenshot call. */
+  chooseWindow(task: string, callId: string, window: number): Promise<void>;
   /** Sets the control server; returns its status read again, with the endpoint while it runs. */
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
   probeChat(tab: number): Promise<ProbeReport | null>;
+  /** Sets the instruction files and skills settings; returns those in force. */
+  setWorkstyleSettings(settings: WorkStyleSettings): Promise<WorkStyleSettings>;
+  /** Every skill folder found, with whether it can be used and why not. */
+  skills(): Promise<SkillInfo[]>;
+  /** Opens the folder of the user's own skills in Explorer. */
+  openSkillsFolder(): Promise<void>;
+  /** Opens the folder of one listed skill in Explorer. */
+  openSkillFolder(folder: string): Promise<void>;
+  /** The user-wide instructions as written. */
+  userInstructions(): Promise<string>;
+  /** Replaces the user-wide instructions; empty text removes the file. */
+  setUserInstructions(text: string): Promise<void>;
+  /** Opens the user-wide instruction file in Notepad. */
+  openUserInstructions(): Promise<void>;
+  /** What each chat was given at its start from instruction files and skills. */
+  instructionUses(): Promise<ChatInstructions[]>;
+  /** The chats and what may run in each. */
+  chatAccess(): Promise<ChatAccess[]>;
+  /** Plans that wait for the user's answer. */
+  pendingPlans(): Promise<PendingPlan[]>;
+  /** The size of a result for each site. */
+  siteSizes(): Promise<SiteSize[]>;
+  /** Sets the level of chats that have none of their own; a note comes back when it could not be kept. */
+  setDefaultAccess(level: AccessLevel): Promise<string | null>;
+  setChatAccess(chat: string, level: AccessLevel): Promise<string | null>;
+  setPlanMode(chat: string, on: boolean): Promise<string | null>;
+  /** Approves or rejects a plan; a rejection can carry a note for the AI. */
+  answerPlan(chat: string, seq: number, approve: boolean, note: string | null): Promise<string | null>;
+  /** Sets the size of a result for one site, or with null puts it back; returns every site's size. */
+  setSiteResultChars(site: string, chars: number | null): Promise<SiteSize[]>;
+  /** The sites the extension supports and the chat tabs it reported. */
+  sitesOverview(): Promise<SitesView>;
+  /** Opens a new chat of a site in the default browser. Only the site's id is sent: the address is looked up and checked on the other side. */
+  openSite(site: string): Promise<void>;
+  /** The rules of the Auto allow-list. */
+  commandRules(): Promise<CommandRule[]>;
+  /** Adds a rule the user wrote; the engine checks it. */
+  addCommandRule(draft: RuleDraft): Promise<CommandRule>;
+  /** Removes a rule; says whether there was one. */
+  removeCommandRule(id: string): Promise<boolean>;
+  /** Makes a rule from the command on screen, for the user's click on "Always allow ...". */
+  allowCommandAlways(task: string, callId: string, preview: string, anyArgs: boolean): Promise<CommandRule>;
 }
 
 const CODES: readonly ErrorCode[] = ['invalid', 'engine_down', 'changed', 'busy', 'refused', 'failed'];
@@ -154,9 +241,12 @@ export const tauriBackend: Backend = {
   journal: (task) => call('journal', { task }),
   startPairing: () => call('start_pairing'),
   cancelPairing: () => call('cancel_pairing'),
+  unlockPairing: () => call('unlock_pairing'),
   unpair: () => call('unpair'),
   renamePairing: (name) => call('rename_pairing', { name }),
   todoLists: () => call('todo_lists'),
+  watches: () => call('watches'),
+  stopWatch: (id) => call('stop_watch', { id }),
   pickFolder: () => call('pick_folder'),
   addFolder: (path, access) => call('add_folder', { path, access }),
   setFolderAccess: (path, access) => call('set_folder_access', { path, access }),
@@ -174,6 +264,12 @@ export const tauriBackend: Backend = {
   setCloseWindow: (value) => call('set_close_window', { value }),
   setStartAtLogin: (on) => call('set_start_at_login', { on }),
   setStartInTray: (value) => call('set_start_in_tray', { value }),
+  setLook: (value) => call('set_look', { value }),
+  windowControl: (action) => call('window_control', { action }),
+  updateState: () => call('update_state'),
+  lookForUpdate: () => call('look_for_update'),
+  installUpdate: (version) => call('install_update', { version }),
+  setLookForUpdates: (value) => call('set_look_for_updates', { value }),
   setNotifyWhenHidden: (value) => call('set_notify_when_hidden', { value }),
   setMode: (mode) => call('set_mode', { mode }),
   dismissBypassEnded: () => call('dismiss_bypass_ended'),
@@ -182,6 +278,7 @@ export const tauriBackend: Backend = {
   processes: () => call('processes'),
   processOutput: (id, from, max) => call('process_output', { id, from, max }),
   stopProcess: (id) => call('stop_process', { id }),
+  restartProcess: (id) => call('restart_process', { id }),
   moreTime: (id, secs) => call('more_time', { id, secs }),
   toBackground: (id) => call('to_background', { id }),
   setProcessLimit: (id, secs) => call('set_process_limit', { id, secs }),
@@ -189,12 +286,41 @@ export const tauriBackend: Backend = {
   clearProcessLogs: () => call('clear_process_logs'),
   openProcessLog: (task, step) => call('open_process_log', { task, step }),
   openProjectPage: () => call('open_project_page'),
+  openNewestRelease: () => call('open_newest_release'),
   mcpConfig: () => call('mcp_config'),
   setMcpConfig: (config) => call('set_mcp_config', { config }),
   mcpServers: () => call('mcp_servers'),
   reconnectMcpServer: (name) => call('reconnect_mcp_server', { name }),
   setAttachmentSettings: (settings) => call('set_attachment_settings', { settings }),
+  webSettings: () => call('web_settings'),
+  setWebSettings: (settings) => call('set_web_settings', { settings }),
   setSafetySettings: (settings) => call('set_safety_settings', { settings }),
+  setExtraTools: (settings) => call('set_extra_tools', { settings }),
+  captureWindows: () => call('capture_windows'),
+  chooseWindow: (task, callId, window) => call('choose_window', { task, call_id: callId, window }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
   probeChat: (tab) => call('probe_chat', { tab }),
+  setWorkstyleSettings: (settings) => call('set_workstyle_settings', { settings }),
+  skills: () => call('skills'),
+  openSkillsFolder: () => call('open_skills_folder'),
+  openSkillFolder: (folder) => call('open_skill_folder', { folder }),
+  userInstructions: () => call('user_instructions'),
+  setUserInstructions: (text) => call('set_user_instructions', { text }),
+  openUserInstructions: () => call('open_user_instructions'),
+  instructionUses: () => call('instruction_uses'),
+  chatAccess: () => call('chat_access'),
+  pendingPlans: () => call('pending_plans'),
+  siteSizes: () => call('site_sizes'),
+  setDefaultAccess: (level) => call('set_default_access', { level }),
+  setChatAccess: (chat, level) => call('set_chat_access', { chat, level }),
+  setPlanMode: (chat, on) => call('set_plan_mode', { chat, on }),
+  answerPlan: (chat, seq, approve, note) => call('answer_plan', { chat, seq, approve, note }),
+  setSiteResultChars: (site, chars) => call('set_site_result_chars', { site, chars }),
+  sitesOverview: () => call('sites_overview'),
+  openSite: (site) => call('open_site', { site }),
+  commandRules: () => call('command_rules'),
+  addCommandRule: (draft) => call('add_command_rule', { draft }),
+  removeCommandRule: (id) => call('remove_command_rule', { id }),
+  allowCommandAlways: (task, callId, preview, anyArgs) =>
+    call('allow_command_always', { task, call_id: callId, preview, any_args: anyArgs }),
 };

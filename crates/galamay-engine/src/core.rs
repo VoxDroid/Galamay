@@ -26,14 +26,15 @@ use galamay_protocol::text::{format_error_message, reply_too_large_message};
 use galamay_protocol::wire::{
     Activity, ActivityKind, AdapterState, ApprovalMode, CallPreview, Card, CardProgress,
     CardStatus, ChatLabel, DecidedCall, DetailKind, EngineMessage, Envelope, ErrorCode,
-    ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk, TabId,
-    TaskState, WireMessage as _, utf16_len,
+    ExtensionMessage, MAX_REPLY_CHARS, MessageId, Oversize, PathStyle, Remember, Risk, SiteMode,
+    TabId, TaskState, WireMessage as _, utf16_len,
 };
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::callstore::{CallStore, Key};
+use crate::chatctl::{Ceiling, ChatControls, ChatGuard, PlanReply};
 use crate::config::{
     DELIVERY_TIMEOUT, MAX_FORMAT_ERRORS, MAX_GOAL_CHARS, MAX_STEPS, TAB_RETURN_TIMEOUT,
 };
@@ -45,6 +46,8 @@ use crate::modestore::ModeStore;
 use crate::procs::{Procs, RunContext, Waited};
 use crate::secure::{new_task_id, sha256};
 use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
+use crate::sites::SiteSettings;
+use galamay_protocol::access::AccessLevel;
 
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
@@ -57,6 +60,11 @@ pub const NOT_RECORDED: &str = "not_recorded";
 /// Delivery error: no way of inserting put the text into the composer as
 /// text; nothing was sent. Sent once more (section 9).
 pub const NOT_INSERTED: &str = "not_inserted";
+
+/// The `delivery` error of a `say` that the page took but could not show yet
+/// because its tab is in the background: the message is in the chat, and it
+/// is not sent again (section 3, `delivery`).
+pub const TAKEN_TAB_HIDDEN: &str = "taken_tab_hidden";
 
 /// Most tabs remembered; closed tabs without a task are forgotten first.
 const MAX_TABS: usize = 256;
@@ -88,6 +96,11 @@ pub struct LiveTask {
     pub chat: ChatLabel,
     /// What Galamay is doing for it now.
     pub activity: Activity,
+    /// What tools may run in its chat now: the chat's access level, or read
+    /// only while plan mode is on (section 7, "Access level per chat").
+    pub access: AccessLevel,
+    /// Whether plan mode is on in its chat.
+    pub plan: bool,
 }
 
 /// Calls of one task waiting for the user's decision.
@@ -101,6 +114,16 @@ pub struct PendingApproval {
     pub calls: Vec<CallPreview>,
     /// The chat it came from: site and title.
     pub chat: ChatLabel,
+    /// What tools may run in that chat now. A call above it is refused
+    /// whatever is decided here.
+    pub access: AccessLevel,
+    /// Whether plan mode is on in that chat.
+    pub plan: bool,
+    /// For each of `calls`, what the approval may offer to remember in the
+    /// Auto allow-list (section 6, "Auto allow-list"): nothing for a call
+    /// that is not a command, a dangerous command, or a program the AI
+    /// could replace.
+    pub offers: Vec<galamay_node::allow::Offers>,
 }
 
 /// The engine's state, as the UI sees it.
@@ -122,12 +145,20 @@ pub struct EngineStatus {
     pub pairing: Option<crate::pairing::PairingDetails>,
     /// Whether a pairing code is active.
     pub pairing_open: bool,
+    /// The lock after several wrong codes, while there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairing_lock: Option<crate::pairlock::PairingLockStatus>,
     /// Tasks that are not ended.
     pub open_tasks: usize,
     /// How this system writes paths, as in `welcome.path_style`.
     pub path_style: PathStyle,
     /// The approval mode in force (section 7, "Approval modes").
     pub mode: ApprovalMode,
+    /// The access level of a chat that has none of its own (section 7,
+    /// "Access level per chat").
+    pub default_access: AccessLevel,
+    /// How many chats are in plan mode.
+    pub plans_on: usize,
 }
 
 /// How to answer an undo.
@@ -172,9 +203,45 @@ pub(crate) enum Api {
     SetSafetySettings {
         settings: crate::safety::SafetySettings,
     },
+    /// The user's result sizes for the sites changed.
+    SetSiteSettings { settings: SiteSettings },
+    /// The access level or plan switch of a chat (`Some`), or the default
+    /// level (`None`), changed: calls that wait are looked at again.
+    AccessChanged { chat: Option<String> },
+    /// The chats with a tab, as the desktop app lists them.
+    OpenChats {
+        reply: oneshot::Sender<Vec<ChatLabel>>,
+    },
+    /// The user made a rule from a command waiting for approval ("Always
+    /// allow ...").
+    AllowAlways {
+        task: String,
+        call: DecidedCall,
+        any_args: bool,
+        reply: oneshot::Sender<Result<galamay_node::allow::CommandRule, EngineError>>,
+    },
+    /// The user removed a rule: what it let go ahead is asked again.
+    RulesChanged,
+    /// The "Extra tools" switches changed.
+    ExtraToolsChanged {
+        settings: galamay_protocol::extras::ExtraTools,
+    },
+    /// The windows the user can choose from for `screen.capture`.
+    ListWindows {
+        reply: oneshot::Sender<Result<Vec<crate::extras::WindowChoice>, EngineError>>,
+    },
+    /// The user chose a window for a waiting `screen.capture` call.
+    ChooseWindow {
+        task: String,
+        call_id: String,
+        window: u32,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
     ProbeChat {
         tab: TabId,
-        reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
+        /// Whether to ask the page adapter for its trace too.
+        trace: bool,
+        reply: oneshot::Sender<Result<crate::probe::ProbeAnswer, EngineError>>,
     },
     LiveTasks {
         reply: oneshot::Sender<Vec<LiveTask>>,
@@ -197,7 +264,15 @@ pub(crate) enum Api {
     Say {
         tab: TabId,
         text: String,
-        reply: oneshot::Sender<Result<(), EngineError>>,
+        reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+    },
+    /// Ask a chat's page to press its mode switch (the control server).
+    SetPageMode {
+        tab: TabId,
+        mode: SiteMode,
+        /// The user's setting lets it happen in a chat with messages.
+        any_chat: bool,
+        reply: oneshot::Sender<Result<SiteMode, EngineError>>,
     },
     Approvals {
         reply: oneshot::Sender<Vec<PendingApproval>>,
@@ -207,6 +282,13 @@ pub(crate) enum Api {
     },
     TodoLists {
         reply: oneshot::Sender<Vec<crate::todo::TodoList>>,
+    },
+    WatchList {
+        reply: oneshot::Sender<Vec<crate::watch::WatchInfo>>,
+    },
+    WatchStop {
+        id: String,
+        reply: oneshot::Sender<Result<(), EngineError>>,
     },
     Mode {
         reply: oneshot::Sender<ApprovalMode>,
@@ -273,6 +355,10 @@ pub(crate) enum JobMsg {
         result: Result<(UndoReport, Vec<JournalEntry>), NodeError>,
         reply: UndoReply,
     },
+    /// The AI turned plan mode on in this chat.
+    PlanEntered {
+        chat: String,
+    },
     /// A process of this chat started, changed state or ended.
     ProcessesChanged {
         chat: String,
@@ -316,6 +402,10 @@ struct Tab {
     site: Option<String>,
     site_name: Option<String>,
     title: Option<String>,
+    /// Whether the tab is in the background, from `chat_page`.
+    hidden: bool,
+    /// The site's mode, from `chat_page`.
+    mode: Option<SiteMode>,
     last_user_message: Option<String>,
     /// When the user's last message arrived, in milliseconds since 1970.
     last_user_at: Option<i64>,
@@ -323,6 +413,9 @@ struct Tab {
     /// [`MAX_CHAT_READ_CHARS`], and when it arrived.
     last_assistant: Option<String>,
     last_assistant_at: Option<i64>,
+    /// Whether the site has a way to attach files (`chat_ready.can_attach`;
+    /// taken as yes when the extension did not say).
+    can_attach: bool,
     open_task: Option<String>,
     touched: Duration,
 }
@@ -346,10 +439,63 @@ pub(crate) struct ChatInfo {
     pub title: Option<String>,
     pub state: AdapterState,
     pub present: bool,
+    /// The tab is in the background (`chat_page`).
+    pub hidden: bool,
+    /// The site's mode (`chat_page`).
+    pub mode: Option<SiteMode>,
     /// The task that is live in this tab.
     pub task: Option<String>,
     pub last_user: Option<(String, i64)>,
     pub last_assistant: Option<(String, i64)>,
+}
+
+/// What a `say` came to once the page answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SayOutcome {
+    /// The page saw the message sent.
+    Sent,
+    /// The page took the message but could not show it yet, because the tab
+    /// is in the background. It is in the chat; it is not sent again.
+    TabHidden,
+}
+
+/// A chat tab as the desktop app reads it: no message text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatView {
+    /// The browser tab.
+    pub tab: TabId,
+    /// The chat: site and title.
+    pub chat: ChatLabel,
+    /// The page's state, as the chip words it.
+    pub state: AdapterState,
+    /// Whether the tab is reported on the extension's session now.
+    pub present: bool,
+    /// Whether the tab is in the background.
+    pub hidden: bool,
+    /// The site's mode (Gemini: `chat` or `task`), when it has modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<SiteMode>,
+    /// Whether a task is open in this chat.
+    pub task_live: bool,
+}
+
+impl From<ChatInfo> for ChatView {
+    fn from(c: ChatInfo) -> Self {
+        ChatView {
+            tab: c.tab,
+            chat: ChatLabel {
+                chat: c.chat,
+                site: c.site,
+                site_name: c.site_name,
+                title: c.title,
+            },
+            state: c.state,
+            present: c.present,
+            hidden: c.hidden,
+            mode: c.mode,
+            task_live: c.task.is_some(),
+        }
+    }
 }
 
 impl Tab {
@@ -363,10 +509,13 @@ impl Tab {
             present: false,
             closed: false,
             lost_since: None,
+            hidden: false,
+            mode: None,
             last_user_message: None,
             last_user_at: None,
             last_assistant: None,
             last_assistant_at: None,
+            can_attach: true,
             open_task: None,
             touched: now,
         }
@@ -400,6 +549,9 @@ struct BatchCall {
     /// The approval mode that made the decision, when the user did not; a
     /// lowering takes it back while the batch has not started running.
     by_mode: Option<ApprovalMode>,
+    /// The rule of the Auto allow-list that let a command go ahead, as its
+    /// id and its words; only with `by_mode` Auto.
+    by_rule: Option<(String, String)>,
     outcome: Option<Outcome>,
     /// The user stopped this call only (`stop_call`).
     call_stop: Arc<AtomicBool>,
@@ -424,6 +576,10 @@ struct PendingSend {
     text: String,
     /// Files sent with the text (section 3, "Attachments").
     attachments: Vec<galamay_protocol::wire::Attachment>,
+    /// What to send instead, once, when the site cannot take the files: the
+    /// same results in full as text. Set only when long results were
+    /// turned into files.
+    inline: Option<(String, Vec<galamay_protocol::wire::Attachment>)>,
     /// Ids of every attempt, for matching `delivery`.
     ids: Vec<String>,
     /// The id of the latest attempt; failures of older attempts do not
@@ -510,6 +666,14 @@ const QUEUED_LINE: &str =
     "The calls of your later reply, sent while these ran, ran next. Their results follow.";
 /// The `delivery` error that says the chat was not free; never counted.
 pub const CHAT_BUSY: &str = "chat_busy";
+/// How every `delivery` error over files ends (section 9, "Delivery").
+const ATTACH_FAILED_END: &str = " Nothing was attached or sent.";
+/// Most files the AI may have attached to one message (`fs.attach` and
+/// images it reads), whatever the user's other settings.
+const AI_FILES_PER_MESSAGE: usize = 4;
+/// A result with a longer body than this goes as a file when the user turned
+/// "long results as a file" on.
+const LONG_RESULT_CHARS: usize = 3_000;
 /// Failed deliveries (other than `chat_busy`) before the task pauses.
 const MAX_SEND_FAILURES: u32 = 6;
 const NEW_CHAT_REASON: &str = "A new conversation started in this chat tab.";
@@ -548,24 +712,49 @@ pub(crate) struct Core {
     attach_settings: crate::attach::AttachmentSettings,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
+    /// The access level and plan switch of each chat.
+    chats: ChatControls,
+    /// The size of a result for each site.
+    sites: SiteSettings,
+    /// The user's Auto allow-list (section 6, "Auto allow-list").
+    rules: crate::rules::CommandRules,
+    /// The AI's watches on files and folders.
+    watches: crate::watch::Watches,
+    /// When the watches last looked.
+    last_watch_poll: std::time::Instant,
+    /// The extra tools the engine runs, and what is held for their
+    /// approvals.
+    extras: crate::extras::ExtraState,
     /// Probes sent and not yet answered, by the id of the `probe`.
     probes: HashMap<String, PendingProbe>,
     /// `say` messages sent and not yet answered, by the id of the `say`.
     says: HashMap<String, PendingSay>,
+    /// `set_page_mode` messages sent and not yet answered, by id.
+    mode_asks: HashMap<String, PendingMode>,
 }
 
 /// A `say` waiting for its `delivery`.
 struct PendingSay {
     tab: TabId,
     sent: Duration,
-    reply: oneshot::Sender<Result<(), EngineError>>,
+    reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+}
+
+/// A `set_page_mode` waiting for its `page_mode_result`.
+struct PendingMode {
+    tab: TabId,
+    mode: SiteMode,
+    sent: Duration,
+    reply: oneshot::Sender<Result<SiteMode, EngineError>>,
 }
 
 /// A `probe` waiting for its `probe_result`.
 struct PendingProbe {
     tab: TabId,
     sent: Duration,
-    reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
+    /// Whether the caller asked for the trace.
+    trace: bool,
+    reply: oneshot::Sender<Result<crate::probe::ProbeAnswer, EngineError>>,
 }
 
 impl Core {
@@ -591,6 +780,7 @@ impl Core {
     ) -> Self {
         let (job_tx, job_rx) = mpsc::unbounded_channel();
         procs.set_job_tx(job_tx.clone());
+        let watches = crate::watch::Watches::new(node.clone());
         Self {
             shared,
             node,
@@ -617,9 +807,36 @@ impl Core {
             attach_settings,
             safety,
             todos,
+            chats: ChatControls::in_memory(),
+            sites: SiteSettings::default(),
+            rules: crate::rules::CommandRules::empty(),
+            watches,
+            last_watch_poll: std::time::Instant::now(),
+            extras: crate::extras::ExtraState::new(crate::extras::ExtraBackends::unavailable()),
             probes: HashMap::new(),
             says: HashMap::new(),
+            mode_asks: HashMap::new(),
         }
+    }
+
+    /// Gives the core the user's per-chat access levels and per-site result
+    /// sizes (the engine keeps both and changes them on the user's word).
+    pub(crate) fn with_controls(mut self, chats: ChatControls, sites: SiteSettings) -> Self {
+        self.chats = chats;
+        self.sites = sites;
+        self
+    }
+
+    /// Gives the core the user's allow-list.
+    pub(crate) fn with_rules(mut self, rules: crate::rules::CommandRules) -> Self {
+        self.rules = rules;
+        self
+    }
+
+    /// Gives the engine its extra tools' backends.
+    pub(crate) fn with_extras(mut self, extras: crate::extras::ExtraState) -> Self {
+        self.extras = extras;
+        self
     }
 
     pub(crate) async fn run(mut self) {
@@ -644,6 +861,7 @@ impl Core {
         };
         // The AI's processes stop, or are left running as the setting says,
         // before the batches waiting on them are stopped.
+        self.watches.stop_all();
         let procs = self.procs.clone();
         let _ = tokio::task::spawn_blocking(move || procs.shutdown()).await;
         // Let running batches stop between calls, and wait for every node
@@ -823,6 +1041,86 @@ impl Core {
             .unwrap_or_default()
     }
 
+    /// What each of [`Self::undecided_previews`] may offer to remember.
+    fn undecided_offers(task: &Task) -> Vec<galamay_node::allow::Offers> {
+        task.batch
+            .as_ref()
+            .map(|b| {
+                b.calls
+                    .iter()
+                    .filter(|c| c.offered && c.decision.is_none() && c.preview.is_some())
+                    .map(|c| {
+                        c.plan
+                            .as_ref()
+                            .and_then(|p| p.run.as_ref())
+                            .map(galamay_node::allow::offers)
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Makes a rule of the Auto allow-list from a command waiting for the
+    /// user's answer, for the user's own click. The call must be waiting
+    /// with the preview the user saw (the token), and the rule is made from
+    /// what the plan found, never from text the AI wrote. The call itself is
+    /// decided apart, by the user's `decide`.
+    fn allow_always(
+        &mut self,
+        task_id: &str,
+        call: &DecidedCall,
+        any_args: bool,
+    ) -> Result<galamay_node::allow::CommandRule, EngineError> {
+        let Some(task) = self.tasks.get(task_id) else {
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
+        };
+        let waiting = task
+            .batch
+            .as_ref()
+            .and_then(|b| {
+                b.calls.iter().find(|c| {
+                    c.call.id.as_str() == call.call_id
+                        && c.offered
+                        && c.decision.is_none()
+                        && c.refused.is_none()
+                })
+            })
+            .ok_or_else(|| {
+                EngineError::Refused(
+                    "That command is not waiting for an answer any more, so no rule was made."
+                        .into(),
+                )
+            })?;
+        if waiting.preview.as_ref().map(|p| p.preview) != Some(call.preview) {
+            return Err(EngineError::Refused(
+                "That command changed after you saw it, so no rule was made.".into(),
+            ));
+        }
+        let facts = waiting
+            .plan
+            .as_ref()
+            .and_then(|p| p.run.as_ref())
+            .ok_or_else(|| EngineError::Refused("That call is not a command.".into()))?;
+        let scope = if any_args {
+            galamay_node::allow::RuleScope::Any
+        } else {
+            galamay_node::allow::RuleScope::Exact
+        };
+        let draft = galamay_node::allow::draft_from(facts, scope).map_err(EngineError::Refused)?;
+        let rule = self
+            .rules
+            .add(&draft, crate::engine::now_secs())
+            .map_err(EngineError::Refused)?;
+        self.shared.note(
+            "approval",
+            Some(task_id),
+            Some(task.tab),
+            &format!("rule {} added to the Auto allow-list by the user", rule.id),
+        );
+        Ok(rule)
+    }
+
     fn send_approval(&mut self, task_id: &str) {
         let Some(task) = self.tasks.get(task_id) else {
             return;
@@ -832,6 +1130,7 @@ impl Core {
             return;
         }
         let tab = task.tab;
+        let ceiling = self.ceiling_of_tab(tab);
         self.shared.note(
             "approval",
             Some(task_id),
@@ -847,10 +1146,23 @@ impl Core {
             tab,
             calls: calls.clone(),
             chat: task.chat.clone(),
+            access: ceiling.access,
+            plan: ceiling.plan,
         });
         // One message, or numbered parts sent one right after another when
         // the calls do not fit one frame (section 3, "Frame size").
-        for message in frames::approval_messages(tab, task_id, &calls) {
+        // What only the desktop app may see (a clipboard's text, a picture
+        // of the screen) never goes to the extension.
+        let for_extension: Vec<CallPreview> = calls
+            .iter()
+            .map(|c| CallPreview {
+                extra: None,
+                ..c.clone()
+            })
+            .collect();
+        for message in
+            frames::approval_messages_for(tab, task_id, &for_extension, Some(ceiling.access))
+        {
             if self.send(message).is_none() {
                 break;
             }
@@ -870,6 +1182,16 @@ impl Core {
         text: String,
         attachments: Vec<galamay_protocol::wire::Attachment>,
     ) {
+        self.queue_send_full(task_id, text, attachments, None);
+    }
+
+    fn queue_send_full(
+        &mut self,
+        task_id: &str,
+        text: String,
+        attachments: Vec<galamay_protocol::wire::Attachment>,
+        mut inline: Option<(String, Vec<galamay_protocol::wire::Attachment>)>,
+    ) {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -878,6 +1200,8 @@ impl Core {
             text = format!("{before}\n\n{text}");
             files.append(&mut attachments);
             attachments = files;
+            // The text of the earlier results is not kept in full.
+            inline = None;
         }
         if !task.notes.is_empty() {
             text = format!("{text}\n\n{}", task.notes.join("\n"));
@@ -890,6 +1214,7 @@ impl Core {
             retry_at: None,
             text,
             attachments,
+            inline,
             ids: Vec::new(),
             latest: None,
             sent_at: None,
@@ -974,6 +1299,19 @@ impl Core {
         let Some(send) = task.send.as_mut() else {
             return;
         };
+        // The site could not take the files that stood for long results:
+        // the same results go as text instead, once.
+        if error.ends_with(ATTACH_FAILED_END) {
+            if let Some((text, files)) = send.inline.take() {
+                send.text = text;
+                send.attachments = files;
+                send.sent_at = None;
+                send.latest = None;
+                send.retry_at = None;
+                self.flush_send(task_id);
+                return;
+            }
+        }
         // Final errors: sending the same text again would not help (section
         // 9, "Delivery").
         let final_reason = match error {
@@ -1132,7 +1470,11 @@ impl Core {
             Phase::Running => {}
             Phase::Idle | Phase::Delivering => {}
         }
+        self.watches.stop_task(task_id);
         self.drop_send(task_id);
+        if phase != Phase::Running {
+            self.extras.forget_task(task_id);
+        }
         if let Some(t) = self.tasks.get_mut(task_id) {
             t.pause_after_send = None;
             if phase != Phase::Running {
@@ -1561,6 +1903,7 @@ impl Core {
                 refused: None,
                 offered: false,
                 by_mode: None,
+                by_rule: None,
                 decision: None,
                 outcome: None,
                 call_stop: Arc::new(AtomicBool::new(false)),
@@ -1571,6 +1914,14 @@ impl Core {
             task.cards.drain(..extra);
         }
         let requests: Vec<Request> = batch_calls.iter().map(|c| request_of(&c.call)).collect();
+        // A restart is planned as the command it will run (section 6,
+        // `proc.restart`).
+        let chat = self
+            .tabs
+            .get(&task.tab)
+            .map(|t| t.chat.clone())
+            .unwrap_or_default();
+        let (requests, restarts) = restart_requests(&self.procs, &chat, requests);
         task.batch = Some(Batch {
             no,
             calls: batch_calls,
@@ -1589,7 +1940,13 @@ impl Core {
         let tx = self.job_tx.clone();
         let task_name = task_id.to_owned();
         self.jobs.spawn_blocking(move || {
-            let result = node.plan(&task_name, &requests).map_err(|e| e.to_string());
+            let result = node
+                .plan(&task_name, &requests)
+                .map(|mut plans| {
+                    apply_restarts(&mut plans, &restarts);
+                    plans
+                })
+                .map_err(|e| e.to_string());
             let _ = tx.send(JobMsg::Planned {
                 task: task_name,
                 batch: no,
@@ -1600,6 +1957,14 @@ impl Core {
 
     fn on_planned(&mut self, task_id: &str, no: u64, result: Result<Vec<Planned>, String>) {
         let mode = self.mode;
+        let ceiling = self
+            .tasks
+            .get(task_id)
+            .map(|t| self.ceiling_of_tab(t.tab))
+            .unwrap_or_else(|| Ceiling {
+                access: AccessLevel::ReadOnly,
+                plan: false,
+            });
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -1627,13 +1992,31 @@ impl Core {
                 return;
             }
         };
+        // Section 7, "Access level per chat": a call above what the chat
+        // may do is blocked here, as any call the node blocked, whatever
+        // the approval mode says. It is looked at again when the batch runs.
+        let mut plans = plans;
+        for (p, c) in plans.iter_mut().zip(&batch.calls) {
+            if p.verdict != Verdict::Blocked
+                && !ceiling.allows(
+                    &c.call.tool,
+                    &serde_json::Value::Object(c.call.args.clone()),
+                )
+            {
+                p.verdict = Verdict::Blocked;
+                p.reason = ceiling.refusal(&c.call.tool);
+            }
+        }
         // The first change blocked at planning: the changes after it are
         // not offered and will be skipped; reads are not held back.
         let mut blocked_before: Option<String> = None;
         let mut card_ids = Vec::new();
         let mut any_offered = false;
         let user_spoke = batch.user_spoke;
+        let extras = self.extras.clone();
+        let ai_attachments = self.attach_settings.ai_attachments;
         let mut allowed_by_mode = 0usize;
+        let rules = self.rules.clone();
         for (c, p) in batch.calls.iter_mut().zip(plans) {
             let mut card_update: Option<(CardStatus, Option<String>)> = None;
             let mut by_mode = false;
@@ -1659,32 +2042,50 @@ impl Core {
                             blocked_before = Some(c.call.id.as_str().to_owned());
                         }
                     }
-                    Verdict::NeedsApproval => match mapping::preview(&p, &c.card_id) {
-                        Some(pv) => {
-                            // Section 7, "Approval modes": a call the mode
-                            // allows is decided as allowed, once, as if the
-                            // user had allowed it; it runs with every check
-                            // of an approved call.
-                            by_mode = mode_allows(mode, &pv, &p);
-                            c.preview = Some(pv);
-                            c.offered = true;
-                            if by_mode {
-                                c.decision = Some((true, Remember::Once));
-                                c.by_mode = Some(mode);
-                                allowed_by_mode += 1;
-                            } else {
-                                any_offered = true;
+                    Verdict::NeedsApproval => {
+                        match extra_preview(&extras, ai_attachments, &c.card_id, &c.call)
+                            .map(|extra| mapping::preview_with(&p, &c.card_id, extra))
+                        {
+                            Err(why) => {
+                                card_update = Some((CardStatus::Blocked, Some(why.clone())));
+                                c.refused = Some(why);
+                                if blocked_before.is_none() {
+                                    blocked_before = Some(c.call.id.as_str().to_owned());
+                                }
+                            }
+                            Ok(Some(pv)) => {
+                                // Section 7, "Approval modes": a call the mode
+                                // allows is decided as allowed, once, as if the
+                                // user had allowed it; it runs with every check
+                                // of an approved call.
+                                by_mode = mode_allows(mode, &pv, &p);
+                                let rule = if by_mode {
+                                    None
+                                } else {
+                                    auto_rule(mode, &p, &rules)
+                                };
+                                by_mode = by_mode || rule.is_some();
+                                c.preview = Some(pv);
+                                c.offered = true;
+                                if by_mode {
+                                    c.decision = Some((true, Remember::Once));
+                                    c.by_mode = Some(mode);
+                                    c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
+                                    allowed_by_mode += 1;
+                                } else {
+                                    any_offered = true;
+                                }
+                            }
+                            Ok(None) => {
+                                let why = "Galamay could not show this call for approval as it would run, so it was not run.".to_owned();
+                                card_update = Some((CardStatus::Blocked, Some(why.clone())));
+                                c.refused = Some(why);
+                                if blocked_before.is_none() {
+                                    blocked_before = Some(c.call.id.as_str().to_owned());
+                                }
                             }
                         }
-                        None => {
-                            let why = "Galamay could not show this call for approval as it would run, so it was not run.".to_owned();
-                            card_update = Some((CardStatus::Blocked, Some(why.clone())));
-                            c.refused = Some(why);
-                            if blocked_before.is_none() {
-                                blocked_before = Some(c.call.id.as_str().to_owned());
-                            }
-                        }
-                    },
+                    }
                     Verdict::Allowed => {}
                 }
             }
@@ -1770,11 +2171,13 @@ impl Core {
         }
         self.send_cards(task_id, &ids);
         let preamble = self.results_preamble(task_id);
-        let text = mapping::results_text(
+        let body_chars = self.body_chars_of_task(task_id);
+        let text = mapping::results_text_sized(
             &outcomes,
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
             self.safety.mask_secrets,
+            body_chars,
         );
         self.queue_send(task_id, text);
     }
@@ -1857,6 +2260,16 @@ impl Core {
             if offered.map(|p| p.preview) != Some(d.preview) && mismatch.is_none() {
                 mismatch = Some(d.call_id.clone());
             }
+            if allow
+                && offered
+                    .and_then(|p| p.extra.as_ref())
+                    .is_some_and(|x| x.choose_window)
+            {
+                return Err(Undecided::bad(format!(
+                    "Call `{}` asks for a window, and none is chosen yet. Choose a window in the Galamay app first; nothing was decided.",
+                    quoted(&d.call_id, 40)
+                )));
+            }
             let asks_every_time = offered.is_some_and(|p| p.risk != Risk::Write)
                 || open
                     .plan
@@ -1914,6 +2327,75 @@ impl Core {
             }
         }
         self.after_decisions(task_id, &ids);
+        Ok(())
+    }
+
+    /// The first of `calls` that only the desktop app may allow (a clipboard
+    /// read, a screenshot), if any.
+    fn app_only_call(&self, task_id: &str, calls: &[DecidedCall]) -> Option<String> {
+        let batch = self.tasks.get(task_id)?.batch.as_ref()?;
+        calls
+            .iter()
+            .find(|d| {
+                batch.calls.iter().any(|c| {
+                    c.call.id.as_str() == d.call_id
+                        && galamay_protocol::extras::app_only(&c.call.tool)
+                })
+            })
+            .map(|d| d.call_id.clone())
+    }
+
+    /// The user chose `window` for the waiting `screen.capture` call
+    /// `call_id`: its picture is taken now and the approval is offered again
+    /// with it (the preview, and so its token, changes).
+    fn choose_window(
+        &mut self,
+        task_id: &str,
+        call_id: &str,
+        window: u32,
+    ) -> Result<(), EngineError> {
+        let extras = self.extras.clone();
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return Err(EngineError::UnknownTask(quoted(task_id, 64)));
+        };
+        let waiting = task.phase == Phase::Approving;
+        let Some(batch) = task.batch.as_mut().filter(|_| waiting) else {
+            return Err(EngineError::Refused(
+                "No approval is open for this task.".into(),
+            ));
+        };
+        let Some(c) = batch.calls.iter_mut().find(|c| {
+            c.call.id.as_str() == call_id
+                && c.offered
+                && c.decision.is_none()
+                && c.call.tool == "screen.capture"
+        }) else {
+            return Err(EngineError::Refused(
+                "That call is not a waiting request for a picture of a window.".into(),
+            ));
+        };
+        if c.preview
+            .as_ref()
+            .and_then(|p| p.extra.as_ref())
+            .is_none_or(|x| x.image.is_none() && !x.choose_window)
+        {
+            return Err(EngineError::Refused(
+                "That call asked for a screen, not a window.".into(),
+            ));
+        }
+        let extra = extras
+            .choose_window(&c.card_id, window)
+            .map_err(EngineError::Refused)?;
+        let Some(plan) = c.plan.as_ref() else {
+            return Err(EngineError::Refused("That call has no plan.".into()));
+        };
+        let Some(pv) = mapping::preview_with(plan, &c.card_id, Some(extra)) else {
+            return Err(EngineError::Refused(
+                "The preview could not be made.".into(),
+            ));
+        };
+        c.preview = Some(pv);
+        self.send_approval(task_id);
         Ok(())
     }
 
@@ -2026,6 +2508,7 @@ impl Core {
     /// running is not touched.
     fn take_back_by_mode(&mut self) {
         let mode = self.mode;
+        let rules = self.rules.clone();
         for task_id in self.approving_tasks() {
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
@@ -2036,16 +2519,26 @@ impl Core {
             let mut back = Vec::new();
             let mut kept = Vec::new();
             for c in batch.calls.iter_mut().filter(|c| c.by_mode.is_some()) {
-                let still = match (&c.preview, &c.plan) {
-                    (Some(pv), Some(p)) => mode_allows(mode, pv, p),
-                    _ => false,
+                let (still, rule) = match (&c.preview, &c.plan) {
+                    (Some(pv), Some(p)) => {
+                        let by_mode = mode_allows(mode, pv, p);
+                        let rule = if by_mode {
+                            None
+                        } else {
+                            auto_rule(mode, p, &rules)
+                        };
+                        (by_mode || rule.is_some(), rule)
+                    }
+                    _ => (false, None),
                 };
                 if still {
                     c.by_mode = Some(mode);
+                    c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
                     kept.push(c.card_id.clone());
                 } else {
                     c.decision = None;
                     c.by_mode = None;
+                    c.by_rule = None;
                     if let Some(p) = &c.plan {
                         back.push((c.card_id.clone(), p.clone()));
                     }
@@ -2085,6 +2578,112 @@ impl Core {
         waiting
     }
 
+    /// The chat a tab shows (empty before the page has told it).
+    fn chat_id_of(&self, tab: TabId) -> String {
+        self.tabs
+            .get(&tab)
+            .map(|t| t.chat.clone())
+            .unwrap_or_default()
+    }
+
+    /// What may run in the chat a tab shows now (section 7, "Access level per
+    /// chat"): the chat's level, or read only in plan mode.
+    fn ceiling_of_tab(&self, tab: TabId) -> Ceiling {
+        self.chats.ceiling_of(&self.chat_id_of(tab))
+    }
+
+    /// The size of a result body for the site of a tab (section 5, "Result
+    /// size per site").
+    fn body_chars_of_tab(&self, tab: TabId) -> usize {
+        self.sites
+            .size_for(self.tabs.get(&tab).and_then(|t| t.site.as_deref()))
+    }
+
+    /// The size of a result body for the site of the chat a task belongs to.
+    fn body_chars_of_task(&self, task_id: &str) -> usize {
+        self.tasks
+            .get(task_id)
+            .map_or(galamay_protocol::text::MAX_BODY_CHARS, |t| {
+                self.body_chars_of_tab(t.tab)
+            })
+    }
+
+    /// The user lowered a chat's level or turned plan mode on: each call
+    /// still waiting for approval that is now above the limit is refused (it
+    /// is no longer offered), and what is left is sent again. A batch that
+    /// started running looks at the limit again before each call.
+    fn enforce_access(&mut self) {
+        for task_id in self.approving_tasks() {
+            let Some(tab) = self.tasks.get(&task_id).map(|t| t.tab) else {
+                continue;
+            };
+            let ceiling = self.ceiling_of_tab(tab);
+            let Some(task) = self.tasks.get_mut(&task_id) else {
+                continue;
+            };
+            let Some(batch) = task.batch.as_mut() else {
+                continue;
+            };
+            let mut ids = Vec::new();
+            let mut whys = Vec::new();
+            for c in batch.calls.iter_mut() {
+                if c.offered
+                    && c.decision.is_none()
+                    && !ceiling.allows(
+                        &c.call.tool,
+                        &serde_json::Value::Object(c.call.args.clone()),
+                    )
+                {
+                    let why = ceiling.refusal(&c.call.tool);
+                    c.refused = Some(why.clone());
+                    c.decision = Some((false, Remember::Once));
+                    ids.push(c.card_id.clone());
+                    whys.push(why);
+                }
+            }
+            if ids.is_empty() {
+                continue;
+            }
+            for (id, why) in ids.iter().zip(&whys) {
+                if let Some(card) = task.card_mut(id) {
+                    card.status = CardStatus::Blocked;
+                    card.detail = mapping::text_detail(DetailKind::Error, why);
+                }
+            }
+            self.after_decisions(&task_id, &ids);
+        }
+    }
+
+    /// Sends the instruction block to the tabs showing `chat`, with the line
+    /// about plan mode where it is on.
+    fn send_instructions_to_chat(&mut self, chat: &str) {
+        if chat.is_empty() {
+            return;
+        }
+        let tabs: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.present && !t.closed && t.chat == chat)
+            .map(|(id, _)| *id)
+            .collect();
+        for tab in tabs {
+            let text = self.instructions_for_tab(tab);
+            let notes = self.notes_section();
+            let _ = self.send(EngineMessage::Instructions { tab, text, notes });
+        }
+    }
+
+    /// The instruction block for a tab: the engine's, with one more line
+    /// while plan mode is on in the tab's chat.
+    fn instructions_for_tab(&self, tab: TabId) -> String {
+        let text = self.chat_instructions(tab);
+        if self.ceiling_of_tab(tab).plan {
+            galamay_protocol::text::with_plan_mode_line(&text)
+        } else {
+            text
+        }
+    }
+
     /// How many calls waiting for approval now `mode` would let run without
     /// asking: what a raise to it would decide. Changes nothing; the answer
     /// can be out of date a moment later, and nothing relies on it.
@@ -2092,7 +2691,12 @@ impl Core {
         self.approving_tasks()
             .iter()
             .filter_map(|id| self.tasks.get(id)?.batch.as_ref())
-            .map(|b| b.calls.iter().filter(|c| mode_decides(mode, c)).count())
+            .map(|b| {
+                b.calls
+                    .iter()
+                    .filter(|c| mode_decides(mode, c, &self.rules).is_some())
+                    .count()
+            })
             .sum()
     }
 
@@ -2100,6 +2704,7 @@ impl Core {
     /// allows is decided as allowed, once, as if the user had allowed it.
     fn allow_waiting_by_mode(&mut self) {
         let mode = self.mode;
+        let rules = self.rules.clone();
         for task_id in self.approving_tasks() {
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
@@ -2108,9 +2713,13 @@ impl Core {
                 continue;
             };
             let mut ids = Vec::new();
-            for c in batch.calls.iter_mut().filter(|c| mode_decides(mode, c)) {
+            for c in batch.calls.iter_mut() {
+                let Some(rule) = mode_decides(mode, c, &rules) else {
+                    continue;
+                };
                 c.decision = Some((true, Remember::Once));
                 c.by_mode = Some(mode);
+                c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
                 ids.push(c.card_id.clone());
             }
             if ids.is_empty() {
@@ -2138,6 +2747,12 @@ impl Core {
     }
 
     fn start_run(&mut self, task_id: &str) {
+        let (ceiling, body_chars) = match self.tasks.get(task_id) {
+            Some(t) => (self.ceiling_of_tab(t.tab), self.body_chars_of_tab(t.tab)),
+            None => return,
+        };
+        let chats = self.chats.view();
+        let clock_now = self.now();
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -2147,13 +2762,30 @@ impl Core {
         task.phase = Phase::Running;
         let no = batch.no;
         let stop = batch.stop.clone();
+        // Section 7, "Access level per chat": the limit is looked at again
+        // as the batch starts, as the user may have lowered it since the
+        // calls were planned or approved.
+        let refusals: Vec<Option<String>> = batch
+            .calls
+            .iter()
+            .map(|c| {
+                c.refused.clone().or_else(|| {
+                    (!ceiling.allows(
+                        &c.call.tool,
+                        &serde_json::Value::Object(c.call.args.clone()),
+                    ))
+                    .then(|| ceiling.refusal(&c.call.tool))
+                })
+            })
+            .collect();
         let items: Vec<(Request, Option<String>)> = batch
             .calls
             .iter()
-            .map(|c| (request_of(&c.call), c.refused.clone()))
+            .zip(refusals)
+            .map(|(c, why)| (request_of(&c.call), why))
             .collect();
         let plans: Vec<Option<&Planned>> = batch.calls.iter().map(|c| c.plan.as_ref()).collect();
-        let refused: Vec<bool> = batch.calls.iter().map(|c| c.refused.is_some()).collect();
+        let refused: Vec<bool> = items.iter().map(|(_, why)| why.is_some()).collect();
         let groups = run_groups(&plans, &refused);
         let approvals: Vec<Approval> = batch
             .calls
@@ -2168,15 +2800,28 @@ impl Core {
                         Remember::Task => NodeRemember::Task,
                     },
                     mode: c.by_mode.map(|m| m.as_str().to_owned()),
+                    rule: c.by_mode.and(c.by_rule.clone()),
                 })
             })
             .collect();
         let ctx = ProcCtx {
+            workstyle: self.shared.workstyle.clone(),
+            mask_secrets: self.safety.mask_secrets,
             todos: self.todos.clone(),
+            watches: self.watches.clone(),
+            now: clock_now,
             procs: self.procs.clone(),
             mcp: self.mcp.clone(),
+            web: self.shared.web.get().cloned(),
             attach: self.attach.clone(),
+            extras: self.extras.clone(),
             ai_attachments: self.attach_settings.ai_attachments,
+            can_attach: self.tabs.get(&task.tab).is_none_or(|t| t.can_attach),
+            site_name: self
+                .tabs
+                .get(&task.tab)
+                .and_then(|t| t.site_name.clone().or_else(|| t.site.clone()))
+                .unwrap_or_else(|| "The chat site".to_owned()),
             chat: self
                 .tabs
                 .get(&task.tab)
@@ -2188,15 +2833,20 @@ impl Core {
             call_stops: batch.calls.iter().map(|c| c.call_stop.clone()).collect(),
             batch: no,
             tx: self.job_tx.clone(),
+            chats,
         };
         let node = self.node.clone();
         let gate = self.gate.clone();
         let tx = self.job_tx.clone();
         let task_name = task_id.to_owned();
         self.jobs.spawn_blocking(move || {
-            run_batch(
-                &node, &gate, &ctx, &task_name, no, &items, &groups, &approvals, &stop, &tx,
-            );
+            // Section 5, "Result size per site": every result of this batch
+            // is made to fit the size of the chat's site.
+            galamay_node::with_result_limit(body_chars, || {
+                run_batch(
+                    &node, &gate, &ctx, &task_name, no, &items, &groups, &approvals, &stop, &tx,
+                );
+            });
             let _ = tx.send(JobMsg::BatchDone {
                 task: task_name,
                 batch: no,
@@ -2288,7 +2938,7 @@ impl Core {
         }
         c.outcome = Some(outcome.clone());
         // A command's card says how it ended, then its last output.
-        let ending = (outcome.tool == "proc.run")
+        let ending = (outcome.tool == "proc.run" || outcome.tool == "proc.restart")
             .then(|| self.procs.card_text(&id))
             .flatten();
         if let Some(card) = task.card_mut(&id) {
@@ -2312,6 +2962,10 @@ impl Core {
         if !task.batch.as_ref().is_some_and(|b| b.no == no) {
             return;
         }
+        self.extras.forget_task(task_id);
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return;
+        };
         if task.ended() {
             self.mark_not_run(
                 task_id,
@@ -2344,26 +2998,41 @@ impl Core {
         }
         let spoke = batch.user_spoke_running;
         let preamble = self.results_preamble(task_id);
-        let mut text = mapping::results_text(
-            &outcomes,
+        let body_chars = self.body_chars_of_task(task_id);
+        // Long results may go as files (the user's setting); `shown` is
+        // what the AI is told, `outcomes` the results in full.
+        let (shown, converted) = self.long_results_to_files(task_id, &cards, &outcomes);
+        let mut text = mapping::results_text_sized(
+            &shown,
             self.shared.ai_home.as_deref(),
             (&preamble.0, &preamble.1),
             self.safety.mask_secrets,
+            body_chars,
         );
+        let mut inline = (!converted.is_empty()).then(|| {
+            mapping::results_text_sized(
+                &outcomes,
+                self.shared.ai_home.as_deref(),
+                (&preamble.0, &preamble.1),
+                self.safety.mask_secrets,
+                body_chars,
+            )
+        });
         if spoke {
             text = format!("{BEFORE_USER_LINE}\n\n{text}");
+            inline = inline.map(|t| format!("{BEFORE_USER_LINE}\n\n{t}"));
         }
         // What each result looked like as typed, for the control server.
         let home = self.shared.ai_home.as_deref();
         let typed: Vec<(String, String)> = batch
             .calls
             .iter()
-            .zip(&outcomes)
+            .zip(&shown)
             .map(|(c, o)| {
                 let shown = mapping::shown_body(o, home, self.safety.mask_secrets);
                 (
                     c.card_id.clone(),
-                    galamay_protocol::text::result_body(&shown, None),
+                    galamay_protocol::text::result_body_within(&shown, None, body_chars),
                 )
             })
             .collect();
@@ -2376,6 +3045,14 @@ impl Core {
         }
         let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
         let attachments = self.attach.for_calls(task_id, &ids);
+        let inline = inline.map(|t| {
+            let files = attachments
+                .iter()
+                .filter(|a| !converted.contains(&a.name))
+                .cloned()
+                .collect();
+            (t, files)
+        });
         // Calls the AI sent while these ran go next; both results are
         // typed together once they end.
         if let Some(t) = self.tasks.get_mut(task_id) {
@@ -2386,7 +3063,93 @@ impl Core {
                 return;
             }
         }
-        self.queue_send_with(task_id, text, attachments);
+        self.queue_send_full(task_id, text, attachments, inline);
+    }
+
+    /// The user's notes of the granted folders for the start of a new chat,
+    /// as the block the extension puts once with the first instructions
+    /// (section 6, "Folder notes"): `None` when the user turned it off or no
+    /// folder has notes. Secrets are masked as in any result.
+    fn notes_section(&self) -> Option<String> {
+        if !self.safety.notes_in_new_chats {
+            return None;
+        }
+        let mut notes = self.node.folder_notes();
+        if self.safety.mask_secrets {
+            for (_, text) in &mut notes {
+                if let Some(m) =
+                    crate::mask::mask_for_chat(text, true, galamay_protocol::text::MAX_BODY_CHARS)
+                {
+                    *text = m;
+                }
+            }
+        }
+        crate::notes::notes_block(&notes)
+    }
+
+    /// With "long results as a file" on, a result whose text is longer than
+    /// [`LONG_RESULT_CHARS`] is attached as a text file and its place in the
+    /// message holds a short summary instead (what it is, its size, the
+    /// first lines). Returns the results as the AI will be told them and the
+    /// names of the files made. Nothing changes when the setting is off, the
+    /// site has no way to attach, the file is too big or the message is
+    /// full: the result stays in the message.
+    fn long_results_to_files(
+        &self,
+        task_id: &str,
+        cards: &[String],
+        outcomes: &[Outcome],
+    ) -> (Vec<Outcome>, Vec<String>) {
+        let mut out = outcomes.to_vec();
+        let mut names = Vec::new();
+        let can = self
+            .tasks
+            .get(task_id)
+            .and_then(|t| self.tabs.get(&t.tab))
+            .is_none_or(|t| t.can_attach);
+        if !self.attach_settings.long_results_as_file || !can {
+            return (out, names);
+        }
+        let home = self.shared.ai_home.as_deref();
+        let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
+        for (i, o) in outcomes.iter().enumerate() {
+            if matches!(o.status, Status::Blocked) {
+                continue;
+            }
+            let full = mapping::shown_body(o, home, self.safety.mask_secrets);
+            let chars = full.chars().count();
+            if chars <= LONG_RESULT_CHARS
+                || self.attach.count_for(task_id, &ids) >= galamay_protocol::wire::MAX_ATTACHMENTS
+            {
+                continue;
+            }
+            let stem = format!("{}-result", o.tool.replace('.', "-"));
+            let bytes = full.len() as u64;
+            let Ok(a) = self.attach.add(
+                task_id,
+                cards.get(i).map_or("", String::as_str),
+                crate::attach::NewFile {
+                    stem,
+                    mime: "text/plain".into(),
+                    ext: Some("txt".into()),
+                    bytes: full.clone().into_bytes(),
+                },
+            ) else {
+                continue;
+            };
+            let first: String = full.lines().take(6).collect::<Vec<_>>().join("\n");
+            let first: String = first.chars().take(600).collect();
+            if let Some(slot) = out.get_mut(i) {
+                slot.body = format!(
+                    "The result of {} is long ({chars} characters, {}). All of it is attached to this message as {}; read it there. The first lines:\n{first}",
+                    o.tool,
+                    crate::attach::size_words(bytes),
+                    a.name
+                );
+            }
+            names.push(a.name);
+        }
+        (out, names)
     }
 
     fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String) {
@@ -2454,6 +3217,8 @@ impl Core {
             // A new conversation in this tab (section 3, `chat_ready`): the
             // open task ends, and with it any approval it waits for.
             let left = std::mem::replace(&mut tab.chat, chat);
+            tab.mode = None;
+            tab.hidden = false;
             tab.last_assistant = None;
             tab.last_assistant_at = None;
             if let Some(task_id) = tab.open_task.clone() {
@@ -2465,8 +3230,13 @@ impl Core {
         // after `welcome` (`sync_session`); nothing is sent again here.
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
         if state == AdapterState::Ready {
-            let text = self.instructions.clone();
-            let _ = self.send(EngineMessage::Instructions { tab: tab_id, text });
+            let text = self.instructions_for_tab(tab_id);
+            let notes = self.notes_section();
+            let _ = self.send(EngineMessage::Instructions {
+                tab: tab_id,
+                text,
+                notes,
+            });
         }
         if let Some(chat) = self.tabs.get(&tab_id).map(|t| t.chat.clone()) {
             self.send_processes(&chat, true);
@@ -2475,6 +3245,24 @@ impl Core {
             self.flush_send(task_id);
         }
         self.evict_tabs();
+        self.shared.emit(EngineEvent::ChatsChanged {});
+    }
+
+    /// The instruction block for the chat the tab shows: the block every
+    /// chat gets, with the user's instruction files and the list of skills
+    /// in a block of their own before its last line.
+    fn chat_instructions(&self, tab: TabId) -> String {
+        let chat = self
+            .tabs
+            .get(&tab)
+            .map(|t| t.chat.clone())
+            .unwrap_or_default();
+        self.shared.workstyle.text_for_chat(
+            &self.instructions,
+            &chat,
+            &self.label_of(tab),
+            self.safety.mask_secrets,
+        )
     }
 
     /// Which chat the tab shows, as people read it.
@@ -2505,6 +3293,7 @@ impl Core {
         tab.site = site;
         tab.site_name = site_name;
         tab.title = title.filter(|t| !t.trim().is_empty());
+        self.shared.emit(EngineEvent::ChatsChanged {});
         let label = self.label_of(tab_id);
         let Some(task_id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone()) else {
             return;
@@ -2648,7 +3437,8 @@ impl Core {
             if task.phase == Phase::Approving {
                 let calls = Self::undecided_previews(task);
                 if !calls.is_empty() {
-                    out.extend(frames::approval_messages(tab, &id, &calls));
+                    let access = Some(self.ceiling_of_tab(tab).access);
+                    out.extend(frames::approval_messages_for(tab, &id, &calls, access));
                 }
             }
         }
@@ -2702,6 +3492,7 @@ impl Core {
         };
         tab.closed = true;
         tab.present = false;
+        tab.hidden = false;
         tab.lost_since = None;
         if let Some(task_id) = tab.open_task.clone() {
             self.end_task(
@@ -2710,6 +3501,7 @@ impl Core {
                 Some("The chat tab was closed.".into()),
             );
         }
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     /// Stops one running call of a connected server: it is cancelled, the
@@ -2798,7 +3590,11 @@ impl Core {
 
     /// What Galamay is doing for `t` now, in plain words.
     fn activity_of(&self, t: &Task) -> Activity {
-        let a = |kind, text: String| Activity { kind, text };
+        let a = |kind, text: String| Activity {
+            kind,
+            text,
+            why: None,
+        };
         if t.ended() {
             return a(
                 ActivityKind::Ended,
@@ -2819,7 +3615,7 @@ impl Core {
         } else {
             ""
         };
-        match t.phase {
+        let activity = match t.phase {
             Phase::Planning => a(ActivityKind::Planning, "Checking the AI's calls.".into()),
             Phase::Approving => {
                 a(ActivityKind::WaitingApproval, "Waiting for your approval.".into())
@@ -2862,7 +3658,8 @@ impl Core {
                 ),
             },
             Phase::Idle => a(ActivityKind::WaitingForAi, "Waiting for the AI's reply.".into()),
-        }
+        };
+        activity.with_tab_hidden(self.tabs.get(&t.tab).is_some_and(|tab| tab.hidden))
     }
 
     /// Tells both surfaces when what Galamay does for a task changed.
@@ -3041,9 +3838,14 @@ impl Core {
             "The extension disconnected before it answered the probe.",
         );
         self.expire_says(true);
+        self.expire_mode_asks(true);
+        // Nothing of a chat page is known any more; the sites the extension
+        // listed were for that session.
+        self.shared.set_sites(Vec::new());
         let now = self.now();
         for tab in self.tabs.values_mut() {
             tab.present = false;
+            tab.hidden = false;
             if tab.open_task.is_some() && tab.lost_since.is_none() {
                 tab.lost_since = Some(now);
             }
@@ -3060,6 +3862,7 @@ impl Core {
             connected: false,
             ext_version: None,
         });
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     fn handle(&mut self, msg: CoreMsg) {
@@ -3122,8 +3925,12 @@ impl Core {
                 provider,
                 provider_name,
                 title,
+                can_attach,
             } => {
                 self.on_chat_ready(tab, chat, state);
+                if let Some(t) = self.tabs.get_mut(&tab) {
+                    t.can_attach = can_attach.unwrap_or(true);
+                }
                 self.set_chat_label(tab, Some(provider), provider_name, title);
             }
             ExtensionMessage::ChatTitle { tab, chat, title } => {
@@ -3136,6 +3943,19 @@ impl Core {
                     self.set_chat_label(tab, site, name, Some(title));
                 }
             }
+            ExtensionMessage::ChatPage {
+                tab,
+                chat,
+                hidden,
+                mode,
+            } => self.on_chat_page(tab, &chat, hidden, mode),
+            ExtensionMessage::Sites { sites } => self.on_sites(sites),
+            ExtensionMessage::PageModeResult {
+                re: target,
+                ok,
+                mode,
+                error,
+            } => self.on_page_mode_result(&target, ok, mode, error),
             ExtensionMessage::ChatClosed { tab } => self.on_chat_closed(&re, tab),
             ExtensionMessage::UserMessage { tab, text } => self.on_user_message(&re, tab, text),
             ExtensionMessage::AssistantDone {
@@ -3167,6 +3987,19 @@ impl Core {
                 allow,
                 remember,
             } => {
+                if allow {
+                    if let Some(call_id) = self.app_only_call(&task, &calls) {
+                        self.reply_error(
+                            &re,
+                            ErrorCode::NotWaiting,
+                            format!(
+                                "Call `{}` shows what only the Galamay app may see, so it can be allowed only in the Galamay app. Nothing was decided.",
+                                quoted(&call_id, 40)
+                            ),
+                        );
+                        return;
+                    }
+                }
                 if let Err(u) = self.decide(&task, &calls, allow, remember) {
                     self.reply_error(&re, u.code, u.error.to_string());
                 }
@@ -3252,11 +4085,13 @@ impl Core {
                 checks,
                 busy,
                 composer_chars,
+                trace,
             } => self.on_probe_result(
                 target.as_str(),
                 tab,
                 provider,
                 (ok, checks, busy, composer_chars),
+                trace,
             ),
             // Answered by the connection itself.
             ExtensionMessage::ClientInfo { .. }
@@ -3273,16 +4108,25 @@ impl Core {
     fn start_probe(
         &mut self,
         tab: TabId,
-        reply: oneshot::Sender<Result<crate::probe::ProbeReport, EngineError>>,
+        trace: bool,
+        reply: oneshot::Sender<Result<crate::probe::ProbeAnswer, EngineError>>,
     ) {
         if !self.tabs.get(&tab).is_some_and(|t| !t.closed) {
             let _ = reply.send(Err(EngineError::UnknownTab(tab)));
             return;
         }
         let sent = self.now();
-        match self.send(EngineMessage::Probe { tab }) {
+        match self.send(EngineMessage::Probe { tab, trace }) {
             Some(id) => {
-                self.probes.insert(id, PendingProbe { tab, sent, reply });
+                self.probes.insert(
+                    id,
+                    PendingProbe {
+                        tab,
+                        sent,
+                        trace,
+                        reply,
+                    },
+                );
             }
             None => {
                 let _ = reply.send(Err(EngineError::NoAnswer(
@@ -3303,6 +4147,7 @@ impl Core {
             bool,
             u32,
         ),
+        trace: Vec<galamay_protocol::wire::ProbeTraceEntry>,
     ) {
         // An answer to nothing asked (or asked too long ago) is dropped.
         let Some(p) = self.probes.get(target).filter(|p| p.tab == tab) else {
@@ -3338,7 +4183,12 @@ impl Core {
         self.shared.emit(EngineEvent::ProbeReport {
             report: report.clone(),
         });
-        let _ = p.reply.send(Ok(report));
+        // The trace goes to the caller that asked, and nowhere else. A trace
+        // nobody asked for is dropped.
+        let trace = if p.trace { trace } else { Vec::new() };
+        let _ = p
+            .reply
+            .send(Ok(crate::probe::ProbeAnswer { report, trace }));
     }
 
     /// Ends every probe that has waited too long, or all of them.
@@ -3391,51 +4241,36 @@ impl Core {
         }
     }
 
-    /// Types a message into a chat as the user's own, for the control
-    /// server. Nothing is sent when the chat is busy, not ready or typing
-    /// results.
-    fn start_say(
-        &mut self,
-        tab: TabId,
-        text: String,
-        reply: oneshot::Sender<Result<(), EngineError>>,
-    ) {
-        let refuse = |reply: oneshot::Sender<Result<(), EngineError>>, why: String| {
-            let _ = reply.send(Err(EngineError::Refused(why)));
-        };
+    /// Why a control client may not act on the chat of `tab` now: no
+    /// session, an unknown tab, a chat that is busy or not ready, or a task
+    /// that a message or a press would disturb. `nothing` finishes the
+    /// sentence ("nothing was sent"). A message into a chat where a task
+    /// works would reach the task as the user speaking: it would cancel
+    /// calls waiting for approval, end a command's wait or let a paused task
+    /// go on. A control client does none of that: it acts only while no task
+    /// is open, or the open one waits for the AI's next reply.
+    fn control_blocked(&self, tab: TabId, nothing: &str, what: &str) -> Option<EngineError> {
+        let refused = |why: String| Some(EngineError::Refused(why));
         if self.session.is_none() {
-            return refuse(
-                reply,
-                "The extension is not connected, so nothing was sent.".into(),
-            );
+            return refused(format!("The extension is not connected, so {nothing}."));
         }
         let Some(t) = self.tabs.get(&tab).filter(|t| t.present && !t.closed) else {
-            let _ = reply.send(Err(EngineError::UnknownTab(tab)));
-            return;
+            return Some(EngineError::UnknownTab(tab));
         };
         match t.state {
             AdapterState::Ready => {}
             AdapterState::Busy => {
-                return refuse(
-                    reply,
-                    "The chat is busy (chat_busy): the AI is still writing in this chat, so nothing was sent. Try again when it has finished.".into(),
-                );
+                return refused(format!(
+                    "The chat is busy (chat_busy): the AI is still writing in this chat, so {nothing}. Try again when it has finished."
+                ));
             }
             other => {
-                return refuse(
-                    reply,
-                    format!(
-                        "The chat is not ready ({}), so nothing was sent.",
-                        crate::control::snake(&other)
-                    ),
-                );
+                return refused(format!(
+                    "The chat is not ready ({}), so {nothing}.",
+                    crate::control::snake(&other)
+                ));
             }
         }
-        // A message into a chat where a task works would reach the task as
-        // the user speaking: it would cancel calls waiting for approval,
-        // end a command's wait or let a paused task go on. A control client
-        // does none of that: it sends only while no task is open, or the
-        // open one waits for the AI's next reply.
         let busy_task = t
             .open_task
             .as_ref()
@@ -3444,14 +4279,38 @@ impl Core {
         if let Some(task) = busy_task {
             let why = match (task.state, task.phase) {
                 (TaskState::Paused, _) => {
-                    "A task in this chat is paused; a message would let it go on, which only the user does.".to_owned()
+                    format!(
+                        "A task in this chat is paused; a {what} would disturb it, and only the user lets it go on."
+                    )
                 }
                 (_, Phase::Approving) => {
-                    "Calls in this chat wait for the user's approval; a message would cancel them.".to_owned()
+                    format!(
+                        "Calls in this chat wait for the user's approval; a {what} would disturb them."
+                    )
                 }
-                _ => "A task is working in this chat; a message would interrupt it.".to_owned(),
+                _ => format!("A task is working in this chat; a {what} would interrupt it."),
             };
-            return refuse(reply, format!("{why} Nothing was sent."));
+            let mut nothing = nothing.to_owned();
+            if let Some(first) = nothing.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            return refused(format!("{why} {nothing}."));
+        }
+        None
+    }
+
+    /// Types a message into a chat as the user's own, for the control
+    /// server. Nothing is sent when the chat is busy, not ready or typing
+    /// results.
+    fn start_say(
+        &mut self,
+        tab: TabId,
+        text: String,
+        reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
+    ) {
+        if let Some(e) = self.control_blocked(tab, "nothing was sent", "message") {
+            let _ = reply.send(Err(e));
+            return;
         }
         let chars = text.chars().count();
         let sent = self.now();
@@ -3465,12 +4324,158 @@ impl Core {
                 );
                 self.says.insert(id, PendingSay { tab, sent, reply });
             }
-            None => refuse(
-                reply,
-                "Galamay could not queue the message for the extension, so nothing was sent."
-                    .into(),
-            ),
+            None => {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not queue the message for the extension, so nothing was sent."
+                        .into(),
+                )));
+            }
         }
+    }
+
+    /// Asks a chat's page to press the site's mode switch, for the control
+    /// server. Only a chat that is free for a control client (see
+    /// `control_blocked`); the page checks the rest.
+    fn start_page_mode(
+        &mut self,
+        tab: TabId,
+        mode: SiteMode,
+        any_chat: bool,
+        reply: oneshot::Sender<Result<SiteMode, EngineError>>,
+    ) {
+        if let Some(e) = self.control_blocked(tab, "the mode was not changed", "mode switch") {
+            let _ = reply.send(Err(e));
+            return;
+        }
+        let sent = self.now();
+        match self.send(EngineMessage::SetPageMode {
+            tab,
+            mode,
+            any_chat,
+        }) {
+            Some(id) => {
+                self.shared.note(
+                    "control",
+                    None,
+                    Some(tab),
+                    &format!(
+                        "a control client asked the chat of tab {tab} to switch to {}",
+                        mode.as_str()
+                    ),
+                );
+                self.mode_asks.insert(
+                    id,
+                    PendingMode {
+                        tab,
+                        mode,
+                        sent,
+                        reply,
+                    },
+                );
+            }
+            None => {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not queue the request for the extension, so the mode was not changed."
+                        .into(),
+                )));
+            }
+        }
+    }
+
+    fn on_page_mode_result(
+        &mut self,
+        target: &MessageId,
+        ok: bool,
+        mode: Option<SiteMode>,
+        error: Option<String>,
+    ) {
+        let Some(ask) = self.mode_asks.remove(target.as_str()) else {
+            return;
+        };
+        let tab = ask.tab;
+        // What the page reported is what the app shows from now on.
+        if let Some(m) = mode {
+            if let Some(t) = self.tabs.get_mut(&tab) {
+                if t.mode != Some(m) {
+                    t.mode = Some(m);
+                    self.shared.emit(EngineEvent::ChatsChanged {});
+                }
+            }
+        }
+        if ok && mode.is_none_or(|m| m == ask.mode) {
+            self.shared.note(
+                "control",
+                None,
+                Some(tab),
+                &format!("the chat of tab {tab} is in {} mode", ask.mode.as_str()),
+            );
+            let _ = ask.reply.send(Ok(ask.mode));
+            return;
+        }
+        let why = error.unwrap_or_else(|| {
+            format!(
+                "The page did not show {} mode after the switch was pressed.",
+                ask.mode.as_str()
+            )
+        });
+        self.shared.note(
+            "control",
+            None,
+            Some(tab),
+            &format!(
+                "the chat of tab {tab} did not switch to {}: {}",
+                ask.mode.as_str(),
+                quoted(&why, 120)
+            ),
+        );
+        let _ = ask.reply.send(Err(EngineError::Refused(format!(
+            "The mode was not changed: {why}"
+        ))));
+    }
+
+    /// Ends every mode request that waited too long, or all of them.
+    fn expire_mode_asks(&mut self, all: bool) {
+        let now = self.now();
+        let due: Vec<String> = self
+            .mode_asks
+            .iter()
+            .filter(|(_, m)| all || now.saturating_sub(m.sent) >= DELIVERY_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            if let Some(m) = self.mode_asks.remove(&id) {
+                let _ = m.reply.send(Err(EngineError::NoAnswer(
+                    "The extension did not answer, so it is not known whether the mode changed. Look at the chat page."
+                        .into(),
+                )));
+            }
+        }
+    }
+
+    fn on_chat_page(&mut self, tab_id: TabId, chat: &str, hidden: bool, mode: Option<SiteMode>) {
+        let Some(tab) = self
+            .tabs
+            .get_mut(&tab_id)
+            .filter(|t| t.chat == chat && !t.closed)
+        else {
+            return;
+        };
+        if tab.hidden == hidden && tab.mode == mode {
+            return;
+        }
+        tab.hidden = hidden;
+        tab.mode = mode;
+        self.shared.emit(EngineEvent::ChatsChanged {});
+    }
+
+    fn on_sites(&mut self, sites: Vec<galamay_protocol::wire::SiteEntry>) {
+        let mut seen = std::collections::HashSet::new();
+        let sites: Vec<_> = sites
+            .into_iter()
+            .filter(|s| seen.insert(s.id.clone()))
+            .collect();
+        self.shared.set_sites(sites);
+        self.shared.emit(EngineEvent::ChatsChanged {});
     }
 
     fn say_answered(&mut self, say: PendingSay, ok: bool, error: Option<String>) {
@@ -3482,10 +4487,25 @@ impl Core {
                 Some(tab),
                 &format!("the message a control client sent to tab {tab} was typed and sent"),
             );
-            let _ = say.reply.send(Ok(()));
+            let _ = say.reply.send(Ok(SayOutcome::Sent));
             return;
         }
         let error = error.unwrap_or_else(|| "no reason given".to_owned());
+        if error == TAKEN_TAB_HIDDEN {
+            // The page took the message and cannot show it while its tab is
+            // in the background. It is in the chat, and goes out once: the
+            // page does not type it again, and neither does anyone else.
+            self.shared.note(
+                "control",
+                None,
+                Some(tab),
+                &format!(
+                    "the message a control client sent to tab {tab} is in the chat; the tab is in the background, so the page shows it later"
+                ),
+            );
+            let _ = say.reply.send(Ok(SayOutcome::TabHidden));
+            return;
+        }
         self.shared.note(
             "control",
             None,
@@ -3540,7 +4560,56 @@ impl Core {
             Api::SetSafetySettings { settings } => {
                 self.safety = settings;
             }
-            Api::ProbeChat { tab, reply } => self.start_probe(tab, reply),
+            Api::SetSiteSettings { settings } => {
+                self.sites = settings;
+            }
+            Api::AccessChanged { chat } => {
+                self.enforce_access();
+                if let Some(chat) = chat {
+                    self.send_instructions_to_chat(&chat);
+                }
+            }
+            Api::OpenChats { reply } => {
+                let mut v: Vec<(TabId, ChatLabel)> = self
+                    .tabs
+                    .iter()
+                    .filter(|(id, t)| !t.closed && !t.chat.is_empty() && self.tabs.contains_key(id))
+                    .map(|(id, _)| (*id, self.label_of(*id)))
+                    .collect();
+                v.sort_by_key(|(id, _)| *id);
+                let _ = reply.send(v.into_iter().map(|(_, l)| l).collect());
+            }
+            Api::AllowAlways {
+                task,
+                call,
+                any_args,
+                reply,
+            } => {
+                let r = self.allow_always(&task, &call, any_args);
+                let _ = reply.send(r);
+            }
+            Api::RulesChanged => self.take_back_by_mode(),
+            Api::ExtraToolsChanged { settings } => {
+                if !settings.clipboard && !settings.screen {
+                    self.extras.forget_all();
+                }
+            }
+            Api::ListWindows { reply } => {
+                let r = self.extras.windows().map_err(|e| {
+                    EngineError::Refused(format!("Galamay could not list the windows: {e}."))
+                });
+                let _ = reply.send(r);
+            }
+            Api::ChooseWindow {
+                task,
+                call_id,
+                window,
+                reply,
+            } => {
+                let r = self.choose_window(&task, &call_id, window);
+                let _ = reply.send(r);
+            }
+            Api::ProbeChat { tab, trace, reply } => self.start_probe(tab, trace, reply),
             Api::SetAttachmentSettings { settings } => {
                 self.attach_settings = settings;
                 if self.session.is_some() {
@@ -3563,8 +4632,9 @@ impl Core {
                     .map(|(id, _)| *id)
                     .collect();
                 for tab in tabs {
-                    let text = self.instructions.clone();
-                    let _ = self.send(EngineMessage::Instructions { tab, text });
+                    let text = self.instructions_for_tab(tab);
+                    let notes = self.notes_section();
+                    let _ = self.send(EngineMessage::Instructions { tab, text, notes });
                 }
             }
             Api::TaskCards { task, reply } => {
@@ -3596,6 +4666,8 @@ impl Core {
                         title: t.title.clone(),
                         state: t.state,
                         present: t.present,
+                        hidden: t.hidden,
+                        mode: t.mode,
                         task: t.open_task.clone(),
                         last_user: t.last_user_message.clone().zip(t.last_user_at).map(
                             |(text, at)| (text.chars().take(MAX_CHAT_READ_CHARS).collect(), at),
@@ -3607,6 +4679,12 @@ impl Core {
                 let _ = reply.send(v);
             }
             Api::Say { tab, text, reply } => self.start_say(tab, text, reply),
+            Api::SetPageMode {
+                tab,
+                mode,
+                any_chat,
+                reply,
+            } => self.start_page_mode(tab, mode, any_chat, reply),
             Api::LiveTasks { reply } => {
                 let mut v: Vec<LiveTask> = self
                     .tasks
@@ -3621,6 +4699,8 @@ impl Core {
                         steps: t.steps,
                         chat: t.chat.clone(),
                         activity: self.activity_of(t),
+                        access: self.ceiling_of_tab(t.tab).access,
+                        plan: self.ceiling_of_tab(t.tab).plan,
                     })
                     .collect();
                 v.sort_by(|a, b| a.task.cmp(&b.task));
@@ -3635,7 +4715,10 @@ impl Core {
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),
+                        offers: Self::undecided_offers(t),
                         chat: t.chat.clone(),
+                        access: self.ceiling_of_tab(t.tab).access,
+                        plan: self.ceiling_of_tab(t.tab).plan,
                     })
                     .collect();
                 v.sort_by(|a, b| a.task.cmp(&b.task));
@@ -3644,14 +4727,22 @@ impl Core {
             Api::TodoLists { reply } => {
                 let _ = reply.send(self.todos.lists());
             }
+            Api::WatchList { reply } => {
+                let _ = reply.send(self.watches.list(self.now()));
+            }
+            Api::WatchStop { id, reply } => {
+                let r = self.watches.user_stop(&id).map_err(EngineError::Refused);
+                let _ = reply.send(r);
+            }
             Api::Status { reply } => {
                 let now = self.now();
-                let (paired_origin, pairing_open, pairing) = {
-                    let p = self.shared.pairing();
+                let (paired_origin, pairing_open, pairing, pairing_lock) = {
+                    let mut p = self.shared.pairing();
                     (
                         p.paired_origin().map(str::to_owned),
                         p.is_open(now),
                         p.details(),
+                        p.lock_status(now),
                     )
                 };
                 let _ = reply.send(EngineStatus {
@@ -3661,9 +4752,12 @@ impl Core {
                     paired_origin,
                     pairing,
                     pairing_open,
+                    pairing_lock,
                     open_tasks: self.tasks.values().filter(|t| !t.ended()).count(),
                     path_style: PathStyle::native(),
                     mode: self.mode,
+                    default_access: self.chats.default_level(),
+                    plans_on: self.chats.plans_on(),
                 });
             }
             Api::Mode { reply } => {
@@ -3686,6 +4780,10 @@ impl Core {
 
     fn on_job(&mut self, job: JobMsg) {
         match job {
+            JobMsg::PlanEntered { chat } => {
+                self.send_instructions_to_chat(&chat);
+                self.enforce_access();
+            }
             JobMsg::Planned {
                 task,
                 batch,
@@ -3732,6 +4830,11 @@ impl Core {
             self.last_sweep = std::time::Instant::now();
             let procs = self.procs.clone();
             self.jobs.spawn_blocking(move || procs.sweep_logs());
+        }
+        if self.last_watch_poll.elapsed() >= crate::watch::WATCH_POLL_EVERY {
+            self.last_watch_poll = std::time::Instant::now();
+            let watches = self.watches.clone();
+            self.jobs.spawn_blocking(move || watches.poll(now));
         }
         self.shared.pairing().expire(now);
         self.shared.report_pairing_ends();
@@ -3797,6 +4900,7 @@ impl Core {
             self.send_failed(&id, "no delivery answer within 30 seconds");
         }
         self.expire_says(false);
+        self.expire_mode_asks(false);
     }
 }
 
@@ -3804,14 +4908,46 @@ impl Core {
 /// for approval, not decided and not refused, whose preview's risk and
 /// plan's taint the mode allows. The raise and [`Core::would_run`] both use
 /// it, so the count the app shows is what a raise does.
-fn mode_decides(mode: ApprovalMode, c: &BatchCall) -> bool {
+///
+/// The answer is `None` when it does not, `Some(None)` when the mode allows
+/// it and `Some(Some(rule))` when only a rule of the Auto allow-list does.
+fn mode_decides(
+    mode: ApprovalMode,
+    c: &BatchCall,
+    rules: &crate::rules::CommandRules,
+) -> Option<Option<galamay_node::allow::CommandRule>> {
     if !c.offered || c.decision.is_some() || c.refused.is_some() {
-        return false;
+        return None;
     }
-    match (&c.preview, &c.plan) {
-        (Some(pv), Some(p)) => mode_allows(mode, pv, p),
-        _ => false,
+    let (Some(pv), Some(p)) = (&c.preview, &c.plan) else {
+        return None;
+    };
+    if mode_allows(mode, pv, p) {
+        return Some(None);
     }
+    auto_rule(mode, p, rules).map(Some)
+}
+
+/// The rule of the Auto allow-list that lets this command go ahead without
+/// asking, if there is one: only in Auto mode, only for a command that is
+/// not classed dangerous and whose plan matches a rule (section 6, "Auto
+/// allow-list"). The other modes never look at the rules; Bypass needs
+/// none.
+fn auto_rule(
+    mode: ApprovalMode,
+    plan: &Planned,
+    rules: &crate::rules::CommandRules,
+) -> Option<galamay_node::allow::CommandRule> {
+    if mode != ApprovalMode::Auto
+        || plan.verdict != Verdict::NeedsApproval
+        || plan.kind != Some(galamay_node::Kind::Run)
+        || plan.always_asks
+        || plan.tainted && plan.auto_run.is_some()
+        || is_dangerous_command(plan)
+    {
+        return None;
+    }
+    plan.run.as_ref().and_then(|f| rules.find(f))
 }
 
 /// Whether `mode` lets a call that needs approval go ahead without asking
@@ -3819,9 +4955,23 @@ fn mode_decides(mode: ApprovalMode, c: &BatchCall) -> bool {
 /// taint, where moving a whole folder counts as a delete, and where, in a
 /// tainted task, only Bypass lets a change into an auto-run place go ahead.
 fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> bool {
+    // The clipboard and screen tools ask in every mode, Bypass included
+    // (section 6, "Extra tools").
+    if galamay_protocol::extras::asks_always(&plan.tool) {
+        return false;
+    }
     if (plan.always_asks || plan.tainted && plan.auto_run.is_some()) && mode != ApprovalMode::Bypass
     {
         return false;
+    }
+    // A dangerous command always asks, whatever else would allow it.
+    if is_dangerous_command(plan) && mode != ApprovalMode::Bypass {
+        return false;
+    }
+    // A tool server set to Allow, or a web host the user allowed: Auto mode
+    // lets the call go ahead, and no stricter mode does.
+    if plan.auto_allow && mode == ApprovalMode::Auto {
+        return true;
     }
     let risk = if plan.moves_folder {
         Risk::Delete
@@ -3829,6 +4979,13 @@ fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> boo
         preview.risk
     };
     mode.allows(risk, plan.tainted)
+}
+
+/// Whether the plan is a command classed dangerous.
+fn is_dangerous_command(plan: &Planned) -> bool {
+    plan.command
+        .as_ref()
+        .is_some_and(|c| c.class == Some(galamay_protocol::wire::CommandClass::Dangerous))
 }
 
 fn request_of(call: &Call) -> Request {
@@ -4003,9 +5160,45 @@ fn run_batch(
             }
             continue;
         }
+        // The chat's limit may have been lowered since the batch started
+        // (section 7, "Access level per chat"): a call above it is not run.
+        let live = ctx.chats.ceiling_of(&ctx.chat);
+        let mut late: Vec<usize> = Vec::new();
+        for i in group.clone() {
+            let Some((req, _)) = items.get(i) else {
+                continue;
+            };
+            if live.allows(&req.tool, &req.args) {
+                continue;
+            }
+            late.push(i);
+            let change = !reads_only(&req.tool);
+            if change && failed.is_some() {
+                finish(
+                    i,
+                    skipped_outcome(req, failed.as_deref().unwrap_or_default()),
+                );
+                continue;
+            }
+            if change {
+                failed = Some(req.id.clone());
+            }
+            finish(
+                i,
+                Outcome {
+                    call_id: req.id.clone(),
+                    tool: req.tool.clone(),
+                    status: Status::Blocked,
+                    body: live.refusal(&req.tool),
+                    step: None,
+                    skipped_after: None,
+                },
+            );
+        }
         // After a failed change, only the reads of a group run.
         let runs: Vec<usize> = group
             .clone()
+            .filter(|i| !late.contains(i))
             .filter(|&i| failed.is_none() || items.get(i).is_some_and(|(r, _)| reads_only(&r.tool)))
             .collect();
         let requests: Vec<Request> = runs
@@ -4020,20 +5213,39 @@ fn run_batch(
             });
         }
         let proc_call = match requests.as_slice() {
-            [r] if r.tool.starts_with("proc.") || r.tool.starts_with("todo.") => Some(r),
-            _ => None,
-        };
-        let server_call = match requests.as_slice() {
-            [r] if r
-                .tool
-                .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX) =>
+            [r] if r.tool.starts_with("proc.")
+                || r.tool.starts_with("todo.")
+                || r.tool == "project.instructions"
+                || r.tool.starts_with("skills.")
+                || r.tool.starts_with("plan.")
+                || r.tool.starts_with("fs.watch") =>
             {
                 Some(r)
             }
             _ => None,
         };
+        let server_call = match requests.as_slice() {
+            [r] if r
+                .tool
+                .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)
+                || galamay_node::web::is_web_tool(&r.tool) =>
+            {
+                Some(r)
+            }
+            _ => None,
+        };
+        let extra_call = match requests.as_slice() {
+            [r] if galamay_protocol::extras::runs_in_engine(&r.tool) => Some(r),
+            _ => None,
+        };
+        let from_node = !requests.is_empty()
+            && server_call.is_none()
+            && proc_call.is_none()
+            && extra_call.is_none();
         let outcomes: Vec<Outcome> = if requests.is_empty() {
             Vec::new()
+        } else if let Some(r) = extra_call {
+            vec![run_extra_call(node, gate, ctx, task, runs[0], r, approvals)]
         } else if let Some(r) = server_call {
             vec![run_server_call(
                 node, gate, ctx, task, runs[0], r, approvals, stop,
@@ -4067,10 +5279,14 @@ fn run_batch(
         };
         let mut ran = runs.iter().copied().zip(outcomes).peekable();
         for index in group.clone() {
+            if late.contains(&index) {
+                continue;
+            }
             let Some((req, _)) = items.get(index) else {
                 continue;
             };
             let outcome = match ran.next_if(|(i, _)| *i == index) {
+                Some((_, o)) if from_node => attach_node_files(node, ctx, task, index, o),
                 Some((_, o)) => o,
                 None => match &failed {
                     Some(id) => skipped_outcome(req, id),
@@ -4085,15 +5301,93 @@ fn run_batch(
     }
 }
 
+/// Files a call of the node brought (an image it read, `fs.attach`) go into
+/// the next message when the user lets the AI attach files, the site can
+/// take them and the message has room. The body says what became of each.
+/// A failed `fs.attach` is an error; a failed image attach leaves the read
+/// itself done.
+fn attach_node_files(
+    node: &Node,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    mut o: Outcome,
+) -> Outcome {
+    let files = node.take_files(&o.call_id);
+    if files.is_empty() || o.status != Status::Ok {
+        return o;
+    }
+    let card = ctx.cards.get(index).cloned().unwrap_or_default();
+    let ids: Vec<&str> = ctx.cards.iter().map(String::as_str).collect();
+    let attach_tool = o.tool == "fs.attach";
+    for f in files {
+        let refused = if !ctx.ai_attachments {
+            Some("the user switched off attachments in Galamay".to_owned())
+        } else if !ctx.can_attach {
+            Some(format!(
+                "{} has no way for Galamay to attach files",
+                ctx.site_name
+            ))
+        } else if ctx.attach.count_for(task, &ids) >= AI_FILES_PER_MESSAGE {
+            Some(format!(
+                "at most {AI_FILES_PER_MESSAGE} files go with one message"
+            ))
+        } else {
+            match ctx.attach.add(
+                task,
+                &card,
+                crate::attach::NewFile {
+                    stem: f.stem,
+                    mime: f.mime,
+                    ext: f.ext,
+                    bytes: f.bytes,
+                },
+            ) {
+                Ok(a) => {
+                    o.body
+                        .push_str(&format!("\nIt is attached to this message as {}.", a.name));
+                    None
+                }
+                Err(why) => Some(why),
+            }
+        };
+        if let Some(why) = refused {
+            if attach_tool {
+                o.status = Status::Error;
+                o.body = format!("It was not attached: {why}.");
+            } else {
+                o.body
+                    .push_str(&format!("\nThe image was not attached to the chat: {why}."));
+            }
+        }
+    }
+    o
+}
+
 /// What a batch needs to run the process tools: the table, and where the
 /// calls come from.
 pub(crate) struct ProcCtx {
+    /// The user's instruction files and skills.
+    pub(crate) workstyle: crate::workstyle::WorkStyle,
+    /// Whether values that look like secrets are masked in what is read.
+    pub(crate) mask_secrets: bool,
     pub(crate) todos: crate::todo::Todos,
+    pub(crate) watches: crate::watch::Watches,
+    /// The engine's clock when the batch started.
+    pub(crate) now: Duration,
     pub(crate) procs: Procs,
     pub(crate) mcp: crate::mcp::Mcp,
+    /// The web tools' runner.
+    pub(crate) web: Option<crate::web::Web>,
     pub(crate) attach: crate::attach::AttachStore,
+    /// The extra tools the engine runs.
+    pub(crate) extras: crate::extras::ExtraState,
     /// "Let the AI attach files to the chat".
     pub(crate) ai_attachments: bool,
+    /// Whether the chat's site has a way to attach files.
+    pub(crate) can_attach: bool,
+    /// The site's name for messages.
+    pub(crate) site_name: String,
     pub(crate) chat: String,
     /// The chat as people read it, for processes and the task list.
     pub(crate) label: ChatLabel,
@@ -4106,6 +5400,84 @@ pub(crate) struct ProcCtx {
     pub(crate) batch: u64,
     /// For progress of running calls.
     pub(crate) tx: mpsc::UnboundedSender<JobMsg>,
+    /// What the AI's calls may do with the chat's access level and plan
+    /// mode: read the limit, enter plan mode, send a plan.
+    pub(crate) chats: ChatGuard,
+}
+
+/// What the desktop app shows of a clipboard or screen call beyond text,
+/// fixed before the call is offered; `Err` is why it cannot be offered.
+fn extra_preview(
+    extras: &crate::extras::ExtraState,
+    ai_attachments: bool,
+    card: &str,
+    call: &Call,
+) -> Result<Option<galamay_protocol::wire::ExtraPreview>, String> {
+    if !galamay_protocol::extras::is_extra_tool(&call.tool) {
+        return Ok(None);
+    }
+    if call.tool == "screen.capture" && !ai_attachments {
+        return Err("A picture is attached to the chat, and attachments are switched off in Galamay's settings, so nothing was offered. The user can switch them on.".to_owned());
+    }
+    extras.prepare(card, &call.tool, &call.args)
+}
+
+/// Runs one call of an extra tool the engine runs (`sys.info`, the
+/// clipboard, the screen): through the node (the switch, approval, the check
+/// against its preview, the journal), then the work, which gives back what
+/// the user was shown. A picture is attached to the chat.
+fn run_extra_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+) -> Outcome {
+    let started = {
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        node.execute_extra(task, req, approvals)
+    };
+    let (outcome, start) = match started {
+        Ok(v) => v,
+        Err(e) => return error_outcome(req, format!("Nothing was run: {e}")),
+    };
+    let Some(start) = start else {
+        return outcome;
+    };
+    let card = ctx.cards.get(index).cloned().unwrap_or_default();
+    // Folders a program is never taken from: every granted folder.
+    let skip: Vec<std::path::PathBuf> = node
+        .scopes()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| std::path::PathBuf::from(s.path))
+        .collect();
+    let out = ctx.extras.run(&card, &start.tool, &start.arguments, &skip);
+    let mut body = out.body;
+    let mut ok = out.ok;
+    if let Some(f) = out.file {
+        match ctx.attach.add(task, &card, f) {
+            Ok(a) => body.push_str(&format!(" It is attached to this message as {}.", a.name)),
+            Err(why) => {
+                ok = false;
+                body.push_str(&format!(" It could not be attached: {why}."));
+            }
+        }
+    }
+    let note = if ok { "answered" } else { body.as_str() };
+    let _ = node.external_ended(task, start.step, ok, note);
+    Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status: if ok { Status::Ok } else { Status::Error },
+        body,
+        step: outcome.step,
+        skipped_after: None,
+    }
 }
 
 /// Runs one call of a connected server's tool: through the node (approval,
@@ -4152,9 +5524,28 @@ fn run_server_call(
         call_stop,
         report: &report,
     };
-    let out = ctx
-        .mcp
-        .call(&start.server, &start.tool, start.arguments.clone(), &watch);
+    let out = if galamay_node::web::is_web_tool(&req.tool) {
+        // The call runs from the request itself: the journal and the
+        // approval hold the masked form.
+        match &ctx.web {
+            Some(w) => {
+                let r = w.call(&req.tool, &req.args, &[stop, call_stop]);
+                crate::mcp::CallOutput {
+                    ok: r.ok,
+                    text: r.text,
+                    files: Vec::new(),
+                }
+            }
+            None => crate::mcp::CallOutput {
+                ok: false,
+                text: "Nothing was sent: the web tools are not running.".into(),
+                files: Vec::new(),
+            },
+        }
+    } else {
+        ctx.mcp
+            .call(&start.server, &start.tool, start.arguments.clone(), &watch)
+    };
     let note = if out.ok {
         "answered"
     } else {
@@ -4195,6 +5586,195 @@ fn run_server_call(
     }
 }
 
+/// What the plan of a call of `proc.restart` needs afterwards.
+#[derive(Debug, Clone)]
+enum Restart {
+    /// Not a restart.
+    No,
+    /// Planned as the `proc.run` of this process.
+    Of(String),
+    /// Cannot be restarted, and why.
+    Refused(String),
+}
+
+/// Turns each valid `proc.restart` of a batch into the `proc.run` the node
+/// plans, from what Galamay kept of the process; one that cannot be
+/// restarted stays as it is and is blocked, with the reason.
+fn restart_requests(
+    procs: &Procs,
+    chat: &str,
+    requests: Vec<Request>,
+) -> (Vec<Request>, Vec<Restart>) {
+    let mut marks = Vec::with_capacity(requests.len());
+    let out = requests
+        .into_iter()
+        .map(|r| {
+            if r.tool != "proc.restart" {
+                marks.push(Restart::No);
+                return r;
+            }
+            // A call whose arguments are wrong is left to the node to say so.
+            let Ok(ProcCall::Restart { id }) = galamay_node::parse_proc_call(&r.tool, &r.args)
+            else {
+                marks.push(Restart::No);
+                return r;
+            };
+            match procs.restart_request(&id, Some(chat), &r.id) {
+                Ok(q) => {
+                    marks.push(Restart::Of(id));
+                    q
+                }
+                Err(why) => {
+                    marks.push(Restart::Refused(why));
+                    r
+                }
+            }
+        })
+        .collect();
+    (out, marks)
+}
+
+/// Shows the plan of a restart as one: its tool and summary say so, and the
+/// reason a restart was refused is the real one.
+fn apply_restarts(plans: &mut [Planned], marks: &[Restart]) {
+    for (p, m) in plans.iter_mut().zip(marks) {
+        match m {
+            Restart::No => {}
+            Restart::Of(id) => {
+                let rest = p
+                    .summary
+                    .strip_prefix("Run ")
+                    .unwrap_or(&p.summary)
+                    .to_string();
+                p.tool = "proc.restart".into();
+                p.summary = clip(
+                    &format!("Restart {id}: {rest}"),
+                    crate::mapping::MAX_SUMMARY_CHARS,
+                );
+            }
+            Restart::Refused(why) => {
+                if p.verdict == Verdict::Blocked {
+                    p.reason = clip(why, crate::mapping::MAX_SUMMARY_CHARS);
+                }
+            }
+        }
+    }
+}
+
+/// Runs one call of `proc.restart`: the node checks and journals it as the
+/// `proc.run` it is, the old process is stopped, and the same process starts
+/// again.
+#[allow(clippy::too_many_arguments)]
+fn restart_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Outcome {
+    let done = |status: Status, body: String, step: Option<u32>| Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status,
+        body,
+        step,
+        skipped_after: None,
+    };
+    let id = match galamay_node::parse_proc_call(&req.tool, &req.args) {
+        Ok(ProcCall::Restart { id }) => id,
+        Ok(_) => return done(Status::Error, "Nothing was run.".into(), None),
+        Err(why) => return done(Status::Error, why, None),
+    };
+    let run = match ctx.procs.restart_request(&id, Some(&ctx.chat), &req.id) {
+        Ok(r) => r,
+        Err(why) => return done(Status::Blocked, format!("Nothing was run: {why}"), None),
+    };
+    let started = {
+        let _gate = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        node.execute_run(task, &run, approvals)
+    };
+    let (outcome, start) = match started {
+        Ok(v) => v,
+        Err(e) => return error_outcome(req, format!("Nothing was run: {e}")),
+    };
+    let Some(start) = start else {
+        return Outcome {
+            tool: req.tool.clone(),
+            ..outcome
+        };
+    };
+    let rc = RunContext {
+        chat: ctx.chat.clone(),
+        label: ctx.label.clone(),
+        tab: ctx.tab,
+        card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
+    };
+    let n = match ctx
+        .procs
+        .stop_for_restart(&id, false)
+        .and_then(|()| ctx.procs.restart(&id, &start, &rc))
+    {
+        Ok(n) => n,
+        Err(why) => {
+            let _ = node.run_not_started(task, start.step, &why);
+            return done(
+                Status::Error,
+                format!("The process could not be restarted: {why}"),
+                outcome.step,
+            );
+        }
+    };
+    let waited = ctx
+        .procs
+        .wait_run(n, start.until.as_deref(), start.wait_secs, false, stop);
+    let (ok, body) = ctx.procs.run_result(n, None);
+    let status = match waited {
+        Waited::Running => Status::Ok,
+        Waited::Ended if ok => Status::Ok,
+        Waited::Ended => Status::Error,
+    };
+    done(status, body, outcome.step)
+}
+
+/// Runs one watch call (`fs.watch`, `fs.watch.read`, `fs.watch.stop`). The
+/// node plans it (a read of the path, so the grants apply); the engine keeps
+/// the watch and checks the path again when it starts.
+fn run_watch_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    req: &Request,
+    done: impl Fn(Status, String, Option<u32>) -> Outcome,
+) -> Outcome {
+    use galamay_node::WatchCall;
+    let call = match galamay_node::parse_watch_call(&req.tool, &req.args) {
+        Ok(c) => c,
+        Err(why) => return done(Status::Error, why, None),
+    };
+    let result = match call {
+        WatchCall::Start { path, recursive } => {
+            let _gate = gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = node;
+            ctx.watches
+                .start(ctx.now, &ctx.chat, &ctx.label, task, &path, recursive)
+        }
+        WatchCall::Read { id } => ctx.watches.read(ctx.now, &ctx.chat, &id),
+        WatchCall::Stop { id } => ctx.watches.stop(&ctx.chat, &id),
+    };
+    match result {
+        Ok(body) => done(Status::Ok, body, None),
+        Err(why) => done(Status::Error, why, None),
+    }
+}
+
 /// Runs one `proc.*` call: `proc.run` through the node (journal, approval
 /// and the checks of section 6), then starts and waits for the command
 /// without the gate; the other three on the chat's own processes.
@@ -4217,6 +5797,12 @@ fn run_proc_call(
         step,
         skipped_after: None,
     };
+    if req.tool == "proc.restart" {
+        return restart_call(node, gate, ctx, task, index, req, approvals, stop);
+    }
+    if req.tool.starts_with("fs.watch") {
+        return run_watch_call(node, gate, ctx, task, req, done);
+    }
     if req.tool == "proc.run" {
         let started = {
             let _gate = gate
@@ -4274,12 +5860,64 @@ fn run_proc_call(
     };
     match call {
         ProcCall::List => done(Status::Ok, ctx.procs.ai_list(&ctx.chat, None), None),
+        ProcCall::Ports { stop } => match ctx.procs.ai_ports(&ctx.chat, stop, None) {
+            Ok(body) => done(Status::Ok, body, None),
+            Err(why) => done(Status::Blocked, why, None),
+        },
+        ProcCall::Restart { .. } => done(
+            Status::Error,
+            "Nothing was run: a restart is run as its own call.".into(),
+            None,
+        ),
         ProcCall::TodoWrite { items } => done(
             Status::Ok,
             ctx.todos.write(&ctx.chat, &ctx.label, items),
             None,
         ),
         ProcCall::TodoRead => done(Status::Ok, ctx.todos.read(&ctx.chat), None),
+        ProcCall::ProjectInstructions { path } => {
+            match ctx
+                .workstyle
+                .project_instructions(node, path.as_deref(), ctx.mask_secrets)
+            {
+                Ok((body, content)) => {
+                    // The text of a file is content from outside: the calls
+                    // after it are planned as tainted (section 7 item 8).
+                    if content {
+                        let _ = node.set_tainted(task);
+                    }
+                    done(Status::Ok, body, None)
+                }
+                Err(why) => done(Status::Error, why, None),
+            }
+        }
+        ProcCall::SkillsList => done(Status::Ok, ctx.workstyle.skills_list(node), None),
+        ProcCall::SkillsRead { name } => match ctx.workstyle.skills_read(node, &name) {
+            Ok(body) => {
+                let _ = node.set_tainted(task);
+                done(Status::Ok, body, None)
+            }
+            Err(why) => done(Status::Error, why, None),
+        },
+        ProcCall::PlanEnter => match ctx.chats.enter_plan(&ctx.chat, &ctx.label) {
+            PlanReply::Text(body) => {
+                // The chat's instructions now carry the plan mode line.
+                let _ = ctx.tx.send(JobMsg::PlanEntered {
+                    chat: ctx.chat.clone(),
+                });
+                done(Status::Ok, body, None)
+            }
+            PlanReply::Fail(why) => done(Status::Error, why, None),
+        },
+        ProcCall::PlanSubmit { text } => {
+            let call_stop = ctx.call_stops.get(index);
+            let mut stops: Vec<&AtomicBool> = vec![stop];
+            stops.extend(call_stop.map(|s| s.as_ref()));
+            match ctx.chats.submit_plan(&ctx.chat, &ctx.label, &text, &stops) {
+                PlanReply::Text(body) => done(Status::Ok, body, None),
+                PlanReply::Fail(why) => done(Status::Error, why, None),
+            }
+        }
         ProcCall::Stop { id } => match ctx.procs.ai_stop(&id, &ctx.chat, None) {
             Ok(body) => done(Status::Ok, body, None),
             Err(why) => done(Status::Error, why, None),
@@ -4337,10 +5975,67 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            auto_allow: false,
             auto_run: None,
             content: None,
             command: None,
             external: None,
+            run: None,
+        }
+    }
+
+    /// The clipboard and screen tools ask in every mode, and neither the
+    /// user's allow-list, a tool server or web host set to Allow, nor the
+    /// chat's access level changes that (section 6, "Extra tools").
+    #[test]
+    fn the_clipboard_and_screen_tools_ask_whatever_else_would_allow_them() {
+        use galamay_protocol::wire::Bytes32;
+        let rules = crate::rules::CommandRules::empty();
+        for tool in ["clipboard.read", "clipboard.write", "screen.capture"] {
+            for auto_allow in [false, true] {
+                for always_asks in [false, true] {
+                    let mut p = plan(&[]);
+                    p.tool = tool.into();
+                    p.kind = Some(Kind::External);
+                    p.auto_allow = auto_allow;
+                    p.always_asks = always_asks;
+                    let pv = CallPreview {
+                        call_id: "c".into(),
+                        tool: tool.into(),
+                        summary: String::new(),
+                        risk: Risk::External,
+                        reversible: false,
+                        reason: String::new(),
+                        effects: Vec::new(),
+                        preview: Bytes32::new([0; 32]),
+                        contents: None,
+                        content: None,
+                        command: None,
+                        external: None,
+                        extra: None,
+                    };
+                    for mode in [
+                        ApprovalMode::Manual,
+                        ApprovalMode::AcceptEdits,
+                        ApprovalMode::Auto,
+                        ApprovalMode::Bypass,
+                    ] {
+                        assert!(
+                            !mode_allows(mode, &pv, &p),
+                            "{tool} in {mode:?} (auto_allow {auto_allow}, always_asks {always_asks})"
+                        );
+                        assert!(auto_rule(mode, &p, &rules).is_none(), "{tool} {mode:?}");
+                    }
+                }
+            }
+        }
+        // The access level cannot lower the bar either: these tools need
+        // Full, and a lower level refuses them before they are planned.
+        for tool in ["clipboard.read", "clipboard.write", "screen.capture"] {
+            assert_eq!(
+                galamay_protocol::access::required_level(tool),
+                galamay_protocol::access::AccessLevel::Full
+            );
         }
     }
 

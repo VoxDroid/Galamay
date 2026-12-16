@@ -19,6 +19,16 @@
  *   A reply's row comes only with its first words, about 4 s after the send.
  * - The rows hold hidden headings ("Your message", "Assistant reply"); only
  *   the article of a reply is read, hidden text and buttons left out.
+ * - 2026-12-15, seen in a saved page: the site draws the user's own text as
+ *   markdown. `.prose` holds one `p` per paragraph (a `br` for each line
+ *   break inside it), a code box as the reply's own (a Shiki block with the
+ *   language label `data-language-id`, its buttons, `pre.shiki > code`), and
+ *   a list as `ul > li` with the markers gone. Read as plain text, the box
+ *   came out without its fence, so Galamay's first message (the instruction
+ *   block, a box, lists, then the user's words) matched only by the tolerant
+ *   rule. It is now read back as a reply is (`userText.markdown`) and compared
+ *   by letters (`ownTextMatch: 'letters'`). The instruction block ends exactly
+ *   at the end of one child of `.prose`, so the chip can hide it alone.
  * - A reply has no finished marker of its own: it ends once Cancel is gone
  *   and the text has not changed for 0.3 s.
  * - Code is drawn by Shiki, one line element per line plus an empty last
@@ -41,6 +51,7 @@ export const t3ChatProvider: ProviderSpec = {
   matches: ['https://t3.chat/*'],
   origins: ['https://t3.chat'],
   paths: '^/(?:chat/[^/]+/?)?$',
+  newChatUrl: 'https://t3.chat/',
   chatIdPattern: `^/chat/(${UUID})(?:[/?#]|$)`,
   composer: {
     selector: `${FORM} textarea#chat-input`,
@@ -57,10 +68,12 @@ export const t3ChatProvider: ProviderSpec = {
   userMessage: `${ROW}:has(> ${USER})`,
   assistantMessage: `${ROW}:has(${REPLY})`,
   messageId: 'data-message-id',
-  // One paragraph with <br> and no line break characters: read as an editor's text.
-  userText: { selector: `${USER} > form > .prose`, breaks: true },
-  // No line elements are used, so a first message is hidden whole and Galamay shows the user's words after the chip.
-  fold: { body: `${USER} > form > .prose`, request: CODE },
+  // Drawn as markdown (2026-12-15): a code box is read back as a fence with its language, buttons and hidden text left out.
+  userText: { selector: `${USER} > form > .prose`, markdown: true, ignore: 'button, .sr-only' },
+  // Markdown drops punctuation (list markers, fences), so a sent message is compared by its letters.
+  ownTextMatch: 'letters',
+  // Each child of the text is one line of the fold: a paragraph (its lines joined with <br>), a code box, a list.
+  fold: { body: `${USER} > form > .prose`, lines: ':scope > *', request: CODE },
   assistantContent: REPLY,
   replyIgnore: 'button, .sr-only',
   codeBlock: {
@@ -69,7 +82,12 @@ export const t3ChatProvider: ProviderSpec = {
     language: [{ attr: 'data-language-id', selector: 'span[data-language-id]', strip: '^text$' }],
     trimTrailingNewline: true,
   },
-  states: {},
+  // 2026-12-15, seen live: after many messages in a short time the site puts up a bot check. The page keeps one hidden frame per message
+  // sent, so the state holds only while one of them is shown. Galamay never touches it: the user answers it.
+  states: { captcha: 'iframe[title="hCaptcha challenge"]' },
+  neverPress: 'iframe[title*="hCaptcha"]',
+  // The bot check is shown and hidden by this attribute of a frame the page already holds.
+  observe: ['aria-hidden'],
   extract: 'markdown',
   settleMs: 300,
   stallMs: 90_000,

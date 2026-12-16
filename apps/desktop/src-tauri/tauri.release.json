@@ -1,0 +1,37 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "VoxDroid",
+    "category": "Productivity",
+    "copyright": "MIT or Apache 2.0, at your choice",
+    "homepage": "https://github.com/VoxDroid/Galamay",
+    "shortDescription": "Lets an AI chat in your browser work on files you choose",
+    "longDescription": "Galamay lets an AI chat that runs in the browser work on files on your computer, inside folders you grant, with your approval for every change and undo for all of it.",
+    "resources": { "../../../target/release-files/LICENSES.txt": "LICENSES.txt" },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "upgradeCode": "da29491e-1ec9-5f69-a8eb-9b954f0cefe4",
+        "bannerPath": "installer/msi-banner.bmp",
+        "dialogImagePath": "installer/msi-dialog.bmp"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg0QUQ4NDY3OUExNzM1MjQKUldRa05SZWFaNFN0aEJmcDRyQjEyeW0rTWxYNnVCWXBBeHdMNXdOYXZ4WHpKWFFOZE9jVWZYYjUK",
+      "endpoints": ["https://github.com/VoxDroid/Galamay/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

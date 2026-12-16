@@ -2,7 +2,9 @@
 import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, Card, CardStatus, EffectOp, Risk, TaskState } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
+import { NEEDS_YOU_WORDS } from '../../shared/activity.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
+import { toolWords } from '../../shared/tool-words.ts';
 import type { AppSettings, ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
 
@@ -135,14 +137,12 @@ export function adapterStateText(s: AdapterState): string {
       return 'Ready';
     case 'busy':
       return 'The AI is answering';
+    // The same words as the chip on the page.
     case 'signed_out':
-      return 'Signed out: sign in on the chat page';
     case 'message_cap':
-      return 'Message limit reached on the chat page';
     case 'captcha':
-      return 'The chat page asks you to solve a check';
     case 'needs_user':
-      return 'The chat page needs you: check the tab';
+      return NEEDS_YOU_WORDS[s];
     case 'error':
       return 'Galamay cannot read this chat page';
   }
@@ -169,6 +169,8 @@ export const PROBE_PROBLEM_TEXT = "This site's page does not look the way Galama
 export function pageNoteText(note: PageNote, site: string): string {
   const words: Record<PageNote, string> = {
     web_search: `${site}'s web search is on, so the AI may mix web content into its replies, Galamay's requests and results included. Galamay does not switch it off; you can, on the page. It may come back on when the page reloads.`,
+    background: "This chat's tab is in the background. Open it so the site goes on.",
+    site_asks: `${site} is asking to allow something. Answer it in the chat.`,
   };
   return words[note];
 }
@@ -314,31 +316,69 @@ export function withdrawnText(why: Withdrawn): string {
 
 /** A tool, in words and with its glyph. Unknown tools show their name, escaped. */
 export function toolInfo(tool: string): { words: string; glyph: GlyphName; known: boolean } {
-  const known = TOOLS[tool];
-  if (known) return { ...known, known: true };
+  const glyph = TOOL_GLYPHS[tool];
+  const words = toolWords(tool);
+  if (words !== null) return { words, glyph: glyph ?? 'running', known: true };
   // Shown with proseParts(words, true): on one line, hidden characters escaped before white space is flattened.
   return { words: proseParts(tool, true).length > 0 ? tool : 'Unknown tool', glyph: 'file', known: false };
 }
 
-const TOOLS: Record<string, { words: string; glyph: GlyphName } | undefined> = {
-  'fs.list': { words: 'List a folder', glyph: 'list' },
-  'fs.stat': { words: 'Look at a file', glyph: 'file' },
-  'fs.read': { words: 'Read a file', glyph: 'read' },
-  'fs.find': { words: 'Find files by name', glyph: 'list' },
-  'fs.search': { words: 'Search inside files', glyph: 'read' },
-  'fs.tree': { words: 'Show a folder as a tree', glyph: 'list' },
-  'fs.mkdir': { words: 'Create a folder', glyph: 'mkdir' },
-  'fs.write': { words: 'Write a file', glyph: 'write' },
-  'fs.edit': { words: 'Edit a file', glyph: 'write' },
-  'fs.replace': { words: 'Find and replace', glyph: 'write' },
-  'fs.copy': { words: 'Copy a file', glyph: 'copy' },
-  'fs.move': { words: 'Move or rename', glyph: 'move' },
-  'fs.delete': { words: 'Delete', glyph: 'delete' },
-  'proc.run': { words: 'Run a command', glyph: 'running' },
-  'proc.read': { words: "Read a command's output", glyph: 'read' },
-  'proc.stop': { words: 'Stop a command', glyph: 'deny' },
-  'proc.list': { words: 'List the commands', glyph: 'list' },
-  'tools.list': { words: "List a server's tools", glyph: 'list' },
+const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
+  'fs.list': 'list',
+  'fs.stat': 'file',
+  'fs.read': 'read',
+  'fs.find': 'list',
+  'fs.search': 'read',
+  'fs.tree': 'list',
+  'fs.mkdir': 'mkdir',
+  'fs.write': 'write',
+  'fs.edit': 'write',
+  'fs.replace': 'write',
+  'fs.patch': 'write',
+  'notebook.read': 'read',
+  'notebook.edit': 'write',
+  'fs.watch': 'read',
+  'fs.watch.read': 'read',
+  'fs.watch.stop': 'deny',
+  'fs.copy': 'copy',
+  'fs.move': 'move',
+  'fs.delete': 'delete',
+  'proc.run': 'running',
+  'proc.read': 'read',
+  'proc.stop': 'deny',
+  'proc.list': 'list',
+  'tools.list': 'list',
+  'fs.count': 'list',
+  'fs.hash': 'file',
+  'fs.diff': 'read',
+  'fs.attach': 'file',
+  'fs.zip': 'write',
+  'fs.unzip': 'write',
+  'fs.restore': 'write',
+  'proc.restart': 'running',
+  'proc.ports': 'list',
+  'git.status': 'list',
+  'git.diff': 'read',
+  'git.log': 'list',
+  'git.commit': 'write',
+  'clipboard.read': 'read',
+  'clipboard.write': 'write',
+  'screen.capture': 'read',
+  'web.fetch': 'read',
+  'http.request': 'running',
+  'todo.write': 'write',
+  'todo.read': 'read',
+  'notes.read': 'read',
+  'notes.write': 'write',
+  'skills.list': 'list',
+  'skills.read': 'read',
+  'plan.enter': 'list',
+  'plan.submit': 'list',
+  'galamay.help': 'read',
+  'project.instructions': 'read',
+  'sys.info': 'read',
+  'sqlite.query': 'read',
+  'sqlite.schema': 'list',
 };
 
 /** What an effect does, as a short phrase that comes before its path. */
@@ -365,6 +405,20 @@ export const RISK_WORDS: Record<Risk, string> = {
   external: 'Uses a tool of a connected server (Galamay cannot undo it)',
 };
 
+/**
+ * Calls that show the user what only the Galamay app may show (the text on the
+ * clipboard, a picture of the screen). The app refuses an Allow from here, so
+ * this panel offers Deny only.
+ */
+const APP_ONLY_TOOLS: ReadonlySet<string> = new Set(['clipboard.read', 'screen.capture']);
+
+export function appOnly(call: Pick<CallPreview, 'tool'>): boolean {
+  return APP_ONLY_TOOLS.has(call.tool);
+}
+
+/** Said in place of Allow for a call that only the Galamay app can allow. */
+export const APP_ONLY_WORDS = 'This can be allowed only in the Galamay app, which shows you the text or picture first. You can deny it here.';
+
 /** Deletes and overwrites need a deliberate press and hold. */
 export function needsHold(calls: readonly CallPreview[]): boolean {
   return calls.some((c) => c.risk !== 'write' || isFolderMove(c));
@@ -388,7 +442,7 @@ export function canRememberForTask(calls: readonly CallPreview[]): boolean {
 /** The approve button's label: the action, never "OK" or "Approve". */
 export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';
-  if (p.risk === 'overwrite' && (p.tool === 'fs.edit' || p.tool === 'fs.replace')) return p.effects.length > 1 ? 'Change files' : 'Change file';
+  if (p.risk === 'overwrite' && (p.tool === 'fs.edit' || p.tool === 'fs.replace' || p.tool === 'fs.patch' || p.tool === 'notebook.edit')) return p.effects.length > 1 ? 'Change files' : 'Change file';
   if (p.risk === 'overwrite') return 'Replace file';
   if (p.risk === 'run') return 'Run command';
   if (p.risk === 'external') return 'Use tool';

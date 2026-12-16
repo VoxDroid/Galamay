@@ -33,10 +33,18 @@ http-body-util = "0.1.5"
 base64 = "0.22"
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tower-service = "0.3.3"
+url = "2.5.9"
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
+arboard = { version = "3.7", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
+xcap = "0.10"
 process-wrap = { version = "8.2.2", default-features = false, features = ["tokio1", "job-object", "creation-flags", "kill-on-drop"] }
 windows = { version = "0.61", features = ["Win32_System_Threading"] }
+# The TCP sockets that listen, with the process that owns each (MIT).
+listeners = "0.6.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"

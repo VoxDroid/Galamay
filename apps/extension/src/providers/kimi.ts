@@ -34,13 +34,20 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 // Recorded in the composer's card; its exact parent was not recorded, so it is not scoped.
 const CONTROL = '.send-button-container';
 
+/** A language part some addresses start with, as in /en or /zh-CN. */
+const LANG = '[a-z]{2}(?:-[A-Za-z]{2,4})?';
+
 export const kimiProvider: ProviderSpec = {
   id: 'kimi',
   name: 'Kimi',
   matches: ['https://www.kimi.ai/*'],
   origins: ['https://www.kimi.ai'],
-  paths: '^/(?:chat/[^/]+/?)?$',
-  chatIdPattern: `^/chat/(${UUID})(?:[/?#]|$)`,
+  // 2026-12-15, seen live: the start page can sit under a language part, /en.
+  paths: `^/(?:${LANG}/?)?(?:chat/[^/]+/?)?$`,
+  newChatUrl: 'https://www.kimi.ai/',
+  chatIdPattern: `^/(?:${LANG}/)?chat/(${UUID})(?:[/?#]|$)`,
+  // 2026-12-15, seen live: the site's own page name, a long marketing line that starts "Kimi AI Official Site" and changes after that.
+  noTitlePattern: '^Kimi AI Official Site',
   composer: {
     selector: '.chat-input .chat-input-editor[contenteditable="true"][data-lexical-editor="true"]',
     kind: 'contenteditable',
@@ -64,7 +71,10 @@ export const kimiProvider: ProviderSpec = {
     code: 'pre > code',
     language: [{ classPrefix: 'language-', selector: 'pre', strip: '^plain$' }],
   },
-  states: {},
+  // 2026-12-15, seen live: when the site is crowded it puts up its own dialog ("Got it" and "Upgrade"). Any dialog of the site's needs the
+  // user; Galamay presses nothing in it.
+  states: { needsUser: '.modal-mask [data-testid="confirm-dialog"]' },
+  neverPress: '.modal-mask',
   extract: 'markdown',
   settleMs: 500,
   stallMs: 90_000,

@@ -5,7 +5,7 @@
   // clicked through. Nothing is pre-selected. Deletes and replacements need a
   // press and hold. A folder to delete or move shows what it holds.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { CallPreview } from '../lib/types.ts';
+  import type { CallPreview, RuleOffers } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Chip from '../lib/components/Chip.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
@@ -14,16 +14,29 @@
   import Alert from '../lib/components/Alert.svelte';
   import ContentView from '../lib/components/ContentView.svelte';
   import CommandView from '../lib/components/CommandView.svelte';
-  import { ARM_DELAY_MS, COMMAND_SENTENCE, EXTERNAL_SENTENCE, REMEMBER_TEXT, canRememberForTask, needsHold } from '../lib/approval.ts';
-  import { OP_WORDS, RISK_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
+  import ExtraCallView from '../lib/components/ExtraCallView.svelte';
+  import {
+    ARM_DELAY_MS,
+    COMMAND_SENTENCE,
+    EXTERNAL_SENTENCE,
+    REMEMBER_TEXT,
+    WEB_SENTENCE,
+    WEB_SERVER,
+    canRememberForTask,
+    listableHost,
+    needsHold,
+    webTarget,
+  } from '../lib/approval.ts';
+  import { OP_WORDS, RISK_WORDS, RULE_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
 
   let {
     app,
     task,
     call,
+    offer,
     onseen,
-  }: { app: AppState; task: string; call: CallPreview; onseen: () => void } = $props();
+  }: { app: AppState; task: string; call: CallPreview; offer?: RuleOffers | undefined; onseen: () => void } = $props();
 
   const tool = $derived(toolInfo(call.tool));
   const hold = $derived(needsHold([call]));
@@ -32,7 +45,19 @@
   const paths = $derived(call.effects.flatMap((e) => [e.path, e.from, e.to]));
   const contents = $derived(call.contents);
   const command = $derived(call.risk === 'run' ? call.command : undefined);
-  const external = $derived(call.risk === 'external' ? call.external : undefined);
+  const extra = $derived(call.risk === 'external' ? call.extra : undefined);
+  const external = $derived(call.risk === 'external' && !extra ? call.external : undefined);
+  const web = $derived(external?.server === WEB_SERVER ? webTarget(external.arguments) : null);
+  const canListHost = $derived(
+    web !== null &&
+      listableHost(web.host) &&
+      app.webSettings !== null &&
+      app.webSettings.enabled &&
+      !app.webSettings.allow_local &&
+      !(web.reads ? [...app.webSettings.read_hosts, ...app.webSettings.write_hosts] : app.webSettings.write_hosts).includes(web.host),
+  );
+  // A screenshot of a window cannot be allowed until the user has picked the window here.
+  const needsWindow = $derived(extra?.choose_window === true);
   const runFolder = $derived(call.effects.find((e) => e.op === 'run')?.path ?? null);
   const changedNote = $derived(app.changedNote(task, call.call_id));
 
@@ -53,9 +78,36 @@
 
   const busy = $derived(app.busy.has(`decide:${task}`));
   const locked = $derived(!armed || sent || busy);
+  const allowLocked = $derived(locked || needsWindow);
+
+  /**
+   * "Always allow ...": makes the rule from this command, then allows this
+   * call once. If the rule cannot be made, nothing is decided.
+   */
+  async function always(anyArgs: boolean): Promise<void> {
+    if (locked) return;
+    const r = await app.allowAlways(task, call, anyArgs);
+    if (!r.ok) {
+      if (r.error.code !== 'busy' && r.error.code !== 'changed') error = r.error.message;
+      return;
+    }
+    await answer(true);
+  }
+
+  /** Allows this call and lists its host for Auto mode, in the list the call needs. Only this window can change the lists. */
+  async function allowHost(): Promise<void> {
+    if (locked || !web || !app.webSettings) return;
+    const key = web.reads ? 'read_hosts' : 'write_hosts';
+    const r = await app.setWebSettings({ [key]: [...app.webSettings[key], web.host] });
+    if (!r.ok) {
+      error = r.error.message;
+      return;
+    }
+    await answer(true);
+  }
 
   async function answer(allow: boolean): Promise<void> {
-    if (locked) return;
+    if (locked || (allow && needsWindow)) return;
     const r = await app.decide(task, [call], allow, allow && remember ? 'task' : 'once');
     if (r.ok) {
       sent = true;
@@ -81,9 +133,14 @@
     {/if}
     <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(call.summary, paths)} max={400} /></p>
 
-    {#if external}
+    {#if extra}
+      <div class="change" data-testid="extra-section">
+        <ExtraCallView {app} {task} {call} />
+        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+      </div>
+    {:else if external}
       <div class="change" data-testid="external-call">
-        <p class="sm strong" data-testid="external-warning">{EXTERNAL_SENTENCE}</p>
+        <p class="sm strong" data-testid="external-warning">{web ? WEB_SENTENCE : EXTERNAL_SENTENCE}</p>
         <dl class="facts sm">
           <div>
             <dt class="muted">Server</dt>
@@ -176,7 +233,7 @@
 
     {#if rememberable}
       <label class="remember sm">
-        <input type="checkbox" bind:checked={remember} disabled={locked} data-testid="remember-task" />
+        <input type="checkbox" bind:checked={remember} disabled={allowLocked} data-testid="remember-task" />
         <span>{REMEMBER_TEXT}</span>
       </label>
     {/if}
@@ -186,20 +243,42 @@
         <HoldButton
           label={allowLabel(call)}
           glyph={call.risk === 'delete' ? 'delete' : 'write'}
-          disabled={locked}
+          disabled={allowLocked}
           testid="allow"
           onconfirm={() => void answer(true)}
         />
       {:else}
-        <button type="button" class="btn btn-accent" data-testid="allow" disabled={locked} onclick={() => void answer(true)}
+        <button type="button" class="btn btn-accent" data-testid="allow" disabled={allowLocked} onclick={() => void answer(true)}
           ><Glyph name="approve" size={16} /> {allowLabel(call)}</button
+        >
+      {/if}
+      {#if canListHost && web}
+        <button type="button" class="btn btn-outline" data-testid="allow-host" disabled={locked} onclick={() => void allowHost()}
+          >Always allow {web.host}</button
         >
       {/if}
       <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}
         ><Glyph name="deny" size={16} /> Deny</button
       >
+      {#if command && offer && (offer.exact || offer.any)}
+        <div class="always" data-testid="always">
+          <button type="button" class="btn btn-outline" data-testid="always-exact" disabled={locked || !offer.exact} onclick={() => void always(false)}
+            >{RULE_WORDS.offerExact}</button
+          >
+          <button type="button" class="btn btn-outline" data-testid="always-any" disabled={locked || !offer.any} onclick={() => void always(true)}
+            >{RULE_WORDS.offerAny}</button
+          >
+          <p class="sm muted" data-testid="always-note">{RULE_WORDS.offerNote} {RULE_WORDS.anyWarning}</p>
+        </div>
+      {:else if command && offer}
+        <p class="sm muted always-none" data-testid="always-none">
+          {command.class === 'dangerous' ? RULE_WORDS.offerDangerous : RULE_WORDS.offerNone}
+        </p>
+      {/if}
       {#if sent}
         <span class="muted sm" role="status">Answer sent.</span>
+      {:else if needsWindow}
+        <span class="muted sm" data-testid="window-hint">Choose a window above to be able to allow this.</span>
       {:else if !armed}
         <span class="muted sm" data-testid="locked-hint"
           >{long ? 'Scroll through the whole list to unlock the buttons.' : 'Read what will change first.'}</span
@@ -325,6 +404,20 @@
     align-items: flex-start;
     gap: var(--gm-space-3);
     cursor: pointer;
+  }
+
+  .always {
+    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+
+  .always p,
+  .always-none {
+    flex-basis: 100%;
+    margin: 0;
   }
 
   .buttons {

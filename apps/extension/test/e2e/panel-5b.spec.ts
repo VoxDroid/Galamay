@@ -108,6 +108,7 @@ test.describe('the side panel, second round', () => {
     await engine.waitFor('assistant_done', (m) => m.turn === 1);
     await userSends(page, 'two');
     await engine.waitFor('assistant_done', (m) => m.turn === 2);
+    await panel.getByTestId('more-settings').locator('> summary').click();
     await panel.getByTestId('instructions-again').click();
     await expect(panel.getByTestId('instructions-again-note')).toBeVisible();
     await page.waitForTimeout(200);
@@ -130,6 +131,6 @@ test.describe('the side panel, second round', () => {
     await expect(panel.getByTestId('not-in-use')).toBeVisible();
     await expect(panel.getByTestId('instructions-again')).toHaveCount(0);
     await panel.getByTestId('use-chat').click();
-    await expect(panel.getByTestId('instructions-again')).toBeVisible();
+    await expect(panel.getByTestId('instructions-again')).toHaveCount(1);
   });
 });

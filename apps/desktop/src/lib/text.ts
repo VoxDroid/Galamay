@@ -9,7 +9,7 @@
 // in the browser extension (apps/extension/src/ui/lib/visible.ts); the table
 // in test/fixtures/visible-table.json holds both apps to them.
 
-import type { CallPreview, EffectOp, HistoryState, PathStyle, Risk, StepStatus } from './types.ts';
+import type { CallPreview, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
 
 const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
@@ -296,6 +296,39 @@ export function nativePathsIn(text: string, paths: readonly (string | null | und
   return out;
 }
 
+/** The last part of a path in the engine's form, '' for a drive or the root. An escape in a name stays whole. */
+function lastPart(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
+
+/**
+ * What a call would do, in the few words the arm's tag has room for: the
+ * engine's summary with every known path cut to its name, and a move or copy
+ * that keeps the name told by the folder it goes into. It leaves out where
+ * the files are, so it never stands where something is allowed.
+ */
+export function tagWords(call: Pick<CallPreview, 'summary' | 'effects'>): string {
+  const only = call.effects.length === 1 ? call.effects[0] : undefined;
+  if (only && (only.op === 'move' || only.op === 'copy') && only.from && only.to) {
+    const from = splitShortened(shownPath(only.from)).path;
+    const to = splitShortened(shownPath(only.to)).path;
+    const name = lastPart(to);
+    const folder = lastPart(to.slice(0, Math.max(0, to.lastIndexOf('/'))));
+    if (from !== to && name !== '' && folder !== '' && lastPart(from) === name) return `${OP_WORDS[only.op]} ${name} into ${folder}`;
+  }
+  const names = new Map<string, string>();
+  for (const p of call.effects.flatMap((e) => [e.path, e.from, e.to])) {
+    if (!p) continue;
+    for (const form of [p, splitShortened(p).path, shownPath(p)]) {
+      const name = lastPart(form);
+      if (name !== '' && name !== form) names.set(form, name);
+    }
+  }
+  let out = call.summary;
+  for (const [form, name] of [...names].sort((a, b) => b[0].length - a[0].length)) out = out.split(form).join(name);
+  return out;
+}
+
 /**
  * A path in the engine's form with `\` for `/`. A backslash made here that
  * would stand right before `u{` (in the path, or in `after`, the text that
@@ -444,6 +477,8 @@ export function pairingClosedText(closed: { cause: string; reason: string }): st
       return 'The browser started pairing with this code but did not finish, so the code is used up. Any earlier pairing still works.';
     case 'attempts':
       return 'All five tries with this code failed or did not finish, so the code no longer works.';
+    case 'locked':
+      return 'Pairing was locked after several wrong codes, so this code no longer works.';
     case 'expired':
       return 'The code ran out of time.';
     case 'replaced':
@@ -531,6 +566,18 @@ export function browserText(client: { browser: string; browser_version?: string 
   return `${browser}${version ? ` ${version}` : ''}${platform ? ` on ${platform}` : ''}`;
 }
 
+/**
+ * The paired extension's origin in friendly words: the browser family and a short id, such as
+ * "Chrome or Edge, id abcdefgh" or "Firefox, id 1a2b3c4d". The engine accepts `chrome-extension://<id>`
+ * and `moz-extension://<uuid>`. Any other text is shown as it is, with hidden characters made visible.
+ */
+export function originText(origin: string): string {
+  const m = /^(chrome-extension|moz-extension):\/\/([A-Za-z0-9-]+)$/.exec(origin);
+  if (!m) return oneLine(visiblePath(origin));
+  const browser = m[1] === 'moz-extension' ? 'Firefox' : 'Chrome or Edge';
+  return `${browser}, id ${(m[2] as string).slice(0, 8)}`;
+}
+
 /** A tool, in words and with its glyph. Unknown tools show their name. */
 export function toolInfo(tool: string): { words: string; glyph: ToolGlyph; known: boolean } {
   const known = TOOLS[tool];
@@ -554,6 +601,49 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'proc.read': { words: "Read a process's output", glyph: 'read' },
   'proc.stop': { words: 'Stop a process', glyph: 'stop' },
   'proc.list': { words: 'List processes', glyph: 'list' },
+  'web.fetch': { words: 'Read a web page', glyph: 'read' },
+  'http.request': { words: 'Send a web request', glyph: 'running' },
+  'fs.find': { words: 'Find files by name', glyph: 'list' },
+  'fs.search': { words: 'Search inside files', glyph: 'read' },
+  'fs.tree': { words: 'Show a folder as a tree', glyph: 'list' },
+  'fs.count': { words: 'Count files and lines', glyph: 'list' },
+  'fs.hash': { words: "Check a file's fingerprint", glyph: 'file' },
+  'fs.diff': { words: 'Compare two files', glyph: 'read' },
+  'fs.attach': { words: 'Attach files to the chat', glyph: 'file' },
+  'fs.edit': { words: 'Edit a file', glyph: 'write' },
+  'fs.replace': { words: 'Find and replace', glyph: 'write' },
+  'fs.patch': { words: 'Apply a patch', glyph: 'write' },
+  'fs.zip': { words: 'Pack files into a zip', glyph: 'write' },
+  'fs.unzip': { words: 'Unpack a zip', glyph: 'write' },
+  'fs.restore': { words: 'Put back an earlier version', glyph: 'write' },
+  'notebook.read': { words: 'Read a notebook', glyph: 'read' },
+  'notebook.edit': { words: 'Edit a notebook', glyph: 'write' },
+  'fs.watch': { words: 'Watch for changes', glyph: 'read' },
+  'fs.watch.read': { words: 'Read the changes of a watch', glyph: 'read' },
+  'fs.watch.stop': { words: 'Stop a watch', glyph: 'stop' },
+  'proc.restart': { words: 'Restart a command', glyph: 'running' },
+  'proc.ports': { words: 'List the open ports', glyph: 'list' },
+  'git.status': { words: 'Show what changed in Git', glyph: 'list' },
+  'git.diff': { words: 'Show the changes in Git', glyph: 'read' },
+  'git.log': { words: 'Show the Git history', glyph: 'list' },
+  'git.commit': { words: 'Commit with Git', glyph: 'write' },
+  'clipboard.read': { words: 'Read the clipboard', glyph: 'read' },
+  'clipboard.write': { words: 'Put text on the clipboard', glyph: 'write' },
+  'screen.capture': { words: 'Take a picture of the screen', glyph: 'read' },
+  'todo.write': { words: 'Update its task list', glyph: 'write' },
+  'todo.read': { words: 'Read its task list', glyph: 'read' },
+  'notes.read': { words: "Read the folder's notes", glyph: 'read' },
+  'notes.write': { words: "Write in the folder's notes", glyph: 'write' },
+  'skills.list': { words: 'List the skills', glyph: 'list' },
+  'skills.read': { words: 'Read a skill', glyph: 'read' },
+  'plan.enter': { words: 'Start a plan', glyph: 'list' },
+  'plan.submit': { words: 'Show you its plan', glyph: 'list' },
+  'galamay.help': { words: 'Look up how a tool works', glyph: 'read' },
+  'tools.list': { words: "List a server's tools", glyph: 'list' },
+  'project.instructions': { words: "Read the folder's instructions", glyph: 'read' },
+  'sys.info': { words: 'Look at this computer', glyph: 'read' },
+  'sqlite.query': { words: 'Ask a database', glyph: 'read' },
+  'sqlite.schema': { words: 'Look at a database', glyph: 'list' },
 };
 
 /** Whether a tool runs a command, whose effects Galamay cannot undo. */
@@ -681,6 +771,22 @@ export function todoLook(status: string): StatusLook {
   }
 }
 
+/**
+ * How risky a command is, as a chip: safe has the look of done, caution the
+ * look of needs approval, dangerous the look of failed (the one chip that
+ * inverts). The word always sits beside the glyph.
+ */
+export const COMMAND_CLASS_LOOK: Record<CommandClass, StatusLook> = {
+  safe: { palette: 'done', glyph: 'done', word: 'safe' },
+  caution: { palette: 'approval', glyph: 'needs-approval', word: 'caution' },
+  dangerous: { palette: 'failed', glyph: 'failed', word: 'dangerous' },
+};
+
+/** The chip look of a command's class; null when the class is not known. */
+export function commandClassLook(c: string | null | undefined): StatusLook | null {
+  return c === 'safe' || c === 'caution' || c === 'dangerous' ? COMMAND_CLASS_LOOK[c] : null;
+}
+
 /** A sentence that explains a history state. */
 export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {
   running: 'This task is still running.',
@@ -699,6 +805,128 @@ export const SAFETY_WORDS = {
   offQuestion: 'Turn masking off?',
   offDetail: 'Results typed into a chat can then contain passwords, keys and tokens from your files and command output.',
   offConfirm: 'Turn masking off',
+} as const;
+
+/** What Safety settings and the approval say about the Auto allow-list. */
+export const RULE_WORDS = {
+  heading: 'Commands that run without asking',
+  intro:
+    'In Auto mode a command asks for your answer unless it matches a rule here. A rule names a program and the arguments it may have. A dangerous command always asks, whatever rules there are, and only you can add or remove a rule.',
+  empty: 'There are no rules. Every command asks.',
+  nameHelp:
+    'Write a program name such as git, and Galamay lets through only the program it finds through PATH under that name, never a file of that name in a folder the AI can write to. Or write the full path of one program, such as C:/Tools/lint.exe; that file must lie outside the folders you gave the AI to read and change.',
+  codeHelp:
+    'A shell, an interpreter, or a tool that runs a project\'s own scripts (cmd, powershell, python, node, npm, cargo, make and the like) can only have a rule with exact arguments, because the AI can write what they run.',
+  anyWarning: 'With any arguments, Auto mode runs this program with whatever arguments the AI gives it.',
+  offerExact: 'Always allow this program with these arguments',
+  offerAny: 'Always allow this program with any arguments',
+  offerNote: 'Auto mode will then run it without asking. You can remove the rule in Settings, under Commands.',
+  offerDangerous: 'A dangerous command always asks, so no rule can allow it.',
+  offerNone:
+    'No rule is offered for this program: it runs code the AI can write, or it lies in a folder the AI can change.',
+} as const;
+
+/** A rule in plain words, as the engine states it in the journal. */
+export function ruleText(r: { program: string; scope: 'exact' | 'prefix' | 'any'; args: readonly string[] }): string {
+  const quote = (a: string): string => (a === '' || /[\s"]/.test(a) ? `"${a.replaceAll('"', '\\"')}"` : a);
+  const args = r.args.map(quote).join(' ');
+  switch (r.scope) {
+    case 'any':
+      return `${r.program} with any arguments`;
+    case 'exact':
+      return r.args.length === 0 ? `${r.program} with no arguments` : `${r.program} ${args}`;
+    case 'prefix':
+      return `${r.program} ${args} and anything after`;
+  }
+}
+
+/** What Settings says about instruction files, and what the status shows of them. */
+export const INSTRUCTION_WORDS = {
+  legend: 'Instruction files',
+  label: 'Give the AI my instruction files at the start of a chat',
+  help: 'A file named GALAMAY.md, AGENTS.md or .galamay/instructions.md in a folder you gave Galamay, and in the folders above it up to that folder, is read as text and given to the AI once, marked as your instructions. At most 12,000 characters go in; the rest is cut. A file can ask the AI for things, but cannot widen what Galamay allows. Includes with @ are not followed. Chats that start later use this setting.',
+  userLabel: 'Instructions for every chat',
+  userHelp: 'Kept in Galamay\'s own folder and given first, before any file of a folder. At most 12,000 characters.',
+  saved: 'The instructions were saved. New chats get them.',
+  opened: 'The file is open in Notepad. Save it there; new chats then get the change.',
+  useTitle: 'Instructions this chat was given',
+  userWide: 'Your own:',
+  cut: ', cut at the limit',
+  masked: (n: number): string => `, ${plural(n, 'secret', 'secrets')} masked`,
+  skillsListed: (n: number): string => `${plural(n, 'skill', 'skills')} listed by name.`,
+} as const;
+
+/** What the Skills screen says. */
+export const SKILL_WORDS = {
+  explain:
+    'A skill is a folder with a SKILL.md file of instructions for one kind of task. The AI is told each skill\'s name and one line, and reads the rest only when a task fits.',
+  trust:
+    'A skill is text instructions that can ask the AI to run commands. Commands still need your approval as usual, but only add skills you trust.',
+  where: 'Skills in a granted folder are found in its .galamay/skills folder.',
+  none: 'No skills yet. Put a folder with a SKILL.md file in the skills folder.',
+  userSource: 'Yours, for every chat',
+  projectSource: 'From a granted folder',
+  broken: 'Broken, not offered',
+  on: 'On',
+} as const;
+
+/** What Settings says about the web tools. */
+export const WEB_WORDS = {
+  legend: 'Web access',
+  label: 'Let the AI read web pages and send web requests',
+  help: 'Every call asks first, with the full address shown. Galamay refuses addresses on this computer and your network unless you allow them below, and never reaches the cloud metadata address.',
+  localLabel: 'Allow addresses on this computer and network',
+  localHelp: 'Such a call asks every time, in every mode except Bypass, and an allowed host below never covers it.',
+  localQuestion: 'Allow web calls to this computer and your network?',
+  localDetail: 'A page the AI reads could point it at your router, a local service or a program on this computer. Each call still asks, with the address shown.',
+  localConfirm: 'Allow local addresses',
+  readLabel: 'Hosts that may be read without asking in Auto mode',
+  writeLabel: 'Hosts that may also be changed without asking in Auto mode',
+  hostHelp: 'Host names such as docs.rs, one per line. *.docs.rs means every host below docs.rs.',
+} as const;
+
+/** What Settings says about the optional tool groups. */
+export const EXTRA_TOOL_WORDS = {
+  legend: 'Extra tools',
+  intro: 'Optional tools for the AI. Each is off until you turn it on, and the AI is told about a tool only while it is on.',
+  groups: [
+    {
+      key: 'sys_info',
+      label: 'System information',
+      help: 'Lets the AI read the operating system, processor, memory, disks and the versions of a few developer tools. It never sees your user name, computer name, folders, network addresses or running programs. No question is asked.',
+    },
+    {
+      key: 'sqlite',
+      label: 'Read SQLite databases',
+      help: 'Lets the AI run read-only queries on SQLite files inside a folder you gave it. It cannot change a database or open one outside your folders. No question is asked.',
+    },
+    {
+      key: 'clipboard',
+      label: 'Clipboard',
+      help: 'Lets the AI ask to read or replace the text on your clipboard. You are asked every time, in every mode, and shown the text first. Nothing is sent until you allow it.',
+    },
+    {
+      key: 'screen',
+      label: 'Screenshots',
+      help: 'Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. Screenshots work on Windows only for now; on other systems the AI is told they are not available.',
+    },
+  ],
+} as const;
+
+/** What an approval says about a clipboard or screen call. */
+export const EXTRA_CALL_WORDS = {
+  readTitle: 'The AI asks to read your clipboard.',
+  readNote: 'This is the text on the clipboard now. If you allow, the AI receives exactly this text, with values that look like secrets masked.',
+  readEmpty: 'The clipboard holds no text.',
+  writeTitle: 'The AI asks to put text on your clipboard.',
+  writeNote: 'This replaces what is on the clipboard now. The text below is exactly what will be put there.',
+  screenTitle: 'The AI asks for a picture of your screen.',
+  screenNote: 'This is the picture. If you allow, the AI receives exactly this picture, as a file attached to the chat.',
+  chooseTitle: 'The AI asks for a picture of a window. Choose which one.',
+  chooseNote: 'Nothing is captured until you pick a window. The AI cannot pick it for you.',
+  chooseLoad: 'Show open windows',
+  chooseNone: 'No window can be captured now.',
+  chooseButton: 'Use this window',
 } as const;
 
 /** What Settings says about the control server, for developers. */
@@ -720,6 +948,52 @@ export const CONTROL_WORDS = {
   sendConfirm: 'Allow sending',
   turnedOff: 'The control server is off.',
   turnedOffSending: 'The control server is off. Sending messages into chats is off too.',
+} as const;
+
+/** What Settings says about letting an agent switch a site's two modes. */
+export const CONTROL_MODE_WORDS = {
+  label: 'Let agents switch Gemini between Chat and Task',
+  help: "A program using the control server can then ask a Gemini chat to switch, also when the chat already has messages. Galamay presses Gemini's own mode switch only when it is asked, and never Gemini's Allow button. With this off, only an empty new chat is switched. It changes the site's page, not anything in Galamay.",
+} as const;
+
+/** The two modes of a site that has them, as the chat's name is followed by. */
+export const SITE_MODE_WORDS: Record<SiteMode, string> = { chat: 'Chat', task: 'Task' };
+
+/**
+ * A chat tab that waits because it is in the background. One sentence, for
+ * Status, the task's page and the Sites screen, worded as the extension's
+ * own page note is.
+ */
+export const TAB_HIDDEN_WORDS = "This chat's tab is in the background. Open it so the site goes on.";
+
+/**
+ * A chat page's state in the words the page's chip uses: ready, working,
+ * needs you with the reason, and the limit reached. `needs` is the reason the
+ * site needs the user; null when it does not.
+ */
+export const CHAT_STATE_WORDS: Record<PageState, { word: string; needs: string | null }> = {
+  ready: { word: 'ready', needs: null },
+  busy: { word: 'working', needs: null },
+  signed_out: { word: 'needs you', needs: 'Signed out of the site' },
+  message_cap: { word: 'needs you', needs: "The site's message limit is reached" },
+  captcha: { word: 'needs you', needs: 'The site is checking that you are a person' },
+  needs_user: { word: 'needs you', needs: 'The site is asking something' },
+  error: { word: 'not readable', needs: 'Galamay could not read the page' },
+};
+
+/** What the Sites screen says. */
+export const SITES_WORDS = {
+  title: 'Sites',
+  lead: 'The chat sites Galamay works on, and the chats open on them now. Galamay works in the browser where the extension is installed: open a site there, or press Open to start a new chat in your default browser.',
+  noExtension: 'No browser is connected.',
+  noExtensionDetail:
+    'Galamay works in the browser where the extension is installed. Open that browser with the Galamay extension; the sites it supports are listed here once it connects.',
+  noChat: 'No chat is open on this site.',
+  open: 'Open',
+  openLabel: (name: string): string => `Open a new chat on ${name}`,
+  opens: 'Opens a new chat in your default browser. You sign in on the site yourself.',
+  lastCheck: (fine: boolean, when: string): string => `Last check ${when}: ${fine ? 'the page looks as expected.' : "the page does not look the way Galamay expects."}`,
+  noCheck: 'Not checked yet.',
 } as const;
 
 /** What the site check says about a chat's page. */

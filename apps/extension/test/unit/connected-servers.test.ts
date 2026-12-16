@@ -174,7 +174,8 @@ describe('which sites take files', () => {
     const recorded = PROVIDERS.filter((p) => p.attach !== 'generic').map((p) => p.id);
     expect(recorded.sort()).toEqual(['claudeai', 'openrouter']);
     for (const p of PROVIDERS) {
-      if (p.attach === 'generic') continue;
+      expect(p.attach).not.toBe('none');
+      if (typeof p.attach === 'string') continue;
       expect(p.attach.verified).toBe(false);
       expect(p.attach.via.length).toBeGreaterThan(0);
       expect(p.attach.added).not.toBe('');
@@ -270,6 +271,10 @@ describe("the engine's latest tools", () => {
     expect(allowLabel(edit)).toBe('Change files');
     expect(allowLabel({ ...edit, effects: [{ op: 'overwrite', path: 'C:/p/a.ts' }] })).toBe('Change file');
     expect(allowLabel({ ...edit, tool: 'fs.write' })).toBe('Replace file');
+    expect(allowLabel({ ...edit, tool: 'fs.patch' })).toBe('Change files');
+    expect(allowLabel({ ...edit, tool: 'notebook.edit', effects: [{ op: 'overwrite', path: 'C:/p/a.ipynb' }] })).toBe('Change file');
+    expect(toolInfo('fs.patch')).toMatchObject({ words: 'Apply a patch', known: true });
+    expect(toolInfo('fs.watch.stop')).toMatchObject({ known: true });
   });
 
   it('shows a change across files once, each file under its own heading', () => {

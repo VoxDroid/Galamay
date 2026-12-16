@@ -694,10 +694,23 @@ pub(crate) fn entry_order(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> std::cmp:
 /// scope roots are); a name that differs in any way is a different entry, and
 /// whether the disk treats two spellings as one entry was already settled by
 /// the filesystem when the path was resolved.
+///
+/// The one exception is a path that was not resolved: a part written as a
+/// short 8.3 name (`PROGRA~1`) is a second spelling of a folder that exists.
+/// Both sides go through [`full_form`] first, so the short and the full
+/// name of a folder compare as the same folder, wherever the paths came
+/// from. A drive written in another letter case, or with the `\\?\`
+/// prefix, is the same drive ([`volume_of`]).
 pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
+    let (path, root) = (full_form(path), full_form(root));
     let mut pc = path.components();
-    for rc in root.components() {
+    for (i, rc) in root.components().enumerate() {
         match pc.next() {
+            Some(c) if i == 0 && matches!(rc, Component::Prefix(_)) => {
+                if !same_prefix(c, rc) {
+                    return false;
+                }
+            }
             Some(c) if c.as_os_str() == rc.as_os_str() => {}
             _ => return false,
         }
@@ -705,9 +718,89 @@ pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
     true
 }
 
+/// Whether two first components name the same drive or share: on Windows
+/// letter case is ignored and `C:` is `\\?\C:`; elsewhere (no prefixes) they
+/// must be equal.
+fn same_prefix(a: Component<'_>, b: Component<'_>) -> bool {
+    if a.as_os_str() == b.as_os_str() {
+        return true;
+    }
+    match (
+        volume_of(Path::new(a.as_os_str())),
+        volume_of(Path::new(b.as_os_str())),
+    ) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
 /// Same location, by the rules of [`is_within`].
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a.components().count() == b.components().count() && is_within(a, b)
+}
+
+/// `p` with every short (8.3) name spelled in full, so the short and the
+/// full name of one folder or file compare as equal. On Windows a part of
+/// the path that looks like a short name (`PROGRA~1`, `DOCUME~1`) and that
+/// exists is replaced by the name the folder has on disk; a part that does
+/// not exist, and everything after it, is kept as written, as is a part
+/// that is itself a link (a link is judged where it is, never by where it
+/// leads). It follows no link and changes nothing on disk. A path without
+/// a `~` is returned as it is, without touching the disk; elsewhere every
+/// path is. This is the one place that settles short names: every
+/// comparison of paths for permission ([`is_within`], [`same_path`],
+/// [`same_name`], the home folder of [`home_as_tilde`]) goes through it.
+pub(crate) fn full_form(p: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        windows_full_form(p)
+    }
+    #[cfg(not(windows))]
+    {
+        p.to_path_buf()
+    }
+}
+
+#[cfg(windows)]
+fn has_tilde(n: &std::ffi::OsStr) -> bool {
+    n.to_string_lossy().contains('~')
+}
+
+#[cfg(windows)]
+fn windows_full_form(p: &Path) -> PathBuf {
+    if !p
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if has_tilde(n)))
+    {
+        return p.to_path_buf();
+    }
+    let mut out = PathBuf::new();
+    let mut exists = true;
+    for c in p.components() {
+        match c {
+            Component::Normal(n) if exists && has_tilde(n) => {
+                let cand = out.join(n);
+                match fs::symlink_metadata(&cand) {
+                    Ok(meta) if !meta.file_type().is_symlink() => {
+                        match fs::canonicalize(&cand)
+                            .ok()
+                            .and_then(|real| real.file_name().map(std::ffi::OsStr::to_os_string))
+                        {
+                            Some(long) => out.push(long),
+                            None => out.push(n),
+                        }
+                    }
+                    Ok(_) => out.push(n),
+                    Err(_) => {
+                        exists = false;
+                        out.push(n);
+                    }
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// The volume a resolved path is reached through: on Windows its drive or
@@ -842,7 +935,20 @@ pub(crate) fn sensitive_in_names(names: &[String]) -> Option<String> {
     sensitive_in(&folded)
 }
 
+/// A name as Windows reads it, for the sensitive-name list: without a data
+/// stream (`.env:x` and `.ssh::$INDEX_ALLOCATION` are the file and the
+/// folder), and without the trailing dots and spaces Windows drops. Done on
+/// every system, because a wider match is the safe side here.
+fn plain_name(n: &str) -> &str {
+    n.split(':')
+        .next()
+        .unwrap_or(n)
+        .trim_end_matches(['.', ' '])
+}
+
 fn sensitive_in(names: &[String]) -> Option<String> {
+    let names: Vec<String> = names.iter().map(|n| plain_name(n).to_owned()).collect();
+    let names = names.as_slice();
     for (i, n) in names.iter().enumerate() {
         let n = n.as_str();
         if PROTECTED_FOLDERS.contains(&n) {
@@ -1265,6 +1371,18 @@ mod tests {
 /// Windows and macOS, whose file names ignore it by default. A home folder
 /// that is the root of a drive is never rewritten.
 pub fn home_as_tilde(text: &str, home: &Path) -> String {
+    // A home folder given by its short (8.3) name is also written in full
+    // in the text Galamay makes, so both spellings are rewritten.
+    let full = full_form(home);
+    let text = tilde_for(text, &full);
+    if full == home {
+        text
+    } else {
+        tilde_for(&text, home)
+    }
+}
+
+fn tilde_for(text: &str, home: &Path) -> String {
     let shown = display_full(home);
     let shown = shown.trim_end_matches('/');
     let home: Vec<char> = shown.chars().collect();
@@ -1412,5 +1530,191 @@ mod tilde_tests {
             Path::new(HOME),
         );
         assert_eq!(out, "~/a is a folder.");
+    }
+}
+
+#[cfg(test)]
+mod full_name_tests {
+    use super::*;
+
+    /// A temporary folder with `Long Folder Name/Another Long Folder/` and a
+    /// file in it, the long path of the file, and the same file with a short
+    /// (8.3) name for each part below the temporary folder (Windows makes
+    /// `LONGFO~1`, `ANOTHE~1`, `FILEWI~1.TXT` for these names in a folder of
+    /// its own). `None`, with a message, where the volume keeps no short
+    /// names: then the short path names nothing.
+    #[cfg(windows)]
+    fn fixture() -> Option<(tempfile::TempDir, PathBuf, PathBuf, PathBuf)> {
+        // The temporary folder itself may be given by a short name.
+        let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let temp = temp.to_str().unwrap().trim_start_matches(r"\\?\");
+        let tmp = tempfile::Builder::new()
+            .prefix("galamay-full-")
+            .tempdir_in(temp)
+            .unwrap();
+        let base = tmp.path().to_path_buf();
+        let dir = base.join("Long Folder Name").join("Another Long Folder");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("file with a long name.txt");
+        fs::write(&file, "x").unwrap();
+        let short_file = base.join("LONGFO~1").join("ANOTHE~1").join("FILEWI~1.TXT");
+        let same = fs::canonicalize(&short_file)
+            .ok()
+            .zip(fs::canonicalize(&file).ok())
+            .is_some_and(|(a, b)| a == b);
+        if !same {
+            println!("SKIPPED: 8.3 short names are turned off on this volume");
+            return None;
+        }
+        Some((tmp, dir, file, short_file))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_short_and_the_full_name_of_a_folder_are_one_folder() {
+        let Some((_tmp, dir, file, short_file)) = fixture() else {
+            return;
+        };
+        let short_dir = short_file.parent().unwrap().to_path_buf();
+        assert_ne!(short_dir, dir, "the fixture has a short spelling");
+        assert!(is_within(&short_file, &dir));
+        assert!(is_within(&file, &short_dir));
+        assert!(is_within(&short_file, &short_dir));
+        assert!(same_path(&short_file, &file));
+        assert!(same_name(&short_file, &file));
+        assert_eq!(full_form(&short_file), file);
+        // A part below the short name that does not exist is kept as written.
+        assert!(is_within(&short_dir.join("new").join("x.txt"), &dir));
+        assert_eq!(
+            full_form(&short_dir.join("new")),
+            dir.join("new"),
+            "the existing part is spelled in full, the new one stays"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_short_name_never_matches_another_folder() {
+        let Some((tmp, dir, _file, short_file)) = fixture() else {
+            return;
+        };
+        let short_dir = short_file.parent().unwrap().to_path_buf();
+        // A sibling that shares the start of the name.
+        let sibling = tmp
+            .path()
+            .join("Long Folder Name")
+            .join("Another Long Folder 2");
+        fs::create_dir_all(&sibling).unwrap();
+        assert!(!is_within(&sibling, &short_dir));
+        assert!(!is_within(&short_dir, &sibling));
+        assert!(!is_within(&short_dir, &dir.join("deeper")));
+        // A name that looks short but names nothing stays as written.
+        let fake = tmp.path().join("FAKEFO~1").join("x");
+        assert_eq!(full_form(&fake), fake);
+        assert!(!is_within(&fake, &dir));
+        // The parent is not inside the child.
+        assert!(!is_within(dir.parent().unwrap(), &short_dir));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_is_not_followed_to_find_a_full_name() {
+        let Some((tmp, dir, _file, _short)) = fixture() else {
+            return;
+        };
+        let real = tmp.path().join("Another Target Folder");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("secret.txt"), "s").unwrap();
+        let link = tmp.path().join("Link To Elsewhere");
+        if std::os::windows::fs::symlink_dir(&real, &link).is_err() {
+            println!("SKIPPED: a link could not be made here (no permission)");
+            return;
+        }
+        // A link is kept as written, whatever it is called, and is never
+        // taken for the folder it leads to.
+        let short_link = tmp.path().join("LINKTO~1");
+        assert_eq!(full_form(&short_link), short_link);
+        assert_eq!(full_form(&link), link);
+        assert!(!is_within(&link.join("secret.txt"), &real));
+        assert!(!is_within(&real.join("secret.txt"), &link));
+        assert!(!is_within(&link.join("secret.txt"), &dir));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_is_the_same_in_any_letter_case_and_in_its_verbatim_form() {
+        let a = Path::new(r"c:\Users\x\a.txt");
+        let root = Path::new(r"C:\Users\x");
+        assert!(is_within(a, root));
+        assert!(is_within(Path::new(r"\\?\C:\Users\x\a.txt"), root));
+        assert!(is_within(a, Path::new(r"\\?\c:\Users\x")));
+        assert!(same_path(Path::new(r"c:\Users\x"), root));
+        assert!(!is_within(Path::new(r"D:\Users\x\a.txt"), root));
+        // Names still compare exactly: the filesystem settled the case when
+        // the path was resolved.
+        assert!(!is_within(Path::new(r"C:\Users\X\a.txt"), root));
+        assert!(!is_within(Path::new(r"C:\Users\xy\a.txt"), root));
+    }
+
+    #[test]
+    fn a_stream_or_trailing_dots_and_spaces_do_not_hide_a_protected_name() {
+        let hit = |names: &[&str]| {
+            let v: Vec<String> = names.iter().map(|s| (*s).to_owned()).collect();
+            sensitive_in_names(&v).is_some()
+        };
+        for names in [
+            vec![".env:stream"],
+            vec![".env::$DATA"],
+            vec![".ENV "],
+            vec![".env."],
+            vec![".ssh::$INDEX_ALLOCATION"],
+            vec![".ssh. ."],
+            vec!["x", ".SSH ", "id_rsa"],
+            vec!["x", "id_rsa:hidden"],
+            vec!["id_rsa. "],
+            vec![".npmrc::$DATA"],
+            vec![".env.local:x"],
+            vec!["Google", "Chrome", "User Data. "],
+        ] {
+            // The browser profile case needs its parent names; the rest hit
+            // on their own.
+            if names.last() == Some(&"User Data. ") {
+                assert!(hit(&["google chrome", "User Data. "]), "{names:?}");
+            } else {
+                assert!(hit(&names), "{names:?}");
+            }
+        }
+        for names in [
+            vec!["notes.txt"],
+            vec!["env"],
+            vec!["envx:stream"],
+            vec!["ssh"],
+            vec!["a.txt. "],
+        ] {
+            assert!(!hit(&names), "{names:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_home_folder_given_by_a_short_name_still_becomes_a_tilde() {
+        let Some((_tmp, dir, file, short_file)) = fixture() else {
+            return;
+        };
+        let short_dir = short_file.parent().unwrap().to_path_buf();
+        let long_text = format!("Read {}.", display_full(&file));
+        // The home folder in its short form, the text in its full form.
+        assert_eq!(
+            home_as_tilde(&long_text, &short_dir),
+            "Read ~/file with a long name.txt."
+        );
+        // The text written with the home folder's short name is rewritten too.
+        assert_eq!(
+            home_as_tilde(&format!("Read {}.", display_full(&short_file)), &short_dir),
+            "Read ~/FILEWI~1.TXT."
+        );
+        // A home folder that only starts alike is left alone.
+        let other = format!("Read {}2/x.", display_full(&dir));
+        assert_eq!(home_as_tilde(&other, &short_dir), other);
     }
 }

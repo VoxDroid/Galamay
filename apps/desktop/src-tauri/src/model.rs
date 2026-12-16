@@ -4,11 +4,12 @@
 use galamay_engine::{
     Access, Activity, ApprovalMode, Card, ChatLabel, ControlEndpoint, EngineEvent, JournalEntry,
     PairingDetails, PathStyle, PendingApproval, ProbeReport, RecoveryReport, Remember, Risk,
-    SafetySettings, TabId, TaskState, TodoList, UndoReport,
+    SafetySettings, TabId, TaskState, TodoList, UndoReport, WatchInfo,
 };
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use serde::{Deserialize, Serialize};
 
-use crate::store::CloseWindow;
+use crate::store::{CloseWindow, Look};
 
 /// Why the engine could not start, sorted so the window can say what to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -74,10 +75,17 @@ pub struct StatusView {
     pub paired: Option<PairingDetails>,
     /// The code on screen, while pairing.
     pub pairing: Option<PairingView>,
+    /// The pairing lock after several wrong codes, while there is one.
+    pub pairing_lock: Option<galamay_engine::PairingLockStatus>,
     /// Tasks that are not ended.
     pub open_tasks: usize,
     /// The approval mode in force.
     pub mode: ApprovalMode,
+    /// The access level of a chat that has none of its own (protocol
+    /// section 7, "Access level per chat").
+    pub default_access: AccessLevel,
+    /// How many chats are in plan mode.
+    pub plans_on: usize,
 }
 
 /// A granted folder.
@@ -193,6 +201,10 @@ pub struct Snapshot {
     /// Whether a Windows notification says, while the window is hidden, how
     /// many changes wait for an answer.
     pub notify_when_hidden: bool,
+    /// How the window looks.
+    pub look: Look,
+    /// Whether Galamay looks for updates by itself.
+    pub look_for_updates: bool,
     /// Bypass was on when Galamay last quit; the mode is back to Manual. Shown
     /// once, until the window says it was seen.
     pub bypass_ended: bool,
@@ -204,6 +216,10 @@ pub struct Snapshot {
     pub attachment_settings: Option<galamay_engine::AttachmentSettings>,
     /// The safety settings, while the engine runs.
     pub safety_settings: Option<SafetySettings>,
+    /// The rules of the Auto allow-list, while the engine runs.
+    pub command_rules: Vec<galamay_engine::CommandRule>,
+    /// The extra tools' switches, while the engine runs.
+    pub extra_tools: Option<galamay_engine::ExtraTools>,
     /// The control server: whether it is on, whether it may send messages
     /// into chats, and where it is with its token while it runs.
     pub control: Option<ControlStatus>,
@@ -212,6 +228,13 @@ pub struct Snapshot {
     pub probes: Vec<ProbeReport>,
     /// The AI's task list of each chat, the one written last first.
     pub todo_lists: Vec<TodoList>,
+    /// What each chat was given at its start from the user's instruction
+    /// files and skills, the newest chat first.
+    pub instruction_uses: Vec<galamay_engine::ChatInstructions>,
+    /// The settings for instruction files and skills, while the engine runs.
+    pub workstyle_settings: Option<galamay_engine::WorkStyleSettings>,
+    /// The AI's running watches on files and folders, the newest first.
+    pub watches: Vec<WatchInfo>,
     /// The cards of the calls running now, by task, with when each started,
     /// when Galamay stops waiting and its progress: for a window that opens
     /// or reloads while calls run. Later changes come as card events.
@@ -219,6 +242,13 @@ pub struct Snapshot {
     /// How the engine's system writes paths, from the engine. Display only;
     /// paths sent to the engine are never rewritten.
     pub path_style: PathStyle,
+    /// Each chat with a tab, or with a level or plan switch of its own, and
+    /// what may run in it, while the engine runs.
+    pub chat_access: Vec<ChatAccess>,
+    /// Plans the AI sent that wait for the user's answer.
+    pub pending_plans: Vec<PendingPlan>,
+    /// The size of a result for each site, while the engine runs.
+    pub site_sizes: Vec<SiteSize>,
 }
 
 /// The control server as the window shows it. The token is the secret that
@@ -231,6 +261,9 @@ pub struct ControlStatus {
     /// Whether a program may type a message into a chat. Never on while the
     /// server is off.
     pub allow_send: bool,
+    /// Whether an agent may switch a site's Chat and Task mode in a chat that
+    /// has messages. Meaningful only while the server runs.
+    pub allow_mode_switch: bool,
     /// Where the server is and its token; `None` while it is off.
     pub endpoint: Option<ControlEndpoint>,
 }
@@ -316,4 +349,9 @@ pub enum UiEvent {
     /// The user asked to quit while the AI's processes run: the window asks
     /// first.
     QuitRequested,
+    /// Looking for, downloading or installing an update went on.
+    Update {
+        /// Where it stands.
+        update: crate::updates::UpdateView,
+    },
 }

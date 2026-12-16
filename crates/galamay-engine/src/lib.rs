@@ -25,6 +25,7 @@
 
 mod attach;
 mod callstore;
+mod chatctl;
 mod clock;
 mod config;
 mod control;
@@ -32,24 +33,37 @@ mod core;
 mod engine;
 mod error;
 mod events;
+mod extras;
 mod frames;
 mod gitrun;
+mod instrfiles;
 pub mod link;
 mod mapping;
 mod mask;
 pub mod mcp;
 mod modestore;
+mod notes;
 mod pairing;
+mod pairlock;
+mod ports;
 mod probe;
 mod procs;
+mod rules;
 mod safety;
 mod secure;
+mod settings_log;
 mod shared;
+mod sites;
+mod skills;
 mod taskstore;
 mod todo;
+mod watch;
+mod web;
+mod workstyle;
 
 pub use attach::{ATTACHMENT_SETTINGS_FILE, AttachmentSettings};
 pub use callstore::{CALLS_FILE, MAX_KEPT_CALLS};
+pub use chatctl::{CHAT_ACCESS_FILE, ChatAccess, ChatControls, PLAN_NOTE_MAX, PendingPlan};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use config::{
     DELIVERY_TIMEOUT, EngineConfig, FIRST_PORT, IDLE_TIMEOUT, LAST_PORT, Limits, MAX_FORMAT_ERRORS,
@@ -61,13 +75,24 @@ pub use control::{
     SEND_WINDOW, SENDS_PER_HOUR,
 };
 pub use core::{
-    EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
-    PASTED_AS_ATTACHMENT, PendingApproval,
+    ChatView, EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
+    PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN,
 };
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
 pub use events::{EngineEvent, ModeSource, PairingClosedCause};
-pub use mcp::config::{MCP_SERVERS_FILE, McpConfig, ServerConfig, ToolSetting, Transport};
+pub use extras::{
+    Clipboard, DiskFact, EXTRA_TOOLS_FILE, ExtraBackends, RawImage, ScreenSource, SystemFacts,
+    SystemSource, WindowChoice,
+};
+pub use galamay_protocol::extras::ExtraTools;
+pub use instrfiles::{
+    InstructionFile, PROJECT_FILES, START_CAP as INSTRUCTIONS_START_CAP, USER_FILE,
+    USER_FILE_MAX_CHARS,
+};
+pub use mcp::config::{
+    MCP_SERVERS_FILE, McpConfig, ServerConfig, ServerRule, ToolSetting, Transport,
+};
 pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
 #[allow(deprecated)]
@@ -76,17 +101,37 @@ pub use pairing::{
     PAIRING_CODE_TTL, PAIRING_FILE, PAIRING_MAX_ATTEMPTS, PAIRING_NAME_MAX_CHARS,
     PAIRING_PENDING_TTL, PairingDetails,
 };
-pub use probe::{PROBE_TIMEOUT, ProbeReport};
+pub use pairlock::{
+    PAIRING_LOCK_FAILURES, PAIRING_LOCK_FILE, PAIRING_LOCK_FORGET, PAIRING_LOCK_STEPS,
+    PAIRING_LOCK_WINDOW, PairingLockStatus,
+};
+pub use probe::{PROBE_TIMEOUT, ProbeAnswer, ProbeReport};
 pub use procs::{
     DEFAULT_MAX_WAIT_SECS, LocalTime, LogRetention, MAX_BACKGROUND_PER_CHAT, MAX_RUNNING, OnQuit,
     OutputPage, PROCESS_LOG_FOLDER, PROCESS_SETTINGS_FILE, ProcessInfo, ProcessSettings,
 };
+pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
+pub use settings_log::SETTINGS_LOG_FILE;
+pub use sites::{
+    MAX_RESULT_CHARS, MIN_RESULT_CHARS, SITE_SETTINGS_FILE, SITES, SiteSettings, SiteSize,
+};
+pub use skills::{
+    DESCRIPTION_MAX as SKILL_DESCRIPTION_MAX, SKILL_FILE, SKILL_FILE_MAX_BYTES, SkillInfo,
+    SkillSource,
+};
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
+pub use watch::{
+    WATCH_IDLE_STOP, WATCH_LIFETIME, WATCH_PENDING_MAX, WATCH_POLL_EVERY, WATCH_READ_MAX,
+    WATCHES_PER_CHAT, WATCHES_TOTAL, WatchInfo,
+};
+pub use web::{WEB_SETTINGS_FILE, WebSettings};
+pub use workstyle::{ChatInstructions, WORKSTYLE_SETTINGS_FILE, WorkStyleSettings};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s
 /// methods, in [`EngineConfig`], in [`EngineEvent`] and in [`EngineError`].
+pub use galamay_node::allow::{CommandRule, Offers as RuleOffers, RuleDraft, RuleScope};
 pub use galamay_node::{
     Access, AccessAfter, Checkpoint, CheckpointHook, FolderContents as NodeFolderContents,
     JournalEntry, NodeError, NodeOptions, RecoveredStep, RecoveryReport, RemovalChange, Scope,
@@ -94,10 +139,11 @@ pub use galamay_node::{
 };
 /// Re-exports of the wire types that appear in the API: approvals and their
 /// decisions, the approval mode, cards and task states.
+pub use galamay_protocol::access::AccessLevel;
 pub use galamay_protocol::wire::{
-    Activity, ActivityKind, ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardProgress,
-    CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect, EffectOp, FolderContents,
-    PathStyle, Remember, Risk, TabId, TaskState,
+    Activity, ActivityKind, ActivityWhy, AdapterState, ApprovalMode, Bytes32, CallPreview, Card,
+    CardDetail, CardProgress, CardStatus, ChatLabel, ClientInfo, DecidedCall, DetailKind, Effect,
+    EffectOp, FolderContents, PathStyle, Remember, Risk, SiteEntry, SiteMode, TabId, TaskState,
 };
 
 // The node sizes every result body to the length at which section 5 cuts a

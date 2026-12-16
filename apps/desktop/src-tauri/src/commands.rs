@@ -7,10 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use galamay_engine::{
-    Access, ApprovalMode, AttachmentSettings, ControlSettings, JournalEntry, McpConfig, OutputPage,
-    PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, SafetySettings, ScopeRemoval,
-    ServerStatus, TodoList,
+    Access, ApprovalMode, AttachmentSettings, CommandRule, ControlSettings, JournalEntry,
+    McpConfig, OutputPage, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RuleDraft,
+    SafetySettings, ScopeRemoval, ServerStatus, TodoList, WatchInfo,
 };
+use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
+use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _, State};
@@ -25,7 +27,8 @@ use crate::model::{
     StatusView, UiEvent, UndoOutcome,
 };
 use crate::shell;
-use crate::store::CloseWindow;
+use crate::store::{CloseWindow, Look};
+use crate::updates::{self, UpdateView, Updates};
 use crate::validate::MAX_PATH_CHARS;
 
 type Core<'a> = State<'a, Arc<AppCore>>;
@@ -122,6 +125,11 @@ pub async fn cancel_pairing(core: Core<'_>) -> Result<bool, AppError> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn unlock_pairing(core: Core<'_>) -> Result<bool, AppError> {
+    core.unlock_pairing().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn unpair(core: Core<'_>) -> Result<bool, AppError> {
     core.unpair().await
 }
@@ -140,6 +148,18 @@ pub async fn rename_pairing(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn todo_lists(core: Core<'_>) -> Result<Vec<TodoList>, AppError> {
     core.todo_lists().await
+}
+
+/// The AI's running watches on files and folders.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn watches(core: Core<'_>) -> Result<Vec<WatchInfo>, AppError> {
+    core.watches().await
+}
+
+/// Stops one of the AI's watches.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_watch(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.stop_watch(&id).await
 }
 
 /// Opens the system folder picker. Returns the chosen folder, or nothing if
@@ -301,6 +321,69 @@ pub fn set_start_in_tray(core: Core<'_>, value: bool) -> Result<(), AppError> {
     core.set_start_in_tray(value)
 }
 
+/// Sets how the window looks (the Look page).
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_look(core: Core<'_>, value: Look) -> Result<(), AppError> {
+    core.set_look(value)
+}
+
+/// Where an update stands.
+#[tauri::command(rename_all = "snake_case")]
+pub fn update_state(updates: State<'_, Updates>) -> UpdateView {
+    updates.view()
+}
+
+/// Asks GitHub now whether a newer version exists.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn look_for_update(app: AppHandle) -> Result<(), AppError> {
+    updates::look(&app, false).await
+}
+
+/// Installs the update the user was shown. It closes Galamay.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn install_update(app: AppHandle, version: String) -> Result<(), AppError> {
+    updates::install(&app, &version).await
+}
+
+/// Sets whether Galamay looks for updates by itself.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_look_for_updates(core: Core<'_>, value: bool) -> Result<(), AppError> {
+    core.set_look_for_updates(value)
+}
+
+/// What the window's own title bar can ask for.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowAction {
+    /// Down to the taskbar.
+    Minimize,
+    /// Fill the screen, or go back to the size before.
+    Maximize,
+    /// Close, exactly as Alt+F4 does: the choice about the tray still holds.
+    Close,
+    /// Follow the pointer while its button is held.
+    Drag,
+}
+
+/// The buttons and the empty part of the window's own title bar. Returns
+/// whether the window now fills the screen.
+#[tauri::command(rename_all = "snake_case")]
+pub fn window_control(
+    window: tauri::WebviewWindow,
+    action: WindowAction,
+) -> Result<bool, AppError> {
+    let failed = |e: tauri::Error| AppError::Failed(format!("Windows refused: {e}"));
+    let full = window.is_maximized().map_err(failed)?;
+    match action {
+        WindowAction::Minimize => window.minimize().map_err(failed)?,
+        WindowAction::Maximize if full => window.unmaximize().map_err(failed)?,
+        WindowAction::Maximize => window.maximize().map_err(failed)?,
+        WindowAction::Close => window.close().map_err(failed)?,
+        WindowAction::Drag => window.start_dragging().map_err(failed)?,
+    }
+    Ok(full != matches!(action, WindowAction::Maximize))
+}
+
 /// Sets the engine's approval mode. Returns the mode in force.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_mode(core: Core<'_>, mode: ApprovalMode) -> Result<ApprovalMode, AppError> {
@@ -365,6 +448,11 @@ pub async fn stop_process(core: Core<'_>, id: String) -> Result<(), AppError> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn restart_process(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.restart_process(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn more_time(core: Core<'_>, id: String, secs: u64) -> Result<(), AppError> {
     core.more_time(&id, secs).await
 }
@@ -425,6 +513,19 @@ pub async fn set_attachment_settings(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn web_settings(core: Core<'_>) -> Result<galamay_engine::WebSettings, AppError> {
+    core.web_settings().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_web_settings(
+    core: Core<'_>,
+    settings: galamay_engine::WebSettings,
+) -> Result<galamay_engine::WebSettings, AppError> {
+    core.set_web_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn set_safety_settings(
     core: Core<'_>,
     settings: SafetySettings,
@@ -433,11 +534,178 @@ pub async fn set_safety_settings(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn command_rules(core: Core<'_>) -> Result<Vec<CommandRule>, AppError> {
+    core.command_rules().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn add_command_rule(core: Core<'_>, draft: RuleDraft) -> Result<CommandRule, AppError> {
+    core.add_command_rule(draft).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remove_command_rule(core: Core<'_>, id: String) -> Result<bool, AppError> {
+    core.remove_command_rule(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn allow_command_always(
+    core: Core<'_>,
+    task: String,
+    call_id: String,
+    preview: String,
+    any_args: bool,
+) -> Result<CommandRule, AppError> {
+    core.allow_command_always(&task, &call_id, &preview, any_args)
+        .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_extra_tools(
+    core: Core<'_>,
+    settings: galamay_engine::ExtraTools,
+) -> Result<galamay_engine::ExtraTools, AppError> {
+    core.set_extra_tools(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn capture_windows(
+    core: Core<'_>,
+) -> Result<Vec<galamay_engine::WindowChoice>, AppError> {
+    core.capture_windows().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn choose_window(
+    core: Core<'_>,
+    task: String,
+    call_id: String,
+    window: u32,
+) -> Result<(), AppError> {
+    core.choose_window(&task, &call_id, window).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn set_control_settings(
     core: Core<'_>,
     settings: ControlSettings,
 ) -> Result<ControlStatus, AppError> {
     core.set_control_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_workstyle_settings(
+    core: Core<'_>,
+    settings: WorkStyleSettings,
+) -> Result<WorkStyleSettings, AppError> {
+    core.set_workstyle_settings(settings).await
+}
+
+/// Every skill folder found, with whether it can be used and why not.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn skills(core: Core<'_>) -> Result<Vec<SkillInfo>, AppError> {
+    core.skills().await
+}
+
+/// Opens the folder of the user's own skills in Explorer, making it first.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_skills_folder(core: Core<'_>) -> Result<(), AppError> {
+    let folder = core.skills_folder().await?;
+    shell::open_folder(&folder)
+}
+
+/// Opens the folder of one listed skill in Explorer.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_skill_folder(core: Core<'_>, folder: String) -> Result<(), AppError> {
+    let folder = core.skill_folder(&folder).await?;
+    shell::open_folder(&folder)
+}
+
+/// The user-wide instructions as written.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn user_instructions(core: Core<'_>) -> Result<String, AppError> {
+    core.user_instructions().await
+}
+
+/// Replaces the user-wide instructions; empty text removes the file.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_user_instructions(core: Core<'_>, text: String) -> Result<(), AppError> {
+    core.set_user_instructions(&text).await
+}
+
+/// Opens the user-wide instruction file in Notepad, making it first.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_user_instructions(core: Core<'_>) -> Result<(), AppError> {
+    let file = core.user_instructions_file().await?;
+    shell::open_text_file(&file)
+}
+
+/// What each chat was given at its start from the instruction files and
+/// skills.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn instruction_uses(core: Core<'_>) -> Result<Vec<ChatInstructions>, AppError> {
+    core.instruction_uses().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn chat_access(core: Core<'_>) -> Result<Vec<ChatAccess>, AppError> {
+    core.chat_access().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pending_plans(core: Core<'_>) -> Result<Vec<PendingPlan>, AppError> {
+    core.pending_plans().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn site_sizes(core: Core<'_>) -> Result<Vec<SiteSize>, AppError> {
+    core.site_sizes().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_default_access(
+    core: Core<'_>,
+    level: AccessLevel,
+) -> Result<Option<String>, AppError> {
+    core.set_default_access(level).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_chat_access(
+    core: Core<'_>,
+    chat: String,
+    level: AccessLevel,
+) -> Result<Option<String>, AppError> {
+    core.set_chat_access(&chat, level).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_plan_mode(
+    core: Core<'_>,
+    chat: String,
+    on: bool,
+) -> Result<Option<String>, AppError> {
+    core.set_plan_mode(&chat, on).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn answer_plan(
+    core: Core<'_>,
+    chat: String,
+    seq: u64,
+    approve: bool,
+    note: Option<String>,
+) -> Result<Option<String>, AppError> {
+    core.answer_plan(&chat, seq, approve, note.as_deref()).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_site_result_chars(
+    core: Core<'_>,
+    site: String,
+    chars: Option<usize>,
+) -> Result<Vec<SiteSize>, AppError> {
+    core.set_site_result_chars(&site, chars).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -453,8 +721,19 @@ pub const PROJECT_PAGE: &str = "https://github.com/VoxDroid/Galamay";
 /// network request.
 #[tauri::command(rename_all = "snake_case")]
 pub fn open_project_page() -> Result<(), AppError> {
+    open_page(PROJECT_PAGE)
+}
+
+/// Opens the page of the newest release, where a portable copy gets its
+/// next version.
+#[tauri::command(rename_all = "snake_case")]
+pub fn open_newest_release() -> Result<(), AppError> {
+    open_page(&format!("{PROJECT_PAGE}/releases/latest"))
+}
+
+fn open_page(address: &str) -> Result<(), AppError> {
     std::process::Command::new("explorer.exe")
-        .arg(PROJECT_PAGE)
+        .arg(address)
         .spawn()
         .map(|_| ())
         .map_err(|_| AppError::Failed("Windows could not open the page.".into()))

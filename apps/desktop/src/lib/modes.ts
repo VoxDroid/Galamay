@@ -7,29 +7,34 @@ import type { AllowedBy, ApprovalMode } from './types.ts';
 export interface ModeInfo {
   value: ApprovalMode;
   label: string;
-  /** What it lets run without asking, in one line. */
+  /** The short of it, for the list of modes. */
+  short: string;
+  /** What it lets run without asking, exactly. */
   does: string;
 }
 
 export const MODES: readonly ModeInfo[] = [
-  { value: 'manual', label: 'Manual', does: 'Asks before every change and every command.' },
+  { value: 'manual', label: 'Manual', short: 'Asks before every change and every command.', does: 'Asks before every change and every command.' },
   {
     value: 'accept_edits',
     label: 'Accept edits',
+    short: 'Most new, copied, moved and replaced files go ahead. Deleting, moving a folder and commands always ask.',
     does:
       "New files and folders, and copying or moving a single file without replacing one, go ahead without asking. Replacing a file goes ahead without asking until the AI has read a file's content in this task. Deleting and moving a folder always ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands always ask.",
   },
   {
     value: 'auto',
     label: 'Auto',
+    short: 'Most file changes go ahead, deleting included. Commands ask, unless one of your rules allows them.',
     does:
-      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask.",
+      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask, unless one of your rules allows them.",
   },
   {
     value: 'bypass',
     label: 'Bypass',
+    short: 'Nothing asks, commands included, except the clipboard and screenshots. Ends when Galamay quits.',
     does:
-      'Nothing asks, commands included. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.',
+      'Nothing asks, commands included, except the clipboard and screenshots. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.',
   },
 ];
 
@@ -54,6 +59,8 @@ export function allowedByText(a: AllowedBy | null | undefined): string | null {
       const m = MODES.find((x) => x.value === a.mode);
       return `Allowed without asking: ${m ? m.label : a.mode}`;
     }
+    case 'rule':
+      return `Allowed without asking: Auto mode, by your rule ${a.rule} (${a.text})`;
   }
 }
 

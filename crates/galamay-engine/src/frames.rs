@@ -48,16 +48,19 @@ const MAX_CONTENT_BYTES: usize = 128
     + BYTES_PER_CHAR * galamay_protocol::wire::MAX_CONTENT_CHARS;
 
 /// Most bytes of a preview's `command` outside its texts: the field names,
-/// `background`, two numbers of up to 20 digits, `at_limit`, the braces.
-const COMMAND_FIXED_BYTES: usize = 164;
+/// `background`, two numbers of up to 20 digits, `at_limit`, `class` and
+/// the field name of `class_why`, the braces.
+const COMMAND_FIXED_BYTES: usize = 204;
 
 /// Most bytes of a preview's `command` (section 3): the fixed part, the
-/// quotes and comma of each argument, and the program, line and arguments.
+/// quotes and comma of each argument, and the program, line, arguments and
+/// `class_why`.
 const MAX_COMMAND_BYTES: usize = COMMAND_FIXED_BYTES
     + 3 * galamay_protocol::wire::MAX_COMMAND_ARGS
     + BYTES_PER_CHAR
         * (galamay_protocol::wire::MAX_COMMAND_PROGRAM_CHARS
-            + 2 * galamay_protocol::wire::MAX_COMMAND_LINE_CHARS);
+            + 2 * galamay_protocol::wire::MAX_COMMAND_LINE_CHARS
+            + galamay_protocol::wire::MAX_COMMAND_CLASS_WHY_CHARS);
 
 /// The larger of `content` and `command`; a preview never has both.
 const MAX_DETAIL_BYTES: usize = if MAX_CONTENT_BYTES > MAX_COMMAND_BYTES {
@@ -93,8 +96,8 @@ pub(crate) const MAX_CARD_BYTES: usize = CARD_FIXED_BYTES
             + MAX_RAW_CHARS
             + galamay_protocol::wire::MAX_PROGRESS_MESSAGE_CHARS);
 const _: () = assert!(MAX_CARD_BYTES == 88_280);
-const _: () = assert!(MAX_COMMAND_BYTES == 104_900);
-const _: () = assert!(MAX_PREVIEW_BYTES == 208_612);
+const _: () = assert!(MAX_COMMAND_BYTES == 105_540);
+const _: () = assert!(MAX_PREVIEW_BYTES == 209_252);
 
 // The engine's limits are the receiver's (section 3, "Limits are strict on
 // receipt"), so nothing it sends can be refused for its size.
@@ -109,6 +112,7 @@ const _: () = {
     assert!(galamay_node::PREVIEW_PATH_CHARS == w::MAX_EFFECT_PATH_CHARS);
     assert!(galamay_node::PREVIEW_PATH_CHARS == w::MAX_SAMPLE_ENTRY_CHARS);
     assert!(CONTENTS_SAMPLE == w::MAX_SAMPLE_ENTRIES);
+    assert!(PLANNED_TEXT_MAX == w::MAX_PREVIEW_TEXT_CHARS);
 };
 
 /// Longest path of a listed undo failure, in characters.
@@ -134,7 +138,9 @@ const _: () = assert!(MAX_PREVIEW_BYTES < BUDGET);
 const _: () = assert!(MAX_CARD_BYTES < BUDGET);
 const _: () = assert!(MAX_UNDO_FAILURES_LISTED * (MAX_UNDO_FAILURE_BYTES + 1) <= BUDGET);
 const _: () = assert!(BYTES_PER_CHAR * MAX_MESSAGE_CHARS <= BUDGET);
-const _: () = assert!(BYTES_PER_CHAR * MAX_INSTRUCTIONS_CHARS <= BUDGET);
+const _: () = assert!(
+    BYTES_PER_CHAR * (MAX_INSTRUCTIONS_CHARS + galamay_protocol::wire::MAX_NOTES_CHARS) <= BUDGET
+);
 const _: () = assert!(BYTES_PER_CHAR * MAX_NOTE_CHARS <= BUDGET);
 
 /// Fewest previews that always fit one `approval` (section 3 states it).
@@ -218,10 +224,21 @@ pub(crate) fn pack<T: Serialize + Clone>(items: &[T]) -> Vec<Vec<T>> {
 
 /// The `approval` messages for the waiting calls of one step: one without
 /// part numbers when they fit, otherwise numbered parts in order.
+#[cfg(test)]
 pub(crate) fn approval_messages(
     tab: TabId,
     task: &str,
     calls: &[CallPreview],
+) -> Vec<EngineMessage> {
+    approval_messages_for(tab, task, calls, None)
+}
+
+/// [`approval_messages`], each carrying the access level of the task's chat.
+pub(crate) fn approval_messages_for(
+    tab: TabId,
+    task: &str,
+    calls: &[CallPreview],
+    access: Option<galamay_protocol::access::AccessLevel>,
 ) -> Vec<EngineMessage> {
     let groups = pack(calls);
     if groups.len() <= 1 {
@@ -231,6 +248,7 @@ pub(crate) fn approval_messages(
             calls: groups.into_iter().next().unwrap_or_default(),
             part: None,
             parts: None,
+            access,
         }];
     }
     let parts = groups.len() as u64;
@@ -243,6 +261,7 @@ pub(crate) fn approval_messages(
             calls,
             part: Some(part),
             parts: Some(parts),
+            access,
         })
         .collect()
 }
@@ -297,6 +316,7 @@ pub(crate) fn bounded(message: EngineMessage) -> EngineMessage {
             activity: activity.map(|a| galamay_protocol::wire::Activity {
                 kind: a.kind,
                 text: clip(&a.text, galamay_protocol::wire::MAX_ACTIVITY_CHARS),
+                why: a.why,
             }),
         },
         M::Error {
@@ -401,6 +421,7 @@ mod tests {
             content: None,
             command: None,
             external: None,
+            extra: None,
         }
     }
 
@@ -492,6 +513,7 @@ mod tests {
                 calls: vec![],
                 part: Some(u64::MAX),
                 parts: Some(u64::MAX),
+                access: Some(galamay_protocol::access::AccessLevel::ReadWrite),
             },
             M::Cards {
                 tab: i64::MIN,
@@ -513,6 +535,7 @@ mod tests {
                 activity: Some(galamay_protocol::wire::Activity {
                     kind: galamay_protocol::wire::ActivityKind::WaitingForChat,
                     text: String::new(),
+                    why: None,
                 }),
             },
             M::SendText {
@@ -525,6 +548,7 @@ mod tests {
             M::Instructions {
                 tab: i64::MIN,
                 text: String::new(),
+                notes: Some(String::new()),
             },
             M::Error {
                 re: Some(re()),
@@ -575,10 +599,12 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            auto_allow: false,
             auto_run: None,
             content: Some(worst_content(c)),
             command: None,
             external: None,
+            run: None,
         }
     }
 
@@ -645,6 +671,8 @@ mod tests {
                 wait_secs: u64::MAX,
                 at_limit: w::AtLimit::Background,
                 limit_secs: Some(u64::MAX),
+                class: Some(w::CommandClass::Dangerous),
+                class_why: Some(rep(c, w::MAX_COMMAND_CLASS_WHY_CHARS)),
             }),
             ..worst_plan(i, c)
         }
@@ -903,6 +931,7 @@ mod tests {
                 activity: Some(galamay_protocol::wire::Activity {
                     kind: galamay_protocol::wire::ActivityKind::Paused,
                     text: rep(c, 1_000_000),
+                    why: None,
                 }),
             });
             assert!(state.len() <= MAX_FRAME_BYTES);
@@ -917,6 +946,7 @@ mod tests {
             let instructions = frame(M::Instructions {
                 tab: 1,
                 text: rep(c, MAX_INSTRUCTIONS_CHARS),
+                notes: Some(rep(c, galamay_protocol::wire::MAX_NOTES_CHARS)),
             });
             assert!(instructions.len() <= MAX_FRAME_BYTES);
         }

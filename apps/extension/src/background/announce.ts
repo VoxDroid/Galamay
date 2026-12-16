@@ -6,12 +6,16 @@
  * `chat` value, whenever the tab is live and in use: a title read before the
  * chat was in use, or before the chat had its `chat` value, is told when it
  * is (call `announce` again at that moment).
+ *
+ * `chat_page` tells whether the tab is in the background and the site's mode
+ * (see `shared/protocol.ts`). The app takes a chat as shown, with no mode,
+ * after `chat_ready`, so only a difference from that is sent.
  */
-import type { Outgoing } from '../shared/protocol.ts';
+import type { Outgoing, SiteMode } from '../shared/protocol.ts';
 import type { TabRecord } from './state.ts';
 
 /** What of a tab record the announcements read. */
-export type AnnouncedTab = Pick<TabRecord, 'tab' | 'provider' | 'state' | 'chat' | 'title'>;
+export type AnnouncedTab = Pick<TabRecord, 'tab' | 'provider' | 'state' | 'chat' | 'title' | 'hidden' | 'mode'>;
 
 export interface AnnounceDeps {
   /** The link's session generation: a new session knows nothing of what was told before. */
@@ -22,6 +26,8 @@ export interface AnnounceDeps {
   active(tab: number): boolean;
   /** The site's name as the extension shows it. */
   providerName(provider: string): string | undefined;
+  /** Whether the site has a way for files to be attached; told to the app only when it has none. */
+  canAttach?(provider: string): boolean;
 }
 
 export class Announcer {
@@ -29,6 +35,9 @@ export class Announcer {
   private readonly announced = new Map<number, [number, string, string]>();
   /** tab -> the title the app has for the chat, with the session and chat it was told for. */
   private readonly told = new Map<number, { gen: number; chat: string; title: string }>();
+
+  /** tab -> what the app has of the page (in the background, the site's mode), with the session and chat it was told for. */
+  private readonly paged = new Map<number, { gen: number; chat: string; hidden: boolean; mode: SiteMode | undefined }>();
 
   constructor(private readonly deps: AnnounceDeps) {}
 
@@ -42,15 +51,32 @@ export class Announcer {
     const prev = this.announced.get(t.tab);
     if (prev && prev[0] === gen && prev[1] === t.state && prev[2] === t.chat) {
       this.title(t, gen);
+      this.page(t, gen);
       return;
     }
     const name = this.deps.providerName(t.provider);
     const title = t.title !== undefined && this.deps.active(t.tab) ? t.title : undefined;
-    const extra = { ...(name !== undefined ? { provider_name: name.slice(0, 64) } : {}), ...(title !== undefined ? { title } : {}) };
+    const extra = {
+      ...(name !== undefined ? { provider_name: name.slice(0, 64) } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(this.deps.canAttach?.(t.provider) === false ? { can_attach: false } : {}),
+    };
     if (this.deps.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state, ...extra }) !== null) {
       this.announced.set(t.tab, [gen, t.state, t.chat]);
       this.told.set(t.tab, { gen, chat: t.chat, title: title ?? '' });
+      this.page(t, gen);
     }
+  }
+
+  /** The app has the page's visibility and mode? Tells it when it does not. */
+  private page(t: AnnouncedTab, gen: number): void {
+    const was = this.paged.get(t.tab);
+    const had = was !== undefined && was.gen === gen && was.chat === t.chat ? was : { hidden: false, mode: undefined };
+    const hidden = t.hidden === true;
+    const mode = t.mode;
+    if (hidden === had.hidden && mode === had.mode) return;
+    const msg = { type: 'chat_page' as const, tab: t.tab, chat: t.chat, hidden, ...(mode !== undefined ? { mode } : {}) };
+    if (this.deps.send(msg) !== null) this.paged.set(t.tab, { gen, chat: t.chat, hidden, mode });
   }
 
   /** The app has the title the tab's chat has now? Tells it when it does not, and only for a chat in use. */
@@ -69,11 +95,13 @@ export class Announcer {
   forget(tab: number): void {
     this.announced.delete(tab);
     this.told.delete(tab);
+    this.paged.delete(tab);
   }
 
   /** A new session: the app knows nothing of any tab. */
   clear(): void {
     this.announced.clear();
     this.told.clear();
+    this.paged.clear();
   }
 }

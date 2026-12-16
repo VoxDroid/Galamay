@@ -55,6 +55,7 @@ import {
   type ExtensionMessage,
   type Outgoing,
   type PathStyle,
+  type SiteEntry,
 } from '../shared/protocol.ts';
 import { isBadVersionAnswer, parseEngineMessage, utf8Length } from '../shared/validate.ts';
 import {
@@ -135,6 +136,11 @@ export interface LinkOptions {
    * proven open, never while pairing or before the engine's proof is checked.
    */
   client?: () => ClientInfo;
+  /**
+   * The chat sites this extension supports, told to the app once per session
+   * with `sites`, right after `client_info`. None: nothing is sent.
+   */
+  sites?: () => SiteEntry[];
   random?: () => number;
   now?: () => number;
   /** A fresh 32-byte nonce for each exchange. */
@@ -423,6 +429,7 @@ export class LinkClient {
   constructor(options: LinkOptions, events: LinkEvents = {}) {
     this.o = {
       client: () => clientInfo(navigator),
+      sites: () => [],
       random: Math.random,
       now: Date.now,
       nonce: randomNonce,
@@ -1104,6 +1111,8 @@ export class LinkClient {
     // The browser's details go first, before anything else the extension originates in this session:
     // the engine has proven that it holds the key, so only now is it told which browser this is.
     this.write(socket, { type: 'client_info', ...this.o.client() });
+    const sites = this.o.sites();
+    if (sites.length > 0) this.write(socket, { type: 'sites', sites });
     this.onlyUnconfirmed = false;
     const kept = this.keptAfterCut;
     this.keptAfterCut = false;

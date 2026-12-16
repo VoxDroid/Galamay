@@ -13,7 +13,7 @@
   <div class="mode" data-testid="mode-line" data-mode={info.value}>
     <p>
       <span class="strong">Approval mode: {info.label}.</span>
-      <span class="muted">{info.does}</span>
+      <span class="muted">{info.short}</span>
       <button type="button" class="text-btn sm" data-testid="mode-change" onclick={() => (app.screen = 'settings')}>Change</button>
     </p>
     {#if app.modeNote}<p class="sm muted" role="status" data-testid="mode-note">{app.modeNote}</p>{/if}
@@ -27,7 +27,7 @@
     padding: var(--gm-space-3) var(--gm-space-4);
     border: var(--gm-border-hair) solid var(--gm-line-strong);
     border-radius: var(--gm-radius-sm);
-    max-width: 780px;
+    max-width: none;
   }
 
   .mode p {
@@ -38,6 +38,6 @@
   }
 
   .text-btn {
-    min-height: 0;
+    min-height: 24px;
   }
 </style>

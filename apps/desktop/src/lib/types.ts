@@ -70,6 +70,64 @@ export interface TodoList {
   items: TodoItem[];
 }
 
+/** One instruction file that went into a chat's start (galamay-engine InstructionFile). */
+export interface InstructionFile {
+  /** The file, with `/` between names. */
+  path: string;
+  /** Whether it is the user-wide file in Galamay's own folder. */
+  user_wide: boolean;
+  /** How many characters of it were given. */
+  chars: number;
+  /** It is longer than what was left of the limit. */
+  cut: boolean;
+  /** How many values that look like secrets were masked in it. */
+  masked: number;
+}
+
+/** What one chat was given at its start from instruction files and skills (galamay-engine ChatInstructions). */
+export interface ChatInstructions {
+  chat: ChatLabel;
+  files: InstructionFile[];
+  /** Files found and not used, and why. */
+  skipped: string[];
+  /** How many skills were listed. */
+  skills: number;
+}
+
+/** The settings for instruction files and skills. */
+export interface WorkStyleSettings {
+  project_instructions: boolean;
+  /** The names of the skills the user switched off. */
+  disabled_skills: string[];
+}
+
+/** One skill folder (galamay-engine SkillInfo). */
+export interface SkillInfo {
+  name: string;
+  /** The one line about it; empty for a broken skill. */
+  description: string;
+  /** In Galamay's own folder (`user`) or in a granted folder (`project`). */
+  source: 'user' | 'project';
+  folder: string;
+  enabled: boolean;
+  /** Why it cannot be used. */
+  problem?: string | null;
+  /** The skill itself is broken, not only replaced by another of the same name. */
+  broken: boolean;
+}
+
+/** One of the AI's watches on a file or folder (galamay-engine WatchInfo). */
+export interface WatchInfo {
+  id: string;
+  chat: ChatLabel;
+  path: string;
+  recursive: boolean;
+  entries: number;
+  waiting: number;
+  age_secs: number;
+  ends_in_secs: number;
+}
+
 export interface Effect {
   op: EffectOp;
   path?: string;
@@ -95,6 +153,49 @@ export interface CallPreview {
   command?: CommandPreview;
   /** The server call, for a call whose risk is `external`, and only then. */
   external?: ExternalPreview;
+  /** What only this app shows of a clipboard or screen call: the text or the picture. */
+  extra?: ExtraPreview;
+}
+
+/** What a clipboard or screen call shows beyond text (protocol section 3, `extra`). */
+export interface ExtraPreview {
+  kind: 'clipboard_read' | 'clipboard_write' | 'screen';
+  /** The clipboard text a read will hand over, cut when long. */
+  text?: string;
+  /** The full length of the text, in characters. */
+  text_chars?: number;
+  text_complete: boolean;
+  /** A small copy of the picture that will be sent. */
+  image?: ImagePreview;
+  /** The user picks the window in this app; the call cannot be allowed before. */
+  choose_window: boolean;
+}
+
+export interface ImagePreview {
+  mime: string;
+  /** PNG bytes, base64. */
+  data: string;
+  /** Pixel size of the picture that will be sent. */
+  width: number;
+  height: number;
+  /** Size of that picture in bytes. */
+  bytes: number;
+  what: string;
+}
+
+/** A window the user can pick for a screenshot. */
+export interface WindowChoice {
+  id: number;
+  title: string;
+  app: string;
+}
+
+/** The optional tool groups; each is off until the user turns it on. */
+export interface ExtraTools {
+  sys_info: boolean;
+  sqlite: boolean;
+  clipboard: boolean;
+  screen: boolean;
 }
 
 /** A call of a connected server's tool (protocol section 3). */
@@ -120,6 +221,9 @@ export interface ToolSetting {
   allow: boolean;
 }
 
+/** What the user decided for a whole tool server: its tools run without asking in Auto mode, ask, or are not offered. */
+export type ServerRule = 'allow' | 'ask' | 'block';
+
 export interface ServerConfig {
   /** 1 to 24 of `a-z 0-9 _ -`, starting with a letter. */
   name: string;
@@ -127,6 +231,7 @@ export interface ServerConfig {
   transport: Transport;
   tools: Record<string, ToolSetting>;
   call_secs: number;
+  rule: ServerRule;
 }
 
 export interface McpConfig {
@@ -148,7 +253,8 @@ export interface ServerTool {
 export interface ServerStatus {
   name: string;
   enabled: boolean;
-  state: 'off' | 'connecting' | 'ready' | 'failed';
+  state: 'off' | 'connecting' | 'ready' | 'failed' | 'blocked';
+  rule: ServerRule;
   error?: string;
   server_name: string;
   server_version: string;
@@ -161,9 +267,22 @@ export interface AttachmentSettings {
   ai_attachments: boolean;
 }
 
+/** What the user allows the web tools (`web.fetch`, `http.request`). */
+export interface WebSettings {
+  enabled: boolean;
+  /** Lets a call reach this computer or the local network; such a call asks every time. */
+  allow_local: boolean;
+  /** Hosts whose reads run without asking in Auto mode. */
+  read_hosts: string[];
+  /** Hosts whose reads and changes run without asking in Auto mode. */
+  write_hosts: string[];
+}
+
 /** Whether values that look like secrets are masked in what is typed into a chat. */
 export interface SafetySettings {
   mask_secrets: boolean;
+  /** Whether the notes of the granted folders go to the AI once, at the start of a new chat. */
+  notes_in_new_chats: boolean;
 }
 
 /** Where the control server is and the token a program needs for it. The token is a secret. */
@@ -176,11 +295,45 @@ export interface ControlEndpoint {
 export interface ControlSettings {
   enabled: boolean;
   allow_send: boolean;
+  /** "Let agents switch Gemini between Chat and Task": on by default. A change of the site's page, never of a Galamay permission. */
+  allow_mode_switch: boolean;
 }
 
 /** The control server's settings with, while it runs, where it is. */
 export interface ControlStatus extends ControlSettings {
   endpoint: ControlEndpoint | null;
+}
+
+/** The state a chat page reports (protocol section 3, `chat_ready`). */
+export type PageState = 'ready' | 'busy' | 'signed_out' | 'message_cap' | 'captcha' | 'needs_user' | 'error';
+
+/** The mode of a site that has two (Gemini: Chat and Task). */
+export type SiteMode = 'chat' | 'task';
+
+/** A site the extension supports. The address is not here: the window asks for a site by its id. */
+export interface SiteView {
+  id: string;
+  name: string;
+}
+
+/** A chat tab the extension reported (galamay-engine ChatView). No message text is in it. */
+export interface ChatView {
+  tab: number;
+  chat: ChatLabel;
+  state: PageState;
+  /** The tab is reported on the extension's session now. */
+  present: boolean;
+  /** The tab is in the background. */
+  hidden: boolean;
+  mode?: SiteMode;
+  task_live: boolean;
+}
+
+/** What the Sites screen shows: the sites the extension listed, the chat tabs, and the newest site check of each tab. */
+export interface SitesView {
+  sites: SiteView[];
+  chats: ChatView[];
+  probes: ProbeReport[];
 }
 
 /** What a site check looked for on a chat page. */
@@ -236,9 +389,27 @@ export interface CommandPreview {
   at_limit: 'background' | 'stop';
   /** When a background command is stopped at the latest, in seconds after its start. */
   limit_secs?: number;
+  /** How risky the command is, by its program and arguments. */
+  class?: CommandClass;
+  /** What made it that class, in a few plain words. */
+  class_why?: string;
 }
 
+/** How risky a command is (galamay-protocol CommandClass). */
+export type CommandClass = 'safe' | 'caution' | 'dangerous';
+
 /** One of the AI's processes (galamay-engine ProcessInfo). */
+/** A TCP port a process listens on. */
+export interface ListenPort {
+  port: number;
+  /** The address it listens on, such as 127.0.0.1. */
+  address: string;
+  /** The Windows process id of the program that listens. */
+  pid: number;
+  /** That program's file name. */
+  name: string;
+}
+
 export interface ProcessInfo {
   /** `p3`; empty for a process of an earlier run of Galamay. */
   id: string;
@@ -270,6 +441,12 @@ export interface ProcessInfo {
   log: string | null;
   log_problem: string | null;
   pid: number | null;
+  /** The TCP ports it, or what it started, listens on; set when the processes are listed. */
+  ports?: ListenPort[];
+  /** How many times it was restarted. */
+  restarts?: number;
+  /** Whether it can be restarted: it runs, or ran, in the background. */
+  can_restart?: boolean;
   detached: boolean;
   earlier: boolean;
 }
@@ -311,8 +488,14 @@ export interface PendingApproval {
   task: string;
   tab: number;
   calls: CallPreview[];
+  /** For each of `calls`, what the approval may offer to remember in the Auto allow-list. */
+  offers?: RuleOffers[];
   /** The chat it came from. */
   chat?: ChatLabel | null;
+  /** What tools may run in that chat now; a call above it is refused whatever is decided. */
+  access?: AccessLevel;
+  /** Plan mode is on in that chat. */
+  plan?: boolean;
 }
 
 export type FailureKind = 'ports' | 'in_use' | 'data_folder' | 'journal' | 'other';
@@ -332,6 +515,11 @@ export interface PairingView {
 /** The engine's approval mode (protocol section 7, "Approval modes"). */
 export type ApprovalMode = 'manual' | 'accept_edits' | 'auto' | 'bypass';
 
+/** Pairing is locked after several wrong codes; seconds left when the status was read. */
+export interface PairingLock {
+  remaining_secs: number;
+}
+
 export interface StatusView {
   port: number;
   connected: boolean;
@@ -340,8 +528,50 @@ export interface StatusView {
   /** What is known of the paired extension, when paired. */
   paired?: PairingDetails | null;
   pairing: PairingView | null;
+  /** The pairing lock after several wrong codes, while there is one. */
+  pairing_lock?: PairingLock | null;
   open_tasks: number;
   mode: ApprovalMode;
+  /** The level of a chat that has none of its own. */
+  default_access?: AccessLevel;
+  /** How many chats are in plan mode. */
+  plans_on?: number;
+}
+
+/** What tools may run in a chat (protocol section 7, "Access level per chat"). */
+export type AccessLevel = 'read_only' | 'read_write' | 'full';
+
+/** One chat with a tab, or with a level or plan switch of its own. */
+export interface ChatAccess {
+  chat: ChatLabel;
+  /** The level in force when plan mode is off. */
+  access: AccessLevel;
+  /** The user chose this level for the chat; else it follows the default. */
+  own: boolean;
+  /** Plan mode is on: only tools that read run. */
+  plan: boolean;
+  /** A chat tab shows this chat now. */
+  open: boolean;
+}
+
+/** A plan the AI sent that waits for the user's answer. */
+export interface PendingPlan {
+  chat: ChatLabel;
+  seq: number;
+  text: string;
+  /** When it was sent, in milliseconds since 1970. */
+  at: number;
+}
+
+/** The size of a result for one site (protocol section 5, "Result size per site"). */
+export interface SiteSize {
+  site: string;
+  name: string;
+  result_chars: number;
+  default_chars: number;
+  changed: boolean;
+  min_chars: number;
+  max_chars: number;
 }
 
 /** What removing a folder grant changes, or changed (protocol section 7 item 2). */
@@ -397,6 +627,8 @@ export interface Activity {
   kind: ActivityKind;
   /** In plain words, such as "Running call 2 of 3: Render the scene"; a paused text says why and what to do. */
   text: string;
+  /** Why it waits, besides its kind: `tab_hidden` is a chat whose tab is in the background. A reason this version does not know is ignored. */
+  why?: 'tab_hidden' | (string & {});
 }
 
 export type CardStatus = 'waiting' | 'needs_approval' | 'running' | 'done' | 'failed' | 'blocked' | 'denied' | 'skipped' | 'undone';
@@ -436,7 +668,35 @@ export type AllowedBy =
   | { by: 'user' }
   | { by: 'user_for_task' }
   | { by: 'remembered' }
-  | { by: 'mode'; mode: string };
+  | { by: 'mode'; mode: string }
+  | { by: 'rule'; rule: string; text: string };
+
+/** Which arguments a rule of the Auto allow-list lets through. */
+export type RuleScope = 'exact' | 'prefix' | 'any';
+
+/** One rule of the Auto allow-list (galamay-node CommandRule). */
+export interface CommandRule {
+  id: string;
+  /** A program name, or the full path of one, in lower case. */
+  program: string;
+  scope: RuleScope;
+  args: string[];
+  /** Seconds since 1970. */
+  added_at: number;
+}
+
+/** What the user writes to add a rule. */
+export interface RuleDraft {
+  program: string;
+  scope: RuleScope;
+  args: string[];
+}
+
+/** What an approval of a command may offer to remember. */
+export interface RuleOffers {
+  exact: boolean;
+  any: boolean;
+}
 
 export interface JournalEntry {
   step: number;
@@ -449,6 +709,8 @@ export interface JournalEntry {
   created_at: number;
   updated_at: number;
   allowed_by?: AllowedBy | null;
+  /** For a command: how risky it was judged to be. */
+  class?: CommandClass | null;
   /** The chat the change came from, with its title at the time. */
   chat?: ChatLabel | null;
 }
@@ -483,6 +745,28 @@ export interface RecoveryReport {
   steps: RecoveredStep[];
 }
 
+/** How the window looks: how much moves, the size of the text, the colours and the room between things. */
+export interface Look {
+  style: 'lively' | 'still' | 'simple';
+  text: 'medium' | 'large' | 'larger';
+  theme: 'system' | 'light' | 'dark';
+  spacing: 'roomy' | 'compact';
+}
+
+/** What the window's own title bar asks of Windows. */
+export type WindowAction = 'minimize' | 'maximize' | 'close' | 'drag';
+
+/** Where an update of Galamay stands. */
+export type UpdateView =
+  | { state: 'not_set_up' }
+  | { state: 'not_looked' }
+  | { state: 'looking' }
+  | { state: 'newest' }
+  | { state: 'available'; version: string; notes: string; by_hand: boolean }
+  | { state: 'downloading'; version: string; percent: number | null }
+  | { state: 'installing'; version: string }
+  | { state: 'failed'; message: string };
+
 export interface Snapshot {
   engine: EngineView;
   data_dir: string;
@@ -497,6 +781,8 @@ export interface Snapshot {
   start_at_login: boolean;
   start_in_tray: boolean;
   notify_when_hidden: boolean;
+  look: Look;
+  look_for_updates: boolean;
   /** Bypass was on when Galamay last quit; the mode is back to Manual. */
   bypass_ended: boolean;
   path_style: PathStyle;
@@ -504,14 +790,30 @@ export interface Snapshot {
   process_settings: ProcessSettings | null;
   attachment_settings: AttachmentSettings | null;
   safety_settings: SafetySettings | null;
+  /** The rules of the Auto allow-list. */
+  command_rules?: CommandRule[];
+  /** The optional tool groups, while the engine runs. */
+  extra_tools?: ExtraTools | null;
   /** The control server, while the engine runs; its token is in it while it is on. */
   control: ControlStatus | null;
   /** The newest site check of each chat of the history that has one. */
   probes: ProbeReport[];
   /** The AI's task list of each chat, the one written last first. */
   todo_lists?: TodoList[];
+  /** What each chat was given at its start from instruction files and skills, the newest chat first. */
+  instruction_uses?: ChatInstructions[];
+  /** The settings for instruction files and skills, while the engine runs. */
+  workstyle_settings?: WorkStyleSettings | null;
+  /** The AI's running watches on files and folders, the newest first. */
+  watches?: WatchInfo[];
   /** The cards of the calls running now, by task: what a window that opens or reloads while calls run starts from. */
   running_calls?: Record<string, Card[]>;
+  /** The chats and what may run in each, while the engine runs. */
+  chat_access?: ChatAccess[];
+  /** Plans that wait for the user's answer. */
+  pending_plans?: PendingPlan[];
+  /** The size of a result for each site, while the engine runs. */
+  site_sizes?: SiteSize[];
 }
 
 /** What closing the window does while the engine runs: ask, hide it in the tray, or quit. */
@@ -531,7 +833,7 @@ export interface DecideInput {
  * Why a pairing code ended. The engine may add causes later; one the app
  * does not know is shown with the engine's own reason.
  */
-export type PairingClosedCause = 'paired' | 'unfinished' | 'attempts' | 'expired' | 'replaced' | 'cancelled' | 'error' | (string & {});
+export type PairingClosedCause = 'paired' | 'unfinished' | 'attempts' | 'expired' | 'replaced' | 'cancelled' | 'error' | 'locked' | (string & {});
 
 /** How a pairing code ended, as the engine reported it. */
 export interface PairingClosed {
@@ -547,12 +849,18 @@ export type EngineEvent =
   | { event: 'connection'; connected: boolean; ext_version?: string }
   | { event: 'pairing_opened'; expires_in_secs: number }
   | { event: 'pairing_closed'; reason: string; cause: PairingClosedCause }
+  | { event: 'pairing_locked'; remaining_secs: number }
+  | { event: 'pairing_unlocked' }
   | { event: 'paired'; origin: string }
   | { event: 'unpaired' }
   | { event: 'task'; task: string; tab: number; state: TaskState; reason?: string; goal: string; chat?: ChatLabel }
   | { event: 'activity'; task: string; tab: number; activity: Activity }
   | { event: 'cards'; task: string; tab: number; cards: Card[] }
-  | { event: 'approval_pending'; task: string; tab: number; calls: CallPreview[]; chat?: ChatLabel }
+  | { event: 'approval_pending'; task: string; tab: number; calls: CallPreview[]; chat?: ChatLabel; access?: AccessLevel; plan?: boolean }
+  | { event: 'access_changed'; chat: string; access: AccessLevel; plan: boolean }
+  | { event: 'default_access_changed'; access: AccessLevel }
+  | { event: 'plan_submitted'; chat: ChatLabel; seq: number; text: string }
+  | { event: 'plan_closed'; chat: string; seq: number; approved: boolean }
   | { event: 'approval_closed'; task: string }
   | { event: 'undo_report'; task: string; restored: number; failed: UndoFailure[] }
   | { event: 'reply_ignored'; tab: number; turn: number; reason: string }
@@ -563,6 +871,7 @@ export type EngineEvent =
   | { event: 'process_output'; id: string; lines: number }
   | { event: 'process_notice'; id: string; what: string }
   | { event: 'servers_changed' }
+  | { event: 'chats_changed' }
   | { event: 'probe_report'; report: ProbeReport }
   | { event: 'warning'; message: string };
 
@@ -573,6 +882,7 @@ export type UiEvent =
   | { kind: 'close_requested' }
   | { kind: 'show_approvals' }
   | { kind: 'show_processes' }
-  | { kind: 'quit_requested' };
+  | { kind: 'quit_requested' }
+  | { kind: 'update'; update: UpdateView };
 
 export type ErrorCode = 'invalid' | 'engine_down' | 'changed' | 'busy' | 'refused' | 'failed';

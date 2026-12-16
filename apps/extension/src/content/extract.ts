@@ -376,7 +376,7 @@ export function readEditable(root: Element): string {
  */
 export function readReply(
   el: Element,
-  spec: Pick<ProviderSpec, 'assistantContent' | 'streamingContent' | 'extract' | 'replyIgnore' | 'codeBlock' | 'inlineCode'>,
+  spec: Pick<ProviderSpec, 'assistantContent' | 'assistantContentAll' | 'streamingContent' | 'extract' | 'replyIgnore' | 'codeBlock' | 'inlineCode'>,
 ): string {
   const find = (sel: string | undefined): Element | null => {
     if (sel === undefined || sel === '') return null;
@@ -386,12 +386,29 @@ export function readReply(
       return null;
     }
   };
+  const read = (content: Element): string =>
+    spec.extract === 'markdown'
+      ? toMarkdown(content, spec.replyIgnore, spec.codeBlock, spec.inlineCode)
+      : toPlainText(content, spec.replyIgnore);
+  // Where the spec says so, a reply is drawn as several content elements side by side (the words in one, a code box in the next): all are read, in page order.
+  const parts = spec.assistantContentAll === true ? several(el, spec.assistantContent) : [];
+  if (parts.length > 1) return parts.map(read).filter((text) => text !== '').join('\n\n');
   let content: Element | null = el;
   if (spec.assistantContent || spec.streamingContent) content = find(spec.assistantContent) ?? find(spec.streamingContent);
   if (content === null) return '';
-  return spec.extract === 'markdown'
-    ? toMarkdown(content, spec.replyIgnore, spec.codeBlock, spec.inlineCode)
-    : toPlainText(content, spec.replyIgnore);
+  return read(content);
+}
+
+/** The elements under `el` that match `sel` and are not inside another match. */
+function several(el: Element, sel: string | undefined): Element[] {
+  if (sel === undefined || sel === '') return [];
+  try {
+    if (el.matches(sel)) return [];
+    const all = [...el.querySelectorAll(sel)];
+    return all.filter((one) => !all.some((other) => other !== one && other.contains(one)));
+  } catch {
+    return [];
+  }
 }
 
 export function toPlainText(root: Element, ignore?: string): string {

@@ -62,6 +62,39 @@ impl Inner {
         self.op_read_lines(task, path, first, lines)
     }
 
+    /// `notebook.read`: the cells of a notebook, or one in full.
+    pub(super) fn op_notebook_read(
+        &self,
+        _task: &str,
+        path: &Path,
+        offset: u64,
+        cell: Option<u64>,
+    ) -> Result<String, Fail> {
+        let shown = display(path);
+        let fail_io = |e: io::Error| Fail::new(format!("Could not read {shown}: {}.", io_text(&e)));
+        let max = crate::tools::WRITE_MAX as u64;
+        let meta = fs::metadata(path).map_err(fail_io)?;
+        if !meta.is_file() {
+            return Err(Fail::new(format!("{shown} is not a file.")));
+        }
+        if meta.len() > max {
+            return Err(Fail::new(format!(
+                "{shown} is larger than {} bytes, the most Galamay reads as a notebook.",
+                thousands(max)
+            )));
+        }
+        let mut data = Vec::new();
+        File::open(path)
+            .and_then(|f| f.take(max + 1).read_to_end(&mut data))
+            .map_err(fail_io)?;
+        let text = String::from_utf8(data).map_err(|_| {
+            Fail::new(format!(
+                "{shown} is not a UTF-8 text file, so it is not a notebook."
+            ))
+        })?;
+        crate::notebook::read(&text, &shown, offset, cell).map_err(Fail::new)
+    }
+
     /// `fs.read` with `hex`: bytes from `offset` as hex and text, 16 to a
     /// line.
     pub(super) fn op_read_hex(

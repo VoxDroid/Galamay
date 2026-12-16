@@ -1,10 +1,14 @@
 # Privacy
 
 Galamay has no accounts, no analytics, no tracking and no advertising. The
-desktop app and the engine connect to nothing on the internet: the engine
-listens on `127.0.0.1` for the extension, and the desktop app's window may
-talk only to its own process. The extension's pages may connect only to the
-engine's ports on `127.0.0.1`.
+engine listens on `127.0.0.1` for the extension, and the desktop app's window
+may talk only to its own process. The extension's pages may connect only to
+the engine's ports on `127.0.0.1`.
+
+The desktop app connects to the internet for three things only: to look for
+a newer version of itself, for a web request of the AI that you allow, and to
+a tool server you connected. Each is described below. A program you let it
+start, a command or a tool server, can use the internet on its own.
 
 ## What leaves your computer
 
@@ -23,7 +27,7 @@ provider's own privacy terms apply to it. It is:
   offset (a setting in the desktop app can leave it out), and short news of
   the AI's processes in that chat.
 
-**Values that look like secrets.** Before results go out, Galamay masks values that look like secrets in them: private key blocks, well-known token shapes (cloud, GitHub, Slack and similar), values assigned to names such as `PASSWORD`, `TOKEN` or `API_KEY`, and passwords inside URLs. It does this by pattern, as best it can, so it will miss secrets that have another shape and may mask text that is not secret. It does not change your files, and what Galamay keeps on your computer is not masked. The engine has a setting that turns it off (`safety-settings.json` in the data folder); then the text goes out as it is.
+**Values that look like secrets.** Before results go out, Galamay masks values that look like secrets in them: private key blocks, well-known token shapes (cloud, GitHub, Slack and similar), values assigned to names such as `PASSWORD`, `TOKEN` or `API_KEY`, and passwords inside URLs. It does this by pattern, as best it can, so it will miss secrets that have another shape and may mask text that is not secret. It does not change your files, and what Galamay keeps on your computer is not masked. You can turn it off under Settings, Privacy and web; then the text goes out as it is.
 
 In this text your home folder is written as `~`: `C:\Users\you\Documents`
 goes out as `~/Documents`, so the provider is not told your account name
@@ -38,6 +42,33 @@ Galamay reads and sends only what the AI asks for, and only inside the
 folders you granted, with keys, credentials and browser profiles blocked (see
 [SECURITY.md](SECURITY.md)). Still, grant only folders whose contents you
 are willing to share with the provider.
+
+**Looking for updates.** A released Galamay asks GitHub twice a day
+whether a newer version exists, and downloads the installer from GitHub when
+you start an update. GitHub then sees your internet address, as it does when
+you open a page there; Galamay sends nothing about you, your files or your
+chats. Turn it off under Settings, About. A copy you built yourself never
+looks.
+
+**Web requests of the AI.** The AI can ask to read a web page or to send a
+web request. You see the whole address, and what is sent, before it goes out,
+and nothing goes out without your answer, except to hosts you put on the list
+in Settings (in Auto mode) and in Bypass mode. The site it reaches sees your
+internet address and what the request holds; what it answers goes to the
+provider in the results. Turn it off under Settings, Privacy and web.
+
+**Extra tools, off until you turn them on.** Under Settings, For developers you can let the AI
+read system information (the system's name and version, processor, memory,
+disks and the versions of a few developer tools; never your user name,
+computer name or network addresses), query SQLite files in your granted
+folders, use the clipboard, and take pictures of the screen. The clipboard and
+the screen ask every time, in every mode, and show you the text or the picture
+first; what you allow goes to the provider.
+
+**Instructions and skills in your folders.** A `GALAMAY.md`, `AGENTS.md` or
+`.galamay/instructions.md` file in a granted folder goes to the provider with
+the instruction block at the start of a chat, and the skills found are named
+there. You can switch this off under Settings, Skills.
 
 **Files attached to the chat.** When a server you connected returns an image
 or another file from a call, the extension attaches it to the results
@@ -58,17 +89,23 @@ Commands are different: a command you approve runs with your rights and is
 not limited to the granted folders. It can read any file you can and send
 it over the network, and what it prints goes to the provider in the results.
 Commands are off until you turn them on for a folder, and each one asks for
-your approval (except in Bypass mode).
+your approval (except in Bypass mode, and in Auto mode where a rule you made
+allows it).
 
-On the chat page the extension shows a small chip with one word of state. It
-never puts file names or file content into the page other than as the typed
-text above.
+On the chat page the extension shows a small chip with the state, and short
+lines in place of its own long messages that name the tools used. It never puts
+file names or file content into the page other than as the typed text above.
 
 ## What stays on your computer
 
 The engine's data folder is `%LOCALAPPDATA%\com.galamay.desktop\engine` for
 the desktop app (or the folder given with `--data-dir=` or
-`GALAMAY_DATA_DIR`), and the folder given with `--data` for `galamayd`.
+`GALAMAY_DATA_DIR`), and the folder given with `--data` for `galamayd`. A
+portable copy keeps all of it in its own folder; only the entry that starts
+it with Windows, when you turn that on, is in the registry. Your Windows profile is
+closed to other accounts on the computer; a folder elsewhere may not be, and
+whoever can read it can read what is listed here, the link key included. So
+keep a portable copy where only you can open it.
 
 | What | Where | Why |
 | --- | --- | --- |
@@ -79,7 +116,7 @@ the desktop app (or the folder given with `--data-dir=` or
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
 | Files and folders that Galamay deleted | `trash` in the data folder | Undo of a delete |
-| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
+| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, how the window looks, whether it looks for updates, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
 | The approval mode (Manual, Accept edits or Auto; Bypass is never kept) | `engine-mode.json` in the data folder | So Galamay starts in the mode you chose, changed in the desktop app's Settings |
 | When you turn on "Start Galamay when you sign in to Windows": the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
 | For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |
@@ -90,6 +127,11 @@ the desktop app (or the folder given with `--data-dir=` or
 | Notes for a granted folder (`notes.write`, each change approved by the user): text of at most 6,000 bytes per folder | `notes/<hash of the folder's path>.md` in the data folder, until the user deletes them; changes are in the journal and can be undone | So facts about a folder carry over to later chats about it |
 | The attachment settings: whether long results go as an attached text file, and whether the AI may attach files | `attachment-settings.json` in the data folder | Your settings, changed in the desktop app |
 | Files a server returned, waiting for the extension to attach them | the engine's memory only, at most 64 MiB, oldest dropped first | Attaching them to the results message; gone when Galamay quits |
+| Your choices for safety, the web (the hosts you listed), commands allowed without asking, the chat sites, the extra tools, project instructions and skills, and the control server | `safety-settings.json`, `web-settings.json`, `command-rules.json`, `site-settings.json`, `extra-tools.json`, `workstyle-settings.json` and `control-settings.json` in the data folder | Your settings, changed in the desktop app |
+| The access level you chose for a chat | `chat-access.json` in the data folder | So a chat keeps its level after a restart |
+| Changes you made to a tool server's rule and to the web settings: when and what, never a token | `settings-log.jsonl` in the data folder, the newest 500 to 1,000 lines | So such a change can be seen later |
+| A lock after several wrong pairing codes | `pairing-lock.json` in the data folder | So guessing a code stays slow after a restart |
+| The control server's address and token, while you have it on | `control.json` in the data folder | So a program you run can find it; off by default ([SECURITY.md](SECURITY.md)) |
 | The process settings: what happens to background processes when Galamay quits, whether results carry the local time, how long logs are kept, and the longest wait of a command | `process-settings.json` in the data folder | Your settings, changed in the desktop app |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |
 | The side panel's settings: where Galamay works (every chat, only when you ask, or off), the chat sites (by name) it is off on, and whether Galamay's text is collapsed in the chat | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
@@ -98,8 +140,9 @@ the desktop app (or the folder given with `--data-dir=` or
 
 The desktop app's **Copy** buttons put the text you chose (a pairing code, a
 path, a reason) on the Windows clipboard, where any program can read it until
-something else is copied. Galamay never reads the clipboard, never clears it
-and never logs what it copied.
+something else is copied. These buttons never read the clipboard, and Galamay
+never clears it and never logs what it copied. The AI can reach the clipboard
+only with the extra tool described above.
 
 While its window is closed, the desktop app can show a Windows notification
 that says how many changes wait for your answer. It names no file or folder.

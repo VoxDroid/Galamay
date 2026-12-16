@@ -22,7 +22,8 @@
     ['idle', 'Galamay is on in this chat and nothing is going on.'],
     ['working', 'The AI is answering, or Galamay is typing results.'],
     ['needs approval', 'A change waits for your answer in the side panel or the Galamay app.'],
-    ['paused', 'The task waits for something on the chat page, such as a check or a limit.'],
+    ['needs you', 'The chat site waits for you: a bot check, a question, a message limit or a sign-in. The chip says which.'],
+    ['paused', 'The task is paused; the side panel says why.'],
     ['not sent', 'Galamay could not put a message in the chat; the side panel says why.'],
     ['off', 'Galamay is switched off for this site or everywhere.'],
     ['not in use', 'Galamay works only in chats you choose, and this one is not chosen.'],
@@ -52,7 +53,11 @@
         <dd><a href={`${REPO}/blob/main/PRIVACY.md`} target="_blank" rel="noopener noreferrer" data-testid="about-privacy">What Galamay keeps and sends</a></dd>
       </div>
     </dl>
-    <p class="sm muted">Galamay checks for nothing online. A version check comes later, when the repository is public.</p>
+    <p class="sm muted" data-testid="about-updates">
+      The extension checks for nothing online and does not update by itself. New versions are under
+      <a href={`${REPO}/releases/latest`} target="_blank" rel="noopener noreferrer" data-testid="about-releases">Releases</a>: unpack the new one
+      over the old folder and press Reload on the browser's extensions page.
+    </p>
   {:else}
     <h2 id="info-title" class="display d3">Help</h2>
 

@@ -82,7 +82,7 @@ fn every_message_type_has_a_fixture() {
         .map(|t| (*t).to_owned())
         .collect();
     assert_eq!(have, want);
-    assert_eq!(want.len(), 41);
+    assert_eq!(want.len(), 45);
 }
 
 #[test]
@@ -141,6 +141,20 @@ fn optional_fields_appear_in_fixtures() {
     assert!(turn_used["re"].is_string());
     assert!(turn_used.get("cause").is_none());
     assert!(read("approval")["calls"][1]["contents"].is_object());
+    assert_eq!(
+        read("approval.run")["calls"][0]["command"]["class"],
+        "caution"
+    );
+    assert_eq!(
+        read("approval.run.dangerous")["calls"][0]["command"]["class"],
+        "dangerous"
+    );
+    assert!(read("approval.run.dangerous")["calls"][0]["command"]["class_why"].is_string());
+    assert!(
+        read("approval.run.dangerous")["calls"][0]["command"]
+            .get("limit_secs")
+            .is_none()
+    );
     assert!(read("cards")["cards"][0]["paths"].is_array());
     assert_eq!(read("cards")["cards"][3]["allowed_by_mode"], "accept_edits");
     assert!(read("cards")["cards"][0].get("allowed_by_mode").is_none());
@@ -175,6 +189,32 @@ fn optional_fields_appear_in_fixtures() {
     assert!(read("probe_result")["checks"].as_array().unwrap().len() <= 12);
     assert!(read("undo_report").get("more_failed").is_none());
     assert!(read("undo_report.more_failed")["more_failed"].is_number());
+}
+
+#[test]
+fn a_command_class_is_checked_on_receipt() {
+    let text = fs::read_to_string(fixture_dir().join("approval.run.dangerous.json")).unwrap();
+    let ok = decode::<EngineMessage>(&text).unwrap();
+    let EngineMessage::Approval { calls, .. } = &ok.message else {
+        panic!("not an approval");
+    };
+    assert!(calls[0].check().is_ok());
+    // `class_why` is at most 100 characters, and only with `class`.
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    v["calls"][0]["command"]["class_why"] = Value::from("x".repeat(101));
+    let long = serde_json::to_string(&v).unwrap();
+    assert!(decode::<EngineMessage>(&long).is_err());
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    v["calls"][0]["command"]
+        .as_object_mut()
+        .unwrap()
+        .remove("class");
+    let alone = serde_json::to_string(&v).unwrap();
+    assert!(decode::<EngineMessage>(&alone).is_err());
+    // An unknown class is refused like any unknown value.
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    v["calls"][0]["command"]["class"] = Value::from("fine");
+    assert!(decode::<EngineMessage>(&serde_json::to_string(&v).unwrap()).is_err());
 }
 
 fn vectors() -> Value {

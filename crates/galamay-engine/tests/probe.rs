@@ -160,3 +160,79 @@ async fn a_session_that_ends_first_gives_no_answer() {
     assert!(matches!(e, EngineError::NoAnswer(_)), "{e}");
     env.stop().await;
 }
+
+fn with_trace(mut v: Value) -> Value {
+    v["trace"] = json!([
+        {"at": 1_767_225_600_000u64, "text": "probe: composer=1 send=1"},
+        {"at": 1_767_225_600_012u64, "text": "state=ready busy=0"}
+    ]);
+    v
+}
+
+#[tokio::test]
+async fn a_probe_asks_for_a_trace_only_when_told_to_and_keeps_none() {
+    let mut env = Env::new().await;
+    let mut c = env.ready(1).await;
+    // The plain probe sends no `trace` and returns no entries, even when
+    // the extension sends some.
+    let (r, ()) = tokio::join!(env.engine().probe_chat(1), async {
+        let p = c.expect_type("probe").await;
+        assert!(p.get("trace").is_none(), "{p}");
+        let re = p["id"].as_str().unwrap().to_owned();
+        c.send(with_trace(result(&re, 1))).await;
+    });
+    assert!(r.unwrap().ok);
+    let (r, ()) = tokio::join!(env.engine().probe_chat_traced(1, false), async {
+        let p = c.expect_type("probe").await;
+        assert!(p.get("trace").is_none(), "{p}");
+        let re = p["id"].as_str().unwrap().to_owned();
+        c.send(with_trace(result(&re, 1))).await;
+    });
+    assert!(r.unwrap().trace.is_empty());
+    // A probe with a trace asks for it and returns the entries.
+    let (r, ()) = tokio::join!(env.engine().probe_chat_traced(1, true), async {
+        let p = c.expect_type("probe").await;
+        assert_eq!(p["trace"], true);
+        let re = p["id"].as_str().unwrap().to_owned();
+        c.send(with_trace(result(&re, 1))).await;
+    });
+    let answer = r.unwrap();
+    assert!(answer.report.ok);
+    assert_eq!(answer.trace.len(), 2);
+    assert_eq!(answer.trace[0].at, 1_767_225_600_000);
+    assert_eq!(answer.trace[0].text, "probe: composer=1 send=1");
+    assert_eq!(answer.trace[1].text, "state=ready busy=0");
+    // The kept report and the event hold none of it.
+    assert_eq!(env.engine().last_probe(1), Some(answer.report.clone()));
+    let kept = serde_json::to_string(&env.engine().last_probe(1).unwrap()).unwrap();
+    assert!(
+        !kept.contains("trace") && !kept.contains("composer=1"),
+        "{kept}"
+    );
+    let ev = env
+        .event(|e| matches!(e, EngineEvent::ProbeReport { .. }))
+        .await;
+    let EngineEvent::ProbeReport { report } = ev else {
+        panic!("{ev:?}");
+    };
+    // Events come in the order of the probes; this is one of them.
+    assert_eq!(report.tab, 1);
+    let shown = serde_json::to_string(&EngineEvent::ProbeReport { report }).unwrap();
+    assert!(
+        !shown.contains("trace") && !shown.contains("composer=1"),
+        "{shown}"
+    );
+    // A traced probe whose answer has no trace returns an empty list.
+    let (r, ()) = tokio::join!(env.engine().probe_chat_traced(1, true), async {
+        let p = c.expect_type("probe").await;
+        let re = p["id"].as_str().unwrap().to_owned();
+        c.send(result(&re, 1)).await;
+    });
+    assert!(r.unwrap().trace.is_empty());
+    // A trace that breaks a limit makes the whole answer invalid.
+    let mut bad = result("x", 1);
+    bad["trace"] = json!([{"at": 1, "text": "Composer"}]);
+    c.send(bad).await;
+    c.error("bad_message").await;
+    env.stop().await;
+}

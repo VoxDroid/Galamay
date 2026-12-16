@@ -38,11 +38,13 @@ import { ATTACH_TIMES, WAY_WORDS, attachGeneric, type AttachTimes } from './atta
 const UPLOAD_WAIT_MS = 60_000;
 import { ATTACHMENTS_MAX } from '../shared/protocol.ts';
 import type { AdapterState } from '../shared/protocol.ts';
-import { specRegExp, type Insertion, type ProviderSpec } from '../providers/spec.ts';
+import { specForVariant, specRegExp, type Insertion, type ProviderSpec, type SiteMode, type SpecVariant } from '../providers/spec.ts';
 import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
+import { Trace, shortId, type TraceEntry } from './trace.ts';
 import type { MarkUrls } from './mark.ts';
 import { orderedChecks, PROBE_MESSAGES_MIN_CHARS, type PageReading } from '../shared/probe.ts';
+import { looksLikeSent } from '../shared/own-text.ts';
 import {
   InstructionGate,
   composeWithInstructions,
@@ -81,6 +83,8 @@ export interface AdapterHooks {
    */
   onChatChanged?(previous: string | null, next: string | null, carried: boolean): void;
   onInstructionsDelivered?(record: DeliveryRecord): void;
+  /** The record that the block went into this chat is taken back: the chat turned out to be another one. */
+  onInstructionsUndone?(chatId: string): void;
   /**
    * A message the user sent could not get the instruction block in front of
    * it as text (`not_inserted`), or the site made it an attachment
@@ -116,6 +120,79 @@ const SEEN_IDS_MAX = 5000;
 const LATE_TEXT_MS = 5000;
 /** At most this many such messages are watched at once. */
 const LATE_MAX = 20;
+/**
+ * A site that keeps only the start of a long message in the page, and shows
+ * its own "show more" control for the rest (`userText.cut`), is told from a
+ * message of someone else only by that start. The start counts as the text
+ * Galamay sent only when it holds at least this many characters, compared as
+ * the site's match mode compares (white space gone, or letters and digits
+ * only). A shorter start says too little: it could be any message that opens
+ * with the same words.
+ */
+export const OWN_TEXT_CUT_MIN_CHARS = 2000;
+/**
+ * A new chat that gets its id while the message sent in it is not found on
+ * the page is not called another conversation at once: the page may draw the
+ * row again and fill its text a moment later. The judgement waits at most
+ * this long (looked at again on every change and every `JUDGE_EVERY_MS`).
+ */
+export const ID_JUDGEMENT_MS = 4000;
+/** How often a judgement still open is looked at again when the page changes nothing. */
+const JUDGE_EVERY_MS = 250;
+/** How often the page is looked at for a finished reply that was not reported (`recheck`). */
+export const RECHECK_MS = 3000;
+/** A message sent must be at least this old before a reply found by the recheck is reported. */
+export const RECHECK_AFTER_MS = 5000;
+/**
+ * A missing part of the page (the message box, the list of messages) is
+ * reported as a problem only when it stays missing this long: a page may
+ * draw its parts again for a moment. A page that is not a chat page of the
+ * site, or a design of the site that is not supported, is reported at once.
+ */
+export const PROBLEM_HOLD_MS = 1500;
+/** Soon after the tab comes to the front, the page is read once more (the recheck needs two readings that agree). */
+export const SHOWN_RECHECK_MS = 300;
+/**
+ * A message the site has taken (the message box is empty and the address got
+ * its chat id, or the stop control showed) but not drawn yet is waited for
+ * this long in all, counted from the start of the send, before the send is
+ * answered as not sent. The engine counts a send as unanswered after 30 s
+ * (`DELIVERY_TIMEOUT`), so the answer must come before that.
+ */
+export const SEND_TAKEN_WAIT_MS = 28_000;
+/** The `say` error for a message the page took but did not show in the time given, because the tab is in the background: it is in the chat and is not typed again. */
+export const TAKEN_TAB_HIDDEN = 'taken_tab_hidden';
+/** How long such a message is still taken as the one sent when its row is drawn, counted from the press. */
+const SEND_TAKEN_KEEP_MS = 60_000;
+/**
+ * A reply is reported only once its text has been the same this long (a page
+ * may fill a code box a moment after it shows the reply as finished).
+ */
+export const REPLY_SETTLE_MS = 1200;
+/**
+ * How long a finished reply whose text is the same as the last reply reported in this chat is held before it is reported. Seen on
+ * ChatGPT (2026-12-15): for a moment the new reply shows the words of an earlier one, end marker and all, so the same call ran again and again.
+ */
+export const SAME_REPLY_WAIT_MS = 2500;
+/**
+ * The most a reply is held back (for a code box with no code in it, or a text
+ * that keeps changing). After this it is reported as it is.
+ */
+export const EMPTY_BLOCK_WAIT_MS = 20_000;
+/** While a reply holds a code box with no code, the page is read again this often. */
+const EMPTY_BLOCK_LOOK_MS = 500;
+/**
+ * A card the site asks "which reply is better" on (`skipCard` of the spec) is
+ * shown this long before Galamay presses Skip, so the page has finished
+ * drawing it. Counted only while the tab is in front.
+ */
+export const SKIP_CARD_AFTER_MS = 1500;
+/**
+ * After Skip was pressed the card may stay this long. Until then a finished
+ * reply is held (it may be the version the site then drops); after it the
+ * card is the user's to answer and the reply goes on as it is.
+ */
+export const SKIP_CARD_GONE_MS = 5000;
 
 function normalize(s: string): string {
   return s.replace(/\r\n/g, '\n').trim();
@@ -131,6 +208,19 @@ function lettersOnly(s: string): string {
   return s.normalize('NFC').replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+/** The line that opens a fenced code block: the fence and the language tag after it. */
+const FENCE_OPEN = /^[ \t]*(?:`{3,}|~{3,})[^`\s]*[ \t]*\r?$/gm;
+
+/**
+ * The text for the letters rule: a fence's language tag is not one of the
+ * letters. A site may draw a code box without its tag (claude.ai draws the
+ * user's own box with none, ChatGPT too) or with a label of its own ("Text",
+ * "Galamay"), so the tag is left out of both texts that are compared.
+ */
+function withoutFenceTags(s: string): string {
+  return s.replace(FENCE_OPEN, '');
+}
+
 /**
  * Whether `shown` (the letters of a message as a markdown page drew it, its
  * own words such as a code box header left out) is `typed` with only some
@@ -138,7 +228,9 @@ function lettersOnly(s: string): string {
  * most), the same last 12, at least half of the letters, and nothing that
  * is not in `typed`, in the same order. Markdown only ever drops letters (a
  * fence tag, a link's address, an entity's name). Too short a text is never
- * matched this way.
+ * matched this way. It is the first of the two tolerant rules for a send of
+ * Galamay's in progress (`ownAlike`); the second is `looksLikeSent`
+ * (src/shared/own-text.ts), which also takes words added and long texts.
  */
 function sameOutline(typed: string, shown: string): boolean {
   const n = Math.min(64, Math.floor(typed.length / 3));
@@ -182,10 +274,27 @@ interface OwnText {
  */
 interface Intent {
   at: number;
+  /** How the send was made: the user's own Enter or click on send, or the app's `say` (for the trace only). */
+  via: 'enter' | 'say';
   chatId: string | null;
   text: string;
   sent: string;
   block: string | null;
+  /** A send the site has taken but not drawn yet: the intent is not dropped as old before this time. */
+  keepUntil?: number;
+}
+
+/** The send of Galamay's under way (pressed, not yet seen sent): what is needed to tell that the site has taken it. */
+interface SendWatch {
+  /** The start of the send. */
+  started: number;
+  /** The chat id when the button was pressed. */
+  id: string | null;
+  /** The stop control showed after the press. */
+  stopSeen: boolean;
+  /** `send taken` was written to the trace. */
+  noted: boolean;
+  intent: Intent | null;
 }
 
 /** A message element, and the provider's id for it when the spec names one. */
@@ -194,19 +303,72 @@ interface MsgRef {
   id: string | null;
 }
 
+/**
+ * A message that was sent, as the adapter knows it: the key (`textKey`) of the
+ * text sent, and that text itself when it is known (for the tolerant match).
+ * The key is of what Galamay or the user sent, never of a re-read of an
+ * element the page has since replaced.
+ */
+interface Sent {
+  key: string;
+  text: string | null;
+}
+
+/**
+ * A chat without an id got one while the message sent in it was not found
+ * on the page. Everything is kept as if it were still shown until the page
+ * shows it again or `ID_JUDGEMENT_MS` have passed (see `judgePending`).
+ */
+interface Judging {
+  since: number;
+  /** What was sent: the message to look for (see `Sent`). */
+  targets: Sent[];
+  /** The chat's new id. */
+  id: string;
+  /** The delivery record moved to the new id, taken back when the chat turns out to be another one. */
+  record: DeliveryRecord | null;
+  timer: ReturnType<typeof setInterval>;
+}
+
+/** The message of ours or the user's seen sent last, for the recheck of a reply that was missed. */
+interface LastSent {
+  /** The key (`textKey`) of the text sent. */
+  key: string;
+  /** The text sent, kept in memory for the tolerant match (it is one message). */
+  text: string;
+  turn: number;
+  at: number;
+  reported: boolean;
+}
+
+/**
+ * What `setMode` answers: pressed and read back (`ok`), already the mode
+ * (`already`), no switch to press (`not_available`), not the start page of an
+ * empty new chat (`not_start_page`), or, when asked for any chat, a chat that
+ * is not idle (`not_ready`).
+ */
+export type SetModeResult = 'ok' | 'already' | 'not_available' | 'not_start_page' | 'not_ready';
+
+/** How long `setMode` waits for the switch to read as pressed after its press. */
+export const MODE_SET_WAIT_MS = 3000;
+
 export class ChatAdapter {
-  readonly spec: ProviderSpec;
+  /** The spec the provider was given, with all its designs. */
+  private readonly baseSpec: ProviderSpec;
+  /** The spec the page is read with now: the base, or the base with the picked design laid over it (see `refreshVariant`). */
+  private design: ProviderSpec;
+  private variantId: string | null = null;
   readonly gate = new InstructionGate();
   private readonly win: Window & typeof globalThis;
   private readonly doc: Document;
   private readonly hooks: AdapterHooks;
   private readonly chatRe: RegExp | null;
   private readonly pathsRe: RegExp | null;
-  private readonly stopTextRe: RegExp | null;
-  private readonly tempIdRe: RegExp | null;
-  private readonly userStripRe: RegExp | null;
-  private readonly captchaUrlRe: RegExp | null;
-  private readonly signedOutUrlRe: RegExp | null;
+  private stopTextRe: RegExp | null = null;
+  private tempIdRe: RegExp | null = null;
+  private userStripRe: RegExp | null = null;
+  private captchaUrlRe: RegExp | null = null;
+  private signedOutUrlRe: RegExp | null = null;
   private readonly trusted: (e: Event) => boolean;
 
   private observer: MutationObserver | null = null;
@@ -221,10 +383,33 @@ export class ChatAdapter {
   private typing = 0;
   /** Looks again whether the page can be let go, when only a message on its way kept it. */
   private haltTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * What the adapter saw and decided, as short lines of fixed words and
+   * numbers: never a word of the page (see trace.ts). A line is added only
+   * where something changes or is decided, never once per page change.
+   */
+  private readonly trace = new Trace();
+  /** The stop control as last noted in the trace. */
+  private lastStop: boolean | null = null;
+  /** A reply is being written that nobody asked for here, and the trace says so once. */
+  private noExpectNoted = false;
+  /** Reply elements the trace has seen before (a reply drawn again is `known`). */
+  private readonly repliesSeen = new WeakSet<Element>();
   /** Collapses Galamay's own text in the chat into a chip (display only; see fold.ts). */
   private readonly fold: Fold | null;
   /** The user's setting: collapse Galamay's own text. */
   private collapse = true;
+  /** The user's setting: press Skip on a site's "which reply is better" card (`skipCard` of the spec). */
+  private skipOn = true;
+  /** The card of `skipCard` shown now, and since when it has been shown with the tab in front (null while the tab is hidden). */
+  private card: { el: Element; since: number | null } | null = null;
+  /** Cards Skip was pressed on, and when: a card element is never pressed twice. */
+  private readonly cardPressed = new WeakMap<Element, number>();
+  /** Cards for which `site_card skip none` was noted. */
+  private readonly cardNone = new WeakSet<Element>();
+  private cardTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The trace noted that a finished reply is held for the card shown. */
+  private cardHoldNoted = false;
   private lastState: AdapterState | null = null;
   private lastProblems = '';
   /** Whether the page shown last was one of the site's chat pages (`paths`). */
@@ -233,19 +418,51 @@ export class ChatAdapter {
   /** User messages already seen: never new again, wherever the page puts them. */
   private readonly seenUsers = new WeakSet<Element>();
   private readonly seenIds = new Set<string>();
-  /** How many user messages the last scan found (only used when no seen message is left on the page). */
-  private lastUserCount = 0;
+  /**
+   * The list keys (`rowKey`) and the texts (as `textKey` reads them) of the
+   * user messages seen in this conversation. A row the page draws anew (a
+   * virtual list that took it out and put it back) is told from a new message
+   * by these, never by how many rows the page holds or where a row sits.
+   */
+  private readonly seenKeys = new Set<string>();
+  private readonly seenTexts = new Set<string>();
   private intents: Intent[] = [];
+  private sendWatch: SendWatch | null = null;
+  /** Since when the chat shows as empty while a restored reply is awaited (see `dropEmptyRestore`). */
+  private emptySince: number | null = null;
+  private emptyTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly ownTexts: OwnText[] = [];
+  /**
+   * User message elements that appeared during the send under way (`send` or
+   * `say`) and that the adapter could not take as its own or the user's; null
+   * while no send is under way.
+   */
+  private unmatched: Set<Element> | null = null;
+  /**
+   * The last send of Galamay's ended as not sent although the page showed a
+   * new user message that matched nothing: the site draws its messages in a
+   * way the adapter does not know (what a changed site looks like). Cleared
+   * when a send is seen. Stays inside the page: the probe (`probe`) reads it.
+   */
+  private unconfirmedSend = false;
+  /**
+   * A message was taken as sent (a send of Galamay's, the user's, or the one
+   * an id judgement looked for) only by a tolerant rule, not by the normal
+   * one: the site draws the user's text another way than the spec reads it.
+   * Stays set until the page is loaded again. Page only: the probe reads it
+   * (`probe`), it is not on the wire and `probeOk` does not change for it.
+   */
+  private looseMatch = false;
   /** New user messages that matched nothing yet while a send was on its way (see `watchLate`). */
-  private late: Array<{ el: Element; at: number; key: string }> = [];
+  private late: Array<{ el: Element; at: number; key: string; cut: boolean }> = [];
   /**
    * The reply awaited. `live` is true when this page saw the message that
    * asked for it; false when it was restored after a reload, in which case
    * only a reply seen in progress counts (see `current.watched`). `ask` is
-   * that message, when this page saw it.
+   * that message, when this page saw it. `sent` is the text sent for it, when
+   * known: what is looked for when the page draws the message again.
    */
-  private expect: { turn: number; live: boolean; ask: MsgRef | null; again: boolean } | null = null;
+  private expect: { turn: number; live: boolean; ask: MsgRef | null; again: boolean; sent: string | null } | null = null;
   /** Conversation key -> the last reply reported in it: a reply written again with the same text is not news. */
   private readonly lastReply = new Map<string, { turn: number; text: string }>();
   /** Messages this page saw ask for a reply, with their turns (newest last, bounded). */
@@ -254,7 +471,7 @@ export class ChatAdapter {
   /** Conversation key -> highest turn used in it: a new turn is always above it. */
   private readonly floors = new Map<string, number>();
   /** The message that carried the instruction block in a chat without an id yet. */
-  private newChatMsg: (MsgRef & { compact: string }) | null = null;
+  private newChatMsg: (MsgRef & { compact: string; sent: string | null }) | null = null;
   /**
    * The reply being followed. `watched` starts true for a live expectation
    * and turns true once the reply is seen in progress (the stop button, or
@@ -262,12 +479,51 @@ export class ChatAdapter {
    * expectation that is first seen already finished was on the page before
    * this page load, and is not reported. `reply` is the element followed.
    */
-  private current: { turn: number; text: string; sawGenerating: boolean; watched: boolean; reply: MsgRef | null } | null = null;
+  private current: {
+    turn: number;
+    text: string;
+    sawGenerating: boolean;
+    watched: boolean;
+    reply: MsgRef | null;
+    /** Trace only: the reply element was noted, with this id (a short one), and the finished marker was noted. */
+    traced: boolean;
+    idSeen: string | null;
+    markerNoted: boolean;
+    /** When the report was first held back (null: never); for `reportable`. */
+    heldAt: number | null;
+    /** The page looked finished (nothing written now) on an earlier look; false while it writes. */
+    finishedSeen: boolean;
+    /** When the text last changed after the page looked finished (null: it did not); only such a change holds the report. */
+    lateChangeAt: number | null;
+  } | null = null;
+  /** An id that arrived for a new chat whose sent message was not found yet; null when no judgement is open. */
+  private judging: Judging | null = null;
+  /**
+   * The last message of ours or the user's seen sent in this conversation,
+   * for the recheck. Cleared only by a real change of conversation (a reset,
+   * switching off, a restore by the background), never by a judgement still open.
+   */
+  private lastSent: LastSent | null = null;
+  private recheckTimer: ReturnType<typeof setInterval> | null = null;
+  /** The reply the last recheck found finished, to see it unchanged on the next one. */
+  private recheckSeen: { el: Element; text: string } | null = null;
+  /** A missing part of the page: when it was first missed, and which are reported now (see `problems`). */
+  private readonly problemSince = new Map<PageProblem, number>();
+  private readonly problemHeld = new Set<PageProblem>();
+  private problemTimer: ReturnType<typeof setTimeout> | null = null;
   /** Random token for this page load and conversation; renewed when a new chat starts. */
   private sessionToken = newSession();
   private stoppedByUs = false;
   private stalled = false;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * A rule that judges the page by what it draws was set aside while the tab
+   * was in the background (the stall rule, a send not seen sent, a missing
+   * part of the page): sites stop drawing in a tab nobody looks at. Cleared
+   * when the tab is shown again.
+   */
+  private setAsideHidden = false;
+  private shownTimer: ReturnType<typeof setTimeout> | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private settleDue = false;
   private sendChain: Promise<unknown> = Promise.resolve();
@@ -276,31 +532,231 @@ export class ChatAdapter {
   constructor(spec: ProviderSpec, win: Window & typeof globalThis, hooks: AdapterHooks = {}, opts: AdapterOptions = {}) {
     this.trusted = opts.isTrusted ?? ((e) => e.isTrusted);
     this.attachTimes = opts.attachTimes ?? ATTACH_TIMES;
-    this.spec = spec;
+    this.baseSpec = spec;
+    this.design = spec;
     this.win = win;
     this.doc = win.document;
     this.hooks = hooks;
+    // The address rules never change with the design.
     this.chatRe = specRegExp(spec.chatIdPattern);
     this.pathsRe = specRegExp(spec.paths);
-    this.stopTextRe = specRegExp(spec.stopText);
-    this.tempIdRe = specRegExp(spec.messageIdTemporary);
-    this.userStripRe = specRegExp(spec.userText?.strip);
-    this.captchaUrlRe = specRegExp(spec.states.captchaUrl);
-    this.signedOutUrlRe = specRegExp(spec.states.signedOutUrl);
+    this.loadSpec(spec);
     // The chip reads a message exactly as everything else here does.
-    this.fold = spec.fold
+    this.fold = spec.fold || spec.variants?.some((v) => v.spec.fold !== undefined)
       ? new Fold(
           win,
           spec,
           {
             text: (el) => this.userTextOf(el),
-            line: (el) => toPlainText(el, spec.userText?.ignore),
-            code: (box) => readCodeBox(box, spec.codeBlock),
+            // A line of a message the site draws as markdown is read as markdown too, so the lines add up to the message's text.
+            line: (el) => (this.spec.userText?.markdown === true ? this.markdownLine(el) : toPlainText(el, this.spec.userText?.ignore)),
+            cut: (el) => this.isCut(el),
+            cutOwn: (shown, sent) => this.cutOwn(shown, sent),
+            code: (box) => readCodeBox(box, this.spec.codeBlock),
             busy: (el) => this.replyBusy(el),
+            root: () => this.scope(),
           },
-          { markUrls: opts.markUrls },
+          { markUrls: opts.markUrls, note: (text) => this.trace.add(text) },
         )
       : null;
+  }
+
+  /** The spec the page is read with now: the design picked for it (`refreshVariant`), else the provider's own. */
+  get spec(): ProviderSpec {
+    return this.design;
+  }
+
+  /** The words and expressions that come from the spec and are made once. */
+  private loadSpec(spec: ProviderSpec): void {
+    this.stopTextRe = specRegExp(spec.stopText);
+    this.tempIdRe = specRegExp(spec.messageIdTemporary);
+    this.userStripRe = specRegExp(spec.userText?.strip);
+    this.captchaUrlRe = specRegExp(spec.states.captchaUrl);
+    this.signedOutUrlRe = specRegExp(spec.states.signedOutUrl);
+  }
+
+  /**
+   * Picks the design of the page (`variants` of the spec): the first whose
+   * `when` matches an element that is shown, else the provider's base spec.
+   * Looked at on start, when the chat changes, and after every change of the
+   * page. A reply being awaited or text being typed keeps the design it began
+   * with (`force` overrides that, for a chat that changed). A change is
+   * written to the trace as `variant <id>`, and what was seen is history in
+   * the new design's terms.
+   */
+  private refreshVariant(force = false): void {
+    const variants = this.baseSpec.variants;
+    if (variants === undefined || variants.length === 0) return;
+    if (!force && (this.expect !== null || this.typing > 0)) return;
+    let found: SpecVariant | null = null;
+    for (const v of variants) {
+      if (this.anywhere(v.when).some((el) => this.visible(el))) {
+        found = v;
+        break;
+      }
+    }
+    const id = found === null ? null : found.id;
+    if (id === this.variantId) return;
+    this.variantId = id;
+    this.design = specForVariant(this.baseSpec, found);
+    this.loadSpec(this.design);
+    this.fold?.setSpec(this.design);
+    this.trace.add(`variant ${id ?? 'base'}`);
+    // The new design names the messages another way: what it shows now is history, not new.
+    this.markAllSeen();
+  }
+
+  /** Whether `el` is, or is inside, an element that matches `sel`. */
+  private matchesAbove(el: Element, sel: string): boolean {
+    try {
+      return el.closest(sel) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Presses `el` for Galamay. The one place that presses anything, so that
+   * what the spec says is never pressed (`neverPress`: the site's own
+   * permission card) is never pressed, whoever asks.
+   */
+  private press(el: HTMLElement): boolean {
+    const never = this.spec.neverPress;
+    if (never !== undefined) {
+      if (this.matchesAbove(el, never)) {
+        this.trace.add('press refused why=never_press');
+        return false;
+      }
+    }
+    el.click();
+    return true;
+  }
+
+  // ---- the site's "which reply is better" card -------------------------------
+
+  /** The card of the spec's `skipCard` while it is shown, on a chat page of the site. */
+  private shownCard(): Element | null {
+    const rule = this.spec.skipCard;
+    if (rule === undefined || !this.onRoute()) return null;
+    return this.all(rule.card).find((el) => this.visible(el)) ?? null;
+  }
+
+  /** The controls in `card` that are enabled and whose own trimmed text is the spec's word in full (`skipCard.text`). */
+  private skipButtons(card: Element): HTMLElement[] {
+    const rule = this.spec.skipCard;
+    const re = specRegExp(rule?.text, 'i');
+    if (rule === undefined || re === null) return [];
+    let found: Element[];
+    try {
+      found = Array.from(card.querySelectorAll(rule.button));
+    } catch {
+      return [];
+    }
+    return found.filter((b): b is HTMLElement => this.enabled(b) && re.test(b.textContent.trim()));
+  }
+
+  /**
+   * Galamay presses Skip on the card (the spec's `skipCard`) when it is on and
+   * in use in this tab and the user's setting is on. Looked at on every change
+   * of the page and by a timer. After the card has been shown for
+   * `SKIP_CARD_AFTER_MS` (with the tab in front: a hidden tab waits until it is
+   * shown, and counts from then) the one enabled control with the spec's word
+   * is pressed, once per card element. No such control, or more than one: the
+   * card is left to the user.
+   */
+  private watchCard(): void {
+    this.clearCardTimer();
+    const card = this.on && this.skipOn ? this.shownCard() : null;
+    if (card === null) {
+      this.card = null;
+      this.cardHoldNoted = false;
+      return;
+    }
+    if (this.card?.el !== card) {
+      this.card = { el: card, since: null };
+      this.cardHoldNoted = false;
+      this.trace.add('site_card shown');
+    }
+    const c = this.card;
+    if (this.isHidden()) {
+      c.since = null;
+      return;
+    }
+    const now = Date.now();
+    c.since ??= now;
+    const pressedAt = this.cardPressed.get(card);
+    if (pressedAt !== undefined) {
+      // Pressed: the card has this long to go; then the user answers it.
+      this.armCard(SKIP_CARD_GONE_MS - (now - pressedAt));
+      return;
+    }
+    const wait = SKIP_CARD_AFTER_MS - (now - c.since);
+    if (wait > 0) {
+      this.armCard(wait);
+      return;
+    }
+    const buttons = this.skipButtons(card);
+    const only = buttons.length === 1 ? buttons[0] : undefined;
+    if (only === undefined) {
+      if (!this.cardNone.has(card)) {
+        this.cardNone.add(card);
+        this.trace.add('site_card skip none');
+      }
+      return;
+    }
+    if (!this.pressSkip(card, only)) return;
+    this.cardPressed.set(card, now);
+    this.trace.add('site_card skip pressed');
+    this.armCard(SKIP_CARD_GONE_MS);
+  }
+
+  /**
+   * The one press that is not `press`: it presses the control `skipButtons` found
+   * in the card of `skipCard`, and nothing else; `neverPress` still bars every other press in
+   * the card. The control is looked for again here, and must be the only match.
+   */
+  private pressSkip(card: Element, btn: HTMLElement): boolean {
+    const found = this.skipButtons(card);
+    if (found.length !== 1 || found[0] !== btn || !card.contains(btn)) {
+      this.trace.add('press refused why=not_skip_card');
+      return false;
+    }
+    btn.click();
+    return true;
+  }
+
+  /**
+   * Whether Skip is still to be pressed on the card shown, or was pressed and the card has
+   * not been gone for long: the finished reply is held meanwhile, as the site may drop
+   * the version Galamay read. Not when there is no control to press (after
+   * `SKIP_CARD_AFTER_MS`), when the setting is off, or `SKIP_CARD_GONE_MS` after the press.
+   */
+  private skipPending(): boolean {
+    const c = this.card;
+    if (c === null || !this.on || !this.skipOn || !this.visible(c.el)) return false;
+    const now = Date.now();
+    const pressedAt = this.cardPressed.get(c.el);
+    if (pressedAt !== undefined) return now - pressedAt < SKIP_CARD_GONE_MS;
+    return this.skipButtons(c.el).length === 1 || (c.since !== null && now - c.since < SKIP_CARD_AFTER_MS);
+  }
+
+  private armCard(ms: number): void {
+    if (ms <= 0) return;
+    this.cardTimer = setTimeout(() => {
+      this.cardTimer = null;
+      this.evaluate();
+    }, ms);
+  }
+
+  private clearCardTimer(): void {
+    if (this.cardTimer !== null) clearTimeout(this.cardTimer);
+    this.cardTimer = null;
+  }
+
+  private clearCard(): void {
+    this.clearCardTimer();
+    this.card = null;
+    this.cardHoldNoted = false;
   }
 
   // ---- lifecycle ---------------------------------------------------------
@@ -308,18 +764,76 @@ export class ChatAdapter {
   start(): void {
     if (this.started) return;
     this.started = true;
+    this.refreshVariant(true);
     this.lastChatId = this.chatId();
     this.lastOnRoute = this.onRoute();
+    this.trace.add(`start provider=${this.spec.id} path=${this.pathWord()} id=${shortId(this.lastChatId)}`);
+    this.trace.add(`tab ${this.isHidden() ? 'hidden' : 'shown'} at=start`);
+    this.doc.addEventListener('visibilitychange', this.onVisibility);
     if (this.on) this.attach();
   }
 
   dispose(): void {
+    this.doc.removeEventListener('visibilitychange', this.onVisibility);
+    this.clearShown();
     this.detach();
+    this.endJudging();
+    this.clearProblemTimer();
+    if (this.emptyTimer !== null) clearTimeout(this.emptyTimer);
+    this.emptyTimer = null;
     this.clearStall();
     this.clearSettle();
     this.clearHalt();
     for (const w of [...this.waiters]) w.cancel();
     this.started = false;
+  }
+
+  /** Whether the tab of this page is not the one in front (the browser's own word for it). */
+  isHidden(): boolean {
+    return this.doc.visibilityState === 'hidden';
+  }
+
+  /**
+   * The tab goes to the background or comes to the front. Sites stop drawing
+   * in a background tab (a sent message, a reply), and go on when the tab is
+   * shown, so while it is hidden nothing is judged from what the page draws
+   * (see `setAside`). When it is shown again: the stall is cleared and its
+   * wait starts anew, the page is read at once for a reply drawn meanwhile
+   * (the recheck, not at its timer), and the state is judged again.
+   */
+  private readonly onVisibility = (): void => {
+    if (this.isHidden()) {
+      this.trace.add('tab hidden');
+      // The note for the side panel follows at once.
+      if (this.attached) this.evaluate();
+      return;
+    }
+    this.trace.add(`tab shown aside=${this.setAsideHidden}`);
+    this.setAsideHidden = false;
+    this.stalled = false;
+    if (!this.attached) return;
+    if (this.expect !== null) this.armStall();
+    // Now, not at the timer: a reading from before (while hidden) that is the same now counts as the first of the two.
+    this.recheck();
+    this.clearShown();
+    // A second reading soon after: the recheck takes a reply only when two readings agree.
+    this.shownTimer = setTimeout(() => {
+      this.shownTimer = null;
+      this.recheck();
+      this.evaluate();
+    }, SHOWN_RECHECK_MS);
+    this.evaluate();
+  };
+
+  private clearShown(): void {
+    if (this.shownTimer !== null) clearTimeout(this.shownTimer);
+    this.shownTimer = null;
+  }
+
+  /** A rule that judges the page by what it draws is set aside because the tab is in the background; noted once per time away. */
+  private setAside(rule: string): void {
+    if (!this.setAsideHidden) this.trace.add(`aside ${rule} why=tab_hidden`);
+    this.setAsideHidden = true;
   }
 
   /** Whether Galamay is switched on for this page. */
@@ -335,6 +849,16 @@ export class ChatAdapter {
   setCollapse(on: boolean): void {
     this.collapse = on;
     this.syncFold();
+  }
+
+  /**
+   * The user's setting for pressing Skip on a site's "which reply is better"
+   * card (the spec's `skipCard`). Applied at once.
+   */
+  setSkipCard(on: boolean): void {
+    if (on === this.skipOn) return;
+    this.skipOn = on;
+    this.evaluate();
   }
 
   private syncFold(): void {
@@ -393,9 +917,14 @@ export class ChatAdapter {
     });
     this.evaluate();
     this.syncFold();
+    // A reply that finished and was missed is looked for now and then (see `recheck`).
+    this.recheckTimer = setInterval(() => this.recheck(), RECHECK_MS);
   }
 
   private detach(): void {
+    if (this.recheckTimer !== null) clearInterval(this.recheckTimer);
+    this.recheckTimer = null;
+    this.recheckSeen = null;
     this.observer?.disconnect();
     this.observer = null;
     this.win.removeEventListener('keydown', this.onKeyDown, true);
@@ -403,6 +932,7 @@ export class ChatAdapter {
     this.win.removeEventListener('popstate', this.onNavigate);
     this.win.removeEventListener('hashchange', this.onNavigate);
     this.attached = false;
+    this.clearCard();
     this.syncFold();
   }
 
@@ -433,13 +963,18 @@ export class ChatAdapter {
     this.clearSettle();
     for (const w of [...this.waiters]) w.cancel();
     // Nothing more is read: the reply awaited is not reported, and no message is matched any more.
+    this.noteCleared('switched_off', 'switched_off');
     this.expect = null;
     this.current = null;
+    this.endJudging();
+    this.lastSent = null;
     this.stalled = false;
     this.intents = [];
     this.late = [];
     // The state without the reply awaited, so the app does not hold a message for a page that is off.
-    this.lastState = this.state();
+    const off = this.state();
+    if (off !== this.lastState) this.trace.add(`state ${this.lastState ?? 'none'}->${off}`);
+    this.lastState = off;
     this.lastProblems = [...this.problems(), ...this.notes()].join(',');
     this.hooks.onState?.(this.lastState);
   }
@@ -482,12 +1017,15 @@ export class ChatAdapter {
     const key = chatKey(this.conv());
     // A reply the page was writing when this page loaded is the one the background still waits for.
     if (this.expect?.again === true && init.expect !== null && init.expect.key === key) {
+      this.noteCleared('restored', 'restored');
       this.expect = null;
       this.current = null;
+      this.lastSent = null;
     }
     if (this.expect === null && init.expect !== null && init.expect.key === key) {
       if ((this.reported.get(key) ?? 0) < init.expect.turn) {
-        this.expect = { turn: init.expect.turn, live: false, ask: null, again: false };
+        this.expect = { turn: init.expect.turn, live: false, ask: null, again: false, sent: null };
+        this.trace.add(`expect set turn=${init.expect.turn} by=restore`);
         this.armStall();
       }
     }
@@ -523,6 +1061,26 @@ export class ChatAdapter {
     return { chatId: this.chatId(), session: this.sessionToken };
   }
 
+  /** The trace so far, oldest first: fixed words and numbers only, never page content (see trace.ts). */
+  traceList(): TraceEntry[] {
+    return this.trace.list();
+  }
+
+  /**
+   * Adds a line to the trace for the content script around the adapter (what
+   * it holds back or drops). Fixed words and numbers only, as the trace takes
+   * nothing else (see trace.ts); it cleans what it is given all the same.
+   */
+  note(text: string): void {
+    this.trace.add(text);
+  }
+
+  /** Where the address points, as a word: not a chat page of the site, a new chat (no id yet), or a chat. */
+  private pathWord(): 'new' | 'chat' | 'off' {
+    if (!this.onRoute()) return 'off';
+    return this.chatId() === null ? 'new' : 'chat';
+  }
+
   chatId(): string | null {
     if (!this.chatRe) return null;
     const loc = this.win.location;
@@ -540,9 +1098,9 @@ export class ChatAdapter {
     if (!this.onRoute()) return 'error';
     const s = this.spec.states;
     const loc = `${this.win.location.pathname}${this.win.location.search}`;
-    if (this.captchaUrlRe?.test(loc) || (s.captcha && this.visible(this.one(s.captcha)))) return 'captcha';
+    if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'captcha';
     if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut)))) return 'signed_out';
-    if (s.messageCap && this.visible(this.one(s.messageCap))) return 'message_cap';
+    if ((s.messageCap && this.visible(this.one(s.messageCap))) || this.capNotice()) return 'message_cap';
     if (this.stalled || (s.needsUser && this.visible(this.one(s.needsUser)))) return 'needs_user';
     if (s.error && this.visible(this.one(s.error))) return 'error';
     // Health check: without the parts it works with, the adapter cannot work.
@@ -552,29 +1110,225 @@ export class ChatAdapter {
   }
 
   /**
+   * How the site's message limit is tried again after a speed limit (`states.messageCapText.retry`): the first wait in
+   * ms (doubled with each try) and the most tries, and whether to type again while the notice is still shown; null when the spec says the limit is no short one (a quota).
+   */
+  capRetry(): { afterMs: number; times: number; whileShown: boolean } | null {
+    const r = this.spec.states.messageCapText?.retry;
+    if (r === undefined) return null;
+    const afterMs = Math.min(600_000, Math.max(1000, Math.round(r.afterMs ?? 20_000)));
+    const times = Math.min(5, Math.max(1, Math.round(r.times ?? 3)));
+    return { afterMs, times, whileShown: r.whileShown === true };
+  }
+
+  /**
+   * What the page shows, for a send again after a speed limit: `cap` (the limit notice is shown), `clear` (it is
+   * not, and nothing else keeps a message back) or `other` (a bot check, a sign-in, a question of the site, an error,
+   * or a reply being written: not the speed limit, so nothing is sent again).
+   */
+  capSituation(): 'cap' | 'clear' | 'other' {
+    if (!this.onRoute()) return 'other';
+    const s = this.spec.states;
+    const loc = `${this.win.location.pathname}${this.win.location.search}`;
+    if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'other';
+    if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut)))) return 'other';
+    if ((s.messageCap && this.visible(this.one(s.messageCap))) || this.capNotice()) return 'cap';
+    if ((s.needsUser && this.visible(this.one(s.needsUser))) || (s.error && this.visible(this.one(s.error)))) return 'other';
+    if (this.stopEl() !== null) return 'other';
+    return 'clear';
+  }
+
+  /** Whether the site's own retry control (`retry.control`) is shown and enabled. It is only read, never pressed. */
+  capRetryOffered(): boolean {
+    const sel = this.spec.states.messageCapText?.retry?.control;
+    return sel !== undefined && this.enabled(this.one(sel));
+  }
+
+  /** The message limit notice, told by its words (`states.messageCapText`); never one inside a message of the chat. */
+  private capNotice(): boolean {
+    const rule = this.spec.states.messageCapText;
+    if (rule === undefined || !this.onRoute()) return false;
+    const re = specRegExp(rule.pattern, 'i');
+    if (re === null) return false;
+    for (const el of this.all(rule.selector)) {
+      const text = el.textContent.trim();
+      // A notice is a short line; a long element is not one.
+      if (text.length > 300 || !re.test(text)) continue;
+      if ((rule.inRow === true ? this.inMessageText(el) : this.inMessage(el)) || !this.visible(el)) continue;
+      // A notice in a row counts only in the last row: an older one stays on the page after the chat has gone on.
+      if (rule.inRow === true && !this.inLastRow(el)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether `el` is inside the words of a user or assistant message: the text the spec reads, not the whole row. A
+   * site may put its notice in the row of the message it refused, under the bubble (seen on DeepSeek, 2026-12-15).
+   */
+  private inMessageText(el: Element): boolean {
+    const user = this.spec.userText?.selector ?? this.spec.userMessage;
+    const reply = this.spec.assistantContent ?? this.spec.assistantMessage;
+    try {
+      return el.closest(user) !== null || el.closest(reply) !== null;
+    } catch {
+      return this.inMessage(el);
+    }
+  }
+
+  /** Whether no message of the chat comes after `el`: it is in the last message, or after it. */
+  private inLastRow(el: Element): boolean {
+    const rows = this.all(`${this.spec.userMessage}, ${this.spec.assistantMessage}`);
+    const last = rows[rows.length - 1];
+    if (last === undefined) return true;
+    return last.contains(el) || (last.compareDocumentPosition(el) & this.win.Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  }
+
+  /** Whether `el` is inside a user or assistant message of the chat. */
+  private inMessage(el: Element): boolean {
+    try {
+      return el.closest(this.spec.userMessage) !== null || el.closest(this.spec.assistantMessage) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * What keeps Galamay from working on this page, by name, for the side
    * panel: not a chat page of the site, a design of the site it does not
    * support, or a part it works with that is not found (the site changed).
    * The message list counts only where a conversation is shown: a new chat
    * page may have none until the first message.
+   *
+   * A missing part is named only once it has been missing for
+   * `PROBLEM_HOLD_MS`: a page may draw its parts again for a moment (Grok,
+   * right after a first message). A page that is not a chat page of the site,
+   * or a design that is not supported, is named at once. The state and the
+   * side panel both follow this held answer.
    */
   problems(): PageProblem[] {
-    if (!this.onRoute()) return ['off_route'];
+    if (!this.onRoute()) {
+      this.dropProblemHolds();
+      return ['off_route'];
+    }
     const unsupported = this.spec.states.unsupported;
-    if (unsupported && this.visible(this.one(unsupported))) return ['design'];
+    if (unsupported && this.visible(this.one(unsupported))) {
+      this.dropProblemHolds();
+      return ['design'];
+    }
+    const missing: PageProblem[] = [];
+    if (!this.one(this.spec.composer.selector)) missing.push('composer');
+    if (!this.one(this.spec.messageList) && (this.chatId() !== null || this.expect !== null) && !this.emptyChatOk()) missing.push('messages');
+    // A tab in the background may draw nothing: a part not found is no sign of a broken page until the tab is shown.
+    if (missing.length > 0 && this.isHidden()) {
+      this.setAside('problem');
+      missing.length = 0;
+    }
+    // The site took the message Galamay sent and has not drawn it yet: a list or box it draws later is no problem.
+    if (missing.length > 0 && this.sendTaken(true)) missing.length = 0;
+    const now = Date.now();
+    for (const p of [...this.problemSince.keys()]) {
+      if (!missing.includes(p)) {
+        this.problemSince.delete(p);
+        this.problemHeld.delete(p);
+      }
+    }
     const out: PageProblem[] = [];
-    if (!this.one(this.spec.composer.selector)) out.push('composer');
-    if (!this.one(this.spec.messageList) && (this.chatId() !== null || this.expect !== null)) out.push('messages');
+    let wait = Number.POSITIVE_INFINITY;
+    for (const p of missing) {
+      const since = this.problemSince.get(p) ?? now;
+      this.problemSince.set(p, since);
+      const left = PROBLEM_HOLD_MS - (now - since);
+      if (left > 0) {
+        wait = Math.min(wait, left);
+        continue;
+      }
+      out.push(p);
+      if (!this.problemHeld.has(p)) {
+        this.problemHeld.add(p);
+        this.trace.add(`problem ${p} held`);
+      }
+    }
+    // Nothing on the page may change in the meantime: the state is looked at again when the hold ends.
+    this.clearProblemTimer();
+    if (wait !== Number.POSITIVE_INFINITY) {
+      this.problemTimer = setTimeout(() => {
+        this.problemTimer = null;
+        this.evaluate();
+      }, wait);
+    }
     return out;
+  }
+
+  /** The site shows its empty chat (`emptyChat`) and no message of Galamay's is waiting to be drawn: no message list is expected yet. */
+  private emptyChatOk(): boolean {
+    return this.emptyChatShown() && this.sendWatch === null && !this.onItsWay(Date.now());
+  }
+
+  private emptyChatShown(): boolean {
+    const sel = this.spec.emptyChat;
+    return sel !== undefined && this.all(sel).some((el) => this.visible(el));
+  }
+
+  /**
+   * A reply restored from before a reload (never seen asked on this page) is
+   * not waited for in a chat the site shows as empty: nothing was sent there
+   * that has a reply. Looked at for `PROBLEM_HOLD_MS` first, as the page may
+   * draw its messages a moment after the empty look.
+   */
+  private dropEmptyRestore(): void {
+    const e = this.expect;
+    if (e === null || e.live || e.ask !== null || !this.emptyChatShown() || this.all(this.spec.userMessage).length > 0 || this.onItsWay(Date.now())) {
+      this.emptySince = null;
+      return;
+    }
+    const now = Date.now();
+    this.emptySince ??= now;
+    const left = PROBLEM_HOLD_MS - (now - this.emptySince);
+    if (left > 0) {
+      if (this.emptyTimer === null) {
+        this.emptyTimer = setTimeout(() => {
+          this.emptyTimer = null;
+          this.evaluate();
+        }, left);
+      }
+      return;
+    }
+    this.noteCleared('empty_chat', 'empty_chat');
+    this.expect = null;
+    this.current = null;
+    this.emptySince = null;
+    this.stalled = false;
+    this.clearStall();
+    this.clearSettle();
+  }
+
+  private dropProblemHolds(): void {
+    this.problemSince.clear();
+    this.problemHeld.clear();
+    this.clearProblemTimer();
+  }
+
+  private clearProblemTimer(): void {
+    if (this.problemTimer !== null) clearTimeout(this.problemTimer);
+    this.problemTimer = null;
   }
 
   /** What the user should know about the page while Galamay works on it: the site's web search is on. */
   notes(): PageNote[] {
+    const out: PageNote[] = [];
+    // The tab is in the background and something waits for the page to draw: said to the user, who can open the tab.
+    if (this.isHidden() && this.onRoute() && (this.setAsideHidden || this.expect !== null || this.typing > 0)) out.push('background');
+    // The site's own permission card waits for an answer: only the user gives it.
+    const asks = this.spec.states.needsUser;
+    // Not while Galamay is about to press Skip on it by itself (`skipPending`).
+    if (asks !== undefined && this.spec.states.needsUserAsks === true && this.onRoute() && this.visible(this.one(asks)) && !this.skipPending()) out.push('site_asks');
     const ws = this.spec.webSearchOn;
-    if (ws === undefined || !this.onRoute()) return [];
+    if (ws === undefined || !this.onRoute()) return out;
     const text = specRegExp(ws.text, 'i');
     const on = this.all(ws.selector).some((el) => this.visible(el) && (text === null || text.test(el.textContent)));
-    return on ? ['web_search'] : [];
+    if (on) out.push('web_search');
+    return out;
   }
 
   /**
@@ -587,6 +1341,7 @@ export class ChatAdapter {
    * box's text is measured, never returned.
    */
   probe(): PageReading {
+    this.refreshVariant();
     const spec = this.spec;
     const composers = this.all(spec.composer.selector);
     // The same control is not a send button while its text says stop (see `sendEl`).
@@ -608,7 +1363,28 @@ export class ChatAdapter {
       composerChars,
       // Long text only: an empty chat may hold a greeting or suggestions in the list.
       hasMessages: this.all(spec.messageList).some((el) => el.textContent.replace(/\s+/g, ' ').trim().length > PROBE_MESSAGES_MIN_CHARS),
+      unconfirmedSend: this.unconfirmedSend,
+      looseMatch: this.looseMatch,
+      hidden: this.isHidden(),
+      mode: this.readMode(),
     };
+  }
+
+  /**
+   * Which mode of the site the page is in, for the sites that have more than
+   * one (`mode`, `modeSwitch` of the spec): the mode the site's own switch
+   * shows as chosen, while it is on the page (the start page of a new chat);
+   * else the mode of the design picked. Null for a site without modes.
+   */
+  private readMode(): SiteMode | null {
+    const sw = this.spec.modeSwitch;
+    if (sw !== undefined) {
+      const chosen = (sel: string): boolean => this.all(sel).some((el) => this.visible(el) && el.getAttribute(sw.pressed) === 'true');
+      const chat = chosen(sw.chat);
+      const task = chosen(sw.task);
+      if (chat !== task) return chat ? 'chat' : 'task';
+    }
+    return this.spec.mode ?? null;
   }
 
   // ---- actions -------------------------------------------------------------
@@ -617,8 +1393,8 @@ export class ChatAdapter {
    * Types `text` into the composer and sends it. Calls run one after another.
    * `key` names the send (task and seq) the text belongs to.
    */
-  send(text: string, key: string | null = null, files: readonly File[] = []): Promise<SendResult> {
-    const run = this.sendChain.then(() => this.sendNow(text, key, files));
+  send(text: string, key: string | null = null, files: readonly File[] = [], resend = false): Promise<SendResult> {
+    const run = this.sendChain.then(async () => this.sendResult(await this.sendNow(text, key, files, resend)));
     this.sendChain = run.catch(() => undefined);
     return run;
   }
@@ -629,16 +1405,63 @@ export class ChatAdapter {
     const btn = this.stopEl();
     if (!(btn instanceof this.win.HTMLElement)) return false;
     this.stoppedByUs = true;
-    btn.click();
+    this.press(btn);
     return true;
+  }
+
+  /**
+   * Chooses a mode of the site with the site's own switch (`modeSwitch`),
+   * only on the start page of a new chat that holds no message, or, with
+   * `anyChat` (the user allowed it), in any chat that is idle: the page is
+   * ready, the AI is not writing and Galamay is not typing; the switch must
+   * be on the page. Presses the button of the asked mode when it is not
+   * already the chosen one, waits up to `MODE_SET_WAIT_MS` for the switch to
+   * read it as chosen, and picks the page's design again. `not_available`
+   * also answers a press that the switch never showed, or one that `press`
+   * refused (`neverPress`). Only called for the app's `set_page_mode`.
+   */
+  async setMode(mode: SiteMode, anyChat = false): Promise<SetModeResult> {
+    const result = await this.setModeNow(mode, anyChat);
+    this.trace.add(`mode set ${mode} result=${result}${anyChat ? ' any_chat=1' : ''}`);
+    return result;
+  }
+
+  /** The mode the page is in now (see `readMode`), for the app; null for a site without modes. */
+  pageMode(): SiteMode | null {
+    return this.readMode();
+  }
+
+  private async setModeNow(mode: SiteMode, anyChat: boolean): Promise<SetModeResult> {
+    const sw = this.spec.modeSwitch;
+    if (sw === undefined || !this.on || !this.started) return 'not_available';
+    if (this.typing > 0 || this.expect !== null) return anyChat ? 'not_ready' : 'not_start_page';
+    if (anyChat) {
+      if (!this.onRoute() || this.state() !== 'ready') return 'not_ready';
+    } else {
+      const empty = this.all(this.spec.userMessage).length === 0 && this.all(this.spec.assistantMessage).length === 0;
+      if (!this.onRoute() || this.chatId() !== null || !empty) return 'not_start_page';
+    }
+    const shown = (): HTMLElement | null => {
+      const el = this.all(sw[mode]).find((e) => this.visible(e));
+      return el instanceof this.win.HTMLElement ? el : null;
+    };
+    const button = shown();
+    if (button === null) return 'not_available';
+    if (button.getAttribute(sw.pressed) === 'true') return 'already';
+    if (!this.press(button)) return 'not_available';
+    const chosen = await this.waitFor(() => shown()?.getAttribute(sw.pressed) === 'true', MODE_SET_WAIT_MS);
+    if (!chosen) return 'not_available';
+    this.refreshVariant(true);
+    this.evaluate();
+    return 'ok';
   }
 
   /** Starts a new chat with the provider's own button. */
   newChat(): boolean {
     if (!this.on || !this.spec.newChatButton) return false;
-    const btn = this.one(this.spec.newChatButton);
+    const btn = this.one(this.spec.newChatButton) ?? this.anywhere(this.spec.newChatButton).at(0) ?? null;
     if (!(btn instanceof this.win.HTMLElement) || !this.visible(btn)) return false;
-    btn.click();
+    this.press(btn);
     this.gate.newChat();
     this.newConversation();
     this.evaluate();
@@ -647,9 +1470,36 @@ export class ChatAdapter {
 
   // ---- internals -----------------------------------------------------------
 
+  /**
+   * Where the spec's selectors are looked for: the first match of the spec's
+   * `root` (the page shown now), else the whole document. Never kept: the
+   * page shown changes without a page load.
+   */
+  private scope(): ParentNode {
+    const sel = this.spec.root;
+    if (sel === undefined) return this.doc;
+    try {
+      return this.doc.querySelector(sel) ?? this.doc;
+    } catch {
+      return this.doc;
+    }
+  }
+
+  /**
+   * Every match in the whole document, also outside the page shown (`root`):
+   * for the site's New chat button, which a sidebar beside the pages holds.
+   */
+  private anywhere(sel: string): Element[] {
+    try {
+      return Array.from(this.doc.querySelectorAll(sel));
+    } catch {
+      return [];
+    }
+  }
+
   private one(sel: string): Element | null {
     try {
-      return this.doc.querySelector(sel);
+      return this.scope().querySelector(sel);
     } catch {
       return null;
     }
@@ -657,10 +1507,28 @@ export class ChatAdapter {
 
   private all(sel: string): Element[] {
     try {
-      return Array.from(this.doc.querySelectorAll(sel));
+      return Array.from(this.scope().querySelectorAll(sel));
     } catch {
       return [];
     }
+  }
+
+  /**
+   * The assistant messages the page shows as replies: all that match
+   * `assistantMessage`, except those inside what `assistantIgnoreWithin` names
+   * (the version of a reply the site keeps but does not show). Every place that
+   * picks, counts or reads a reply uses this, never `all(assistantMessage)`.
+   */
+  private assistants(): Element[] {
+    const all = this.all(this.spec.assistantMessage);
+    const hide = this.spec.assistantIgnoreWithin;
+    return hide === undefined ? all : all.filter((a) => !this.matchesAbove(a, hide));
+  }
+
+  /** Whether `el` is an assistant message the page does not show (see `assistants`). */
+  private notShown(el: Element): boolean {
+    const hide = this.spec.assistantIgnoreWithin;
+    return hide !== undefined && this.matchesAbove(el, hide);
   }
 
   private within(root: Element, sel: string): Element | null {
@@ -715,7 +1583,15 @@ export class ChatAdapter {
   }
 
   private generating(): boolean {
-    return this.stopEl() !== null;
+    const on = this.stopEl() !== null;
+    if (on && this.sendWatch !== null) this.sendWatch.stopSeen = true;
+    // Noted when the stop control appears or goes, not each time it is looked at.
+    if (on !== this.lastStop) {
+      this.lastStop = on;
+      this.trace.add(`stop shown=${on}`);
+      if (!on) this.noExpectNoted = false;
+    }
+    return on;
   }
 
   private readComposer(el: Element): string {
@@ -763,7 +1639,7 @@ export class ChatAdapter {
     const sel = this.spec.composer.attachmentRemove;
     if (sel === undefined) return;
     for (const btn of this.all(sel).slice(0, 5)) {
-      if (btn instanceof this.win.HTMLElement) btn.click();
+      if (btn instanceof this.win.HTMLElement) this.press(btn);
     }
     await this.waitFor(() => !this.attachmentShown(), 1000);
   }
@@ -891,23 +1767,27 @@ export class ChatAdapter {
     if (before.trim() !== '' && !this.composerHolds(before)) {
       // What the user had typed goes back, if any way takes it.
       const now = this.one(this.spec.composer.selector);
-      if (now !== null) await this.tryWays(now, before);
+      if (now !== null) await this.tryWays(now, before, false);
     }
     return result;
   }
 
-  private async tryWays(el: Element, text: string): Promise<WriteResult> {
+  /** `note`: the way is put in the trace (not for text only put back as the user had it). */
+  private async tryWays(el: Element, text: string, note = true): Promise<WriteResult> {
     const start = this.readComposer(el);
     for (const way of this.insertions(el)) {
       if (!this.fits(way, text)) continue;
       const target = this.one(this.spec.composer.selector) ?? el;
       await this.insertBy(way, target, text);
       if (this.attachmentShown()) {
+        if (note) this.trace.add(`send typed via=${way.via} ok=false`);
         await this.removeAttachments();
         await this.clearComposer();
         return 'attachment';
       }
-      if (this.composerHolds(text)) return 'ok';
+      const holds = this.composerHolds(text);
+      if (note) this.trace.add(`send typed via=${way.via} ok=${holds}`);
+      if (holds) return 'ok';
       // Not in as text. Anything this way left behind goes before the next way is tried.
       const now = this.one(this.spec.composer.selector);
       if (now !== null && normalize(this.readComposer(now)) !== normalize(start) && !(await this.clearComposer())) break;
@@ -940,13 +1820,23 @@ export class ChatAdapter {
       this.waiters.add(waiter);
     });
   }
-  private async sendNow(text: string, key: string | null, files: readonly File[]): Promise<SendResult> {
+  /** Notes how a send ended, as one fixed word: our own error words as they are, anything else (a sentence with a site's name in it) as `other`. */
+  private sendResult(r: SendResult): SendResult {
+    const word = r.ok ? 'ok' : r.error.startsWith('The message is ') ? 'too_long' : /^[a-z0-9_]{1,40}$/.test(r.error) ? r.error : 'other';
+    this.trace.add(`send result=${word}`);
+    return r;
+  }
+
+  private async sendNow(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     if (!this.on) return { ok: false, error: this.offError };
     this.typing++;
+    this.unmatched = new Set();
     try {
-      return await this.typeAndSend(text, key, files);
+      return this.sendEnded(await this.typeAndSend(text, key, files, resend));
     } finally {
+      this.unmatched = null;
+      this.sendWatch = null;
       this.attachBase = 0;
       this.typing--;
       this.maybeHalt();
@@ -956,7 +1846,7 @@ export class ChatAdapter {
   /** Files the site shows as taken into the composer (`attach.added`). */
   private filesShown(): number {
     const a = this.spec.attach;
-    return a === 'generic' ? 0 : this.all(a.added).filter((el) => this.visible(el)).length;
+    return typeof a === 'string' ? 0 : this.all(a.added).filter((el) => this.visible(el)).length;
   }
 
   /**
@@ -969,7 +1859,8 @@ export class ChatAdapter {
     const a = this.spec.attach;
     this.attachedRemove = null;
     const tried: string[] = [];
-    if (a !== 'generic' && typeof this.win.DataTransfer === 'function') {
+    if (a === 'none') return ATTACH_WORDS.notTaken(this.spec.name, []);
+    if (typeof a !== 'string' && typeof this.win.DataTransfer === 'function') {
       const refusedShown = (): boolean => a.refused !== undefined && this.all(a.refused).some((el) => this.visible(el));
       for (const way of a.via) {
         const before = this.filesShown();
@@ -1013,6 +1904,8 @@ export class ChatAdapter {
         },
         clearComposer: () => this.clearComposer(),
         visible: (el) => this.visible(el),
+        press: (el) => this.press(el),
+        root: () => this.scope(),
       },
       files,
       this.attachTimes,
@@ -1033,16 +1926,17 @@ export class ChatAdapter {
   /** Takes every file out of the composer again with the site's recorded remove control. */
   private async removeFiles(): Promise<void> {
     const a = this.spec.attach;
-    if (a === 'generic' || a.remove === undefined) return;
+    if (typeof a === 'string' || a.remove === undefined) return;
     for (const btn of this.all(a.remove).slice(0, 2 * ATTACHMENTS_MAX)) {
-      if (btn instanceof this.win.HTMLElement) btn.click();
+      if (btn instanceof this.win.HTMLElement) this.press(btn);
     }
     await this.waitFor(() => this.filesShown() === 0, 1000);
   }
 
-  private async typeAndSend(text: string, key: string | null, files: readonly File[]): Promise<SendResult> {
+  private async typeAndSend(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult> {
     const state = this.state();
-    if (state !== 'ready') return { ok: false, error: `provider_${state}` };
+    // `resend`: a send again after a speed limit (see `capRetry`). The page may still show the notice, or wait for a reply that never came.
+    if (resend ? this.capSituation() === 'other' : state !== 'ready') return { ok: false, error: `provider_${state}` };
     const max = this.spec.composer.maxChars;
     if (max !== undefined && text.length > max) {
       // Nothing is typed: the site would cut the text or refuse it.
@@ -1052,6 +1946,8 @@ export class ChatAdapter {
     if (!composer) return { ok: false, error: 'composer_not_found' };
     // An attachment waiting in the composer would go out with the text.
     if (this.readComposer(composer).trim() !== '' || this.attachmentShown() || this.filesShown() > 0) return { ok: false, error: 'composer_not_empty' };
+    // Galamay's own text: the instruction block is never put in front of it here.
+    this.trace.add(`send start kind=send chars=${text.length} first=false`);
     if (files.length > 0) {
       // Files first: if any one is not taken, nothing is typed and nothing goes out.
       const why = await this.attachFiles(composer, files);
@@ -1068,6 +1964,7 @@ export class ChatAdapter {
 
   private async typeOwn(composer: Element, text: string, key: string | null, withFiles = false): Promise<SendResult> {
 
+    const started = Date.now();
     // From here on the text is Galamay's own, whichever way it goes out.
     const own: OwnText = { key, text, sent: false, until: Number.POSITIVE_INFINITY };
     this.keepOwn(own);
@@ -1103,7 +2000,9 @@ export class ChatAdapter {
         return { ok: false, error: 'composer_changed' };
       }
       // The composer emptied: the page may be sending it. Only seeing it sent counts.
-      return (await this.waitFor(() => own.sent, 10_000)) ? { ok: true } : notSent();
+      this.watchSend(started, null);
+      if (await this.waitFor(() => own.sent, 10_000)) return { ok: true };
+      return (await this.waitTaken(() => own.sent)) ? { ok: true } : notSent();
     }
     const btn = this.sendEl();
     if (!canSend || !this.enabled(btn)) {
@@ -1111,7 +2010,9 @@ export class ChatAdapter {
       forget();
       return { ok: false, error: 'send_button_unavailable' };
     }
-    btn.click();
+    this.trace.add('send pressed n=1');
+    this.watchSend(started, null);
+    this.press(btn);
     return (await this.pressUntilSent(own)) ? { ok: true } : notSent();
   }
 
@@ -1124,6 +2025,46 @@ export class ChatAdapter {
    * that went out empties the composer, so a press never sends twice.
    */
   private async pressUntilSent(own: { readonly text: string; readonly sent: boolean }): Promise<boolean> {
+    if (await this.pressLoop(own)) return true;
+    // The site may have taken it and not drawn it yet: waited for longer (`SEND_TAKEN_WAIT_MS`).
+    return this.waitTaken(() => own.sent);
+  }
+
+  /** From the press of the send button: what is needed to tell that the site took the message (see `sendTaken`). */
+  private watchSend(started: number, intent: Intent | null): void {
+    this.sendWatch = { started, id: this.chatId(), stopSeen: false, noted: false, intent };
+  }
+
+  /**
+   * The site has taken the message Galamay sent: the message box is empty
+   * after the press, and the address got a chat id it did not have (the site
+   * opened the chat at once), or the stop control showed. The row of the
+   * message may be drawn much later. `note`: written to the trace, once.
+   */
+  private sendTaken(note: boolean): boolean {
+    const w = this.sendWatch;
+    if (w === null || !this.composerEmpty()) return false;
+    const why = w.id === null && this.chatId() !== null ? 'id_arrived' : w.stopSeen ? 'stop_shown' : null;
+    if (why === null) return false;
+    if (note && !w.noted) {
+      w.noted = true;
+      this.trace.add(`send taken why=${why}`);
+    }
+    return true;
+  }
+
+  /** After the usual limit: waits on for the row of a message the site took, up to `SEND_TAKEN_WAIT_MS` from the start of the send. */
+  private async waitTaken(sent: () => boolean): Promise<boolean> {
+    const w = this.sendWatch;
+    if (w === null) return false;
+    // A new message was drawn but is not the one sent: the site draws its messages another way, and waiting would not change that.
+    if (this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected)) return false;
+    if (!this.sendTaken(true)) return false;
+    if (w.intent !== null) w.intent.keepUntil = Date.now() + SEND_TAKEN_KEEP_MS;
+    return this.waitFor(sent, Math.max(0, w.started + SEND_TAKEN_WAIT_MS - Date.now()));
+  }
+
+  private async pressLoop(own: { readonly text: string; readonly sent: boolean }): Promise<boolean> {
     const end = Date.now() + 10_000;
     for (let press = 1; ; press++) {
       const wait = Math.min(SEND_REPRESS_MS, end - Date.now());
@@ -1133,7 +2074,8 @@ export class ChatAdapter {
       if (press >= SEND_PRESSES || !this.composerHolds(own.text) || this.generating() || !this.enabled(btn)) {
         return this.waitFor(() => own.sent, Math.max(0, end - Date.now()));
       }
-      btn.click();
+      this.trace.add(`send pressed n=${press + 1}`);
+      this.press(btn);
     }
   }
 
@@ -1153,7 +2095,7 @@ export class ChatAdapter {
     const own = this.ownTexts.filter((o) => !o.sent && o.until >= now).at(-1);
     const btn = this.sendEl();
     if (own === undefined || !this.composerHolds(own.text) || !this.enabled(btn)) return false;
-    btn.click();
+    this.press(btn);
     return true;
   }
 
@@ -1169,23 +2111,51 @@ export class ChatAdapter {
 
   /**
    * Galamay's own text that has not been seen sent yet and reads exactly as
-   * `text`. For a message drawn on the page (`drawn`) on a site that draws
-   * sent messages as markdown, the send in progress also counts when the
-   * message has the same first and last letters and about the same length:
-   * such a page drops what markdown hides (the tag of a code fence, the
-   * address of a link) and may add words of its own inside (the header of a
-   * code box), so an exact match fails for text with markdown in it. Only the
-   * one send in progress is matched that way, never an older text that was
-   * not seen sent.
+   * `text` (the normal rule: `textKey`).
+   *
+   * `cut`: the message on the page shows only the start of what it holds (the
+   * site's "show more" control is there, see `isCut`). Its text then also
+   * counts when it is the start of the text, at least `OWN_TEXT_CUT_MIN_CHARS`
+   * long (the newest such text wins).
    */
-  private ownText(text: string, drawn = false): OwnText | null {
+  private ownText(text: string, cut = false): OwnText | null {
     const n = normalize(text);
     const c = this.textKey(text);
     const now = Date.now();
     const exact = this.ownTexts.find((o) => !o.sent && o.until >= now && (normalize(o.text) === n || this.textKey(o.text) === c));
-    if (exact !== undefined || !drawn || this.spec.ownTextMatch !== 'letters') return exact ?? null;
+    if (exact !== undefined) return exact;
+    if (cut) {
+      const start = this.ownTexts.findLast((o) => !o.sent && o.until >= now && this.isStartOf(c, this.textKey(o.text)));
+      if (start !== undefined) return start;
+    }
+    return null;
+  }
+
+  /**
+   * The tolerant rules, for a message drawn on the page that the normal rule
+   * did not take as Galamay's own text: only the one send in progress is
+   * matched this way, never an older text that was not seen sent. First, on a
+   * site that draws sent messages as markdown (`ownTextMatch: 'letters'`), the
+   * same first and last letters and about the same length (`sameOutline`: such
+   * a page drops what markdown hides, the tag of a code fence, the address of
+   * a link, and may add words of its own inside, the header of a code box).
+   * Then, for every site, `looksLikeSent` (src/shared/own-text.ts): most of the
+   * sent lines in order. This wraps `sameOutline`, it does not replace it: that
+   * rule also takes short texts, which `looksLikeSent` never does.
+   */
+  private ownAlike(text: string, cut: boolean): OwnText | null {
     const inFlight = this.ownTexts.filter((o) => !o.sent && o.until === Number.POSITIVE_INFINITY).at(-1);
-    return inFlight !== undefined && sameOutline(lettersOnly(inFlight.text), lettersOnly(text)) ? inFlight : null;
+    if (inFlight === undefined) return null;
+    if (this.spec.ownTextMatch === 'letters' && sameOutline(lettersOnly(inFlight.text), lettersOnly(text))) return inFlight;
+    return looksLikeSent(text, inFlight.text, { cut }) ? inFlight : null;
+  }
+
+  /** Galamay's own text that the message `text` on the page is: by the normal rule, else by a tolerant one (`alike`). */
+  private ownDrawn(text: string, cut: boolean): { own: OwnText; match: 'exact' | 'alike' } | null {
+    const exact = this.ownText(text, cut);
+    if (exact !== null) return { own: exact, match: 'exact' };
+    const alike = this.ownAlike(text, cut);
+    return alike === null ? null : { own: alike, match: 'alike' };
   }
 
   /**
@@ -1196,7 +2166,7 @@ export class ChatAdapter {
    */
   private textKey(s: string): string {
     if (this.spec.ownTextMatch === 'letters') {
-      const k = lettersOnly(s);
+      const k = lettersOnly(withoutFenceTags(s));
       if (k !== '') return k;
     }
     return compact(s);
@@ -1213,8 +2183,81 @@ export class ChatAdapter {
     if (u === undefined) return toPlainText(el);
     const at = this.within(el, u.selector);
     if (at === null) return '';
-    const t = u.lines ? this.lineTexts(at, u.lines) : u.breaks ? readEditable(at) : toPlainText(at, u.ignore);
+    const t = u.lines ? this.lineTexts(at, u.lines) : u.markdown ? this.markdownText(at) : u.breaks ? readEditable(at) : toPlainText(at, u.ignore);
     return (this.userStripRe ? t.replace(this.userStripRe, '') : t).trim();
+  }
+
+  /**
+   * The text of a user message the site draws as markdown, read the way a
+   * reply is read (code boxes come back as fences with their language, the
+   * "plain pre" and `code[data-language]` cases included).
+   */
+  private markdownText(at: Element): string {
+    const u = this.spec.userText;
+    return readReply(at, {
+      extract: 'markdown',
+      ...(u?.ignore !== undefined ? { replyIgnore: u.ignore } : {}),
+      ...(this.spec.codeBlock !== undefined ? { codeBlock: this.spec.codeBlock } : {}),
+      ...(this.spec.inlineCode !== undefined ? { inlineCode: this.spec.inlineCode } : {}),
+    });
+  }
+
+  /**
+   * One line element of a markdown message read on its own, as it reads in
+   * the whole message: a list is read from its parent's side (a list read as
+   * the root of a reading has no markers), so the element is read inside a
+   * copy of its own.
+   */
+  private markdownLine(el: Element): string {
+    const holder = this.doc.createElement('div');
+    holder.append(el.cloneNode(true));
+    return this.markdownText(holder);
+  }
+
+  /**
+   * Whether the site shows only the start of this user message: its own
+   * "show more" control (`userText.cut`) is in the message, outside the text
+   * element. Galamay only looks for it; it never clicks it.
+   */
+  private isCut(el: Element): boolean {
+    const u = this.spec.userText;
+    if (u?.cut === undefined || u.cut === '') return false;
+    const at = this.within(el, u.selector);
+    try {
+      return Array.from(el.querySelectorAll(u.cut)).some((b) => at === null || !at.contains(b));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether the key `shown` (of a cut message's text) is the start of the key
+   * `typed`, and long enough to say anything (`OWN_TEXT_CUT_MIN_CHARS`). Both
+   * are keys of `textKey`.
+   */
+  private isStartOf(shown: string, typed: string): boolean {
+    return shown.length >= OWN_TEXT_CUT_MIN_CHARS && typed.startsWith(shown);
+  }
+
+  /**
+   * A cut message's text `shown` counts as Galamay's own: it is long enough,
+   * and, when the text Galamay sent is known (`sent`), its start, or (the
+   * tolerant rule, for a page that draws the start its own way) most of the
+   * sent lines that fall within it (`looksLikeSent`). Without that text (the
+   * page was loaded again) only the length can be told. This is the fold's
+   * recognition of Galamay's own first message and results; it confirms no send.
+   */
+  private cutOwn(shown: string, sent: string | null): boolean {
+    const k = this.textKey(shown);
+    if (sent === null) return k.length >= OWN_TEXT_CUT_MIN_CHARS;
+    return this.isStartOf(k, this.textKey(sent)) || looksLikeSent(shown, sent, { cut: true });
+  }
+
+  /** Whether the user message `el` on the page shows `typed`: all of it, or (cut) its start. */
+  private showsText(el: Element, typed: string): boolean {
+    const shown = this.textKey(this.userTextOf(el));
+    const want = this.textKey(typed);
+    return shown === want || (this.isCut(el) && this.isStartOf(shown, want));
   }
 
   /** The text of the line elements inside `at`, one per line; none yet is no text yet. */
@@ -1245,7 +2288,7 @@ export class ChatAdapter {
       this.stoppedByUs = true; // the user stopped the reply; it is not complete
       return;
     }
-    if (this.spec.newChatButton && this.one(this.spec.newChatButton)?.contains(e.target)) {
+    if (this.spec.newChatButton && this.anywhere(this.spec.newChatButton).some((b) => b.contains(e.target as Node))) {
       this.gate.newChat();
       this.newConversation();
       return;
@@ -1257,7 +2300,7 @@ export class ChatAdapter {
   };
 
   private pruneIntents(now: number): void {
-    this.intents = this.intents.filter((i) => now - i.at <= USER_INTENT_MS).slice(-20);
+    this.intents = this.intents.filter((i) => now - i.at <= USER_INTENT_MS || (i.keepUntil !== undefined && now < i.keepUntil)).slice(-20);
   }
 
   /**
@@ -1269,7 +2312,7 @@ export class ChatAdapter {
    * `composed` is the text to put in the composer instead (the block in
    * front), or null when `userText` goes out as it is.
    */
-  private planUserSend(userText: string): { intent: Intent; composed: string | null } {
+  private planUserSend(userText: string, via: Intent['via']): { intent: Intent; composed: string | null } {
     const now = Date.now();
     this.pruneIntents(now);
     const chat = this.chatId();
@@ -1277,7 +2320,7 @@ export class ChatAdapter {
     // A message with the block is on its way in this chat: one copy is enough.
     const blockOnItsWay = this.intents.some((i) => i.block !== null && i.chatId === chat);
     if (block === null || blockOnItsWay) {
-      const intent: Intent = { at: now, chatId: chat, text: userText, sent: userText, block: null };
+      const intent: Intent = { at: now, via, chatId: chat, text: userText, sent: userText, block: null };
       this.intents.push(intent);
       return { intent, composed: null };
     }
@@ -1285,12 +2328,12 @@ export class ChatAdapter {
     // out with this message, so no second copy is put in. Text that only looks like a block does
     // not count, so the real block still goes in front of it.
     if (startsWithBlock(userText, block)) {
-      const intent: Intent = { at: now, chatId: chat, text: stripInstructions(userText, block), sent: userText, block };
+      const intent: Intent = { at: now, via, chatId: chat, text: stripInstructions(userText, block), sent: userText, block };
       this.intents.push(intent);
       return { intent, composed: null };
     }
     const composed = composeWithInstructions(block, userText);
-    const intent: Intent = { at: now, chatId: chat, text: userText, sent: composed, block };
+    const intent: Intent = { at: now, via, chatId: chat, text: userText, sent: composed, block };
     this.intents.push(intent);
     return { intent, composed };
   }
@@ -1301,7 +2344,7 @@ export class ChatAdapter {
     if (userText.trim() === '') return;
     // Galamay's own text waiting in the composer: the page sends it as it is, and it is that send.
     if (this.ownText(userText) !== null) return;
-    const { intent, composed } = this.planUserSend(userText);
+    const { intent, composed } = this.planUserSend(userText, 'enter');
     if (composed === null) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -1324,7 +2367,7 @@ export class ChatAdapter {
         }
         // The block counts as delivered only when the message with it is seen sent (see `userMessage`).
         intent.at = Date.now();
-        btn.click();
+        this.press(btn);
       })
       .finally(() => {
         this.typing--;
@@ -1347,6 +2390,10 @@ export class ChatAdapter {
    * is `chat_busy` at once. Not held, not retried here.
    */
   async say(text: string): Promise<SendResult> {
+    return this.sendResult(await this.sayNow(text));
+  }
+
+  private async sayNow(text: string): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     if (this.typing > 0) return { ok: false, error: 'chat_busy' };
     const state = this.state();
@@ -1360,9 +2407,12 @@ export class ChatAdapter {
     if (!composer) return { ok: false, error: 'composer_not_found' };
     if (this.readComposer(composer).trim() !== '' || this.attachmentShown() || this.filesShown() > 0) return { ok: false, error: 'chat_busy' };
     this.typing++;
+    this.unmatched = new Set();
     try {
-      return await this.saySend(composer, text);
+      return this.sendEnded(await this.saySend(composer, text));
     } finally {
+      this.unmatched = null;
+      this.sendWatch = null;
       this.typing--;
       this.maybeHalt();
     }
@@ -1370,22 +2420,32 @@ export class ChatAdapter {
 
   private async saySend(composer: Element, text: string): Promise<SendResult> {
     // In use: the same plan as the user's own send. Not in use: nothing is observed, nothing planned.
-    const planned = this.on ? this.planUserSend(text) : null;
+    const planned = this.on ? this.planUserSend(text, 'say') : null;
+    this.trace.add(`send start kind=say chars=${text.length} first=${planned !== null && planned.composed !== null}`);
     const intent = planned?.intent ?? null;
     const typed = planned?.composed ?? text;
     const dropIntent = (): void => {
       if (intent !== null) this.intents = this.intents.filter((i) => i !== intent);
     };
+    const started = Date.now();
     const usersBefore = this.all(this.spec.userMessage).length;
     // Seen sent: the page's detection took the intent (in use), or the message shows on the page (not in use).
     const sent = (): boolean => {
       if (intent !== null) return !this.intents.includes(intent);
       const users = this.all(this.spec.userMessage);
       const last = users.at(-1);
-      return users.length > usersBefore && last !== undefined && this.textKey(this.userTextOf(last)) === this.textKey(text);
+      return users.length > usersBefore && last !== undefined && this.showsText(last, text);
     };
-    /** Typed but not seen sent: left in the message box as it is; final. */
-    const notSent = (): SendResult => ({ ok: false, error: 'not_sent' });
+    /**
+     * Typed but not seen sent: final. When the site took it and the tab is in the
+     * background, the site may draw nothing until the tab is shown: that is told
+     * apart (`taken_tab_hidden`), and the message is not typed again.
+     */
+    const notSent = (): SendResult => {
+      const drawn = this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected);
+      if (!drawn && this.isHidden() && this.sendTaken(false)) return { ok: false, error: TAKEN_TAB_HIDDEN };
+      return { ok: false, error: 'not_sent' };
+    };
 
     const written = await this.writeComposer(composer, typed);
     if (written !== 'ok') {
@@ -1403,7 +2463,9 @@ export class ChatAdapter {
         return { ok: false, error: 'composer_changed' };
       }
       // The box emptied: the page may be sending it. Only seeing it sent counts.
-      return (await this.waitFor(sent, 10_000)) ? { ok: true } : notSent();
+      this.watchSend(started, intent);
+      if (await this.waitFor(sent, 10_000)) return { ok: true };
+      return (await this.waitTaken(sent)) ? { ok: true } : notSent();
     }
     const btn = this.sendEl();
     if (!canSend || !this.enabled(btn)) {
@@ -1412,17 +2474,37 @@ export class ChatAdapter {
       return { ok: false, error: 'send_button_unavailable' };
     }
     if (intent !== null) intent.at = Date.now();
-    btn.click();
+    this.trace.add('send pressed n=1');
+    this.watchSend(started, intent);
+    this.press(btn);
     const press = { text: typed, get sent(): boolean { return sent(); } };
     return (await this.pressUntilSent(press)) ? { ok: true } : notSent();
   }
 
-  /** Records that this block went into the chat shown now, with message `msg`. */
-  private delivered(block: string, msg: MsgRef, text: string): void {
+  /**
+   * Notes how a send of Galamay's ended, for `unconfirmedSend`: a send seen
+   * clears it; one that ended as not sent sets it when a user message that
+   * matched nothing appeared meanwhile and is still on the page.
+   */
+  private sendEnded(r: SendResult): SendResult {
+    if (r.ok) this.unconfirmedSend = false;
+    else if ((r.error === 'not_sent' || r.error === TAKEN_TAB_HIDDEN) && this.isHidden()) {
+      // A site may draw nothing in a background tab: a send not seen is no sign of a page that cannot be read.
+      this.setAside('unconfirmed_send');
+      this.evaluate();
+    } else if (r.error === 'not_sent' && this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected)) this.unconfirmedSend = true;
+    return r;
+  }
+
+  /**
+   * Records that this block went into the chat shown now, with message `msg`,
+   * which reads as `text` on the page and was sent as `sent`.
+   */
+  private delivered(block: string, msg: MsgRef, text: string, sent: string): void {
     const chat = this.chatId();
     const record = this.gate.markDelivered(chat, block);
     // A chat without an id yet: the record moves to its id only while this message is still on the page.
-    if (chat === null) this.newChatMsg = { ...msg, compact: this.textKey(text) };
+    if (chat === null) this.newChatMsg = { ...msg, compact: this.textKey(text), sent };
     if (record) this.hooks.onInstructionsDelivered?.(record);
   }
 
@@ -1434,6 +2516,7 @@ export class ChatAdapter {
   /** Runs after every DOM change: chat switches, new user messages, reply progress, state. */
   evaluate(): void {
     if (!this.started || !this.attached) return;
+    this.refreshVariant();
     const chat = this.chatId();
     const switched = chat !== this.lastChatId;
     if (switched) this.chatSwitched(this.lastChatId, chat);
@@ -1442,22 +2525,30 @@ export class ChatAdapter {
     const onRoute = this.onRoute();
     if (onRoute !== this.lastOnRoute) {
       this.lastOnRoute = onRoute;
+      this.trace.add(`address id=${shortId(chat)}->${shortId(chat)} path=${this.pathWord()}`);
+      // The page left the chat pages while an id was being judged: nothing to wait for, as the old judgement would have said.
+      if (!onRoute && this.judging !== null) this.judgedOther('left_route');
       // Without chat ids, leaving the chat pages and coming back is the only sign of another conversation.
-      if (chat === null && !switched) {
+      else if (chat === null && !switched) {
         this.gate.newChat();
         this.newConversation();
       }
     }
     if (this.detached()) return;
+    // Before the reply is looked at: a finished reply is held while Skip is still to be pressed (see `skipPending`).
+    this.watchCard();
     // Off the chat pages of the site nothing is read: only the state is told.
     if (onRoute) {
+      this.judgePending();
       this.scanUserMessages();
+      this.dropEmptyRestore();
       this.trackReply();
     }
     for (const w of [...this.waiters]) w.check();
     const s = this.state();
     const problems = [...this.problems(), ...this.notes()].join(',');
     if (s !== this.lastState || problems !== this.lastProblems) {
+      if (s !== this.lastState) this.trace.add(`state ${this.lastState ?? 'none'}->${s}`);
       this.lastState = s;
       this.lastProblems = problems;
       this.hooks.onState?.(s);
@@ -1470,13 +2561,29 @@ export class ChatAdapter {
 
   private chatSwitched(previous: string | null, next: string | null): void {
     this.lastChatId = next;
-    // A chat without an id that gets one is the same conversation, unless what was sent in it
-    // is gone from the page (the user opened another chat before the id came).
-    const same = previous === null && next !== null && this.stillShown();
-    const carried = same && this.newChatMsg !== null;
+    this.trace.add(`address id=${shortId(previous)}->${shortId(next)} path=${this.pathWord()}`);
+    // The address changed again while an id was being judged: that judgement ends, and this change is judged on its own.
+    if (this.judging !== null) {
+      this.trace.add(`chat_judged ended why=address_changed ms=${Date.now() - this.judging.since}`);
+      this.endJudging();
+    }
+    // A chat without an id that gets one is the same conversation. When what was sent in it is
+    // gone from the page (the page may draw its row again, or the user opened another chat before
+    // the id came), it is not judged at once: it is kept, and the page is looked at again for a
+    // while (`judgePending`).
+    const arrived = previous === null && next !== null;
+    const shown = arrived ? this.shownNow() : null;
+    const same = shown !== null;
+    const defer = shown === 'followed_gone';
+    // Why, as one fixed word per branch: the chat is kept only when an id arrived for what was followed.
+    const why = shown === null ? (next === null ? 'left_chat' : 'other_chat') : shown === 'nothing_sent' ? 'id_arrived_nothing_sent' : shown === 'send_pending' ? 'id_arrived_send_pending' : shown === 'followed_gone' ? 'id_arrived_judgement_pending' : shown === 'followed_redrawn' ? 'id_arrived_followed_redrawn' : 'id_arrived_followed_shown';
+    this.trace.add(`chat_switched kept=${same} why=${why}`);
+    const carried = same && (this.newChatMsg !== null || shown === 'send_pending');
+    const targets = defer ? this.trackedTargets() : [];
     const record = this.gate.chatChanged(previous, next, carried);
     this.newChatMsg = null;
     if (record) this.hooks.onInstructionsDelivered?.(record);
+    if (defer && next !== null) this.startJudging(next, record, targets);
     if (!same) {
       // A different conversation: whatever we were waiting for belongs to the old one.
       this.resetConversation();
@@ -1490,22 +2597,210 @@ export class ChatAdapter {
     this.hooks.onChatChanged?.(previous, next, carried);
   }
 
-  /** Whether the messages this page followed in the conversation without an id are still shown. */
-  private stillShown(): boolean {
-    const tracked: Array<MsgRef & { compact?: string }> = [];
-    if (this.newChatMsg) tracked.push(this.newChatMsg);
-    if (this.expect?.ask) tracked.push(this.expect.ask);
-    if (tracked.length === 0) return true; // nothing was sent: nothing to carry over or to lose
-    return tracked.some((m) => this.findAgain(m, this.spec.userMessage, m.compact) !== null);
+  /**
+   * Whether the messages this page followed in the conversation without an id
+   * are still shown. A message the page drew again with another id (a site
+   * that makes a new chat's rows again when its address gets the id) counts
+   * as shown when it is the last user message and reads the same: it is then
+   * followed by that element and id from now on.
+   *
+   * What is looked for is the text that was sent for the message (its key, and
+   * the text itself for the tolerant match), never a re-read of the old
+   * element: the page has replaced it, and it may be folded, emptied or read
+   * differently now. Only when no sent text is known is the key of the old
+   * element's reading used.
+   *
+   * The answer is the reason too: `nothing_sent` (nothing was followed, so
+   * nothing is lost), `send_pending` (nothing was followed yet, but a send was
+   * pressed and its row is not drawn), `followed_shown` (a message followed is on the page),
+   * `followed_redrawn` (found only as the last message, drawn again with
+   * another id) or `followed_gone` (the only one that is not shown).
+   */
+  private shownNow(): 'nothing_sent' | 'send_pending' | 'followed_shown' | 'followed_redrawn' | 'followed_gone' {
+    const tracked: Array<{ ref: MsgRef; sent: Sent; set: (m: MsgRef) => void }> = [];
+    const nc = this.newChatMsg;
+    if (nc) {
+      const sent: Sent = nc.sent !== null ? { key: this.textKey(nc.sent), text: nc.sent } : { key: nc.compact, text: null };
+      tracked.push({ ref: nc, sent, set: (m) => (this.newChatMsg = { ...m, compact: nc.compact, sent: nc.sent }) });
+    }
+    const ex = this.expect;
+    if (ex?.ask) {
+      const ask = ex.ask;
+      const sent: Sent = ex.sent !== null ? { key: this.textKey(ex.sent), text: ex.sent } : { key: this.textKey(this.userTextOf(ask.el)), text: null };
+      tracked.push({ ref: ask, sent, set: (m) => (ex.ask = m) });
+    }
+    // Nothing was seen sent yet. A message pressed or typed that the page has not drawn is on its way: the
+    // chat is the one it goes to, and it is kept (the row is claimed when it comes).
+    if (tracked.length === 0) return this.onItsWay(Date.now()) ? 'send_pending' : 'nothing_sent';
+    let shown = false;
+    let redrawn = false;
+    for (const t of tracked) {
+      if (this.findAgain(t.ref, this.spec.userMessage, t.sent.key, t.sent.text) !== null) {
+        shown = true;
+        continue;
+      }
+      const last = this.all(this.spec.userMessage).at(-1);
+      if (t.ref.id !== null && !t.ref.el.isConnected && t.sent.key !== '' && last !== undefined && this.sameAsSent(last, t.sent)) {
+        t.set(this.ref(last));
+        redrawn = true;
+      }
+    }
+    return shown ? 'followed_shown' : redrawn ? 'followed_redrawn' : 'followed_gone';
   }
 
-  /** The element of `m` on the page now: itself, its id, or (without ids) a message with the same text. */
-  private findAgain(m: MsgRef, sel: string, text?: string): Element | null {
+  /**
+   * What this page followed in a chat without an id: the message that carried
+   * the block, the message that asked for the reply awaited, and the last one
+   * seen sent. Each as the text that was sent for it (read when it was sent,
+   * so a page that empties a row it removes does not take them away).
+   */
+  private trackedTargets(): Sent[] {
+    const out: Sent[] = [];
+    const add = (key: string, text: string | null): void => {
+      if (key === '') return;
+      const known = out.find((o) => o.key === key);
+      if (known === undefined) out.push({ key, text });
+      else known.text ??= text;
+    };
+    const nc = this.newChatMsg;
+    if (nc) add(nc.sent !== null ? this.textKey(nc.sent) : nc.compact, nc.sent);
+    const ex = this.expect;
+    if (ex?.ask) {
+      if (ex.sent !== null) add(this.textKey(ex.sent), ex.sent);
+      else add(this.textKey(this.userTextOf(ex.ask.el)), null);
+    }
+    if (this.lastSent) add(this.lastSent.key, this.lastSent.text);
+    return out;
+  }
+
+  /** Whether the user message `el` on the page reads as `key` (a `textKey`): all of it, or (cut) its start. Empty text shows nothing. */
+  private showsKey(el: Element, key: string): boolean {
+    const shown = this.textKey(this.userTextOf(el));
+    if (shown === '' || key === '') return false;
+    return shown === key || (this.isCut(el) && this.isStartOf(shown, key));
+  }
+
+  /** The tolerant rule (`looksLikeSent`) for the user message `el` against the text `sent`. */
+  private looksLike(el: Element, sent: string): boolean {
+    return looksLikeSent(this.userTextOf(el), sent, { cut: this.isCut(el) });
+  }
+
+  /**
+   * How the user message `el` shows what was sent: by the normal rule
+   * (`exact`), by the tolerant one (`alike`, only when the text sent is known),
+   * or not at all.
+   */
+  private showsSent(el: Element, sent: Sent): 'exact' | 'alike' | null {
+    if (this.showsKey(el, sent.key)) return 'exact';
+    return sent.text !== null && this.looksLike(el, sent.text) ? 'alike' : null;
+  }
+
+  /** `showsSent` for a place that needs only a yes: a tolerant yes is noted (`looseMatch`). */
+  private sameAsSent(el: Element, sent: Sent): boolean {
+    const how = this.showsSent(el, sent);
+    if (how === 'alike') this.looseMatch = true;
+    return how !== null;
+  }
+
+  private startJudging(id: string, record: DeliveryRecord | null, targets: Sent[]): void {
+    this.endJudging();
+    // The page is also looked at on every change; this is for a page that then goes quiet.
+    const timer = setInterval(() => this.evaluate(), JUDGE_EVERY_MS);
+    this.judging = { since: Date.now(), targets, id, record, timer };
+  }
+
+  private endJudging(): void {
+    if (this.judging !== null) clearInterval(this.judging.timer);
+    this.judging = null;
+  }
+
+  /**
+   * Looks again at an id that arrived while the message sent in the chat was
+   * not found. A user message on the page that reads as what was sent (the last
+   * one first; by the normal rule, else by the tolerant one) is that message,
+   * drawn again: it is followed from now on and the chat is the same
+   * conversation. When `ID_JUDGEMENT_MS` have passed and the
+   * page shows messages with text and none is it, this is another conversation:
+   * what the old judgement did at once is done now. A page showing no message
+   * text proves nothing (an id right after Galamay's own send), and the
+   * conversation is kept.
+   */
+  private judgePending(): void {
+    const j = this.judging;
+    if (j === null) return;
+    const ms = Date.now() - j.since;
+    const users = this.all(this.spec.userMessage);
+    // By the normal rule first; only when no message shows what was sent, by the tolerant one.
+    let found = users.findLast((u) => j.targets.some((t) => this.showsKey(u, t.key)));
+    let why = 'text_matched';
+    if (found === undefined) {
+      found = users.findLast((u) => j.targets.some((t) => t.text !== null && this.looksLike(u, t.text)));
+      if (found !== undefined) {
+        why = 'text_alike';
+        this.looseMatch = true;
+      }
+    }
+    if (found !== undefined) {
+      this.adoptAsk(found);
+      this.endJudging();
+      this.trace.add(`chat_judged same why=${why} ms=${ms}`);
+      return;
+    }
+    if (ms < ID_JUDGEMENT_MS) return;
+    if (users.some((u) => this.userTextOf(u) !== '')) {
+      this.judgedOther(null);
+      return;
+    }
+    this.endJudging();
+    this.trace.add(`chat_judged same why=nothing_to_compare ms=${ms}`);
+  }
+
+  /**
+   * The judgement of an id ended with another conversation (`why` null: the
+   * time ran out), or ended because the page left the chat pages (`why` words
+   * it): the conversation is let go as the old judgement did at once, with the
+   * reply awaited dropped. Only a judgement that found another conversation
+   * takes back the delivery record moved to the new id.
+   */
+  private judgedOther(why: string | null): void {
+    const j = this.judging;
+    if (j === null) return;
+    this.endJudging();
+    const ms = Date.now() - j.since;
+    this.trace.add(why === null ? `chat_judged other ms=${ms}` : `chat_judged ended why=${why} ms=${ms}`);
+    if (why === null && j.record !== null) {
+      this.gate.forget(j.id);
+      this.hooks.onInstructionsUndone?.(j.id);
+    }
+    this.newConversation();
+  }
+
+  /** The user message drawn again: followed from now on, in place of the element it replaces. */
+  private adoptAsk(el: Element): void {
+    const ref = this.ref(el);
+    if (this.expect?.ask) this.expect.ask = ref;
+    // The record of the message just sent (the newest) follows it too.
+    const last = this.asks.at(-1);
+    if (last !== undefined && !last.ask.el.isConnected) last.ask = ref;
+    this.markSeen(el);
+  }
+
+  /**
+   * The element of `m` on the page now: itself, its id, or (without ids) a
+   * message with the same text (`text`, a key). Where the text sent is known
+   * (`sent`) and no message has that key, a message that looks like it by the
+   * tolerant rule counts (`looksLikeSent`); that is noted as `looseMatch`.
+   */
+  private findAgain(m: MsgRef, sel: string, text?: string, sent: string | null = null): Element | null {
     if (m.el.isConnected && this.matches(m.el, sel)) return m.el;
     const all = this.all(sel);
     if (m.id !== null) return all.find((e) => this.msgId(e) === m.id) ?? null;
-    if (text !== undefined && text !== '') return all.find((e) => this.textKey(this.userTextOf(e)) === text) ?? null;
-    return null;
+    if (text === undefined || text === '') return null;
+    const exact = all.find((e) => this.textKey(this.userTextOf(e)) === text);
+    if (exact !== undefined || sent === null) return exact ?? null;
+    const alike = all.findLast((e) => this.looksLike(e, sent));
+    if (alike !== undefined) this.looseMatch = true;
+    return alike ?? null;
   }
 
   private matches(el: Element, sel: string): boolean {
@@ -1530,17 +2825,39 @@ export class ChatAdapter {
     return { el, id: this.msgId(el) };
   }
 
+  /**
+   * The reply awaited is let go (the caller clears `expect` right after):
+   * noted as a reply not reported, `dropWhy`, and the expectation cleared,
+   * `why`. Nothing is noted when no reply was awaited.
+   */
+  private noteCleared(why: string, dropWhy: string): void {
+    const e = this.expect;
+    if (e === null) return;
+    this.trace.add(`reply_dropped turn=${e.turn} why=${dropWhy}`);
+    this.trace.add(`expect cleared why=${why}`);
+  }
+
   /** Forgets the reply being followed: it belongs to a conversation the page no longer shows. */
   private resetConversation(): void {
+    this.refreshVariant(true);
     this.sessionToken = newSession();
+    this.trace.add(`reset_conversation users=${this.all(this.spec.userMessage).length} replies=${this.all(this.spec.assistantMessage).length} session=${shortId(this.sessionToken)}`);
+    this.noteCleared('reset', 'chat_changed');
     this.expect = null;
     this.current = null;
+    // A real change of conversation: nothing sent here is looked for any more, and no judgement is open.
+    this.endJudging();
+    this.lastSent = null;
+    this.recheckSeen = null;
     this.stalled = false;
     this.newChatMsg = null;
     this.intents = [];
     this.late = [];
     this.clearStall();
     this.clearSettle();
+    // What was seen belongs to the conversation left: row keys and words come again in the next one.
+    this.seenKeys.clear();
+    this.seenTexts.clear();
     this.markAllSeen();
   }
 
@@ -1553,7 +2870,7 @@ export class ChatAdapter {
 
   private assistantsBefore(el: Element): number {
     let n = 0;
-    for (const a of this.all(this.spec.assistantMessage)) {
+    for (const a of this.assistants()) {
       if (a.compareDocumentPosition(el) & 4 /* el follows a */) n++;
     }
     return n;
@@ -1562,11 +2879,28 @@ export class ChatAdapter {
   private isSeen(el: Element): boolean {
     if (this.seenUsers.has(el)) return true;
     const id = this.msgId(el);
-    return id !== null && this.seenIds.has(id);
+    if (id !== null && this.seenIds.has(id)) return true;
+    const key = this.rowKey(el);
+    return key !== null && this.seenKeys.has(key);
+  }
+
+  /** The site's list key of a row (`rowKey`), when the spec names the attribute: opaque, only compared. */
+  private rowKey(el: Element): string | null {
+    const name = this.spec.rowKey;
+    if (!name) return null;
+    const v = el.getAttribute(name);
+    return v === null || v === '' || v.length > 256 ? null : v;
   }
 
   private markSeen(el: Element): void {
+    if (!this.seenUsers.has(el)) {
+      // First time this element is seen: what it says is remembered, so the same row drawn again is history.
+      const text = this.textKey(this.userTextOf(el));
+      if (text !== '') this.remember(this.seenTexts, text);
+    }
     this.seenUsers.add(el);
+    const key = this.rowKey(el);
+    if (key !== null) this.remember(this.seenKeys, key);
     const id = this.msgId(el);
     if (id === null || this.seenIds.has(id)) return;
     this.seenIds.add(id);
@@ -1576,18 +2910,28 @@ export class ChatAdapter {
     }
   }
 
+  /** Adds to a set of what was seen; the oldest goes when it is full. */
+  private remember(set: Set<string>, value: string): void {
+    if (set.has(value)) return;
+    set.add(value);
+    if (set.size > SEEN_IDS_MAX) {
+      const oldest = set.values().next();
+      if (!oldest.done) set.delete(oldest.value);
+    }
+  }
+
   /** Everything shown now is history. */
   private markAllSeen(): void {
-    const users = this.all(this.spec.userMessage);
-    for (const u of users) this.markSeen(u);
-    this.lastUserCount = users.length;
+    for (const u of this.all(this.spec.userMessage)) this.markSeen(u);
   }
 
   /**
-   * User messages that are new: below the last message already seen.
-   * History the page loads above, or draws again, is never new. Only when no
-   * seen message is left on the page (the page drew the whole list again and
-   * the spec names no message id) are the ones past the earlier count new.
+   * User messages that are new: a row below the last row already seen whose
+   * element, key and text were not seen before. History the page loads above,
+   * or draws again (a virtual list takes older rows out of the page and puts
+   * them back as new elements), is never new. Neither the number of rows on
+   * the page nor the place of a row decides anything: with no seen row left
+   * on the page, every row is looked at the same way, one by one.
    */
   private scanUserMessages(): void {
     const users = this.all(this.spec.userMessage);
@@ -1599,22 +2943,50 @@ export class ChatAdapter {
         break;
       }
     }
-    const from = anchor >= 0 ? anchor + 1 : Math.min(this.lastUserCount, users.length);
     // A new message the page has not filled in yet is looked at again once it has text.
-    const fresh = users.slice(from).filter((u) => !this.isSeen(u) && this.userTextOf(u) !== '');
-    const unfilled = new Set(users.slice(from).filter((u) => !this.isSeen(u) && !fresh.includes(u)));
+    const fresh: Element[] = [];
+    const unfilled = new Set<Element>();
+    for (const u of users.slice(anchor + 1)) {
+      if (this.isSeen(u)) continue;
+      const text = this.userTextOf(u);
+      if (text === '') unfilled.add(u);
+      else {
+        const again = this.drawnAgain(u, text, users);
+        if (again === null) fresh.push(u);
+        else this.trace.add(`user_again why=${again}`);
+      }
+    }
     for (const u of users) if (!unfilled.has(u)) this.markSeen(u);
-    this.lastUserCount = users.length - unfilled.size;
     // One not filled in yet stays looked at for a while even once a later message is seen.
     if (unfilled.size > 0 && this.onItsWay(Date.now())) for (const u of unfilled) this.watchLate(u, '');
+    if (this.unmatched !== null) for (const u of unfilled) this.unmatched.add(u);
     for (const u of fresh) this.userMessage(u);
     this.recheckLate();
+  }
+
+  /**
+   * Whether an unseen element is a row the page took out and drew again:
+   * `key` when its list key was seen, `text` when it reads as a message
+   * already seen (and is not the last row while a send is on its way, which
+   * is where the page puts a message sent again with the same words). Null:
+   * a new message.
+   */
+  private drawnAgain(el: Element, text: string, users: readonly Element[]): 'key' | 'text' | null {
+    const key = this.rowKey(el);
+    if (key !== null) return this.seenKeys.has(key) ? 'key' : null;
+    if (!this.seenTexts.has(this.textKey(text))) return null;
+    return this.onItsWay(Date.now()) && users.at(-1) === el ? null : 'text';
   }
 
   /** A message that is new on the page: Galamay's own text, the user's, or neither (history). */
   private userMessage(el: Element): void {
     const text = this.userTextOf(el);
+    // own: Galamay's own text; pending: a send is on its way and the claim below decides; false: nothing is on its way.
+    const own = this.ownDrawn(text, this.isCut(el)) !== null ? 'true' : this.onItsWay(Date.now()) ? 'pending' : 'false';
+    const known = this.late.some((l) => l.el === el) ? 'known' : 'new';
+    this.trace.add(`user_seen n=${this.all(this.spec.userMessage).length} el=${known} id=${shortId(this.msgId(el))} own=${own} turn=${this.turnFor(el)}`);
     if (this.claim(el, text)) return;
+    this.unmatched?.add(el);
     // Neither, as it reads now. While a send is on its way, the page may still be filling it in.
     if (this.onItsWay(Date.now())) this.watchLate(el, text);
   }
@@ -1622,35 +2994,85 @@ export class ChatAdapter {
   /**
    * Takes a message on the page as Galamay's own text or as the message the
    * user sent. Returns false when it is neither (history rendered by the page).
+   *
+   * By the normal rule first; only when that fails, by a tolerant one (see
+   * `ownAlike`, `sentBy`). The trace says which: `match=exact` or
+   * `match=alike`, and a tolerant match sets `looseMatch` (the site draws the
+   * user's text another way than the spec reads it).
    */
-  private claim(el: Element, text: string): boolean {
-    const own = this.ownText(text, true);
-    if (own !== null) {
+  private claim(el: Element, text: string, late = false): boolean {
+    const cut = this.isCut(el);
+    const drawn = this.ownDrawn(text, cut);
+    if (drawn !== null) {
+      const { own, match } = drawn;
       this.unwatchLate(el);
+      this.seenSent(el);
       // Galamay's own text went out (by the send button, the user's Enter, or later by hand):
       // that send, never a user message.
       own.sent = true;
       this.ownTexts.splice(this.ownTexts.indexOf(own), 1);
       this.fold?.note(el, own.text);
       const turn = this.nextTurn(el);
-      this.startExpecting(turn, el);
+      this.trace.add(`user_claimed how=${late ? 'late' : 'send'} turn=${turn} match=${match}`);
+      this.noteMatch(match);
+      this.noteSent(own.text, turn);
+      this.startExpecting(turn, el, 'send', own.text);
       this.hooks.onExpect?.(turn);
       return true;
     }
     this.pruneIntents(Date.now());
-    const intent = this.intents.find((i) => this.sentBy(i, text));
+    let match: 'exact' | 'alike' = 'exact';
+    let intent = this.intents.find((i) => this.sentBy(i, text, cut) === 'exact');
+    if (intent === undefined) {
+      intent = this.intents.find((i) => this.sentBy(i, text, cut) === 'alike');
+      match = 'alike';
+    }
     if (intent === undefined) return false;
     this.unwatchLate(el);
+    this.seenSent(el);
     this.intents = this.intents.filter((i) => i !== intent);
     if (intent.block !== null) {
-      this.delivered(intent.block, this.ref(el), text);
+      this.delivered(intent.block, this.ref(el), text, intent.sent);
       this.fold?.note(el, intent.sent);
     }
     const turn = this.nextTurn(el);
-    this.startExpecting(turn, el);
+    this.trace.add(`user_claimed how=${late ? 'late' : intent.via} turn=${turn} match=${match}`);
+    this.noteMatch(match);
+    this.noteSent(intent.sent, turn);
+    this.startExpecting(turn, el, intent.via, intent.sent);
     // What the user typed, as typed: the page may draw it otherwise (and the block with it).
+    this.trace.add(`user_reported turn=${turn}`);
     this.hooks.onUserMessage?.(intent.text, turn);
     return true;
+  }
+
+  /** A send was confirmed by the tolerant rule: the site has drifted from what the spec reads. */
+  private noteMatch(match: 'exact' | 'alike'): void {
+    if (match === 'alike') this.looseMatch = true;
+  }
+
+  /**
+   * A message was taken as a send (ours or the user's): remembered as the last
+   * one, for the recheck, by the text that was sent for it (not by how the page
+   * shows it). A judgement still open looks for this message from now on: it is
+   * the one on the page.
+   */
+  private noteSent(sent: string, turn: number): void {
+    const key = this.textKey(sent);
+    this.lastSent = { key, text: sent, turn, at: Date.now(), reported: false };
+    this.recheckSeen = null;
+    if (this.judging !== null) this.judging.targets = [{ key, text: sent }];
+  }
+
+  /** The reply for `turn` was dealt with (reported, or found to be history or reported before): the recheck has nothing to look for. */
+  private sentDone(turn: number): void {
+    if (this.lastSent?.turn === turn) this.lastSent.reported = true;
+  }
+
+  /** A message on the page was taken as a send: it is no longer unmatched, and the site's messages are known to be read right. */
+  private seenSent(el: Element): void {
+    this.unmatched?.delete(el);
+    this.unconfirmedSend = false;
   }
 
   /** Whether a text of Galamay's or a send of the user is waiting to be seen on the page. */
@@ -1667,12 +3089,14 @@ export class ChatAdapter {
    */
   private watchLate(el: Element, text: string): void {
     const key = this.textKey(text);
+    const cut = this.isCut(el);
     const known = this.late.find((l) => l.el === el);
     if (known !== undefined) {
       known.key = key;
+      known.cut = cut;
       return;
     }
-    this.late.push({ el, at: Date.now(), key });
+    this.late.push({ el, at: Date.now(), key, cut });
     if (this.late.length > LATE_MAX) this.late.shift();
   }
 
@@ -1687,18 +3111,32 @@ export class ChatAdapter {
     for (const l of [...this.late]) {
       const text = this.userTextOf(l.el);
       const key = this.textKey(text);
-      if (text === '' || key === l.key) continue;
+      // The site's "show more" control may come a moment after the text: that changes how the text is read.
+      const cut = this.isCut(l.el);
+      if (text === '' || (key === l.key && cut === l.cut)) continue;
       l.key = key;
-      if (this.claim(l.el, text)) this.markSeen(l.el);
+      l.cut = cut;
+      if (this.claim(l.el, text, true)) this.markSeen(l.el);
     }
   }
 
-  /** Whether a message on the page is the one `intent` sent. White space may differ; nothing else may. */
-  private sentBy(intent: Intent, shown: string): boolean {
+  /**
+   * Whether a message on the page is the one `intent` sent: `exact` when it
+   * reads the same by the normal rule (white space may differ; nothing else
+   * may), `alike` when only a tolerant rule takes it, else null. `cut`: the
+   * page shows only the start of the message (see `isCut`), which then counts
+   * (exact) when it is the start of what was sent, at least
+   * `OWN_TEXT_CUT_MIN_CHARS` long. The tolerant rules: the block in front,
+   * drawn by the page its own way (the start marker, and what the user typed at
+   * the end), and `looksLikeSent` (src/shared/own-text.ts).
+   */
+  private sentBy(intent: Intent, shown: string, cut = false): 'exact' | 'alike' | null {
     const c = this.textKey(shown);
-    if (c === this.textKey(intent.sent)) return true;
-    // The block in front, drawn by the page its own way: the start marker, and what the user typed at the end.
-    return intent.block !== null && c.startsWith(this.textKey(INSTRUCTIONS_START)) && c.endsWith(this.textKey(intent.text));
+    const whole = this.textKey(intent.sent);
+    if (c === whole) return 'exact';
+    if (cut && this.isStartOf(c, whole)) return 'exact';
+    if (intent.block !== null && c.startsWith(this.textKey(INSTRUCTIONS_START)) && c.endsWith(this.textKey(intent.text))) return 'alike';
+    return looksLikeSent(shown, intent.sent, { cut }) ? 'alike' : null;
   }
 
   /**
@@ -1707,15 +3145,24 @@ export class ChatAdapter {
    * loaded later changes nothing.
    */
   private nextTurn(el: Element): number {
-    const key = chatKey(this.conv());
-    const floor = Math.max(this.floors.get(key) ?? 0, this.reported.get(key) ?? 0, this.expect?.turn ?? 0);
-    const turn = Math.max(floor, this.assistantsBefore(el)) + 1;
-    this.floors.set(key, turn);
+    const turn = this.turnFor(el);
+    this.floors.set(chatKey(this.conv()), turn);
     return turn;
   }
 
-  private startExpecting(turn: number, ask: Element): void {
-    this.expect = { turn, live: true, ask: this.ref(ask), again: false };
+  /** The turn `nextTurn` would give `el`, without using it. */
+  private turnFor(el: Element): number {
+    const key = chatKey(this.conv());
+    const floor = Math.max(this.floors.get(key) ?? 0, this.reported.get(key) ?? 0, this.expect?.turn ?? 0);
+    return Math.max(floor, this.assistantsBefore(el)) + 1;
+  }
+
+  /** `by`: Galamay's own send, the app's `say`, the user's Enter or click on send (for the trace). `sent`: the text sent for `ask`. */
+  private startExpecting(turn: number, ask: Element, by: 'send' | 'say' | 'enter', sent: string): void {
+    // A reply still awaited is let go for this one.
+    this.noteCleared('superseded', 'superseded');
+    this.trace.add(`expect set turn=${turn} by=${by}`);
+    this.expect = { turn, live: true, ask: this.ref(ask), again: false, sent };
     this.asks.push({ key: chatKey(this.conv()), turn, ask: this.ref(ask), compact: this.textKey(this.userTextOf(ask)) });
     if (this.asks.length > 200) this.asks.shift();
     this.current = null;
@@ -1729,7 +3176,7 @@ export class ChatAdapter {
   /** A reply still being written: the one followed now, or the last one while the site writes. */
   private replyBusy(el: Element): boolean {
     if (this.current?.reply?.el === el) return true;
-    return this.generating() && this.all(this.spec.assistantMessage).at(-1) === el;
+    return this.generating() && this.assistants().at(-1) === el;
   }
 
   private readReply(el: Element): string {
@@ -1738,17 +3185,98 @@ export class ChatAdapter {
 
   /** The reply's finished marker: on or inside the reply, or inside the turn wrapper the spec names. */
   private doneMarker(el: Element): boolean {
+    return this.doneMarkerAt(el) !== null;
+  }
+
+  /**
+   * Where the finished marker of the reply `el` was found: `reply` (on or
+   * inside the element followed) or `turn` (inside the turn wrapper the spec
+   * names, outside the element). Never anywhere else on the page: a marker of
+   * an earlier reply does not count for this one. An element the page has
+   * taken out of the page shows no marker.
+   */
+  private doneMarkerAt(el: Element): 'reply' | 'turn' | null {
     const sel = this.spec.replyDone;
-    if (!sel) return false;
-    let scope: Element = el;
-    if (this.spec.replyDoneScope) {
-      try {
-        scope = el.closest(this.spec.replyDoneScope) ?? el;
-      } catch {
-        scope = el;
-      }
+    if (!sel || !el.isConnected) return null;
+    if (this.within(el, sel) !== null) return 'reply';
+    if (!this.spec.replyDoneScope) return null;
+    let scope: Element | null;
+    try {
+      scope = el.closest(this.spec.replyDoneScope);
+    } catch {
+      scope = null;
     }
-    return this.within(scope, sel) !== null;
+    return scope !== null && this.within(scope, sel) !== null ? 'turn' : null;
+  }
+
+  /**
+   * A code box of the reply with no code in it (white space only), or none
+   * of the code elements the spec names: the site draws the box first and
+   * fills it a moment later.
+   */
+  private emptyCodeBox(el: Element): boolean {
+    const rule = this.spec.codeBlock;
+    let boxes: Element[];
+    try {
+      boxes = [...(rule ? el.querySelectorAll(rule.block) : []), ...el.querySelectorAll('pre')];
+    } catch {
+      return false;
+    }
+    return boxes.some((box) => (readCodeBox(box, rule)?.code ?? '').trim() === '');
+  }
+
+  /**
+   * Whether the finished reply `el` may be reported now. Not while it holds a
+   * code box with no code in it, and not while its text changed (after the
+   * page looked finished) within the last `REPLY_SETTLE_MS`; for at most `EMPTY_BLOCK_WAIT_MS` since the first
+   * hold. While held, the quiet timer is armed to read the page again (the
+   * observer reads it on every change too).
+   */
+  private reportable(el: Element): boolean {
+    // The site asks which of two versions is better and Galamay is about to answer: the version read may be the one dropped.
+    // The timer of the card looks at the page again when the wait is over.
+    if (this.skipPending()) {
+      if (!this.cardHoldNoted) {
+        this.cardHoldNoted = true;
+        this.trace.add('reply_held why=site_card');
+      }
+      return false;
+    }
+    const cur = this.current;
+    if (cur === null) return true;
+    const now = Date.now();
+    // A reply with no text at all is not finished either: some sites show their end marker first and draw the words after it.
+    const words = this.readReply(el).trim();
+    const blank = words === '';
+    // The same words as the last reply reported here: perhaps an earlier reply shown for a moment in the place of the new one.
+    const last = this.lastReply.get(chatKey(this.conv()));
+    const same = !blank && last !== undefined && last.turn !== cur.turn && last.text.trim() === words && now - (cur.heldAt ?? now) < SAME_REPLY_WAIT_MS;
+    const empty = blank || this.emptyCodeBox(el);
+    // Only a change of the text after the page looked finished holds the report: what was written before is done.
+    // A site with `settleAfterDone` already waits its own `settleMs` of quiet after every change of the text.
+    const quiet = cur.lateChangeAt === null || this.spec.settleAfterDone === true ? REPLY_SETTLE_MS : now - cur.lateChangeAt;
+    if (!empty && !same && quiet >= REPLY_SETTLE_MS) return true;
+    if (cur.heldAt === null) {
+      cur.heldAt = now;
+      this.trace.add(`reply_held why=${empty ? 'empty_block' : same ? 'same_as_last' : 'changing'}`);
+    }
+    // A hidden tab is not drawn by some sites, so the wait does not run out while nobody can see the page.
+    if (empty && this.isHidden()) cur.heldAt = now;
+    const left = EMPTY_BLOCK_WAIT_MS - (now - cur.heldAt);
+    if (left <= 0) return true;
+    const wait = empty
+      ? Math.min(EMPTY_BLOCK_LOOK_MS, left)
+      : same
+        ? Math.min(Math.max(50, SAME_REPLY_WAIT_MS - (now - cur.heldAt)), left)
+        : Math.min(REPLY_SETTLE_MS - quiet, left);
+    if (this.settleTimer === null) {
+      this.settleTimer = setTimeout(() => {
+        this.settleTimer = null;
+        this.settleDue = true;
+        this.evaluate();
+      }, wait);
+    }
+    return false;
   }
 
   /**
@@ -1769,11 +3297,22 @@ export class ChatAdapter {
     if (this.intents.length > 0) return;
     const key = chatKey(this.conv());
     const users = this.all(this.spec.userMessage);
-    const gone = this.asks.filter((a) => a.key === key && this.findAgain(a.ask, this.spec.userMessage, a.compact) === null);
+    // A message the page no longer shows counts as edited away only when no later message of this chat is still shown:
+    // a list that takes older rows out of the page (a virtual list) drops the oldest first.
+    const mine = this.asks.filter((a) => a.key === key);
+    const gone = mine.filter((a) => this.findAgain(a.ask, this.spec.userMessage, a.compact) === null && !mine.some((b) => b.turn > a.turn && this.findAgain(b.ask, this.spec.userMessage, b.compact) !== null));
     const turn = gone.length > 0 ? Math.min(...gone.map((a) => a.turn)) : this.reported.get(key);
     const last = users.at(-1);
-    if (turn === undefined || last === undefined) return; // no reply of this conversation went to Galamay
-    this.expect = { turn, live: true, ask: this.ref(last), again: true };
+    if (turn === undefined || last === undefined) {
+      // No reply of this conversation went to Galamay: this one is nobody's. Noted once while it is written.
+      if (!this.noExpectNoted) {
+        this.noExpectNoted = true;
+        this.trace.add('reply_dropped turn=0 why=no_expect');
+      }
+      return;
+    }
+    this.trace.add(`expect set turn=${turn} by=user`);
+    this.expect = { turn, live: true, ask: this.ref(last), again: true, sent: null };
     this.current = null;
     this.stoppedByUs = false;
     this.stalled = false;
@@ -1787,66 +3326,159 @@ export class ChatAdapter {
     const turn = this.expect.turn;
     const key = chatKey(this.conv());
     if (!this.expect.again && (this.reported.get(key) ?? 0) >= turn) {
+      this.noteCleared('already_reported', 'already_reported');
       this.expect = null;
       this.current = null;
+      this.sentDone(turn);
       this.clearStall();
       return;
     }
     const generating = this.generating();
     // A reply written again counts only once it is seen in progress (without its finished
     // marker): a page that only shows its stop button for a moment writes nothing new.
-    if (!this.current) this.current = { turn, text: '', sawGenerating: false, watched: this.expect.live && !this.expect.again, reply: null };
+    if (!this.current) {
+      this.current = { turn, text: '', sawGenerating: false, watched: this.expect.live && !this.expect.again, reply: null, traced: false, idSeen: null, markerNoted: false, heldAt: null, finishedSeen: false, lateChangeAt: null };
+    }
     const el = this.replyElement(this.current);
     if (generating) {
       this.current.sawGenerating = true;
       if (!this.expect.again) this.current.watched = true;
     }
     if (!el) return; // the reply has not started yet
+    // While the chat's id is still being judged, a reply not seen written is not the awaited one:
+    // it may be the last reply of another chat that was opened. A reply seen in progress is ours.
+    if (this.judging !== null && !this.current.sawGenerating) return;
     const text = this.readReply(el);
     if (text !== this.current.text) {
       this.current.text = text;
+      if (this.current.finishedSeen) this.current.lateChangeAt = Date.now();
       this.clearSettle();
       this.unstall();
       this.hooks.onStream?.(turn, text);
     }
     const marker = this.doneMarker(el);
-    if (!generating && !this.current.watched && (marker || (!this.spec.replyDone && text.length > 0))) {
+    const history = !generating && !this.current.watched && (marker || (!this.spec.replyDone && text.length > 0));
+    if (!this.current.traced) this.noteReplySeen(this.current, el, turn, history);
+    if (history) {
       // First seen already finished: it was on the page before (for example
       // rendered again after a reload), not a reply we watched arrive.
       if ((this.reported.get(key) ?? 0) < turn) this.reported.set(key, turn);
+      this.noteCleared('history', 'history');
       this.expect = null;
       this.current = null;
+      this.sentDone(turn);
       this.stalled = false;
       this.clearStall();
       this.clearSettle();
       return;
     }
     if (!marker) this.current.watched = true;
+    if (marker && !this.current.markerNoted) {
+      this.current.markerNoted = true;
+      this.trace.add(`done_marker turn=${turn} chars=${text.length} in=${this.doneMarkerAt(el) ?? 'none'}`);
+    }
     if (generating) {
       // Quiet time counts only once the page stopped writing.
+      this.current.finishedSeen = false;
+      this.current.lateChangeAt = null;
+      // A hold of an earlier look (the same words as the last reply, or a box with no code) is over: the page writes again.
+      this.current.heldAt = null;
       this.clearSettle();
       return;
     }
+    this.current.finishedSeen = true;
 
     const afterMarker = this.spec.settleAfterDone === true && this.spec.replyDone !== undefined;
     if (marker && !afterMarker) {
-      this.finish(el, turn, text);
+      if (this.reportable(el)) this.finish(el, turn, text);
       return;
     }
     // With `settleAfterDone` the marker must be there, and then the text must stay quiet.
     const mayFinish = text.length > 0 && (afterMarker ? marker : this.current.sawGenerating || !this.spec.replyDone);
     if (!mayFinish) return;
     if (this.settleDue) {
-      this.finish(el, turn, text);
+      if (this.reportable(el)) this.finish(el, turn, text);
       return;
     }
     if (this.settleTimer === null) {
+      this.trace.add(`settle_wait ms=${this.spec.settleMs}`);
       this.settleTimer = setTimeout(() => {
         this.settleTimer = null;
         this.settleDue = true;
         this.evaluate();
       }, this.spec.settleMs);
     }
+  }
+
+  /**
+   * The safety net, every `RECHECK_MS`: a finished reply that sits on the page
+   * after the message last sent, and was never reported, is reported now,
+   * whatever the reason it was missed (an id judged late, a page that drew the
+   * reply again, an expectation lost).
+   *
+   * It does nothing unless Galamay is in use here, the last message sent
+   * (`lastSent`) was not reported and is at least `RECHECK_AFTER_MS` old, the
+   * page is not writing, no send is under way, no judgement of an id is open,
+   * the last user message on the page is that message (it shows the text that
+   * was sent for it, by the normal rule or else the tolerant one, never a
+   * re-read of an element the page has replaced), and the last reply after
+   * it is finished (the marker, where the spec has one), has text, no code box
+   * without code (for `EMPTY_BLOCK_WAIT_MS`), and read the same on two rechecks in a row. A reply before that message, or any reply
+   * when the last user message is someone else's, is never taken.
+   *
+   * The reply goes out through `finish`, as one that ended the normal way, and
+   * only when the turn was not reported before: the reply can never go twice.
+   */
+  private recheck(): void {
+    const sent = this.lastSent;
+    if (!this.started || !this.attached || !this.on || sent === null || sent.reported || !this.onRoute()) {
+      this.recheckSeen = null;
+      return;
+    }
+    if (this.generating() || this.typing > 0 || this.judging !== null) {
+      this.recheckSeen = null;
+      return;
+    }
+    // The last user message must be the one sent: compared with what was sent, not with a re-read of an old element.
+    const lastUser = this.all(this.spec.userMessage).at(-1);
+    if (lastUser === undefined || !this.sameAsSent(lastUser, { key: sent.key, text: sent.text })) {
+      this.recheckSeen = null;
+      return;
+    }
+    const after = this.assistants().filter((a) => (lastUser.compareDocumentPosition(a) & 4) !== 0);
+    const el = after.at(-1);
+    if (el === undefined || (this.spec.replyDone !== undefined && !this.doneMarker(el))) {
+      this.recheckSeen = null;
+      return;
+    }
+    const text = this.readReply(el);
+    if (text === '') {
+      this.recheckSeen = null;
+      return;
+    }
+    // A code box with no code in it is filled a moment later: the normal path holds the reply for it, and so does this one.
+    if (this.emptyCodeBox(el) && Date.now() - sent.at < EMPTY_BLOCK_WAIT_MS) {
+      this.recheckSeen = null;
+      return;
+    }
+    const before = this.recheckSeen;
+    this.recheckSeen = { el, text };
+    const steady = before !== null && before.el === el && before.text === text;
+    if (!steady || Date.now() - sent.at < RECHECK_AFTER_MS) return;
+    // The site's "which reply is better" card is about to be answered by Galamay: the reply waits (see `reportable`).
+    if (this.skipPending()) return;
+    const key = chatKey(this.conv());
+    if ((this.reported.get(key) ?? 0) >= sent.turn) {
+      this.trace.add('recheck skip why=already_reported');
+      sent.reported = true;
+      return;
+    }
+    // Another reply is awaited (a regenerated one): it is not touched.
+    if (this.expect !== null && this.expect.turn !== sent.turn) return;
+    const why = this.expect === null ? 'no_expect' : (this.current?.reply ?? null) === null ? 'not_followed' : 'other';
+    this.trace.add(`reply_recovered turn=${sent.turn} chars=${text.length} why=${why}`);
+    this.recheckSeen = null;
+    this.finish(el, sent.turn, text);
   }
 
   /**
@@ -1857,13 +3489,22 @@ export class ChatAdapter {
   private replyElement(cur: NonNullable<ChatAdapter['current']>): Element | null {
     if (cur.reply !== null) {
       const again = this.findAgain(cur.reply, this.spec.assistantMessage);
-      if (again !== null) {
+      // A version the page now keeps out of sight (the other tab of a two-version reply) is not followed.
+      if (again !== null && !this.notShown(again)) {
+        // The reply followed is another element, or its id changed.
+        if (cur.traced) {
+          const id = this.msgId(again);
+          if (again !== cur.reply.el || id !== cur.idSeen) {
+            this.trace.add(`reply_id_changed ${shortId(cur.idSeen)}->${shortId(id)}`);
+            cur.idSeen = id;
+          }
+        }
         cur.reply.el = again;
         return again;
       }
       // The element followed is on the page but no longer a reply: the page marked it as
       // something else after it appeared (a thought turn). Its text is not the reply's.
-      if (cur.reply.el.isConnected && !this.matches(cur.reply.el, this.spec.assistantMessage)) {
+      if (cur.reply.el.isConnected && (!this.matches(cur.reply.el, this.spec.assistantMessage) || this.notShown(cur.reply.el))) {
         cur.reply = null;
         cur.text = '';
       }
@@ -1872,9 +3513,28 @@ export class ChatAdapter {
     if (ask === null) return null;
     const follows = (a: Element, b: Element): boolean => (a.compareDocumentPosition(b) & 4) !== 0;
     const next = this.all(this.spec.userMessage).find((u) => follows(ask, u));
-    const el = this.all(this.spec.assistantMessage).find((a) => follows(ask, a) && (next === undefined || follows(a, next))) ?? null;
-    if (el !== null) cur.reply = this.ref(el);
+    const el = this.assistants().find((a) => follows(ask, a) && (next === undefined || follows(a, next))) ?? null;
+    if (el !== null) {
+      const ref = this.ref(el);
+      // The element followed was let go or is gone, and this one takes its place.
+      if (cur.traced && (cur.reply === null || cur.reply.el !== el)) {
+        this.trace.add(`reply_id_changed ${shortId(cur.idSeen)}->${shortId(ref.id)}`);
+        this.trace.add(`reply_followed turn=${cur.turn}`);
+        cur.idSeen = ref.id;
+      }
+      cur.reply = ref;
+    }
     return el;
+  }
+
+  /** The reply element is handled for the first time: noted with how many replies the page shows, whether it is history, and (if not) that it is followed. */
+  private noteReplySeen(cur: NonNullable<ChatAdapter['current']>, el: Element, turn: number, history: boolean): void {
+    cur.traced = true;
+    cur.idSeen = this.msgId(el);
+    const known = this.repliesSeen.has(el) ? 'known' : 'new';
+    this.repliesSeen.add(el);
+    this.trace.add(`reply_seen n=${this.assistants().length} el=${known} id=${shortId(cur.idSeen)} turn=${turn} history=${history}`);
+    if (!history) this.trace.add(`reply_followed turn=${turn}`);
   }
 
   /** The message that asked for the reply awaited; after a reload (not seen asked), the newest user message. */
@@ -1904,8 +3564,12 @@ export class ChatAdapter {
     const complete = !cut && !this.stoppedByUs;
     const key = chatKey(this.conv());
     const again = this.expect?.again === true;
+    const heldAt = this.current?.heldAt ?? null;
+    const waited = heldAt === null ? 0 : Math.max(0, Date.now() - heldAt);
     if ((this.reported.get(key) ?? 0) < turn) this.reported.set(key, turn);
     if ((this.floors.get(key) ?? 0) < turn) this.floors.set(key, turn);
+    this.sentDone(turn);
+    this.trace.add('expect cleared why=reported');
     this.expect = null;
     this.current = null;
     this.stoppedByUs = false;
@@ -1914,7 +3578,11 @@ export class ChatAdapter {
     this.clearSettle();
     const before = this.lastReply.get(key);
     this.lastReply.set(key, { turn, text });
-    if (again && before?.turn === turn && before.text === text) return;
+    if (again && before?.turn === turn && before.text === text) {
+      this.trace.add(`reply_dropped turn=${turn} why=same_text_again`);
+      return;
+    }
+    this.trace.add(`reply_reported turn=${turn} chars=${text.length} complete=${complete} waited=${waited}`);
     this.hooks.onDone?.(again ? { turn, text, complete, again } : { turn, text, complete });
   }
 
@@ -1927,10 +3595,15 @@ export class ChatAdapter {
     this.clearStall();
     this.stallTimer = setTimeout(() => {
       this.stallTimer = null;
-      if (this.expect !== null) {
-        this.stalled = true;
+      if (this.expect === null) return;
+      if (this.isHidden()) {
+        // A site draws nothing in a background tab: not a reply that stopped. Its wait starts again when the tab is shown.
+        this.setAside('stall');
         this.evaluate();
+        return;
       }
+      this.stalled = true;
+      this.evaluate();
     }, this.spec.stallMs);
   }
 

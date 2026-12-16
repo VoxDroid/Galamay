@@ -607,3 +607,59 @@ async fn galamayd_refuses_bad_arguments() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// The app owner's side ends a pairing lock over stdin, and nothing on the
+/// link does.
+#[tokio::test]
+async fn galamayd_ends_the_pairing_lock_over_stdin_and_the_link_cannot() {
+    let data = tempfile::tempdir().unwrap();
+    let mut d = Daemon::start(data.path());
+    let port = u16::try_from(d.event("listening").await["port"].as_u64().unwrap()).unwrap();
+    assert_eq!(
+        d.ok(json!({"cmd": "unlock_pairing"})).await,
+        false,
+        "nothing to end yet"
+    );
+    d.cmd(json!({"cmd": "pair"}));
+    let code = d.event("pairing_code").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wrong = format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000);
+    for _ in 0..5 {
+        let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+        assert!(c.pair(port, &wrong).await.is_err());
+    }
+    let ev = d.event("pairing_locked").await;
+    assert_eq!(ev["remaining_secs"], 60, "{ev}");
+    assert!(d.ok(json!({"cmd": "status"})).await["pairing_lock"].is_object());
+    // A new code is refused while the lock runs.
+    d.cmd(json!({"cmd": "pair"}));
+    let r = d.reply("pair").await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("locked"), "{r}");
+
+    // The link has no message for it: a made-up one is refused, and the lock
+    // stays.
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    let id = c.send(json!({"type": "unlock_pairing"})).await;
+    assert_eq!(c.answer_to(&id).await.unwrap()["type"], "error");
+    c.close().await;
+    assert!(d.ok(json!({"cmd": "status"})).await["pairing_lock"].is_object());
+
+    // The owner's side ends it, once, and a new code pairs.
+    assert_eq!(d.ok(json!({"cmd": "unlock_pairing"})).await, true);
+    d.event("pairing_unlocked").await;
+    assert_eq!(d.ok(json!({"cmd": "unlock_pairing"})).await, false);
+    assert!(d.ok(json!({"cmd": "status"})).await["pairing_lock"].is_null());
+    d.cmd(json!({"cmd": "pair"}));
+    let code = d.event("pairing_code").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut c = Client::connect(port, Some(ORIGIN)).await.unwrap();
+    c.pair(port, &code).await.unwrap();
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+    assert_eq!(d.exit_code().await, Some(0));
+}

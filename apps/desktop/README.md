@@ -6,9 +6,21 @@ with undo. It depends on the engine crate only.
 
 ## Files in the data folder
 
-The data folder is `--data-dir=<folder>` when given, then the
-`GALAMAY_DATA_DIR` environment variable, then `engine` in the app's local
-data folder (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
+The data folder of a portable copy is always the program's own folder. Else
+it is `--data-dir=<folder>` when given, then the `GALAMAY_DATA_DIR`
+environment variable, then `engine` in the app's local data folder
+(`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
+
+A copy is portable when a file named `portable.txt` lies beside
+`galamay.exe`, as in the portable zip; a copy that an installer put there
+ignores such a file. The window's browser data is then in
+`webview` in the same folder. Because the whole folder is the data folder,
+no tool can write in it and no command can run from it, the program included.
+Windows shows its notifications under the name of PowerShell, because they
+need a Start menu entry to have their own.
+
+The folder has a `.gitignore` that leaves out everything in it, so a copy
+unpacked inside a repository is not committed with it.
 
 - The engine's files: `pairing.json`, `engine-tasks.jsonl` (each task's goal,
   state and reason, kept across restarts), `engine-calls.jsonl` (the replies
@@ -17,12 +29,12 @@ data folder (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
   the engine acts on no reply from the AI and says so in a start warning) and
   the node's journal. See `crates/galamay-engine/README.md`. A `pairing.json`
   written for an earlier wire version (1 or 2) is not carried over: the app
-  starts unpaired and says on the Status screen that the extension has to
+  starts unpaired and says on Home that the extension has to
   pair again.
 - `desktop-prefs.json`: what closing the window does, whether Galamay
   starts in the tray when Windows starts it, and whether it notifies while
   the window is closed, as
-  `{"close_window":"ask","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false}`
+  `{"close_window":"ask","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"look_for_updates":true}`
   (`close_window` is `"ask"`, `"tray"` or `"quit"`; see Closing the window,
   Starting with Windows, Notification and Approval mode below). A missing
   field reads as `"ask"`, `false`, `true` and `false`. A file that cannot be
@@ -36,6 +48,23 @@ data folder (`%LOCALAPPDATA%\com.galamay.desktop\engine` on Windows).
   only that file knew show in the history without their goal and state if the
   journal still has them, and not at all otherwise. The file can be deleted by
   hand.
+
+## The window
+
+The window draws its own title bar and has five places: Home, Approvals,
+History, Folders and Settings. Everything else is a page behind Settings.
+The arm on Home and the tag it holds are `src/lib/components/Stage.svelte`
+(when it moves: `src/lib/stage.ts`; its shape: `design/arm`). Settings, Look
+sets the movement (lively, still, or simple without the arm), the text size,
+the colours and the spacing; see the Look section of `docs/design.md`.
+
+## Updates
+
+A build with `tauri.release.json` looks for a newer release on GitHub 30
+seconds after the start and then twice a day (`src-tauri/src/updates.rs`),
+unless that is turned off under Settings, About. It installs only when the
+user says so, and only an installer signed with the project's key. Every
+other build has no updater and says so. See `docs/releasing.md`.
 
 ## Closing the window
 
@@ -68,7 +97,7 @@ Settings, under "When Windows starts":
   starts `galamay.exe --autostart`; turning it off removes the value, and the
   matching `Explorer\StartupApproved\Run` value if Windows added one.
   Its name is `Galamay`. When a data folder
-  was given with `--data-dir=` or `GALAMAY_DATA_DIR`, the value is named
+  was given with `--data-dir=` or `GALAMAY_DATA_DIR`, or the copy is portable, the value is named
   `Galamay (<data folder>)` and passes `--data-dir=<data folder>`, so each
   data folder has its own. The box shows what Windows has, read each time
   the window loads; it is not kept in the data folder. If Windows refuses,
@@ -138,8 +167,9 @@ asking:
   asking until the AI has read a file's content in this task; then they ask.
   After the AI has read a file's content, changes in places where programs
   run files by themselves (such as .git, .vscode, build and test
-  configuration, scripts) ask too. Commands ask.
-- **Bypass**: nothing asks, commands included. Blocked folders stay blocked,
+  configuration, scripts) ask too. Commands ask, unless one of your rules allows them.
+- **Bypass**: nothing asks, commands included, except the clipboard and
+  screenshots. Blocked folders stay blocked,
   file changes can be undone, commands cannot. Galamay goes back to Manual
   when it restarts.
 
@@ -168,7 +198,7 @@ window shows the new mode at once and says that the extension changed it.
 
 ## Keyboard
 
-- Ctrl+1 to Ctrl+6 open Status, Pairing, Folders, Approvals, History and
+- Ctrl+1 to Ctrl+6 open Home, Pairing, Folders, Approvals, History and
   Settings, Ctrl+7 Processes, Ctrl+8 Help and Ctrl+9 About; the focus goes
   to the section's heading. Not while the close or quit question is open.
 - Escape is Cancel in every open question: the close question, a
@@ -211,7 +241,7 @@ undo report lists commands it could not reverse with the engine's reason.
 
 ## Processes
 
-The Processes section (Ctrl+7) lists the AI's processes: running ones
+The Processes page, behind Settings (Ctrl+7), lists the AI's processes: running ones
 first, then ended ones, then those of earlier runs of Galamay under "From
 earlier runs" (for example "left running when Galamay quit; Galamay can no
 longer stop it", with its Windows process id). Each row shows the command,
@@ -225,9 +255,9 @@ log file in the program Windows uses for text; only a file inside the
 engine's log folder is opened, found by the task and step, never a path
 from the window. **Stop** asks first and always works; a command in the
 foreground also has **5 more minutes** and **To background**; a time limit
-in minutes can be set or cleared. The tab shows how many run, the tray
+in minutes can be set or cleared. Settings shows how many run, the tray
 tooltip names that count, and a notice from the engine (failed, stopped at
-its limit, too much output) shows on Status and, while the window is
+its limit, too much output) shows on Home and, while the window is
 hidden and notifications are on, as a Windows notification naming only the
 process id.
 
@@ -252,7 +282,7 @@ command in the foreground (600 seconds by default, 60 to 3,600).
 
 ## Tool servers
 
-The Tool servers section lists the connected servers (protocol section 6,
+The Tool servers page, behind Settings, lists the connected servers (protocol section 6,
 "Connected servers") from `Engine::mcp_config` and `mcp_servers`, read again
 on `ServersChanged`: each with its state (Connected, Connecting, Failed with
 the engine's reason, Off), its tool count, **Try again** when it failed,
@@ -277,6 +307,11 @@ engine gives them ("Not all of it is shown." when it cut them), with what
 the server says of the tool marked as the server's words. It needs a held
 press and has no "allow for the task" box.
 
+Under the list are ready-made connections (`src/lib/ready-servers.ts`):
+Blender, Roblox Studio, a web browser, Chrome DevTools, documents,
+programming guides, GitHub and Figma, each with its steps. They ask the same
+question before anything starts.
+
 ## Attachments
 
 Settings, under "Attachments", kept by the engine in
@@ -289,10 +324,13 @@ upload limits.
 
 About shows the version, "Developed by VoxDroid", the project's address
 (opened in the default browser only when clicked, through a fixed address
-in the app; Galamay makes no network request of its own), the licence (MIT
-or Apache 2.0) and the data folder with Copy. Help has short sections on
-pairing, folders, approvals and modes, commands and processes, History and
-Undo, and what to do when a chat site changed.
+in the app), the licence (MIT or Apache 2.0), the data folder with Copy, and
+the updates: the only request the app makes by itself is its look for a newer
+version on GitHub, and it can be turned off there. Help, named "How to use
+Galamay", has the first steps with what is done already, requests to copy and
+try, and short answers on pairing, folders, approvals and modes, commands and
+processes, tool servers, History and Undo, and what to do when a chat site
+changed.
 
 ## History filter
 

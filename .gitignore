@@ -13,5 +13,11 @@ Thumbs.db
 /playwright-report/
 *.blend1
 
+# Signing keys never belong here (docs/releasing.md)
+*.key
+*.key.pub
+.galamay-release/
+.tauri/
+
 # Saved pages of the chat sites, kept on this computer only: they hold account details
 /reference/

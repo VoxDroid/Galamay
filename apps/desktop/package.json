@@ -21,6 +21,7 @@
     "build": "pnpm check:emoji && tauri build --no-bundle",
     "smoke": "node scripts/smoke.ts",
     "e2e:setup": "node scripts/e2e-setup.ts",
+    "readme:shots": "node scripts/e2e-setup.ts && vitest run --config vitest.readme.config.ts",
     "e2e": "node scripts/e2e-setup.ts && vitest run --config vitest.e2e.config.ts",
     "check": "pnpm check:emoji && pnpm typecheck && pnpm lint && pnpm test && pnpm rust:fmt && pnpm rust:clippy && pnpm rust:test && pnpm build && pnpm smoke && pnpm e2e"
   },

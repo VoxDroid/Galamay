@@ -208,4 +208,72 @@ describe('Mistral Le Chat', () => {
     expect(a.state()).toBe('ready');
     expect(clicks).toBe(0);
   });
+  describe('the message limit notice (2026-12-15)', () => {
+    /** The notice as the page draws it: two lines and an upgrade button above the composer, no attribute to hold on to. */
+    function notice(words = "You've used your messages for now"): HTMLElement {
+      const box = document.createElement('div');
+      box.className = 'bg-default my-2 flex items-center';
+      const lines = document.createElement('div');
+      lines.append(document.createElement('p'), Object.assign(document.createElement('p'), { textContent: 'More messages unlock later.' }));
+      const upgrade = document.createElement('div');
+      upgrade.append(Object.assign(document.createElement('button'), { type: 'button', className: 'group/upgrade-cta', textContent: 'Upgrade' }));
+      box.append(lines, upgrade);
+      const first = box.querySelector('p');
+      if (first) first.textContent = words;
+      return box;
+    }
+
+    it('a notice with these words is the message limit', () => {
+      load('mistral', 'finished-plain', `/work/${UUID}`);
+      const { a } = start(spec);
+      expect(a.state()).toBe('ready');
+      $('main').prepend(notice());
+      expect(a.state()).toBe('message_cap');
+      // Also with the typographic apostrophe, and in other letter case.
+      $('main').firstElementChild?.remove();
+      $('main').prepend(notice('YOU\u2019VE USED YOUR MESSAGES FOR NOW'));
+      expect(a.state()).toBe('message_cap');
+    });
+
+    it('it wins over the stop control: a page that still shows stop is the limit, not busy', () => {
+      load('mistral', 'streaming', `/work/${UUID}`);
+      const { a } = start(spec);
+      expect(a.state()).toBe('busy');
+      $('main').prepend(notice());
+      expect(a.state()).toBe('message_cap');
+    });
+
+    it('the same words in a message of the chat are not the limit', () => {
+      load('mistral', 'finished-plain', `/work/${UUID}`);
+      const { a } = start(spec);
+      for (const role of ['user', 'assistant']) {
+        const msg = document.createElement('div');
+        msg.setAttribute('data-message-author-role', role);
+        msg.setAttribute('data-message-id', `00000000-0000-4000-8000-00000000099${role.length}`);
+        const p = document.createElement('p');
+        p.textContent = "You've used your messages for now";
+        msg.append(p);
+        $('main').append(msg);
+        expect(a.state()).toBe('ready');
+        msg.remove();
+      }
+    });
+
+    it('a hidden notice, or other words in a paragraph, are not the limit', () => {
+      load('mistral', 'finished-plain', `/work/${UUID}`);
+      const { a } = start(spec);
+      const n = notice();
+      n.hidden = true;
+      $('main').prepend(n);
+      expect(a.state()).toBe('ready');
+      n.hidden = false;
+      n.querySelector('p')?.replaceChildren('Messages are free today');
+      expect(a.state()).toBe('ready');
+    });
+
+    it('the spec holds the rule and keeps to the paragraph', () => {
+      expect(spec.states.messageCapText?.selector).toBe('p');
+      expect(spec.states.messageCapText?.pattern).toContain('used your messages');
+    });
+  });
 });

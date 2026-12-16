@@ -81,7 +81,7 @@
   {/if}
 
   <section class="step">
-    <p>In the Galamay app on this computer, open Pairing and start it. The app shows a six-digit code. Type it here.</p>
+    <p>In the Galamay app on this computer, open Settings, then Pairing, and start it. The app shows a six-digit code. Type it here.</p>
 
     <form onsubmit={submit} class="form">
       <label for="code" class="sm strong">Code from the app</label>

@@ -1,0 +1,264 @@
+# A version tag (v0.2.0) becomes a release: the checks run, then the app (setup
+# program, MSI and portable zip) and both extensions are built, signed, and published on GitHub Releases,
+# where installed copies of the app find them. See docs/releasing.md.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  # Builds without any key and without the right to publish.
+  build:
+    name: Build (Windows)
+    needs: checks
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      # Every action from here on is pinned to a commit.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The tag is on main and newer than the last release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "The tag is not on main."; exit 1; }
+          last=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -1)
+          if [ -n "$last" ] && [ "$(printf '%s\n' "$last" "$GITHUB_REF_NAME" | sort -V | tail -1)" = "$last" ]; then
+            echo "$GITHUB_REF_NAME is not newer than $last."; exit 1
+          fi
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.30.1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 25
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+
+      - name: The tag, the files and the changelog name the same version
+        shell: pwsh
+        run: |
+          $version = node scripts/release/version.ts
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag is $env:GITHUB_REF_NAME, the files say $version." }
+          node scripts/release/version.ts --notes > $null
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $key = (Get-Content apps/desktop/src-tauri/tauri.release.json -Raw | ConvertFrom-Json).plugins.updater.pubkey
+          if (-not $key) { throw 'tauri.release.json has no public key: run scripts/release/key.ps1 (docs/releasing.md).' }
+
+      - name: The list of third-party licences is current
+        run: node scripts/third-party-licenses.ts --check
+
+      - name: Licence texts
+        run: node scripts/license-texts.ts target/release-files/LICENSES.txt
+
+      - name: Extension for Chrome, Edge and Firefox
+        working-directory: apps/extension
+        shell: pwsh
+        run: |
+          pnpm build
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          pnpm build:firefox
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Installers
+        working-directory: apps/desktop
+        run: pnpm exec tauri build --config src-tauri/tauri.release.json
+
+      - name: Gather the files
+        run: node scripts/release/collect.ts built
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: built
+          path: built
+          if-no-files-found: error
+          retention-days: 5
+
+  # The only job that sees the signing key. It is a fresh machine that builds
+  # nothing and runs no package's install scripts: only Tauri's signer, then
+  # the check that the signature fits the key installed copies have.
+  sign:
+    name: Sign
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    outputs:
+      sums: ${{ steps.feed.outputs.sums }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.30.1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 25
+
+      - name: Install Tauri's signer
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built
+          path: publish
+
+      - name: Sign the installers
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for file in "Galamay-$version-windows-setup.exe" "Galamay-$version-windows.msi"; do
+            ./node_modules/.bin/tauri signer sign --app-version "$version" "$GITHUB_WORKSPACE/publish/$file" > /dev/null
+          done
+
+      - name: Check the signatures, write the update feed and the checksums
+        id: feed
+        run: |
+          node scripts/release/feed.ts publish
+          echo "sums=$(sha256sum < publish/SHA256SUMS.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          node scripts/release/version.ts --notes > notes.md
+          mkdir notes && mv notes.md notes/
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: publish
+          path: publish
+          if-no-files-found: error
+          retention-days: 5
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: notes
+          path: notes
+          if-no-files-found: error
+          retention-days: 5
+
+  # Optional: without the two Mozilla keys the release has the unsigned file only.
+  firefox:
+    name: Sign the Firefox extension
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built
+          path: built
+
+      # Without the keys in reach, and without running install scripts.
+      - name: Install web-ext
+        run: npm install --ignore-scripts --no-audit --no-fund --prefix tool web-ext@10.10.0
+
+      - name: Sign at Mozilla
+        id: sign
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
+            echo "No Mozilla keys: the Firefox extension stays unsigned."
+            exit 0
+          fi
+          mkdir source signed
+          unzip -q built/galamay-extension-*-firefox-unsigned.zip -d source
+          tool/node_modules/.bin/web-ext sign --channel unlisted --source-dir source --artifacts-dir signed
+          version="${GITHUB_REF_NAME#v}"
+          mv signed/*.xpi "signed/galamay-extension-$version-firefox.xpi"
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
+
+      - if: steps.sign.outputs.signed == 'yes'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: firefox
+          path: signed
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    name: Publish
+    needs: [sign, firefox]
+    # A Firefox file that Mozilla did not sign in time does not hold up the rest.
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      # Each into its own folder, so no file can take the place of another.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: got
+
+      - name: The files are the ones that were signed
+        env:
+          SUMS: ${{ needs.sign.outputs.sums }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [ "$(sha256sum < got/publish/SHA256SUMS.txt | cut -d' ' -f1)" = "$SUMS" ]
+          cd got/publish
+          sha256sum --check --strict SHA256SUMS.txt
+          # Nothing beside the files on the list.
+          [ "$(ls -A | wc -l)" -eq "$(( $(wc -l < SHA256SUMS.txt) + 1 ))" ]
+          xpi="galamay-extension-$version-firefox.xpi"
+          if [ -f "../firefox/$xpi" ]; then
+            cp "../firefox/$xpi" .
+            sha256sum "$xpi" >> SHA256SUMS.txt
+          fi
+
+      - name: State where the files were built
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: got/publish/*
+
+      # A draft first: installed copies look at the newest published release, and must find it whole.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # What an earlier try of this run left behind.
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
+          gh release create "$GITHUB_REF_NAME" got/publish/* --verify-tag --draft --title "Galamay ${GITHUB_REF_NAME#v}" --notes-file got/notes/notes.md
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

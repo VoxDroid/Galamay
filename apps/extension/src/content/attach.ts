@@ -30,6 +30,10 @@ export interface AttachEnv {
   /** Empties the composer again (it was empty before the files). */
   clearComposer(): Promise<unknown>;
   visible(el: Element): boolean;
+  /** Presses a control through the adapter's one place for pressing, which refuses what the spec says is never pressed. */
+  press?(el: HTMLElement): boolean;
+  /** Where the site's own parts are looked for beyond the composer: the page shown now, else the document. */
+  root?(): ParentNode;
 }
 
 export interface AttachTimes {
@@ -108,11 +112,10 @@ function event(win: Window & typeof globalThis, kind: 'paste' | 'dragenter' | 'd
   return ev;
 }
 
-/** The site's file input that takes every file: near the composer first, then anywhere. */
-export function pickInput(win: Window & typeof globalThis, composer: Element, files: readonly File[]): HTMLInputElement | null {
-  const doc = win.document;
+/** The site's file input that takes every file: near the composer first, then anywhere in `root` (the document by default). */
+export function pickInput(win: Window & typeof globalThis, composer: Element, files: readonly File[], root?: ParentNode): HTMLInputElement | null {
   const near = Array.from(scopeOf(composer).querySelectorAll('input[type="file" i]'));
-  const all = Array.from(doc.querySelectorAll('input[type="file" i]'));
+  const all = Array.from((root ?? win.document).querySelectorAll('input[type="file" i]'));
   for (const el of [...near, ...all.filter((e) => !near.includes(e))]) {
     if (!(el instanceof win.HTMLInputElement) || el.disabled) continue;
     if (files.length > 1 && !el.multiple) continue;
@@ -198,7 +201,10 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
           (b) => !inComposer(b) && REMOVE.test(`${b.getAttribute('aria-label') ?? ''} ${b.getAttribute('title') ?? ''} ${b.textContent}`),
         );
         if (btn instanceof env.win.HTMLElement) {
-          if (!clicked.has(btn)) btn.click();
+          if (!clicked.has(btn)) {
+            if (env.press) env.press(btn);
+            else btn.click();
+          }
           clicked.add(btn);
           break;
         }
@@ -215,7 +221,7 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
     const dt = transfer(env.win, files);
     let input: HTMLInputElement | null = null;
     if (way === 'input') {
-      input = pickInput(env.win, composer, files);
+      input = pickInput(env.win, composer, files, env.root?.());
       if (!input) continue;
     }
     const before = look(scope);

@@ -6,7 +6,7 @@ use galamay_node::{
 };
 use galamay_protocol::auth;
 use galamay_protocol::parse::Call;
-use galamay_protocol::text::{MAX_PREAMBLE_CHARS, ResultStatus, ToolResult, results_message_with};
+use galamay_protocol::text::{MAX_PREAMBLE_CHARS, ResultStatus, ToolResult};
 use galamay_protocol::wire::{
     ApprovalMode, Bytes32, CallPreview, Card, CardDetail, CardStatus, DetailKind, Effect, EffectOp,
     FolderContents, MAX_CARD_PATH_CHARS, MAX_CARD_PATHS, Risk,
@@ -113,7 +113,18 @@ pub(crate) fn preview_token(card_id: &str, p: &CallPreview) -> Option<Bytes32> {
 /// `card_id`. `None` when the plan cannot be shown faithfully (no risk, an
 /// effect without a wire form, or texts beyond the frame-size limits of
 /// section 3); such a call is never offered and never runs (fail closed).
+#[cfg(test)]
 pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
+    preview_with(p, card_id, None)
+}
+
+/// [`preview`], with what the desktop app shows of a clipboard or screen
+/// tool's call beyond text. It is part of what the token names.
+pub(crate) fn preview_with(
+    p: &Planned,
+    card_id: &str,
+    extra: Option<galamay_protocol::wire::ExtraPreview>,
+) -> Option<CallPreview> {
     if p.verdict != Verdict::NeedsApproval {
         return None;
     }
@@ -137,6 +148,7 @@ pub(crate) fn preview(p: &Planned, card_id: &str) -> Option<CallPreview> {
         content: p.content.clone(),
         command: p.command.clone(),
         external: p.external.clone(),
+        extra,
     };
     // Within the limits every approval frame is sized from (section 3,
     // "Frame size"); a preview beyond them is not offered.
@@ -280,11 +292,30 @@ pub(crate) fn apply_outcome(card: &mut Card, o: &Outcome) {
 
 /// The results message of section 5 for a batch.
 /// `home`: the home folder to write as `~` in the bodies, if any.
+#[cfg(test)]
 pub(crate) fn results_text(
+    outcomes: &[Outcome],
+    home: Option<&std::path::Path>,
+    texts: (&str, &str),
+    mask_secrets: bool,
+) -> String {
+    results_text_sized(
+        outcomes,
+        home,
+        texts,
+        mask_secrets,
+        galamay_protocol::text::MAX_BODY_CHARS,
+    )
+}
+
+/// [`results_text`] with each body limited to `body_chars` characters, the
+/// size of the chat's site (section 5, "Result size per site").
+pub(crate) fn results_text_sized(
     outcomes: &[Outcome],
     home: Option<&std::path::Path>,
     (preamble, processes): (&str, &str),
     mask_secrets: bool,
+    body_chars: usize,
 ) -> String {
     // The one place where the text of every tool's result, and the news of
     // the processes, are made ready for the chat (section 5, "Masked
@@ -313,7 +344,7 @@ pub(crate) fn results_text(
             processes = m;
         }
     }
-    results_message_with(&blocks, preamble, &processes)
+    galamay_protocol::text::results_message_sized(&blocks, preamble, &processes, body_chars)
 }
 
 /// The text of one result as it is typed into the chat: the home folder as
@@ -354,10 +385,12 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            auto_allow: false,
             auto_run: None,
             content: None,
             command: None,
             external: None,
+            run: None,
         }
     }
 

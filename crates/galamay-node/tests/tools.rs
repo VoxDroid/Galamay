@@ -700,3 +700,98 @@ fn tilde_paths_resolve_to_home() {
     let o = e.ok1("t", "fs.read", json!({"path": "~/h.txt"}));
     assert!(o.body.ends_with("\nhome"));
 }
+
+#[test]
+fn copy_and_move_accept_source_and_destination_and_src_and_dst() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    e.ok1(
+        "t",
+        "fs.copy",
+        json!({"source": e.p("a.txt"), "destination": e.p("b.txt")}),
+    );
+    assert_eq!(fs::read_to_string(e.sp("b.txt")).unwrap(), "a");
+    e.ok1(
+        "t",
+        "fs.move",
+        json!({"src": e.p("b.txt"), "dst": e.p("c.txt")}),
+    );
+    assert!(!e.sp("b.txt").exists());
+    assert_eq!(fs::read_to_string(e.sp("c.txt")).unwrap(), "a");
+    // The same value under the name and its alias is the same call.
+    e.ok1(
+        "t",
+        "fs.copy",
+        json!({"from": e.p("a.txt"), "source": e.p("a.txt"), "to": e.p("d.txt")}),
+    );
+    assert!(e.sp("d.txt").exists());
+}
+
+#[test]
+fn copy_and_move_refuse_an_alias_that_disagrees_with_the_name() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    fs::write(e.sp("other.txt"), "o").unwrap();
+    let o = e.run1(
+        "t",
+        "fs.move",
+        json!({"from": e.p("a.txt"), "source": e.p("other.txt"), "to": e.p("x.txt")}),
+    );
+    assert_eq!(o.status, Status::Blocked);
+    assert!(o.body.contains("different values"), "{}", o.body);
+    let o = e.run1(
+        "t",
+        "fs.copy",
+        json!({"from": e.p("a.txt"), "to": e.p("x.txt"), "dst": e.p("y.txt")}),
+    );
+    assert_eq!(o.status, Status::Blocked);
+    assert!(o.body.contains("different values"), "{}", o.body);
+    let o = e.run1(
+        "t",
+        "fs.copy",
+        json!({"src": e.p("a.txt"), "source": e.p("other.txt"), "to": e.p("x.txt")}),
+    );
+    assert_eq!(o.status, Status::Blocked);
+    assert!(!e.sp("x.txt").exists());
+    assert!(!e.sp("y.txt").exists());
+    assert!(e.sp("a.txt").exists());
+    // Another tool does not take the aliases.
+    let o = e.run1(
+        "t",
+        "fs.zip",
+        json!({"paths": [e.p("a.txt")], "destination": e.p("z.zip")}),
+    );
+    assert_eq!(o.status, Status::Blocked);
+    assert!(o.body.contains("no argument `destination`"), "{}", o.body);
+}
+
+#[test]
+fn galamay_help_answers_at_once_changes_nothing_and_never_asks() {
+    let e = Env::new();
+    let before = snapshot(&e.scope);
+    let o = e.ok1("t", "galamay.help", json!({}));
+    assert!(
+        o.body.contains("Topics: format, results, paging, limits."),
+        "{}",
+        o.body
+    );
+    let o = e.ok1("t", "galamay.help", json!({"topic": "fs.read"}));
+    assert!(o.body.starts_with("fs.read(path?: path"), "{}", o.body);
+    assert!(o.body.chars().count() <= galamay_node::RESULT_BODY_CHARS);
+    let o = e.ok1("t", "galamay.help", json!({"topic": "paging"}));
+    assert!(
+        o.body.contains("exact offset to ask for next"),
+        "{}",
+        o.body
+    );
+    let p = e.plan(
+        "t",
+        &[req("c1", "galamay.help", json!({"topic": "fs.edit"}))],
+    );
+    assert_eq!(p[0].verdict, galamay_node::Verdict::Allowed);
+    assert_eq!(snapshot(&e.scope), before);
+    let o = e.run1("t", "galamay.help", json!({"topic": 5}));
+    assert_eq!(o.status, Status::Blocked);
+    let o = e.run1("t", "galamay.help", json!({"page": "x"}));
+    assert_eq!(o.status, Status::Blocked);
+}

@@ -7,16 +7,26 @@
 import { SvelteSet } from 'svelte/reactivity';
 import { AppFailure, type Backend } from './backend.ts';
 import { fingerprint } from './approval.ts';
-import { replyTooLargeText, setPathStyle } from './text.ts';
+import { nativePathsIn, replyTooLargeText, setPathStyle } from './text.ts';
 import { modeInfo } from './modes.ts';
+import { DEFAULT_LOOK, applyLook } from './look.ts';
 import type {
+  AccessLevel,
+  ChatAccess,
+  PendingPlan,
+  SiteSize,
+  ChatView,
   ApprovalMode,
   Access,
   CallPreview,
   CloseWindow,
+  CommandRule,
   EngineEvent,
   EngineView,
   HistoryRow,
+  Look,
+  UpdateView,
+  WindowAction,
   Card,
   JournalEntry,
   PairingClosed,
@@ -28,7 +38,12 @@ import type {
   ControlStatus,
   McpConfig,
   ProbeReport,
+  SitesView,
+  RuleDraft,
   SafetySettings,
+  WebSettings,
+  ExtraTools,
+  WindowChoice,
   ServerStatus,
   RecoveryReport,
   Remember,
@@ -36,6 +51,10 @@ import type {
   Snapshot,
   StatusView,
   TodoList,
+  ChatInstructions,
+  SkillInfo,
+  WorkStyleSettings,
+  WatchInfo,
   UiEvent,
   UndoReport,
 } from './types.ts';
@@ -48,10 +67,17 @@ export type Screen =
   | 'history'
   | 'processes'
   | 'servers'
+  | 'skills'
+  | 'sites'
   | 'settings'
+  | 'look'
+  | 'general'
+  | 'commands'
+  | 'privacy'
+  | 'developers'
   | 'about'
   | 'help';
-type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'uses' | 'access' | 'watches';
 
 export interface Notice {
   id: number;
@@ -79,6 +105,8 @@ export class AppState {
   status = $state<StatusView | null>(null);
   /** When the pairing code on screen was received (performance.now()). */
   pairingAt = $state(0);
+  /** When the status that shows the pairing lock was read, for its countdown. */
+  lockAt = $state(0);
   scopes = $state<ScopeView[]>([]);
   approvals = $state<PendingApproval[]>([]);
   history = $state<HistoryRow[]>([]);
@@ -86,6 +114,15 @@ export class AppState {
   processes = $state<ProcessInfo[]>([]);
   /** The AI's task list of each chat, the one written last first. */
   todoLists = $state<TodoList[]>([]);
+  /** What each chat was given at its start from instruction files and skills, the newest chat first. */
+  instructionUses = $state<ChatInstructions[]>([]);
+  /** The settings for instruction files and skills, while the engine runs. */
+  workstyleSettings = $state<WorkStyleSettings | null>(null);
+  /** The skill folders found; null until the Skills screen first loads them. */
+  skills = $state<SkillInfo[] | null>(null);
+  skillsError = $state<string | null>(null);
+  /** The AI's running watches on files and folders, the newest first. */
+  watches = $state<WatchInfo[]>([]);
   /** The process settings, while the engine runs. */
   processSettings = $state<ProcessSettings | null>(null);
   /** Output lines so far, by process id, from the engine's output events. */
@@ -94,14 +131,27 @@ export class AppState {
   attachmentSettings = $state<AttachmentSettings | null>(null);
   /** Whether values that look like secrets are masked, while the engine runs. */
   safetySettings = $state<SafetySettings | null>(null);
+  /** The rules of the Auto allow-list, while the engine runs. */
+  commandRules = $state<CommandRule[]>([]);
+  /** What the user allows the web tools; read when the Settings screen opens. */
+  webSettings = $state<WebSettings | null>(null);
+  extraTools = $state<ExtraTools | null>(null);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
+  /** The chats and what may run in each; empty until the engine runs. */
+  chatAccess = $state<ChatAccess[]>([]);
+  /** Plans the AI sent that wait for the user's answer. */
+  pendingPlans = $state<PendingPlan[]>([]);
+  /** The size of a result for each site. */
+  siteSizes = $state<SiteSize[]>([]);
   /** The newest site check of each chat tab, by tab, from the snapshot and the engine's events. */
   probes = $state<Record<number, ProbeReport>>({});
   /** The tool servers as set, and how each is doing; null until the screen first loads them. */
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
   serversError = $state<string | null>(null);
+  /** The sites the extension supports and the chat tabs it reported; null until Status or Sites first loads them. */
+  sites = $state<SitesView | null>(null);
   /** The user asked to quit while the AI's processes run, and the question is open. */
   quitAsked = $state(false);
   recovery = $state<RecoveryReport>({ steps: [] });
@@ -153,6 +203,14 @@ export class AppState {
    */
   changed = $state<Record<string, string>>({});
   screen = $state<Screen>('status');
+  /** Where an update of Galamay stands. */
+  update = $state<UpdateView>({ state: 'not_set_up' });
+  /** Whether Galamay looks for updates by itself. */
+  lookForUpdates = $state(true);
+  /** How the window looks. */
+  look = $state<Look>(DEFAULT_LOOK);
+  /** The last answer given in this window: the arm takes it to History. */
+  answered = $state<{ calls: string[]; allow: boolean; text: string } | null>(null);
   /** Actions in flight, such as `unpair` or `undo:<task>`. */
   readonly busy = new SvelteSet<string>();
 
@@ -163,6 +221,9 @@ export class AppState {
     history: 0,
     processes: 0,
     todos: 0,
+    uses: 0,
+    access: 0,
+    watches: 0,
   };
   // Bookkeeping below is never rendered, so it need not be reactive.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -243,6 +304,7 @@ export class AppState {
         this.onEvent(e);
       });
       await this.reload();
+      void this.loadUpdate();
     } catch (e) {
       this.loadError = AppFailure.from(e).message;
     }
@@ -250,7 +312,7 @@ export class AppState {
 
   /** Loads everything again. */
   async reload(): Promise<void> {
-    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos']);
+    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos', 'uses', 'access', 'watches']);
     this.callsSinceReload.clear();
     this.endedSinceReload.clear();
     const s = await this.backend.snapshot();
@@ -280,6 +342,9 @@ export class AppState {
     this.startAtLogin = s.start_at_login;
     this.startInTray = s.start_in_tray;
     this.notifyWhenHidden = s.notify_when_hidden;
+    this.look = s.look;
+    this.lookForUpdates = s.look_for_updates;
+    applyLook(s.look);
     this.bypassEnded = s.bypass_ended;
     this.recovery = s.recovery;
     for (const w of s.warnings) this.notice(w);
@@ -289,12 +354,24 @@ export class AppState {
     if (g.history === this.gen.history) this.history = s.history;
     if (g.processes === this.gen.processes) this.processes = s.processes;
     if (g.todos === this.gen.todos) this.todoLists = s.todo_lists ?? [];
+    if (g.uses === this.gen.uses) this.instructionUses = s.instruction_uses ?? [];
+    this.workstyleSettings = s.workstyle_settings ?? null;
+    if (g.access === this.gen.access) {
+      this.chatAccess = s.chat_access ?? [];
+      this.pendingPlans = s.pending_plans ?? [];
+      this.siteSizes = s.site_sizes ?? [];
+    }
+    if (g.watches === this.gen.watches) this.watches = s.watches ?? [];
     this.processSettings = s.process_settings;
     this.attachmentSettings = s.attachment_settings;
     this.safetySettings = s.safety_settings;
+    this.commandRules = s.command_rules ?? [];
+    this.extraTools = s.extra_tools ?? null;
     this.control = s.control;
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
+    void this.loadWebSettings();
+    if (this.sites !== null) void this.loadSites();
     // A running engine whose status could not be read in this snapshot
     // would leave the window saying it is starting; ask for it again.
     if (s.engine.state === 'running' && s.status === null) this.invalidate('status');
@@ -310,6 +387,7 @@ export class AppState {
     const before = this.status?.pairing?.code;
     this.status = s;
     if (s?.pairing && s.pairing.code !== before) this.pairingAt = performance.now();
+    if (s?.pairing_lock) this.lockAt = performance.now();
   }
 
   private setApprovals(next: PendingApproval[]): void {
@@ -404,6 +482,9 @@ export class AppState {
       case 'show_processes':
         if (!this.closeAsked) this.screen = 'processes';
         return;
+      case 'update':
+        this.update = e.update;
+        return;
       case 'quit_requested':
         this.closeAsked = false;
         this.quitAsked = true;
@@ -420,8 +501,19 @@ export class AppState {
       case 'listening':
       case 'connection':
       case 'pairing_opened':
+      case 'pairing_locked':
+      case 'pairing_unlocked':
       case 'unpaired':
-        this.invalidate('status');
+        // A browser that connects or leaves opens or closes chats.
+        this.invalidate('status', 'access');
+        return;
+      case 'access_changed':
+      case 'default_access_changed':
+        this.invalidate('status', 'access');
+        return;
+      case 'plan_submitted':
+      case 'plan_closed':
+        this.invalidate('access');
         return;
       case 'paired':
         this.justPaired = e.origin;
@@ -446,14 +538,14 @@ export class AppState {
           this.setRunning(e.task, []);
         }
         // The event carries the chat's label; a new title also reaches the request waiting for it.
-        this.invalidate('status', 'history', 'approvals', 'todos');
+        this.invalidate('status', 'history', 'approvals', 'todos', 'uses', 'access');
         this.staleJournals = true;
         return;
       case 'cards':
         this.keepCardPaths(e.cards);
         this.keepRunning(e.task, e.cards);
         // The AI writes its task list with a call, and every call has a card.
-        this.invalidate('history', 'todos');
+        this.invalidate('history', 'todos', 'uses');
         this.staleJournals = true;
         return;
       case 'undo_report':
@@ -499,6 +591,9 @@ export class AppState {
         return;
       case 'servers_changed':
         if (this.servers !== null) void this.loadServers();
+        return;
+      case 'chats_changed':
+        if (this.sites !== null) void this.loadSites();
         return;
       case 'probe_report':
         // The report is all there is to know: nothing is fetched again.
@@ -562,6 +657,18 @@ export class AppState {
           break;
         case 'todos':
           take(s, this.backend.todoLists(), (v) => (this.todoLists = v));
+          break;
+        case 'uses':
+          take(s, this.backend.instructionUses(), (v) => (this.instructionUses = v));
+          break;
+        case 'access':
+          take(s, Promise.all([this.backend.chatAccess(), this.backend.pendingPlans()]), ([chats, plans]) => {
+            this.chatAccess = chats;
+            this.pendingPlans = plans;
+          });
+          break;
+        case 'watches':
+          take(s, this.backend.watches(), (v) => (this.watches = v));
           break;
       }
     }
@@ -639,6 +746,25 @@ export class AppState {
       if (this.status) this.status = { ...this.status, pairing: null };
       this.invalidate('status');
     });
+  }
+
+  /** Ends the pairing lock early. Only this window can; nothing the AI or the browser sends reaches it. */
+  unlockPairing(): Promise<Result> {
+    return this.guarded('pairing', async () => {
+      await this.backend.unlockPairing();
+      this.gen.status += 1;
+      if (this.status) this.status = { ...this.status, pairing_lock: null };
+      this.invalidate('status');
+    });
+  }
+
+  /** The lock's time ran out: drop it, and read the status again. */
+  pairingLockEnded(): void {
+    if (this.status?.pairing_lock) {
+      this.gen.status += 1;
+      this.status = { ...this.status, pairing_lock: null };
+      this.invalidate('status');
+    }
   }
 
   /**
@@ -741,6 +867,8 @@ export class AppState {
       try {
         await this.backend.decide({ task, calls, allow, remember });
         for (const c of calls) this.dismissChanged(task, c.call_id);
+        const c = calls[0];
+        if (c) this.answered = { calls: calls.map((x) => x.call_id), allow, text: nativePathsIn(c.summary, c.effects.flatMap((e) => [e.path, e.from, e.to])) };
       } catch (e) {
         failure = AppFailure.from(e);
       }
@@ -850,6 +978,53 @@ export class AppState {
     });
   }
 
+  /** Changes how the window looks. It changes at once, and goes back if it could not be saved. */
+  async setLook(change: Partial<Look>): Promise<Result> {
+    const before = this.look;
+    this.look = { ...before, ...change };
+    applyLook(this.look);
+    const r = await this.guarded('look', () => this.backend.setLook(this.look));
+    if (!r.ok) {
+      this.look = before;
+      applyLook(before);
+    }
+    return r;
+  }
+
+  /** Reads where an update stands; later news comes as events. */
+  async loadUpdate(): Promise<void> {
+    try {
+      this.update = await this.backend.updateState();
+    } catch {
+      // The page then says nothing about updates.
+    }
+  }
+
+  lookForUpdate(): Promise<Result> {
+    return this.guarded('update', () => this.backend.lookForUpdate());
+  }
+
+  installUpdate(version: string): Promise<Result> {
+    return this.guarded('update', () => this.backend.installUpdate(version));
+  }
+
+  setLookForUpdates(value: boolean): Promise<Result> {
+    return this.guarded('look-for-updates', async () => {
+      await this.backend.setLookForUpdates(value);
+      this.lookForUpdates = value;
+    });
+  }
+
+  /** The buttons and the empty part of the window's title bar. Returns whether the window fills the screen. */
+  async windowControl(action: WindowAction): Promise<boolean> {
+    try {
+      return await this.backend.windowControl(action);
+    } catch (e) {
+      this.notice(AppFailure.from(e).message);
+      return false;
+    }
+  }
+
   /** The approval mode in force, or null while the engine is not running. */
   get mode(): ApprovalMode | null {
     return this.status?.mode ?? null;
@@ -930,8 +1105,21 @@ export class AppState {
     });
   }
 
+  /** Stops one of the AI's watches, then reloads the list. */
+  stopWatch(id: string): Promise<Result> {
+    return this.guarded(`watch:${id}`, async () => {
+      await this.backend.stopWatch(id);
+      this.invalidate('watches');
+      await this.flush();
+    });
+  }
+
   stopProcess(id: string): Promise<Result> {
     return this.processAction(id, () => this.backend.stopProcess(id));
+  }
+
+  restartProcess(id: string): Promise<Result> {
+    return this.processAction(id, () => this.backend.restartProcess(id));
   }
 
   moreTime(id: string, secs: number): Promise<Result> {
@@ -984,6 +1172,31 @@ export class AppState {
     }
   }
 
+  /** Reads the sites the extension supports and the chat tabs it reported, with the newest site check of each tab. */
+  async loadSites(): Promise<void> {
+    try {
+      const view = await this.backend.sitesOverview();
+      this.sites = view;
+      this.takeProbes(view.probes);
+    } catch {
+      // Nothing to show without an engine: the screen says no browser is connected.
+      this.sites ??= { sites: [], chats: [], probes: [] };
+    }
+  }
+
+  /** Opens a new chat of a site in the user's browser. Only the site's id goes to the app; the address is the app's own. */
+  openSite(site: string): Promise<Result> {
+    return this.guarded(`open-site:${site}`, async () => {
+      await this.backend.openSite(site);
+    });
+  }
+
+  /** The chat tab as the extension last reported it, or null. */
+  chatOf(tab: number | null | undefined): ChatView | null {
+    if (tab === null || tab === undefined) return null;
+    return this.sites?.chats.find((c) => c.tab === tab && c.present) ?? null;
+  }
+
   /** Saves the whole set of tool servers; the engine checks it first. */
   saveServers(config: McpConfig): Promise<Result> {
     return this.guarded('servers', async () => {
@@ -1007,11 +1220,179 @@ export class AppState {
     });
   }
 
+  /** Changes the settings for instruction files and skills; the engine returns those in force. */
+  setWorkstyleSettings(change: Partial<WorkStyleSettings>): Promise<Result> {
+    return this.guarded('workstyle', async () => {
+      if (!this.workstyleSettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.workstyleSettings = await this.backend.setWorkstyleSettings({ ...this.workstyleSettings, ...change });
+      if (this.skills !== null) await this.loadSkills();
+    });
+  }
+
+  /** Reads the skill folders again. */
+  async loadSkills(): Promise<void> {
+    try {
+      this.skills = await this.backend.skills();
+      this.skillsError = null;
+    } catch (e) {
+      this.skillsError = AppFailure.from(e).message;
+      this.skills ??= [];
+    }
+  }
+
+  /** Switches one skill on or off; nothing but the name is kept. */
+  setSkillOn(name: string, on: boolean): Promise<Result> {
+    const off = (this.workstyleSettings?.disabled_skills ?? []).filter((n) => n !== name);
+    if (!on) off.push(name);
+    return this.setWorkstyleSettings({ disabled_skills: off.sort() });
+  }
+
+  openSkillsFolder(): Promise<Result> {
+    return this.guarded('open-skills', () => this.backend.openSkillsFolder());
+  }
+
+  openSkillFolder(folder: string): Promise<Result> {
+    return this.guarded(`open-skill:${folder}`, () => this.backend.openSkillFolder(folder));
+  }
+
+  /** The user-wide instructions as written. */
+  async readUserInstructions(): Promise<{ ok: true; text: string } | { ok: false; error: AppFailure }> {
+    try {
+      return { ok: true, text: await this.backend.userInstructions() };
+    } catch (e) {
+      return { ok: false, error: AppFailure.from(e) };
+    }
+  }
+
+  saveUserInstructions(text: string): Promise<Result> {
+    return this.guarded('user-instructions', () => this.backend.setUserInstructions(text));
+  }
+
+  openUserInstructions(): Promise<Result> {
+    return this.guarded('user-instructions', () => this.backend.openUserInstructions());
+  }
+
+  /** Reads the web settings. */
+  async loadWebSettings(): Promise<void> {
+    try {
+      this.webSettings = await this.backend.webSettings();
+    } catch {
+      // Keep what was shown.
+    }
+  }
+
+  /** Changes the web settings. Only this window can; the engine refuses an entry that is not a host name. */
+  setWebSettings(change: Partial<WebSettings>): Promise<Result> {
+    return this.guarded('web', async () => {
+      if (!this.webSettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.webSettings = await this.backend.setWebSettings({ ...this.webSettings, ...change });
+    });
+  }
+
+  /** Tells the user a note the app returned when a choice could not be kept, then reads the changed parts again. */
+  private async afterAccessChange(note: string | null): Promise<void> {
+    if (note) this.notice(note);
+    this.invalidate('status', 'access');
+    await this.flush();
+  }
+
+  /** Sets the level of chats that have none of their own. Only the user does this, here. */
+  setDefaultAccess(level: AccessLevel): Promise<Result> {
+    return this.guarded('access:default', async () => {
+      await this.afterAccessChange(await this.backend.setDefaultAccess(level));
+    });
+  }
+
+  /** Sets the level of one chat. */
+  setChatAccess(chat: string, level: AccessLevel): Promise<Result> {
+    return this.guarded(`access:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.setChatAccess(chat, level));
+    });
+  }
+
+  /** Turns plan mode on or off in one chat. */
+  setPlanMode(chat: string, on: boolean): Promise<Result> {
+    return this.guarded(`access:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.setPlanMode(chat, on));
+    });
+  }
+
+  /** Approves or rejects a plan; a rejection can carry a note for the AI. */
+  answerPlan(chat: string, seq: number, approve: boolean, note: string | null): Promise<Result> {
+    return this.guarded(`plan:${chat}`, async () => {
+      await this.afterAccessChange(await this.backend.answerPlan(chat, seq, approve, note));
+    });
+  }
+
+  /** Sets the size of a result for one site, or with null puts it back to the site's default. */
+  setSiteResultChars(site: string, chars: number | null): Promise<Result> {
+    return this.guarded(`site:${site}`, async () => {
+      this.siteSizes = await this.backend.setSiteResultChars(site, chars);
+    });
+  }
+
+  /** The level of chats that have none of their own. */
+  get defaultAccess(): AccessLevel {
+    return this.status?.default_access ?? 'full';
+  }
+
   /** Sets whether values that look like secrets are masked in what is typed into a chat. */
   setSafetySettings(change: Partial<SafetySettings>): Promise<Result> {
     return this.guarded('safety', async () => {
       if (!this.safetySettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
       this.safetySettings = await this.backend.setSafetySettings({ ...this.safetySettings, ...change });
+    });
+  }
+
+  /** Adds a rule to the Auto allow-list from what the user wrote in Safety settings. */
+  addCommandRule(draft: RuleDraft): Promise<Result> {
+    return this.guarded('rules', async () => {
+      const rule = await this.backend.addCommandRule(draft);
+      this.commandRules = [...this.commandRules.filter((r) => r.id !== rule.id), rule];
+    });
+  }
+
+  /** Removes a rule; a command Auto mode let through under it is asked again. */
+  removeCommandRule(id: string): Promise<Result> {
+    return this.guarded('rules', async () => {
+      try {
+        await this.backend.removeCommandRule(id);
+      } finally {
+        this.commandRules = await this.backend.commandRules();
+        this.invalidate('approvals');
+        await this.flush();
+      }
+    });
+  }
+
+  /**
+   * Makes a rule from the command on screen, for the user's click on "Always
+   * allow ...". Only the rule: the command itself is answered apart.
+   */
+  allowAlways(task: string, call: CallPreview, anyArgs: boolean): Promise<Result> {
+    return this.guarded(`rule:${task}`, async () => {
+      const rule = await this.backend.allowCommandAlways(task, call.call_id, call.preview, anyArgs);
+      this.commandRules = [...this.commandRules.filter((r) => r.id !== rule.id), rule];
+    });
+  }
+
+  /** Turns optional tool groups on or off. Every group starts off. */
+  setExtraTools(change: Partial<ExtraTools>): Promise<Result> {
+    return this.guarded('extra-tools', async () => {
+      if (!this.extraTools) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      this.extraTools = await this.backend.setExtraTools({ ...this.extraTools, ...change });
+    });
+  }
+
+  /** The open windows to pick from for a screenshot. */
+  captureWindows(): Promise<WindowChoice[]> {
+    return this.backend.captureWindows();
+  }
+
+  /** Picks the window for a waiting screenshot call; the request then comes again with its picture. */
+  chooseWindow(task: string, callId: string, window: number): Promise<Result> {
+    return this.guarded(`window:${task}`, async () => {
+      await this.backend.chooseWindow(task, callId, window);
     });
   }
 
@@ -1022,8 +1403,8 @@ export class AppState {
   setControlSettings(change: Partial<ControlSettings>): Promise<Result> {
     return this.guarded('control', async () => {
       if (!this.control) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
-      const { enabled, allow_send } = this.control;
-      this.control = await this.backend.setControlSettings({ enabled, allow_send, ...change });
+      const { enabled, allow_send, allow_mode_switch } = this.control;
+      this.control = await this.backend.setControlSettings({ enabled, allow_send, allow_mode_switch, ...change });
     });
   }
 

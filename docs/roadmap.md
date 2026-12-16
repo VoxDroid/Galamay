@@ -8,6 +8,27 @@ Status words: `now` (being built), `next` (ordered, not started), `later` (agree
 
 Order of work: A, B, then C to I in the order written, J, K. Items inside a group are in build order.
 
+## Built on the night of 2026-12-15
+
+Marked `done` below means built and covered by the quick checks (Rust, extension and desktop unit and
+integration tests) and, since then, by the window and browser suites. What was not used on a live chat
+site yet is listed here and under B.
+
+Not seen working outside tests:
+
+- The Firefox build in a real Firefox.
+- The real clipboard, screen capture and system information (tests use stand-ins).
+- A fetch over https (the tests use plain http).
+- Attaching an image or a file on each site.
+- The resend after a speed limit on DeepSeek and OpenRouter.
+- Gemini's Chat and Task switch in a chat that already has messages.
+
+Known gaps:
+
+- The side panel does not show a chat's access level or plan mode; the tray count leaves out waiting plans.
+- A write that fails halfway through a patch over several files has no test.
+- Some tests for links that lead out of a folder are skipped where the system cannot make a link.
+
 ## A. Fixes from live use
 
 Built and tested; each still needs the user's own try on the real site (see B).
@@ -31,9 +52,17 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Deep test of each site's adapter through the control server, one site at a time: new chat, existing chat, long reply, stop, edit, attach, results, a busy chat, a paused task. Gemini and AI Studio done on 2026-12-15 for a new chat, several steps, long results, masked secrets, an exact copy, the edit guard and five calls at once; stop, attach, a busy chat and a paused task are still to do there | now |
+| Deep test of each site's adapter through the control server, with a stress run (ten files one step at a time, a 600-line read, five calls in one reply, an exact copy, an edit and its undo). Passed in full on 2026-12-15: Gemini (Chat and Task), AI Studio, T3 Chat, Claude. Stopped by the site's own limit, which Galamay now reports: DeepSeek, Kimi, Mistral, OpenRouter (free models). Not run again: ChatGPT, Grok | now |
 | Gemini's agent design (another message box and other message elements, with its own Allow card): an adapter for it, and a notice when the site itself asks the user to allow something. Galamay never answers that card | next |
+| A site's own stop is named on the chip and in the side panel ("needs you" and why): a bot check, a dialog, a message limit, signed out | done |
+| Limit notices read by their words: Mistral, DeepSeek, OpenRouter; Kimi's dialog; T3 Chat's bot check. English wording only | done |
+| DeepSeek and Kimi: the new notices seen on the live site | next |
+| ChatGPT: the "start a new session" notice (a saved page is needed) | next |
+| Gemini's Chat and Task switch pressed when an agent asks for a mode (a control tool, a wire field) | done |
+| A send taken in a hidden tab answers "sent, waiting for the tab" to a control client, not "not sent" | done |
+| The app says when a chat waits because its tab is hidden (a wire field) | done |
 | ChatGPT: a saved page holds two message boxes; a look at the live page | next |
+| ChatGPT: Skip pressed on the 'which reply is better' card, seen on the live site | next |
 | A table in a reply is read with its cells apart | next |
 | The status chip's place checked on each site (moved below the header on AI Studio) | next |
 | A command, a background server, stop and time limit | next |
@@ -52,26 +81,26 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Guard: refuse an edit when the file changed since the AI read it | done |
 | Guard: two chats changing the same file | done |
-| Read images and PDFs | next |
-| The AI attaches a file to the chat | next |
-| Long results as an attached file (setting, off by default) | next |
-| Folder notes shown at the start of a new chat | next |
-| Edit by unified diff patch | later |
-| Watch a file or folder for changes | later |
-| Notebook editing | later |
+| Read images and PDFs | done |
+| The AI attaches a file to the chat | done |
+| Long results as an attached file (setting, off by default) | done |
+| Folder notes shown at the start of a new chat | done |
+| Edit by unified diff patch | done |
+| Watch a file or folder for changes | done |
+| Notebook editing | done |
 
 ## D. Commands and processes
 
 | Item | Status |
 | --- | --- |
-| Auto mode allow-list by program and arguments | next |
-| Restart a process | next |
+| Auto mode allow-list by program and arguments | done |
+| Restart a process | done |
 | Time left shown for a foreground command | done |
-| Command risk classes: safe, caution, dangerous | next |
-| List and stop by port | next |
+| Command risk classes: safe, caution, dangerous. A dangerous command asks in every mode except Bypass (decided 2026-12-16) | done |
+| List and stop by port | done |
 | Input typed into a running process | later |
 | Terminal sessions that keep their state | later |
-| Shell choice | later |
+| Shell choice (nothing to choose today: Galamay runs programs directly, never through a shell) | later |
 
 ## E. Control and safety
 
@@ -79,23 +108,23 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Browser details sent only after the connection is proven | done |
 | Secret masking in results | done |
-| Folder names compared in their full form, so a short 8.3 name matches its folder | next |
-| Per-site result size | next |
-| Access level per chat: read only, read and write, full | next |
-| Plan mode | next |
+| Folder names compared in their full form, so a short 8.3 name matches its folder | done |
+| Per-site result size | done |
+| Access level per chat: read only, read and write, full | done |
+| Plan mode | done |
 | Tool picker per chat | later |
-| Lockout after repeated wrong pairing codes | later |
+| Lockout after repeated wrong pairing codes | done |
 
 ## F. Other tools
 
 | Item | Status |
 | --- | --- |
-| Web fetch and HTTP requests, local addresses guarded | next |
+| Web fetch and HTTP requests, local addresses guarded | done |
 | Web search | later |
-| Screenshot of the screen or a window | later |
-| System information | later |
-| SQLite read-only queries | later |
-| Clipboard read and write, asks every time | later |
+| Screenshot of the screen or a window (Windows only) | done |
+| System information | done |
+| SQLite read-only queries | done |
+| Clipboard read and write, asks every time | done |
 | Batch script tool | later |
 | User-defined script tools, locked until approved | later |
 | Code intelligence (symbol navigation) | later |
@@ -108,8 +137,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Allow, ask or block per server | next |
+| Allow, ask or block per server | done |
 | Resources and prompts | later |
+| Ready-made connections with their steps: Blender, Roblox Studio, a web browser, Chrome DevTools, documents, programming guides, GitHub, Figma. The first six connected for real on 2026-12-16; GitHub (needs a token) and Figma were not tried | done |
 | SSE transport | later |
 | OAuth sign-in to remote servers | later |
 | WebSocket transport | later |
@@ -120,8 +150,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Project instruction files | next |
-| Skills | next |
+| Project instruction files | done |
+| Skills | done |
 | Editable instructions and a prompt library | later |
 | Slash shortcuts | later |
 | Resume a task; hand a long chat off to a new one | later |
@@ -135,10 +165,14 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Firefox build | next |
+| Firefox build (built, add-on id `galamay@voxdroid`; not run in a real Firefox yet) | now |
+| Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (needs the Mozilla keys once; not run yet) | now |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Reliable work in a background tab | next |
+| A slower default pace on sites that refuse fast sends (DeepSeek, Kimi, T3 Chat), and a resend after a short speed limit | done |
+| Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | done |
+| Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |
 | Qwen, Z.ai, Perplexity | later |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
 | Public compatibility table | later |
@@ -155,10 +189,14 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Protocol document brought up to date with the newest fields | next |
-| Licence review of third-party libraries | later |
-| Installer and a first-run self-check | later |
-| Version check from release tags, then a signed updater | later |
+| Protocol document brought up to date with the newest fields | done |
+| Licence review of third-party libraries (done for everything that ships; two packages used only for development are still listed under "Needs a decision") | done |
+| A new window: own title bar, five places, the arm that holds up what waits, a Look page with a simple mode | done |
+| Setup program, MSI and portable zip for Windows | done |
+| A page in the app on how to use Galamay | done |
+| First-run self-check | next |
+| Release by tag: a version tag runs the checks, builds the installers, the portable zip and both extensions, and publishes them on GitHub Releases (written; runs for the first time with the first tag) | now |
+| Automatic updates of the app from GitHub Releases, each update signed with our own key and checked before it installs | done |
 | Comparison document checked and published | later |
 | CI on every push, when the repository is public | done |
 | macOS and Linux builds | later |

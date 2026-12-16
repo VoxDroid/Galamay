@@ -297,6 +297,12 @@ impl Inner {
             }
             Action::Write { path, .. } => plan.wrote.push(path.clone()),
             Action::Rewrite { files } => plan.wrote.extend(files.iter().map(|(p, _)| p.clone())),
+            Action::NotebookRead { path, .. } => plan.reads.extend(read(path)),
+            // A removed file is forgotten: it no longer has a mark.
+            Action::Changes { ops, .. } => {
+                plan.wrote
+                    .extend(ops.iter().map(|o| o.path().to_path_buf()));
+            }
             Action::Copy { to, .. } => plan.wrote.push(to.clone()),
             Action::Move { from, to, .. } => plan.moved = Some((from.clone(), to.clone())),
             Action::Delete { path } => plan.deleted = Some(path.clone()),

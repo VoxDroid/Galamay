@@ -27,6 +27,9 @@ enum Cmd {
     Status,
     Pair,
     CancelPairing,
+    /// Ends a running pairing lock (after several wrong codes). Only this
+    /// local side can: the link and the control server have no such message.
+    UnlockPairing,
     Unpair,
     Scopes,
     AddScope {
@@ -376,6 +379,7 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
         }
         Cmd::Status => engine.status().await.map(|s| to_json(&s)),
         Cmd::CancelPairing => Ok(Value::Bool(engine.cancel_pairing())),
+        Cmd::UnlockPairing => Ok(Value::Bool(engine.unlock_pairing())),
         Cmd::Unpair => engine.unpair().await.map(Value::Bool),
         Cmd::Scopes => engine.scopes().await.map(|s| to_json(&s)),
         Cmd::AddScope { path, access } => {

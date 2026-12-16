@@ -237,7 +237,9 @@ impl Inner {
                     )
                 }
             }
-            OpRecord::WriteNew { path, hash, temp } => {
+            OpRecord::WriteNew {
+                path, hash, temp, ..
+            } => {
                 let (p, t) = (Path::new(path), Path::new(temp));
                 if hash_is(p, hash) {
                     remove_temp(t);
@@ -339,6 +341,7 @@ impl Inner {
                 path,
                 trash,
                 is_dir,
+                part_of,
                 ..
             } => {
                 let (p, t) = (Path::new(path), Path::new(trash));
@@ -349,6 +352,7 @@ impl Inner {
                             trash: trash.clone(),
                             is_dir: *is_dir,
                             fingerprint: fingerprint(t, *is_dir).ok(),
+                            part_of: *part_of,
                         };
                         let note = with_extra(
                             "Interrupted after the item went to Galamay's trash; the step counts as done.",

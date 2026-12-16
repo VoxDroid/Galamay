@@ -254,7 +254,7 @@ pub(crate) fn fill_page(lines: &[String], room: usize) -> (Vec<&String>, usize) 
 /// last line and its notes.
 pub(crate) fn page_room(head: &str, tail: &str, notes: &[String]) -> usize {
     let notes: usize = notes.iter().map(|n| chars(n) + 1).sum();
-    RESULT_BODY_CHARS
+    crate::tools::result_body_limit()
         .saturating_sub(chars(head) + 1)
         .saturating_sub(chars(tail) + 1)
         .saturating_sub(notes)

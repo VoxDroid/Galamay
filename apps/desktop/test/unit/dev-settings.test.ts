@@ -16,6 +16,39 @@ function text(el: Element): string {
   return el.textContent.replace(/\s+/g, ' ').trim();
 }
 
+describe('Folder notes: whether the notes go to the AI at the start of a new chat', () => {
+  it('is on by default, keeps the masking choice as it is, and saves its own choice', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const box = byTestId<HTMLInputElement>(target, 'notes-in-new-chats');
+    expect(box.checked).toBe(true);
+    expect(byTestId(target, 'notes-settings').querySelector('legend')?.textContent).toBe('Folder notes');
+    expect(text(byTestId(target, 'notes-in-new-chats-help'))).toContain('marked as your notes');
+    click(box);
+    await settle();
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: false });
+    expect(app.safetySettings).toEqual({ mask_secrets: true, notes_in_new_chats: false });
+    expect(box.checked).toBe(false);
+    // Turning it on asks nothing, and masking stays as it was.
+    click(box);
+    await settle();
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true });
+    expect(box.checked).toBe(true);
+  });
+
+  it('keeps the box as it was and shows the error line when saving fails', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const box = byTestId<HTMLInputElement>(target, 'notes-in-new-chats');
+    backend.setSafetySettings.mockRejectedValueOnce(fail('The safety settings could not be saved.'));
+    click(box);
+    await settle();
+    expect(box.checked).toBe(true);
+    expect(app.safetySettings?.notes_in_new_chats).toBe(true);
+    expect(byTestId(target, 'safety-error').textContent).toContain('The safety settings could not be saved.');
+  });
+});
+
 describe('Safety: masking values that look like secrets', () => {
   it('is on by default, says what it does in the quiet style, and asks before it is turned off', async () => {
     const { app, backend } = await started();
@@ -42,7 +75,7 @@ describe('Safety: masking values that look like secrets', () => {
     click(byTestId(target, 'mask-off-confirm-yes'));
     await settle();
     expect(backend.setSafetySettings).toHaveBeenCalledTimes(1);
-    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: false });
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: false, notes_in_new_chats: true });
     expect(target.querySelector('[data-testid="mask-off-confirm"]')).toBeNull();
     expect(box.checked).toBe(false);
     expect(app.safetySettings?.mask_secrets).toBe(false);
@@ -51,7 +84,7 @@ describe('Safety: masking values that look like secrets', () => {
     click(box);
     await settle();
     expect(target.querySelector('[data-testid="mask-off-confirm"]')).toBeNull();
-    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true });
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true });
     expect(box.checked).toBe(true);
   });
 
@@ -106,7 +139,7 @@ describe('Safety: masking values that look like secrets', () => {
 });
 
 describe('For developers: the control server', () => {
-  const on: ControlStatus = { enabled: true, allow_send: false, endpoint: ENDPOINT };
+  const on: ControlStatus = { enabled: true, allow_send: false, allow_mode_switch: true, endpoint: ENDPOINT };
 
   it('is the last group of Settings, off by default, with no address, and sending cannot be switched on', async () => {
     const { app } = await started();
@@ -114,7 +147,7 @@ describe('For developers: the control server', () => {
     const section = byTestId(target, 'settings');
     const group = byTestId(target, 'control-settings');
     expect(section.lastElementChild).toBe(group);
-    expect(group.querySelector('legend')?.textContent).toBe('For developers');
+    expect(group.querySelector('legend')?.textContent).toBe('Control server');
     const server = byTestId<HTMLInputElement>(target, 'control-server');
     const send = byTestId<HTMLInputElement>(target, 'control-send');
     expect(server.checked).toBe(false);
@@ -149,7 +182,7 @@ describe('For developers: the control server', () => {
 
     click(byTestId(target, 'control-on-confirm-yes'));
     await settle();
-    expect(backend.setControlSettings).toHaveBeenCalledWith({ enabled: true, allow_send: false });
+    expect(backend.setControlSettings).toHaveBeenCalledWith({ enabled: true, allow_send: false, allow_mode_switch: true });
     expect(target.querySelector('[data-testid="control-on-confirm"]')).toBeNull();
     expect(server.checked).toBe(true);
     expect(byTestId(target, 'control-address').textContent).toBe(ENDPOINT.url);
@@ -223,14 +256,14 @@ describe('For developers: the control server', () => {
     await settle();
     click(byTestId(target, 'control-send-confirm-yes'));
     await settle();
-    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: true });
+    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: true, allow_mode_switch: true });
     expect(send.checked).toBe(true);
     expect(app.control?.allow_send).toBe(true);
 
     click(send);
     await settle();
     expect(target.querySelector('[data-testid="control-send-confirm"]')).toBeNull();
-    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: false });
+    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: false, allow_mode_switch: true });
     expect(send.checked).toBe(false);
   });
 
@@ -244,7 +277,7 @@ describe('For developers: the control server', () => {
     click(server);
     await settle();
     expect(target.querySelector('[data-testid="control-on-confirm"]')).toBeNull();
-    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: false, allow_send: false });
+    expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: false, allow_send: false, allow_mode_switch: true });
     expect(server.checked).toBe(false);
     expect(byTestId<HTMLInputElement>(target, 'control-send').checked).toBe(false);
     expect(byTestId<HTMLInputElement>(target, 'control-send').disabled).toBe(true);
@@ -330,7 +363,7 @@ describe('For developers: the control server', () => {
     await settle();
     expect(byTestId(target, 'control-address').textContent).toBe('http://127.0.0.1:50999/mcp');
     expect(target.textContent).not.toContain('tk-new');
-    backend.snapshot.mockResolvedValue({ ...snap, control: { enabled: false, allow_send: false, endpoint: null } });
+    backend.snapshot.mockResolvedValue({ ...snap, control: { enabled: false, allow_send: false, allow_mode_switch: true, endpoint: null } });
     backend.emit({ kind: 'resync' });
     await settle();
     expect(target.querySelector('[data-testid="control-endpoint"]')).toBeNull();

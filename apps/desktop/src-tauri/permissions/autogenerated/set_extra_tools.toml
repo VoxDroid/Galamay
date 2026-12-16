@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-extra-tools"
+description = "Enables the set_extra_tools command without any pre-configured scope."
+commands.allow = ["set_extra_tools"]
+
+[[permission]]
+identifier = "deny-set-extra-tools"
+description = "Denies the set_extra_tools command without any pre-configured scope."
+commands.deny = ["set_extra_tools"]

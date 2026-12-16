@@ -73,7 +73,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 64;
 
 /// What the user chose for the control server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlSettings {
     /// Whether the server runs. Off by default.
     #[serde(default)]
@@ -82,6 +82,29 @@ pub struct ControlSettings {
     /// default, and meaningful only while the server runs.
     #[serde(default)]
     pub allow_send: bool,
+    /// "Let agents switch Gemini between Chat and Task." On by default. On,
+    /// a control client may ask a chat that is idle to switch, also when it
+    /// already holds messages (where the site's page has a switch to press);
+    /// off, only an idle chat that is still empty. This is a change of the
+    /// site's page, not of any permission of Galamay's, and Galamay presses
+    /// the switch only when an agent asks. Meaningful only while the server
+    /// runs.
+    #[serde(default = "yes")]
+    pub allow_mode_switch: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for ControlSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_send: false,
+            allow_mode_switch: true,
+        }
+    }
 }
 
 impl ControlSettings {
@@ -172,6 +195,10 @@ impl ControlCtx {
 
     pub(crate) fn allow_send(&self) -> bool {
         lock(&self.settings).allow_send
+    }
+
+    pub(crate) fn allow_mode_switch(&self) -> bool {
+        lock(&self.settings).allow_mode_switch
     }
 
     pub(crate) fn masking(&self) -> bool {
@@ -739,13 +766,16 @@ mod tests {
         );
         assert!(!ControlSettings::default().enabled);
         assert!(!ControlSettings::default().allow_send);
+        assert!(ControlSettings::default().allow_mode_switch);
         ControlSettings {
             enabled: true,
             allow_send: true,
+            allow_mode_switch: false,
         }
         .save(dir.path())
         .unwrap();
         assert!(ControlSettings::load(dir.path()).allow_send);
+        assert!(!ControlSettings::load(dir.path()).allow_mode_switch);
         std::fs::write(dir.path().join(CONTROL_SETTINGS_FILE), "garbage").unwrap();
         assert_eq!(
             ControlSettings::load(dir.path()),

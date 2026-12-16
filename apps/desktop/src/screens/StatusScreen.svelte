@@ -11,12 +11,27 @@
   import Alert from '../lib/components/Alert.svelte';
   import ChatName from '../lib/components/ChatName.svelte';
   import TodoListView from '../lib/components/TodoListView.svelte';
+  import InstructionUseView from '../lib/components/InstructionUseView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
-  import { groupByChat, todoListFor } from '../lib/chat.ts';
-  import { TASK_LOOK, browserText, plural } from '../lib/text.ts';
+  import ChatAccessBlock from './ChatAccessBlock.svelte';
+  import { groupByChat, instructionUseFor, todoListFor } from '../lib/chat.ts';
+  import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, plural, when } from '../lib/text.ts';
+  import { hasArm } from '../lib/look.ts';
+  import CopyButton from '../lib/components/CopyButton.svelte';
+  import { onMount } from 'svelte';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
+
+  // Which mode a chat's site is in (Chat or Task), from what the page reported.
+  onMount(() => {
+    void app.loadSites();
+  });
+
+  function modeWord(tab: number | null): string | null {
+    const mode = app.chatOf(tab)?.mode;
+    return mode ? SITE_MODE_WORDS[mode] : null;
+  }
 
   const s = $derived(app.status);
   const paired = $derived(s?.paired_origin != null);
@@ -27,15 +42,20 @@
   const pairedName = $derived(s?.paired?.name ?? null);
   const pairedBrowser = $derived(browserText(s?.paired?.client));
 
+  const waiting = $derived(app.waitingCount + app.pendingPlans.length);
+  const lately = $derived(app.history.filter((h) => !h.live).slice(0, 3));
+
   const headline = $derived.by(() => {
+    if (waiting > 0) return waiting === 1 ? 'One question for you' : `${String(waiting)} questions for you`;
     if (app.engine.state !== 'running' || !s) return 'Galamay is starting.';
     if (!paired) return 'Pair your browser to begin.';
     if (!connected) return 'Paired, but your browser is not connected.';
     if (folders === 0) return 'Connected. Now grant a folder.';
-    return 'Galamay is connected to your browser.';
+    return 'All clear';
   });
 
   const lead = $derived.by(() => {
+    if (waiting > 0) return 'Nothing changes until you answer.';
     if (app.engine.state !== 'running' || !s) return 'This takes a moment.';
     if (!paired)
       return 'Galamay lets an AI chat in your browser work with files on this computer, inside folders you choose. First, connect the Galamay extension in your browser to this app.';
@@ -43,20 +63,28 @@
       return 'Open Chrome or Edge with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.';
     if (folders === 0)
       return 'Galamay can only work inside folders you grant. Until you grant one, a chat can ask but nothing on this computer can be read or changed.';
-    return 'Ask for something in a supported AI chat. Requests to change files appear under Approvals and in the browser side panel, and everything Galamay changed is listed under History.';
+    return 'Galamay is connected and nothing is waiting for you.';
   });
 
-  /** The extension's id, from its origin. */
-  function extensionId(origin: string): string {
-    return origin.replace(/^chrome-extension:\/\//, '');
-  }
-
+  const FIRST_ASK = 'List what is in my folder and tell me what each file is.';
   let stopError = $state<string | null>(null);
 </script>
 
 <section aria-labelledby="status-title" class="screen">
-  <h1 id="status-title" class="display d3" data-testid="status-headline">{headline}</h1>
-  <p class="lg lead">{lead}</p>
+  <div class="hero" class:arm={hasArm(app.look)} data-hero>
+    <h1 id="status-title" class="display d3" data-testid="status-headline" data-clear>{headline}</h1>
+    <p class="lg lead" data-clear>{lead}</p>
+    {#if waiting > 0}
+      <div><button type="button" class="btn btn-ink big" data-testid="read-it" onclick={() => go('approvals')}>{waiting === 1 ? 'Read it' : 'Read them'}</button></div>
+    {/if}
+  </div>
+
+  {#if app.update.state === 'available'}
+    <div class="update" data-testid="update-note">
+      <p><span class="strong">Galamay <SafeText value={app.update.version} max={40} oneLine /> is out.</span> <span class="muted">You have {app.appVersion}.</span></p>
+      <button type="button" class="btn btn-outline" onclick={() => go('about')}>See what is new</button>
+    </div>
+  {/if}
 
   {#if app.notices.length > 0}
     <ul class="notices" data-testid="notices" aria-label="Notices">
@@ -78,7 +106,7 @@
           {#if paired}
             <p class="muted sm">Done.</p>
           {:else}
-            <p class="muted sm">Get a six-digit code here and type it on the extension's pairing page: Pair with the app in its side panel.</p>
+            <p class="muted sm">The next page says where to get the extension, and shows a six-digit code to type into it.</p>
             <button type="button" class="btn btn-ink step-btn" onclick={() => go('pairing')}>Go to pairing</button>
           {/if}
         </div>
@@ -105,7 +133,10 @@
     </ol>
   {/if}
 
+  {#snippet details()}
   {#if s}
+    <details class="more" data-testid="connection-details">
+    <summary class="strong">Connection details</summary>
     <dl class="facts">
       <div>
         <dt class="muted">Browser extension</dt>
@@ -130,7 +161,7 @@
             {:else}
               <span data-testid="status-paired-with">Paired with the extension</span>
             {/if}
-            <span class="mono untrusted-path faint id">{extensionId(s.paired_origin)}</span>
+            <span class="mono untrusted-path faint id">{originText(s.paired_origin)}</span>
           {:else}
             <span>Not paired</span>
           {/if}
@@ -152,7 +183,9 @@
         <dd><PathText value={app.dataDir} raw /></dd>
       </div>
     </dl>
+    </details>
   {/if}
+  {/snippet}
 
   {#if live.length > 0}
     <h2 class="display d1 sub">Running now</h2>
@@ -163,8 +196,12 @@
     <ul class="chats">
       {#each liveChats as g (g.key)}
         {@const todo = todoListFor(app.todoLists, g.chat)}
+        {@const uses = instructionUseFor(app.instructionUses, g.chat)}
         <li class="chat-group" data-testid="live-chat">
-          <h3 class="chat-head"><ChatName chat={g.chat} tab={g.tab} /></h3>
+          <h3 class="chat-head">
+            <ChatName chat={g.chat} tab={g.tab} />
+            {#if modeWord(g.tab)}<span class="mode xs muted" data-testid="chat-mode">{modeWord(g.tab)}</span>{/if}
+          </h3>
           <SiteCheck {app} tab={g.tab} place="status" />
           <ul class="live">
             {#each g.rows as t (t.task)}
@@ -191,23 +228,153 @@
             {/each}
           </ul>
           {#if todo}<TodoListView list={todo} />{/if}
+          {#if uses}<InstructionUseView use={uses} />{/if}
         </li>
       {/each}
     </ul>
   {/if}
 
+  {#if lately.length > 0}
+    <div>
+      <h2 class="display d1">Lately</h2>
+      <ul class="lately" data-testid="lately">
+        {#each lately as h (h.task)}
+          <li>
+            <button type="button" class="row-btn late" onclick={() => go('history')}>
+              <span class="late-words">
+                {#if h.goal}<span class="one"><SafeText value={h.goal} max={90} oneLine /></span>{:else}<span class="muted">No request was recorded</span>{/if}
+                <span class="muted sm">{when(h.started_at)}</span>
+              </span>
+              <Chip look={TASK_LOOK[h.state]} />
+            </button>
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
+
+  {#if paired && connected && folders > 0 && app.history.length === 0}
+    <div class="try" data-testid="try-it">
+      <h2 class="display d1">Try it</h2>
+      <p>Open a chat on one of the sites and ask, for example: <q>{FIRST_ASK}</q></p>
+      <div class="try-actions">
+        <button type="button" class="btn btn-ink" onclick={() => go('sites')}>Open a chat</button>
+        <CopyButton text={FIRST_ASK} what="Copy the example" />
+      </div>
+    </div>
+  {/if}
+
+  <ChatAccessBlock {app} />
+  {@render details()}
+
+  <div><button type="button" class="text-btn" data-testid="how-to" onclick={() => go('help')}>How to use Galamay</button></div>
   <p class="faint xs version">Galamay {app.appVersion}</p>
 </section>
 
 <style>
+  .update {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gm-space-3) var(--gm-space-5);
+    max-width: 760px;
+    padding: var(--gm-space-3) var(--gm-space-4);
+    border: var(--gm-border-hair) solid var(--gm-line-strong);
+    border-radius: var(--gm-radius-md);
+  }
+
   .screen {
     display: grid;
     gap: var(--gm-space-5);
   }
 
+  .hero {
+    display: grid;
+    align-content: start;
+    gap: var(--gm-space-3);
+  }
+
+  /* Room for the arm at the right, and under it. */
+  .hero.arm {
+    min-height: 236px;
+    padding-right: min(276px, 48%);
+  }
+
+  .hero h1 {
+    max-width: 12em;
+  }
+
   .lead {
-    max-width: 640px;
+    max-width: 26em;
     color: var(--gm-text-muted);
+  }
+
+  .big {
+    margin-top: var(--gm-space-4);
+    min-height: 46px;
+    padding: 0 var(--gm-space-6);
+  }
+
+  .try {
+    display: grid;
+    gap: var(--gm-space-3);
+    max-width: 760px;
+  }
+
+  .try-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-4);
+  }
+
+  .lately {
+    list-style: none;
+    margin: var(--gm-space-3) 0 0;
+    padding: 0;
+  }
+
+  .lately li {
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .late {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gm-space-5);
+    /* The words stay in line with the heading; the hover colour reaches past them. */
+    width: calc(100% + 2 * var(--gm-space-3));
+    margin: 0 calc(-1 * var(--gm-space-3));
+    padding: var(--gm-space-4) var(--gm-space-3);
+    border: 0;
+    border-radius: var(--gm-radius-sm);
+    background: none;
+    color: var(--gm-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--gm-dur-tap) var(--gm-ease-reach);
+  }
+
+  .late:hover {
+    background: var(--gm-sunk);
+  }
+
+  .late-words {
+    display: grid;
+    min-width: 0;
+  }
+
+  .more > summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--gm-hit-min);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
   }
 
   .steps {
@@ -313,6 +480,10 @@
     font-size: var(--gm-size-md);
     font-weight: var(--gm-weight-regular);
     min-width: 0;
+  }
+
+  .mode {
+    margin-left: var(--gm-space-2);
   }
 
   .live,

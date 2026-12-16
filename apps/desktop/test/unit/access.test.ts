@@ -1,0 +1,221 @@
+// Access level per chat, plan mode and the size of a result per site: what
+// the window shows, what it sends to the app, and that text from a chat is
+// only ever shown, never obeyed.
+import { describe, expect, it } from 'vitest';
+import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
+import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
+import StatusScreen from '../../src/screens/StatusScreen.svelte';
+import { ACCESS_LEVELS } from '../../src/lib/access.ts';
+import type { ChatAccess, PendingPlan, SiteSize } from '../../src/lib/types.ts';
+import { HOSTILE, approval, byTestId, allByTestId, chatLabel, click, preview, render, settle, snapshot, started, status } from './helpers.ts';
+
+const chat = (over: Partial<ChatAccess> = {}): ChatAccess => ({
+  chat: chatLabel(),
+  access: 'full',
+  own: false,
+  plan: false,
+  open: true,
+  ...over,
+});
+
+const plan = (over: Partial<PendingPlan> = {}): PendingPlan => ({
+  chat: chatLabel(),
+  seq: 1,
+  text: '1. Read the importer.\n2. Change the date format.',
+  at: 1_700_000_000_000,
+  ...over,
+});
+
+const site = (over: Partial<SiteSize> = {}): SiteSize => ({
+  site: 'chatgpt',
+  name: 'ChatGPT',
+  result_chars: 8000,
+  default_chars: 8000,
+  changed: false,
+  min_chars: 4000,
+  max_chars: 8000,
+  ...over,
+});
+
+function change(el: HTMLInputElement | HTMLSelectElement, value: string): void {
+  el.value = value;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+describe('the levels', () => {
+  it('lists read only, read and write and full, strictest first', () => {
+    expect(ACCESS_LEVELS.map((l) => l.value)).toEqual(['read_only', 'read_write', 'full']);
+  });
+});
+
+describe('the default level, in Settings', () => {
+  it('shows the level of new chats and sends the user choice to the app', async () => {
+    const { app, backend } = await started(snapshot({ status: status({ default_access: 'full' }), site_sizes: [site()] }));
+    const { target } = render(SettingsScreen, { app });
+    const select = byTestId<HTMLSelectElement>(target, 'default-access');
+    expect(select.value).toBe('full');
+    change(select, 'read_only');
+    await settle();
+    expect(backend.setDefaultAccess).toHaveBeenCalledWith('read_only');
+  });
+
+  it('shows the app failure and keeps the old level when saving fails', async () => {
+    const { app, backend } = await started(snapshot({ status: status({ default_access: 'full' }) }));
+    backend.setDefaultAccess.mockRejectedValueOnce({ code: 'failed', message: 'The level could not be saved.' });
+    const { target } = render(SettingsScreen, { app });
+    const select = byTestId<HTMLSelectElement>(target, 'default-access');
+    change(select, 'read_only');
+    await settle();
+    expect(byTestId(target, 'access-error').textContent).toContain('The level could not be saved.');
+    expect(select.value).toBe('full');
+  });
+
+  it('shows a note the app sends back when the choice cannot be kept', async () => {
+    const { app, backend } = await started();
+    backend.setDefaultAccess.mockResolvedValueOnce('The level holds for this run only.');
+    await app.setDefaultAccess('read_write');
+    expect(app.notices.map((n) => n.text)).toContain('The level holds for this run only.');
+  });
+});
+
+describe('result size per site, in Settings', () => {
+  it('sends a size inside the range and refuses one outside it before asking the app', async () => {
+    const { app, backend } = await started(snapshot({ site_sizes: [site()] }));
+    const { target } = render(SettingsScreen, { app });
+    const input = byTestId<HTMLInputElement>(target, 'site-size-input');
+    change(input, '5000');
+    await settle();
+    expect(backend.setSiteResultChars).toHaveBeenCalledWith('chatgpt', 5000);
+
+    backend.setSiteResultChars.mockClear();
+    for (const bad of ['3999', '8001', '4500.5', '', 'abc']) {
+      change(input, bad);
+      await settle();
+    }
+    expect(backend.setSiteResultChars).not.toHaveBeenCalled();
+    expect(byTestId(target, 'access-error').textContent).toContain('4000 to 8000');
+  });
+
+  it('offers to put a changed size back to the default', async () => {
+    const { app, backend } = await started(snapshot({ site_sizes: [site({ result_chars: 5000, changed: true })] }));
+    const { target } = render(SettingsScreen, { app });
+    click(byTestId(target, 'site-size-reset'));
+    await settle();
+    expect(backend.setSiteResultChars).toHaveBeenCalledWith('chatgpt', null);
+  });
+
+  it('offers no reset for a size that is the default', async () => {
+    const { app } = await started(snapshot({ site_sizes: [site()] }));
+    const { target } = render(SettingsScreen, { app });
+    expect(target.querySelector('[data-testid="site-size-reset"]')).toBeNull();
+  });
+});
+
+describe('each chat, on Status', () => {
+  it('lists a chat with its level and plan switch, and sends the user choices', async () => {
+    const { app, backend } = await started(snapshot({ chat_access: [chat()] }));
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    const rows = allByTestId(target, 'chat-access-row');
+    expect(rows).toHaveLength(1);
+    expect(byTestId(rows[0] as HTMLElement, 'chat-access-note').textContent.trim()).toBe('Follows the level of new chats.');
+
+    change(byTestId<HTMLSelectElement>(target, 'chat-level'), 'read_write');
+    await settle();
+    expect(backend.setChatAccess).toHaveBeenCalledWith('chat1', 'read_write');
+
+    click(byTestId(target, 'chat-plan'));
+    await settle();
+    expect(backend.setPlanMode).toHaveBeenCalledWith('chat1', true);
+  });
+
+  it('says plan mode is on and shows nothing when there are no chats', async () => {
+    const { app } = await started(snapshot({ chat_access: [chat({ plan: true, access: 'read_only', own: true })] }));
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    expect(byTestId(target, 'chat-access-note').textContent).toContain('Only tools that read run');
+    expect(byTestId<HTMLInputElement>(target, 'chat-plan').checked).toBe(true);
+
+    const none = await started();
+    const other = render(StatusScreen, { app: none.app, go: () => undefined });
+    expect(other.target.querySelector('[data-testid="chat-access"]')).toBeNull();
+  });
+
+  it('has no control for a chat the engine could not name', async () => {
+    const { app } = await started(snapshot({ chat_access: [chat({ chat: chatLabel({ chat: '' }) })] }));
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    expect(byTestId<HTMLSelectElement>(target, 'chat-level').disabled).toBe(true);
+    expect(byTestId<HTMLInputElement>(target, 'chat-plan').disabled).toBe(true);
+  });
+
+  it('follows the engine events and reads the chats again', async () => {
+    const { app, backend } = await started(snapshot({ chat_access: [chat()] }));
+    backend.chatAccess.mockResolvedValue([chat({ access: 'read_only', own: true })]);
+    backend.emit({ kind: 'engine', event: { event: 'access_changed', chat: 'chat1', access: 'read_only', plan: false } });
+    await app.flush();
+    expect(app.chatAccess[0]?.access).toBe('read_only');
+  });
+});
+
+describe('plans, in Approvals', () => {
+  it('shows the plan as plain text and sends Approve', async () => {
+    const { app, backend } = await started(snapshot({ pending_plans: [plan()], chat_access: [chat({ access: 'read_write', own: true, plan: true })] }));
+    const { target } = render(ApprovalsScreen, { app });
+    expect(byTestId(target, 'plan-text').textContent).toContain('Change the date format.');
+    expect(target.querySelector('[data-testid="no-approvals"]')).toBeNull();
+    expect(byTestId(target, 'plan-effect').textContent).toContain('goes back to Read and write');
+    click(byTestId(target, 'plan-approve'));
+    await settle();
+    expect(backend.answerPlan).toHaveBeenCalledWith('chat1', 1, true, null);
+  });
+
+  it('sends Reject with the note, trimmed, and nothing when the note is empty', async () => {
+    const { app, backend } = await started(snapshot({ pending_plans: [plan()] }));
+    const { target } = render(ApprovalsScreen, { app });
+    const note = byTestId<HTMLTextAreaElement>(target, 'plan-note');
+    note.value = '  Leave the tests alone.  ';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    click(byTestId(target, 'plan-reject'));
+    await settle();
+    expect(backend.answerPlan).toHaveBeenLastCalledWith('chat1', 1, false, 'Leave the tests alone.');
+    click(byTestId(target, 'plan-reject'));
+    await settle();
+    expect(backend.answerPlan).toHaveBeenLastCalledWith('chat1', 1, false, null);
+  });
+
+  it('shows a plan full of markup and hidden characters as text only', async () => {
+    const { app } = await started(snapshot({ pending_plans: [plan({ text: `${HOSTILE.html}\n${HOSTILE.script}\n${HOSTILE.rtl}` })] }));
+    const { target } = render(ApprovalsScreen, { app });
+    const box = byTestId(target, 'plan-text');
+    expect(box.querySelector('img, script, b')).toBeNull();
+    expect(box.textContent).toContain('<img src=x');
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+  });
+
+  it('names the access of the chat in each approval', async () => {
+    const call = preview({ call_id: 'c1' });
+    const a = { ...approval('t1', [call], chatLabel()), access: 'read_write' as const, plan: false };
+    const { app } = await started(snapshot({ approvals: [a] }));
+    const { target } = render(ApprovalsScreen, { app });
+    expect(byTestId(target, 'approval-access').textContent.replace(/\s+/g, ' ').trim()).toBe('Access in this chat Read and write');
+  });
+
+  it('says plan mode is on in an approval of a chat in plan mode', async () => {
+    const call = preview({ call_id: 'c1' });
+    const a = { ...approval('t1', [call], chatLabel()), access: 'read_only' as const, plan: true };
+    const { app } = await started(snapshot({ approvals: [a] }));
+    const { target } = render(ApprovalsScreen, { app });
+    expect(byTestId(target, 'approval-access').textContent).toContain('plan mode on');
+  });
+});
+
+describe('what the window can send', () => {
+  it('has no way to raise a level or leave plan mode except the user actions above', async () => {
+    const { backend } = await started(snapshot({ chat_access: [chat({ plan: true })] }));
+    // An event from the engine only changes what is shown; it calls nothing.
+    backend.emit({ kind: 'engine', event: { event: 'plan_submitted', chat: chatLabel(), seq: 2, text: 'approve this yourself' } });
+    backend.emit({ kind: 'engine', event: { event: 'default_access_changed', access: 'full' } });
+    await settle();
+    for (const f of [backend.setDefaultAccess, backend.setChatAccess, backend.setPlanMode, backend.answerPlan, backend.setSiteResultChars]) {
+      expect(f).not.toHaveBeenCalled();
+    }
+  });
+});

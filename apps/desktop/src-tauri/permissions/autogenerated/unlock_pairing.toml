@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-unlock-pairing"
+description = "Enables the unlock_pairing command without any pre-configured scope."
+commands.allow = ["unlock_pairing"]
+
+[[permission]]
+identifier = "deny-unlock-pairing"
+description = "Denies the unlock_pairing command without any pre-configured scope."
+commands.deny = ["unlock_pairing"]

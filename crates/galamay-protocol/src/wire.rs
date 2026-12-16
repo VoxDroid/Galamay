@@ -239,6 +239,9 @@ pub const MAX_SAY_CHARS: usize = 8_000;
 /// Longest `text` of an `instructions`, in characters.
 pub const MAX_INSTRUCTIONS_CHARS: usize = 100_000;
 
+/// Longest `notes` of an `instructions`, in characters.
+pub const MAX_NOTES_CHARS: usize = 8_000;
+
 /// Longest `cause` of an `error`, in characters (section 2, "Why pairing is
 /// closed").
 pub const MAX_CAUSE_CHARS: usize = 32;
@@ -273,6 +276,9 @@ pub const MAX_COMMAND_ARGS: usize = 100;
 /// Longest `command.line` of a call preview, in characters; the `args`
 /// together are at most this long too.
 pub const MAX_COMMAND_LINE_CHARS: usize = 8_191;
+
+/// Longest `command.class_why` of a call preview, in characters.
+pub const MAX_COMMAND_CLASS_WHY_CHARS: usize = 100;
 
 /// Longest server name (section 6, "Connected servers").
 pub const MAX_SERVER_NAME_CHARS: usize = 24;
@@ -430,6 +436,42 @@ pub enum AtLimit {
     Stop,
 }
 
+/// How risky a command is, by what it runs (section 6, "Commands"). The
+/// order is the order of risk: a command line that chains several commands
+/// takes the highest class among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandClass {
+    /// Only reads, lists, prints or says its version or status.
+    Safe,
+    /// Changes something, or Galamay does not know the program. Also what
+    /// a command line is that Galamay could not read with confidence.
+    Caution,
+    /// Can destroy data, change the system or give away secrets, or runs
+    /// text it cannot show.
+    Dangerous,
+}
+
+impl CommandClass {
+    /// The class as it appears on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::Caution => "caution",
+            Self::Dangerous => "dangerous",
+        }
+    }
+
+    /// The class for people: "Safe", "Caution", "Dangerous".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Safe => "Safe",
+            Self::Caution => "Caution",
+            Self::Dangerous => "Dangerous",
+        }
+    }
+}
+
 /// The command a `run` call preview runs (section 3, `CallPreview`,
 /// `command`). Texts are escaped as section 7 item 11 says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +491,13 @@ pub struct CommandPreview {
     /// When it is stopped at the latest, in seconds after it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_secs: Option<u64>,
+    /// How risky the command is, by the program and its arguments. Absent
+    /// from an engine that does not classify commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<CommandClass>,
+    /// What made it that class, in a few plain words; only with `class`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_why: Option<String>,
 }
 
 /// The call an `external` call preview makes (section 3, `CallPreview`,
@@ -469,6 +518,71 @@ pub struct ExternalPreview {
     /// The server says the tool may destroy something.
     pub destructive: bool,
 }
+
+/// What a call preview of one of Galamay's own extra tools shows the user
+/// beyond text (section 3, `CallPreview`, `extra`). It is for the desktop
+/// app only: the engine never sends it to the extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraPreview {
+    /// Which tool it is for.
+    pub kind: ExtraKind,
+    /// The clipboard text a `clipboard.read` would hand to the AI, cut for
+    /// display. `None` for the other kinds, and for a read while the
+    /// clipboard holds no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The size of that text in characters, as it is on the clipboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_chars: Option<u64>,
+    /// Whether `text` holds all of it.
+    #[serde(default)]
+    pub text_complete: bool,
+    /// A small picture of exactly what a `screen.capture` would send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImagePreview>,
+    /// The AI asked for a window and none is chosen yet: the user picks one
+    /// in the app, and the preview is offered again with its picture.
+    #[serde(default)]
+    pub choose_window: bool,
+}
+
+/// Which extra tool an [`ExtraPreview`] is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraKind {
+    /// `clipboard.read`.
+    ClipboardRead,
+    /// `clipboard.write`.
+    ClipboardWrite,
+    /// `screen.capture`.
+    Screen,
+}
+
+/// A small picture of what `screen.capture` would send (section 3,
+/// `ExtraPreview`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePreview {
+    /// The picture's type: always `image/png`.
+    pub mime: String,
+    /// The picture, PNG, as standard base64, at most
+    /// [`MAX_IMAGE_PREVIEW_BASE64`] characters.
+    pub data: String,
+    /// The width of the picture that would be sent, in pixels.
+    pub width: u32,
+    /// The height of the picture that would be sent, in pixels.
+    pub height: u32,
+    /// The size of the picture that would be sent, in bytes.
+    pub bytes: u64,
+    /// What it is a picture of, such as `Screen 1` or a window's title.
+    pub what: String,
+}
+
+/// Most characters of the base64 picture of an [`ImagePreview`].
+pub const MAX_IMAGE_PREVIEW_BASE64: usize = 120_000;
+/// Most characters of the text of an [`ExtraPreview`].
+pub const MAX_EXTRA_TEXT_CHARS: usize = 4_000;
+/// Most characters of [`ImagePreview::what`].
+pub const MAX_IMAGE_WHAT_CHARS: usize = 200;
 
 /// One process in a `processes` message (section 3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -662,6 +776,9 @@ pub enum ClosedCause {
     /// A pairing with this code got its right tag but was dropped before
     /// its session exchange confirmed the new key: the code is used up.
     Unfinished,
+    /// Several wrong codes locked pairing for a while; no code works until
+    /// it ends.
+    Locked,
     /// A value this side does not know, received from a newer peer. Worded
     /// as a code that no longer works. The engine never sends it.
     NotKnown,
@@ -682,6 +799,7 @@ impl TryFrom<String> for ClosedCause {
             "all_started" => Self::AllStarted,
             "finishing" => Self::Finishing,
             "unfinished" => Self::Unfinished,
+            "locked" => Self::Locked,
             _ => Self::NotKnown,
         })
     }
@@ -899,6 +1017,18 @@ pub struct CardDetail {
 /// [`MAX_PREVIEW_EFFECTS`] effects of one path each, or one effect of two.
 pub const MAX_CARD_PATHS: usize = 8;
 
+/// Most characters of all the texts of one [`CallPreview`] together:
+/// `summary`, `reason`, each effect's `op` and paths, and every
+/// `contents.sample` entry. The node's `PLANNED_TEXT_MAX` is this number (the
+/// engine checks that when it is compiled), and the extension holds
+/// `PREVIEW_TEXT_CHARS` in `shared/protocol.ts` to it; the fixture
+/// `fixtures/limits/engine_messages.json` has its edge for both.
+///
+/// Each effect's `op` is counted at up to 16 characters.
+pub const MAX_PREVIEW_TEXT_CHARS: usize = 2 * MAX_SUMMARY_CHARS
+    + MAX_PREVIEW_EFFECTS * (16 + MAX_EFFECT_PATH_CHARS)
+    + MAX_SAMPLE_ENTRIES * MAX_SAMPLE_ENTRY_CHARS;
+
 /// Most effects of one [`CallPreview`]: one per call (section 7 item 14),
 /// or one `overwrite` per file for a call that changes several files
 /// (`fs.replace`, `fs.edit` with `files`).
@@ -1012,6 +1142,17 @@ pub enum ActivityKind {
     Ended,
 }
 
+/// Why a task waits as it does, when something outside Galamay's control
+/// is the cause (section 3, `task_state.activity.why`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityWhy {
+    /// The chat's tab is in the background: sites stop drawing in such a
+    /// tab, so what Galamay waits for does not show up until the user opens
+    /// the tab.
+    TabHidden,
+}
+
 /// Most characters of [`Activity::text`].
 pub const MAX_ACTIVITY_CHARS: usize = 300;
 
@@ -1024,6 +1165,29 @@ pub struct Activity {
     /// In plain words, such as "Running call 2 of 3: Render the scene",
     /// at most 300 characters.
     pub text: String,
+    /// Why it waits, when a cause outside Galamay is known. Absent for
+    /// everything else; a receiver that does not know it ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<ActivityWhy>,
+}
+
+impl Activity {
+    /// Marks the activity as waiting because the chat's tab is in the
+    /// background (`why` of `tab_hidden`), when `hidden` and the activity is
+    /// one where Galamay waits for the page: for the AI's reply, for the chat
+    /// to be free, or while typing the results. Any other activity is
+    /// returned as it is.
+    #[must_use]
+    pub fn with_tab_hidden(mut self, hidden: bool) -> Self {
+        let waits_for_page = matches!(
+            self.kind,
+            ActivityKind::WaitingForAi | ActivityKind::WaitingForChat | ActivityKind::TypingResults
+        );
+        if hidden && waits_for_page {
+            self.why = Some(ActivityWhy::TabHidden);
+        }
+        self
+    }
 }
 
 impl Card {
@@ -1246,12 +1410,18 @@ pub struct CallPreview {
     /// The server call, for a call whose risk is `external`, and only then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<ExternalPreview>,
+    /// What the user sees of a clipboard or screen tool's call beyond text.
+    /// Only the desktop app gets it; it is left out of what the extension
+    /// receives, and old peers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<ExtraPreview>,
 }
 
 impl CallPreview {
     /// The limits of section 3 that a receiver checks for a call preview
     /// ("Frame size", `approval`). A preview that breaks one makes the whole
-    /// message invalid. The sum of its texts is bounded by these on its own.
+    /// message invalid. The texts together are at most
+    /// [`MAX_PREVIEW_TEXT_CHARS`].
     pub fn check(&self) -> Result<(), String> {
         within(
             "a preview `call_id`",
@@ -1281,6 +1451,24 @@ impl CallPreview {
                 within("a folder sample entry", s, MAX_SAMPLE_ENTRY_CHARS)?;
             }
         }
+        let mut text = self.summary.chars().count() + self.reason.chars().count();
+        for e in &self.effects {
+            text += serde_json::to_value(e.op)
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.chars().count()))
+                .unwrap_or(MAX_PREVIEW_TEXT_CHARS);
+            for path in [&e.path, &e.from, &e.to].into_iter().flatten() {
+                text += path.chars().count();
+            }
+        }
+        if let Some(c) = &self.contents {
+            text += c.sample.iter().map(|s| s.chars().count()).sum::<usize>();
+        }
+        if text > MAX_PREVIEW_TEXT_CHARS {
+            return Err(format!(
+                "the texts of a call preview have more than {MAX_PREVIEW_TEXT_CHARS} characters together"
+            ));
+        }
         if self.command.is_some() != (self.risk == Risk::Run) {
             return Err("a call preview has `command` exactly when its risk is `run`".into());
         }
@@ -1302,6 +1490,19 @@ impl CallPreview {
                 MAX_EXTERNAL_ARGUMENTS_CHARS,
             )?;
         }
+        if let Some(x) = &self.extra {
+            if let Some(t) = &x.text {
+                within("an extra `text`", t, MAX_EXTRA_TEXT_CHARS)?;
+            }
+            if let Some(i) = &x.image {
+                within("an extra image `what`", &i.what, MAX_IMAGE_WHAT_CHARS)?;
+                if i.data.len() > MAX_IMAGE_PREVIEW_BASE64 {
+                    return Err(format!(
+                        "an extra image has more than {MAX_IMAGE_PREVIEW_BASE64} characters"
+                    ));
+                }
+            }
+        }
         if let Some(c) = &self.command {
             within("a command `program`", &c.program, MAX_COMMAND_PROGRAM_CHARS)?;
             within("a command `line`", &c.line, MAX_COMMAND_LINE_CHARS)?;
@@ -1315,6 +1516,12 @@ impl CallPreview {
                 return Err(format!(
                     "the arguments of a command have more than {MAX_COMMAND_LINE_CHARS} characters together"
                 ));
+            }
+            if c.class_why.is_some() && c.class.is_none() {
+                return Err("a command has `class_why` only together with `class`".into());
+            }
+            if let Some(why) = &c.class_why {
+                within("a command `class_why`", why, MAX_COMMAND_CLASS_WHY_CHARS)?;
             }
         }
         if let Some(c) = &self.content {
@@ -1417,6 +1624,121 @@ pub struct ChatLabel {
     pub title: Option<String>,
 }
 
+/// A mode a site's page can be in: Gemini's Chat or Task (section 3,
+/// `chat_page`). Only sites that have more than one say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteMode {
+    /// The usual chat.
+    Chat,
+    /// The site's task design.
+    Task,
+}
+
+impl SiteMode {
+    /// The mode as it appears on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Task => "task",
+        }
+    }
+}
+
+/// Most characters of `page_mode_result.error`.
+pub const MAX_PAGE_MODE_ERROR_CHARS: usize = 200;
+/// Most entries of `sites.sites`.
+pub const MAX_SITES: usize = 32;
+/// Most origins of one `sites` entry.
+pub const MAX_SITE_ORIGINS: usize = 4;
+/// Most characters of an origin or a new-chat address of a `sites` entry.
+pub const MAX_SITE_URL_CHARS: usize = 200;
+
+/// A chat site the extension supports (section 3, `sites`): what the app
+/// lists on its Sites screen and what it may open in the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteEntry {
+    /// The provider's id, as in `chat_ready.provider`.
+    pub id: String,
+    /// The site's name as people know it, 1 to 64 characters.
+    pub name: String,
+    /// The site's origins, `https://host`, 1 to [`MAX_SITE_ORIGINS`].
+    pub origins: Vec<String>,
+    /// The address of a new chat: one of the origins, then an optional path
+    /// and query, at most [`MAX_SITE_URL_CHARS`] characters.
+    pub new_chat_url: String,
+}
+
+/// An origin of a site: `https://`, a lower-case host name and an optional
+/// port, nothing else.
+fn site_origin(origin: &str) -> Result<(), String> {
+    let bad =
+        || format!("a site origin must be https://host, at most {MAX_SITE_URL_CHARS} characters");
+    let rest = origin.strip_prefix("https://").ok_or_else(bad)?;
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    let host_ok = !host.is_empty()
+        && origin.len() <= MAX_SITE_URL_CHARS
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+    let port_ok =
+        port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    if host_ok && port_ok {
+        Ok(())
+    } else {
+        Err(bad())
+    }
+}
+
+impl SiteEntry {
+    /// The section 3 limits, and the rule that makes the address safe to
+    /// open: it is https, on one of the site's own origins (the origin is
+    /// followed by `/` or nothing, so no other host can hide behind it), and
+    /// holds only the characters of a plain path and query.
+    pub fn check(&self) -> Result<(), String> {
+        provider_id(&self.id)?;
+        label_text("a site `name`", &self.name, MAX_PROVIDER_NAME_CHARS)?;
+        if self.origins.is_empty() || self.origins.len() > MAX_SITE_ORIGINS {
+            return Err(format!("a site lists 1 to {MAX_SITE_ORIGINS} origins"));
+        }
+        self.origins.iter().try_for_each(|o| site_origin(o))?;
+        self.check_address()
+    }
+
+    /// Whether `new_chat_url` is safe to open (see [`SiteEntry::check`]).
+    pub fn check_address(&self) -> Result<(), String> {
+        let url = &self.new_chat_url;
+        let bad = || {
+            "a site `new_chat_url` must be an address on one of the site's own https origins"
+                .to_owned()
+        };
+        if url.len() > MAX_SITE_URL_CHARS {
+            return Err(bad());
+        }
+        let tail_ok = |tail: &str| {
+            tail.is_empty()
+                || (tail.starts_with('/')
+                    && tail
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~/?=&%".contains(&b)))
+        };
+        let on_origin = self
+            .origins
+            .iter()
+            .any(|o| site_origin(o).is_ok() && url.strip_prefix(o.as_str()).is_some_and(tail_ok));
+        if on_origin { Ok(()) } else { Err(bad()) }
+    }
+}
+
 /// A provider's id: 1 to 32 characters of `a-z 0-9 -`.
 fn provider_id(provider: &str) -> Result<(), String> {
     let id_ok = !provider.is_empty()
@@ -1439,6 +1761,17 @@ pub const MAX_PROBE_CHECKS: usize = 12;
 pub const MAX_PROBE_FOUND: u32 = 999;
 /// Most `probe_result.composer_chars`.
 pub const MAX_PROBE_COMPOSER_CHARS: u32 = 100_000;
+/// Most entries of `probe_result.trace`.
+pub const PROBE_TRACE_MAX: usize = 200;
+/// Longest `text` of a `probe_result.trace` entry, in characters (and at
+/// least 1).
+pub const PROBE_TRACE_TEXT_MAX: usize = 160;
+/// Largest `at` of a `probe_result.trace` entry: the largest whole number a
+/// JavaScript number holds exactly.
+pub const PROBE_TRACE_AT_MAX: u64 = 9_007_199_254_740_991;
+/// The characters a trace `text` may hold besides `a-z`, `0-9` and the
+/// space.
+const PROBE_TRACE_PUNCTUATION: &str = "_:+-=><.,()/#";
 
 /// What a probe looks for on a chat page (section 3, `probe_result`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1480,6 +1813,48 @@ pub struct ProbeCheck {
     pub name: ProbeName,
     /// How many were found, at most [`MAX_PROBE_FOUND`].
     pub found: u32,
+}
+
+/// One step the page adapter took, in a `probe_result` that was asked for
+/// with a trace (section 3). It never holds page text: only counts, states
+/// and short ids, spelled with the characters [`ProbeTraceEntry::check`]
+/// allows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeTraceEntry {
+    /// When it happened, in milliseconds since 1970, at most
+    /// [`PROBE_TRACE_AT_MAX`].
+    pub at: u64,
+    /// What happened: 1 to [`PROBE_TRACE_TEXT_MAX`] characters of
+    /// `a-z 0-9`, the space and `_ : + - = > < . , ( ) / #`.
+    pub text: String,
+}
+
+impl ProbeTraceEntry {
+    /// The section 3 limits of a trace entry.
+    pub fn check(&self) -> Result<(), String> {
+        if self.at > PROBE_TRACE_AT_MAX {
+            return Err(format!("a trace `at` is more than {PROBE_TRACE_AT_MAX}"));
+        }
+        let chars = self.text.chars().count();
+        if chars == 0 || chars > PROBE_TRACE_TEXT_MAX {
+            return Err(format!(
+                "a trace `text` must be 1 to {PROBE_TRACE_TEXT_MAX} characters"
+            ));
+        }
+        let allowed = |c: char| {
+            c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || c == ' '
+                || PROBE_TRACE_PUNCTUATION.contains(c)
+        };
+        if !self.text.chars().all(allowed) {
+            return Err(format!(
+                "a trace `text` may hold only a-z, 0-9, a space and these: {PROBE_TRACE_PUNCTUATION}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A short text for people: 1 to `max` characters, not blank, no control
@@ -1590,6 +1965,11 @@ pub enum ExtensionMessage {
         /// How many characters the composer holds, at most
         /// [`MAX_PROBE_COMPOSER_CHARS`].
         composer_chars: u32,
+        /// The adapter's recent steps, oldest first, at most
+        /// [`PROBE_TRACE_MAX`]; sent only when the `probe` asked for a
+        /// trace. Never holds page text. Absent means none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        trace: Vec<ProbeTraceEntry>,
     },
     /// A supported chat page is open, or its adapter state changed. A new
     /// `chat` value in a tab means a new conversation.
@@ -1611,6 +1991,11 @@ pub enum ExtensionMessage {
         /// (`chat_title`). Empty or absent means none yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// Whether Galamay has a way to attach files to a message on this
+        /// site: `false` when the site's spec has none. Absent: not said,
+        /// taken as yes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        can_attach: Option<bool>,
     },
     /// The title of a chat changed (section 3, `chat_title`).
     ChatTitle {
@@ -1621,6 +2006,44 @@ pub enum ExtensionMessage {
         chat: String,
         /// The new title; empty means none.
         title: String,
+    },
+    /// Facts about a chat's page that no other message carries: whether its
+    /// tab is in the background, and the site's mode. Sent after
+    /// `chat_ready`, and again when either changes (section 3,
+    /// `chat_page`).
+    ChatPage {
+        /// Tab id.
+        tab: TabId,
+        /// The conversation, as in `chat_ready`.
+        #[serde(deserialize_with = "chat_id")]
+        chat: String,
+        /// Whether the tab is not the one in front.
+        hidden: bool,
+        /// The site's mode (Gemini: `chat` or `task`); absent for a site
+        /// without modes, or when it is not known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<SiteMode>,
+    },
+    /// The sites the extension supports, sent once per session right after
+    /// `client_info` (section 3, `sites`). The app lists them and opens a
+    /// new chat of one when the user asks.
+    Sites {
+        /// At most [`MAX_SITES`] entries.
+        sites: Vec<SiteEntry>,
+    },
+    /// Answers `set_page_mode`: the mode the page shows after the switch
+    /// was pressed, or why it was not changed.
+    PageModeResult {
+        /// The `set_page_mode` this answers.
+        re: MessageId,
+        /// Whether the page is in the asked mode now.
+        ok: bool,
+        /// The mode the page showed when it checked, if it knew it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<SiteMode>,
+        /// Why not, in plain words, at most 200 characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The tab closed or left the provider.
     ChatClosed {
@@ -1799,6 +2222,12 @@ pub enum EngineMessage {
         /// The block. The extension ignores a text that does not start with
         /// `[galamay instructions]`.
         text: String,
+        /// The user's notes for the granted folders, to go once with the
+        /// first block of a new chat (section 6, "Folder notes"). The
+        /// extension ignores a `notes` that does not start with
+        /// `[galamay notes]`. Absent: none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
     },
     /// Type this into the composer and send it. Answer: `delivery`. The
     /// extension types each `(task, seq)` at most once, even across
@@ -1845,6 +2274,11 @@ pub enum EngineMessage {
         /// How many parts there are (2 or more), when sent in parts.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parts: Option<u64>,
+        /// The access level of the task's chat, which the user set in the
+        /// desktop app (section 7, "Access level per chat"): shown with the
+        /// approval. Absent from an engine that does not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        access: Option<crate::access::AccessLevel>,
     },
     /// The task changed state.
     TaskState {
@@ -1924,11 +2358,30 @@ pub enum EngineMessage {
         /// The text, 1 to [`MAX_SAY_CHARS`] characters.
         text: String,
     },
+    /// Asks the extension to press the mode switch of a site's page (Gemini:
+    /// Chat or Task), and nothing else on the page. Sent only when a control
+    /// client asked for it and the user's setting allows it. Answer:
+    /// `page_mode_result` with `re` naming this message.
+    SetPageMode {
+        /// Tab id.
+        tab: TabId,
+        /// The mode asked for.
+        mode: SiteMode,
+        /// True when the user's setting lets an agent switch in a chat that
+        /// already holds messages; absent means false (an empty new chat
+        /// only). Written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        any_chat: bool,
+    },
     /// Asks the extension whether the chat page of `tab` still looks the
     /// way the site's adapter expects. Answer: `probe_result`.
     Probe {
         /// Tab id.
         tab: TabId,
+        /// Also asks for the adapter's recent steps in `probe_result.trace`.
+        /// Absent means false; written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        trace: bool,
     },
     /// Answers `ping`.
     Pong {
@@ -1993,6 +2446,9 @@ impl WireMessage for ExtensionMessage {
         "probe_result",
         "chat_ready",
         "chat_title",
+        "chat_page",
+        "sites",
+        "page_mode_result",
         "chat_closed",
         "user_message",
         "assistant_done",
@@ -2018,6 +2474,9 @@ impl WireMessage for ExtensionMessage {
             Self::ProbeResult { .. } => "probe_result",
             Self::ChatReady { .. } => "chat_ready",
             Self::ChatTitle { .. } => "chat_title",
+            Self::ChatPage { .. } => "chat_page",
+            Self::Sites { .. } => "sites",
+            Self::PageModeResult { .. } => "page_mode_result",
             Self::ChatClosed { .. } => "chat_closed",
             Self::UserMessage { .. } => "user_message",
             Self::AssistantDone { .. } => "assistant_done",
@@ -2053,9 +2512,16 @@ impl WireMessage for ExtensionMessage {
                 provider,
                 checks,
                 composer_chars,
+                trace,
                 ..
             } => {
                 provider_id(provider)?;
+                if trace.len() > PROBE_TRACE_MAX {
+                    return Err(format!(
+                        "`probe_result` has more than {PROBE_TRACE_MAX} trace entries"
+                    ));
+                }
+                trace.iter().try_for_each(ProbeTraceEntry::check)?;
                 if checks.len() > MAX_PROBE_CHECKS {
                     return Err(format!(
                         "`probe_result` lists more than {MAX_PROBE_CHECKS} checks"
@@ -2089,6 +2555,15 @@ impl WireMessage for ExtensionMessage {
                 }
             }
             Self::ChatTitle { title, .. } => title_text(title),
+            Self::Sites { sites } => {
+                if sites.len() > MAX_SITES {
+                    return Err(format!("`sites` lists more than {MAX_SITES} sites"));
+                }
+                sites.iter().try_for_each(SiteEntry::check)
+            }
+            Self::PageModeResult { error: Some(e), .. } => {
+                within("a `page_mode_result` error", e, MAX_PAGE_MODE_ERROR_CHARS)
+            }
             _ => Ok(()),
         }
     }
@@ -2115,6 +2590,7 @@ impl WireMessage for EngineMessage {
         "settings",
         "probe",
         "say",
+        "set_page_mode",
         "error",
     ];
 
@@ -2139,6 +2615,7 @@ impl WireMessage for EngineMessage {
             Self::Settings { .. } => "settings",
             Self::Probe { .. } => "probe",
             Self::Say { .. } => "say",
+            Self::SetPageMode { .. } => "set_page_mode",
             Self::Error { .. } => "error",
         }
     }
@@ -2155,8 +2632,12 @@ impl WireMessage for EngineMessage {
 
     fn check(&self) -> Result<(), String> {
         match self {
-            Self::Instructions { text, .. } => {
-                within("`instructions` text", text, MAX_INSTRUCTIONS_CHARS)
+            Self::Instructions { text, notes, .. } => {
+                within("`instructions` text", text, MAX_INSTRUCTIONS_CHARS)?;
+                match notes {
+                    Some(n) => within("`instructions` notes", n, MAX_NOTES_CHARS),
+                    None => Ok(()),
+                }
             }
             Self::SendText {
                 text, attachments, ..
@@ -2847,6 +3328,7 @@ mod tests {
             (ClosedCause::AllStarted, "all_started"),
             (ClosedCause::Finishing, "finishing"),
             (ClosedCause::Unfinished, "unfinished"),
+            (ClosedCause::Locked, "locked"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), s);
         }
@@ -3760,6 +4242,166 @@ mod tests {
             ])
             .unwrap(),
             json!(["text", "list", "diff", "error"])
+        );
+    }
+    fn probe_result_with_trace(trace: Value) -> String {
+        json!({"v":3,"type":"probe_result","id":"x1","re":"e1","tab":1,"provider":"chatgpt",
+            "ok":true,"checks":[],"busy":false,"composer_chars":0,"trace":trace})
+        .to_string()
+    }
+
+    fn trace_of(frame: &str) -> Vec<ProbeTraceEntry> {
+        match ext(frame).unwrap().message {
+            ExtensionMessage::ProbeResult { trace, .. } => trace,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn probe_asks_for_a_trace_only_when_told_to() {
+        let plain = eng(r#"{"v":3,"type":"probe","id":"e1","tab":4}"#).unwrap();
+        assert_eq!(
+            plain.message,
+            EngineMessage::Probe {
+                tab: 4,
+                trace: false
+            }
+        );
+        assert!(!encode(&plain).unwrap().contains("trace"));
+        let asked = eng(r#"{"v":3,"type":"probe","id":"e1","tab":4,"trace":true}"#).unwrap();
+        assert_eq!(
+            asked.message,
+            EngineMessage::Probe {
+                tab: 4,
+                trace: true
+            }
+        );
+        assert!(encode(&asked).unwrap().contains(r#""trace":true"#));
+        let off = eng(r#"{"v":3,"type":"probe","id":"e1","tab":4,"trace":false}"#).unwrap();
+        assert!(!encode(&off).unwrap().contains("trace"));
+        for bad in [r#""yes""#, "1", "null", "[]"] {
+            let frame = format!(r#"{{"v":3,"type":"probe","id":"e1","tab":4,"trace":{bad}}}"#);
+            assert_eq!(code_of(eng(&frame)), Some(ErrorCode::BadMessage), "{bad}");
+        }
+    }
+
+    #[test]
+    fn probe_result_trace_is_optional_and_round_trips() {
+        let none = r#"{"v":3,"type":"probe_result","id":"x1","re":"e1","tab":1,"provider":"chatgpt","ok":true,"checks":[],"busy":false,"composer_chars":0}"#;
+        assert!(trace_of(none).is_empty());
+        let env = ext(none).unwrap();
+        assert!(!encode(&env).unwrap().contains("trace"));
+        let frame = probe_result_with_trace(json!([
+            {"at": 1_700_000_000_000u64, "text": "send: composer=1 state=ready"},
+            {"at": 1_700_000_000_050u64, "text": "poll #3 (a_b-c/d.e,f)<+>=:"}
+        ]));
+        let got = trace_of(&frame);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].at, 1_700_000_000_000);
+        assert_eq!(got[1].text, "poll #3 (a_b-c/d.e,f)<+>=:");
+        let again: Value = serde_json::from_str(&encode(&ext(&frame).unwrap()).unwrap()).unwrap();
+        let first: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(again, first);
+        // An empty list is the same as none.
+        assert!(trace_of(&probe_result_with_trace(json!([]))).is_empty());
+    }
+
+    #[test]
+    fn probe_result_trace_count_limit() {
+        let entries = |n: usize| json!(vec![json!({"at": 1, "text": "x"}); n]);
+        assert_eq!(
+            trace_of(&probe_result_with_trace(entries(PROBE_TRACE_MAX))).len(),
+            200
+        );
+        assert_eq!(
+            code_of(ext(&probe_result_with_trace(entries(PROBE_TRACE_MAX + 1)))),
+            Some(ErrorCode::BadMessage)
+        );
+    }
+
+    #[test]
+    fn probe_result_trace_text_limits() {
+        let one = |text: &str| probe_result_with_trace(json!([{"at": 1, "text": text}]));
+        let every = format!("abcdefghijklmnopqrstuvwxyz 0123456789 {PROBE_TRACE_PUNCTUATION}");
+        for ok in [
+            "a".to_owned(),
+            " ".to_owned(),
+            "a".repeat(PROBE_TRACE_TEXT_MAX),
+            every,
+        ] {
+            assert!(ext(&one(&ok)).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            String::new(),
+            "a".repeat(PROBE_TRACE_TEXT_MAX + 1),
+            "Composer=1".to_owned(),
+            "found ok!".to_owned(),
+            "a;b".to_owned(),
+            "a'b".to_owned(),
+            "a\"b".to_owned(),
+            "a\nb".to_owned(),
+            "a\tb".to_owned(),
+            "caf\u{e9}".to_owned(),
+            "a[1]".to_owned(),
+            "a{b}".to_owned(),
+            "a*b".to_owned(),
+            "a&b".to_owned(),
+            "a@b".to_owned(),
+            "a%b".to_owned(),
+            "a\\b".to_owned(),
+            "\u{ff21}".to_owned(),
+        ] {
+            assert_eq!(
+                code_of(ext(&one(&bad))),
+                Some(ErrorCode::BadMessage),
+                "{bad:?}"
+            );
+        }
+        // 160 characters, not bytes: multi-byte text is refused for its
+        // character, not its length.
+        assert_eq!(
+            code_of(ext(&one(&"\u{e9}".repeat(10)))),
+            Some(ErrorCode::BadMessage)
+        );
+    }
+
+    #[test]
+    fn probe_result_trace_at_limits() {
+        let one = |at: Value| probe_result_with_trace(json!([{"at": at, "text": "x"}]));
+        for ok in [json!(0), json!(PROBE_TRACE_AT_MAX)] {
+            assert!(ext(&one(ok.clone())).is_ok(), "{ok}");
+        }
+        for bad in [
+            json!(PROBE_TRACE_AT_MAX + 1),
+            json!(-1),
+            json!(1.5),
+            json!("5"),
+            json!(null),
+            json!(u64::MAX),
+        ] {
+            assert_eq!(
+                code_of(ext(&one(bad.clone()))),
+                Some(ErrorCode::BadMessage),
+                "{bad}"
+            );
+        }
+        // An entry needs both fields and holds no others.
+        for bad in [
+            json!([{"at": 1}]),
+            json!([{"text": "x"}]),
+            json!([{"at": 1, "text": "x", "page": "hello"}]),
+            json!(["x"]),
+        ] {
+            assert_eq!(
+                code_of(ext(&probe_result_with_trace(bad.clone()))),
+                Some(ErrorCode::BadMessage),
+                "{bad}"
+            );
+        }
+        // The trace itself is a list.
+        assert_eq!(
+            code_of(ext(&probe_result_with_trace(json!("x")))),
+            Some(ErrorCode::BadMessage)
         );
     }
 }

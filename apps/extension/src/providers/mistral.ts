@@ -29,6 +29,10 @@
  *   `pre > code`, one line element per line.
  * - The Knowledge opt-in banner above the composer is not a state and is
  *   never clicked. Signed-out, bot-check and limit pages were not seen.
+ * - The message limit (2026-12-15): a notice above the composer, two `p` lines
+ *   and an upgrade button, with no stable attribute. It is told by the first
+ *   line's words, in a `p` outside every message. The saved page shows no stop
+ *   control then, and the only submit button with an icon is disabled.
  * - Labels are in English where no other mark exists (Stop generation).
  */
 import type { ProviderSpec } from './spec.ts';
@@ -42,9 +46,12 @@ export const mistralProvider: ProviderSpec = {
   matches: ['https://chat.mistral.ai/*'],
   origins: ['https://chat.mistral.ai'],
   paths: `^/work(?:/${UUID})?/?$`,
+  newChatUrl: 'https://chat.mistral.ai/work',
   chatIdPattern: `^/work/(${UUID})(?:[/?#]|$)`,
   // Unverified: the name these pages put after the conversation's title.
   titleNames: ['Le Chat', 'Mistral AI'],
+  // 2026-12-15, seen live: a new chat's page name was told as its title.
+  noTitle: ['Vibe Work'],
   composer: {
     selector: '[data-composer-editor] .ProseMirror[contenteditable="true"]',
     kind: 'contenteditable',
@@ -71,7 +78,8 @@ export const mistralProvider: ProviderSpec = {
     code: 'pre > code',
     language: [{ text: '.inline-flex > span', strip: '^text$' }],
   },
-  states: {},
+  // 2026-12-15: the limit notice above the composer has no stable attribute; it is told by its words (English only; unconfirmed in other languages).
+  states: { messageCapText: { selector: 'p', pattern: '^you.ve used your messages for now' } },
   extract: 'markdown',
   settleMs: 1000,
   stallMs: 90_000,

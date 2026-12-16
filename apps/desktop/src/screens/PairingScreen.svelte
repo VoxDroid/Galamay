@@ -4,6 +4,7 @@
   // extension's version, when it paired and last connected, and a name the
   // user can give the pairing. The browser's words come from the extension,
   // so they are shown as text only.
+  import { AppFailure } from '../lib/backend.ts';
   import type { AppState } from '../lib/state.svelte.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
@@ -11,7 +12,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { browserText, charCount, codeGroups, countdown, pairingClosedText, whenMs } from '../lib/text.ts';
+  import { browserText, charCount, codeGroups, countdown, originText, pairingClosedText, whenMs } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -22,6 +23,16 @@
   const pairingName = $derived(details?.name ?? null);
   const browser = $derived(browserText(details?.client));
   const extVersion = $derived(details?.ext_version ?? s?.ext_version ?? null);
+
+  let pageError = $state<string | null>(null);
+  async function openPage(): Promise<void> {
+    try {
+      await app.backend.openProjectPage();
+      pageError = null;
+    } catch (e) {
+      pageError = AppFailure.from(e).message;
+    }
+  }
 
   /** Most characters of a pairing's name, as the engine allows. */
   const NAME_MAX = 40;
@@ -74,9 +85,11 @@
   let unpairButton = $state<HTMLButtonElement | null>(null);
 
   const left = $derived(pairing ? pairing.expires_in_ms - (now - app.pairingAt) : 0);
+  const lock = $derived(s?.pairing_lock ?? null);
+  const lockLeft = $derived(lock ? lock.remaining_secs * 1000 - (now - app.lockAt) : 0);
 
   $effect(() => {
-    if (!pairing) return;
+    if (!pairing && !lock) return;
     now = performance.now();
     const id = setInterval(() => {
       now = performance.now();
@@ -87,6 +100,15 @@
   $effect(() => {
     if (pairing && left <= 0) app.pairingExpired();
   });
+
+  $effect(() => {
+    if (lock && lockLeft <= 0) app.pairingLockEnded();
+  });
+
+  async function unlock(): Promise<void> {
+    const r = await app.unlockPairing();
+    error = r.ok ? null : r.error.message;
+  }
 
   async function start(): Promise<void> {
     const r = await app.startPairing();
@@ -115,6 +137,22 @@
   </p>
 
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} />{/if}
+
+  {#if lock && lockLeft > 0}
+    <div class="state" data-testid="pairing-lock">
+      <p class="strong">Pairing is locked after several wrong codes</p>
+      <p data-testid="pairing-lock-left">
+        It can be tried again in <span class="mono strong">{countdown(lockLeft)}</span>. The lock lasts longer each time it happens.
+      </p>
+      <p class="muted sm">
+        Several codes in a row were wrong or not finished. If these were your own typing mistakes you can end the lock now. If
+        you do not know where they came from, leave it locked: a program on this computer may be guessing.
+      </p>
+      <div>
+        <button type="button" class="btn btn-outline" data-testid="pairing-unlock" disabled={app.busy.has('pairing')} onclick={unlock}>End the lock now</button>
+      </div>
+    </div>
+  {/if}
 
   {#if !s}
     <p class="muted">Galamay is starting.</p>
@@ -151,7 +189,7 @@
       <p class="lg strong paired"><Glyph name="connected" size={20} /> Paired</p>
       <p>
         {app.justPaired ? 'Your browser is now paired with Galamay.' : 'This app is paired with the Galamay extension'}
-        <span class="mono untrusted-path faint sm">{paired.replace(/^chrome-extension:\/\//, '')}</span>
+        <span class="mono untrusted-path faint sm">{originText(paired)}</span>
       </p>
       <p class="muted">
         {s.connected ? 'It is connected right now.' : 'It is not connected right now. It connects by itself while the browser is open.'}
@@ -251,16 +289,21 @@
         <p>No browser is paired.</p>
       {/if}
       <ol class="how muted">
-        <li>Install the Galamay extension in Chrome or Edge.</li>
+        <li>
+          Install the Galamay extension in Chrome or Edge: under Releases on the
+          <button type="button" class="text-btn inline" data-testid="pairing-project-page" onclick={() => void openPage()}>project page</button>,
+          download the file for Chrome and Edge and unpack it into a folder that stays. On the browser's extensions page, turn on developer mode, choose Load unpacked and pick that folder.
+        </li>
         <li>Press Start pairing. A six-digit code appears here.</li>
         <li>
           In the browser, open the Galamay side panel, choose Pair with the app, and type the code on the page that
           opens. It works once, for two minutes and at most five tries.
         </li>
       </ol>
+      {#if pageError}<Alert kind="failed" text={pageError} ondismiss={() => (pageError = null)} testid="pairing-page-error" />{/if}
     </div>
     <div>
-      <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing')} onclick={start}
+      <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lock !== null && lockLeft > 0)} onclick={start}
         ><Glyph name="pair" size={16} /> Start pairing</button
       >
     </div>
@@ -268,13 +311,19 @@
 </section>
 
 <style>
+  .inline {
+    display: inline;
+    min-height: 24px;
+    padding: 0;
+  }
+
   .screen {
     display: grid;
     gap: var(--gm-space-5);
   }
 
   .lead {
-    max-width: 640px;
+    max-width: 760px;
     color: var(--gm-text-muted);
   }
 
@@ -284,7 +333,7 @@
     padding: var(--gm-space-6) var(--gm-space-6) var(--gm-space-5);
     background: var(--gm-surface);
     border-radius: var(--gm-radius-md);
-    max-width: 560px;
+    max-width: 760px;
   }
 
   .code {
@@ -331,13 +380,13 @@
   .state {
     display: grid;
     gap: var(--gm-space-3);
-    max-width: 640px;
+    max-width: 760px;
   }
 
   .facts {
     margin: 0;
     display: grid;
-    max-width: 640px;
+    max-width: 760px;
     border-top: var(--gm-border-hair) solid var(--gm-line);
   }
 

@@ -185,7 +185,16 @@ test.describe('Galamay on or off', () => {
     await expect(panel.getByTestId('in-use')).toBeVisible();
     const before = engine.mark();
     await page.reload();
-    await engine.waitFor('chat_ready', (m) => m.tab === tab, 15_000, before);
+    // The app already has this chat in this state, so the reloaded page announces nothing new (a page that reads
+    // as ready from its first moment no longer shows the app a passing `error` first). The new page answering a
+    // site check is what shows it has connected.
+    await expect
+      .poll(async () => {
+        const id = engine.send({ type: 'probe', tab });
+        return (await engine.waitFor('probe_result', (m) => m.re === id, 5_000, before)).ok;
+      }, { timeout: 15_000 })
+      .toBe(true);
+    expect(engine.received.slice(before).filter((m) => m.type === 'chat_ready' || m.type === 'chat_closed')).toEqual([]);
     // Read again from a panel opened after the reload, so the panel's earlier state cannot pass for it.
     const after = await openPanel(context, extensionId, tab);
     await expect(after.getByTestId('in-use')).toBeVisible();

@@ -32,10 +32,13 @@ import {
   sleep,
   tab,
   tempDirs,
+  textNow,
   textOf,
   until,
   untilText,
+  viewport,
   windowShown,
+  openDetails,
   recordCopies,
   copied,
   runValue,
@@ -110,6 +113,21 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '04-history-empty');
   });
 
+  it('keeps the mark of the open place on it when the window grows', async () => {
+    const off = (): Promise<number> =>
+      b.execute(() => {
+        const mark = document.querySelector('.marker')?.getBoundingClientRect();
+        const place = document.querySelector('[data-place="status"]')?.getBoundingClientRect();
+        return mark && place ? Math.abs(mark.top - place.top) + Math.abs(mark.bottom - place.bottom) : 999;
+      });
+    await tab(b, 'status');
+    for (const height of [700, 1100, 640]) {
+      await viewport(b, { width: 1120, height });
+      await until(`the mark to fit at ${String(height)}`, async () => (await off()) < 2);
+    }
+    await viewport(b, null);
+  });
+
   it('pairs with the extension using the code on screen', async () => {
     await tab(b, 'pairing');
     await shots(b, '05-pairing-start');
@@ -150,7 +168,7 @@ describe('Galamay, from first start to undo', () => {
     expect(await textOf(b, 'folder-access')).toBe('Read and write');
     await shots(b, '09-folders-granted');
     await tab(b, 'status');
-    await untilText(b, 'status-headline', 'Galamay is connected to your browser.');
+    await untilText(b, 'status-headline', 'All clear');
     await shots(b, '10-status-ready');
   });
 
@@ -161,8 +179,14 @@ describe('Galamay, from first start to undo', () => {
       { id: 'c1', tool: 'fs.write', args: { path: at('notes.txt'), content: 'tidied', overwrite: true } },
       { id: 'c2', tool: 'fs.write', args: { path: at('new.txt'), content: 'new file' } },
     ]);
+    // Home says it in its headline, and the arm holds it up; every other page has the band.
+    await untilText(b, 'status-headline', '2 questions for you');
+    await byTestId(b, 'stage');
+    expect(await b.$('[data-testid="approval-band"]').isExisting()).toBe(false);
+    await sleep(2500);
+    await shots(b, '11-home-questions');
+    await tab(b, 'history');
     await byTestId(b, 'approval-band');
-    await shots(b, '11-status-approval-band');
     await tab(b, 'approvals');
     const g = await groupFor(b, 'Tidy my notes');
     const first = g.$('[data-call="c1"] [data-testid="allow"]');
@@ -672,6 +696,34 @@ describe('Galamay, from first start to undo', () => {
     expect(await textOf(b, 'mode-line')).toContain('Approval mode: Manual.');
   });
 
+  it('keeps the arm on Home under the bar that says Bypass is on', async () => {
+    await viewport(b, { width: 1000, height: 560 });
+    await tab(b, 'settings');
+    await clickTestId(b, 'mode-bypass');
+    await clickTestId(b, 'mode-confirm-yes');
+    await byTestId(b, 'bypass-band');
+    await tab(b, 'status');
+    // The part of the arm's picture that shows begins where the page does, below the bar.
+    const gap = (): Promise<number> =>
+      b.execute(() => {
+        const stage = document.querySelector<HTMLElement>('[data-testid="stage"]');
+        const page = document.querySelector('main')?.getBoundingClientRect();
+        const bar = document.querySelector('[data-testid="bypass-band"]')?.getBoundingClientRect();
+        const cut = /inset\(([\d.]+)px/.exec(stage?.style.clipPath ?? '')?.[1];
+        if (!stage || !page || !bar || cut === undefined) return 999;
+        const from = stage.getBoundingClientRect().top + Number(cut);
+        return from < bar.bottom ? 998 : Math.abs(from - page.top);
+      });
+    await until('the arm to begin below the bar', async () => (await gap()) < 1);
+    await b.execute(() => document.querySelector('main')?.scrollTo({ top: 90 }));
+    await sleep(1500);
+    expect(await gap()).toBeLessThan(1);
+    await shots(b, '28c-home-bypass-scrolled');
+    await clickTestId(b, 'bypass-off');
+    await until('the bar to go', async () => !(await b.$('[data-testid="bypass-band"]').isExisting()));
+    await viewport(b, null);
+  });
+
   it('unpairs once however fast it is confirmed', async () => {
     await tab(b, 'pairing');
     await clickTestId(b, 'unpair');
@@ -873,12 +925,22 @@ describe('Data from an earlier version', () => {
     expect(await b.$('[data-testid="pairing-code"]').isExisting()).toBe(false);
     expect(await b.$('main').getText()).toContain('Start pairing again to get a new code.');
     await shots(b, '29c-pairing-code-used-up');
+    // Five tries that did not finish also lock pairing: the screen says so, and no new code can be started.
+    await until('the pairing lock', async () => (await b.$('[data-testid="pairing-lock"]').isExisting()));
+    expect(await textOf(b, 'pairing-lock')).toContain('Pairing is locked after several wrong codes');
+    expect(await b.$('[data-testid="start-pairing"]').isEnabled()).toBe(false);
+    await shots(b, '29e-pairing-locked');
   });
 
   it('says so when a browser started pairing but did not finish, and shows no pairing', async () => {
     const b = app.browser;
     const port = await enginePort(b);
     await tab(b, 'pairing');
+    // The five unfinished tries of the test before locked pairing (and nothing else may end that lock but the user):
+    // end it the way a user does.
+    await clickTestId(b, 'pairing-unlock');
+    await until('the lock to end', async () => !(await b.$('[data-testid="pairing-lock"]').isExisting()));
+    expect(await b.$('[data-testid="start-pairing"]').isEnabled()).toBe(true);
     await clickTestId(b, 'start-pairing');
     const code = (await textOf(b, 'pairing-code')).replace(/\D/g, '');
     // The code was right, but the browser leaves before its first session.
@@ -941,7 +1003,7 @@ describe('Closing the window', () => {
   };
   /** The prefs file as Galamay writes it, with the other settings at their defaults. */
   const saved = (value: 'ask' | 'tray' | 'quit'): string =>
-    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false}`;
+    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"look_for_updates":true}`;
   let app: App;
 
   beforeAll(async () => {
@@ -968,7 +1030,7 @@ describe('Closing the window', () => {
   }
 
   async function pick(b: Browser, value: 'ask' | 'tray' | 'quit'): Promise<void> {
-    await tab(b, 'settings');
+    await tab(b, 'general');
     await b.$(`[data-testid="close-window-${value}"]`).click();
     await until(`the setting to be saved as ${value}`, () => prefs() === saved(value));
   }
@@ -1043,7 +1105,7 @@ describe('Closing the window', () => {
 
   it('shows the choice in Settings, and asks again once that is chosen', async () => {
     const b = app.browser;
-    await tab(b, 'settings');
+    await tab(b, 'general');
     expect(await b.$('[data-testid="close-window-tray"]').isSelected()).toBe(true);
     await shots(b, '27c-settings');
     await pick(b, 'ask');
@@ -1084,7 +1146,7 @@ describe('Closing the window', () => {
 
   it('quits without asking when that is the setting, after a restart too', async () => {
     const b = await relaunch();
-    await tab(b, 'settings');
+    await tab(b, 'general');
     expect(await b.$('[data-testid="close-window-quit"]').isSelected()).toBe(true);
     closeWindowLikeUser(dirs.data);
     await until('the app to quit', () => !appRunning(dirs.data));
@@ -1140,7 +1202,7 @@ describe('Copying, keys and settings', () => {
     await untilText(b, 'pairing-copy-said', 'Copied');
     expect(await copied(b)).toEqual([code]);
     await shots(b, '06b-pairing-code-copied');
-    await until('Copied to go away', async () => (await textOf(b, 'pairing-copy-said')) === '', 5000);
+    await until('Copied to go away', async () => (await textNow(b, 'pairing-copy-said')) === '', 5000);
     await b.$('button=Cancel pairing').click();
   });
 
@@ -1211,7 +1273,7 @@ describe('Copying, keys and settings', () => {
 
   it('copies the data folder and turns the settings on and off', async () => {
     const b = app.browser;
-    await tab(b, 'settings');
+    await tab(b, 'general');
     await recordCopies(b);
     await clickTestId(b, 'data-dir-copy');
     await untilText(b, 'data-dir-copy-said', 'Copied');
@@ -1396,7 +1458,7 @@ describe('Commands, processes, About and Help', () => {
     await tab(b, 'processes');
     const row = await byTestId(b, 'process-row');
     await until('it to run', async () => (await row.getAttribute('data-running')) === 'true');
-    expect(await textOf(b, 'processes-count')).toBe('1');
+    expect(await textOf(b, 'menu-running')).toBe('1');
     await row.$('.row-btn').click();
     await until('its output', async () => {
       const out = await b.$('[data-testid="output-lines"]');
@@ -1407,7 +1469,7 @@ describe('Commands, processes, About and Help', () => {
   });
 
   it('asks before quitting while it runs, and Cancel keeps Galamay and the process', async () => {
-    await tab(b, 'settings');
+    await tab(b, 'general');
     await clickTestId(b, 'close-window-quit');
     await sleep(300);
     closeWindowLikeUser(dirs.data);
@@ -1429,7 +1491,7 @@ describe('Commands, processes, About and Help', () => {
     await byTestId(b, 'process-stop-confirm');
     await clickTestId(b, 'process-stop-confirm-yes');
     await until('it to stop', async () => (await row.getAttribute('data-running')) === 'false');
-    expect(await b.$('[data-testid="processes-count"]').isExisting()).toBe(false);
+    expect(await b.$('[data-testid="menu-running"]').isExisting()).toBe(false);
   });
 
   it('lists the command in History as something that cannot be undone', async () => {
@@ -1486,7 +1548,7 @@ describe('Commands, processes, About and Help', () => {
   });
 
   it('keeps the settings for commands with the engine', async () => {
-    await tab(b, 'settings');
+    await tab(b, 'commands');
     await clickTestId(b, 'on-quit-leave');
     await until('the setting to be kept', () => {
       const f = path.join(dirs.data, 'process-settings.json');
@@ -1679,7 +1741,7 @@ describe('Tool servers and attachments', () => {
   });
 
   it('keeps the attachment settings with the engine', async () => {
-    await tab(b, 'settings');
+    await tab(b, 'privacy');
     expect(await (await byTestId(b, 'long-results-as-file')).isSelected()).toBe(false);
     expect(await (await byTestId(b, 'ai-attachments')).isSelected()).toBe(true);
     await clickTestId(b, 'long-results-as-file');
@@ -1753,11 +1815,13 @@ describe('Chats on several sites, the paired browser and the task list', () => {
 
     // The name is the engine's: it is in the pairing record, and Status reads it from there.
     await tab(b, 'status');
+    await openDetails(b);
     await untilText(b, 'status-paired-with', 'Paired with Work laptop');
     await tab(b, 'pairing');
     await clickTestId(b, 'pairing-name-clear');
     await untilText(b, 'pairing-name-value', 'No name given');
     await tab(b, 'status');
+    await openDetails(b);
     await untilText(b, 'status-paired-with', 'Paired with the extension in Chrome 131 on Windows');
   });
 
@@ -1925,6 +1989,14 @@ describe('Chats on several sites, the paired browser and the task list', () => {
     await tab(b, 'status');
     await until('the warning under the chat', async () => (await (await chatBlock()).$('[data-testid="site-check-warning"]').isExisting()));
     expect(await (await (await chatBlock()).$('[data-testid="site-check-warning"]')).getText()).toBe(WARNING);
+    // The page left was scrolled: the tag still hangs beside the headline, not over what is under it.
+    await until('the tag beside the headline', () =>
+      b.execute(() => {
+        const tag = document.querySelector('[data-testid="stage"] .tag');
+        const hero = document.querySelector('[data-hero]');
+        return tag !== null && hero !== null && tag.getBoundingClientRect().height > 0 && tag.getBoundingClientRect().bottom <= hero.getBoundingClientRect().bottom + 8;
+      }),
+    );
     await (await chatBlock()).scrollIntoView({ block: 'start' });
     await shots(b, '47-status-site-check');
 
@@ -1957,7 +2029,7 @@ describe('Chats on several sites, the paired browser and the task list', () => {
   });
 
   it('draws a choice of one round and a check box square', async () => {
-    await tab(b, 'settings');
+    await tab(b, 'general');
     const radius = (id: string): Promise<string> =>
       b.execute((testid: string) => {
         const el = document.querySelector(`[data-testid="${testid}"]`);
@@ -1997,7 +2069,7 @@ describe('Safety and the control server', () => {
   beforeAll(async () => {
     app = await launch(dirs.data);
     b = app.browser;
-    await tab(b, 'settings');
+    await tab(b, 'privacy');
     await recordCopies(b);
   });
 
@@ -2007,14 +2079,13 @@ describe('Safety and the control server', () => {
   });
 
   it('masks values that look like secrets at first, and asks before that is turned off', async () => {
-    await tab(b, 'settings');
+    await tab(b, 'privacy');
     expect(await (await byTestId(b, 'mask-secrets')).isSelected()).toBe(true);
     expect(await textOf(b, 'mask-secrets-help')).toBe(MASK_HELP);
     await (await byTestId(b, 'mask-secrets')).scrollIntoView({ block: 'center' });
     await clickTestId(b, 'mask-secrets');
-    const q = await byTestId(b, 'mask-off-confirm');
-    expect(await q.getText()).toContain('Turn masking off?');
-    expect(await q.getText()).toContain('Results typed into a chat can then contain passwords, keys and tokens from your files and command output.');
+    expect(await textOf(b, 'mask-off-confirm')).toContain('Turn masking off?');
+    expect(await textOf(b, 'mask-off-confirm')).toContain('Results typed into a chat can then contain passwords, keys and tokens from your files and command output.');
     expect(await (await byTestId(b, 'mask-secrets')).isSelected()).toBe(true);
     expect(kept('safety-settings.json')).toBeNull();
     await shots(b, '48-settings-mask-question');
@@ -2037,7 +2108,7 @@ describe('Safety and the control server', () => {
   });
 
   it('keeps the control server off until it is turned on after a question, then shows the address with the token hidden', async () => {
-    await tab(b, 'settings');
+    await tab(b, 'developers');
     const group = await byTestId(b, 'control-settings');
     await group.scrollIntoView({ block: 'end' });
     expect(await (await byTestId(b, 'control-server')).isSelected()).toBe(false);
@@ -2046,9 +2117,8 @@ describe('Safety and the control server', () => {
     expect(endpointFile()).toBeNull();
 
     await clickTestId(b, 'control-server');
-    const q = await byTestId(b, 'control-on-confirm');
-    expect(await q.getText()).toContain('Turn the control server on?');
-    expect(await q.getText()).toContain(
+    expect(await textOf(b, 'control-on-confirm')).toContain('Turn the control server on?');
+    expect(await textOf(b, 'control-on-confirm')).toContain(
       'Any program running under your Windows account can then read what Galamay sees: chat titles, task summaries, results and events.',
     );
     expect(await b.execute(() => document.activeElement?.textContent.trim() ?? '')).toBe('Cancel');
@@ -2095,9 +2165,16 @@ describe('Safety and the control server', () => {
     if (!first) throw new Error('no control.json');
     expect(await (await byTestId(b, 'control-send')).isEnabled()).toBe(true);
     await clickTestId(b, 'control-send');
-    const q = await byTestId(b, 'control-send-confirm');
-    expect(await q.getText()).toContain('Allow sending?');
-    expect(await q.getText()).toContain('A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.');
+    expect(await textOf(b, 'control-send-confirm')).toContain('Allow sending?');
+    // The server is on, and its box still reads as on while the question holds it: checked and filled, not empty.
+    const box = await b.execute(() => {
+      const el = document.querySelector('[data-testid="control-server"]') as HTMLInputElement;
+      return { checked: el.checked, disabled: el.disabled, background: getComputedStyle(el).backgroundColor };
+    });
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
+    expect(box.background).not.toBe('rgba(0, 0, 0, 0)');
+    expect(await textOf(b, 'control-send-confirm')).toContain('A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.');
     expect(await (await byTestId(b, 'control-send')).isSelected()).toBe(false);
     expect(kept('control-settings.json')?.['allow_send']).toBe(false);
     await shots(b, '51-settings-control-send-question');
@@ -2112,7 +2189,7 @@ describe('Safety and the control server', () => {
     expect(settings?.['enabled']).toBe(false);
     expect(settings?.['allow_send']).toBe(false);
     expect(await listening(Number(new URL(first.url).port))).toBe(false);
-    expect(await (await byTestId(b, 'control-send')).isSelected()).toBe(false);
+    await until('the box to be off', async () => !(await (await byTestId(b, 'control-send')).isSelected()));
     expect(await (await byTestId(b, 'control-send')).isEnabled()).toBe(false);
     expect(await b.$('[data-testid="control-endpoint"]').isExisting()).toBe(false);
     expect(await textOf(b, 'control-note')).toContain('The control server is off. Sending messages into chats is off too.');

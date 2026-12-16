@@ -1,15 +1,90 @@
 <script lang="ts">
-  // Short answers in plain words. No links out, nothing fetched.
+  // How to use Galamay: the first steps, with what is done already, things to
+  // ask, and short answers. No links out, nothing fetched.
+  import type { AppState, Screen } from '../lib/state.svelte.ts';
+  import CopyButton from '../lib/components/CopyButton.svelte';
+
+  let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
+
+  const paired = $derived(app.status?.paired_origin != null);
+  const granted = $derived(app.scopes.length > 0);
+  const EXAMPLES: readonly { ask: string; what: string }[] = [
+    { ask: 'List what is in my folder and tell me what each file is.', what: 'It only looks. A good first try.' },
+    { ask: 'Make a file called shopping.md with what I need for pancakes.', what: 'It makes one new file, after you allow it.' },
+    { ask: 'Put the photos in my folder into one folder for each month.', what: 'It moves files. You can undo all of it at once.' },
+    { ask: 'Find every file that mentions "invoice" and write a short list of them in invoices.md.', what: 'It reads many files and writes one.' },
+  ];
 </script>
 
 <section aria-labelledby="help-title" class="screen">
-  <h1 id="help-title" class="display d2">Help</h1>
+  <h1 id="help-title" class="display d2">How to use Galamay</h1>
+  <p class="lg">
+    You talk to an AI chat in your browser, as always. When it needs something on this computer, it asks Galamay, and Galamay asks
+    you.
+  </p>
+
+  <ol class="first" data-testid="guide-steps">
+    <li>
+      <p class="strong">Pair the browser extension</p>
+      {#if paired}<p class="muted">Done.</p>{:else}
+        <p>It connects your browser to this app. You do this once.</p>
+        <button type="button" class="btn btn-ink" onclick={() => go('pairing')}>Go to pairing</button>
+      {/if}
+    </li>
+    <li>
+      <p class="strong">Grant a folder</p>
+      {#if granted}<p class="muted">Done. The AI sees nothing outside the folders you granted.</p>{:else}
+        <p>The AI sees nothing outside the folders you grant. Start with a folder of copies.</p>
+        <button type="button" class="btn btn-ink" onclick={() => go('folders')}>Go to folders</button>
+      {/if}
+    </li>
+    <li>
+      <p class="strong">Open a chat</p>
+      <p>Use one of the sites Galamay works on, signed in as usual, and start a new chat.</p>
+      <button type="button" class="btn btn-outline" data-testid="guide-sites" onclick={() => go('sites')}>See the sites</button>
+    </li>
+    <li>
+      <p class="strong">Ask in your own words</p>
+      <p>
+        Galamay puts its instructions in front of your first message by itself, so the AI knows your folders and tools. Try one of
+        these:
+      </p>
+      <ul class="examples">
+        {#each EXAMPLES as e (e.ask)}
+          <li><q>{e.ask}</q> <CopyButton text={e.ask} what="Copy the example" /><br /><span class="sm muted">{e.what}</span></li>
+        {/each}
+      </ul>
+    </li>
+    <li>
+      <p class="strong">Answer its questions</p>
+      <p>
+        When it wants to change something, the arm brings you the question. Read what will change under Approvals, then allow or deny
+        it. The result goes back to the chat and the AI goes on.
+      </p>
+    </li>
+    <li>
+      <p class="strong">Change your mind</p>
+      <p>History lists each task. Undo one step or all of it. To stop the AI while it works, choose "Stop this task" on Home.</p>
+      <button type="button" class="btn btn-outline" onclick={() => go('history')}>See History</button>
+    </li>
+  </ol>
+
+  <section aria-labelledby="help-more">
+    <h2 id="help-more" class="display d1">Use it with other programs</h2>
+    <p>
+      The AI can also work in Blender, Roblox Studio, a web browser and more. Each has its steps under Settings, Tool servers. Keep
+      the other program open while the AI uses it, and ask in the same words as always: "In Blender, add a table."
+    </p>
+    <div><button type="button" class="btn btn-outline" data-testid="guide-servers" onclick={() => go('servers')}>Connect a program</button></div>
+  </section>
+
+  <h2 class="display d2">Short answers</h2>
 
   <section aria-labelledby="help-pairing">
     <h2 id="help-pairing" class="display d1">Pairing</h2>
     <p>
-      Galamay works with its browser extension. Open the extension's side panel, choose "Pair with the app", then choose Pair on the
-      Pairing screen here and type the six digits on the extension's page. A code lasts two minutes and works once. Unpair here to
+      Galamay works with its browser extension. Open the extension's side panel, choose "Pair with the app", then choose Pair under
+      Settings, Pairing here and type the six digits on the extension's page. A code lasts two minutes and works once. Unpair here to
       cut the link at any time.
     </p>
   </section>
@@ -36,15 +111,15 @@
     <p>
       Commands are off until you turn them on for a read and write folder on the Folders screen. A command runs a program with your
       rights: it is not limited to your granted folders, can use the network, and Galamay cannot undo what it does. Each command asks
-      first, except in Bypass. The Processes screen shows what runs, with its output, and stops any of them.
+      first, except in Bypass or where one of your rules allows it. Settings, Processes shows what runs, with its output, and stops any of them.
     </p>
   </section>
 
   <section aria-labelledby="help-servers">
     <h2 id="help-servers" class="display d1">Tool servers</h2>
     <p>
-      A tool server is a program on this computer, or an address, that gives the AI more tools. Add one on the Tool servers screen;
-      a program is started with your rights. Galamay cannot limit those tools to your folders or undo what they do, so each call asks
+      A tool server is a program on this computer, or an address, that gives the AI more tools. Add one under Settings, Tool servers;
+      some are ready-made, and a program is started with your rights. Galamay cannot limit those tools to your folders or undo what they do, so each call asks
       first unless you chose "Allow without asking" for that tool. You can switch off any tool, or the whole server.
     </p>
   </section>
@@ -71,7 +146,30 @@
   .screen {
     display: grid;
     gap: var(--gm-space-5);
-    max-width: 680px;
+    max-width: 760px;
+  }
+
+  .first {
+    display: grid;
+    gap: var(--gm-space-5);
+    margin: 0;
+    padding-left: 1.5em;
+  }
+
+  .first > li::marker {
+    font-weight: var(--gm-weight-strong);
+  }
+
+  .first .btn {
+    margin-top: var(--gm-space-3);
+  }
+
+  .examples {
+    display: grid;
+    gap: var(--gm-space-3);
+    margin: var(--gm-space-3) 0 0;
+    padding: 0;
+    list-style: none;
   }
 
   section > section {

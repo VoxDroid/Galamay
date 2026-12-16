@@ -1,0 +1,29 @@
+{
+  "v": 3,
+  "type": "approval",
+  "id": "e10",
+  "tab": 1742,
+  "task": "t1",
+  "calls": [
+    {
+      "call_id": "c1",
+      "tool": "proc.run",
+      "summary": "Run git.exe push --force origin main in C:/Users/me/Projects/site",
+      "risk": "run",
+      "reversible": false,
+      "reason": "Dangerous: it overwrites or deletes history or branches on the remote. Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay. Running one needs your approval every time. A dangerous command asks in every approval mode except Bypass.",
+      "effects": [{ "op": "run", "path": "C:/Users/me/Projects/site" }],
+      "preview": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "command": {
+        "program": "C:/Program Files/Git/cmd/git.exe",
+        "args": ["push", "--force", "origin", "main"],
+        "line": "\"C:\\Program Files\\Git\\cmd\\git.exe\" push --force origin main",
+        "background": false,
+        "wait_secs": 120,
+        "at_limit": "background",
+        "class": "dangerous",
+        "class_why": "it overwrites or deletes history or branches on the remote"
+      }
+    }
+  ]
+}

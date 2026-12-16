@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-allow-command-always"
+description = "Enables the allow_command_always command without any pre-configured scope."
+commands.allow = ["allow_command_always"]
+
+[[permission]]
+identifier = "deny-allow-command-always"
+description = "Denies the allow_command_always command without any pre-configured scope."
+commands.deny = ["allow_command_always"]

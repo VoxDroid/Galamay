@@ -1,6 +1,6 @@
 # Galamay browser extension
 
-A Manifest V3 extension for Chrome and Edge (116 or later). It connects a
+A Manifest V3 extension for Chrome and Edge (116 or later) and, in a separate build, Firefox (128 or later; nothing has been run in a real Firefox yet, see "Firefox" below). It connects a
 chat page to the Galamay desktop app over the local link
 (`ws://127.0.0.1`, ports 47615 to 47624, `docs/protocol.md`): it passes the
 user's messages and the AI's replies to the app, types the app's results
@@ -20,18 +20,18 @@ Supported chat sites: **Google AI Studio** (`aistudio.google.com`),
 signed-in browser on 2026-12-09, and each is tested against sanitized
 copies of those pages (`test/fixtures/providers/`): unit tests in jsdom, and
 browser tests that serve the copies at the site's real address. Galamay
-was run by hand on the live sites once, on 2026-12-09: it worked on Gemini,
-ChatGPT, Grok and claude.ai; on AI Studio it failed, which is fixed but not
-yet checked live again. DeepSeek, Mistral Le Chat, Kimi, OpenRouter and T3
-Chat were added later the same day and have not been run live; their browser tests are written but
-have not been run yet. On
+has been run on all ten live sites: on 2026-12-15 Gemini, Google AI Studio,
+claude.ai and T3 Chat passed the long test in full, and DeepSeek, Kimi,
+Mistral Le Chat and OpenRouter ran until the site's own limit for free use;
+ChatGPT and Grok were run by hand on 2026-12-09. The tools added after that
+have been tested with the mock chat only. On
 DeepSeek the side panel says while the site's own web search is on. The sites can change at any time. What each
 site does, what is not confirmed yet, the sites' terms and a checklist for
 trying them by hand are in `docs/providers.md`.
 
-Gemini has a second page design that was not recorded and is not supported.
-On it Galamay finds no message box and the side panel says so; it reads and
-types nothing there. On ChatGPT, project chats and GPT chats (addresses
+Gemini has two page designs, Chat and Task, and Galamay works in both. On a
+design it does not know, it finds no message box and the side panel says so;
+it reads and types nothing there. On ChatGPT, project chats and GPT chats (addresses
 `/g/<name>/c/<id>`) were not recorded and are left off. On ChatGPT and Grok,
 Galamay works on the start page and on `/c/<id>` chats only.
 
@@ -44,6 +44,7 @@ The development build also has the mock chat the tests use.
 | `pnpm assets` | Copies the design tokens, glyphs, fonts and icons from `design/` into `src/generated` (not committed). The other scripts run it first. |
 | `pnpm build` | The production build, into `dist/production`. |
 | `pnpm build:dev` | The development build, into `dist/development`. |
+| `pnpm build:firefox` | The production build for Firefox, into `dist/firefox`. |
 | `pnpm typecheck` | TypeScript and svelte-check, failing on any warning. |
 | `pnpm lint` | ESLint, failing on any warning. |
 | `pnpm test` | The unit tests and the build tests (Vitest). The build tests make both builds in a temporary folder and check them. |
@@ -58,15 +59,51 @@ no host access. The extension pages may connect only to
 `ws://127.0.0.1:47615` to `47624`.
 
 - **Production** (`dist/production`): the providers of the supported chat
-  sites, the content script for exactly `https://aistudio.google.com/*`,
-  `https://gemini.google.com/*`, `https://chatgpt.com/*`,
-  `https://grok.com/*` and `https://claude.ai/*` (a build test checks the
-  list), minified, no source maps.
+  sites, the content script for exactly the ten sites named above (a build
+  test checks the list), minified, no source maps.
 - **Development** (`dist/development`): the same providers, plus the mock
   chat on `http://127.0.0.1:47690` and `http://127.0.0.1:47691` (the second
   one without chat ids in its addresses), the content script for those
-  seven origins, source maps, and counters the browser tests read to measure how
+  twelve origins, source maps, and counters the browser tests read to measure how
   the panel keeps up with a long task.
+
+When a build is loaded, the browser's extensions page lists a line under
+"Errors" that says `'externally_connectable' specifies neither 'matches' nor
+'ids'; nothing will be able to connect`. It is a notice, not a fault: the
+manifest gives an empty list on purpose so that no other extension or website
+can connect to Galamay.
+
+## Firefox
+
+`pnpm build:firefox` makes `dist/firefox` from the same sources as the production build (the same sites, the same content script, the same side panel page). **Nothing of it has been run in a real Firefox**: it is built and its manifest and files are tested, nothing more. Do the manual check below before trusting it.
+
+What differs, and where it is kept: the manifest is made from the Chrome one by `buildFirefoxManifest` (`src/manifest.ts`), and every difference in what the code calls is in one small module, `src/shared/browser.ts`, tested with both shapes of the API mocked. The rest of the code uses `chrome.*`, which Firefox also has in Manifest V3, with promises.
+
+| Chrome | Firefox |
+| --- | --- |
+| `background.service_worker` | `background.scripts` (an event page, a module), with the same listeners registered at the start |
+| `side_panel`, `sidePanel` permission, one panel per tab opened by the toolbar button | `sidebar_action`: one sidebar per window that follows the active tab (the side panel page without `?tab=`, which it already supports); the toolbar button toggles it |
+| content script patterns are enough, no `host_permissions` | the same sites in `host_permissions`, which Firefox treats as optional and user-granted; the sidebar shows a note and one button, "Allow the chat sites", that asks for them from the click, and says to reload the chat page afterwards |
+| `externally_connectable: { ids: [] }` | no such key in Firefox. No web page can message a Firefox extension, and the background has no listener for messages or connections from other extensions (`onMessageExternal`, `onConnectExternal`); a test checks the source and the build for both |
+| `minimum_chrome_version` 116, `use_dynamic_url` | `browser_specific_settings.gecko`: the add-on id, `strict_min_version` 128.0 and `data_collection_permissions: none`; no `use_dynamic_url` (Firefox's `moz-extension://` address holds an id made for each install that a page cannot learn) |
+| origin `chrome-extension://<id>` | origin `moz-extension://<uuid>`, read from the extension's own address, not from `runtime.id` (that is the add-on id) |
+
+- **Oldest Firefox: 128.** Event pages that are modules (112), `storage.session` (115), `sidebarAction.toggle` (109), host permissions shown and grantable at install (127), constructable style sheets (101). 128 is the extended support release of 2024.
+- **The add-on id is `galamay@voxdroid`** and never changes: storage, and so the pairing, belongs to the id, and Firefox matches updates by it. `GALAMAY_FIREFOX_ID` sets another one at build time, for a copy published by someone else.
+- **The link to the app** is the same WebSocket to `127.0.0.1`, and the content security policy is the same. Firefox sends `Origin: moz-extension://<uuid>`, so the engine accepts that form too (`docs/protocol.md` section 2): a UUID of lower-case hexadecimal digits. The uuid is different on each install, so a reinstalled Firefox extension is unpaired in the app and paired again. The app pairs with one origin at a time, so Chrome and Firefox are not paired together.
+- **The event page can be stopped by Firefox** when it has been idle for a while; unlike Chrome, an open WebSocket may not keep it alive. The state is kept in `storage.session` and `storage.local` as in Chrome, and the once-a-minute alarm and the pings connect again, so the effect is a short gap, not a lost task. Not verified.
+- **Content script.** The same code. The things most likely to differ, and so to look at first when trying a site: text insertion with `execCommand` and `beforeinput` in a rich editor, attaching files with `DataTransfer`, and the chip's and the collapsed text's styles (a constructed style sheet in a shadow root, with a `<style>` element as the fallback the code already has, which a site's own content security policy can block). The status chip's font and mark come from `moz-extension://` addresses, which a site's policy can also block.
+- **The browser name** sent to the app (`client_info`) is "Firefox" with its major version.
+
+### Trying the Firefox build by hand
+
+1. `pnpm build:firefox`.
+2. In Firefox, open `about:debugging#/runtime/this-firefox`, choose "Load Temporary Add-on" and pick `dist/firefox/manifest.json`.
+3. Open the sidebar (the Galamay button in the toolbar, or View, Sidebar). It shows "Galamay is not allowed on the chat sites yet." Press "Allow the chat sites" and accept. (Or grant them in `about:addons`, Galamay, Permissions.) Reload any open chat page.
+4. Start the Galamay desktop app, open Settings, Pairing and pair with the six-digit code. The app should show Firefox, and the sidebar the link as connected.
+5. Open one supported chat site, signed in, and in the sidebar choose "Use Galamay in this chat". Send one message that asks for a folder listing. Check that: the chip shows on the page, the instruction block goes in front of the message and is collapsed, the AI's request is collapsed, a result is typed into the chat, and the sidebar shows the steps and, for a change, the approval.
+6. Switch tabs: the sidebar follows the active tab. Close the sidebar and open it again: the state is the same.
+7. Take a site's permission back in `about:addons`: the sidebar lists the site again.
 
 ## Where Galamay works: every chat, only when asked, or off
 
@@ -147,10 +184,10 @@ The instruction block and the results Galamay types are long, and they stay
 in the chat as the user's messages; the AI's requests can be long too. On
 the page each is shown as one line, with the Galamay mark first and a Show
 button last: "Galamay instructions"; for results the count and the tool and
-status of each ("Galamay: 1 result, fs.read ok"; past 60 characters, a
+status of each ("Galamay: 1 result, Read a file: done"; past 60 characters, a
 count by status); for a request in a reply the tool, or the count and the
-tools ("Galamay request: fs.list", "Galamay request: 3 calls (fs.read,
-fs.write, fs.move)"; past 60 characters, the count only). Show reveals it
+tools ("Galamay request: List a folder", "Galamay request: 2 calls (Read a
+file, Write a file)"; past 60 characters, the count only). Show reveals it
 exactly as the site drew it; Hide collapses it again. "Collapse Galamay's
 text in the chat" in the side panel turns this off (on by default, kept in
 `chrome.storage.local`, applied at once to every open chat page). Where
@@ -169,8 +206,11 @@ Galamay does not work, nothing is collapsed.
   block alone. The first message of a chat holds the block and the user's
   own words: where the site draws each line in an element of its own
   (`ProviderSpec.fold.lines`), only the lines of the block are collapsed,
-  and only when they hold nothing but the block; where it draws one text
-  (ChatGPT, Grok), nothing is collapsed. The user's own words are never
+  and only when they hold nothing but the block (a site that draws the text
+  as markdown has each line read as markdown too, a list with its markers, so
+  the lines add up to the message's text: claude.ai); where it draws one text
+  (ChatGPT, Grok), the whole message is hidden and the user's words are shown
+  after the chip. The user's own words are never
   hidden, and a message the user wrote that quotes a marker is left alone.
 - **The AI's requests.** In a reply, only the site's whole code box
   (`ProviderSpec.fold.request`, its header and buttons included) is
@@ -197,7 +237,26 @@ Galamay does not work, nothing is collapsed.
 - **The chip's words** come from the drawn text. Where a site draws lines
   its own way and loses the line breaks the results headers need, the chip
   says "Galamay results", or the full words when Galamay typed that text in
-  this page.
+  this page. The words are never empty: with none, the chip says "Galamay
+  results", "Galamay instructions" or "Galamay request".
+- **The chip keeps the width of its words.** Some sites draw a message in a
+  box that shrinks to fit its content; with the message text hidden the chip
+  is all that is left in it, and words that may shrink count as no width
+  (seen on claude.ai, 2026-12-15: only the mark and Show showed). The chip's
+  host is as wide as its words (`width: max-content`, no larger than the
+  space the page has, and no flex item to be shrunk); the words do not wrap
+  and are cut with an ellipsis only when the page really has less room. The
+  request chip in a reply shares the same style sheet. Layout is not measured
+  by the unit tests (they check the rules are in the style sheet), so how it
+  looks on a live site is **unconfirmed**.
+- **A message the site cuts** (ChatGPT, `userText.cut`). A site may keep
+  only the start of a long message in the page, with its own control for the
+  rest. Such a message that opens with the instruction block or the results
+  marker, and is at least 2,000 characters long, is collapsed although its
+  end is not in the page. The chip's words for results, and the user's words
+  after the chip of a first message, come from the text Galamay knows it
+  sent from this page; after a page load there is no such record, and the
+  chip stands alone (Show reveals what the site drew).
 
 ## What web pages can reach
 
@@ -212,8 +271,12 @@ the development build, the two mock chat origins):
     app sends. It does not listen to `window.postMessage` or custom DOM
     events, and it ignores events that were not made by the user.
   - A status chip in a closed shadow root, showing the Galamay mark and one
-    of seven words (idle, working, needs approval, paused, not sent, off, not
-    in use) with its glyph, never a file name or content.
+    of eight words (idle, working, needs approval, paused, not sent, off, not
+    in use, needs you) with its glyph, never a file name or content. "Needs
+    you" takes the place of idle, working and paused while the site waits for
+    the user, with the reason after the word, from one table of fixed words
+    (`NEEDS_YOU_WORDS`): a bot check, a question or dialog, a message limit,
+    signed out.
   - Before each collapsed message of Galamay's, and each collapsed request
     block in a reply, a chip in a closed shadow root with the mark, its
     words and a Show button (see above).
@@ -231,8 +294,8 @@ call can be decided in either (`docs/protocol.md` section 9, "Approval").
   Galamay app's approval mode (Manual, Accept edits, Auto or Bypass) with one
   line saying what it lets through without asking, in the desktop app's
   words (`docs/protocol.md` section 7, "Approval modes"), and under it what
-  holds in every mode: changes only inside granted folders, and everything
-  can still be undone. It says "not known
+  holds in every mode: file changes only inside granted folders, which can
+  be undone, and commands, which cannot. It says "not known
   yet" until the app names its mode in the session. The panel can only step
   the mode down, toward Manual, and only once the app's word is trusted
   (after `synced`); a mode that asks less is turned on in the Galamay app,
@@ -338,7 +401,11 @@ this; see `ProviderSpec` in `src/providers/spec.ts`.
   sent, however it goes out: the send button, the user pressing Enter on it,
   or the user sending it later after `not_sent`. It counts as that send and
   is never reported as a user message. If the composer empties without the
-  text being seen sent within 10 seconds, the send is `not_sent` (final).
+  text being seen sent within 10 seconds, the send is `not_sent` (final),
+  unless the site has taken it: the box is empty after the press and the
+  address got a chat id, or the stop control showed. Then the row is waited
+  for up to 28 seconds from the start of the send (the engine counts a send as
+  unanswered after 30), and no error is reported for a missing list meanwhile.
 - A message the user sends counts when it is seen on the page and matches
   what was sent (white space aside); every quick send is reported. The
   instruction block counts as delivered only when the message with it is
@@ -378,7 +445,10 @@ selectors, a spec can say:
   line. Galamay itself always clicks the send control.
 - **When a reply is finished**: a marker on or inside the reply, or in its
   turn wrapper (`replyDoneScope`); a marker that comes early, after which the
-  text must also stay quiet for `settleMs` (`settleAfterDone`); a send
+  text must also stay quiet for `settleMs` (`settleAfterDone`); a reply is
+  never reported while a code box of it holds no code, or (where there is no
+  `settleAfterDone`) while its text changed within the last 1.2 s, for at most
+  20 s (`REPLY_SETTLE_MS`, `EMPTY_BLOCK_WAIT_MS`); a send
   control that reads "Stop" while the site writes (`stopText`), or one round
   control without words that is stop only while the composer is empty
   (`stopOnlyWhileComposerEmpty`); attributes
@@ -398,11 +468,102 @@ selectors, a spec can say:
   that are only temporary (`messageIdTemporary`), the exact text of a user
   message from a site-specific place, optionally line by line from the
   elements named, or with each `<br>` read as a line break where the page
-  puts no line break character after it (`userText`), and whether a sent message
-  is recognised by its letters only, for sites that draw it as markdown
-  (`ownTextMatch`).
+  puts no line break character after it (`userText`), read as a reply is
+  read where the site draws the user's own text as markdown, so a code box
+  comes back as a fence with its language (`userText.markdown`), with the
+  site's own control that shows the rest of a long message named, for a site
+  that keeps only the start of such a message in the page
+  (`userText.cut`: while it is there, the start of the page's text counts as
+  the text Galamay sent when it is at least 2,000 characters long; Galamay
+  never clicks it), and whether a sent message is recognised by its letters
+  only, for sites that draw it as markdown (`ownTextMatch`; the language tag
+  after a code fence is not one of the letters, since a site may draw the box
+  without it).
+- **A row the page takes out and draws again** (`rowKey`): the site's list
+  key on a user message, for a site whose list drops older rows from the page
+  (DeepSeek). A message is new when its element, its key and its words were
+  not seen before; never because of how many rows the page holds or where a
+  row sits. Rows drawn again when the user scrolls are history: not
+  reported, not claimed as a send, and folded again as before.
+- **One site, more than one page design** (`variants`): a list of
+  `{ id, when, spec, without? }`. The first variant whose `when` matches an
+  element that is shown gives the page's spec (its fields laid over the
+  base's, each replacing the base's field whole; `without` names optional
+  base fields that do not apply); none matching means the base. Looked at on
+  start, when the chat changes, and after each change of the page, but not
+  while a reply is awaited or text is being typed. Only fields that describe
+  the page can differ, never the id, name, addresses or title rules, so the
+  app sees one provider. The trace says `variant <id>` (`variant base`)
+  when it changes. Gemini has the Chat design and the Task design.
+- **Modes** (`mode`, `modeSwitch`): the mode a design is (`chat` or `task`),
+  and the site's own switch on the start page of a new chat (the two
+  buttons, and the attribute that reads true on the chosen one). The page
+  reading of the site check says the mode (`PageReading.mode`, page only:
+  the chosen button of the switch while it is shown, else the design's mode;
+  null for a site without modes; no wire message carries it).
+  `adapter.setMode(mode)` presses the switch, only on the start page of a
+  new chat with no message, waits up to 3 s for it to read as chosen and
+  picks the design again; it answers `ok`, `already`, `not_available` or
+  `not_start_page`. The app calls it when an agent asks through the control
+  server; with the setting for it on, also in a chat that has messages.
+- **What is never pressed** (`neverPress`): a selector for the site's own
+  permission card, or any other part of the site that is the user's to answer
+  (Kimi's crowded-site dialog, T3 Chat's bot check). Every press the adapter makes goes through one place that
+  refuses anything inside it (`press refused why=never_press` in the trace).
+  With `states.needsUserAsks` the card makes the chat need the user and the
+  side panel says "<Site> is asking to allow something. Answer it in the
+  chat." (a page note, `site_asks`; no wire message carries it).
+- **One press inside a barred part** (`skipCard`: `card`, `button`, `text`):
+  a card of the site that asks which of two replies is better and has a
+  "Skip" control (ChatGPT's "Which option do you prefer?"). While the card is
+  shown, Galamay is on and in use in the tab and the user's switch "Skip a
+  site's 'which reply is better' question" is on (the default; a setting of
+  the side panel, kept with the others and carried to the page as `skip_card`
+  and `ContentInit.skipCard`), the adapter presses the one enabled control in
+  the card whose own trimmed text matches `text` in full (case does not
+  matter; English wording only), once per card element, after the card has
+  been shown for 1.5 s with the tab in front (a hidden tab waits until it is
+  shown). It goes by its own narrow path (`pressSkip`), which presses only
+  that control; `neverPress` still bars every other press in the card (the
+  tabs, "I prefer this option"). The trace says `site_card skip pressed` or
+  `site_card skip none` (no such control, or more than one). The state stays
+  `needs_user` while the card is shown; if the card is still there 5 s after
+  the press, or there is no control to press, or the switch is off, the user
+  answers it. While a press is still to come, and up to 5 s after it, a
+  finished reply is held (trace `reply_held why=site_card`), because the site
+  may keep the other version; the page note `site_asks` is not shown then.
+- **A version of a reply that is not shown** (`assistantIgnoreWithin`): an
+  assistant message inside an element that matches it (ChatGPT: `[inert],
+  [aria-hidden="true"]`, the second version of a two-version reply) is never
+  picked, counted or read as the reply.
+- **Page names that are no chat title** (`noTitle`, `noTitlePattern`): exact
+  names the site gives its pages before a conversation has a title of its
+  own ("New chat"), and one pattern, matched from the start of the title, for
+  a name whose tail changes. A title that is one of them, or only the site's
+  name, is told as "no title"; so is every page whose address has no chat id.
+  An empty title still reaches the app, so an old wrong one is cleared.
+- **A tab in the background.** A site may stop drawing while the chat's tab
+  is not the one in front. While the tab is hidden the adapter does not take
+  that for a broken page: the stall rule (a reply that stops moving), a send
+  not seen sent and a message box or list not found are set aside, the trace
+  says `tab hidden` and `aside ... why=tab_hidden`, and the side panel says
+  "This chat's tab is in the background. Open it so the site goes on." while
+  something waits (a page note, `background`; no wire message carries it). In
+  the page reading of the site check the field `hidden` is set and what a
+  hidden page may not have drawn is not looked for. When the tab is shown the
+  stall is cleared and its wait begins again, the page is read at once for a
+  reply drawn meanwhile (the recheck, then once more 0.3 s later) and the
+  state is judged again. Nothing keeps the site awake.
 - **Where Galamay works** (`paths`): elsewhere on the site it reads nothing
   and sends nothing.
+- **Which part of the document is the page shown** (`root`): a selector, for
+  a site that keeps other pages alive beside it (hidden, with their message
+  box and messages still in the document). When it matches, every other
+  selector is looked for inside the first match only (the New chat button
+  also outside it, where a sidebar holds it); when it matches nothing, the
+  whole document is used. Looked up again each time, because the page shown
+  changes without a page load; the page is still watched as a whole, so a
+  change of the page shown is noticed.
 - **Where the status chip sits** (`chipTop`): CSS pixels from the top of
   the window, for a site whose own header would sit under the chip's usual
   place (a number from 0 to 400). Absent: the usual place.
@@ -415,13 +576,26 @@ selectors, a spec can say:
   side panel says the AI may mix web content into its replies. Galamay never
   changes it.
 - **States**, reported and never acted on: signed out, bot check (also by
-  address, `captchaUrl` and `signedOutUrl`), message limit, a dialog that
-  needs the user, and a design of the site that is not supported
-  (`unsupported`).
+  address, `captchaUrl` and `signedOutUrl`; `captcha` holds when any element
+  it matches is shown, as a site may keep many hidden copies, and the
+  attribute that shows one goes in `observe`), message limit (a selector, or
+  `messageCapText`: a selector and the words of a notice with no stable
+  attribute, never inside a message of the chat; with `inRow` only the words
+  of a message are left out, not its row, and the notice counts only while no
+  message comes after it, for a site that writes it under the refused
+  message), a dialog that needs the user, and a design of the site that is
+  not supported (`unsupported`). Words are matched in English only,
+  unconfirmed in other languages. A `messageCapText` notice that is a short
+  speed limit, not a quota, can say `retry: { afterMs, times, control, whileShown }`: see
+  "A send again after a short speed limit" in
+  [docs/providers.md](../../docs/providers.md).
 
 When the composer or the message list of a supported site is not found, or
 the page is not a chat page of the site, or its design is not supported, the
-side panel says so by name. The content script never writes HTML into a page
+side panel says so by name. A chat that has its id but no message yet shows
+no list: a site names what it shows then (`emptyChat`, for example OpenRouter's
+preset cards), and the missing list is no problem while that is shown and no
+message of Galamay's waits to be drawn. The content script never writes HTML into a page
 (some sites enforce Trusted Types); a unit test checks its files for HTML
 sinks.
 
@@ -441,7 +615,8 @@ sinks.
   - the highest turn used in each chat (at most 500);
   - the side panel's settings: where Galamay works (every chat, only when
     asked, or off), the providers (by id) it is off on, and whether
-    Galamay's text is collapsed in the chat. Absent in what older versions
+    Galamay's text is collapsed in the chat, and whether Galamay presses Skip
+    on a site's "which reply is better" question (on by default). Absent in what older versions
     stored, which means "Only when I ask"; an older on/off switch is read as
     "Every chat" or "Off".
 - **`chrome.storage.local`, key `galamay.pairing`**: the pairing key
