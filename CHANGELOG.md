@@ -48,6 +48,8 @@ All notable changes to Galamay. The format follows
   so you see it before you send a message the AI could not act on.
 - The extension finds the app again within seconds after you start it, and at
   once when you open a chat page. It could take a minute.
+- Grok: the line that stands for a results message shows its words again, not
+  only the mark and "Show".
 - An approval names what you asked last, not what started the task.
 - "Undo all" counts only what can be undone, and no longer commands.
 

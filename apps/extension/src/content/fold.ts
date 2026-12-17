@@ -46,6 +46,8 @@ export const FOLD_ATTR = 'data-galamay-fold';
 export const FOLD_LINE_ATTR = 'data-galamay-fold-line';
 /** On the chip and on its parent, where the site lays the message out as a row. */
 export const FOLD_ROW_ATTR = 'data-galamay-fold-row';
+/** On the parent of a folded message of the user: a width the site pinned on it gives way to the chip. */
+export const FOLD_BOX_ATTR = 'data-galamay-fold-box';
 /** Galamay's own element in the message: the chip. */
 export const FOLD_TAG = 'galamay-fold';
 
@@ -58,7 +60,9 @@ const PAGE_CSS =
   `padding-top:0 !important;padding-bottom:0 !important;border-top-width:0 !important;border-bottom-width:0 !important;` +
   `pointer-events:none !important}` +
   `[${FOLD_LINE_ATTR}="closed"]{display:none !important}` +
-  `[${FOLD_ROW_ATTR}]:not(${FOLD_TAG}){flex-wrap:wrap !important}`;
+  `[${FOLD_ROW_ATTR}]:not(${FOLD_TAG}){flex-wrap:wrap !important}` +
+  // Grok measures the message's text and writes the width on the bubble (seen 2026-12-17: 64 px, only the mark and Show were left).
+  `[${FOLD_BOX_ATTR}][style^="width:"],[${FOLD_BOX_ATTR}][style*="; width:"]{width:fit-content !important}`;
 
 const GAP_MS = 200;
 /** How many times per window a message's collapse is put back after the site took it away. */
@@ -707,6 +711,7 @@ export class Fold {
       changed = true;
     }
     this.ownRow(f.host);
+    if (f.kind !== 'request') f.host.parentElement?.setAttribute(FOLD_BOX_ATTR, '');
     if (!changed || byUser) {
       f.placed = true;
       return;
@@ -750,6 +755,7 @@ export class Fold {
     } else {
       for (const l of f.lines) if (l.hasAttribute(FOLD_LINE_ATTR)) l.removeAttribute(FOLD_LINE_ATTR);
     }
+    f.host.parentElement?.removeAttribute(FOLD_BOX_ATTR);
     f.host.remove();
   }
 
