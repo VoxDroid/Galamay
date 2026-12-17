@@ -6,6 +6,8 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
 ### Added
 
 - Terminals: the AI can run a line in a shell (`proc.shell`), and the folder
