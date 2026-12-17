@@ -8,7 +8,8 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/VoxDroid/Galamay/releases/latest"><img src="https://img.shields.io/badge/download-newest%20release-B4452B?labelColor=1C1214" alt="Download the newest release" /></a>
+  <a href="https://github.com/VoxDroid/Galamay/releases/latest"><img src="https://img.shields.io/github/v/release/VoxDroid/Galamay?label=latest%20release&color=B4452B&labelColor=1C1214" alt="The latest release" /></a>
+  <a href="https://github.com/VoxDroid/Galamay/releases"><img src="https://img.shields.io/github/downloads/VoxDroid/Galamay/total?label=downloads&color=B4452B&labelColor=1C1214" alt="Downloads of all releases" /></a>
   <img src="https://img.shields.io/badge/runs%20on-Windows%2C%20Linux%20and%20macOS-B4452B?labelColor=1C1214" alt="Runs on Windows, Linux and macOS" />
   <img src="https://img.shields.io/badge/made%20with-Tauri%2C%20Rust%2C%20Svelte-B4452B?labelColor=1C1214" alt="Made with Tauri, Rust and Svelte" />
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache%202.0-B4452B?labelColor=1C1214" alt="License: MIT or Apache 2.0" /></a>
@@ -34,6 +35,12 @@ decides what may happen. It opens files only in folders you grant, asks you
 before a change, and can undo every file change. A command or another program
 can reach further and cannot be undone, so you see exactly what will run
 before you allow it.
+
+> [!NOTE]
+> Galamay is still early, and you may run into bugs. Try it first on a folder
+> you have a copy of. If something breaks, please
+> [open an issue](https://github.com/VoxDroid/Galamay/issues) and say which
+> chat site it was.
 
 ## What you can ask for
 
