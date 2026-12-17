@@ -1708,6 +1708,17 @@ describe('Commands', () => {
     expect(backend.stopProcess).not.toHaveBeenCalled();
   });
 
+  it('a Git commit cannot be undone and says so, though it names the repository', () => {
+    const { target } = render(StepCard, {
+      entry: entry({ tool: 'git.commit', summary: 'Commit 2 files', paths: ['C:/Users/me/Projects/site'] }),
+      cardPaths: [],
+      busy: false,
+      onundo: () => undefined,
+    });
+    expect(byTestId(target, 'step-no-undo').textContent).toBe('Cannot be undone');
+    expect(target.querySelector('[data-testid="undo-step"]')).toBeNull();
+  });
+
   it('a command step cannot be undone and says so', () => {
     const { target } = render(StepCard, {
       entry: entry({ tool: 'proc.run', summary: 'Run npm test', note: 'exited with code 1 after 3.2 s' }),

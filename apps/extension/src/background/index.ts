@@ -240,6 +240,9 @@ function markSend(map: Map<number, Set<string>>, tab: number, key: string, on: b
 const NOT_SENT_CHIP_MS = 15_000;
 /** How long the app is away before the chip says so: a link that comes back at once is not worth a word. */
 const AWAY_CHIP_MS = 3_000;
+/** The least time between two looks for the app that opening a chat page starts. */
+const LOOK_GAP_MS = 2_000;
+let lookedAt = 0;
 /** tab -> until when its chip says `not sent`. Not kept across a worker restart: the notice in the panel stays. */
 const notSentUntil = new Map<number, number>();
 /**
@@ -466,6 +469,15 @@ function updateBadge(): void {
 function changed(): void {
   save();
   broadcast();
+}
+
+/** Looks for the app at once instead of at the next try, when it is away; not more than once in `LOOK_GAP_MS`, however many chat pages open together. */
+function lookForApp(): void {
+  if (linkStatus.kind !== 'app_not_found' && linkStatus.kind !== 'disconnected') return;
+  const now = Date.now();
+  if (now - lookedAt < LOOK_GAP_MS) return;
+  lookedAt = now;
+  link.reconnectNow().catch((e: unknown) => log(`could not look for the app: ${String(e)}`));
 }
 
 /** Whether Galamay works in this tab: in every chat, or in this one because the user chose it; never on a site switched off. */
@@ -1603,7 +1615,7 @@ chrome.runtime.onConnect.addListener((port) => {
       port.onMessage.removeListener(buffer);
       onContentConnect(port, provider, tab);
       // The user opened a chat: a wait for the next try would let their first message go out without Galamay.
-      if (linkStatus.kind === 'app_not_found' || linkStatus.kind === 'disconnected') void link.reconnectNow();
+      lookForApp();
       for (const raw of early) {
         const m = parseContentMessage(raw);
         if (m) onContent(tab, provider, port, m);
