@@ -505,7 +505,7 @@ describe('Galamay, from first start to undo', () => {
     await byTestId(b, 'withdrawn');
     await shots(b, '20-approvals-withdrawn');
     ext.calls(6, 2, [{ id: 'c1', tool: 'fs.write', args: { path: at('second.txt'), content: '2' } }]);
-    g = await groupFor(b, 'Save a draft');
+    g = await groupFor(b, 'Actually, use another name');
     const card = g.$('[data-call="c1"]');
     await until('the new card', async () => (await card.getText()).includes('second.txt'));
     expect(await card.getAttribute('data-armed')).toBe('false');
@@ -544,7 +544,7 @@ describe('Galamay, from first start to undo', () => {
       for (const c of await b.$$('[data-testid="request-changed"]')) if ((await c.getText()).length > 0) return true;
       return false;
     });
-    g = await groupFor(b, 'Save the summary');
+    g = await groupFor(b, 'Call it something else');
     const changed = g.$('[data-call="c1"] [data-testid="request-changed"]');
     expect(await changed.getText()).toContain('This request changed; nothing was decided.');
     const card = g.$('[data-call="c1"]');
