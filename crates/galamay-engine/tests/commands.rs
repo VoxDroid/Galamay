@@ -1518,5 +1518,19 @@ async fn a_command_of_the_users_asks_and_runs_as_the_command_it_stands_for() {
     let text = st["text"].as_str().unwrap();
     assert_ne!(status_of(text, "d"), "ok", "{text}");
     assert!(text.contains("takes no argument \"program\""), "{text}");
+    c.deliver(&st).await;
+
+    // A chat that is open hears of a command made later, and of one that went.
+    let mut later = env.engine().my_commands().remove(0);
+    later.name = "later".into();
+    env.engine().set_my_commands(vec![later]).await.unwrap();
+    let told = c
+        .expect("instructions", |v| {
+            v["type"] == "instructions" && v["tab"] == 2
+        })
+        .await;
+    let text = told["text"].as_str().unwrap();
+    assert!(text.contains("my.later(who)"), "{text}");
+    assert!(!text.contains("my.hello"), "{text}");
     env.stop().await;
 }

@@ -898,13 +898,17 @@ impl Engine {
         self.my_commands.list()
     }
 
-    /// Replaces the user's own commands. A chat is told the list when it
-    /// starts; a call always uses the list as it is then.
+    /// Replaces the user's own commands. The open chats are told at once; a
+    /// call always uses the list as it is then.
     pub async fn set_my_commands(&self, list: Vec<crate::SavedCommand>) -> Result<(), EngineError> {
         let p = self.my_commands.clone();
         blocking(move || p.set(list))
             .await?
-            .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))
+            .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))?;
+        self.core_tx
+            .send(CoreMsg::Api(Api::MyCommandsChanged))
+            .await
+            .map_err(|_| EngineError::Stopped)
     }
 
     /// The user's saved prompts (section 6, "Prompt library"), in their

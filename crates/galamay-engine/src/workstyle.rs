@@ -342,14 +342,20 @@ impl WorkStyle {
         {
             let st = self.state();
             if let Some(c) = st.chats.iter().find(|c| c.chat == chat) {
-                return splice(base, &c.block);
+                // The chat keeps what it started with, except the user's own
+                // commands: those are told as they are now.
+                let text = splice(base, &format!("{}{commands}", c.block));
+                return if too_long(&text) {
+                    splice(base, &c.block)
+                } else {
+                    text
+                };
             }
         }
         let (mut block, mut uses) = self.make_block(label, mask);
-        block.push_str(commands);
-        let mut text = splice(base, &block);
+        let mut text = splice(base, &format!("{block}{commands}"));
         // The lines about tools that are off and plan mode come on top.
-        if text.chars().count() > MAX_INSTRUCTIONS_CHARS - 1_000 {
+        if too_long(&text) {
             // No room for it: the AI gets the plain block, and the app says
             // so.
             block = String::new();
@@ -605,6 +611,12 @@ impl WorkStyle {
         );
         Ok(out)
     }
+}
+
+/// Whether an instruction block leaves no room for the lines that come on top
+/// (tools that are off, the role's words, plan mode).
+fn too_long(text: &str) -> bool {
+    text.chars().count() > MAX_INSTRUCTIONS_CHARS - 1_000
 }
 
 /// `base` with `block` put in front of its last line, when it has the
