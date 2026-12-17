@@ -26,6 +26,7 @@
     ['paused', 'The task is paused; the side panel says why.'],
     ['not sent', 'Galamay could not put a message in the chat; the side panel says why.'],
     ['off', 'Galamay is switched off for this site or everywhere.'],
+    ['not connected', 'The Galamay app is not running or not paired, so the AI cannot use it: start the app before you send.'],
     ['not in use', 'Galamay works only in chats you choose, and this one is not chosen.'],
   ];
 </script>

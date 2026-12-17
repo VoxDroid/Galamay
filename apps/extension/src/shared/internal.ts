@@ -61,11 +61,13 @@ export const RESULTS_END = '[/galamay results]';
  * `off`: Galamay is switched off in the browser (or on this site) and leaves
  * the page alone. `not in use`: Galamay works only in the chats the user
  * picks, and this chat is not one of them, so it leaves the page alone.
+ * `not connected`: the Galamay app has been away for a few seconds, so a
+ * message goes out without Galamay (it takes the place of idle only).
  * `needs you`: the site itself waits for the user (a bot check, a question,
  * a message limit, a sign-in); the page puts it up by itself from the
  * adapter's state, and the background never sends it.
  */
-export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'needs you'] as const;
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
 /**

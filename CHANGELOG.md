@@ -44,6 +44,8 @@ All notable changes to Galamay. The format follows
 - The tray and the notification count plans that wait for an answer too.
 - Many small changes are quicker to read: from three on, making a folder or
   copying or moving a file takes one row with its full paths, instead of a card.
+- The mark on the chat page says "not connected" while the app is not running,
+  so you see it before you send a message the AI could not act on.
 - An approval names what you asked last, not what started the task.
 - "Undo all" counts only what can be undone, and no longer commands.
 

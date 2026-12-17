@@ -52,6 +52,8 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   // Quiet: the look of idle, with its own word.
   off: { palette: 'waiting', glyph: 'waiting' },
   'not in use': { palette: 'waiting', glyph: 'waiting' },
+  // A message sent now goes out without Galamay: the user should see it before they send.
+  'not connected': { palette: 'paused', glyph: 'paused' },
   // The site waits for the user: the look of paused (the site, not the user, holds things up).
   'needs you': { palette: 'paused', glyph: 'paused' },
 };
