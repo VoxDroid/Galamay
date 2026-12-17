@@ -1,0 +1,113 @@
+# Signs the Firefox extension of a release that is already published, and adds
+# it to that release. For when Mozilla did not sign it while the release was
+# made: .github/workflows/release.yml publishes without it then.
+#
+#   gh workflow run sign-firefox.yml -f tag=v0.3.0
+name: Sign Firefox for a release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release, such as v0.3.0
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: sign-firefox
+
+env:
+  TAG: ${{ inputs.tag }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  sign:
+    name: Sign at Mozilla
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: The unsigned file of that release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version tag."; exit 1; }
+          version="${TAG#v}"
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qxF "galamay-extension-$version-firefox.xpi"; then
+            echo "The release has the signed file already."
+            exit 1
+          fi
+          zip="galamay-extension-$version-firefox-unsigned.zip"
+          gh release download "$TAG" --dir built --pattern "$zip" --pattern SHA256SUMS.txt
+          cd built
+          grep -F "  $zip" SHA256SUMS.txt | sha256sum --check --strict
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      # Without the keys in reach, and without running install scripts.
+      - name: Install web-ext
+        run: npm install --ignore-scripts --no-audit --no-fund --prefix tool web-ext@10.10.0
+
+      - name: Sign
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          mkdir source signed
+          unzip -q built/galamay-extension-*-firefox-unsigned.zip -d source
+          tool/node_modules/.bin/web-ext sign --channel unlisted --source-dir source --artifacts-dir signed
+          mv signed/*.xpi "signed/galamay-extension-${TAG#v}-firefox.xpi"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: firefox
+          path: signed
+          if-no-files-found: error
+          retention-days: 5
+
+  # Apart from web-ext: only this job may change the release.
+  add:
+    name: Add it to the release
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: firefox
+          path: firefox
+
+      - name: Write it into the list of checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          xpi="galamay-extension-${TAG#v}-firefox.xpi"
+          [ "$(ls -A firefox)" = "$xpi" ]
+          gh release download "$TAG" --dir add --pattern SHA256SUMS.txt
+          mv "firefox/$xpi" add/
+          cd add
+          # An earlier try may have written the line and not got further.
+          sed -i "/  $xpi\$/d" SHA256SUMS.txt
+          sha256sum "$xpi" >> SHA256SUMS.txt
+
+      - name: State where it was signed
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: add/*
+
+      # The list first: a file that is not on it would look wrong to whoever checks.
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$TAG" add/SHA256SUMS.txt --clobber
+          gh release upload "$TAG" add/*.xpi

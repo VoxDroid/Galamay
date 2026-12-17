@@ -118,6 +118,12 @@ costs money every year), so Windows SmartScreen warns on the first install.
 - A check failed: nothing was published. Fix it, then release the next
   version. Or, if nobody can have used the tag, take it back
   (`git push origin :v0.2.0`, `git tag -d v0.2.0`) and release again.
+- Mozilla did not sign the Firefox extension (it was busy, or it blocked the
+  address of GitHub's machine, which many projects share): the release is
+  published without the signed file. Add it later with
+  `gh workflow run sign-firefox.yml -f tag=v0.2.0`. It signs the unsigned file
+  of that release, after checking it against the checksums, and adds the
+  signed one.
 - A bad version is out: release a fixed one. The app never goes back to an
   older version. Until the new one is ready, marking the older release as
   the latest on GitHub stops more copies from updating.
