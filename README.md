@@ -231,7 +231,7 @@ the file tools.
   browser; on macOS the tests of its engine, and nobody has used it there for a day's work yet.
   Screenshots for the AI work on Windows only.
 - **No store listing.** The extension is loaded by hand.
-- **Firefox** is tested in a real Firefox on a mock chat; not yet by a person on the chat sites.
+- **Firefox** is tested in a real Firefox on a mock chat, and by a person on Gemini; not yet on the other chat sites.
 - The project is young. What comes next is in the [roadmap](docs/roadmap.md).
 
 <p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>

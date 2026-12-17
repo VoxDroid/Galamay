@@ -22,7 +22,6 @@ export function movesFolder(c: CallPreview): boolean {
   return c.contents !== undefined && c.effects.some((e) => e.op === 'move');
 }
 
-/** The remember option's words, as the engine states the rule. */
 /** Said with every command, in the engine's words (galamay-node NOT_FENCED). */
 export const COMMAND_SENTENCE = 'Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.';
 
@@ -69,6 +68,37 @@ export const REMEMBER_TEXT =
  */
 export function canRememberForTask(calls: readonly CallPreview[]): boolean {
   return calls.length > 0 && calls.every((c) => c.risk === 'write' && !movesFolder(c));
+}
+
+/**
+ * A change simple enough to be shown in one row among others like it: one
+ * folder made, or one file copied or moved without replacing anything, which
+ * can be undone. A whole folder, a file's text and a command never are.
+ */
+export function isBrief(c: CallPreview): boolean {
+  const [only, ...more] = c.effects;
+  return (
+    c.risk === 'write' &&
+    c.reversible &&
+    more.length === 0 &&
+    only !== undefined &&
+    (only.op === 'mkdir' || only.op === 'copy' || only.op === 'move') &&
+    c.contents === undefined &&
+    c.content === undefined &&
+    c.command === undefined &&
+    c.external === undefined &&
+    c.extra === undefined
+  );
+}
+
+/** From this many simple changes on, they are shown as rows. */
+export const BRIEF_FROM = 3;
+
+/** The reason most of the calls share; a row with another one shows its own. */
+export function commonReason(calls: readonly CallPreview[]): string {
+  const counts = new Map<string, number>();
+  for (const c of calls) counts.set(c.reason, (counts.get(c.reason) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
 }
 
 /** How long decision buttons stay locked after a request appears, in ms. */

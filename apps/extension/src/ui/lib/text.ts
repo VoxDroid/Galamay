@@ -442,6 +442,37 @@ export function canRememberForTask(calls: readonly CallPreview[]): boolean {
   return calls.length > 0 && calls.every((c) => c.risk === 'write' && !isFolderMove(c));
 }
 
+/**
+ * A change simple enough to be shown in one row among others like it, as in
+ * the desktop app: one folder made, or one file copied or moved without
+ * replacing anything, which can be undone.
+ */
+export function isBrief(c: CallPreview): boolean {
+  const [only, ...more] = c.effects;
+  return (
+    c.risk === 'write' &&
+    c.reversible &&
+    more.length === 0 &&
+    only !== undefined &&
+    (only.op === 'mkdir' || only.op === 'copy' || only.op === 'move') &&
+    c.contents === undefined &&
+    c.content === undefined &&
+    c.command === undefined &&
+    c.external === undefined &&
+    !appOnly(c)
+  );
+}
+
+/** From this many simple changes on, they are shown as rows. */
+export const BRIEF_FROM = 3;
+
+/** The reason most of the calls share; a row with another one shows its own. */
+export function commonReason(calls: readonly CallPreview[]): string {
+  const counts = new Map<string, number>();
+  for (const c of calls) counts.set(c.reason, (counts.get(c.reason) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+}
+
 /** The approve button's label: the action, never "OK" or "Approve". */
 export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';

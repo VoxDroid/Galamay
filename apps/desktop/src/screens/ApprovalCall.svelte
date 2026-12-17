@@ -35,8 +35,17 @@
     task,
     call,
     offer,
+    row = null,
     onseen,
-  }: { app: AppState; task: string; call: CallPreview; offer?: RuleOffers | undefined; onseen: () => void } = $props();
+  }: {
+    app: AppState;
+    task: string;
+    call: CallPreview;
+    offer?: RuleOffers | undefined;
+    /** Shown as one row among simple changes; the page says what they share, this reason included. */
+    row?: { reason: string } | null;
+    onseen: () => void;
+  } = $props();
 
   const tool = $derived(toolInfo(call.tool));
   const hold = $derived(needsHold([call]));
@@ -119,6 +128,45 @@
   }
 </script>
 
+{#snippet changes(copy: string | undefined)}
+  {#each call.effects as e, i (i)}
+    <li class="effect">
+      <span class="op sm strong">{OP_WORDS[e.op]}</span>
+      <span class="paths">
+        {#if e.op === 'move' || e.op === 'copy'}
+          <PathText value={e.from ?? ''} {copy} />
+          <span class="muted sm">to</span>
+          <PathText value={e.to ?? ''} {copy} />
+        {:else}
+          <PathText value={e.path ?? ''} {copy} />
+        {/if}
+      </span>
+    </li>
+  {:else}
+    <li class="muted sm">The engine did not list the paths for this request.</li>
+  {/each}
+{/snippet}
+
+{#if row}
+<article class="card row" data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed} data-row>
+  {#if changedNote}
+    <Alert text={changedNote} kind="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
+  {/if}
+  <div class="row-main">
+    <ul class="row-effects" data-testid="effects">{@render changes(undefined)}</ul>
+    <div class="row-buttons">
+      <button type="button" class="btn btn-accent" data-testid="allow" disabled={allowLocked} onclick={() => void answer(true)}>{allowLabel(call)}</button>
+      <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}>Deny</button>
+    </div>
+  </div>
+  {#if call.reason !== row.reason}
+    <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(call.reason, paths)} max={400} /></p>
+  {/if}
+  {#if error}<Alert kind="failed" text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
+  {#if sent}<span class="muted sm" role="status">Answer sent.</span>{/if}
+  <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+</article>
+{:else}
 <article class="card call" data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed}>
   <header class="head">
     <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
@@ -173,22 +221,7 @@
     <div class="change">
       <p class="strong sm">What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}</p>
       <ul class="effects" class:long data-testid="effects">
-        {#each call.effects as e, i (i)}
-          <li class="effect">
-            <span class="op sm strong">{OP_WORDS[e.op]}</span>
-            <span class="paths">
-              {#if e.op === 'move' || e.op === 'copy'}
-                <PathText value={e.from ?? ''} copy="Copy the path" />
-                <span class="muted sm">to</span>
-                <PathText value={e.to ?? ''} copy="Copy the path" />
-              {:else}
-                <PathText value={e.path ?? ''} copy="Copy the path" />
-              {/if}
-            </span>
-          </li>
-        {:else}
-          <li class="muted sm">The engine did not list the paths for this request.</li>
-        {/each}
+        {@render changes('Copy the path')}
       </ul>
       {#if contents}
         <p class="strong sm">Inside the folder</p>
@@ -287,8 +320,39 @@
     </div>
   </div>
 </article>
+{/if}
 
 <style>
+  .row {
+    display: grid;
+    gap: var(--gm-space-2);
+    padding: var(--gm-space-3) var(--gm-space-4);
+  }
+
+  .row-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-3) var(--gm-space-4);
+  }
+
+  .row-effects {
+    flex: 1 1 360px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+
+  .row-effects .effect {
+    grid-template-columns: 120px minmax(0, 1fr);
+  }
+
+  .row-buttons {
+    display: flex;
+    gap: var(--gm-space-2);
+  }
+
   .args {
     margin: 0;
     padding: var(--gm-space-3);

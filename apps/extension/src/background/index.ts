@@ -140,6 +140,8 @@ if (trace) (globalThis as unknown as { galamayTrace: Trace }).galamayTrace = tra
 
 let state: PersistedState = emptyState();
 let linkStatus: LinkStatus = { kind: 'connecting' };
+/** Since when there is no session with the app; null while there is one. */
+let awaySince: number | null = Date.now();
 let lastError: string | null = null;
 let dropped = 0;
 /**
@@ -236,6 +238,11 @@ function markSend(map: Map<number, Set<string>>, tab: number, key: string, on: b
 }
 /** How long the chip says `not sent` after a user's message was held back. */
 const NOT_SENT_CHIP_MS = 15_000;
+/** How long the app is away before the chip says so: a link that comes back at once is not worth a word. */
+const AWAY_CHIP_MS = 3_000;
+/** The least time between two looks for the app that opening a chat page starts. */
+const LOOK_GAP_MS = 2_000;
+let lookedAt = 0;
 /** tab -> until when its chip says `not sent`. Not kept across a worker restart: the notice in the panel stays. */
 const notSentUntil = new Map<number, number>();
 /**
@@ -464,17 +471,33 @@ function changed(): void {
   broadcast();
 }
 
+/** Looks for the app at once instead of at the next try, when it is away; not more than once in `LOOK_GAP_MS`, however many chat pages open together. */
+function lookForApp(): void {
+  if (linkStatus.kind !== 'app_not_found' && linkStatus.kind !== 'disconnected') return;
+  const now = Date.now();
+  if (now - lookedAt < LOOK_GAP_MS) return;
+  lookedAt = now;
+  link.reconnectNow().catch((e: unknown) => log(`could not look for the app: ${String(e)}`));
+}
+
 /** Whether Galamay works in this tab: in every chat, or in this one because the user chose it; never on a site switched off. */
 function activeIn(tab: number): boolean {
   const t = state.tabs[String(tab)];
   return t === undefined || activeOn(state.settings, t.provider, t.inUse === true);
 }
 
+/** The chip's word for a tab: what `chipWord` says, or that a message was held back, or that the app is away. */
+function chipWordOf(tab: number, now: number): ChipWord {
+  if (activeIn(tab) && (notSentUntil.get(tab) ?? 0) > now) return 'not sent';
+  const word = chipWord(state, tab, confirmed());
+  return word === 'idle' && awaySince !== null && now - awaySince >= AWAY_CHIP_MS ? 'not connected' : word;
+}
+
 /** Tells each chat tab the one word its status chip shows, when it changes. */
 function updateChips(): void {
   const now = Date.now();
   for (const tab of contentPorts.keys()) {
-    const word = activeIn(tab) && (notSentUntil.get(tab) ?? 0) > now ? 'not sent' : chipWord(state, tab, confirmed());
+    const word = chipWordOf(tab, now);
     if (chips.get(tab) !== word && toTab(tab, { k: 'chip', word })) chips.set(tab, word);
     // Only what the page may show: nothing from the user's computer (see pageActivity).
     const a = pageActivity(activityOf(tab));
@@ -572,6 +595,11 @@ const link = new LinkClient(
   {
     status: (s) => {
       linkStatus = s;
+      if (s.kind === 'connected') awaySince = null;
+      else if (awaySince === null) {
+        awaySince = Date.now();
+        setTimeout(updateChips, AWAY_CHIP_MS + 50);
+      }
       // Without a session nothing the panel shows for an open task can be acted on.
       if (s.kind !== 'connected') endSession();
       changed();
@@ -1586,6 +1614,8 @@ chrome.runtime.onConnect.addListener((port) => {
     void ready.then(() => {
       port.onMessage.removeListener(buffer);
       onContentConnect(port, provider, tab);
+      // The user opened a chat: a wait for the next try would let their first message go out without Galamay.
+      lookForApp();
       for (const raw of early) {
         const m = parseContentMessage(raw);
         if (m) onContent(tab, provider, port, m);

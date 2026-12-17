@@ -131,10 +131,10 @@ describe('the chip says when the site needs the user', () => {
     chip.dispose();
   });
 
-  it('leaves the words that matter more alone: needs approval, not sent, off, not in use', () => {
+  it('leaves the words that matter more alone: needs approval, not sent, off, not in use, not connected', () => {
     const roots = captureRoots();
     const chip = new StatusChip(window);
-    for (const bg of ['needs approval', 'not sent', 'off', 'not in use'] as const) {
+    for (const bg of ['needs approval', 'not sent', 'off', 'not in use', 'not connected'] as const) {
       chip.show(bg);
       for (const state of NEEDING) {
         chip.siteState(state);

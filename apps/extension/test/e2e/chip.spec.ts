@@ -218,6 +218,16 @@ test.describe('status chip', () => {
     expect(await chipText(page)).toBe('needs approval');
   });
 
+  test('says so while the app is away, and idle again when it is back', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
+    const { page } = await openChat(context, engine);
+    await expect.poll(() => chipText(page)).toBe('idle');
+    await engine.stop();
+    await expect.poll(() => chipText(page), { timeout: 15_000 }).toBe('not connected');
+    await engine.start();
+    await expect.poll(() => chipText(page), { timeout: 60_000 }).toBe('idle');
+  });
+
   test('hostile page styles cannot hide or restyle it', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
     const { page } = await openChat(context, engine);

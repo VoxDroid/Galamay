@@ -283,6 +283,13 @@ test.describe('recorded sites (unconfirmed live)', () => {
     const bubble = page.locator('div[data-user-message-row]').last().locator('[data-bubble-text]');
     await expect(bubble).toHaveAttribute('data-galamay-fold', 'closed');
     await expect(bubble).toBeHidden();
+    // Grok then measures the hidden text and pins the bubble to that: the chip keeps its words all the same.
+    const words = (): Promise<number> =>
+      bubble.evaluate((b) => {
+        (b.parentElement as HTMLElement).style.width = '64px';
+        return (b.previousElementSibling as HTMLElement).getBoundingClientRect().width;
+      });
+    expect(await words()).toBeGreaterThan(120);
     await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay: 1 result, List a folder: done']);
     await clickChip(page, 0);
     await expect(bubble).toBeVisible();

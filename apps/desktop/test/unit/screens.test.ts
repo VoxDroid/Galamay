@@ -18,6 +18,7 @@ import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import ContentView from '../../src/lib/components/ContentView.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import { AppFailure } from '../../src/lib/backend.ts';
+import type { CallPreview } from '../../src/lib/types.ts';
 import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { AllowedBy, CommandPreview, PendingApproval } from '../../src/lib/types.ts';
@@ -332,6 +333,56 @@ describe('Approvals', () => {
     click(byTestId(target, 'allow-all'));
     await settle();
     expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [a, b], allow: true, remember: 'once' });
+  });
+
+  it('shows a few simple changes as rows, each with its paths and its own lock', async () => {
+    const why = 'Manual mode asks before every change.';
+    const move = (id: string, over: Partial<CallPreview> = {}): CallPreview =>
+      preview({
+        call_id: id,
+        tool: 'fs.move',
+        risk: 'write',
+        reversible: true,
+        reason: why,
+        summary: `Move ${id}.txt`,
+        effects: [{ op: 'move', from: `C:/x/${id}.txt`, to: `C:/x/Text/${id}.txt` }],
+        ...over,
+      });
+    const folder = preview({
+      call_id: 'f',
+      tool: 'fs.move',
+      risk: 'write',
+      reversible: true,
+      reason: why,
+      effects: [{ op: 'move', from: 'C:/x/old', to: 'C:/y/old' }],
+      contents: { files: 3, folders: 0, bytes: 9, sample: ['a'], more: 2, complete: true },
+    });
+    const calls = [move('c1'), move('c2', { reason: 'It goes where programs load files by themselves.' }), move('c3'), folder];
+    const { backend, target } = await setup([{ ...approval(T1, calls), asked: 'Now sort the other folder' }]);
+    const cards = allByTestId(target, 'approval-call');
+    expect(cards.map((c) => c.dataset['row'] !== undefined)).toEqual([true, true, true, false]);
+    // Every path stays in sight, the shared reason is said once, another one in its row.
+    expect(allByTestId(cards[0] as HTMLElement, 'path').map((p) => p.textContent)).toEqual(['C:/x/c1.txt', 'C:/x/Text/c1.txt']);
+    expect(byTestId(target, 'rows-note').textContent).toContain(why);
+    expect(allByTestId(target, 'row-reason').map((r) => r.textContent)).toEqual(['It goes where programs load files by themselves.']);
+    // What the user wrote last, not what started the task.
+    expect(target.textContent).toContain('Now sort the other folder');
+    // A row is locked until it was seen, as a card is.
+    const allow = (): HTMLButtonElement => byTestId<HTMLButtonElement>(allByTestId(target, 'approval-call')[0] as HTMLElement, 'allow');
+    expect(isDisabled(allow())).toBe(true);
+    expect(isDisabled(byTestId(target, 'allow-all'))).toBe(true);
+    readAndWait();
+    flushSync();
+    click(allow());
+    await settle();
+    expect(backend.decide).toHaveBeenCalledWith({ task: T1, calls: [calls[0]], allow: true, remember: 'once' });
+  });
+
+  it('keeps two simple changes as whole cards', async () => {
+    const mk = (id: string): CallPreview =>
+      preview({ call_id: id, tool: 'fs.mkdir', risk: 'write', reversible: true, effects: [{ op: 'mkdir', path: `C:/x/${id}` }] });
+    const { target } = await setup([approval(T1, [mk('a'), mk('b')])]);
+    expect(target.querySelector('[data-row]')).toBeNull();
   });
 
   it('drops calls decided in the browser and keeps the rest as they were, a ticked box too', async () => {
@@ -1655,6 +1706,17 @@ describe('Commands', () => {
     expect(target.querySelector('[data-testid="commands-off-confirm"]')).toBeNull();
     expect(backend.setCommands).toHaveBeenCalledWith('C:/Users/me/Projects/site', false);
     expect(backend.stopProcess).not.toHaveBeenCalled();
+  });
+
+  it('a Git commit cannot be undone and says so, though it names the repository', () => {
+    const { target } = render(StepCard, {
+      entry: entry({ tool: 'git.commit', summary: 'Commit 2 files', paths: ['C:/Users/me/Projects/site'] }),
+      cardPaths: [],
+      busy: false,
+      onundo: () => undefined,
+    });
+    expect(byTestId(target, 'step-no-undo').textContent).toBe('Cannot be undone');
+    expect(target.querySelector('[data-testid="undo-step"]')).toBeNull();
   });
 
   it('a command step cannot be undone and says so', () => {

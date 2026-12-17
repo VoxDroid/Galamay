@@ -16,7 +16,7 @@ site yet is listed here and under B.
 
 Not seen working outside tests:
 
-- Firefox on the real chat sites (a real Firefox goes the whole way on a mock chat in every CI run).
+- Firefox on the chat sites besides Gemini (a real Firefox goes the whole way on a mock chat in every CI run).
 - The real clipboard, screen capture and system information (tests use stand-ins).
 - A fetch over https (the tests use plain http).
 - Attaching an image or a file on each site.

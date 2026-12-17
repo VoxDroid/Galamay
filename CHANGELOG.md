@@ -42,6 +42,16 @@ All notable changes to Galamay. The format follows
   examples of what to ask, also for Blender, Roblox Studio and a web browser,
   and how a coding agent passes work to a chat.
 - The tray and the notification count plans that wait for an answer too.
+- Many small changes are quicker to read: from three on, making a folder or
+  copying or moving a file takes one row with its full paths, instead of a card.
+- The mark on the chat page says "not connected" while the app is not running,
+  so you see it before you send a message the AI could not act on.
+- The extension finds the app again within seconds after you start it, and at
+  once when you open a chat page. It could take a minute.
+- Grok: the line that stands for a results message shows its words again, not
+  only the mark and "Show".
+- An approval names what you asked last, not what started the task.
+- "Undo all" counts only what can be undone: no commands and no Git commits.
 
 ## [0.2.0] - 2026-12-16
 

@@ -112,6 +112,10 @@ pub struct PendingApproval {
     pub tab: TabId,
     /// The calls not decided yet.
     pub calls: Vec<CallPreview>,
+    /// What the user wrote last in the chat, when it is not the request that
+    /// started the task: what these calls are for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
     /// The chat it came from: site and title.
     pub chat: ChatLabel,
     /// What tools may run in that chat now. A call above it is refused
@@ -202,6 +206,8 @@ pub(crate) enum Api {
     },
     /// The user's saved prompts changed.
     PromptsChanged,
+    /// The user's own commands changed: the open chats are told.
+    MyCommandsChanged,
     SetSafetySettings {
         settings: crate::safety::SafetySettings,
     },
@@ -2706,6 +2712,19 @@ impl Core {
         }
     }
 
+    /// Sends every open chat page its instruction block.
+    fn send_instructions_to_all(&mut self) {
+        let tabs: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.present)
+            .map(|(id, _)| *id)
+            .collect();
+        for tab in tabs {
+            self.send_instructions(tab);
+        }
+    }
+
     /// Sends a tab its instruction block, the folder notes and what the user
     /// lets its chat do.
     fn send_instructions(&mut self, tab: TabId) {
@@ -4721,14 +4740,11 @@ impl Core {
             } => {
                 self.instructions = instructions;
                 self.commands_on = commands_on;
-                let tabs: Vec<TabId> = self
-                    .tabs
-                    .iter()
-                    .filter(|(_, t)| t.present)
-                    .map(|(id, _)| *id)
-                    .collect();
-                for tab in tabs {
-                    self.send_instructions(tab);
+                self.send_instructions_to_all();
+            }
+            Api::MyCommandsChanged => {
+                if self.commands_on {
+                    self.send_instructions_to_all();
                 }
             }
             Api::TaskCards { task, reply } => {
@@ -4815,6 +4831,12 @@ impl Core {
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),
+                        asked: self
+                            .tabs
+                            .get(&t.tab)
+                            .and_then(|tab| tab.last_user_message.as_deref())
+                            .map(|m| clip_plain(m, MAX_GOAL_CHARS))
+                            .filter(|m| !m.trim().is_empty() && *m != t.goal),
                         offers: Self::undecided_offers(t),
                         chat: t.chat.clone(),
                         access: self.ceiling_of_tab(t.tab).access,
