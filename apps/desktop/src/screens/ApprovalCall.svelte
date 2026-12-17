@@ -128,17 +128,17 @@
   }
 </script>
 
-{#snippet changes()}
+{#snippet changes(copy: string | undefined)}
   {#each call.effects as e, i (i)}
     <li class="effect">
       <span class="op sm strong">{OP_WORDS[e.op]}</span>
       <span class="paths">
         {#if e.op === 'move' || e.op === 'copy'}
-          <PathText value={e.from ?? ''} copy="Copy the path" />
+          <PathText value={e.from ?? ''} {copy} />
           <span class="muted sm">to</span>
-          <PathText value={e.to ?? ''} copy="Copy the path" />
+          <PathText value={e.to ?? ''} {copy} />
         {:else}
-          <PathText value={e.path ?? ''} copy="Copy the path" />
+          <PathText value={e.path ?? ''} {copy} />
         {/if}
       </span>
     </li>
@@ -153,7 +153,7 @@
     <Alert text={changedNote} kind="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
   {/if}
   <div class="row-main">
-    <ul class="row-effects" data-testid="effects">{@render changes()}</ul>
+    <ul class="row-effects" data-testid="effects">{@render changes(undefined)}</ul>
     <div class="row-buttons">
       <button type="button" class="btn btn-accent" data-testid="allow" disabled={allowLocked} onclick={() => void answer(true)}>{allowLabel(call)}</button>
       <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}>Deny</button>
@@ -221,7 +221,7 @@
     <div class="change">
       <p class="strong sm">What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}</p>
       <ul class="effects" class:long data-testid="effects">
-        {@render changes()}
+        {@render changes('Copy the path')}
       </ul>
       {#if contents}
         <p class="strong sm">Inside the folder</p>

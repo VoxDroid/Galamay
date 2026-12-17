@@ -46,6 +46,8 @@ All notable changes to Galamay. The format follows
   copying or moving a file takes one row with its full paths, instead of a card.
 - The mark on the chat page says "not connected" while the app is not running,
   so you see it before you send a message the AI could not act on.
+- The extension finds the app again within seconds after you start it, and at
+  once when you open a chat page. It could take a minute.
 - An approval names what you asked last, not what started the task.
 - "Undo all" counts only what can be undone, and no longer commands.
 

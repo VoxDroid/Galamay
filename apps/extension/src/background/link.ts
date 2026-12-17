@@ -441,7 +441,7 @@ export class LinkClient {
       silenceLimitMs: 45_000,
       syncTimeoutMs: SYNC_TIMEOUT_MS,
       backoffBaseMs: 500,
-      backoffCapMs: 30_000,
+      backoffCapMs: 8_000,
       outboxMax: 200,
       outboxMaxBytes: OUTBOX_MAX_BYTES,
       log: () => {},

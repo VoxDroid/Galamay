@@ -1602,6 +1602,8 @@ chrome.runtime.onConnect.addListener((port) => {
     void ready.then(() => {
       port.onMessage.removeListener(buffer);
       onContentConnect(port, provider, tab);
+      // The user opened a chat: a wait for the next try would let their first message go out without Galamay.
+      if (linkStatus.kind === 'app_not_found' || linkStatus.kind === 'disconnected') void link.reconnectNow();
       for (const raw of early) {
         const m = parseContentMessage(raw);
         if (m) onContent(tab, provider, port, m);
