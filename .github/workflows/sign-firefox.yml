@@ -3,6 +3,9 @@
 # made: .github/workflows/release.yml publishes without it then.
 #
 #   gh workflow run sign-firefox.yml -f tag=v0.3.0
+#
+# Mozilla signs a version once. If the second job fails, run only the failed
+# job again (gh run rerun <id> --failed), within the 5 days the file is kept.
 name: Sign Firefox for a release
 
 on:
@@ -110,4 +113,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$TAG" add/SHA256SUMS.txt --clobber
-          gh release upload "$TAG" add/*.xpi
+          gh release upload "$TAG" add/*.xpi --clobber
