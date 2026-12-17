@@ -51,7 +51,7 @@ All notable changes to Galamay. The format follows
 - Grok: the line that stands for a results message shows its words again, not
   only the mark and "Show".
 - An approval names what you asked last, not what started the task.
-- "Undo all" counts only what can be undone, and no longer commands.
+- "Undo all" counts only what can be undone: no commands and no Git commits.
 
 ## [0.2.0] - 2026-12-16
 
