@@ -19,14 +19,14 @@
   import { refocus } from '../lib/focus.ts';
   import StepCard from './StepCard.svelte';
   import UndoReportView from './UndoReportView.svelte';
-  import { TASK_STATE_SENTENCE, plural, visibleProse, when } from '../lib/text.ts';
+  import { TASK_STATE_SENTENCE, plural, reversibleStep, visibleProse, when } from '../lib/text.ts';
 
   let { app, row }: { app: AppState; row: HistoryRow } = $props();
 
   const journal = $derived(app.journals[row.task]);
   const loadError = $derived(app.journalErrors[row.task]);
   const report = $derived(app.undoReports[row.task]);
-  const undoable = $derived(journal ? journal.filter((j) => j.status === 'done').length : row.done);
+  const undoable = $derived(journal ? journal.filter((j) => j.status === 'done' && reversibleStep(j)).length : row.done);
   const undoBusy = $derived(app.busy.has(`undo:${row.task}`));
   // A task from before the task record kept its chat still has it on its steps.
   const chat = $derived(row.chat ?? journal?.find((j) => j.chat?.chat)?.chat ?? null);

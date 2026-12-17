@@ -521,6 +521,8 @@ export interface PendingApproval {
   calls: CallPreview[];
   /** For each of `calls`, what the approval may offer to remember in the Auto allow-list. */
   offers?: RuleOffers[];
+  /** What the user wrote last in that chat, when it is not the request that started the task. */
+  asked?: string | null;
   /** The chat it came from. */
   chat?: ChatLabel | null;
   /** What tools may run in that chat now; a call above it is refused whatever is decided. */

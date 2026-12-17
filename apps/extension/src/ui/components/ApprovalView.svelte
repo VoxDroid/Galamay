@@ -15,13 +15,16 @@
     OP_WORDS,
     RISK_WORDS,
     APP_ONLY_WORDS,
+    BRIEF_FROM,
     SENT_LOOK,
     allowAllLabel,
     allowLabel,
     appOnly,
     canRememberForTask,
     changesAfter,
+    commonReason,
     denyCascadeText,
+    isBrief,
     needsHold,
     plural,
     sentText,
@@ -88,6 +91,11 @@
   const armed = (c: CallPreview): boolean => tick >= 0 && arm.isArmed(armKey(c));
   const allArmed = $derived(openCalls.every((c) => armed(c)));
 
+  // Simple changes are shown as rows once there are a few. The request keeps the calls already answered, so this does not change under the pointer.
+  const brief = $derived(approval.calls.filter(isBrief));
+  const rows = $derived(brief.length >= BRIEF_FROM ? brief : []);
+  const sharedReason = $derived(commonReason(rows));
+
   /** The effect that names the folder whose contents are shown: the one deleted or moved. */
   function contentsAt(call: CallPreview): number {
     return call.effects.findIndex((e) => e.op === 'delete' || e.op === 'move');
@@ -128,22 +136,37 @@
     >
   {/if}
 
+  {#if rows.length > 0}
+    <div class="shared sm" data-testid="rows-note">
+      <p>
+        {rows.length === approval.calls.length ? 'Each of them' : 'Each change shown in one row'} makes a folder, or copies or moves one file
+        without replacing anything. All of that can be undone.
+      </p>
+      {#if sharedReason}<p class="muted"><SafeText value={nativePathsIn(sharedReason, [])} max={400} /></p>{/if}
+    </div>
+  {/if}
+
   <ol class="plain calls">
     {#each approval.calls as call (armKey(call))}
       {@const sent = approval.sent[call.call_id]}
       {@const tool = toolInfo(call.tool)}
       {@const hold = needsHold([call])}
       {@const after = changesAfter(approval, call.call_id)}
-      <li class="card call reach" data-palette="approval" data-testid="approval-call" data-call-id={call.call_id}>
+      {@const row = rows.includes(call)}
+      <li class="card call reach" class:row data-palette="approval" data-testid="approval-call" data-call-id={call.call_id}>
+        {#if !row}
         <header class="head">
           <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
           <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
           <span class="spacer"></span>
           <Chip look={sent ? SENT_LOOK : { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' }} />
         </header>
+        {/if}
 
-        <div class="prompt raised">
+        <div class="prompt" class:raised={!row}>
+          {#if !row}
           <p class="lg question"><SafeText value={nativePathsIn(call.summary, effectPaths(call.effects))} max={400} testid="approval-summary" /></p>
+          {/if}
 
           {#if call.command}
             {@const at = call.effects.find((e) => e.op === 'run')}
@@ -152,10 +175,12 @@
             <ExternalView external={call.external} />
           {:else}
           <div class="change">
+            {#if !row}
             <p class="strong sm">
               What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}
             </p>
-            <ul class="plain effects well" data-testid="approval-effects">
+            {/if}
+            <ul class="plain effects" class:well={!row} data-testid="approval-effects">
               {#each call.effects as effect, i (i)}
                 {@const holds = call.contents !== undefined && i === contentsAt(call)}
                 <li class="effect" data-testid="approval-effect" data-op={effect.op}>
@@ -183,6 +208,7 @@
           </div>
           {/if}
 
+          {#if !row}
           <dl class="facts sm">
             <div>
               <dt class="muted">Kind of change</dt>
@@ -199,6 +225,9 @@
               </div>
             {/if}
           </dl>
+          {:else if call.reason && call.reason !== sharedReason}
+            <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(call.reason, effectPaths(call.effects))} max={400} /></p>
+          {/if}
           <div class="end" aria-hidden="true" use:seen={() => arm.seen(armKey(call))}></div>
 
           {#if sent}
@@ -274,6 +303,12 @@
     min-width: 0;
   }
 
+  .shared {
+    display: grid;
+    gap: var(--gm-space-1);
+    min-width: 0;
+  }
+
   .offline {
     display: flex;
     align-items: flex-start;
@@ -330,6 +365,16 @@
     gap: var(--gm-space-4);
     padding: var(--gm-space-4);
     min-width: 0;
+  }
+
+  .row .prompt {
+    gap: var(--gm-space-2);
+    padding: 0;
+  }
+
+  .row .buttons {
+    padding-top: 0;
+    border-top: 0;
   }
 
   .question {

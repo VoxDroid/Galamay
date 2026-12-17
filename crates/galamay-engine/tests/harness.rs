@@ -912,6 +912,35 @@ async fn an_oversize_reply_is_answered_counted_and_reported() {
     env.stop().await;
 }
 
+/// The user goes on with something else while a task is open: the approval
+/// names what they wrote last.
+#[tokio::test]
+async fn an_approval_names_what_the_user_asked_last() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    c.user(1, "Run the tests").await;
+    c.step(
+        1,
+        1,
+        json!([{"id": "l", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    c.user(1, "Now make a folder B").await;
+    c.calls(
+        1,
+        2,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("B")}}]),
+    )
+    .await;
+    c.approval(1).await;
+    let live = env.engine().live_tasks().await.unwrap();
+    let waiting = env.engine().pending_approvals().await.unwrap();
+    assert_eq!(live[0].goal, "Run the tests");
+    assert_eq!(waiting[0].asked.as_deref(), Some("Now make a folder B"));
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn task_goal_and_state_survive_a_restart() {
     let mut env = Env::new().await;
@@ -935,6 +964,11 @@ async fn task_goal_and_state_survive_a_restart() {
     )
     .await;
     let waiting = task_of(&c.approval(2).await);
+    // The request that started the task is the one the calls are for.
+    assert_eq!(
+        env.engine().pending_approvals().await.unwrap()[0].asked,
+        None
+    );
     c.close().await;
     env.restart().await;
     let tasks = env.engine().tasks().await.unwrap();

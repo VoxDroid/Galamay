@@ -665,6 +665,11 @@ export function isCommand(tool: string): boolean {
   return tool === 'proc.run' || tool === 'proc.shell' || tool === 'proc.write';
 }
 
+/** Whether undo can reverse a kind of step: a change to files, not a command or a call to a connected server, which names no file. */
+export function reversibleStep(step: { tool: string; paths: readonly string[] }): boolean {
+  return !step.tool.startsWith('proc.') && step.paths.length > 0;
+}
+
 /** What an effect does, as a short phrase that comes before its path. */
 export const OP_WORDS: Record<EffectOp, string> = {
   list: 'List',

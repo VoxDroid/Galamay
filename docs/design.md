@@ -284,7 +284,7 @@ In the side panel the approve and deny buttons sit in the approval prompt (below
 - It opens with one sentence in Text at `--gm-size-lg` that says exactly what will happen, with counts and places: "Move 214 files from Downloads into 6 folders." It never says "The AI wants to".
 - Buttons name the action: **Move**, **Delete**, **Replace file**, **Create folder**, **Create file**, **Copy file** (or **Allow this change**), never "OK", "Yes" or "Approve". Only calls that change files ask for approval, so the approve button is always madder. **Deny** is an outline button beside it. Remembering the answer for the rest of the task is a separate choice that is never pre-selected: an unticked box, "Also allow for this task", in both apps.
 - Deletes and overwrites use hold-to-approve (see Motion). Enter never approves them with a single press.
-- A request with more than one change adds **Allow all N changes** and **Deny all N** below the cards. (The batch sheet below is not built yet.)
+- A request with more than one change adds **Allow all N changes** and **Deny all N** below the cards. From three simple changes on (one folder made, or one file copied or moved without replacing anything, which can be undone), each of them is one row with its whole paths, **Allow** words and **Deny**; what they share, the reason included, is said once above, and a row with another reason shows its own. A row is locked until it was on screen, as a card is. (The batch sheet below is not built yet.)
 
 ### Batch preview sheet
 

@@ -102,3 +102,53 @@ describe('the buttons as first drawn', () => {
     expect(body.match(/class="end[^"]*"/g)).toHaveLength(2);
   });
 });
+
+describe('a few simple changes', () => {
+  const move = (id: string, reason = 'shared reason'): Record<string, unknown> => ({
+    call_id: id,
+    tool: 'fs.move',
+    summary: `Move ${id}`,
+    risk: 'write',
+    reversible: true,
+    reason,
+    effects: [{ op: 'move', from: `C:/x/${id}.txt`, to: `C:/x/Text/${id}.txt` }],
+    preview: 'P'.repeat(43),
+  });
+  const draw = (calls: unknown[]): string =>
+    render(TaskPanel, {
+      props: {
+        task: {
+          task: 't',
+          tab: 1,
+          state: 'waiting_approval',
+          reason: null,
+          cards: [],
+          approval: { calls: calls as never, sent: {} },
+          undo: null,
+          error: null,
+          updatedAt: 0,
+          session: 'S1',
+        },
+        connected: true,
+        session: 'S1',
+        decide: () => undefined,
+        stop: () => undefined,
+        undo: () => undefined,
+      },
+    }).body;
+
+  it('are rows that keep both paths and the lock, and say once what they share', () => {
+    const body = draw([move('c1'), move('c2', 'its own reason'), move('c3')]);
+    expect(body.match(/shared reason/g)).toHaveLength(1);
+    expect(body.match(/data-testid="row-reason"/g)).toHaveLength(1);
+    expect(body).toContain('its own reason');
+    expect(body.match(/data-testid="effect-from"/g)).toHaveLength(3);
+    expect(body.match(/data-testid="effect-to"/g)).toHaveLength(3);
+    expect(body.match(/<button[^>]*disabled[^>]*data-testid="allow-call"/g)).toHaveLength(3);
+    expect(body.match(/class="end[^"]*"/g)).toHaveLength(3);
+  });
+
+  it('stay whole cards when there are only two', () => {
+    expect(draw([move('c1'), move('c2')])).not.toContain('rows-note');
+  });
+});

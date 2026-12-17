@@ -16,8 +16,8 @@
   import PlanApprovals from './PlanApprovals.svelte';
   import { accessLabel } from '../lib/access.ts';
   import { SvelteSet } from 'svelte/reactivity';
-  import { ARM_DELAY_MS, REMEMBER_TEXT, canRememberForTask, fingerprint, needsHold } from '../lib/approval.ts';
-  import { allowAllLabel, plural } from '../lib/text.ts';
+  import { ARM_DELAY_MS, BRIEF_FROM, REMEMBER_TEXT, canRememberForTask, commonReason, fingerprint, isBrief, needsHold } from '../lib/approval.ts';
+  import { allowAllLabel, nativePathsIn, plural } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -62,6 +62,17 @@
     batchErrors[p.task] = r.ok || r.error.code === 'busy' || r.error.code === 'changed' ? undefined : r.error.message;
   }
 
+  /** Tasks whose simple changes are shown as rows; they stay so while the list gets shorter, so nothing grows under the pointer. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const inRows = new Set<string>();
+
+  /** The simple changes of a request that are shown as rows. */
+  function rowsOf(p: PendingApproval): PendingApproval['calls'] {
+    const simple = p.calls.filter(isBrief);
+    if (simple.length >= BRIEF_FROM) inRows.add(p.task);
+    return inRows.has(p.task) ? simple : [];
+  }
+
   function goalOf(task: string): string | null {
     return app.task(task)?.goal ?? null;
   }
@@ -91,7 +102,9 @@
       Read what each one will change before you answer.
     </p>
     {#each app.approvals as p (p.task)}
-      {@const goal = goalOf(p.task)}
+      {@const goal = p.asked ?? goalOf(p.task)}
+      {@const rows = rowsOf(p)}
+      {@const reason = commonReason(rows)}
       {@const bk = batchKey(p)}
       <section class="group" data-testid="approval-group" data-task={p.task} aria-label="Requests for one task">
         <header class="group-head">
@@ -112,10 +125,20 @@
           <p class="sm faint">{plural(p.calls.length, 'change asks', 'changes ask')} for your answer.</p>
         </header>
 
-        <div class="calls">
+        {#if rows.length > 0}
+          <div class="shared sm" data-testid="rows-note">
+            <p>
+              {rows.length === p.calls.length ? 'Each of them' : 'Each change shown in one row'} makes a folder, or copies or moves one
+              file without replacing anything. All of that can be undone from History.
+            </p>
+            {#if reason}<p class="muted"><SafeText value={nativePathsIn(reason, [])} max={400} /></p>{/if}
+          </div>
+        {/if}
+
+        <div class="calls" class:rows={rows.length > 0}>
           {#each p.calls as c, i (fingerprint(p.task, c))}
             {@const key = fingerprint(p.task, c)}
-            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} onseen={() => seenKeys.add(key)} />
+            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} row={rows.includes(c) ? { reason } : null} onseen={() => seenKeys.add(key)} />
           {/each}
         </div>
 
@@ -201,6 +224,16 @@
   .calls {
     display: grid;
     gap: var(--gm-space-3);
+  }
+
+  .calls.rows {
+    gap: var(--gm-space-2);
+  }
+
+  .shared {
+    display: grid;
+    gap: var(--gm-space-1);
+    max-width: 76ch;
   }
 
   .batch {

@@ -42,6 +42,10 @@ All notable changes to Galamay. The format follows
   examples of what to ask, also for Blender, Roblox Studio and a web browser,
   and how a coding agent passes work to a chat.
 - The tray and the notification count plans that wait for an answer too.
+- Many small changes are quicker to read: from three on, making a folder or
+  copying or moving a file takes one row with its full paths, instead of a card.
+- An approval names what you asked last, not what started the task.
+- "Undo all" counts only what can be undone, and no longer commands.
 
 ## [0.2.0] - 2026-12-16
 
