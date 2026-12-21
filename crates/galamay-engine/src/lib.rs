@@ -139,7 +139,7 @@ pub use watch::{
     WATCH_IDLE_STOP, WATCH_LIFETIME, WATCH_PENDING_MAX, WATCH_POLL_EVERY, WATCH_READ_MAX,
     WATCHES_PER_CHAT, WATCHES_TOTAL, WatchInfo,
 };
-pub use web::{WEB_SETTINGS_FILE, WebSettings};
+pub use web::{SearchChoice, WEB_SETTINGS_FILE, WebSettings};
 pub use workstyle::{ChatInstructions, WORKSTYLE_SETTINGS_FILE, WorkStyleSettings};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s

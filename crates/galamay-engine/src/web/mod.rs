@@ -1,5 +1,6 @@
-//! The web tools `web.fetch` and `http.request` (section 6, "Web tools"),
-//! run by the engine after the node planned and journaled the call.
+//! The web tools `web.fetch`, `web.search` and `http.request` (section 6,
+//! "Web tools"), run by the engine after the node planned and journaled the
+//! call.
 //!
 //! The node decides whether a call may go ahead; this module makes it, and
 //! applies the address rules again to every address it connects to (see
@@ -8,6 +9,7 @@
 
 pub(crate) mod html;
 pub(crate) mod net;
+pub(crate) mod search;
 pub(crate) mod settings;
 
 use std::collections::VecDeque;
@@ -16,14 +18,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use galamay_node::web::{
-    REDIRECTS_MAX, WebCall, WebPolicy, check_target, host_text, parse_call, shown_url,
+    REDIRECTS_MAX, SEARCH_TOOL, SearchCall, SearchSource, WebCall, WebPolicy, check_target,
+    host_text, parse_call, parse_search, shown_url,
 };
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, LOCATION};
 use serde_json::Value;
 use url::Url;
 
 use net::{Hop, HopRequest, Pinned, Redirect, Resolve, SystemResolver};
-pub use settings::{WEB_SETTINGS_FILE, WebSettings};
+pub use settings::{SearchChoice, WEB_SETTINGS_FILE, WebSettings};
 
 /// Longest a whole call may take, connections and redirects included.
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(45);
@@ -37,6 +40,20 @@ const FRAME_CHARS: usize = 420;
 const KEEP_FOR: Duration = Duration::from_secs(600);
 /// Most pages kept.
 const KEEP_PAGES: usize = 6;
+
+/// A call, read from its arguments.
+enum Job {
+    Page(WebCall),
+    Search(SearchCall),
+}
+
+/// What a request is for, which decides the words of what is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Fetch,
+    Request,
+    Search,
+}
 
 /// What a call came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +95,10 @@ struct Inner {
     kept: Mutex<VecDeque<Kept>>,
     /// The longest a whole call may take, in milliseconds.
     total_ms: std::sync::atomic::AtomicU64,
+    /// Where the default search source is asked instead of the real service
+    /// (for tests, which never reach a real site).
+    #[cfg(test)]
+    results_page: Mutex<Option<Url>>,
 }
 
 /// The web tools' runner.
@@ -127,6 +148,8 @@ impl Web {
                 total_ms: std::sync::atomic::AtomicU64::new(
                     u64::try_from(TOTAL_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
                 ),
+                #[cfg(test)]
+                results_page: Mutex::new(None),
             }),
         }
     }
@@ -138,6 +161,12 @@ impl Web {
             u64::try_from(d.as_millis()).unwrap_or(u64::MAX),
             Ordering::SeqCst,
         );
+    }
+
+    /// Points the default search source at a stand-in server (for tests).
+    #[cfg(test)]
+    pub(crate) fn set_results_page(&self, url: Url) {
+        *lock(&self.inner.results_page) = Some(url);
     }
 
     pub(crate) fn settings(&self) -> WebSettings {
@@ -162,15 +191,26 @@ impl Web {
                 "Nothing was sent: the user switched off the web tools in Galamay's settings.",
             );
         }
-        let call = match parse_call(tool, args) {
-            Ok(c) => c,
+        let job = if tool == SEARCH_TOOL {
+            parse_search(args).map(Job::Search)
+        } else {
+            parse_call(tool, args).map(Job::Page)
+        };
+        let job = match job {
+            Ok(j) => j,
             Err(e) => return failed(format!("Nothing was sent: {e}.")),
         };
         let me = self.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let task = self.inner.handle.spawn(async move {
             let total = Duration::from_millis(me.inner.total_ms.load(Ordering::SeqCst));
-            let out = match tokio::time::timeout(total, me.run(call, settings)).await {
+            let work = async {
+                match job {
+                    Job::Page(call) => me.run(call, settings).await,
+                    Job::Search(call) => me.run_search(call, settings).await,
+                }
+            };
+            let out = match tokio::time::timeout(total, work).await {
                 Ok(o) => o,
                 Err(_) => failed(format!(
                     "The call took longer than {} seconds, so Galamay stopped it.",
@@ -204,6 +244,35 @@ impl Web {
                 return page(&head, &text, call.offset);
             }
         }
+        let (purpose, accept) = if call.fetch {
+            (
+                Purpose::Fetch,
+                "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,text/*;q=0.5,*/*;q=0.1",
+            )
+        } else {
+            (Purpose::Request, "*/*")
+        };
+        let (url, hop) = match self.exchange(&call, &settings, purpose, accept).await {
+            Ok(done) => done,
+            Err(out) => return out,
+        };
+        if call.fetch {
+            self.present_fetch(&key, &url, &call, &hop)
+        } else {
+            present_request(&url, &call, &hop)
+        }
+    }
+
+    /// Sends the request of `call` and follows redirects within the site,
+    /// judging every address again. Gives the address that answered and the
+    /// answer, or the output the call comes to without one.
+    async fn exchange(
+        &self,
+        call: &WebCall,
+        settings: &WebSettings,
+        purpose: Purpose,
+        accept: &str,
+    ) -> Result<(Url, Hop), WebOutput> {
         let follow = call.reads();
         let mut url = call.url.clone();
         let mut headers = call.headers.clone();
@@ -212,14 +281,14 @@ impl Web {
         loop {
             let target = match check_target(&url, settings.allow_local) {
                 Ok(t) => t,
-                Err(e) => return failed(format!("Nothing was sent: {e}.")),
+                Err(e) => return Err(failed(format!("Nothing was sent: {e}."))),
             };
             let local = target.local.is_some();
             if was_local == Some(false) && local {
-                return failed(format!(
+                return Err(failed(format!(
                     "Nothing was sent: the page redirects to {}, an address on this computer or network, and a redirect from the internet to there is never followed.",
                     shown_url(&url)
-                ));
+                )));
             }
             was_local = Some(local);
             let pinned = Pinned {
@@ -233,11 +302,6 @@ impl Web {
                     return false;
                 }
                 !fetch || status >= 300 || read_kind(h).is_some()
-            };
-            let accept = if call.fetch {
-                "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,text/*;q=0.5,*/*;q=0.1"
-            } else {
-                "*/*"
             };
             let hop = net::send(
                 pinned,
@@ -255,7 +319,7 @@ impl Web {
             .await;
             let hop = match hop {
                 Ok(h) => h,
-                Err(e) => return failed(format!("The request failed: {e}.")),
+                Err(e) => return Err(failed(format!("The request failed: {e}."))),
             };
             let redirects = matches!(hop.status, 301 | 302 | 303 | 307 | 308);
             let location = hop
@@ -266,9 +330,9 @@ impl Web {
             if let (true, true, Some(loc)) = (redirects, follow, location) {
                 hops += 1;
                 if hops > REDIRECTS_MAX {
-                    return failed(format!(
+                    return Err(failed(format!(
                         "The address redirects more than {REDIRECTS_MAX} times, so Galamay stopped."
-                    ));
+                    )));
                 }
                 match net::redirect(&url, &loc) {
                     Redirect::Follow(next) => {
@@ -281,34 +345,81 @@ impl Web {
                         continue;
                     }
                     Redirect::OtherSite(to) => {
-                        return WebOutput {
-                            ok: true,
-                            text: cut(
-                                &format!(
-                                    "[Web content: not followed. The address answered HTTP {} and points to {}, which is another site. Galamay does not follow a redirect to another site. If you want that page, call {} with that address; it asks for approval on its own.]",
-                                    hop.status,
-                                    shown_url(&to),
-                                    if call.fetch {
-                                        "web.fetch"
-                                    } else {
-                                        "http.request"
-                                    }
+                        return Err(match purpose {
+                            Purpose::Search => failed(format!(
+                                "The search was not done: the search service answered HTTP {} and points to {}, which is another site, and Galamay does not follow a redirect to another site. The user can check the address of the search source in Galamay's settings.",
+                                hop.status,
+                                shown_url(&to)
+                            )),
+                            _ => WebOutput {
+                                ok: true,
+                                text: cut(
+                                    &format!(
+                                        "[Web content: not followed. The address answered HTTP {} and points to {}, which is another site. Galamay does not follow a redirect to another site. If you want that page, call {} with that address; it asks for approval on its own.]",
+                                        hop.status,
+                                        shown_url(&to),
+                                        if purpose == Purpose::Fetch {
+                                            "web.fetch"
+                                        } else {
+                                            "http.request"
+                                        }
+                                    ),
+                                    BODY_CHARS,
                                 ),
-                                BODY_CHARS,
-                            ),
-                        };
+                            },
+                        });
                     }
                     Redirect::Refused(why) => {
-                        return failed(format!("The request was not followed: {why}."));
+                        return Err(failed(format!("The request was not followed: {why}.")));
                     }
                 }
             }
-            return if call.fetch {
-                self.present_fetch(&key, &url, &call, &hop)
-            } else {
-                present_request(&url, &call, &hop)
-            };
+            return Ok((url, hop));
         }
+    }
+
+    /// Runs `web.search`: asks the search source the user chose, reads what
+    /// it gives back and writes the list. No page behind a result is asked.
+    async fn run_search(&self, call: SearchCall, settings: WebSettings) -> WebOutput {
+        let source = settings.search();
+        let url = match self.search_request(&source, &call) {
+            Ok(u) => u,
+            Err(e) => return failed(format!("Nothing was sent: {e}.")),
+        };
+        let accept = if matches!(source, SearchSource::Searxng(_)) {
+            "application/json,text/plain;q=0.5,*/*;q=0.1"
+        } else {
+            "text/html,application/xhtml+xml,*/*;q=0.5"
+        };
+        let web_call = WebCall {
+            fetch: true,
+            method: "GET".into(),
+            url,
+            headers: Vec::new(),
+            body: None,
+            offset: 0,
+        };
+        let (url, hop) = match self
+            .exchange(&web_call, &settings, Purpose::Search, accept)
+            .await
+        {
+            Ok(done) => done,
+            Err(out) => return out,
+        };
+        search::present(&source, &url, &call, &hop)
+    }
+
+    /// The address a search goes to: the source's page with the words.
+    fn search_request(&self, source: &SearchSource, call: &SearchCall) -> Result<Url, String> {
+        #[cfg(test)]
+        if matches!(source, SearchSource::Duckduckgo) {
+            if let Some(page) = lock(&self.inner.results_page).clone() {
+                let mut u = page;
+                u.query_pairs_mut().append_pair("q", &call.terms());
+                return Ok(u);
+            }
+        }
+        source.request_url(&call.terms())
     }
 
     fn kept(&self, key: &str) -> Option<(String, String)> {

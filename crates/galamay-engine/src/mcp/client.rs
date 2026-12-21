@@ -1,6 +1,6 @@
 //! A client for one MCP server (section 6, "Connected servers"): JSON-RPC
-//! 2.0 over a program's standard input and output, over streamable HTTP, or
-//! over the older HTTP with server-sent events.
+//! 2.0 over a program's standard input and output, over streamable HTTP, over
+//! the older HTTP with server-sent events, or over a WebSocket.
 //!
 //! Galamay calls tools and reads resources and prompts. A request from the server (sampling, roots,
 //! elicitation and the rest) is answered with "method not found"; `ping` is
@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::config::Transport;
+use futures_util::{SinkExt as _, StreamExt as _};
 
 /// The protocol version Galamay asks for.
 pub(crate) const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -67,8 +68,8 @@ pub(crate) struct Client {
     /// Messages that need no answer: replies to the server and
     /// notifications.
     outbox: mpsc::UnboundedSender<Value>,
-    /// The task that reads the event stream of the older HTTP transport; it
-    /// ends with the connection.
+    /// The task that reads the event stream of the older HTTP transport, or
+    /// that runs the WebSocket; it ends with the connection.
     stream: Option<Reader>,
 }
 
@@ -89,6 +90,8 @@ enum Conn {
         stderr: Arc<Mutex<VecDeque<String>>>,
     },
     Http(Arc<Http>),
+    /// The socket is run by the task in [`Client::stream`].
+    WebSocket,
 }
 
 struct Http {
@@ -246,6 +249,7 @@ impl Client {
     ) -> Result<(Client, ServerHello), String> {
         let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
         let (outbox, outbox_rx) = mpsc::unbounded_channel::<Value>();
+        let mut socket_task = None;
         let conn = match transport {
             Transport::Stdio {
                 program,
@@ -274,13 +278,25 @@ impl Client {
                 tokio::spawn(post_outbox(http.clone(), outbox_rx));
                 Conn::Http(http)
             }
+            Transport::WebSocket { url, headers } => {
+                let socket = open_socket(url, headers).await?;
+                let task = tokio::spawn(run_socket(
+                    socket,
+                    outbox_rx,
+                    waiting.clone(),
+                    outbox.clone(),
+                    notes.clone(),
+                ));
+                socket_task = Some(Reader(task.abort_handle()));
+                Conn::WebSocket
+            }
         };
         let mut client = Client {
             conn,
             waiting,
             next: AtomicU64::new(1),
             outbox,
-            stream: None,
+            stream: socket_task,
         };
         let who = json!({
             "protocolVersion": PROTOCOL_VERSION,
@@ -383,7 +399,7 @@ impl Client {
         lock(&self.waiting).insert(id, tx);
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         match &self.conn {
-            Conn::Stdio { .. } => {
+            Conn::Stdio { .. } | Conn::WebSocket => {
                 if self.outbox.send(msg).is_err() {
                     lock(&self.waiting).remove(&id);
                     return Err(self.closed_reason());
@@ -434,7 +450,7 @@ impl Client {
                     )
                 }
             }
-            Conn::Http(_) => "the connection to the server ended".into(),
+            Conn::Http(_) | Conn::WebSocket => "the connection to the server ended".into(),
         }
     }
 }
@@ -727,6 +743,25 @@ fn is_loopback(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+type HeaderList = Vec<(hyper::header::HeaderName, hyper::header::HeaderValue)>;
+
+/// The user's headers as names and values; the values are marked sensitive so
+/// they stay out of debug output.
+fn parse_headers(
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Result<HeaderList, String> {
+    let mut list = Vec::new();
+    for (k, v) in headers {
+        let name = hyper::header::HeaderName::from_bytes(k.as_bytes())
+            .map_err(|_| format!("the header name {} is not valid", cut(k, 40)))?;
+        let mut value = hyper::header::HeaderValue::from_str(v)
+            .map_err(|_| format!("the value of header {} is not valid", cut(k, 40)))?;
+        value.set_sensitive(true);
+        list.push((name, value));
+    }
+    Ok(list)
+}
+
 /// Checks a server address: `https`, or `http` to this computer only.
 pub(crate) fn check_url(url: &str) -> Result<hyper::Uri, String> {
     let uri: hyper::Uri = url
@@ -747,21 +782,223 @@ pub(crate) fn check_url(url: &str) -> Result<hyper::Uri, String> {
     }
 }
 
+/// Checks the address of a WebSocket server: `wss`, or `ws` to this computer
+/// only. The same rule as [`check_url`], so what is sent cannot be read on the
+/// way to another computer.
+pub(crate) fn check_ws_url(url: &str) -> Result<hyper::Uri, String> {
+    let uri: hyper::Uri = url
+        .parse()
+        .map_err(|_| "the address is not a valid URL".to_string())?;
+    let host = uri.host().unwrap_or("");
+    if host.is_empty() {
+        return Err("the address has no host".into());
+    }
+    match uri.scheme_str() {
+        Some("wss") => Ok(uri),
+        Some("ws") if is_loopback(host) => Ok(uri),
+        Some("ws") => Err(
+            "a server on another computer must use wss, so what is sent to it cannot be read on the way"
+                .into(),
+        ),
+        _ => Err("the address must start with wss://".into()),
+    }
+}
+
+/// Checks the headers of a WebSocket server: valid, and none that the opening
+/// request sets itself.
+pub(crate) fn check_ws_headers(
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (name, _) in parse_headers(headers)? {
+        let n = name.as_str();
+        if n.starts_with("sec-websocket-")
+            || matches!(
+                n,
+                "host" | "upgrade" | "connection" | "content-length" | "transfer-encoding"
+            )
+        {
+            return Err(format!("the header {n} is set by Galamay"));
+        }
+    }
+    Ok(())
+}
+
+/// The longest wait for one message to be written to a WebSocket.
+const SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+type Socket = tokio_tungstenite::WebSocketStream<
+    hyper_util::rt::TokioIo<
+        hyper_rustls::MaybeHttpsStream<hyper_util::rt::TokioIo<tokio::net::TcpStream>>,
+    >,
+>;
+
+fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES))
+}
+
+/// Opens a connection to a WebSocket server and asks for the sub-protocol
+/// `mcp`. The connection is made, and secured for `wss`, as the HTTP
+/// transports do it.
+async fn open_socket(
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Result<Socket, String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tower_service::Service;
+
+    let uri = check_ws_url(url)?;
+    check_ws_headers(headers)?;
+    let list = parse_headers(headers)?;
+    let secure = uri.scheme_str() == Some("wss");
+    let authority = uri
+        .authority()
+        .ok_or_else(|| "the address has no host".to_string())?;
+    let to: hyper::Uri = format!("{}://{authority}/", if secure { "https" } else { "http" })
+        .parse()
+        .map_err(|_| "the address is not a valid URL".to_string())?;
+    let mut tls = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+        .map_err(|e| format!("secure connections could not be set up ({e})"))?
+        .https_or_http()
+        .enable_http1()
+        .build();
+    std::future::poll_fn(|cx| tls.poll_ready(cx))
+        .await
+        .map_err(|e| format!("the server could not be reached ({e})"))?;
+    let stream = tls
+        .call(to)
+        .await
+        .map_err(|e| format!("the server could not be reached ({e})"))?;
+    let mut req = uri
+        .into_client_request()
+        .map_err(|e| format!("the request could not be built ({e})"))?;
+    req.headers_mut().insert(
+        hyper::header::SEC_WEBSOCKET_PROTOCOL,
+        hyper::header::HeaderValue::from_static("mcp"),
+    );
+    for (k, v) in list {
+        req.headers_mut().insert(k, v);
+    }
+    let (socket, _) = tokio_tungstenite::client_async_with_config(
+        req,
+        hyper_util::rt::TokioIo::new(stream),
+        Some(ws_config()),
+    )
+    .await
+    .map_err(|e| socket_error(&e))?;
+    Ok(socket)
+}
+
+/// What went wrong with a WebSocket, in words for the user. The headers of
+/// the request, which may hold a key, are never named.
+fn socket_error(e: &tokio_tungstenite::tungstenite::Error) -> String {
+    use tokio_tungstenite::tungstenite::Error as E;
+    use tokio_tungstenite::tungstenite::error::{CapacityError, ProtocolError};
+    match e {
+        E::Http(resp) => {
+            let what = match resp.status().as_u16() {
+                401 | 403 => {
+                    " (the server refused the credentials; check the headers in Galamay's settings)"
+                }
+                _ => "",
+            };
+            format!(
+                "the server answered HTTP {} to the WebSocket request{what}",
+                resp.status().as_u16()
+            )
+        }
+        E::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => {
+            "the server did not accept the sub-protocol mcp".into()
+        }
+        E::Capacity(CapacityError::MessageTooLong { .. }) => {
+            "the server sent a message larger than 16 MB".into()
+        }
+        E::ConnectionClosed | E::AlreadyClosed => "the server closed the connection".into(),
+        other => format!(
+            "the WebSocket connection failed ({})",
+            cut(&other.to_string(), 200)
+        ),
+    }
+}
+
+/// Runs a WebSocket until it ends: what is queued goes out as text frames,
+/// what comes in is handled like a line from a program. The end of the
+/// connection fails every wait and is noted.
+async fn run_socket(
+    mut socket: Socket,
+    mut rx: mpsc::UnboundedReceiver<Value>,
+    waiting: Waiting,
+    outbox: mpsc::UnboundedSender<Value>,
+    notes: mpsc::UnboundedSender<Note>,
+) {
+    use tokio_tungstenite::tungstenite::Message;
+    let why = loop {
+        tokio::select! {
+            // What waits to go out goes first, so a server that only sends
+            // cannot make the queue of replies to it grow without end.
+            biased;
+            out = rx.recv() => match out {
+                None => break "the connection was closed".to_string(),
+                Some(msg) => {
+                    let sent = tokio::time::timeout(
+                        SEND_WAIT,
+                        socket.send(Message::text(msg.to_string())),
+                    )
+                    .await;
+                    match sent {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => break socket_error(&e),
+                        Err(_) => break "the server did not take a message within 30 seconds".to_string(),
+                    }
+                }
+            },
+            incoming = socket.next() => match incoming {
+                None => break "the server ended the connection".to_string(),
+                Some(Err(e)) => break socket_error(&e),
+                Some(Ok(Message::Text(text))) => {
+                    // Anything that is not JSON is skipped.
+                    if let Ok(v) = serde_json::from_str::<Value>(text.as_str()) {
+                        take_in(v, &waiting, &outbox, &notes);
+                    }
+                }
+                Some(Ok(Message::Close(frame))) => {
+                    // The reason is the server's own words and could repeat
+                    // a token it was sent, so only the number is shown.
+                    break match frame {
+                        Some(f) => format!(
+                            "the server closed the connection (code {})",
+                            u16::from(f.code)
+                        ),
+                        None => "the server closed the connection".to_string(),
+                    };
+                }
+                // Pings are answered by the library; binary frames are not
+                // part of the protocol.
+                Some(Ok(_)) => {}
+            },
+        }
+    };
+    // Nothing more is taken for sending before the waits are failed, so a
+    // request made from now on fails by itself instead of waiting for an
+    // answer that cannot come.
+    rx.close();
+    for (_, tx) in lock(&waiting).drain() {
+        let _ = tx.send(Err(why.clone()));
+    }
+    let _ = notes.send(Note::Closed(why));
+    // Answers a close request, when there is one; no wait for more.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close(None)).await;
+}
+
 impl Http {
     fn new(
         url: &str,
         headers: &std::collections::BTreeMap<String, String>,
     ) -> Result<Http, String> {
         let url = check_url(url)?;
-        let mut list = Vec::new();
-        for (k, v) in headers {
-            let name = hyper::header::HeaderName::from_bytes(k.as_bytes())
-                .map_err(|_| format!("the header name {} is not valid", cut(k, 40)))?;
-            let mut value = hyper::header::HeaderValue::from_str(v)
-                .map_err(|_| format!("the value of header {} is not valid", cut(k, 40)))?;
-            value.set_sensitive(true);
-            list.push((name, value));
-        }
+        let list = parse_headers(headers)?;
         let tls = hyper_rustls::HttpsConnectorBuilder::new()
             .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
             .map_err(|e| format!("secure connections could not be set up ({e})"))?
@@ -1275,6 +1512,518 @@ mod tests {
         ] {
             assert!(ok(bad).is_err(), "{bad}");
         }
+    }
+
+    /// What the WebSocket stand-in server does after the handshake.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Socket {
+        /// Answers like a server that works.
+        Works,
+        /// Does not name the sub-protocol in its answer.
+        NoProtocol,
+        /// Refuses the handshake with HTTP 403.
+        Refuses,
+    }
+
+    /// A WebSocket server for one test, in the style of `sse_server`. It
+    /// answers `initialize` and `tools/list` (after noise a client must get
+    /// over), calls a tool with a progress notice first, and ends the
+    /// connection on `end` (with a close frame), `echo` (with a reason that
+    /// repeats the token) or `drop` (without a close frame). `big` and
+    /// `parts` answer with more than a message may hold, `pings` answers only
+    /// after its two pings are answered, and `hold` never answers. Every text
+    /// frame it receives is logged.
+    async fn ws_server(how: Socket) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::{CloseCode, Data, OpCode};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut sock = sock;
+                    if how == Socket::NoProtocol {
+                        // The handshake by hand: a valid answer, without the
+                        // sub-protocol the client asked for.
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            let n = sock.read(&mut chunk).await.unwrap();
+                            if n == 0 {
+                                return;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                        let head = String::from_utf8_lossy(&buf).into_owned();
+                        let key = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .starts_with("sec-websocket-key:")
+                                    .then(|| l.split_once(':').unwrap().1.trim().to_owned())
+                            })
+                            .unwrap();
+                        let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(
+                            key.as_bytes(),
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.read(&mut chunk).await;
+                        return;
+                    }
+                    let log2 = log.clone();
+                    let check = move |req: &Request, mut resp: Response| {
+                        let h = req.headers();
+                        let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
+                        log2.lock().unwrap().push(format!(
+                            "open protocol={} auth={} path={}",
+                            get("sec-websocket-protocol"),
+                            get("authorization") == "Bearer t",
+                            req.uri().path()
+                        ));
+                        if how == Socket::Refuses {
+                            let mut no = ErrorResponse::new(Some("no".to_string()));
+                            *no.status_mut() = hyper::StatusCode::FORBIDDEN;
+                            return Err(no);
+                        }
+                        if how == Socket::Works {
+                            resp.headers_mut()
+                                .insert("sec-websocket-protocol", "mcp".parse().unwrap());
+                        }
+                        Ok(resp)
+                    };
+                    let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(sock, check).await else {
+                        return;
+                    };
+                    // For `pings`: its id, and which answers have come.
+                    let mut pinging: Option<(Value, bool, bool)> = None;
+                    while let Some(Ok(frame)) = ws.next().await {
+                        if let Message::Pong(data) = &frame {
+                            if let Some(p) = &mut pinging {
+                                p.1 |= data.as_ref() == b"are you there";
+                            }
+                        }
+                        let answered = |p: &(Value, bool, bool)| p.1 && p.2;
+                        if pinging.as_ref().is_some_and(answered) {
+                            let (id, _, _) = pinging.take().unwrap();
+                            let m = json!({"jsonrpc": "2.0", "id": id, "result": {}});
+                            let _ = ws.send(Message::text(m.to_string())).await;
+                        }
+                        let Message::Text(text) = frame else { continue };
+                        let msg: Value = serde_json::from_str(text.as_str()).unwrap();
+                        if msg["id"] == "p1" && msg["result"].is_object() {
+                            if let Some(p) = &mut pinging {
+                                p.2 = true;
+                            }
+                            if pinging.as_ref().is_some_and(answered) {
+                                let (id, _, _) = pinging.take().unwrap();
+                                let m = json!({"jsonrpc": "2.0", "id": id, "result": {}});
+                                let _ = ws.send(Message::text(m.to_string())).await;
+                            }
+                            continue;
+                        }
+                        let method = msg["method"].as_str().unwrap_or("").to_owned();
+                        log.lock().unwrap().push(format!(
+                            "{method} reply={}",
+                            msg.get("result").is_some() || msg.get("error").is_some()
+                        ));
+                        if msg.get("error").is_some() {
+                            log.lock()
+                                .unwrap()
+                                .push(format!("error {}", msg["error"]["code"]));
+                        }
+                        let id = msg["id"].clone();
+                        let mut out = Vec::new();
+                        match method.as_str() {
+                            "initialize" => {
+                                out.push(json!({"jsonrpc": "2.0", "id": id, "result": {
+                                    "protocolVersion": "2025-06-18",
+                                    "capabilities": {"tools": {}, "resources": {}},
+                                    "serverInfo": {"name": "sock", "version": "3"}
+                                }}))
+                            }
+                            "tools/list" => {
+                                // A request of the server, a notice and some noise
+                                // come first.
+                                out.push(json!({"jsonrpc": "2.0", "id": "s1", "method": "sampling/createMessage", "params": {}}));
+                                out.push(json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
+                                out.push(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "t"}]}}));
+                            }
+                            "tools/call" => {
+                                let token = msg["params"]["_meta"]["progressToken"].clone();
+                                out.push(json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                                    "params": {"progressToken": token, "progress": 3, "total": 4, "message": "going"}}));
+                                out.push(json!({"jsonrpc": "2.0", "id": id, "result": {
+                                    "content": [{"type": "text", "text": "done"}]
+                                }}));
+                            }
+                            "end" => {
+                                let _ = ws.close(None).await;
+                                return;
+                            }
+                            "echo" => {
+                                let _ = ws
+                                    .close(Some(CloseFrame {
+                                        code: CloseCode::Policy,
+                                        reason: "bad credentials: Bearer t".into(),
+                                    }))
+                                    .await;
+                                return;
+                            }
+                            "big" => {
+                                let text = "x".repeat(MAX_MESSAGE_BYTES + 1);
+                                let _ = ws.send(Message::text(text)).await;
+                                continue;
+                            }
+                            "parts" => {
+                                // Two frames, each within the limit, that
+                                // together are over it.
+                                let half = vec![b'x'; MAX_MESSAGE_BYTES / 2 + 1];
+                                let first =
+                                    Frame::message(half.clone(), OpCode::Data(Data::Text), false);
+                                let rest = Frame::message(half, OpCode::Data(Data::Continue), true);
+                                let _ = ws.send(Message::Frame(first)).await;
+                                let _ = ws.send(Message::Frame(rest)).await;
+                                continue;
+                            }
+                            "pings" => {
+                                pinging = Some((id.clone(), false, false));
+                                let _ = ws
+                                    .send(Message::Ping(b"are you there".as_slice().into()))
+                                    .await;
+                                out.push(json!({"jsonrpc": "2.0", "id": "p1", "method": "ping"}));
+                            }
+                            "drop" => return,
+                            _ => {}
+                        }
+                        for m in out {
+                            let _ = ws.send(Message::text(m.to_string())).await;
+                            if m["method"] == "sampling/createMessage" {
+                                let _ = ws.send(Message::binary(vec![1, 2, 3])).await;
+                                for noise in [
+                                    "not json".to_string(),
+                                    String::new(),
+                                    "[".repeat(100_000),
+                                    "7".to_string(),
+                                    "{}".to_string(),
+                                    r#"[1,null,"x",[[]]]"#.to_string(),
+                                    r#"{"jsonrpc":"2.0","id":999999,"result":{}}"#.to_string(),
+                                    r#"{"jsonrpc":"2.0","id":"nobody","result":{}}"#.to_string(),
+                                    r#"{"jsonrpc":"2.0","id":-1,"error":{}}"#.to_string(),
+                                    r#"{"jsonrpc":"2.0","id":null,"result":{}}"#.to_string(),
+                                ] {
+                                    let _ = ws.send(Message::text(noise)).await;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn ws_transport(port: u16) -> Transport {
+        Transport::WebSocket {
+            url: format!("ws://127.0.0.1:{port}/mcp"),
+            headers: [("Authorization".to_string(), "Bearer t".to_string())].into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn websocket_connects_lists_tools_calls_one_and_reports_progress() {
+        let (port, seen) = ws_server(Socket::Works).await;
+        let (notes, mut notes_rx) = mpsc::unbounded_channel();
+        let (client, hello) = Client::connect(&ws_transport(port), "1.0", notes.clone())
+            .await
+            .unwrap();
+        assert_eq!(hello.name, "sock");
+        assert!(hello.has_tools && hello.has_resources && !hello.has_prompts);
+        let page = client
+            .request("tools/list", json!({}), &notes)
+            .await
+            .unwrap();
+        assert_eq!(page["tools"][0]["name"], "t");
+        assert_eq!(notes_rx.recv().await, Some(Note::ListChanged));
+        let out = client
+            .request(
+                "tools/call",
+                json!({"name": "t", "arguments": {}, "_meta": {"progressToken": "p1"}}),
+                &notes,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["content"][0]["text"], "done");
+        match notes_rx.recv().await {
+            Some(Note::Progress { token, progress }) => {
+                assert_eq!(token, "p1");
+                assert_eq!((progress.done, progress.total), (3, Some(4)));
+                assert_eq!(progress.message.as_deref(), Some("going"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let seen = seen.lock().unwrap().clone();
+        // The sub-protocol, the header and the path went out; the server's own
+        // request was refused, not answered.
+        assert_eq!(seen[0], "open protocol=mcp auth=true path=/mcp", "{seen:?}");
+        assert!(
+            seen.contains(&"notifications/initialized reply=false".to_string()),
+            "{seen:?}"
+        );
+        assert!(seen.contains(&"error -32601".to_string()), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn websocket_closed_by_the_server_ends_the_wait_and_is_noticed() {
+        for method in ["end", "drop"] {
+            let (port, _) = ws_server(Socket::Works).await;
+            let (notes, mut notes_rx) = mpsc::unbounded_channel();
+            let (client, _) = Client::connect(&ws_transport(port), "1.0", notes.clone())
+                .await
+                .unwrap();
+            let err = client.request(method, json!({}), &notes).await.unwrap_err();
+            assert!(!err.is_empty(), "{method}: {err}");
+            if method == "end" {
+                assert!(err.contains("closed the connection"), "{err}");
+            }
+            assert!(matches!(notes_rx.recv().await, Some(Note::Closed(_))));
+            // A request after the end fails at once instead of waiting.
+            let late = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                client.request("tools/list", json!({}), &notes),
+            )
+            .await
+            .unwrap();
+            assert!(late.is_err());
+        }
+    }
+
+    /// A connection to a stand-in that works, and where its notes arrive.
+    async fn ws_connected() -> (
+        Arc<Client>,
+        mpsc::UnboundedSender<Note>,
+        mpsc::UnboundedReceiver<Note>,
+    ) {
+        let (port, _) = ws_server(Socket::Works).await;
+        let (notes, notes_rx) = mpsc::unbounded_channel();
+        let (client, _) = Client::connect(&ws_transport(port), "1.0", notes.clone())
+            .await
+            .unwrap();
+        (Arc::new(client), notes, notes_rx)
+    }
+
+    /// The error of one request that must fail, and soon.
+    async fn fails_soon(
+        client: &Client,
+        method: &str,
+        notes: &mpsc::UnboundedSender<Note>,
+    ) -> String {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            client.request(method, json!({}), notes),
+        )
+        .await
+        .unwrap()
+        .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn websocket_message_over_the_limit_ends_the_connection() {
+        for method in ["big", "parts"] {
+            let (client, notes, mut notes_rx) = ws_connected().await;
+            let err = fails_soon(&client, method, &notes).await;
+            assert!(err.contains("larger than 16 MB"), "{method}: {err}");
+            assert_eq!(notes_rx.recv().await, Some(Note::Closed(err)));
+        }
+    }
+
+    #[tokio::test]
+    async fn websocket_pings_are_answered() {
+        let (client, notes, _rx) = ws_connected().await;
+        // The stand-in answers only after it has the pong and the reply.
+        let got = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            client.request("pings", json!({}), &notes),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got, Ok(json!({})));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn websocket_close_ends_every_waiting_call_at_once() {
+        for how in ["end", "drop"] {
+            let (client, notes, _rx) = ws_connected().await;
+            let call = |method: &'static str| {
+                let (client, notes) = (client.clone(), notes.clone());
+                tokio::spawn(async move { client.request(method, json!({}), &notes).await })
+            };
+            let mut waiting: Vec<_> = (0..8).map(|_| call("hold")).collect();
+            waiting.push(call(how));
+            // More are made while the connection goes away.
+            for _ in 0..200 {
+                waiting.push(call("hold"));
+                tokio::task::yield_now().await;
+            }
+            for w in waiting {
+                let got = tokio::time::timeout(std::time::Duration::from_secs(20), w)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let err = got.unwrap_err();
+                assert!(err.contains("connection"), "{how}: {err}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn websocket_close_reason_does_not_bring_the_token_into_the_error() {
+        let (client, notes, mut notes_rx) = ws_connected().await;
+        let err = fails_soon(&client, "echo", &notes).await;
+        assert_eq!(err, "the server closed the connection (code 1008)");
+        assert_eq!(notes_rx.recv().await, Some(Note::Closed(err)));
+    }
+
+    #[tokio::test]
+    async fn websocket_bad_header_is_named_without_its_value() {
+        let (notes, _rx) = mpsc::unbounded_channel();
+        let transport = Transport::WebSocket {
+            url: "ws://127.0.0.1:9/mcp".into(),
+            headers: [("Authorization".to_string(), "Bearer se\ncret".to_string())].into(),
+        };
+        let Err(err) = Client::connect(&transport, "1.0", notes).await else {
+            panic!("connected");
+        };
+        assert!(err.contains("Authorization"), "{err}");
+        assert!(!err.contains("cret") && !err.contains("Bearer"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn websocket_redirect_is_not_followed() {
+        let other = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let there = other.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut chunk = [0u8; 4096];
+            let _ = sock.read(&mut chunk).await;
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: ws://127.0.0.1:{there}/mcp\r\nContent-Length: 0\r\n\r\n"
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.read(&mut chunk).await;
+        });
+        let (notes, _rx) = mpsc::unbounded_channel();
+        let Err(err) = Client::connect(&ws_transport(port), "1.0", notes).await else {
+            panic!("connected");
+        };
+        assert!(err.contains("HTTP 302"), "{err}");
+        assert!(!err.contains("Bearer"), "{err}");
+        let next =
+            tokio::time::timeout(std::time::Duration::from_millis(500), other.accept()).await;
+        assert!(next.is_err(), "the redirect was followed");
+    }
+
+    #[tokio::test]
+    async fn websocket_without_the_subprotocol_or_with_a_refusal_is_a_clear_failure() {
+        let (port, _) = ws_server(Socket::NoProtocol).await;
+        let (notes, _rx) = mpsc::unbounded_channel();
+        let Err(err) = Client::connect(&ws_transport(port), "1.0", notes.clone()).await else {
+            panic!("connected");
+        };
+        assert!(err.contains("sub-protocol mcp"), "{err}");
+        let (port, _) = ws_server(Socket::Refuses).await;
+        let Err(err) = Client::connect(&ws_transport(port), "1.0", notes).await else {
+            panic!("connected");
+        };
+        assert!(
+            err.contains("HTTP 403") && err.contains("credentials"),
+            "{err}"
+        );
+        assert!(!err.contains("Bearer"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn websocket_to_another_computer_without_wss_is_refused_before_any_connection() {
+        let (notes, _rx) = mpsc::unbounded_channel();
+        for url in [
+            "ws://example.com/mcp",
+            "http://127.0.0.1:9/mcp",
+            "https://example.com/mcp",
+            "wss://",
+        ] {
+            let transport = Transport::WebSocket {
+                url: url.into(),
+                headers: Default::default(),
+            };
+            assert!(
+                Client::connect(&transport, "1.0", notes.clone())
+                    .await
+                    .is_err(),
+                "{url}"
+            );
+        }
+        // A header the opening request sets itself is refused too.
+        let transport = Transport::WebSocket {
+            url: "ws://127.0.0.1:9/mcp".into(),
+            headers: [("Sec-WebSocket-Protocol".to_string(), "x".to_string())].into(),
+        };
+        let Err(err) = Client::connect(&transport, "1.0", notes).await else {
+            panic!("connected");
+        };
+        assert!(err.contains("set by Galamay"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn wss_to_a_server_without_tls_fails_instead_of_sending_in_the_clear() {
+        let (port, seen) = ws_server(Socket::Works).await;
+        let (notes, _rx) = mpsc::unbounded_channel();
+        let transport = Transport::WebSocket {
+            url: format!("wss://127.0.0.1:{port}/mcp"),
+            headers: [("Authorization".to_string(), "Bearer t".to_string())].into(),
+        };
+        let got = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            Client::connect(&transport, "1.0", notes),
+        )
+        .await
+        .unwrap();
+        assert!(got.is_err());
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn only_wss_or_this_computer() {
+        assert!(check_ws_url("wss://example.com/mcp").is_ok());
+        assert!(check_ws_url("ws://127.0.0.1:3000/mcp").is_ok());
+        assert!(check_ws_url("ws://localhost/mcp").is_ok());
+        assert!(check_ws_url("ws://[::1]:8080/").is_ok());
+        assert!(check_ws_url("ws://example.com/mcp").is_err());
+        assert!(check_ws_url("https://example.com/mcp").is_err());
+        assert!(check_ws_url("ftp://example.com").is_err());
+        assert!(check_ws_url("not a url").is_err());
     }
 
     #[test]

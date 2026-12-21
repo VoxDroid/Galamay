@@ -117,7 +117,7 @@ or as your system is set; roomy or compact.
 | **Git** | Status, differences, log, and commits that always ask |
 | **Hooks** | A program of yours that runs before or after a tool: before, it can stop the call; after, it can add a note. It can never allow anything. |
 | **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
-| **The web** | Web pages and web requests, files attached to the chat |
+| **The web** | Web search, web pages and web requests, files attached to the chat |
 | **Memory** | Project instruction files, skills, and notes for each folder |
 | **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, and a plan mode in which the AI first says what it wants to do |
 | **Care** | Values that look like passwords and keys are masked before they reach a chat. Keys, credentials and browser profiles are blocked even inside a granted folder. |
@@ -237,7 +237,11 @@ the file tools.
 - **Linux and macOS are new.** Galamay is made and used on Windows. On Linux
   it passes the tests of its engine and of the whole path through a real
   browser; on macOS the tests of its engine, and nobody has used it there for a day's work yet.
-  Screenshots for the AI work on Windows only.
+  Screenshots for the AI take the whole screen there, not a single window, by
+  the system's own program: `screencapture` on macOS, which needs Galamay
+  allowed under Screen Recording, and on Linux `grim`, `gnome-screenshot`,
+  `spectacle`, `scrot`, `maim` or ImageMagick, one of which must be installed.
+  They have not been tried on a real Linux or macOS desktop.
 - **No store listing.** The extension is loaded by hand.
 - **Firefox** is tested in a real Firefox on a mock chat, and by a person on Gemini; not yet on the other chat sites.
 - The project is young. What comes next is in the [roadmap](docs/roadmap.md).

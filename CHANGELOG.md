@@ -13,6 +13,21 @@ All notable changes to Galamay. The format follows
   note to the result; it can never allow anything. It gets the call as JSON on
   its standard input, runs without a shell, in every approval mode, and History
   shows each run.
+- Tool servers can be reached over a WebSocket: type a `wss://` address (or
+  `ws://` for a server on this computer) in Settings, Tool servers. The same
+  rules apply as for the HTTP ones: the address check, the token, the time
+  limit per call, and Allow, Ask or Block for the server and each tool.
+- Screenshots for the AI on Linux and macOS, by the system's own programs
+  (`screencapture` on macOS; `grim`, `gnome-screenshot`, `spectacle`, `scrot`,
+  `import` or `maim` on Linux). Only the whole screen can be captured there,
+  not a single window; macOS needs Galamay allowed under Screen Recording.
+  Written and tested with stand-ins; not yet tried on a real Linux or macOS
+  desktop.
+- Web search (`web.search`): the AI can search the web and gets a numbered list
+  of titles, addresses and short texts. No API key. It asks like reading a page
+  does, and no result page is opened. By default it reads DuckDuckGo's public
+  results page, which can change or refuse a search; under Settings, Privacy
+  and web you can name your own SearXNG instance instead.
 
 ## [0.3.0] - 2026-12-17
 

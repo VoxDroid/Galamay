@@ -126,7 +126,7 @@
     refocus(() => maskBox);
   }
 
-  // Web access: whether the web tools exist, local addresses, and the hosts Auto mode may call without asking.
+  // Web access: whether the web tools exist, local addresses, the hosts Auto mode may call without asking, and where searches go.
   const web = $derived(app.webSettings);
   let webError = $state<string | null>(null);
   let localAsk = $state(false);
@@ -165,6 +165,47 @@
       readText = null;
       writeText = null;
     }
+  }
+
+  // Where searches go. SearXNG is in force only once an address is saved, so
+  // picking it with no address shows the field first.
+  let searxPicked = $state(false);
+  let searxText = $state<string | null>(null);
+  let duckBox = $state<HTMLInputElement | null>(null);
+  let searxBox = $state<HTMLInputElement | null>(null);
+  const searchSource = $derived(searxPicked ? 'searxng' : (web?.search_source ?? 'duckduckgo'));
+  const searxAddress = $derived(searxText ?? web?.searxng_url ?? '');
+
+  /** The buttons show what was chosen, also after a save that failed. */
+  function syncSearch(): void {
+    if (duckBox) duckBox.checked = searchSource === 'duckduckgo';
+    if (searxBox) searxBox.checked = searchSource === 'searxng';
+  }
+
+  async function searchWithDefault(): Promise<void> {
+    webError = null;
+    searxPicked = false;
+    searxText = null;
+    if (web && web.search_source !== 'duckduckgo') {
+      const r = await app.setWebSettings({ search_source: 'duckduckgo' });
+      webError = r.ok ? null : r.error.message;
+    }
+    syncSearch();
+  }
+
+  function pickSearx(): void {
+    webError = null;
+    if (searxAddress.trim() === '') searxPicked = true;
+    else void saveSearx();
+  }
+
+  async function saveSearx(): Promise<void> {
+    if (searxAddress.trim() === '') return;
+    const r = await app.setWebSettings({ search_source: 'searxng', searxng_url: searxAddress.trim() });
+    webError = r.ok ? null : r.error.message;
+    searxPicked = !r.ok;
+    if (r.ok) searxText = null;
+    syncSearch();
   }
 
   // For developers: the control server, and whether a program may send messages into chats. Both ask first when turned on.
@@ -619,6 +660,42 @@
     <div>
       <button type="button" class="btn btn-outline" data-testid="web-hosts-save" disabled={readText === null && writeText === null} onclick={() => void saveHosts()}>Save hosts</button>
     </div>
+    <p class="strong search-title">{WEB_WORDS.searchLegend}</p>
+    <label class="box">
+      <input type="radio" name="web-search-source" data-testid="web-search-duckduckgo" bind:this={duckBox} checked={searchSource === 'duckduckgo'} onchange={() => void searchWithDefault()} />
+      <span>
+        <span class="strong">{WEB_WORDS.duckLabel}</span>
+        <span class="muted">{WEB_WORDS.duckHelp}</span>
+      </span>
+    </label>
+    <label class="box">
+      <input type="radio" name="web-search-source" data-testid="web-search-searxng" bind:this={searxBox} checked={searchSource === 'searxng'} onchange={pickSearx} />
+      <span>
+        <span class="strong">{WEB_WORDS.searxLabel}</span>
+        <span class="muted">{WEB_WORDS.searxHelp}</span>
+      </span>
+    </label>
+    {#if searchSource === 'searxng'}
+      <label class="hosts">
+        <span class="strong">{WEB_WORDS.searxUrlLabel}</span>
+        <input
+          type="url"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="https://search.example.org"
+          data-testid="web-search-url"
+          value={searxAddress}
+          oninput={(e) => (searxText = e.currentTarget.value)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') void saveSearx();
+          }}
+        />
+      </label>
+      {#if searxPicked && web?.search_source !== 'searxng'}<p class="sm muted" data-testid="web-search-unsaved">{WEB_WORDS.searxUnsaved}</p>{/if}
+      <div>
+        <button type="button" class="btn btn-outline" data-testid="web-search-save" disabled={searxAddress.trim() === '' || (searxText === null && !searxPicked)} onclick={() => void saveSearx()}>{WEB_WORDS.searxSave}</button>
+      </div>
+    {/if}
   </fieldset>
   {#if localAsk}
     <Confirm
@@ -894,6 +971,10 @@
   .hosts {
     display: grid;
     gap: var(--gm-space-2);
+  }
+
+  .search-title {
+    margin: var(--gm-space-3) 0 0;
   }
 
   .endpoint dd {

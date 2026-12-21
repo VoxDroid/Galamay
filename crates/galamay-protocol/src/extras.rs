@@ -250,7 +250,7 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "screen.capture",
-        "target is \"screen N\" (screen 1 is the main one) or \"window\". For a window the user picks which one in Galamay; you cannot choose a window by its title. The user sees a small picture of exactly what will be sent and approves every time, in every approval mode. The picture is attached to the next message as a PNG, and the result gives its size in pixels. Large pictures are scaled down. Needs the attachment setting in Galamay to be on.",
+        "target is \"screen N\" (screen 1 is the main one) or \"window\". For a window the user picks which one in Galamay; you cannot choose a window by its title. A single window can be captured on Windows only; on Linux and macOS ask for the screen (\"screen 1\"). The user sees a small picture of exactly what will be sent and approves every time, in every approval mode. The picture is attached to the next message as a PNG, and the result gives its size in pixels. Large pictures are scaled down. Needs the attachment setting in Galamay to be on.",
     ),
 ];
 

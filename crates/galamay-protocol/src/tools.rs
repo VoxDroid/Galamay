@@ -730,6 +730,18 @@ fn make_builtin() -> Vec<ToolDef> {
         },
         {
             let mut d = builtin(
+                "web.search",
+                Read,
+                true,
+                vec![req("query", Text), opt("count", Number), opt("site", Text)],
+                "Search the web. See help.",
+            );
+            d.undoable = false;
+            d.shown_when = ShownWhen::WebOn;
+            d
+        },
+        {
+            let mut d = builtin(
                 "http.request",
                 Run,
                 true,
@@ -805,6 +817,7 @@ mod tests {
                 "project.instructions",
                 "skills.read",
                 "web.fetch",
+                "web.search",
                 "http.request"
             ]
         );
@@ -834,7 +847,7 @@ mod tests {
             .filter(|d| d.shown_when == ShownWhen::WebOn)
             .map(ToolDef::name)
             .collect();
-        assert_eq!(web, ["web.fetch", "http.request"]);
+        assert_eq!(web, ["web.fetch", "web.search", "http.request"]);
         // The web tools are listed only while web access is on.
         let folded = builtin_tools()
             .iter()
@@ -879,6 +892,7 @@ mod tests {
                 "skills.list",
                 "skills.read",
                 "web.fetch",
+                "web.search",
                 "http.request",
                 "plan.enter",
                 "plan.submit",

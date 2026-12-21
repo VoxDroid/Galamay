@@ -9,8 +9,9 @@
 mod common;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::*;
 use galamay_engine::{
@@ -41,6 +42,8 @@ impl Clipboard for Clip {
 #[derive(Default)]
 struct Screen {
     captures: AtomicUsize,
+    /// While set, a capture takes its time.
+    slow: AtomicBool,
 }
 
 fn pixels(w: u32, h: u32, c: u8) -> RawImage {
@@ -57,6 +60,9 @@ impl ScreenSource for Screen {
     }
     fn capture_screen(&self, n: u32) -> Result<RawImage, String> {
         self.captures.fetch_add(1, Ordering::SeqCst);
+        while self.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         Ok(pixels(400, 250, (n * 50) as u8))
     }
     fn windows(&self) -> Result<Vec<WindowChoice>, String> {
@@ -179,7 +185,7 @@ async fn every_extra_tool_is_off_until_the_user_turns_it_on() {
     // The folder's path is in the block; how long it is depends on the computer.
     let path = env.at("").chars().count();
     let n = text.chars().count();
-    assert!(n <= 5_500 + path, "{n}, the path {path}");
+    assert!(n <= 5_600 + path, "{n}, the path {path}");
     for (id, tool, args) in [
         ("a", "sys.info", json!({})),
         ("b", "sqlite.schema", json!({"path": env.at("x.db")})),
@@ -448,6 +454,72 @@ async fn a_screen_capture_shows_the_picture_and_attaches_exactly_that() {
         1,
         "no second capture"
     );
+    env.stop().await;
+}
+
+/// Waits until `n` captures have begun, without the test's own thread
+/// standing still.
+async fn begun(f: &Fakes, n: usize) {
+    for _ in 0..1000 {
+        if f.screen.captures.load(Ordering::SeqCst) >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("no capture began");
+}
+
+#[tokio::test]
+async fn a_slow_capture_does_not_hold_up_the_engine() {
+    let (b, f) = fakes();
+    let mut env = Env::with_extras(b).await;
+    env.engine().set_extra_tools(ALL_ON).await.unwrap();
+    let mut c = env.ready(1).await;
+    f.screen.slow.store(true, Ordering::SeqCst);
+    c.calls(
+        1,
+        1,
+        call("s", "screen.capture", json!({"target": "screen 1"})),
+    )
+    .await;
+    begun(&f, 1).await;
+    // The engine still answers the app and works for another chat.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        assert!(app_calls(&env).await.is_empty(), "nothing is offered yet");
+        c.chat_ready(2).await;
+        c.calls(2, 1, call("i", "sys.info", json!({}))).await;
+        let st = c.send_text(2).await;
+        assert_eq!(status_of(st["text"].as_str().unwrap(), "i"), "ok");
+    })
+    .await
+    .expect("the engine waited for the capture");
+    f.screen.slow.store(false, Ordering::SeqCst);
+    c.approval(1).await;
+    let shown = app_calls(&env).await;
+    assert!(shown[0].extra.as_ref().unwrap().image.is_some());
+    assert_eq!(f.screen.captures.load(Ordering::SeqCst), 1);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_task_ended_during_a_capture_offers_nothing() {
+    let (b, f) = fakes();
+    let mut env = Env::with_extras(b).await;
+    env.engine().set_extra_tools(ALL_ON).await.unwrap();
+    let mut c = env.ready(1).await;
+    f.screen.slow.store(true, Ordering::SeqCst);
+    c.calls(
+        1,
+        1,
+        call("s", "screen.capture", json!({"target": "screen 1"})),
+    )
+    .await;
+    begun(&f, 1).await;
+    let task = env.engine().tasks().await.unwrap()[0].id.clone();
+    env.engine().stop_task(&task).await.unwrap();
+    f.screen.slow.store(false, Ordering::SeqCst);
+    c.none_of("approval").await;
+    assert!(app_calls(&env).await.is_empty());
     env.stop().await;
 }
 

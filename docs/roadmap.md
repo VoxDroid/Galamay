@@ -118,8 +118,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | Web fetch and HTTP requests, local addresses guarded | done |
-| Web search | later |
-| Screenshot of the screen or a window (Windows only) | done |
+| Screenshot of the screen, or of a window on Windows | done |
+| Web search: no API key, through DuckDuckGo's results page or your own SearXNG instance, asked about like a page read. Its reader was tried on one real DuckDuckGo page (2026-12-22); not yet used in the app itself or with a real SearXNG instance | done |
 | System information | done |
 | SQLite read-only queries | done |
 | Clipboard read and write, asks every time | done |
@@ -139,7 +139,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Ready-made connections with their steps: Blender, Roblox Studio, a web browser, Chrome DevTools, documents, programming guides, GitHub, Figma. The first six connected for real on 2026-12-16; GitHub (needs a token) and Figma were not tried | done |
 | SSE transport (the older HTTP with server-sent events) | done |
 | OAuth sign-in to remote servers | later |
-| WebSocket transport | later |
+| WebSocket transport (`ws://` or `wss://`, sub-protocol `mcp`, same checks as HTTP). Tried against a local stand-in server only, not a real server and not over `wss` | done |
 | Control server for other agents: read chats, tasks and site checks, and send a message into a chat; local only, off by default, can never approve, grant or change the mode | done |
 | Galamay's file and command tools offered as a tool server to other clients | later |
 
@@ -200,7 +200,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Linux: deb, rpm and AppImage, tried on Ubuntu's GNOME desktop and on Fedora | done |
 | macOS: one disk image for both processors, built, tested and started by GitHub | done |
 | macOS used by a person for a day's work, and what that shows put right | next |
-| Screenshots for the AI on Linux and macOS | later |
+| Screenshots for the AI on Linux and macOS: the whole screen, by the system's own programs (a window only on Windows). Written and tested with stand-ins; not yet tried on a real Linux or macOS desktop | done |
 | `npx` install route | later |
 | Chrome Web Store and Firefox add-on listing, code signing (the only items with a fee) | later |
 
@@ -214,6 +214,6 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 Approval modes; folder grants, journal and undo; file tools (list, read, find, search, tree, count, hash,
 edit, write, append, replace, diff, restore, copy, move, delete, zip, unzip); commands and background
-processes with logs, time limits and a Processes screen; tool servers over stdio and streamable HTTP with
+processes with logs, time limits and a Processes screen; tool servers over stdio, HTTP (streamable and SSE) and WebSocket with
 per-tool switches; git status, diff, log and commit; task lists; folder notes; content shown in approvals;
 attachments from results; About and Help; pacing per site; ten supported sites.

@@ -195,60 +195,10 @@ impl Reader<'_> {
     /// The attributes from `from` to the `>` that ends the tag: a list of
     /// name and value, and where the tag ends. Quotes keep a `>` inside.
     fn attributes(&mut self, from: usize) -> Option<(Vec<(String, String)>, usize)> {
-        let found = self.read_attributes(from);
+        let found = read_attributes(self.html, from);
         let end = found.as_ref().map_or(from + MAX_TAG_BYTES, |(_, e)| *e);
         self.scanned += end.min(self.html.len()).saturating_sub(from);
         found
-    }
-
-    fn read_attributes(&self, from: usize) -> Option<(Vec<(String, String)>, usize)> {
-        let h = self.html.as_bytes();
-        let limit = h.len().min(from + MAX_TAG_BYTES);
-        let mut i = from;
-        let mut attrs = Vec::new();
-        while i < limit {
-            match h[i] {
-                b'>' => return Some((attrs, i + 1)),
-                b if b.is_ascii_whitespace() || b == b'/' => i += 1,
-                _ => {
-                    let start = i;
-                    while i < limit
-                        && !h[i].is_ascii_whitespace()
-                        && !matches!(h[i], b'=' | b'>' | b'/')
-                    {
-                        i += 1;
-                    }
-                    let name = self.html[start..i].to_ascii_lowercase();
-                    while i < limit && h[i].is_ascii_whitespace() {
-                        i += 1;
-                    }
-                    let mut value = String::new();
-                    if i < limit && h[i] == b'=' {
-                        i += 1;
-                        while i < limit && h[i].is_ascii_whitespace() {
-                            i += 1;
-                        }
-                        if i < limit && (h[i] == b'"' || h[i] == b'\'') {
-                            let q = h[i];
-                            let vs = i + 1;
-                            let ve = memchr(q, &h[vs..limit]).map(|k| vs + k)?;
-                            value = decode(&self.html[vs..ve]);
-                            i = ve + 1;
-                        } else {
-                            let vs = i;
-                            while i < limit && !h[i].is_ascii_whitespace() && h[i] != b'>' {
-                                i += 1;
-                            }
-                            value = decode(&self.html[vs..i]);
-                        }
-                    }
-                    if attrs.len() < 32 {
-                        attrs.push((name, value));
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// Handles an opening tag; returns where to go on.
@@ -495,6 +445,146 @@ impl Reader<'_> {
             cut: self.cut,
         }
     }
+}
+
+fn read_attributes(html: &str, from: usize) -> Option<(Vec<(String, String)>, usize)> {
+    let h = html.as_bytes();
+    let mut limit = h.len().min(from + MAX_TAG_BYTES);
+    // A tag cut off at the limit never splits a character.
+    while !html.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    let mut i = from;
+    let mut attrs = Vec::new();
+    while i < limit {
+        match h[i] {
+            b'>' => return Some((attrs, i + 1)),
+            b if b.is_ascii_whitespace() || b == b'/' => i += 1,
+            _ => {
+                let start = i;
+                while i < limit
+                    && !h[i].is_ascii_whitespace()
+                    && !matches!(h[i], b'=' | b'>' | b'/')
+                {
+                    i += 1;
+                }
+                let name = html[start..i].to_ascii_lowercase();
+                while i < limit && h[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let mut value = String::new();
+                if i < limit && h[i] == b'=' {
+                    i += 1;
+                    while i < limit && h[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i < limit && (h[i] == b'"' || h[i] == b'\'') {
+                        let q = h[i];
+                        let vs = i + 1;
+                        let ve = memchr(q, &h[vs..limit]).map(|k| vs + k)?;
+                        value = decode(&html[vs..ve]);
+                        i = ve + 1;
+                    } else {
+                        let vs = i;
+                        while i < limit && !h[i].is_ascii_whitespace() && h[i] != b'>' {
+                            i += 1;
+                        }
+                        value = decode(&html[vs..i]);
+                    }
+                }
+                if attrs.len() < 32 {
+                    attrs.push((name, value));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// One piece of a page, as [`tokens`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Tok {
+    /// An opening tag: its lower-case name and its attributes.
+    Open(String, Vec<(String, String)>),
+    /// A closing tag: its lower-case name.
+    Close(String),
+    /// Text, character references decoded.
+    Text(String),
+}
+
+/// Most pieces [`tokens`] gives.
+const MAX_TOKENS: usize = 400_000;
+
+/// A page as its pieces, for a caller that looks for structure rather than
+/// text (a list of search results). Comments, scripts, styles and templates
+/// are left out. It reads in one pass like [`to_text`], so its time is
+/// linear, and it stops at [`MAX_TOKENS`] pieces.
+pub(crate) fn tokens(html: &str) -> Vec<Tok> {
+    let h = html.as_bytes();
+    let mut out = Vec::new();
+    let mut scanned = 0usize;
+    let mut i = 0;
+    while i < h.len() && out.len() < MAX_TOKENS {
+        let Some(rel) = memchr(b'<', &h[i..]) else {
+            out.push(Tok::Text(decode(&html[i..])));
+            break;
+        };
+        if rel > 0 {
+            out.push(Tok::Text(decode(&html[i..i + rel])));
+        }
+        i += rel;
+        match h.get(i + 1) {
+            Some(b'!') => {
+                i = if h[i..].starts_with(b"<!--") {
+                    find(h, i + 4, b"-->").map_or(h.len(), |e| e + 3)
+                } else {
+                    find(h, i + 2, b">").map_or(h.len(), |e| e + 1)
+                };
+            }
+            Some(b'?') => i = find(h, i + 2, b">").map_or(h.len(), |e| e + 1),
+            Some(b'/') if matches!(h.get(i + 2), Some(b) if b.is_ascii_alphabetic()) => {
+                let mut end = i + 2;
+                while end < h.len() && is_name_byte(h[end]) {
+                    end += 1;
+                }
+                out.push(Tok::Close(html[i + 2..end].to_ascii_lowercase()));
+                i = find(h, end, b">").map_or(h.len(), |e| e + 1);
+            }
+            Some(b) if b.is_ascii_alphabetic() => {
+                let mut end = i + 1;
+                while end < h.len() && is_name_byte(h[end]) {
+                    end += 1;
+                }
+                let name = html[i + 1..end].to_ascii_lowercase();
+                let found = if scanned > 16 * h.len() + 1_000_000 {
+                    None
+                } else {
+                    read_attributes(html, end)
+                };
+                scanned += found
+                    .as_ref()
+                    .map_or(MAX_TAG_BYTES, |(_, e)| e.saturating_sub(end));
+                let Some((attrs, after)) = found else {
+                    out.push(Tok::Text("<".into()));
+                    i += 1;
+                    continue;
+                };
+                i = if matches!(name.as_str(), "script" | "style" | "template") {
+                    find_close(h, after, &name).1
+                } else {
+                    after
+                };
+                if !matches!(name.as_str(), "script" | "style" | "template") {
+                    out.push(Tok::Open(name, attrs));
+                }
+            }
+            _ => {
+                out.push(Tok::Text("<".into()));
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 fn memchr(b: u8, h: &[u8]) -> Option<usize> {

@@ -1715,6 +1715,25 @@ fn web_changes(
         ));
         loosens |= new.allow_local;
     }
+    if old.search_source != new.search_source {
+        lines.push(format!(
+            "The source of web searches was set to {}.",
+            match new.search_source {
+                crate::web::SearchChoice::Duckduckgo => "the public results page",
+                crate::web::SearchChoice::Searxng => "a SearXNG instance",
+            }
+        ));
+    }
+    if old.searxng_url != new.searxng_url {
+        lines.push(if new.searxng_url.is_empty() {
+            "The SearXNG address for web searches was cleared.".to_owned()
+        } else {
+            format!(
+                "The SearXNG address for web searches was set to {}.",
+                new.searxng_url
+            )
+        });
+    }
     for (what, before, after) in [
         ("reading", &old.read_hosts, &new.read_hosts),
         ("changing", &old.write_hosts, &new.write_hosts),

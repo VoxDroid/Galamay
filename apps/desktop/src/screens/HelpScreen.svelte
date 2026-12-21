@@ -144,7 +144,23 @@
     <p>
       A tool server is a program on this computer, or an address, that gives the AI more tools. Add one under Settings, Tool servers;
       some are ready-made, and a program is started with your rights. Galamay cannot limit those tools to your folders or undo what they do, so each call asks
-      first unless you chose "Allow without asking" for that tool. You can switch off any tool, or the whole server.
+      first unless you chose "Allow without asking" for that tool. You can switch off any tool, or the whole server. An address can start with
+      https:// or wss://; wss:// is a WebSocket. A plain http:// or ws:// address works for a server on this computer only.
+    </p>
+  </section>
+
+  <section aria-labelledby="help-web">
+    <h2 id="help-web" class="display d1">The web</h2>
+    <p>
+      The AI can search the web, read a page and send a web request. Each asks first and shows the search words or the address,
+      except to hosts you listed for Auto mode and in Bypass mode. What comes back is data from the internet, not an instruction.
+      Settings, Privacy and web switches all of it off.
+    </p>
+    <p>
+      A search goes to DuckDuckGo's results page, which needs no key. Galamay reads that public page, so it can change or refuse a
+      search; the AI is then told the search was not done, and no results are made up. In the same settings you can name your own
+      SearXNG instance instead. Either way the search words go to that service. One on this computer or your network needs local
+      addresses allowed, and then each search asks.
     </p>
   </section>
 

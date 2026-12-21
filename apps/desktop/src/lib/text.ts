@@ -127,6 +127,33 @@ export function isFullPath(p: string): boolean {
   return pathStyle === 'windows' ? /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/u.test(p) : p.startsWith('/');
 }
 
+/**
+ * How an address typed for a tool server is reached, or what is wrong with it. As the engine checks it: `https`
+ * or `wss`, and `http` or `ws` only to this computer. `wss` and `ws` mean a WebSocket.
+ */
+export function serverAddress(raw: string): { kind: 'http' | 'websocket' } | { error: string } {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return { error: 'The address is not a valid URL. Type it in full, such as https://example.com/mcp or wss://example.com/mcp.' };
+  }
+  const host = url.hostname.replace(/^\[|\]$/gu, '').toLowerCase();
+  const local = host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/u.test(host);
+  switch (url.protocol) {
+    case 'https:':
+      return { kind: 'http' };
+    case 'wss:':
+      return { kind: 'websocket' };
+    case 'http:':
+      return local ? { kind: 'http' } : { error: 'A server on another computer must use https, so what is sent to it cannot be read on the way.' };
+    case 'ws:':
+      return local ? { kind: 'websocket' } : { error: 'A server on another computer must use wss, so what is sent to it cannot be read on the way.' };
+    default:
+      return { error: 'The address must start with https:// or wss://.' };
+  }
+}
+
 /** A program typed by name alone, such as `node`: no folder and no drive in it. */
 export function isBareProgramName(p: string): boolean {
   const name = p.trim();
@@ -613,6 +640,7 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'proc.stop': { words: 'Stop a process', glyph: 'stop' },
   'proc.list': { words: 'List processes', glyph: 'list' },
   'web.fetch': { words: 'Read a web page', glyph: 'read' },
+  'web.search': { words: 'Search the web', glyph: 'read' },
   'http.request': { words: 'Send a web request', glyph: 'running' },
   'fs.find': { words: 'Find files by name', glyph: 'list' },
   'fs.search': { words: 'Search inside files', glyph: 'read' },
@@ -976,7 +1004,7 @@ export const SKILL_WORDS = {
 /** What Settings says about the web tools. */
 export const WEB_WORDS = {
   legend: 'Web access',
-  label: 'Let the AI read web pages and send web requests',
+  label: 'Let the AI search the web, read web pages and send web requests',
   help: 'Every call asks first, with the full address shown. Galamay refuses addresses on this computer and your network unless you allow them below, and never reaches the cloud metadata address.',
   localLabel: 'Allow addresses on this computer and network',
   localHelp: 'Such a call asks every time, in every mode except Bypass, and an allowed host below never covers it.',
@@ -986,6 +1014,16 @@ export const WEB_WORDS = {
   readLabel: 'Hosts that may be read without asking in Auto mode',
   writeLabel: 'Hosts that may also be changed without asking in Auto mode',
   hostHelp: 'Host names such as docs.rs, one per line. *.docs.rs means every host below docs.rs.',
+  searchLegend: 'Where the AI searches',
+  duckLabel: "DuckDuckGo's results page",
+  duckHelp:
+    'No key and no account. The search words go to DuckDuckGo. Galamay reads its public page, which can change or refuse; the AI is then told that the search was not done.',
+  searxLabel: 'Your own SearXNG instance',
+  searxHelp:
+    'The search words go to the instance you name, which passes them on to the search services it uses. It has to allow the JSON format. For one on this computer or network, allow local addresses above; each search then asks.',
+  searxUrlLabel: 'Address of the instance',
+  searxUnsaved: 'Not saved yet. Searches still go to DuckDuckGo until you save an address.',
+  searxSave: 'Save address',
 } as const;
 
 /** What Settings says about the optional tool groups. */
@@ -1011,7 +1049,7 @@ export const EXTRA_TOOL_WORDS = {
     {
       key: 'screen',
       label: 'Screenshots',
-      help: 'Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. Screenshots work on Windows only for now; on other systems the AI is told they are not available.',
+      help: "Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. On Windows you can pick a window. On macOS and Linux only the whole screen is captured, by the system's own screenshot program. macOS needs Galamay allowed in System Settings, under Privacy and Security, Screen Recording; without that the picture can show the desktop without your windows. Linux needs one of grim, gnome-screenshot, spectacle, scrot, maim or ImageMagick.",
     },
   ],
 } as const;

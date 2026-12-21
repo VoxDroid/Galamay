@@ -296,7 +296,8 @@ the engine's reason, Off), its tool count, **Try again** when it failed,
 Turn off or on, Edit, and Remove, which asks first. A server is a program
 on this computer (full path, arguments one per line, an optional starting
 folder, environment entries `NAME=value`) or an address (URL and an
-optional token, sent as `Authorization: Bearer`), with a time limit per
+optional token, sent as `Authorization: Bearer`; `https://`, or `wss://` for a
+WebSocket, and `http://` or `ws://` for this computer only, checked before saving), with a time limit per
 call (1 to 3,600 seconds, 120 by default). The window says that a token and
 environment entries are stored unprotected in `mcp-servers.json` in the
 data folder. Adding a program, or changing how one is started, asks first:
