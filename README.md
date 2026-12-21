@@ -115,6 +115,7 @@ or as your system is set; roomy or compact.
 | **Files** | List, search, read, write, edit, move, copy, delete, zip and unzip, compare two files, put back an earlier version, work in notebooks |
 | **Commands** | Run programs in folders where you allow it, show what they print, keep them running, stop them. Each one shows its exact line and its risk first. A command cannot be undone. |
 | **Git** | Status, differences, log, and commits that always ask |
+| **Hooks** | A program of yours that runs before or after a tool: before, it can stop the call; after, it can add a note. It can never allow anything. |
 | **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
 | **The web** | Web pages and web requests, files attached to the chat |
 | **Memory** | Project instruction files, skills, and notes for each folder |

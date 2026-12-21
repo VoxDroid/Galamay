@@ -6,6 +6,14 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Hooks, under Settings, Skills in the app: a program of yours that runs before
+  or after a tool. Before a tool it can stop the call, after it it can add a
+  note to the result; it can never allow anything. It gets the call as JSON on
+  its standard input, runs without a shell, in every approval mode, and History
+  shows each run.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
