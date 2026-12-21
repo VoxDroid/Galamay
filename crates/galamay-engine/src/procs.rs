@@ -951,6 +951,24 @@ pub(crate) fn elevated() -> bool {
     }
 }
 
+/// The environment a program Galamay starts for the user gets: Galamay's
+/// own variables left out, no colours, nothing that asks a question in a
+/// console nobody sees. Commands and hooks start with the same one.
+pub(crate) fn child_env(c: &mut std::process::Command) {
+    crate::clean_env(c);
+    for (k, _) in std::env::vars_os() {
+        let key = k.to_string_lossy().to_ascii_uppercase();
+        if key.starts_with("GALAMAY_") || key.starts_with("TAURI_") || key.starts_with("WEBVIEW2_")
+        {
+            c.env_remove(&k);
+        }
+    }
+    c.env("NO_COLOR", "1");
+    c.env("GIT_TERMINAL_PROMPT", "0");
+    c.env("GCM_INTERACTIVE", "never");
+    c.env("PYTHONUNBUFFERED", "1");
+}
+
 /// Puts the program and everything it starts where one call ends them all:
 /// a job object on Windows, a process group elsewhere. A program can leave
 /// its group (`setsid` does), so there each also gets a mark in its
@@ -1049,6 +1067,11 @@ impl Together {
             #[cfg(unix)]
             mark,
         }
+    }
+
+    /// The first process, to wait for it.
+    pub(crate) fn child(&mut self) -> &mut dyn process_wrap::tokio::TokioChildWrapper {
+        &mut *self.child
     }
 
     /// Ends the program and everything it started.
@@ -1628,20 +1651,7 @@ impl Procs {
             } else {
                 Stdio::null()
             });
-            crate::clean_env(c.as_std_mut());
-            for (k, _) in std::env::vars_os() {
-                let key = k.to_string_lossy().to_ascii_uppercase();
-                if key.starts_with("GALAMAY_")
-                    || key.starts_with("TAURI_")
-                    || key.starts_with("WEBVIEW2_")
-                {
-                    c.env_remove(&k);
-                }
-            }
-            c.env("NO_COLOR", "1");
-            c.env("GIT_TERMINAL_PROMPT", "0");
-            c.env("GCM_INTERACTIVE", "never");
-            c.env("PYTHONUNBUFFERED", "1");
+            child_env(c.as_std_mut());
             if let Some(s) = shell {
                 gave = s.prepare(c.as_std_mut());
             }

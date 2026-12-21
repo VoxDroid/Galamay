@@ -1,0 +1,561 @@
+//! The list's rules, matching, what a hook is given and how one is run.
+
+#![allow(clippy::unwrap_used)]
+
+use std::fs;
+
+use galamay_node::{Access, Planned};
+use galamay_protocol::CallId;
+use serde_json::json;
+
+use super::*;
+
+const SECRET: &str = "AKIAIOSFODNN7EXAMPLE";
+
+fn hook(name: &str, program: &str) -> SavedHook {
+    SavedHook {
+        name: name.into(),
+        when: HookWhen::Before,
+        tools: vec!["fs.write".into()],
+        folder: None,
+        program: program.into(),
+        args: Vec::new(),
+        timeout_secs: DEFAULT_TIMEOUT_SECS,
+        enabled: true,
+    }
+}
+
+fn shell() -> String {
+    if cfg!(windows) {
+        format!(
+            "{}\\System32\\cmd.exe",
+            std::env::var("SystemRoot").unwrap()
+        )
+    } else {
+        "/bin/sh".into()
+    }
+}
+
+/// A hook that runs a script written to `dir`, in this system's shell.
+fn script(dir: &Path, name: &str, windows: &str, unix: &str) -> SavedHook {
+    let file = dir.join(format!(
+        "{name}.{}",
+        if cfg!(windows) { "cmd" } else { "sh" }
+    ));
+    let body = if cfg!(windows) {
+        format!("@echo off\r\n{}\r\n", windows.replace('\n', "\r\n"))
+    } else {
+        format!("{unix}\n")
+    };
+    fs::write(&file, body).unwrap();
+    let mut h = hook(name, &shell());
+    if cfg!(windows) {
+        h.args = vec!["/d".into(), "/c".into()];
+    }
+    h.args.push(file.to_string_lossy().into_owned());
+    h
+}
+
+async fn run(h: &SavedHook, input: &[u8]) -> Ran {
+    run_one(h, input.to_vec(), &[], &Stops::default()).await
+}
+
+fn scope(path: &Path, access: Access) -> Scope {
+    Scope {
+        path: path.to_string_lossy().replace('\\', "/"),
+        access,
+        added_at: 0,
+        commands: false,
+    }
+}
+
+#[test]
+fn a_pattern_is_a_name_or_a_start_with_a_star() {
+    assert!(pattern_matches("fs.write", "fs.write"));
+    assert!(!pattern_matches("fs.write", "fs.writes"));
+    assert!(pattern_matches("fs.*", "fs.delete"));
+    assert!(!pattern_matches("fs.*", "proc.run"));
+    assert!(pattern_matches("*", "mcp.blender.render"));
+}
+
+#[test]
+fn a_restart_and_a_line_in_a_terminal_are_runs_too() {
+    let h = SavedHook {
+        tools: vec!["proc.run".into()],
+        ..hook("a", "/x")
+    };
+    for tool in ["proc.run", "proc.restart", "proc.shell"] {
+        assert!(h.is_for(&names_of(tool)), "{tool}");
+    }
+    assert!(!h.is_for(&names_of("proc.write")));
+}
+
+#[test]
+fn a_folder_limits_a_hook_to_calls_that_touch_it() {
+    let h = SavedHook {
+        folder: Some("/work/a".into()),
+        ..hook("a", "/x")
+    };
+    let call = |args: serde_json::Value| Call {
+        id: CallId::new("c").unwrap(),
+        tool: "fs.write".into(),
+        args: args.as_object().unwrap().clone(),
+    };
+    let scopes = [
+        scope(Path::new("/work"), Access::ReadWrite),
+        scope(Path::new("/work/a"), Access::ReadWrite),
+        scope(Path::new("/other"), Access::ReadWrite),
+    ];
+    let folders = |args, plan: Option<&Planned>| folders_of(&scopes, plan, &call(args));
+    let inside = folders(json!({"path": "/work/a/x.txt"}), None);
+    assert_eq!(inside, ["/work/a", "/work"]);
+    assert!(h.matches(&["fs.write"], &inside));
+    // A move into the folder from elsewhere touches it too.
+    let across = folders(json!({"from": "/other/x", "to": "/work/a/x"}), None);
+    assert!(h.matches(&["fs.write"], &across));
+    let many = folders(json!({"paths": ["/other/x", "/work/a/y"]}), None);
+    assert!(h.matches(&["fs.write"], &many));
+    for out in ["/work/ab/x", "/other/x"] {
+        assert!(!h.matches(&["fs.write"], &folders(json!({"path": out}), None)));
+    }
+}
+
+#[test]
+fn the_rules_of_the_list() {
+    let ok = hook("a", &shell());
+    assert_eq!(check(std::slice::from_ref(&ok)), Ok(()));
+    let bad = |h: SavedHook| check(&[h]).unwrap_err();
+    assert!(
+        bad(SavedHook {
+            program: "cargo".into(),
+            ..ok.clone()
+        })
+        .contains("full path")
+    );
+    for name in ["", "Has Space", "UPPER", &"x".repeat(33)] {
+        assert!(
+            bad(SavedHook {
+                name: name.into(),
+                ..ok.clone()
+            })
+            .contains("name"),
+            "{name}"
+        );
+    }
+    for t in [0, MAX_TIMEOUT_SECS + 1] {
+        assert!(
+            bad(SavedHook {
+                timeout_secs: t,
+                ..ok.clone()
+            })
+            .contains("time limit")
+        );
+    }
+    assert!(
+        bad(SavedHook {
+            tools: Vec::new(),
+            ..ok.clone()
+        })
+        .contains("tools")
+    );
+    assert!(
+        bad(SavedHook {
+            tools: vec!["fs.*.x".into()],
+            ..ok.clone()
+        })
+        .contains("not a tool name")
+    );
+    assert!(
+        bad(SavedHook {
+            args: vec!["two\nlines".into()],
+            ..ok.clone()
+        })
+        .contains("argument")
+    );
+    assert!(
+        check(&[ok.clone(), ok.clone()])
+            .unwrap_err()
+            .contains("two hooks")
+    );
+    let many: Vec<_> = (0..=MAX_HOOKS)
+        .map(|i| hook(&format!("h{i}"), &shell()))
+        .collect();
+    assert!(check(&many).unwrap_err().contains("at most"));
+}
+
+#[test]
+fn a_hook_is_saved_only_when_it_can_run_out_of_the_ais_reach() {
+    let tools = tempfile::tempdir().unwrap();
+    let granted_dir = tempfile::tempdir().unwrap();
+    let read_only = tempfile::tempdir().unwrap();
+    let file = |d: &Path, n: &str| {
+        let p = d.join(n);
+        fs::write(&p, "x").unwrap();
+        p.to_string_lossy().into_owned()
+    };
+    let outside = file(tools.path(), "hook");
+    let inside = file(granted_dir.path(), "hook");
+    let readable = file(read_only.path(), "hook");
+    let scopes = [
+        scope(
+            &fs::canonicalize(granted_dir.path()).unwrap(),
+            Access::ReadWrite,
+        ),
+        scope(&fs::canonicalize(read_only.path()).unwrap(), Access::Read),
+    ];
+    let save = |h: SavedHook| save_problem(&[], &[h], &scopes);
+    assert_eq!(save(hook("a", &outside)), None);
+    assert_eq!(save(hook("a", &readable)), None);
+    let why = save(hook("a", &inside)).unwrap();
+    assert!(why.contains("may write to"), "{why}");
+    let missing = tools.path().join("none").to_string_lossy().into_owned();
+    assert!(
+        save(hook("a", &missing))
+            .unwrap()
+            .contains("does not exist")
+    );
+    let folder = tools.path().to_string_lossy().into_owned();
+    assert!(save(hook("a", &folder)).unwrap().contains("not a file"));
+    // A script the AI could rewrite, also behind an option's `=`.
+    for arg in [inside.clone(), format!("--require={inside}")] {
+        let h = SavedHook {
+            args: vec![arg],
+            ..hook("a", &outside)
+        };
+        assert!(save(h).unwrap().contains("in its arguments"));
+    }
+    let elsewhere = SavedHook {
+        folder: Some(folder),
+        ..hook("a", &outside)
+    };
+    assert!(
+        save(elsewhere)
+            .unwrap()
+            .contains("not one you gave access to")
+    );
+    let tool = |t: &str| {
+        save(SavedHook {
+            tools: vec![t.into()],
+            ..hook("a", &outside)
+        })
+    };
+    for good in [
+        "*",
+        "fs.*",
+        "fs.write",
+        "proc.run",
+        "mcp.*",
+        "mcp.blender.render",
+        "screen.capture",
+        "web.fetch",
+        "http.request",
+    ] {
+        assert_eq!(tool(good), None, "{good}");
+    }
+    assert!(tool("fs.wirte").unwrap().contains("no tool called"));
+    assert!(tool("file.*").unwrap().contains("starts with"));
+    assert!(tool("my.deploy").unwrap().contains("proc.run"));
+    for own in ["galamay.help", "todo.write", "plan.*", "fs.watch"] {
+        assert!(tool(own).is_some(), "{own}");
+    }
+}
+
+#[test]
+fn a_hook_that_broke_does_not_stand_in_the_way_of_other_changes() {
+    let tools = tempfile::tempdir().unwrap();
+    let program = tools.path().join("hook");
+    fs::write(&program, "x").unwrap();
+    let gone = hook("gone", &tools.path().join("none").to_string_lossy());
+    let other = hook("other", &program.to_string_lossy());
+    let old = [gone.clone()];
+    // Left as it is, and switched off: saved.
+    assert_eq!(save_problem(&old, &[gone.clone(), other], &[]), None);
+    let off = SavedHook {
+        enabled: false,
+        ..gone.clone()
+    };
+    assert_eq!(save_problem(&old, std::slice::from_ref(&off), &[]), None);
+    // Switched on again: looked at.
+    assert!(save_problem(&[off], &old, &[]).is_some());
+}
+
+#[test]
+fn what_lets_more_run_is_told_from_what_does_not() {
+    let a = hook("a", "/x");
+    let off = SavedHook {
+        enabled: false,
+        ..a.clone()
+    };
+    let after = SavedHook {
+        when: HookWhen::After,
+        ..hook("b", "/x")
+    };
+    let loosens = |old: &[SavedHook], new: &[SavedHook]| changes(old, new).1;
+    assert!(loosens(&[], std::slice::from_ref(&a)));
+    assert!(!loosens(&[], std::slice::from_ref(&off)));
+    // Taking a guard away lets more run.
+    assert!(loosens(
+        std::slice::from_ref(&a),
+        std::slice::from_ref(&off)
+    ));
+    assert!(loosens(std::slice::from_ref(&a), &[]));
+    assert!(!loosens(std::slice::from_ref(&after), &[]));
+    let (lines, _) = changes(&[a.clone(), after.clone()], &[after, a]);
+    assert_eq!(lines, ["The order of the hooks was changed."]);
+}
+
+#[test]
+fn the_list_is_kept_and_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, warning) = Hooks::open(&HOOKS, dir.path());
+    assert!(warning.is_none() && store.list().is_empty());
+    let list = vec![
+        hook("b", &shell()),
+        SavedHook {
+            folder: Some("/work".into()),
+            when: HookWhen::After,
+            args: vec!["a b".into(), "{path}".into()],
+            enabled: false,
+            ..hook("a", &shell())
+        },
+    ];
+    store.set(list.clone()).unwrap();
+    assert_eq!(Hooks::open(&HOOKS, dir.path()).0.list(), list);
+    // Left out, a hook is off; a word nobody knows makes the file damaged.
+    fs::write(
+        dir.path().join(HOOKS_FILE),
+        json!([{"name": "a", "when": "before", "tools": ["*"], "program": shell()}]).to_string(),
+    )
+    .unwrap();
+    let read = Hooks::open(&HOOKS, dir.path()).0.list();
+    assert!(!read[0].enabled);
+    assert_eq!(read[0].timeout_secs, DEFAULT_TIMEOUT_SECS);
+    fs::write(
+        dir.path().join(HOOKS_FILE),
+        json!([{"name": "a", "when": "before", "tools": ["*"], "program": shell(), "shell": true}])
+            .to_string(),
+    )
+    .unwrap();
+    let (store, warning) = Hooks::open(&HOOKS, dir.path());
+    assert!(warning.is_some() && store.list().is_empty());
+}
+
+#[test]
+fn what_a_hook_is_given_is_masked_and_cut() {
+    let call = CallFacts {
+        tool: "fs.write".into(),
+        args: json!({"path": "/w/a", "content": format!("key {SECRET}"), "big": "x".repeat(STRING_MAX + 1)})
+            .as_object()
+            .unwrap()
+            .clone(),
+        folders: vec!["/w".into()],
+    };
+    let h = hook("a", "/x");
+    let text = String::from_utf8(document(&h, &call, "Gemini", None)).unwrap();
+    assert!(!text.contains(SECRET));
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["event"], "before");
+    assert_eq!(v["tool"], "fs.write");
+    assert_eq!(v["site"], "Gemini");
+    assert_eq!(v["folder"], "/w");
+    assert_eq!(v["args"]["path"], "/w/a");
+    assert_eq!(v["args_cut"], true);
+    assert_eq!(v["args"]["big"].as_str().unwrap().len(), STRING_MAX);
+    assert!(v.get("succeeded").is_none());
+
+    let out = Outcome {
+        call_id: "c".into(),
+        tool: "fs.write".into(),
+        status: Status::Error,
+        body: format!("{SECRET} {}", "y".repeat(RESULT_TO_HOOK)),
+        step: None,
+        skipped_after: None,
+    };
+    let text = String::from_utf8(document(&h, &call, "Gemini", Some(&out))).unwrap();
+    assert!(!text.contains(SECRET));
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["succeeded"], false);
+    assert_eq!(v["result_cut"], true);
+}
+
+#[test]
+fn what_the_ai_is_told_is_masked_and_short() {
+    let h = hook("guard", "/x");
+    let ran = Ran {
+        ended: Ended::Exit(1),
+        stdout: "not this".into(),
+        stderr: format!("token {SECRET}\x1b[31m\n2\n3\n4\n5\n6\n"),
+        took: Duration::ZERO,
+    };
+    let text = refusal_text(&h, &ran);
+    assert!(text.starts_with("The user's own hook guard refused this call (exit code 1)."));
+    assert!(!text.contains(SECRET) && !text.contains('\x1b') && !text.contains("not this"));
+    assert!(text.contains("\n5\n") && !text.contains("\n6"), "{text}");
+    let long = Ran {
+        stderr: "z".repeat(10_000),
+        ..ran.clone()
+    };
+    assert!(refusal_text(&h, &long).chars().count() < REFUSAL_CHARS + 400);
+
+    let after = |ended, out: &str| {
+        after_note(
+            &h,
+            &Ran {
+                ended,
+                stdout: out.into(),
+                stderr: String::new(),
+                took: Duration::ZERO,
+            },
+        )
+    };
+    assert_eq!(after(Ended::Exit(0), ""), None);
+    assert_eq!(
+        after(Ended::Exit(0), "formatted\n"),
+        Some(("From your hook guard:\nformatted".into(), true))
+    );
+    assert_eq!(
+        after(Ended::TimedOut, ""),
+        Some((
+            "From your hook guard: it did not finish within 10 s and was stopped.".into(),
+            false
+        ))
+    );
+    let (note, _) = after(Ended::Exit(0), &"w".repeat(100_000)).unwrap();
+    assert!(note.chars().count() < NOTE_CHARS + 100);
+}
+
+#[tokio::test]
+async fn a_hook_gets_its_input_and_says_how_it_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = script(
+        dir.path(),
+        "a",
+        "findstr \"^\" > \"%~dp0got.json\"\necho out\necho bad 1>&2\nexit /b 3",
+        &format!(
+            "cat > '{}'\necho out\necho bad >&2\nexit 3",
+            dir.path().join("got.json").display()
+        ),
+    );
+    let ran = run(&h, b"{\"tool\":\"fs.write\"}\n").await;
+    assert_eq!(ran.ended, Ended::Exit(3), "{ran:?}");
+    assert_eq!(ran.stdout.trim(), "out");
+    assert_eq!(ran.stderr.trim(), "bad");
+    let got = fs::read_to_string(dir.path().join("got.json")).unwrap();
+    assert_eq!(got.trim(), "{\"tool\":\"fs.write\"}");
+}
+
+#[tokio::test]
+async fn arguments_are_given_as_written_and_nothing_is_put_into_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = script(dir.path(), "a", "echo %1 %2", "printf '%s\\n' \"$@\"");
+    h.args.push("{path}".into());
+    h.args.push("$HOME".into());
+    let ran = run(&h, b"{\"args\":{\"path\":\"/etc/passwd\"}}").await;
+    assert!(ran.ok(), "{ran:?}");
+    assert!(ran.stdout.contains("{path}"), "{ran:?}");
+    assert!(ran.stdout.contains("$HOME"), "{ran:?}");
+    assert!(!ran.stdout.contains("passwd"), "{ran:?}");
+}
+
+#[tokio::test]
+async fn a_hook_that_does_not_read_its_input_is_not_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = script(dir.path(), "a", "exit /b 0", "exit 0");
+    let ran = run(&h, &vec![b'x'; 4 * 1024 * 1024]).await;
+    assert_eq!(ran.ended, Ended::Exit(0), "{ran:?}");
+}
+
+/// A script that leaves `marker` behind after a few seconds, unless it is
+/// ended first.
+fn slow(dir: &Path, name: &str) -> (SavedHook, PathBuf) {
+    let marker = dir.join(format!("{name}.done"));
+    let h = script(
+        dir,
+        name,
+        &format!(
+            "ping -n 5 127.0.0.1 >nul\necho x > \"{}\"",
+            marker.display()
+        ),
+        &format!("sleep 4\necho x > '{}'", marker.display()),
+    );
+    (h, marker)
+}
+
+#[tokio::test]
+async fn a_hook_is_ended_at_its_time_limit_with_what_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, marker) = slow(dir.path(), "a");
+    h.timeout_secs = 1;
+    let ran = run(&h, b"{}").await;
+    assert_eq!(ran.ended, Ended::TimedOut, "{ran:?}");
+    // One that ends in time leaves nothing running behind.
+    let (_, child_marker) = slow(dir.path(), "child");
+    let parent = script(
+        dir.path(),
+        "parent",
+        "start \"\" /b cmd /d /c \"%~dp0child.cmd\"\nexit /b 0",
+        &format!(
+            "sh '{}' >/dev/null 2>&1 &\nexit 0",
+            dir.path().join("child.sh").display()
+        ),
+    );
+    let ran = run(&parent, b"{}").await;
+    assert_eq!(ran.ended, Ended::Exit(0), "{ran:?}");
+    assert!(ran.took < Duration::from_secs(4), "{ran:?}");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!marker.exists(), "the hook went on after its time");
+    assert!(!child_marker.exists(), "what the hook started went on");
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_running_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, marker) = slow(dir.path(), "a");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stops = Stops(vec![stop.clone()]);
+    let press = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        stop.store(true, Ordering::SeqCst);
+    });
+    let ran = run_one(&h, b"{}".to_vec(), &[], &stops).await;
+    press.await.unwrap();
+    assert_eq!(ran.ended, Ended::Stopped, "{ran:?}");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn a_hook_that_floods_its_output_fills_no_more_than_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = script(
+        dir.path(),
+        "a",
+        ":again\necho xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\necho yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy 1>&2\ngoto again",
+        "yes yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy >&2 &\nyes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    );
+    h.timeout_secs = 2;
+    let ran = run(&h, b"{}").await;
+    assert_eq!(ran.ended, Ended::TimedOut, "{:?}", ran.ended);
+    for text in [&ran.stdout, &ran.stderr] {
+        assert!(
+            !text.is_empty() && text.len() <= KEEP_BYTES,
+            "{}",
+            text.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_hook_whose_program_is_gone_or_reachable_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = hook("a", &dir.path().join("none").to_string_lossy());
+    assert!(matches!(run(&gone, b"{}").await.ended, Ended::NotRun(_)));
+    // The folder was granted for writing after the hook was saved.
+    let h = script(dir.path(), "b", "exit /b 0", "exit 0");
+    let grants = granted(&[scope(
+        &fs::canonicalize(dir.path()).unwrap(),
+        Access::ReadWrite,
+    )]);
+    let ran = run_one(&h, Vec::new(), &grants, &Stops::default()).await;
+    assert!(matches!(ran.ended, Ended::NotRun(_)), "{ran:?}");
+}

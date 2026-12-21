@@ -726,6 +726,8 @@ pub(crate) struct Core {
     prompts: crate::prompts::Prompts,
     /// The user's own commands.
     my_commands: crate::mycommands::MyCommands,
+    /// The user's hooks.
+    hooks: Arc<crate::hooks::HookRunner>,
     safety: crate::safety::SafetySettings,
     todos: crate::todo::Todos,
     /// The access level and plan switch of each chat.
@@ -825,6 +827,7 @@ impl Core {
             attach_settings,
             prompts: crate::prompts::Prompts::none(&crate::prompts::PROMPTS),
             my_commands: crate::mycommands::MyCommands::none(&crate::mycommands::COMMANDS),
+            hooks: Arc::new(crate::hooks::HookRunner::none()),
             safety,
             todos,
             chats: ChatControls::in_memory(),
@@ -847,7 +850,12 @@ impl Core {
         self
     }
 
-    /// Gives the core the user's allow-list.
+    /// The user's hooks.
+    pub(crate) fn with_hooks(mut self, hooks: Arc<crate::hooks::HookRunner>) -> Self {
+        self.hooks = hooks;
+        self
+    }
+
     /// The user's own commands.
     pub(crate) fn with_my_commands(mut self, list: crate::mycommands::MyCommands) -> Self {
         self.my_commands = list;
@@ -2875,7 +2883,20 @@ impl Core {
                 })
             })
             .collect();
+        let site = self
+            .tabs
+            .get(&task.tab)
+            .and_then(|t| t.site_name.clone().or_else(|| t.site.clone()))
+            .unwrap_or_else(|| "The chat site".to_owned());
+        // What the user's hooks are told of the batch, as the AI sent it.
+        let told: Vec<(Call, Option<Planned>, Arc<AtomicBool>)> = batch
+            .calls
+            .iter()
+            .map(|c| (c.call.clone(), c.plan.clone(), c.call_stop.clone()))
+            .collect();
+        let hook_stop = stop.clone();
         let ctx = ProcCtx {
+            hooks: self.hooks.clone(),
             workstyle: self.shared.workstyle.clone(),
             mask_secrets: self.safety.mask_secrets,
             todos: self.todos.clone(),
@@ -2888,11 +2909,7 @@ impl Core {
             extras: self.extras.clone(),
             ai_attachments: self.attach_settings.ai_attachments,
             can_attach: self.tabs.get(&task.tab).is_none_or(|t| t.can_attach),
-            site_name: self
-                .tabs
-                .get(&task.tab)
-                .and_then(|t| t.site_name.clone().or_else(|| t.site.clone()))
-                .unwrap_or_else(|| "The chat site".to_owned()),
+            site_name: site,
             chat: self
                 .tabs
                 .get(&task.tab)
@@ -2911,6 +2928,8 @@ impl Core {
         let tx = self.job_tx.clone();
         let task_name = task_id.to_owned();
         self.jobs.spawn_blocking(move || {
+            ctx.hooks
+                .begin(&task_name, hook_batch(&node, &ctx, told, hook_stop));
             // Section 5, "Result size per site": every result of this batch
             // is made to fit the size of the chat's site.
             galamay_node::with_result_limit(body_chars, || {
@@ -2918,6 +2937,7 @@ impl Core {
                     &node, &gate, &ctx, &task_name, no, &items, &groups, &approvals, &stop, &tx,
                 );
             });
+            ctx.hooks.end(&task_name);
             let _ = tx.send(JobMsg::BatchDone {
                 task: task_name,
                 batch: no,
@@ -3330,11 +3350,19 @@ impl Core {
             &chat,
             &self.label_of(tab),
             self.safety.mask_secrets,
-            &if self.commands_on {
-                crate::mycommands::block(&self.my_commands.list())
-            } else {
-                String::new()
-            },
+            &format!(
+                "{}{}",
+                if self.commands_on {
+                    crate::mycommands::block(&self.my_commands.list())
+                } else {
+                    String::new()
+                },
+                if self.hooks.may_refuse() {
+                    crate::hooks::INSTRUCTION_LINE
+                } else {
+                    ""
+                },
+            ),
         )
     }
 
@@ -5118,6 +5146,43 @@ fn request_of(call: &Call) -> Request {
     )
 }
 
+/// What the user's hooks are told of a batch that is about to run.
+fn hook_batch(
+    node: &Node,
+    ctx: &ProcCtx,
+    told: Vec<(Call, Option<Planned>, Arc<AtomicBool>)>,
+    stop: Arc<AtomicBool>,
+) -> crate::hooks::Batch {
+    let scopes = node.scopes().unwrap_or_default();
+    let mut calls = HashMap::new();
+    let mut call_stops = HashMap::new();
+    for (call, plan, call_stop) in told {
+        let id = call.id.as_str().to_owned();
+        call_stops.insert(id.clone(), call_stop);
+        let folders = crate::hooks::folders_of(&scopes, plan.as_ref(), &call);
+        calls.insert(
+            id,
+            crate::hooks::CallFacts {
+                tool: call.tool,
+                args: call.args,
+                folders,
+            },
+        );
+    }
+    let (chats, chat) = (ctx.chats.clone(), ctx.chat.clone());
+    crate::hooks::Batch {
+        site: ctx.site_name.clone(),
+        scopes,
+        calls,
+        stop,
+        call_stops,
+        still_allowed: Box::new(move |tool, args| {
+            let ceiling = chats.ceiling_of(&chat);
+            (!ceiling.allows(tool, args)).then(|| ceiling.refusal(tool))
+        }),
+    }
+}
+
 /// Cuts to `max` characters without adding anything (the goal is the
 /// user's own text).
 fn clip_plain(s: &str, max: usize) -> String {
@@ -5408,8 +5473,14 @@ fn run_batch(
                 continue;
             };
             let outcome = match ran.next_if(|(i, _)| *i == index) {
-                Some((_, o)) if from_node => attach_node_files(node, ctx, task, index, o),
-                Some((_, o)) => o,
+                // The call ran: the user's hooks for after it look at what
+                // came of it. Their words are added; the status is not
+                // touched.
+                Some((_, o)) if from_node => {
+                    ctx.hooks
+                        .after(node, task, attach_node_files(node, ctx, task, index, o))
+                }
+                Some((_, o)) => ctx.hooks.after(node, task, o),
                 None => match &failed {
                     Some(id) => skipped_outcome(req, id),
                     None => error_outcome(req, "Nothing was run.".into()),
@@ -5489,6 +5560,8 @@ fn attach_node_files(
 /// What a batch needs to run the process tools: the table, and where the
 /// calls come from.
 pub(crate) struct ProcCtx {
+    /// The user's hooks.
+    pub(crate) hooks: Arc<crate::hooks::HookRunner>,
     /// The user's instruction files and skills.
     pub(crate) workstyle: crate::workstyle::WorkStyle,
     /// Whether values that look like secrets are masked in what is read.

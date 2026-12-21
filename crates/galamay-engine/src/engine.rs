@@ -72,6 +72,8 @@ pub struct Engine {
     attach_settings: std::sync::Mutex<AttachmentSettings>,
     prompts: crate::prompts::Prompts,
     my_commands: crate::mycommands::MyCommands,
+    /// The user's hooks.
+    hooks: crate::hooks::Hooks,
     /// The user's roles.
     roles: crate::roles::Roles,
     safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
@@ -202,6 +204,9 @@ impl Engine {
         let (roles, roles_warning) = crate::roles::Roles::open(&crate::roles::ROLES, &dir);
         let (my_commands, commands_warning) =
             crate::mycommands::MyCommands::open(&crate::mycommands::COMMANDS, &dir);
+        let (hooks, hooks_warning) = crate::hooks::Hooks::open(&crate::hooks::HOOKS, &dir);
+        let hook_runner = Arc::new(crate::hooks::HookRunner::new(hooks.clone()));
+        node.set_call_hooks(hook_runner.clone());
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
         let (rules, rules_warning) = CommandRules::open(&dir);
@@ -281,6 +286,7 @@ impl Engine {
             .with_rules(rules.clone())
             .with_prompts(prompts.clone())
             .with_my_commands(my_commands.clone())
+            .with_hooks(hook_runner)
             .with_extras(crate::extras::ExtraState::new(cfg.extras.clone()))
             .run(),
         );
@@ -370,6 +376,7 @@ impl Engine {
             .chain(rules_warning)
             .chain(prompts_warning)
             .chain(commands_warning)
+            .chain(hooks_warning)
             .chain(roles_warning)
             .chain(mcp_warning)
             .chain(control_warning)
@@ -397,6 +404,7 @@ impl Engine {
             attach_settings: std::sync::Mutex::new(attach_settings),
             prompts,
             my_commands,
+            hooks,
             roles,
             safety_settings,
             rules,
@@ -909,6 +917,41 @@ impl Engine {
             .send(CoreMsg::Api(Api::MyCommandsChanged))
             .await
             .map_err(|_| EngineError::Stopped)
+    }
+
+    /// The user's hooks, in their order: the order they run in.
+    pub fn hooks(&self) -> Vec<crate::SavedHook> {
+        self.hooks.list()
+    }
+
+    /// Replaces the user's hooks. This is the only way to make, change,
+    /// switch on, order or remove one: no message from the extension, no
+    /// tool, no control tool and no tool server can. A hook that is new,
+    /// changed or switched on must name real tools and a program that
+    /// exists, given by its full path, that the AI cannot write to; its
+    /// folder must be a granted one. Each change is written to the settings
+    /// record first, and a change that lets more run is refused if that
+    /// fails.
+    pub async fn set_hooks(&self, list: Vec<crate::SavedHook>) -> Result<(), EngineError> {
+        let n = self.node.clone();
+        let scopes = blocking(move || n.scopes()).await??;
+        let refuse = |why: String| EngineError::Refused(format!("Nothing was saved: {why}."));
+        let old = self.hooks.list();
+        if let Some(why) = crate::hooks::save_problem(&old, &list, &scopes) {
+            return Err(refuse(why));
+        }
+        let (lines, loosens) = crate::hooks::changes(&old, &list);
+        if let Err(e) = crate::settings_log::append(&self.dir, crate::taskstore::now_ms(), &lines) {
+            if loosens {
+                return Err(EngineError::Io(e));
+            }
+        }
+        let store = self.hooks.clone();
+        blocking(move || store.set(list)).await?.map_err(refuse)?;
+        for l in &lines {
+            self.shared.note("settings", None, None, l);
+        }
+        Ok(())
     }
 
     /// The user's saved prompts (section 6, "Prompt library"), in their
