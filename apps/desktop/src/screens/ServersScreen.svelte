@@ -12,7 +12,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import ReadyServers from './ReadyServers.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { isBareProgramName, isFullPath, plural, programNotFullPath, startFolderNotFullPath } from '../lib/text.ts';
+  import { isBareProgramName, isFullPath, plural, programNotFullPath, serverAddress, startFolderNotFullPath } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
   let { app }: { app: AppState } = $props();
@@ -94,16 +94,16 @@
 
   function edit(s: ServerConfig): void {
     const t = s.transport;
-    const auth = t.kind === 'http' ? (t.headers['Authorization'] ?? '') : '';
+    const auth = t.kind !== 'stdio' ? (t.headers['Authorization'] ?? '') : '';
     form = {
       was: s.name,
       name: s.name,
-      kind: t.kind,
+      kind: t.kind === 'stdio' ? 'stdio' : 'http',
       program: t.kind === 'stdio' ? t.program : '',
       args: t.kind === 'stdio' ? t.args.join('\n') : '',
       cwd: t.kind === 'stdio' ? (t.cwd ?? '') : '',
       env: t.kind === 'stdio' ? Object.entries(t.env).map(([k, v]) => `${k}=${v}`).join('\n') : '',
-      url: t.kind === 'http' ? t.url : '',
+      url: t.kind !== 'stdio' ? t.url : '',
       token: auth.startsWith('Bearer ') ? auth.slice(7) : '',
       callSecs: String(s.call_secs),
     };
@@ -144,11 +144,13 @@
         rule: old?.rule ?? 'ask',
       };
     }
-    if (f.url.trim() === '') return 'Type the address of the server, starting with https://.';
-    const headers: Record<string, string> = old?.transport.kind === 'http' ? { ...old.transport.headers } : {};
+    if (f.url.trim() === '') return 'Type the address of the server, starting with https:// or wss://.';
+    const reach = serverAddress(f.url);
+    if ('error' in reach) return reach.error;
+    const headers: Record<string, string> = old && old.transport.kind !== 'stdio' ? { ...old.transport.headers } : {};
     if (f.token.trim() === '') delete headers['Authorization'];
     else headers['Authorization'] = `Bearer ${f.token.trim()}`;
-    return { name, enabled: old?.enabled ?? true, transport: { kind: 'http', url: f.url.trim(), headers }, tools: old?.tools ?? {}, call_secs: secs, rule: old?.rule ?? 'ask' };
+    return { name, enabled: old?.enabled ?? true, transport: { kind: reach.kind, url: f.url.trim(), headers }, tools: old?.tools ?? {}, call_secs: secs, rule: old?.rule ?? 'ask' };
   }
 
   /** Whether saving this starts a program that was not set to start before. */
@@ -468,7 +470,8 @@
         >
         <p class="sm muted">Environment entries are stored unprotected in Galamay's data folder, in mcp-servers.json.</p>
       {:else}
-        <label>Address <input type="url" bind:value={form.url} data-testid="server-url" autocomplete="off" placeholder="https://" /></label>
+        <label>Address <input type="url" bind:value={form.url} data-testid="server-url" autocomplete="off" placeholder="https:// or wss://" /></label>
+        <p class="sm muted" data-testid="server-url-note">A wss:// or ws:// address is reached over a WebSocket; the older HTTP with server-sent events is found by itself. http:// and ws:// work for this computer only.</p>
         <label>Token (optional) <input type="password" bind:value={form.token} data-testid="server-token" autocomplete="off" /></label>
         <p class="sm muted" data-testid="server-token-note">{TOKEN_NOTE}</p>
       {/if}

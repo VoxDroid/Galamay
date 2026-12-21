@@ -751,7 +751,9 @@ impl Mcp {
             };
             let secs = match s.transport {
                 config::Transport::Stdio { .. } => START_SECS,
-                config::Transport::Http { .. } => CONNECT_SECS,
+                config::Transport::Http { .. } | config::Transport::WebSocket { .. } => {
+                    CONNECT_SECS
+                }
             };
             let got = match tokio::time::timeout(Duration::from_secs(secs), work).await {
                 Ok(r) => r,

@@ -48,6 +48,17 @@ pub enum Transport {
         #[serde(default)]
         headers: BTreeMap<String, String>,
     },
+    /// A server reached over a WebSocket with the sub-protocol `mcp`: `wss`,
+    /// or `ws` to this computer only.
+    #[serde(rename = "websocket")]
+    WebSocket {
+        /// Its address.
+        url: String,
+        /// Headers sent with the opening request, such as `Authorization`.
+        /// These may hold tokens.
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
 }
 
 /// What the user set for one tool of a server.
@@ -219,6 +230,15 @@ impl McpConfig {
                         return Err(format!("{} has too many headers.", s.name));
                     }
                 }
+                Transport::WebSocket { url, headers } => {
+                    super::client::check_ws_url(url)
+                        .map_err(|e| format!("The address of {}: {e}.", s.name))?;
+                    if headers.len() > 32 {
+                        return Err(format!("{} has too many headers.", s.name));
+                    }
+                    super::client::check_ws_headers(headers)
+                        .map_err(|e| format!("The headers of {}: {e}.", s.name))?;
+                }
             }
         }
         Ok(())
@@ -309,6 +329,45 @@ mod tests {
             ],
         };
         assert!(twice.check().is_err());
+    }
+
+    #[test]
+    fn a_websocket_address_is_checked_like_an_http_one() {
+        let server = |url: &str, headers: &[(&str, &str)]| McpConfig {
+            servers: vec![ServerConfig {
+                name: "w".into(),
+                enabled: true,
+                transport: Transport::WebSocket {
+                    url: url.into(),
+                    headers: headers
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .collect(),
+                },
+                tools: BTreeMap::new(),
+                call_secs: DEFAULT_CALL_SECS,
+                rule: ServerRule::Ask,
+            }],
+        };
+        assert!(server("wss://example.com/mcp", &[]).check().is_ok());
+        assert!(server("ws://127.0.0.1:9/mcp", &[]).check().is_ok());
+        assert!(
+            server("wss://example.com/mcp", &[("Authorization", "Bearer t")])
+                .check()
+                .is_ok()
+        );
+        assert!(server("ws://example.com/mcp", &[]).check().is_err());
+        assert!(server("https://example.com/mcp", &[]).check().is_err());
+        assert!(
+            server("wss://example.com/mcp", &[("Sec-WebSocket-Key", "x")])
+                .check()
+                .is_err()
+        );
+        // It is kept in the file as `websocket`.
+        let text = serde_json::to_string(&server("wss://example.com/mcp", &[])).unwrap();
+        assert!(text.contains(r#""kind":"websocket""#), "{text}");
+        let back: McpConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, server("wss://example.com/mcp", &[]));
     }
 
     #[test]

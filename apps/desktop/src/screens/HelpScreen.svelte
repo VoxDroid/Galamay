@@ -140,7 +140,8 @@
     <p>
       A tool server is a program on this computer, or an address, that gives the AI more tools. Add one under Settings, Tool servers;
       some are ready-made, and a program is started with your rights. Galamay cannot limit those tools to your folders or undo what they do, so each call asks
-      first unless you chose "Allow without asking" for that tool. You can switch off any tool, or the whole server.
+      first unless you chose "Allow without asking" for that tool. You can switch off any tool, or the whole server. An address can start with
+      https:// or wss://; wss:// is a WebSocket. A plain http:// or ws:// address works for a server on this computer only.
     </p>
   </section>
 

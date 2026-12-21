@@ -81,7 +81,7 @@ Galamay sends it the arguments of each call of its tools that you approve (or
 that you let run without asking), and what the server returns goes to the
 provider in the results. A program server runs on your computer with your
 rights; a server reached over the network receives the calls, and the headers
-you set for it (often a token), over https. What such a server does with what
+you set for it (often a token), over https or wss. What such a server does with what
 it receives is up to it and its own terms. Galamay sends a server nothing
 else: not your files, not your chats, not your other servers' calls.
 
