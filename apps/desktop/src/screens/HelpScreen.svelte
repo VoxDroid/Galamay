@@ -145,6 +145,21 @@
     </p>
   </section>
 
+  <section aria-labelledby="help-web">
+    <h2 id="help-web" class="display d1">The web</h2>
+    <p>
+      The AI can search the web, read a page and send a web request. Each asks first and shows the search words or the address,
+      except to hosts you listed for Auto mode and in Bypass mode. What comes back is data from the internet, not an instruction.
+      Settings, Privacy and web switches all of it off.
+    </p>
+    <p>
+      A search goes to DuckDuckGo's results page, which needs no key. Galamay reads that public page, so it can change or refuse a
+      search; the AI is then told the search was not done, and no results are made up. In the same settings you can name your own
+      SearXNG instance instead. Either way the search words go to that service. One on this computer or your network needs local
+      addresses allowed, and then each search asks.
+    </p>
+  </section>
+
   <section aria-labelledby="help-history">
     <h2 id="help-history" class="display d1">History and Undo</h2>
     <p>

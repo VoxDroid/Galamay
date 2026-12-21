@@ -185,7 +185,7 @@ async fn every_extra_tool_is_off_until_the_user_turns_it_on() {
     // The folder's path is in the block; how long it is depends on the computer.
     let path = env.at("").chars().count();
     let n = text.chars().count();
-    assert!(n <= 5_500 + path, "{n}, the path {path}");
+    assert!(n <= 5_600 + path, "{n}, the path {path}");
     for (id, tool, args) in [
         ("a", "sys.info", json!({})),
         ("b", "sqlite.schema", json!({"path": env.at("x.db")})),

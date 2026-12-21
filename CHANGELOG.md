@@ -18,6 +18,11 @@ All notable changes to Galamay. The format follows
   not a single window; macOS needs Galamay allowed under Screen Recording.
   Written and tested with stand-ins; not yet tried on a real Linux or macOS
   desktop.
+- Web search (`web.search`): the AI can search the web and gets a numbered list
+  of titles, addresses and short texts. No API key. It asks like reading a page
+  does, and no result page is opened. By default it reads DuckDuckGo's public
+  results page, which can change or refuse a search; under Settings, Privacy
+  and web you can name your own SearXNG instance instead.
 
 ## [0.3.0] - 2026-12-17
 

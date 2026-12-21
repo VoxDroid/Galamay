@@ -127,6 +127,7 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("skills.list", AccessLevel::ReadOnly),
     ("skills.read", AccessLevel::ReadOnly),
     ("web.fetch", AccessLevel::ReadOnly),
+    ("web.search", AccessLevel::ReadOnly),
     ("http.request", AccessLevel::Full),
     ("fs.patch", AccessLevel::ReadWrite),
     ("notebook.read", AccessLevel::ReadOnly),
@@ -152,7 +153,7 @@ pub enum ToolGroup {
     Commands,
     /// `git.*`.
     Git,
-    /// `web.fetch` and `http.request`.
+    /// `web.fetch`, `web.search` and `http.request`.
     Web,
     /// The tools of connected servers, and `tools.list`.
     Servers,

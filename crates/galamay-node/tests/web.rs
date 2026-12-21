@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use galamay_node::web::{WebPolicy, clean_host_entry};
+use galamay_node::web::{SearchSource, WebPolicy, clean_host_entry};
 use galamay_node::{ExternalTool, Planned, Status, Verdict};
 use serde_json::json;
 
@@ -17,6 +17,7 @@ fn policy(allow_local: bool, read: &[&str], write: &[&str]) -> WebPolicy {
         allow_local,
         read_hosts: read.iter().map(|s| (*s).to_owned()).collect(),
         write_hosts: write.iter().map(|s| (*s).to_owned()).collect(),
+        search: SearchSource::default(),
     }
 }
 

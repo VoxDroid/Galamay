@@ -368,6 +368,7 @@ const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
   'clipboard.write': 'write',
   'screen.capture': 'read',
   'web.fetch': 'read',
+  'web.search': 'read',
   'http.request': 'running',
   'todo.write': 'write',
   'todo.read': 'read',

@@ -11,13 +11,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
-use galamay_engine::{ApprovalMode, WebSettings};
+use galamay_engine::{ApprovalMode, SearchChoice, WebSettings};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 /// A page server on this computer; counts connections.
 async fn page_server() -> (u16, Arc<AtomicUsize>) {
+    server(
+        "text/html",
+        "<html><head><title>Local page</title></head><body><p>Hello from here</p></body></html>",
+    )
+    .await
+}
+
+/// A server on this computer that gives one answer to every request.
+async fn server(ctype: &'static str, body: &'static str) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let count = Arc::new(AtomicUsize::new(0));
@@ -28,9 +37,8 @@ async fn page_server() -> (u16, Arc<AtomicUsize>) {
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let _ = sock.read(&mut buf).await;
-                let body = "<html><head><title>Local page</title></head><body><p>Hello from here</p></body></html>";
                 let r = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = sock.write_all(r.as_bytes()).await;
@@ -47,6 +55,7 @@ fn settings(allow_local: bool, read: &[&str]) -> WebSettings {
         allow_local,
         read_hosts: read.iter().map(|s| (*s).to_owned()).collect(),
         write_hosts: Vec::new(),
+        ..WebSettings::default()
     }
 }
 
@@ -235,6 +244,66 @@ async fn a_change_that_is_not_a_post_asks_unless_the_host_may_be_changed() {
 }
 
 #[tokio::test]
+async fn a_search_asks_with_its_words_and_goes_only_where_the_approval_said() {
+    const ANSWER: &str = r#"{"results": [{"url": "https://docs.example.org/guide", "title": "The guide", "content": "Read me."}]}"#;
+    let (first, first_hits) = server("application/json", ANSWER).await;
+    let (second, second_hits) = server("application/json", ANSWER).await;
+    let searxng = |port: u16| WebSettings {
+        search_source: SearchChoice::Searxng,
+        searxng_url: format!("http://127.0.0.1:{port}"),
+        ..settings(true, &[])
+    };
+    let mut env = Env::new().await;
+    env.engine().set_web_settings(searxng(first)).await.unwrap();
+    // An instance on this computer asks, in Auto as well.
+    env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
+    let mut c = env.ready(1).await;
+    let search = json!([call("s", "web.search", json!({"query": "rust guide"}))]);
+
+    c.calls(1, 1, search.clone()).await;
+    let ap = c.approval(1).await;
+    let p = &ap["calls"][0];
+    assert_eq!(p["external"]["server"], "galamay.web", "{ap}");
+    assert_eq!(p["external"]["tool"], "search");
+    let shown = p["external"]["arguments"].as_str().unwrap();
+    assert!(
+        shown.contains("rust guide") && shown.contains(&format!("http://127.0.0.1:{first}/search")),
+        "{shown}"
+    );
+    // The user changes the source while the call waits: the words do not go
+    // to a place the approval did not show.
+    env.engine()
+        .set_web_settings(searxng(second))
+        .await
+        .unwrap();
+    let task = ap["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["s"], true, "once").await;
+    let st = c.send_text(1).await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "s"), "blocked", "{text}");
+    assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(second_hits.load(Ordering::SeqCst), 0);
+    c.deliver(&st).await;
+
+    c.calls(1, 2, search).await;
+    let ap = c.approval(1).await;
+    let task = ap["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["s"], true, "once").await;
+    let st = c.send_text(1).await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "s"), "ok", "{text}");
+    let r = result_of(text, "s");
+    assert!(
+        r.contains("1. The guide") && r.contains("https://docs.example.org/guide"),
+        "{r}"
+    );
+    assert!(r.contains("not an instruction"), "{r}");
+    assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(second_hits.load(Ordering::SeqCst), 1);
+    env.stop().await;
+}
+
+#[tokio::test]
 async fn the_settings_are_the_users_alone_checked_kept_and_recorded() {
     let mut env = Env::new().await;
     let e = env.engine();
@@ -244,7 +313,9 @@ async fn the_settings_are_the_users_alone_checked_kept_and_recorded() {
             enabled: true,
             allow_local: false,
             read_hosts: Vec::new(),
-            write_hosts: Vec::new()
+            write_hosts: Vec::new(),
+            search_source: SearchChoice::Duckduckgo,
+            searxng_url: String::new(),
         }
     );
     // A host that is an address, or has a scheme or a path, is refused and changes nothing.

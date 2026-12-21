@@ -57,6 +57,11 @@ in Settings (in Auto mode) and in Bypass mode. The site it reaches sees your
 internet address and what the request holds; what it answers goes to the
 provider in the results. Turn it off under Settings, Privacy and web.
 
+**Web searches of the AI.** A search sends the search words, and your internet
+address, to the search service: DuckDuckGo, unless you name your own SearXNG
+instance in the same settings, which passes the words on to the search
+services it uses. It asks as above, and the results go to the provider.
+
 **Extra tools, off until you turn them on.** Under Settings, For developers you can let the AI
 read system information (the system's name and version, processor, memory,
 disks and the versions of a few developer tools; never your user name,
