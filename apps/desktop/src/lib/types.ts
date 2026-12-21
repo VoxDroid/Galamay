@@ -292,7 +292,7 @@ export interface AttachmentSettings {
   ai_attachments: boolean;
 }
 
-/** What the user allows the web tools (`web.fetch`, `http.request`). */
+/** What the user allows the web tools (`web.fetch`, `web.search`, `http.request`). */
 export interface WebSettings {
   enabled: boolean;
   /** Lets a call reach this computer or the local network; such a call asks every time. */
@@ -301,6 +301,10 @@ export interface WebSettings {
   read_hosts: string[];
   /** Hosts whose reads and changes run without asking in Auto mode. */
   write_hosts: string[];
+  /** Where `web.search` looks. */
+  search_source: 'duckduckgo' | 'searxng';
+  /** The address of the user's SearXNG instance; empty when there is none. */
+  searxng_url: string;
 }
 
 /** Whether values that look like secrets are masked in what is typed into a chat. */
