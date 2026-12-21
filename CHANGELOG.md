@@ -6,6 +6,13 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Tool servers can be reached over a WebSocket: type a `wss://` address (or
+  `ws://` for a server on this computer) in Settings, Tool servers. The same
+  rules apply as for the HTTP ones: the address check, the token, the time
+  limit per call, and Allow, Ask or Block for the server and each tool.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
