@@ -6,6 +6,15 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Screenshots for the AI on Linux and macOS, by the system's own programs
+  (`screencapture` on macOS; `grim`, `gnome-screenshot`, `spectacle`, `scrot`,
+  `import` or `maim` on Linux). Only the whole screen can be captured there,
+  not a single window; macOS needs Galamay allowed under Screen Recording.
+  Written and tested with stand-ins; not yet tried on a real Linux or macOS
+  desktop.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
