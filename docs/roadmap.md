@@ -119,7 +119,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Web fetch and HTTP requests, local addresses guarded | done |
 | Web search | later |
-| Screenshot of the screen or a window (Windows only) | done |
+| Screenshot of the screen, or of a window on Windows | done |
 | System information | done |
 | SQLite read-only queries | done |
 | Clipboard read and write, asks every time | done |
@@ -200,7 +200,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Linux: deb, rpm and AppImage, tried on Ubuntu's GNOME desktop and on Fedora | done |
 | macOS: one disk image for both processors, built, tested and started by GitHub | done |
 | macOS used by a person for a day's work, and what that shows put right | next |
-| Screenshots for the AI on Linux and macOS | later |
+| Screenshots for the AI on Linux and macOS: the whole screen, by the system's own programs (a window only on Windows). Written and tested with stand-ins; not yet tried on a real Linux or macOS desktop | done |
 | `npx` install route | later |
 | Chrome Web Store and Firefox add-on listing, code signing (the only items with a fee) | later |
 

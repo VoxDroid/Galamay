@@ -28,6 +28,9 @@ use serde_json::{Map, Value};
 
 use crate::attach::{NewFile, size_words};
 
+// Built everywhere so its tests run everywhere; Windows has its own capture.
+#[cfg_attr(windows, allow(dead_code))]
+mod grab;
 mod picture;
 mod real;
 mod report;
@@ -94,6 +97,11 @@ pub trait ScreenSource: Send + Sync {
     fn windows(&self) -> Result<Vec<WindowChoice>, String>;
     /// A picture of one window.
     fn capture_window(&self, id: u32) -> Result<RawImage, String>;
+    /// Why a single window cannot be captured here, when that is so: only
+    /// the whole screen can. Said to the AI as it is.
+    fn windows_unsupported(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The machine, for `sys.info`. Nothing that names its user or its place on
@@ -233,6 +241,21 @@ pub(crate) fn escape_for_display(s: &str) -> String {
     shown_text(s, usize::MAX / 2).0
 }
 
+/// `s` as a sentence: a capital letter first and a full stop last.
+fn sentence(s: &str) -> String {
+    let mut chars = s.trim().chars();
+    let mut out: String = chars
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    out.push_str(chars.as_str());
+    if !out.ends_with('.') {
+        out.push('.');
+    }
+    out
+}
+
 fn clip_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
@@ -338,14 +361,19 @@ impl ExtraState {
                     Some(t) => parse_screen_target(t)?,
                 };
                 match target {
-                    ScreenTarget::Window => Ok(Some(ExtraPreview {
-                        kind: ExtraKind::Screen,
-                        text: None,
-                        text_chars: None,
-                        text_complete: true,
-                        image: None,
-                        choose_window: true,
-                    })),
+                    ScreenTarget::Window => {
+                        if let Some(why) = self.backends.screen.windows_unsupported() {
+                            return Err(sentence(&why));
+                        }
+                        Ok(Some(ExtraPreview {
+                            kind: ExtraKind::Screen,
+                            text: None,
+                            text_chars: None,
+                            text_complete: true,
+                            image: None,
+                            choose_window: true,
+                        }))
+                    }
                     ScreenTarget::Screen(n) => {
                         let count =
                             self.backends.screen.screen_count().map_err(|e| {

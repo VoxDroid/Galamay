@@ -236,7 +236,11 @@ the file tools.
 - **Linux and macOS are new.** Galamay is made and used on Windows. On Linux
   it passes the tests of its engine and of the whole path through a real
   browser; on macOS the tests of its engine, and nobody has used it there for a day's work yet.
-  Screenshots for the AI work on Windows only.
+  Screenshots for the AI take the whole screen there, not a single window, by
+  the system's own program: `screencapture` on macOS, which needs Galamay
+  allowed under Screen Recording, and on Linux `grim`, `gnome-screenshot`,
+  `spectacle`, `scrot`, `maim` or ImageMagick, one of which must be installed.
+  They have not been tried on a real Linux or macOS desktop.
 - **No store listing.** The extension is loaded by hand.
 - **Firefox** is tested in a real Firefox on a mock chat, and by a person on Gemini; not yet on the other chat sites.
 - The project is young. What comes next is in the [roadmap](docs/roadmap.md).
