@@ -55,6 +55,7 @@ pub const TOOLS: &[&str] = &[
     "skills.list",
     "skills.read",
     "web.fetch",
+    "web.search",
     "http.request",
     "plan.enter",
     "plan.submit",

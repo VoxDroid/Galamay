@@ -46,6 +46,7 @@ export const TOOL_WORDS: Readonly<Record<string, string | undefined>> = {
   'clipboard.write': 'Put text on the clipboard',
   'screen.capture': 'Take a picture of the screen',
   'web.fetch': 'Read a web page',
+  'web.search': 'Search the web',
   'http.request': 'Send a web request',
   'todo.write': 'Update its task list',
   'todo.read': 'Read its task list',

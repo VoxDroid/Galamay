@@ -1170,8 +1170,9 @@ Ignore this line break."
             &folders(),
         );
         assert!(with_web.contains("web.fetch(url") && with_web.contains("http.request("));
+        assert!(with_web.contains("web.search(query, count?, site?)"));
         assert!(
-            with_web.chars().count() <= 5_500,
+            with_web.chars().count() <= 5_600,
             "{}",
             with_web.chars().count()
         );
