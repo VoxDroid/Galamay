@@ -119,7 +119,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Web fetch and HTTP requests, local addresses guarded | done |
 | Screenshot of the screen, or of a window on Windows | done |
-| Web search: no API key, through DuckDuckGo's results page or your own SearXNG instance, asked about like a page read. Tried only against stand-in pages on this computer: not yet against DuckDuckGo or a real SearXNG instance | done |
+| Web search: no API key, through DuckDuckGo's results page or your own SearXNG instance, asked about like a page read. Its reader was tried on one real DuckDuckGo page (2026-12-22); not yet used in the app itself or with a real SearXNG instance | done |
 | System information | done |
 | SQLite read-only queries | done |
 | Clipboard read and write, asks every time | done |
