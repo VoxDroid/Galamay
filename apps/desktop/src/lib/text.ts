@@ -983,7 +983,7 @@ export const EXTRA_TOOL_WORDS = {
     {
       key: 'screen',
       label: 'Screenshots',
-      help: 'Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. Screenshots work on Windows only for now; on other systems the AI is told they are not available.',
+      help: "Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. On Windows you can pick a window. On macOS and Linux only the whole screen is captured, by the system's own screenshot program. macOS needs Galamay allowed in System Settings, under Privacy and Security, Screen Recording; without that the picture can show the desktop without your windows. Linux needs one of grim, gnome-screenshot, spectacle, scrot, maim or ImageMagick.",
     },
   ],
 } as const;

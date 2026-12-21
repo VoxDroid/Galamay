@@ -37,7 +37,7 @@ describe('Settings: Extra tools', () => {
     const { target } = render(SettingsScreen, { app });
     expect(byTestId(target, 'extra-clipboard-help').textContent).toContain('every time, in every mode');
     expect(byTestId(target, 'extra-screen-help').textContent).toContain('every time, in every mode');
-    expect(byTestId(target, 'extra-screen-help').textContent).toContain('Windows only');
+    expect(byTestId(target, 'extra-screen-help').textContent).toContain('only the whole screen is captured');
     backend.setExtraTools.mockRejectedValueOnce({ code: 'failed', message: 'The settings could not be saved.' });
     click(byTestId(target, 'extra-screen'));
     await settle();
