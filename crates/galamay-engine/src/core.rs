@@ -346,6 +346,8 @@ pub(crate) enum JobMsg {
         task: String,
         batch: u64,
         result: Result<Vec<Planned>, String>,
+        /// The pictures taken for its `screen.capture` calls, once they are.
+        pictures: Option<Pictures>,
     },
     CallStarted {
         task: String,
@@ -1991,11 +1993,22 @@ impl Core {
                 task: task_name,
                 batch: no,
                 result,
+                pictures: None,
             });
         });
     }
 
-    fn on_planned(&mut self, task_id: &str, no: u64, result: Result<Vec<Planned>, String>) {
+    /// A batch was planned. When the screen is to be captured, the pictures
+    /// are taken first, away from this loop, and the plan comes here a second
+    /// time with them: a program that takes them can be slow, and every other
+    /// chat would wait for it.
+    fn on_planned(
+        &mut self,
+        task_id: &str,
+        no: u64,
+        result: Result<Vec<Planned>, String>,
+        pictures: Option<Pictures>,
+    ) {
         let mode = self.mode;
         let ceiling = self
             .tasks
@@ -2007,9 +2020,13 @@ impl Core {
                 off: Default::default(),
             });
         let Some(task) = self.tasks.get_mut(task_id) else {
+            self.extras.forget_task(task_id);
             return;
         };
         if task.ended() || task.phase != Phase::Planning {
+            if pictures.is_some() {
+                self.extras.forget_task(task_id);
+            }
             return;
         }
         let Some(batch) = task.batch.as_mut().filter(|b| b.no == no) else {
@@ -2033,6 +2050,32 @@ impl Core {
                 return;
             }
         };
+        let ai_attachments = self.attach_settings.ai_attachments;
+        if pictures.is_none() {
+            let wanted = captures(&batch.calls, &plans, &ceiling);
+            if !wanted.is_empty() {
+                let extras = self.extras.clone();
+                let tx = self.job_tx.clone();
+                let task = task_id.to_owned();
+                self.jobs.spawn_blocking(move || {
+                    let pictures = wanted
+                        .into_iter()
+                        .map(|(card, call)| {
+                            let p = extra_preview(&extras, ai_attachments, &card, &call);
+                            (card, p)
+                        })
+                        .collect();
+                    let _ = tx.send(JobMsg::Planned {
+                        task,
+                        batch: no,
+                        result: Ok(plans),
+                        pictures: Some(pictures),
+                    });
+                });
+                return;
+            }
+        }
+        let mut pictures = pictures.unwrap_or_default();
         // Section 7, "Access level per chat": a call above what the chat
         // may do is blocked here, as any call the node blocked, whatever
         // the approval mode says. It is looked at again when the batch runs.
@@ -2055,7 +2098,6 @@ impl Core {
         let mut any_offered = false;
         let user_spoke = batch.user_spoke;
         let extras = self.extras.clone();
-        let ai_attachments = self.attach_settings.ai_attachments;
         let mut allowed_by_mode = 0usize;
         let rules = self.rules.clone();
         for (c, p) in batch.calls.iter_mut().zip(plans) {
@@ -2084,7 +2126,11 @@ impl Core {
                         }
                     }
                     Verdict::NeedsApproval => {
-                        match extra_preview(&extras, ai_attachments, &c.card_id, &c.call)
+                        match pictures
+                            .remove(&c.card_id)
+                            .unwrap_or_else(|| {
+                                extra_preview(&extras, ai_attachments, &c.card_id, &c.call)
+                            })
                             .map(|extra| mapping::preview_with(&p, &c.card_id, extra))
                         {
                             Err(why) => {
@@ -4910,7 +4956,8 @@ impl Core {
                 task,
                 batch,
                 result,
-            } => self.on_planned(&task, batch, result),
+                pictures,
+            } => self.on_planned(&task, batch, result, pictures),
             JobMsg::CallStarted { task, batch, index } => {
                 self.on_call_started(&task, batch, index);
             }
@@ -5525,6 +5572,31 @@ pub(crate) struct ProcCtx {
     /// What the AI's calls may do with the chat's access level and plan
     /// mode: read the limit, enter plan mode, send a plan.
     pub(crate) chats: ChatGuard,
+}
+
+/// What [`extra_preview`] gave for each `screen.capture` call of a batch, by
+/// the id of its card.
+type Pictures = HashMap<String, Result<Option<galamay_protocol::wire::ExtraPreview>, String>>;
+
+/// The `screen.capture` calls of a planned batch that are going to be
+/// offered, with their card ids: not one the plan or the chat's limit
+/// blocks, nor one after a blocked change.
+fn captures(calls: &[BatchCall], plans: &[Planned], ceiling: &Ceiling) -> Vec<(String, Call)> {
+    let mut wanted = Vec::new();
+    for (c, p) in calls.iter().zip(plans) {
+        let blocked = p.verdict == Verdict::Blocked
+            || !ceiling.allows(
+                &c.call.tool,
+                &serde_json::Value::Object(c.call.args.clone()),
+            );
+        if blocked && !reads_only(&c.call.tool) {
+            break;
+        }
+        if !blocked && p.verdict == Verdict::NeedsApproval && c.call.tool == "screen.capture" {
+            wanted.push((c.card_id.clone(), c.call.clone()));
+        }
+    }
+    wanted
 }
 
 /// What the desktop app shows of a clipboard or screen call beyond text,
