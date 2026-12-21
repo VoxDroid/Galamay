@@ -2521,6 +2521,34 @@ describe('Tool servers', () => {
     });
   });
 
+  it('adds a wss address as a WebSocket server and refuses an address the engine would refuse', async () => {
+    const { target, backend } = await screen({ config: [], status: [] });
+    click(byTestId(target, 'server-add'));
+    await settle();
+    click(byTestId(target, 'server-kind-http'));
+    await settle();
+    const type = (id: string, v: string): void => {
+      const el = byTestId<HTMLInputElement>(target, id);
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    type('server-name', 'live');
+    type('server-url', 'ws://example.test/mcp');
+    byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
+    await settle();
+    expect(target.textContent).toContain('must use wss');
+    expect(backend.setMcpConfig).not.toHaveBeenCalled();
+    type('server-url', 'wss://example.test/mcp');
+    type('server-token', 'tok');
+    byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
+    await settle();
+    expect(backend.setMcpConfig).toHaveBeenCalledWith({
+      servers: [
+        { name: 'live', enabled: true, transport: { kind: 'websocket', url: 'wss://example.test/mcp', headers: { Authorization: 'Bearer tok' } }, tools: {}, call_secs: 120, rule: 'ask' },
+      ],
+    });
+  });
+
   it('removes a server only after asking', async () => {
     const { target, backend } = await screen();
     click(byTestId(target, 'server-remove'));

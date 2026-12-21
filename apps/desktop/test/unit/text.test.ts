@@ -20,6 +20,7 @@ import {
   plural,
   proseParts,
   replyTooLargeText,
+  serverAddress,
   setPathStyle,
   shownPath,
   size,
@@ -666,5 +667,22 @@ describe('a paired origin in friendly words', () => {
     expect(originText('chrome-extension://')).toBe('chrome-extension://');
     expect(originText('moz-extension://x\u{202E}y')).toContain('\\u{202E}');
     expect(originText('chrome-extension://abc\ndef')).not.toContain('\n');
+  });
+});
+
+describe('serverAddress', () => {
+  it('takes https and wss, and http and ws only for this computer', () => {
+    expect(serverAddress('https://example.com/mcp')).toEqual({ kind: 'http' });
+    expect(serverAddress('wss://example.com/mcp')).toEqual({ kind: 'websocket' });
+    expect(serverAddress(' ws://127.0.0.1:3000/mcp ')).toEqual({ kind: 'websocket' });
+    expect(serverAddress('ws://localhost/mcp')).toEqual({ kind: 'websocket' });
+    expect(serverAddress('ws://[::1]:8080/')).toEqual({ kind: 'websocket' });
+    expect(serverAddress('http://127.0.0.1:3845/mcp')).toEqual({ kind: 'http' });
+  });
+
+  it('says what is wrong with the rest', () => {
+    for (const bad of ['ws://example.com/mcp', 'http://example.com/mcp', 'ftp://example.com', 'example.com', 'wss://']) {
+      expect(serverAddress(bad), bad).toHaveProperty('error');
+    }
   });
 });

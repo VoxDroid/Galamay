@@ -238,7 +238,8 @@ export interface ExternalPreview {
 /** How Galamay reaches a tool server. */
 export type Transport =
   | { kind: 'stdio'; program: string; args: string[]; cwd?: string | null; env: Record<string, string> }
-  | { kind: 'http'; url: string; headers: Record<string, string> };
+  | { kind: 'http'; url: string; headers: Record<string, string> }
+  | { kind: 'websocket'; url: string; headers: Record<string, string> };
 
 export interface ToolSetting {
   enabled: boolean;

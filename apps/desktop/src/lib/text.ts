@@ -127,6 +127,33 @@ export function isFullPath(p: string): boolean {
   return pathStyle === 'windows' ? /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/u.test(p) : p.startsWith('/');
 }
 
+/**
+ * How an address typed for a tool server is reached, or what is wrong with it. As the engine checks it: `https`
+ * or `wss`, and `http` or `ws` only to this computer. `wss` and `ws` mean a WebSocket.
+ */
+export function serverAddress(raw: string): { kind: 'http' | 'websocket' } | { error: string } {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return { error: 'The address is not a valid URL. Type it in full, such as https://example.com/mcp or wss://example.com/mcp.' };
+  }
+  const host = url.hostname.replace(/^\[|\]$/gu, '').toLowerCase();
+  const local = host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/u.test(host);
+  switch (url.protocol) {
+    case 'https:':
+      return { kind: 'http' };
+    case 'wss:':
+      return { kind: 'websocket' };
+    case 'http:':
+      return local ? { kind: 'http' } : { error: 'A server on another computer must use https, so what is sent to it cannot be read on the way.' };
+    case 'ws:':
+      return local ? { kind: 'websocket' } : { error: 'A server on another computer must use wss, so what is sent to it cannot be read on the way.' };
+    default:
+      return { error: 'The address must start with https:// or wss://.' };
+  }
+}
+
 /** A program typed by name alone, such as `node`: no folder and no drive in it. */
 export function isBareProgramName(p: string): boolean {
   const name = p.trim();
