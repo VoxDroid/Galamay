@@ -1399,6 +1399,16 @@ impl AppCore {
         Ok(self.engine().await?.set_my_commands(commands).await?)
     }
 
+    /// The user's hooks, in the order they run.
+    pub async fn hooks(&self) -> Result<Vec<galamay_engine::SavedHook>, AppError> {
+        Ok(self.engine().await?.hooks())
+    }
+
+    /// Replaces the user's hooks; the engine checks them.
+    pub async fn set_hooks(&self, hooks: Vec<galamay_engine::SavedHook>) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_hooks(hooks).await?)
+    }
+
     /// The user's saved prompts, in their order.
     pub async fn prompts(&self) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {
         Ok(self.engine().await?.prompts())

@@ -644,6 +644,21 @@ pub async fn set_my_commands(
     core.set_my_commands(commands).await
 }
 
+/// The user's hooks, in the order they run.
+#[tauri::command]
+pub async fn hooks(core: Core<'_>) -> Result<Vec<galamay_engine::SavedHook>, AppError> {
+    core.hooks().await
+}
+
+/// Replaces the user's hooks.
+#[tauri::command]
+pub async fn set_hooks(
+    core: Core<'_>,
+    hooks: Vec<galamay_engine::SavedHook>,
+) -> Result<(), AppError> {
+    core.set_hooks(hooks).await
+}
+
 /// The user's saved prompts, in their order.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn prompts(core: Core<'_>) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {

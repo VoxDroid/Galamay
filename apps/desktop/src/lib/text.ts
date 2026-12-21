@@ -633,6 +633,8 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'fs.watch': { words: 'Watch for changes', glyph: 'read' },
   'fs.watch.read': { words: 'Read the changes of a watch', glyph: 'read' },
   'fs.watch.stop': { words: 'Stop a watch', glyph: 'stop' },
+  'hook.before': { words: 'Your hook, before a tool', glyph: 'running' },
+  'hook.after': { words: 'Your hook, after a tool', glyph: 'running' },
   'proc.restart': { words: 'Restart a command', glyph: 'running' },
   'proc.shell': { words: 'Run a line in a terminal', glyph: 'running' },
   'proc.write': { words: 'Type into a command', glyph: 'running' },
@@ -929,6 +931,32 @@ export function commandValues(args: string[]): string[] {
 /** A saved command as one line, an argument with a space or a quote in it in quotes. */
 export function commandLine(c: { program: string; args: string[] }): string {
   return [c.program, ...c.args].map((a) => (a === '' || /[\s"]/.test(a) ? JSON.stringify(a) : a)).join(' ');
+}
+
+export const HOOK_WORDS = {
+  title: 'Your hooks',
+  explain:
+    'A hook is a program of yours that Galamay runs by itself before or after a tool, to check a change or to tidy a file. Before a tool it can only stop the call: unless it ends with exit code 0 in its time, the call is not run. After a tool it can only add a note to the result.',
+  trust:
+    'You are not asked before a hook runs, in any approval mode. It gets the call as JSON on its standard input and starts in the folder of its program, without a shell. Keep the program and its scripts where the AI cannot write.',
+  none: 'No hooks yet.',
+  on: 'On',
+  before: 'Before the tool',
+  after: 'After the tool',
+  nameHelp: 'Up to 32 of a-z, 0-9, - and _.',
+  toolsHelp:
+    'A tool such as fs.write, or a start with a star, such as fs.* or *. Your own commands run as proc.run. No hook runs for the help, the task list, plan mode, skills, project instructions, watches, or reading and stopping processes. Hooks run in the order of this list, and the first that refuses ends it.',
+  anyFolder: 'Any folder',
+  programHelp: 'Its full path.',
+  argsHelp: 'Given as written; nothing of the call is put into them. Do not write secrets here: the file is not protected.',
+  timeHelp: '1 to 60. A hook that takes longer is stopped.',
+  badTime: 'The time limit is a number of seconds from 1 to 60.',
+  sure: 'Delete it?',
+} as const;
+
+/** When a hook runs and for what, as one line. */
+export function hookLine(h: { when: 'before' | 'after'; tools: string[]; timeout_secs: number }): string {
+  return `${h.when} ${h.tools.join(', ')}, at most ${h.timeout_secs} s`;
 }
 
 /** What the Skills screen says. */
