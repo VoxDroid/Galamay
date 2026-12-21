@@ -118,7 +118,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | Web fetch and HTTP requests, local addresses guarded | done |
-| Web search | later |
+| Web search: no API key, through DuckDuckGo's results page or your own SearXNG instance, asked about like a page read. Tried only against stand-in pages on this computer: not yet against DuckDuckGo or a real SearXNG instance | done |
 | Screenshot of the screen or a window (Windows only) | done |
 | System information | done |
 | SQLite read-only queries | done |
