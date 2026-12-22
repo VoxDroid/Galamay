@@ -343,7 +343,7 @@ test.describe('screenshots', () => {
         {
           call_id: 'c1',
           tool: 'fs.delete',
-          summary: `Move the folder ${R}/Downloads/Old photos to Galamay's trash. It holds 214 files and 3 folders (52,428,800 bytes).`,
+          summary: `Move the folder ${R}/Downloads/Old photos to Galamay's trash. Files inside: 214, folders inside: 3 (52,428,800 bytes)`,
           risk: 'delete',
           reversible: true,
           reason: 'Deleting always needs your approval. The folder goes to Galamay\'s trash, and undo restores it.',
@@ -363,7 +363,7 @@ test.describe('screenshots', () => {
         {
           call_id: 'c2',
           tool: 'fs.move',
-          summary: `Move the folder ${R}/Archive to ${R}/Backup/Archive. It holds at least 100,000 entries.`,
+          summary: `Move the folder ${R}/Archive to ${R}/Backup/Archive. Files inside: at least 96,000, folders inside: at least 4,000 (1,073,741,824 bytes)`,
           risk: 'write',
           reversible: true,
           reason: 'Moving a folder needs your approval until you allow it for this task.',

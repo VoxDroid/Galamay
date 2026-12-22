@@ -277,8 +277,9 @@ function find(p: Pattern, text: string): Hit | null {
     if (i > 0) {
       const name = p.names[i - 1] ?? '';
       const value = text.slice(from, at);
-      // A value named twice is the same both times.
-      if (vars[name] !== undefined && vars[name] !== value) return null;
+      // A value named twice is the same both times. Where the text can be cut in another way too, it may still be
+      // this sentence: then nobody is sure, and the text stays English.
+      if (sure && vars[name] !== undefined && vars[name] !== value) return null;
       vars[name] = value;
     }
     const counts: string[] = [];

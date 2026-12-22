@@ -330,7 +330,7 @@ test('the approval to delete a folder shows what is inside it, not only the fold
     more: 0,
     complete: true,
   });
-  expect(ap.calls[0].summary).toMatch(/It holds 4 files and 1 folder \(28 bytes\)\./);
+  expect(ap.calls[0].summary).toMatch(/Files inside: 4, folders inside: 1 \(28 bytes\)$/);
   const box = panel.getByTestId('approval');
   await expect(box).toBeVisible();
   const contents = box.getByTestId('approval-contents');
@@ -342,7 +342,7 @@ test('the approval to delete a folder shows what is inside it, not only the fold
   const entries = (await contents.getByTestId('contents-entry').allInnerTexts()).map((t) => t.trim().split(String.fromCharCode(92)).join('/'));
   expect(entries).toEqual(['2024/', '2024/wedding.jpg', 'p0.jpg', 'p1.jpg', 'p2.jpg']);
   await expect(contents.getByTestId('contents-more')).toHaveCount(0);
-  await expect(box.getByTestId('approval-summary')).toContainText('It holds 4 files and 1 folder');
+  await expect(box.getByTestId('approval-summary')).toContainText('Files inside: 4, folders inside: 1');
   await denyAll(panel);
   expect(await readdir(path.join(dir, 'photos'))).toHaveLength(4);
   expect(await readFile(path.join(dir, 'photos', '2024', 'wedding.jpg'), 'utf8')).toBe('wedding');
