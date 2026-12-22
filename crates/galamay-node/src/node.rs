@@ -565,7 +565,7 @@ impl Node {
                 // shows of it.
                 let (stamps, contents) = policy::stamps_and_contents(&action);
                 if let Some(c) = &contents {
-                    p.summary = format!("{}. {}", p.summary, policy::contents_sentence(c));
+                    p.summary = format!("{}. {}", p.summary, policy::contents_words(c));
                     policy::bound_text(&mut p);
                 }
                 p.contents = contents;

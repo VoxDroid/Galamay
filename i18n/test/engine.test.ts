@@ -104,7 +104,9 @@ describe('a name an AI or a page chose', () => {
       for (const tail of tails) {
         const text = plain(a.text) + tail;
         const said = say(text);
-        if (said !== text && said !== marked(text)) other.push(`${text} -> ${said}`);
+        // What the engine itself adds to a request ("... , without Enter") may be translated after it; the request stays whole.
+        const added = !tail.endsWith('.') && said === marked(marked(plain(a.text)) + tail);
+        if (said !== text && said !== marked(text) && !added) other.push(`${text} -> ${said}`);
       }
     }
     expect(asked.length * tails.length).toBeGreaterThan(5000);

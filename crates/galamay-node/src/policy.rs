@@ -3222,22 +3222,19 @@ pub(crate) fn stamps_and_contents(a: &Action) -> (Vec<(PathBuf, Stamp)>, Option<
     (stamps, found)
 }
 
-/// The words the summary of a folder delete or move ends with, such as "It
-/// holds 4 files and 1 folder (5,120 bytes)."
-pub(crate) fn contents_sentence(c: &FolderContents) -> String {
-    let count = |n: u64, one: &str, many: &str| {
-        format!("{} {}", thousands(n), if n == 1 { one } else { many })
-    };
+/// The words the summary of a folder delete or move ends with, such as "Files
+/// inside: 4, folders inside: 1 (5,120 bytes)". Like every request it ends
+/// without a period: the windows tell a request from a message by that.
+pub(crate) fn contents_words(c: &FolderContents) -> String {
     if c.complete && c.files == 0 && c.folders == 0 {
-        return "It is empty.".into();
+        return "It is empty".into();
     }
-    let at_least = if c.complete { "" } else { "at least " };
-    format!(
-        "It holds {at_least}{} and {} ({}).",
-        count(c.files, "file", "files"),
-        count(c.folders, "folder", "folders"),
-        bytes(c.bytes)
-    )
+    let (files, folders, size) = (thousands(c.files), thousands(c.folders), bytes(c.bytes));
+    if c.complete {
+        format!("Files inside: {files}, folders inside: {folders} ({size})")
+    } else {
+        format!("Files inside: at least {files}, folders inside: at least {folders} ({size})")
+    }
 }
 
 /// Section 7 item 12: every entry stamped at preview must still be what it

@@ -155,6 +155,10 @@ interface Pattern {
   head: string;
   /** A sentence with another one in it, known by how it starts: looked at before all others. */
   wraps: boolean;
+  /** Words added to the end of another sentence: "{inner} Nothing was changed." */
+  adds: boolean;
+  /** The engine's messages end with a period, its requests ("Read {path}") do not. */
+  message: boolean;
   weight: number;
   /** The pattern with a sign in each place that no other pattern has in its fixed words. */
   sample: string;
@@ -197,7 +201,7 @@ function compile(of: EnginePattern): Pattern {
   const head = anchors[0]?.texts[0] ?? '';
   const weight = text.replace(/\{\w+\}/g, '').length;
   const sample = text.replace(/\{(\w+)\}/g, (_, name: string) => (name === 'n' ? '7' : '\uE000'));
-  return { key, anchors, names, head, wraps: head.length >= HEAD && names.length === 1 && isInner(names[0]) && anchors[0]?.counts.length === 0, weight, sample };
+  return { key, anchors, names, head, wraps: head.length >= HEAD && names.length === 1 && isInner(names[0]) && anchors[0]?.counts.length === 0, adds: head === '' && isInner(names[0]), message: text.endsWith('.'), weight, sample };
 }
 
 const COUNT = /[0-9]+(?:,[0-9]{3})*/y;
@@ -338,6 +342,16 @@ function sayNow(english: string, depth: number): string {
   // "Nothing was run: ..." with a sentence of the engine after it.
   for (const h of all) {
     if (!h.pattern.wraps) continue;
+    const text = put(h, depth, true);
+    if (text !== null) return text;
+  }
+  // Words added to a sentence that is known without them, whose last value took them in. A request (its last value may be a name) never gets a message added.
+  for (const h of all) {
+    const { adds, message, names, sample } = h.pattern;
+    if (!adds || !h.sure) continue;
+    const first = h.vars[names[0] ?? ''] ?? '';
+    const fits = (o: Hit): boolean => o === h || find(o.pattern, sample) !== null || (o.pattern.message === message && find(o.pattern, first) !== null);
+    if (!all.every(fits)) continue;
     const text = put(h, depth, true);
     if (text !== null) return text;
   }
