@@ -534,11 +534,15 @@ export interface CodeBlockRule {
    * element is kept while the site still has it, and used once it is gone.
    * `editor` matches the block or something in it once it has been drawn
    * again; `writing` while its code is still written. A kept text is whole
-   * only when it was read with `writing` gone, or at the end of the reply.
-   * A reply with a block that has no whole text is not passed on; the side
-   * panel says so.
+   * only when it was read with `writing` gone, or at the end of the reply, and
+   * never with `editor` there: the site may put the editor in while the code
+   * is still written, beside a `code` element that has only the start of it.
+   * With `fromPage` the code of a block with an editor is asked of the page's
+   * own data (`src/shared/page-code.ts`), and taken when every line the editor
+   * draws (`lines`) is in it. A reply with a block that has no whole text is
+   * not passed on; the side panel says so.
    */
-  redrawn?: { editor: string; writing: string };
+  redrawn?: { editor: string; writing: string; lines?: string; fromPage?: boolean };
   /** Where the language tag is, tried in order. */
   language?: LanguageSource[];
   /** The site's code text always ends with one extra line break: remove it. */

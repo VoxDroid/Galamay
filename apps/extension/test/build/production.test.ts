@@ -45,6 +45,9 @@ async function allText(dir: string): Promise<Map<string, string>> {
 }
 
 /** The match patterns of the supported chat sites, exactly (docs/providers.md). */
+/** The one script in the page's own world, on Qwen only: it answers with the text of a code box (src/shared/page-code.ts). */
+const PAGE_CODE = { matches: ['https://chat.qwen.ai/*'], js: ['page-code.js'], run_at: 'document_start', all_frames: false, world: 'MAIN' };
+
 const SITE_MATCHES = [
   'https://aistudio.google.com/*',
   'https://gemini.google.com/*',
@@ -83,7 +86,7 @@ describe('production build', () => {
     // Optional, for "Attach a page": asked at the click, one origin at a time, and given back.
     expect(manifest['optional_host_permissions']).toEqual(['http://*/*', 'https://*/*']);
     expect(manifest['optional_permissions']).toEqual(['tabs', 'scripting']);
-    expect(manifest['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }]);
+    expect(manifest['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }, PAGE_CODE]);
     expect(manifest['web_accessible_resources']).toEqual([
       { resources: [CHIP_FONT_PATH, CHIP_MARK_PATHS.x1, CHIP_MARK_PATHS.x2], matches: SITE_MATCHES, use_dynamic_url: true },
     ]);

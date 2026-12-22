@@ -6,6 +6,7 @@
  * element names; nothing from the page is ever parsed as HTML.
  */
 
+import { agrees, askPageForCode } from '../shared/page-code.ts';
 import type { CodeBlockRule, LanguageSource, ProviderSpec } from '../providers/spec.ts';
 
 const BLOCKS = new Set([
@@ -94,12 +95,31 @@ export interface CodeRead {
  */
 const kept = new WeakMap<Element, { code: string; language: string; whole: boolean; owner: string }>();
 
+/** The texts of the elements under `el` that `selector` names. */
+function textsOf(el: Element, selector: string): string[] {
+  try {
+    return [...el.querySelectorAll(selector)].map((x) => x.textContent);
+  } catch {
+    return [];
+  }
+}
+
 /** A block with `redrawn`: its code element where the site still has it, else the whole text kept from it. Never its drawn lines. */
 function readRedrawn(block: Element, rule: CodeBlockRule, redrawn: NonNullable<CodeBlockRule['redrawn']>): CodeRead {
   const language = languageOf(block, rule);
   const owner = block.closest('[id]')?.id ?? '';
   const was = kept.get(block);
   const before = was?.owner === owner ? was : undefined;
+  const edited = inside(block, redrawn.editor) !== null;
+  const sameLanguage = before === undefined || language === '' || before.language === '' || language === before.language;
+  if (edited) {
+    // A `code` element beside the editor has only the start of the code: it is not read.
+    const drawn = redrawn.lines === undefined ? [] : textsOf(block, redrawn.lines);
+    const code = redrawn.fromPage === true ? askPageForCode(block) : null;
+    if (code !== null && agrees(code, drawn)) return { code, language };
+    if (before?.whole === true && sameLanguage && agrees(before.code, drawn)) return { code: before.code, language: before.language || language };
+    return { code: '', language, unread: true };
+  }
   const el = inside(block, rule.code ?? 'code');
   if (el !== null) {
     let code = el.textContent;
@@ -111,7 +131,6 @@ function readRedrawn(block: Element, rule: CodeBlockRule, redrawn: NonNullable<C
     kept.set(block, { code, language, whole, owner });
     return { code, language };
   }
-  const sameLanguage = before === undefined || language === '' || before.language === '' || language === before.language;
   if (before?.whole === true && sameLanguage) return { code: before.code, language: before.language || language };
   return { code: '', language, unread: true };
 }
@@ -129,7 +148,7 @@ export function keepWholeCode(reply: Element, rule: CodeBlockRule | undefined): 
     return;
   }
   for (const block of blocks) {
-    if (inside(block, rule.code ?? 'code') === null) continue;
+    if (inside(block, rule.code ?? 'code') === null || inside(block, rule.redrawn.editor) !== null) continue;
     const read = readCodeBlock(block, rule);
     const entry = kept.get(block);
     if (entry !== undefined && read?.unread !== true) entry.whole = true;

@@ -171,7 +171,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | A slower default pace on sites that refuse fast sends (DeepSeek, Kimi, T3 Chat), and a resend after a short speed limit | done |
 | Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | done |
 | Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |
-| Qwen, Z.ai, Perplexity | done (built from recordings of the real pages of 2026-12-22 and tested with stand-ins; Galamay itself has not been run on any of the three yet. Qwen's code is read before the site redraws it as an editor, and a reply with a box that was not read whole is not passed on) |
+| Qwen, Z.ai, Perplexity | done (built from recordings of the real pages of 2026-12-22 and tested with stand-ins; a first task went through on Z.ai and Perplexity, the long test has not been run. Qwen's code is read before the site redraws it as an editor, and a reply with a box that was not read whole is not passed on) |
 | Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
 | Public compatibility table: each site, how far it was tested and what is known not to work (`docs/providers.md`, short in the README) | done |
 | Other languages | later |

@@ -144,6 +144,11 @@ the short version.
   page's text is untrusted data: it is marked as such, Galamay's block markers
   in it are escaped, and while the file may still be in the message box,
   Galamay sends nothing of its own on that page, in whatever chat it shows.
+- On Qwen only, a second small script (`page-code.js`) runs in the page's own
+  world, where the exact text of a code box is kept. It answers with that text
+  when Galamay's own script asks for a box, and it holds no secret, is told
+  nothing and cannot reach the extension or the app. What it answers is
+  treated as the page's words, like every reply.
 
 What Galamay does not protect against is listed in the protocol's
 ["Known limits"](docs/protocol.md#known-limits) (the link and pairing) and

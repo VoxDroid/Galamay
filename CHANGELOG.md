@@ -54,9 +54,9 @@ All notable changes to Galamay. The format follows
 - Three more chat sites: Z.ai, Perplexity and Qwen. A first task (list, write,
   read back) went through on the real Z.ai and Perplexity; the long test has
   not been run on them.
-- On Qwen, which draws finished code again in an editor, the code is kept from
-  the page before that. A reply with a code block that could not be read whole
-  is not passed on, and the side panel says so.
+- On Qwen, which draws code again in an editor, the code is kept from before
+  that or read from the page's own data. A reply with a code block that could
+  not be read whole is not passed on, and the side panel says so.
 - A tool server for other programs, under Settings in the app, off by default:
   an editor, a desktop chat app or an agent in a terminal that speaks MCP can
   use Galamay's file, git, command and web tools, with your folders, approvals,
