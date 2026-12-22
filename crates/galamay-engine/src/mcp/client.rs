@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::config::Transport;
+use super::oauth::Auth;
 use futures_util::{SinkExt as _, StreamExt as _};
 
 /// The protocol version Galamay asks for.
@@ -101,6 +102,8 @@ struct Http {
     >,
     url: hyper::Uri,
     headers: Vec<(hyper::header::HeaderName, hyper::header::HeaderValue)>,
+    /// The user's sign-in, when the server has one.
+    auth: Arc<Auth>,
     session: Mutex<Option<hyper::header::HeaderValue>>,
     version: Mutex<Option<hyper::header::HeaderValue>>,
     /// The HTTP status of the last answer that was not a success.
@@ -241,11 +244,23 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
 }
 
 impl Client {
-    /// Starts or reaches the server and runs `initialize`.
+    /// [`Client::connect_with`] without a sign-in.
+    #[cfg(test)]
     pub(crate) async fn connect(
         transport: &Transport,
         app_version: &str,
         notes: mpsc::UnboundedSender<Note>,
+    ) -> Result<(Client, ServerHello), String> {
+        Client::connect_with(transport, app_version, notes, Auth::none()).await
+    }
+
+    /// Starts or reaches the server and runs `initialize`. `auth` is the
+    /// user's sign-in to a server reached over the network.
+    pub(crate) async fn connect_with(
+        transport: &Transport,
+        app_version: &str,
+        notes: mpsc::UnboundedSender<Note>,
+        auth: Arc<Auth>,
     ) -> Result<(Client, ServerHello), String> {
         let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
         let (outbox, outbox_rx) = mpsc::unbounded_channel::<Value>();
@@ -274,14 +289,15 @@ impl Client {
                 }
             }
             Transport::Http { url, headers } => {
-                let http = Arc::new(Http::new(url, headers)?);
+                let http = Arc::new(Http::new(url, headers, auth.clone())?);
                 tokio::spawn(post_outbox(http.clone(), outbox_rx));
                 Conn::Http(http)
             }
             Transport::WebSocket { url, headers } => {
-                let socket = open_socket(url, headers).await?;
+                let socket = open_socket(url, headers, &auth).await?;
                 let task = tokio::spawn(run_socket(
                     socket,
+                    auth.clone(),
                     outbox_rx,
                     waiting.clone(),
                     outbox.clone(),
@@ -356,6 +372,7 @@ impl Client {
             has_prompts: can("prompts"),
         };
         client.notify("notifications/initialized", json!({}));
+        auth.accepted();
         Ok((client, server))
     }
 
@@ -626,20 +643,18 @@ async fn open_stream(
     outbox: mpsc::UnboundedSender<Value>,
     notes: &mpsc::UnboundedSender<Note>,
 ) -> Result<Reader, String> {
-    let mut b = hyper::Request::get(http.url.clone())
-        .header(hyper::header::ACCEPT, "text/event-stream")
-        .header(hyper::header::CACHE_CONTROL, "no-store");
-    for (k, v) in &http.headers {
-        b = b.header(k, v);
-    }
-    let req = b
-        .body(Full::new(Bytes::new()))
-        .map_err(|e| format!("the request could not be built ({e})"))?;
     let resp = http
-        .client
-        .request(req)
-        .await
-        .map_err(|e| format!("the server could not be reached ({e})"))?;
+        .authorized(|token| {
+            let mut b = hyper::Request::get(http.url.clone())
+                .header(hyper::header::ACCEPT, "text/event-stream")
+                .header(hyper::header::CACHE_CONTROL, "no-store");
+            for (k, v) in &with_token(&http.headers, token) {
+                b = b.header(k, v);
+            }
+            b.body(Full::new(Bytes::new()))
+                .map_err(|e| format!("the request could not be built ({e})"))
+        })
+        .await?;
     let is_stream = resp
         .headers()
         .get(hyper::header::CONTENT_TYPE)
@@ -679,7 +694,8 @@ async fn open_stream(
                         }
                         Err(e) => break 'read e,
                     }
-                } else if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                } else if let Ok(mut v) = serde_json::from_str::<Value>(&data) {
+                    http.auth.scrub(&mut v);
                     take_in(v, &waiting, &outbox, &notes);
                 }
             }
@@ -762,6 +778,31 @@ fn parse_headers(
     Ok(list)
 }
 
+/// The headers to send: the user's, with the token of a sign-in in the place
+/// of any `Authorization` of theirs.
+fn with_token(headers: &HeaderList, token: Option<&str>) -> HeaderList {
+    let mut list = headers.clone();
+    let value =
+        token.and_then(|t| hyper::header::HeaderValue::from_str(&format!("Bearer {t}")).ok());
+    if let Some(mut value) = value {
+        value.set_sensitive(true);
+        list.retain(|(name, _)| name != hyper::header::AUTHORIZATION);
+        list.push((hyper::header::AUTHORIZATION, value));
+    }
+    list
+}
+
+/// What is added to the words of a refusal with `status`.
+fn refusal(status: u16) -> &'static str {
+    match status {
+        401 => {
+            " (the server asks you to sign in, or refused the token; see Tool servers in Galamay's settings)"
+        }
+        403 => " (the server refused the credentials; check the headers in Galamay's settings)",
+        _ => "",
+    }
+}
+
 /// Checks a server address: `https`, or `http` to this computer only.
 pub(crate) fn check_url(url: &str) -> Result<hyper::Uri, String> {
     let uri: hyper::Uri = url
@@ -840,40 +881,73 @@ fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
 
 /// Opens a connection to a WebSocket server and asks for the sub-protocol
 /// `mcp`. The connection is made, and secured for `wss`, as the HTTP
-/// transports do it.
+/// transports do it. A sign-in's token goes with the opening request.
 async fn open_socket(
     url: &str,
     headers: &std::collections::BTreeMap<String, String>,
+    auth: &Auth,
 ) -> Result<Socket, String> {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tower_service::Service;
+    use tokio_tungstenite::tungstenite::Error as E;
 
     let uri = check_ws_url(url)?;
     check_ws_headers(headers)?;
     let list = parse_headers(headers)?;
+    let token = auth.bearer().await;
+    let mut got = socket_once(&uri, with_token(&list, token.as_deref())).await;
+    if matches!(&got, Err(SocketFailure::Socket(E::Http(r))) if r.status().as_u16() == 401) {
+        if let Some(new) = auth.rejected(token.as_deref()).await {
+            got = socket_once(&uri, with_token(&list, Some(&new))).await;
+        }
+    }
+    got.map_err(|e| match e {
+        SocketFailure::Words(w) => w,
+        SocketFailure::Socket(e) => {
+            if let E::Http(r) = &e {
+                if r.status().as_u16() == 401 {
+                    auth.note_refused(r.headers());
+                }
+            }
+            socket_error(&e)
+        }
+    })
+}
+
+/// Why a WebSocket was not opened.
+enum SocketFailure {
+    Words(String),
+    Socket(tokio_tungstenite::tungstenite::Error),
+}
+
+/// One attempt to open a WebSocket with the headers in `list`.
+async fn socket_once(uri: &hyper::Uri, list: HeaderList) -> Result<Socket, SocketFailure> {
+    use SocketFailure::Words;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tower_service::Service;
+
     let secure = uri.scheme_str() == Some("wss");
     let authority = uri
         .authority()
-        .ok_or_else(|| "the address has no host".to_string())?;
+        .ok_or_else(|| Words("the address has no host".to_string()))?;
     let to: hyper::Uri = format!("{}://{authority}/", if secure { "https" } else { "http" })
         .parse()
-        .map_err(|_| "the address is not a valid URL".to_string())?;
+        .map_err(|_| Words("the address is not a valid URL".to_string()))?;
     let mut tls = hyper_rustls::HttpsConnectorBuilder::new()
         .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
-        .map_err(|e| format!("secure connections could not be set up ({e})"))?
+        .map_err(|e| Words(format!("secure connections could not be set up ({e})")))?
         .https_or_http()
         .enable_http1()
         .build();
     std::future::poll_fn(|cx| tls.poll_ready(cx))
         .await
-        .map_err(|e| format!("the server could not be reached ({e})"))?;
+        .map_err(|e| Words(format!("the server could not be reached ({e})")))?;
     let stream = tls
         .call(to)
         .await
-        .map_err(|e| format!("the server could not be reached ({e})"))?;
+        .map_err(|e| Words(format!("the server could not be reached ({e})")))?;
     let mut req = uri
+        .clone()
         .into_client_request()
-        .map_err(|e| format!("the request could not be built ({e})"))?;
+        .map_err(|e| Words(format!("the request could not be built ({e})")))?;
     req.headers_mut().insert(
         hyper::header::SEC_WEBSOCKET_PROTOCOL,
         hyper::header::HeaderValue::from_static("mcp"),
@@ -887,7 +961,7 @@ async fn open_socket(
         Some(ws_config()),
     )
     .await
-    .map_err(|e| socket_error(&e))?;
+    .map_err(SocketFailure::Socket)?;
     Ok(socket)
 }
 
@@ -897,18 +971,11 @@ fn socket_error(e: &tokio_tungstenite::tungstenite::Error) -> String {
     use tokio_tungstenite::tungstenite::Error as E;
     use tokio_tungstenite::tungstenite::error::{CapacityError, ProtocolError};
     match e {
-        E::Http(resp) => {
-            let what = match resp.status().as_u16() {
-                401 | 403 => {
-                    " (the server refused the credentials; check the headers in Galamay's settings)"
-                }
-                _ => "",
-            };
-            format!(
-                "the server answered HTTP {} to the WebSocket request{what}",
-                resp.status().as_u16()
-            )
-        }
+        E::Http(resp) => format!(
+            "the server answered HTTP {} to the WebSocket request{}",
+            resp.status().as_u16(),
+            refusal(resp.status().as_u16())
+        ),
         E::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => {
             "the server did not accept the sub-protocol mcp".into()
         }
@@ -928,6 +995,7 @@ fn socket_error(e: &tokio_tungstenite::tungstenite::Error) -> String {
 /// connection fails every wait and is noted.
 async fn run_socket(
     mut socket: Socket,
+    auth: Arc<Auth>,
     mut rx: mpsc::UnboundedReceiver<Value>,
     waiting: Waiting,
     outbox: mpsc::UnboundedSender<Value>,
@@ -959,7 +1027,8 @@ async fn run_socket(
                 Some(Err(e)) => break socket_error(&e),
                 Some(Ok(Message::Text(text))) => {
                     // Anything that is not JSON is skipped.
-                    if let Ok(v) = serde_json::from_str::<Value>(text.as_str()) {
+                    if let Ok(mut v) = serde_json::from_str::<Value>(text.as_str()) {
+                        auth.scrub(&mut v);
                         take_in(v, &waiting, &outbox, &notes);
                     }
                 }
@@ -996,6 +1065,7 @@ impl Http {
     fn new(
         url: &str,
         headers: &std::collections::BTreeMap<String, String>,
+        auth: Arc<Auth>,
     ) -> Result<Http, String> {
         let url = check_url(url)?;
         let list = parse_headers(headers)?;
@@ -1012,6 +1082,7 @@ impl Http {
             client,
             url,
             headers: list,
+            auth,
             session: Mutex::new(None),
             version: Mutex::new(None),
             refused: std::sync::atomic::AtomicU16::new(0),
@@ -1019,7 +1090,11 @@ impl Http {
         })
     }
 
-    fn build(&self, msg: &Value) -> Result<hyper::Request<Full<Bytes>>, String> {
+    fn build(
+        &self,
+        msg: &Value,
+        token: Option<&str>,
+    ) -> Result<hyper::Request<Full<Bytes>>, String> {
         use hyper::header::{ACCEPT, CONTENT_TYPE};
         let to = lock(&self.endpoint)
             .clone()
@@ -1027,7 +1102,7 @@ impl Http {
         let mut b = hyper::Request::post(to)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream");
-        for (k, v) in &self.headers {
+        for (k, v) in &with_token(&self.headers, token) {
             b = b.header(k, v);
         }
         if let Some(s) = lock(&self.session).clone() {
@@ -1040,13 +1115,35 @@ impl Http {
             .map_err(|e| format!("the request could not be built ({e})"))
     }
 
+    /// Sends what `request` builds with the sign-in's token. A 401 is
+    /// tried once more with a renewed token; one that stays is recorded.
+    async fn authorized(
+        &self,
+        request: impl Fn(Option<&str>) -> Result<hyper::Request<Full<Bytes>>, String>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>, String> {
+        let send = |req| async {
+            self.client
+                .request(req)
+                .await
+                .map_err(|e| format!("the server could not be reached ({e})"))
+        };
+        let token = self.auth.bearer().await;
+        let mut resp = send(request(token.as_deref())?).await?;
+        if resp.status() == hyper::StatusCode::UNAUTHORIZED {
+            if let Some(new) = self.auth.rejected(token.as_deref()).await {
+                resp = send(request(Some(&new))?).await?;
+            }
+        }
+        if resp.status() == hyper::StatusCode::UNAUTHORIZED {
+            self.auth.note_refused(resp.headers());
+        } else if resp.status().is_success() {
+            self.auth.accepted();
+        }
+        Ok(resp)
+    }
+
     async fn send(&self, msg: &Value) -> Result<hyper::Response<hyper::body::Incoming>, String> {
-        let req = self.build(msg)?;
-        let resp = self
-            .client
-            .request(req)
-            .await
-            .map_err(|e| format!("the server could not be reached ({e})"))?;
+        let resp = self.authorized(|token| self.build(msg, token)).await?;
         if let Some(s) = resp.headers().get("mcp-session-id") {
             if s.len() <= 256 && s.to_str().is_ok() {
                 *lock(&self.session) = Some(s.clone());
@@ -1060,15 +1157,10 @@ impl Http {
             return Err("the server ended the session".into());
         }
         if !status.is_success() {
-            let what = match status.as_u16() {
-                401 | 403 => {
-                    " (the server refused the credentials; check the headers in Galamay's settings)"
-                }
-                _ => "",
-            };
             return Err(format!(
-                "the server answered HTTP {}{what}",
-                status.as_u16()
+                "the server answered HTTP {}{}",
+                status.as_u16(),
+                refusal(status.as_u16())
             ));
         }
         Ok(resp)
@@ -1114,7 +1206,8 @@ impl Http {
                     return Err("the server's answer is larger than 64 MB".into());
                 }
                 for (_, event) in events.push(&data)? {
-                    if let Ok(v) = serde_json::from_str::<Value>(&event) {
+                    if let Ok(mut v) = serde_json::from_str::<Value>(&event) {
+                        self.auth.scrub(&mut v);
                         take_in(v, waiting, outbox, notes);
                     }
                 }
@@ -1129,8 +1222,9 @@ impl Http {
                 .await
                 .map_err(|_| "the server's answer is larger than 16 MB or broke off".to_string())?
                 .to_bytes();
-            let v: Value = serde_json::from_slice(&bytes)
+            let mut v: Value = serde_json::from_slice(&bytes)
                 .map_err(|_| "the server's answer is not JSON".to_string())?;
+            self.auth.scrub(&mut v);
             take_in(v, waiting, outbox, notes);
             Ok(())
         } else {

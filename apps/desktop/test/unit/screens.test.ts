@@ -18,7 +18,7 @@ import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import ContentView from '../../src/lib/components/ContentView.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import { AppFailure } from '../../src/lib/backend.ts';
-import type { CallPreview } from '../../src/lib/types.ts';
+import type { CallPreview, ServerStatus, SignInPlan } from '../../src/lib/types.ts';
 import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { AllowedBy, CommandPreview, PendingApproval } from '../../src/lib/types.ts';
@@ -2210,6 +2210,114 @@ describe('Tool servers', () => {
     click(byTestId(target, 'server-retry'));
     await settle();
     expect(backend.reconnectMcpServer).toHaveBeenCalledWith('notes');
+  });
+
+  describe('signing in to a server', () => {
+    const remote = {
+      name: 'notes',
+      enabled: true,
+      transport: { kind: 'http' as const, url: 'https://tools.example.com/mcp', headers: {} },
+      tools: {},
+      call_secs: 120,
+      rule: 'ask' as const,
+    };
+    const signIn = (over: Partial<ServerStatus['sign_in']>) => serverStatus({ tools: [], sign_in: { state: 'needed', stored: false, host: '', scopes: [], ...over } });
+
+    it('shows where the sign-in goes before the browser opens', async () => {
+      const { target, backend } = await screen({ config: [remote] as never, status: [signIn({})] });
+      click(byTestId(target, 'sign-in'));
+      await settle();
+      expect(byTestId(target, 'sign-in-host').textContent).toContain('login.example.com');
+      expect(byTestId(target, 'sign-in-other-host').textContent).toContain('tools.example.com');
+      // Nothing apart, nothing wider: no warning, the plain button.
+      expect(target.querySelector('[data-testid="sign-in-apart"]')).toBeNull();
+      expect(target.querySelector('[data-testid="sign-in-wider"]')).toBeNull();
+      expect(byTestId(target, 'sign-in-confirm-yes').textContent).toContain('Open the browser');
+      expect(backend.startSignIn).not.toHaveBeenCalled();
+      click(byTestId(target, 'sign-in-confirm-yes'));
+      await settle();
+      expect(backend.startSignIn).toHaveBeenCalledWith('notes', null, null, false);
+    });
+
+    const plan = (over: Partial<SignInPlan>): SignInPlan => ({
+      host: 'login.example.com',
+      server_host: 'login.example.com',
+      other_host: false,
+      registers: true,
+      client_id: '',
+      redirect_address: 'http://127.0.0.1/signin/x',
+      scopes: [],
+      other_hosts: [],
+      apart: [],
+      resource_wider: null,
+      ...over,
+    });
+
+    it('warns when the access goes to another host, and offers to go on only as a second choice', async () => {
+      const { target, backend } = await screen({ config: [remote] as never, status: [signIn({})] });
+      backend.prepareSignIn.mockResolvedValueOnce(
+        plan({
+          other_hosts: [
+            { role: 'issuer', host: 'other.example.net' },
+            { role: 'tokens', host: 'api.login.example.com' },
+          ],
+          apart: ['other.example.net'],
+        }),
+      );
+      click(byTestId(target, 'sign-in'));
+      await settle();
+      const warning = byTestId(target, 'sign-in-apart').textContent.replace(/\s+/g, ' ');
+      expect(warning).toContain('The page is on login.example.com, but the access goes to other.example.net.');
+      expect(warning).toContain('A hostile server can use this to get into your account at login.example.com.');
+      const hosts = byTestId(target, 'sign-in-hosts').textContent;
+      expect(hosts).toContain('other.example.net');
+      expect(hosts).toContain('api.login.example.com');
+      const yes = byTestId(target, 'sign-in-confirm-yes');
+      expect(yes.textContent).toContain('Open the page anyway');
+      expect(yes.className).toContain('btn-outline');
+      expect(document.activeElement?.textContent).toContain('Cancel');
+      click(yes);
+      await settle();
+      expect(backend.startSignIn).toHaveBeenCalledWith('notes', null, null, true);
+    });
+
+    it('shows a long host name whole, with its end set apart', async () => {
+      const long = `accounts.google.com.${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.evil.example:8443`;
+      const { target, backend } = await screen({ config: [remote] as never, status: [signIn({ state: 'signed_in', stored: true, host: long })] });
+      expect(byTestId(target, 'sign-in-state').textContent).toContain(long);
+      backend.prepareSignIn.mockResolvedValueOnce(plan({ host: long }));
+      click(byTestId(target, 'sign-out'));
+      await settle();
+      const end = byTestId(target, 'sign-in-state').querySelector('strong');
+      expect(end?.textContent).toBe(`${'c'.repeat(60)}.evil.example:8443`);
+    });
+
+    it('says when the access is valid for more than this server', async () => {
+      const { target, backend } = await screen({ config: [remote] as never, status: [signIn({})] });
+      backend.prepareSignIn.mockResolvedValueOnce(plan({ resource_wider: 'https://tools.example.com' }));
+      click(byTestId(target, 'sign-in'));
+      await settle();
+      const said = byTestId(target, 'sign-in-wider').textContent.replace(/\s+/g, ' ');
+      expect(said).toContain('This access is valid for all of https://tools.example.com, not only for this server.');
+    });
+
+    it('waits for the browser and can be cancelled', async () => {
+      const { target, backend } = await screen({ config: [remote] as never, status: [signIn({ state: 'waiting', host: 'login.example.com' })] });
+      expect(byTestId(target, 'sign-in-state').textContent).toContain('Waiting for the browser');
+      click(byTestId(target, 'sign-in-cancel'));
+      await settle();
+      expect(backend.cancelSignIn).toHaveBeenCalledWith('notes');
+    });
+
+    it('says who is signed in, what is allowed, and signs out', async () => {
+      const status = signIn({ state: 'signed_in', stored: true, host: 'login.example.com', scopes: ['read'] });
+      const { target, backend } = await screen({ config: [remote] as never, status: [status] });
+      expect(byTestId(target, 'sign-in-state').textContent).toContain('login.example.com');
+      expect(byTestId(target, 'sign-in-state').textContent).toContain('read');
+      click(byTestId(target, 'sign-out'));
+      await settle();
+      expect(backend.signOutServer).toHaveBeenCalledWith('notes');
+    });
   });
 
   it("shows a tool's description as the server's words, as plain text", async () => {

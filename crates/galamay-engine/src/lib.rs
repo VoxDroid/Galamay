@@ -103,6 +103,7 @@ pub use instrfiles::{
 pub use mcp::config::{
     MCP_SERVERS_FILE, McpConfig, ServerConfig, ServerRule, ToolSetting, Transport,
 };
+pub use mcp::oauth::{MCP_SIGNIN_FILE, PlanHost, SignInPlan, SignInView};
 pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
 pub use mycommands::{COMMANDS_FILE, MAX_COMMANDS, SavedCommand};
