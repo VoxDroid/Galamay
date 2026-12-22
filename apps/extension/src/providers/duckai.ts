@@ -1,16 +1,16 @@
 /**
  * Duck.ai (https://duck.ai), from the page as recorded on 2026-12-22 (one
- * chat of two messages, no account, the model GPT-6 Luna). Galamay has not
- * been run on the site itself yet. What the recording did not show is marked
+ * chat of two messages, no account, the model GPT-6 Luna). First tasks went
+ * through on the site the same day. What neither showed is marked
  * "unconfirmed" here and in docs/providers.md.
  *
  * - The site works without an account, so there is no signed-out state.
  * - The path is always `/`; a chat's id is in the query (`/?chatID=<uuid>`).
- *   Anything else there is a new chat. When the address changes after the
- *   first send was not measured. The chat on duckduckgo.com was not looked
- *   at and is left off.
+ *   Anything else there is a new chat. The address changes about a second
+ *   after the first send. The chat on duckduckgo.com was not looked at and is
+ *   left off.
  * - The composer is a textarea; its value with an `input` event takes line
- *   breaks. Whether Enter sends was not recorded (unconfirmed).
+ *   breaks. Enter sends.
  * - Send is the submit button of the composer's form, found also without its
  *   English label. That it is the only one there is unconfirmed.
  * - The Stop button is always in the page and enabled only while a reply is
@@ -47,6 +47,8 @@ const MODEL = `${ACTIVE}:not(:has(~ ${ACTIVE})) div[id^="heading-"]`;
 export const duckAiProvider: ProviderSpec = {
   id: 'duckai',
   name: 'Duck.ai',
+  // Under the chat's title and the line on privacy below it.
+  chipTop: 72,
   matches: ['https://duck.ai/*'],
   origins: ['https://duck.ai'],
   paths: '^/$',
