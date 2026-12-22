@@ -669,6 +669,8 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'git.diff': { words: 'Show the changes in Git', glyph: 'read' },
   'git.log': { words: 'Show the Git history', glyph: 'list' },
   'git.commit': { words: 'Commit with Git', glyph: 'write' },
+  'git.worktree_add': { words: 'Make a Git worktree', glyph: 'write' },
+  'git.worktree_remove': { words: 'Remove a Git worktree', glyph: 'delete' },
   'clipboard.read': { words: 'Read the clipboard', glyph: 'read' },
   'clipboard.write': { words: 'Put text on the clipboard', glyph: 'write' },
   'screen.capture': { words: 'Take a picture of the screen', glyph: 'read' },
@@ -693,9 +695,12 @@ export function isCommand(tool: string): boolean {
   return tool === 'proc.run' || tool === 'proc.shell' || tool === 'proc.write';
 }
 
-/** Whether undo can reverse a kind of step: a change to files, not a command, a Git commit, or a call to a connected server, which names no file. */
+/** The Git tools that change a repository; Galamay cannot undo any of them. */
+const GIT_CHANGES: readonly string[] = ['git.commit', 'git.worktree_add', 'git.worktree_remove'];
+
+/** Whether undo can reverse a kind of step: a change to files, not a command, a Git commit or worktree, or a call to a connected server, which names no file. */
 export function reversibleStep(step: { tool: string; paths: readonly string[] }): boolean {
-  return !step.tool.startsWith('proc.') && step.tool !== 'git.commit' && step.paths.length > 0;
+  return !step.tool.startsWith('proc.') && !GIT_CHANGES.includes(step.tool) && step.paths.length > 0;
 }
 
 /** What an effect does, as a short phrase that comes before its path. */

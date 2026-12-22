@@ -42,6 +42,8 @@ export const TOOL_WORDS: Readonly<Record<string, string | undefined>> = {
   'git.diff': 'Show the changes in Git',
   'git.log': 'Show the Git history',
   'git.commit': 'Commit with Git',
+  'git.worktree_add': 'Make a Git worktree',
+  'git.worktree_remove': 'Remove a Git worktree',
   'clipboard.read': 'Read the clipboard',
   'clipboard.write': 'Put text on the clipboard',
   'screen.capture': 'Take a picture of the screen',
