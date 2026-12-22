@@ -332,6 +332,7 @@ pub(crate) enum CoreMsg {
         conn: u64,
         tx: mpsc::Sender<Outbound>,
         ext_version: String,
+        say_now: bool,
     },
     ConnClosed {
         conn: u64,
@@ -679,6 +680,9 @@ struct Session {
     conn: u64,
     tx: mpsc::Sender<Outbound>,
     ext_version: String,
+    /// The extension types a `say` with `now` at once or not at all; one
+    /// that does not gets no message Galamay sends by itself.
+    say_now: bool,
 }
 
 /// Who a `say` of the control server is from, in the log.
@@ -1432,6 +1436,9 @@ impl Core {
 
     fn on_delivery(&mut self, re: &MessageId, ok: bool, error: Option<String>) {
         if let Some(say) = self.says.remove(re.as_str()) {
+            if !ok {
+                self.page_refused(re.as_str(), error.as_deref());
+            }
             self.say_answered(say, ok, error);
             return;
         }
@@ -3338,11 +3345,17 @@ impl Core {
         let Some(task) = self.tasks.get_mut(&task_id) else {
             return;
         };
-        if task.state == TaskState::Paused {
-            // A message nobody typed just now lets no paused task go on.
-            if by_galamay {
-                return;
+        // A message Galamay sent by itself is not the user's act in any
+        // phase: it closes no approval, moves no command and lets no task go
+        // on. Results on their way are not taken for answered by the reply to
+        // it.
+        if by_galamay {
+            if task.phase == Phase::Delivering {
+                task.spoke_since_send = true;
             }
+            return;
+        }
+        if task.state == TaskState::Paused {
             task.steps = 0;
             task.format_errors = 0;
             task.phase = Phase::Idle;
@@ -4021,6 +4034,7 @@ impl Core {
         if self.session.take().is_none() {
             return;
         }
+        self.changed();
         self.shared
             .note("link", None, None, "the extension disconnected");
         self.expire_probes(
@@ -4061,6 +4075,7 @@ impl Core {
                 conn,
                 tx,
                 ext_version,
+                say_now,
             } => {
                 if let Some(old) = self.session.as_ref().map(|s| s.conn) {
                     if old != conn {
@@ -4072,7 +4087,10 @@ impl Core {
                     conn,
                     tx,
                     ext_version: ext_version.clone(),
+                    say_now,
                 });
+                // The app says when the extension must be updated.
+                self.changed();
                 self.shared.note(
                     "link",
                     None,
@@ -4490,24 +4508,27 @@ impl Core {
     /// Types a message into a chat as the user's own, for the control
     /// server. Nothing is sent when the chat is busy, not ready or typing
     /// results.
+    /// Sends a `say` and returns its id; none when it was refused here, so
+    /// nothing left the app.
     fn start_say(
         &mut self,
         tab: TabId,
         text: String,
         chat: Option<&str>,
         who: &'static str,
+        now: bool,
         reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
-    ) {
+    ) -> Option<String> {
         if let Some(e) = self.control_blocked(tab, "nothing was sent", "message") {
             let _ = reply.send(Err(e));
-            return;
+            return None;
         }
         if chat.is_some_and(|c| self.tabs.get(&tab).is_none_or(|t| t.chat != c)) {
             let _ = reply.send(Err(EngineError::Refused(
                 "The browser tab shows another chat now, so nothing was sent. Open the chat it belongs to and try again."
                     .into(),
             )));
-            return;
+            return None;
         }
         if who == BY_CONTROL {
             self.auto.sent_for_another(&text);
@@ -4518,6 +4539,7 @@ impl Core {
             tab,
             text,
             chat: chat.map(str::to_owned),
+            now,
         }) {
             Some(id) => {
                 self.shared.note(
@@ -4527,7 +4549,7 @@ impl Core {
                     &format!("{who} sent {chars} characters into the chat of tab {tab}"),
                 );
                 self.says.insert(
-                    id,
+                    id.clone(),
                     PendingSay {
                         tab,
                         who,
@@ -4535,12 +4557,14 @@ impl Core {
                         reply,
                     },
                 );
+                Some(id)
             }
             None => {
                 let _ = reply.send(Err(EngineError::Refused(
                     "Galamay could not queue the message for the extension, so nothing was sent."
                         .into(),
                 )));
+                None
             }
         }
     }
@@ -4963,7 +4987,7 @@ impl Core {
                 reply,
             } => {
                 let who = if by_user { "the user" } else { BY_CONTROL };
-                self.start_say(tab, text, chat.as_deref(), who, reply);
+                self.start_say(tab, text, chat.as_deref(), who, false, reply);
             }
             Api::Auto(request) => self.on_auto(request),
             Api::SetPageMode {

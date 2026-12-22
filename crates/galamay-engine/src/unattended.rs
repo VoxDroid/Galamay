@@ -4,14 +4,15 @@
 //! file of the data folder, written before a message goes out, so a restart
 //! neither sends one twice nor starts the limits again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use galamay_protocol::wire::ChatLabel;
 use serde::{Deserialize, Serialize};
 
 use crate::liststore::free_name;
-use crate::schedule::{LastRun, Progress, When};
+use crate::schedule::{LastRun, MAX_SCHEDULES, Progress, When, check_words};
 
 /// The file in the data folder.
 pub const UNATTENDED_FILE: &str = "unattended.json";
@@ -29,6 +30,8 @@ pub(crate) const MAX_PER_DAY: usize = 60;
 /// answers an approval of it.
 pub(crate) const MAX_IN_A_ROW: u8 = 5;
 const DAY_MS: i64 = 24 * 3600 * 1000;
+/// The times a clock can give: from 1970 to the end of the year 9999.
+const TIMES: std::ops::RangeInclusive<i64> = 0..=253_402_300_799_999;
 
 /// One schedule as it is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +52,20 @@ pub(crate) struct Schedule {
     pub failures: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<LastRun>,
+}
+
+impl Schedule {
+    /// The rules one is held to when the user saves it, apart from those on
+    /// what is there at that moment.
+    fn valid(&self) -> bool {
+        !self.id.is_empty()
+            && !self.chat.chat.is_empty()
+            && self.text.is_some() != self.prompt.is_some()
+            && check_words(&self.name, self.text.as_deref()).is_ok()
+            && self.when.check().is_ok()
+            && TIMES.contains(&self.progress.since)
+            && self.progress.next.is_none_or(|n| TIMES.contains(&n))
+    }
 }
 
 /// A chat whose ended processes the AI is told of.
@@ -83,6 +100,31 @@ pub(crate) struct Saved {
     pub last_id: u64,
 }
 
+/// The record in `bytes`, and how many of its schedules are not valid.
+fn read_saved(bytes: &[u8]) -> Result<(Saved, usize), String> {
+    let mut all: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    // One by one, so that a single bad entry does not take the others along.
+    let entries = match all.get_mut("schedules").map(serde_json::Value::take) {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(entries)) => {
+            all["schedules"] = serde_json::Value::Array(Vec::new());
+            entries
+        }
+        Some(_) => return Err("the schedules are not a list".into()),
+    };
+    let mut saved: Saved = serde_json::from_value(all).map_err(|e| e.to_string())?;
+    let count = entries.len();
+    let mut ids = HashSet::new();
+    saved.schedules = entries
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Schedule>(v).ok())
+        .filter(|s| s.valid() && ids.insert(s.id.clone()))
+        .take(MAX_SCHEDULES)
+        .collect();
+    let out = count - saved.schedules.len();
+    Ok((saved, out))
+}
+
 /// The record and its file.
 #[derive(Debug, Default)]
 pub(crate) struct Store {
@@ -95,19 +137,26 @@ pub(crate) struct Store {
 
 impl Store {
     /// Reads the record in `dir`. A file that cannot be read gives an empty
-    /// one, so nothing is sent by itself, and a warning.
+    /// one, so nothing is sent by itself, and a warning. A schedule that
+    /// breaks a rule a saved one is held to is left out, with a warning.
     pub(crate) fn open(dir: &Path) -> (Store, Option<String>) {
         let file = dir.join(UNATTENDED_FILE);
         let read = match std::fs::metadata(&file) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Saved::default(), 0)),
             Err(e) => Err(e.to_string()),
             Ok(m) if m.len() > FILE_MAX_BYTES => Err("the file is too large".into()),
             Ok(_) => std::fs::read(&file)
                 .map_err(|e| e.to_string())
-                .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())),
+                .and_then(|b| read_saved(&b)),
         };
         let (data, warning) = match read {
-            Ok(data) => (data, None),
+            Ok((data, 0)) => (data, None),
+            Ok((data, out)) => (
+                data,
+                Some(format!(
+                    "{out} of your scheduled messages in the file are not valid and are left out. The file is kept as {DAMAGED_FILE} at the next change."
+                )),
+            ),
             Err(e) => (
                 Saved::default(),
                 Some(format!(
@@ -137,7 +186,9 @@ impl Store {
         }
         let tmp = dir.join(format!("{UNATTENDED_FILE}.tmp"));
         let bytes = serde_json::to_vec_pretty(&self.data).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes)
+        // The bytes are on the disk before the name points at them.
+        std::fs::File::create(&tmp)
+            .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
             .and_then(|()| std::fs::rename(&tmp, &file))
             .map_err(failed)?;
         self.damaged = false;

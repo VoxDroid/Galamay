@@ -882,8 +882,6 @@ pub(crate) struct EndedProc {
     pub n: u64,
     pub id: String,
     pub chat: String,
-    /// The program's file name.
-    pub name: String,
     /// How it ended, as a sentence goes on.
     pub how: String,
     pub at: Instant,
@@ -3137,29 +3135,18 @@ impl Procs {
             .values()
             .filter(|p| p.background && !p.news_end && !p.end_shown && p.could_not_start.is_none())
             .filter_map(|p| {
-                let how = match p.stop_by {
-                    None => match p.exit_code {
-                        Some(c) => format!("ended with exit code {c}"),
-                        None => "ended".into(),
-                    },
-                    Some(StopBy::Limit) => "was stopped at its time limit".into(),
-                    Some(StopBy::TooMuch) => "was stopped for writing too much output".into(),
+                match p.stop_by {
+                    None | Some(StopBy::Limit | StopBy::TooMuch) => {}
                     Some(_) => return None,
-                };
-                let name = p
-                    .program
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                }
                 Some(EndedProc {
                     n: p.n,
                     id: p.id.clone(),
                     chat: p.chat.clone(),
-                    name: clean(&name.replace(['\n', '\r'], " "))
-                        .chars()
-                        .take(80)
-                        .collect(),
-                    how,
+                    how: match p.exit_code {
+                        Some(c) => format!("ended with exit code {c}"),
+                        None => "ended without an exit code".into(),
+                    },
                     at: p.ended?,
                 })
             })

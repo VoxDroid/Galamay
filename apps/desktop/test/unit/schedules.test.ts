@@ -28,7 +28,7 @@ const schedule = (over: Partial<ScheduleInfo> = {}): ScheduleInfo => ({
   ...over,
 });
 
-const state = (over: Partial<Unattended> = {}): Unattended => ({ schedules: [], away: [], told: false, ...over });
+const state = (over: Partial<Unattended> = {}): Unattended => ({ schedules: [], away: [], told: false, update_extension: false, ...over });
 
 async function screen(value: Unattended) {
   const { app, backend } = await started(snapshot({ chat_access: [chat()] }));
@@ -160,6 +160,22 @@ describe('Scheduled messages', () => {
     expect(app.notices.map((n) => n.text)).toContain('The scheduled message "x" was missed: the chat is not open.');
     backend.emit({ kind: 'show_schedules' });
     expect(app.screen).toBe('schedules');
+  });
+});
+
+describe('an extension too old for the messages Galamay sends by itself', () => {
+  it('is said on the schedules screen and by the chat switch that needs it', async () => {
+    const id = chatLabel().chat;
+    const old = await screen(state({ update_extension: true }));
+    expect(byTestId(old.target, 'schedules-update-extension').textContent).toContain('Update the Galamay extension');
+    const fine = await screen(state());
+    expect(fine.target.querySelector('[data-testid="schedules-update-extension"]')).toBeNull();
+
+    const { app, backend: fake } = await started(snapshot({ chat_access: [chat()] }));
+    fake.unattended.mockResolvedValue(state({ update_extension: true, away: [{ chat: id, resting: false }] }));
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    await settle();
+    expect(byTestId(target, 'chat-away-note').textContent).toContain('Update the Galamay extension');
   });
 });
 

@@ -7,7 +7,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import { chatWords } from '../lib/chat.ts';
-  import { SCHEDULE_WORDS as WORDS, WEEKDAYS, lastRunWords, scheduleWords, whenMs } from '../lib/text.ts';
+  import { SCHEDULE_WORDS as WORDS, UPDATE_EXTENSION, WEEKDAYS, lastRunWords, scheduleWords, whenMs } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
 
   let { app }: { app: AppState } = $props();
@@ -121,6 +121,7 @@
   <h1 id="schedules-title" class="display d0">{WORDS.title}</h1>
   <p class="explain">{WORDS.explain}</p>
   <p class="explain sm muted">{WORDS.limits}</p>
+  {#if app.unattended?.update_extension}<Alert kind="failed" text={UPDATE_EXTENSION} testid="schedules-update-extension" />{/if}
   {#if app.unattendedError}<Alert kind="failed" text={app.unattendedError} testid="schedules-load-error" />{/if}
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="schedules-error" />{/if}
 

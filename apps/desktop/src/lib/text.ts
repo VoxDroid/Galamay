@@ -1180,6 +1180,9 @@ export const SELF_CHECK_WORDS = {
   },
 } as const;
 
+/** The extension connected does not know how to type a message of Galamay's at once. */
+export const UPDATE_EXTENSION = 'Update the Galamay extension: this version cannot take the messages Galamay sends by itself, so none is sent.';
+
 export const SCHEDULE_WORDS = {
   title: 'Scheduled messages',
   explain:

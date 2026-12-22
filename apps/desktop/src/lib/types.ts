@@ -1012,6 +1012,8 @@ export interface Unattended {
   away: AwayChat[];
   /** A schedule has been saved before. */
   told: boolean;
+  /** The extension connected cannot take messages Galamay sends by itself. */
+  update_extension: boolean;
 }
 
 /** An engine event, as the engine serializes it (tagged by `event`). */

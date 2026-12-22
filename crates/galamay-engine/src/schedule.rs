@@ -247,7 +247,7 @@ impl When {
             since: now,
             handled: None,
             next: match self {
-                When::Hours { hours } => Some(now + i64::from(*hours) * HOUR_MS),
+                When::Hours { hours } => Some(now.saturating_add(i64::from(*hours) * HOUR_MS)),
                 _ => None,
             },
             done: false,
@@ -260,7 +260,7 @@ impl When {
     pub(crate) fn follow_clock(&self, p: &mut Progress, zone: &TimeZone, now: i64) -> bool {
         let before = p.clone();
         // A minute or so is how a clock is set right.
-        if p.since > now + 60_000 {
+        if p.since > now.saturating_add(60_000) {
             p.since = now;
         }
         match self {
@@ -271,14 +271,17 @@ impl When {
                     .as_deref()
                     .and_then(parse_at)
                     .and_then(|dt| instant_of(dt, zone))
-                    .is_some_and(|at| at > now + CLOCK_WAS_WRONG_MS);
+                    .is_some_and(|at| at > now.saturating_add(CLOCK_WAS_WRONG_MS));
                 if ahead {
                     p.handled = None;
                 }
             }
             When::Hours { hours } => {
-                let latest = now + i64::from(*hours) * HOUR_MS;
-                if p.next.is_none_or(|n| n > latest) {
+                let latest = now.saturating_add(i64::from(*hours) * HOUR_MS);
+                // A time too far back to count from is no time at all.
+                if p.next
+                    .is_none_or(|n| n > latest || now.checked_sub(n).is_none())
+                {
                     p.next = Some(latest);
                 }
             }
@@ -323,7 +326,8 @@ impl When {
                     return None;
                 }
                 let step = i64::from(*hours) * HOUR_MS;
-                let at = next + (now - next) / step * step;
+                let whole = now.checked_sub(next)?.checked_div(step)?;
+                let at = next.checked_add(whole.checked_mul(step)?)?;
                 Some(Due { at, local: None })
             }
         }
@@ -334,7 +338,9 @@ impl When {
         match self {
             When::Once { .. } => p.done = true,
             When::Days { .. } => p.handled = due.local.map(at_text),
-            When::Hours { hours } => p.next = Some(due.at + i64::from(*hours) * HOUR_MS),
+            When::Hours { hours } => {
+                p.next = Some(due.at.saturating_add(i64::from(*hours) * HOUR_MS));
+            }
         }
     }
 
@@ -407,6 +413,33 @@ pub(crate) fn check_words(name: &str, text: Option<&str>) -> Result<(), String> 
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_from_a_file_overflow_nothing() {
+        let zone = TimeZone::UTC;
+        let now = 1_800_000_000_000;
+        let when = When::Hours { hours: 1 };
+        for far in [i64::MIN, i64::MAX] {
+            let mut p = Progress {
+                since: far,
+                next: Some(far),
+                ..Progress::default()
+            };
+            let due = when.due(&p, &zone, now);
+            if let Some(due) = due {
+                when.dealt_with(&mut p, due);
+            }
+            when.follow_clock(&mut p, &zone, now);
+        }
+        // Zero hours are refused, and must not divide by zero either.
+        let zero = When::Hours { hours: 0 };
+        assert!(zero.check().is_err());
+        let p = Progress {
+            next: Some(0),
+            ..Progress::default()
+        };
+        assert_eq!(zero.due(&p, &zone, now), None);
+    }
 
     fn berlin() -> TimeZone {
         TimeZone::get("Europe/Berlin").unwrap()

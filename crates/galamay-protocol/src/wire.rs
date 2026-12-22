@@ -2045,6 +2045,9 @@ pub enum ExtensionMessage {
         /// proven.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<Value>,
+        /// The extension knows `now` on a `say`. Written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        say_now: bool,
     },
     /// The extension's proof of the link key, right after a `challenge` whose
     /// proof it has checked.
@@ -2491,6 +2494,10 @@ pub enum EngineMessage {
         /// it; left out for any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat: Option<String>,
+        /// Type it at once or answer `chat_busy` at once, never later (set
+        /// on the messages the app sends by itself). Written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        now: bool,
     },
     /// Asks the extension to press the mode switch of a site's page (Gemini:
     /// Chat or Task), and nothing else on the page. Sent only when a control

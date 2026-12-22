@@ -816,9 +816,11 @@ async fn processes_that_ended_are_told_in_one_message_after_30_seconds() {
     assert_eq!(
         text,
         format!(
-            "{ENDED}\np1 ({name}) ended with exit code 0.\np2 ({name}) ended with exit code 0.\nRead the output with proc.read."
+            "{ENDED}\np1 ended with exit code 0.\np2 ended with exit code 0.\nRead the output with proc.read."
         )
     );
+    // Nothing in it is a word the AI chose.
+    assert!(!text.to_lowercase().contains(name), "{text}");
     assert_eq!(say["chat"], "chat1");
     let task = env.engine().tasks().await.unwrap()[0].id.clone();
     let rows = serde_json::to_string(&env.engine().journal(&task).await.unwrap()).unwrap();
@@ -1039,5 +1041,321 @@ async fn the_switch_goes_with_the_chat() {
     c.send(json!({"type": "chat_closed", "tab": 1})).await;
     settle().await;
     assert_eq!(resting(&env).await, None);
+    env.stop().await;
+}
+
+// ---- what holds when the page types it ------------------------------------------
+
+/// A session of an extension that does not know `now`.
+async fn old_extension(env: &mut Env) -> Client {
+    let mut c = env.session_without_say_now().await;
+    c.chat_ready(1).await;
+    c
+}
+
+/// A tool call of the AI that waits for approval; its task.
+async fn ask_to_write(env: &Env, c: &mut Client) -> String {
+    c.calls(
+        1,
+        1,
+        json!([{"id": "w", "tool": "fs.write", "args": {"path": env.at("a.txt"), "content": "x"}}]),
+    )
+    .await;
+    c.approval(1).await["task"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_say_of_its_own_asks_to_be_typed_at_once() {
+    let (env, mut c) = monday().await;
+    let id = env
+        .engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    assert_eq!(take(&mut c).await["now"], true);
+    later(&env, 61).await;
+    {
+        let engine = env.engine();
+        let call = engine.run_schedule_now(&id);
+        tokio::pin!(call);
+        loop {
+            tokio::select! {
+                r = &mut call => { r.unwrap(); break; }
+                say = c.expect_type("say") => {
+                    assert_eq!(say["now"], true);
+                    c.send(delivery(&say, None)).await;
+                }
+            }
+        }
+    }
+    // A control client's message waits for the page's pace as before.
+    later(&env, 61).await;
+    env.engine()
+        .set_control_settings(galamay_engine::ControlSettings {
+            enabled: true,
+            allow_send: true,
+            allow_mode_switch: false,
+        })
+        .await
+        .unwrap();
+    let (_, say) = tokio::join!(control_send(&env, "by hand"), take(&mut c));
+    assert!(say.get("now").is_none(), "{say}");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn an_extension_that_does_not_know_now_gets_no_message_of_its_own() {
+    let mut env = Env::new().await;
+    env.clock.set_wall_ms(utc("2027-01-04T08:00:00"));
+    let mut c = old_extension(&mut env).await;
+    let id = env
+        .engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    assert!(env.engine().unattended().await.unwrap().update_extension);
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    waits(&env, &id, "update the Galamay extension").await;
+    nothing_sent(&mut c).await;
+    let refused = run_now(&env, &mut c, &id).await.unwrap_err();
+    assert!(
+        refused.contains("update the Galamay extension"),
+        "{refused}"
+    );
+
+    // The new one is taken up where the old one left.
+    c.close().await;
+    let mut c = env.ready(1).await;
+    take(&mut c).await;
+    assert!(!env.engine().unattended().await.unwrap().update_extension);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_of_its_own_seen_in_the_chat_is_not_the_users_act() {
+    let (env, mut c) = monday().await;
+    env.grant(Access::ReadWrite).await;
+    let task = ask_to_write(&env, &mut c).await;
+    for line in [SCHEDULED, RUN_NOW, ENDED] {
+        c.user(1, &format!("{line}\nRun the tests.")).await;
+        c.sync().await;
+        settle().await;
+        let pending = env.engine().pending_approvals().await.unwrap();
+        assert_eq!(pending.len(), 1, "after {line}");
+        assert_eq!(pending[0].task, task);
+    }
+    // The user writing does close it.
+    c.user(1, "Stop that.").await;
+    c.sync().await;
+    settle().await;
+    assert!(env.engine().pending_approvals().await.unwrap().is_empty());
+    env.stop().await;
+}
+
+// ---- one chat in two tabs -------------------------------------------------------
+
+#[tokio::test]
+async fn any_tab_of_the_chat_can_hold_a_message_back() {
+    let (env, mut c) = monday().await;
+    env.grant(Access::ReadWrite).await;
+    let id = env
+        .engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    // Tab 2 shows the same chat and is free; tab 1 is not.
+    c.new_chat(2, "chat1").await;
+    hidden(&mut c, true).await;
+    state(&mut c, "busy").await;
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    waits(&env, &id, "still writing").await;
+    nothing_sent(&mut c).await;
+
+    state(&mut c, "ready").await;
+    take(&mut c).await;
+
+    // Calls in tab 1 wait for approval.
+    let task = ask_to_write(&env, &mut c).await;
+    set(&env, utc("2027-01-05T09:00:00")).await;
+    waits(&env, &id, "approval").await;
+    nothing_sent(&mut c).await;
+
+    // Its task works, then stands paused.
+    c.decide(&task, &["w"], false, "once").await;
+    let results = c.send_text(1).await;
+    later(&env, 1).await;
+    waits(&env, &id, "working").await;
+    c.fail_delivery(&results, "page_left_during_send").await;
+    later(&env, 1).await;
+    waits(&env, &id, "paused").await;
+    nothing_sent(&mut c).await;
+    env.engine().stop_task(&task).await.unwrap();
+    take(&mut c).await;
+    env.stop().await;
+}
+
+// ---- what is not known ----------------------------------------------------------
+
+#[tokio::test]
+async fn what_may_have_gone_is_counted_and_never_sent_again() {
+    for error in ["not_sent", "page_left_during_send"] {
+        let (env, mut c) = monday().await;
+        let id = env
+            .engine()
+            .save_schedule(draft("morning", 1, daily("09:00")))
+            .await
+            .unwrap();
+        set(&env, utc("2027-01-04T09:00:00")).await;
+        let say = c.expect_type("say").await;
+        c.send(delivery(&say, Some(error))).await;
+        settle().await;
+        let last = one(&env, &id).await.last.unwrap();
+        assert!(last.why.unwrap().contains("not known"), "{error}");
+        // It counts: one a minute.
+        let refused = run_now(&env, &mut c, &id).await.unwrap_err();
+        assert!(refused.contains("minute"), "{refused}");
+        let rows = serde_json::to_string(&env.engine().journal("control").await.unwrap()).unwrap();
+        assert!(
+            rows.contains("schedule.say") && rows.contains("not known"),
+            "{rows}"
+        );
+        later(&env, 120).await;
+        nothing_sent(&mut c).await;
+
+        // "Run now" says so too.
+        let said = {
+            let engine = env.engine();
+            let call = engine.run_schedule_now(&id);
+            tokio::pin!(call);
+            loop {
+                tokio::select! {
+                    r = &mut call => break r.unwrap_err().to_string(),
+                    say = c.expect_type("say") => {
+                        c.send(delivery(&say, Some(error))).await;
+                    }
+                }
+            }
+        };
+        assert!(
+            said.contains("not known") && said.contains("Look in the chat"),
+            "{said}"
+        );
+        env.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn only_what_was_refused_before_typing_leaves_the_count() {
+    for (error, counted) in [
+        ("composer_not_found", false),
+        ("adapter_stopped", false),
+        ("provider_needs_user", false),
+        ("tab_not_available", false),
+        ("composer_changed", true),
+        ("send_button_unavailable", true),
+        ("not_inserted", true),
+        ("something_new", true),
+    ] {
+        let (env, mut c) = monday().await;
+        let id = env
+            .engine()
+            .save_schedule(draft("morning", 1, daily("09:00")))
+            .await
+            .unwrap();
+        set(&env, utc("2027-01-04T09:00:00")).await;
+        let say = c.expect_type("say").await;
+        c.send(delivery(&say, Some(error))).await;
+        settle().await;
+        // Within the minute: refused by the limit only when it counted.
+        match run_now(&env, &mut c, &id).await {
+            Ok(()) => assert!(!counted, "{error}"),
+            Err(why) => assert!(counted && why.contains("minute"), "{error}: {why}"),
+        }
+        env.stop().await;
+    }
+}
+
+// ---- a file that is not right ----------------------------------------------------
+
+#[tokio::test]
+async fn a_saved_entry_that_is_not_valid_is_left_out_and_kept() {
+    let (mut env, c) = monday().await;
+    env.engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    c.close().await;
+    env.engine.take().unwrap().stop().await;
+    let file = env.data.path().join(UNATTENDED_FILE);
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let good = saved["schedules"][0].clone();
+    let mut bad = good.clone();
+    bad["id"] = json!("s2");
+    bad["when"] = json!({"kind": "hours", "hours": 0});
+    bad["progress"] = json!({"since": 0, "next": 0});
+    let mut worse = good.clone();
+    worse["id"] = json!("s3");
+    worse["when"] = json!({"kind": "hours", "hours": 900});
+    // Times that are no times at all.
+    let mut far = good.clone();
+    far["id"] = json!("s4");
+    far["when"] = json!({"kind": "hours", "hours": 1});
+    far["progress"] = json!({"since": i64::MIN, "next": i64::MIN});
+    saved["schedules"] = json!([good, bad, worse, far]);
+    saved["sent"] = json!([{"chat": "chat1", "at": i64::MIN}, {"chat": "chat1", "at": i64::MAX}]);
+    saved["last_id"] = json!(u64::MAX);
+    let written = serde_json::to_vec(&saved).unwrap();
+    std::fs::write(&file, &written).unwrap();
+
+    env.restart().await;
+    // Read by the app once it has started.
+    let said = env.engine().start_warnings().join("\n");
+    assert!(said.contains("not valid"), "{said}");
+    let ids: Vec<String> = env
+        .engine()
+        .unattended()
+        .await
+        .unwrap()
+        .schedules
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["s1"]);
+    let mut c = env.ready(1).await;
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    take(&mut c).await;
+    assert_eq!(
+        std::fs::read(env.data.path().join("unattended.damaged.json")).unwrap(),
+        written
+    );
+    // The engine still makes a new one.
+    env.engine()
+        .save_schedule(draft("evening", 1, daily("18:00")))
+        .await
+        .unwrap();
+    env.stop().await;
+}
+
+// ---- busy, and changed meanwhile ------------------------------------------------
+
+#[tokio::test]
+async fn a_busy_chat_does_not_bring_back_the_old_time_of_a_changed_schedule() {
+    let (env, mut c) = monday().await;
+    let id = env
+        .engine()
+        .save_schedule(draft("often", 1, When::Hours { hours: 1 }))
+        .await
+        .unwrap();
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    let say = c.expect_type("say").await;
+    let mut d = draft("often", 1, When::Hours { hours: 5 });
+    d.id = Some(id.clone());
+    env.engine().save_schedule(d).await.unwrap();
+    c.send(delivery(&say, Some("chat_busy"))).await;
+    settle().await;
+    env.advance(Duration::from_secs(31)).await;
+    nothing_sent(&mut c).await;
+    assert_eq!(one(&env, &id).await.next, Some(utc("2027-01-04T14:00:00")));
     env.stop().await;
 }

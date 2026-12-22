@@ -7,7 +7,7 @@
   import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, toolsLine } from '../lib/access.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { AWAY_WORDS, ROLE_WORDS } from '../lib/text.ts';
+  import { AWAY_WORDS, ROLE_WORDS, UPDATE_EXTENSION } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
   let { app }: { app: AppState } = $props();
@@ -107,7 +107,7 @@
           </label>
         </div>
         {#if awayOf(id)}
-          <p class="muted sm" data-testid="chat-away-note">{awayOf(id)?.resting ? AWAY_WORDS.resting : AWAY_WORDS.on}</p>
+          <p class="muted sm" data-testid="chat-away-note">{app.unattended?.update_extension ? UPDATE_EXTENSION : awayOf(id)?.resting ? AWAY_WORDS.resting : AWAY_WORDS.on}</p>
         {/if}
         <p class="muted sm" data-testid="chat-access-note">
           {#if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}
