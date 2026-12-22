@@ -12,8 +12,11 @@ import { grokProvider } from './grok.ts';
 import { kimiProvider } from './kimi.ts';
 import { mistralProvider } from './mistral.ts';
 import { openRouterProvider } from './openrouter.ts';
+import { perplexityProvider } from './perplexity.ts';
+import { qwenProvider } from './qwen.ts';
 import { mockNoIdProvider, mockProvider } from './mock.ts';
 import { t3ChatProvider } from './t3chat.ts';
+import { zaiProvider } from './zai.ts';
 import type { ProviderSpec } from './spec.ts';
 
 export const PROVIDERS: readonly ProviderSpec[] = Object.freeze([
@@ -29,5 +32,8 @@ export const PROVIDERS: readonly ProviderSpec[] = Object.freeze([
   kimiProvider,
   openRouterProvider,
   t3ChatProvider,
+  zaiProvider,
+  perplexityProvider,
+  qwenProvider,
 ]);
 export const BUILD_KIND: 'production' | 'development' = 'development';

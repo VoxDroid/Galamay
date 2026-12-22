@@ -15,18 +15,21 @@ Supported chat sites: **Google AI Studio** (`aistudio.google.com`),
 **Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Grok**
 (`grok.com`), **claude.ai** (`claude.ai`), **DeepSeek**
 (`chat.deepseek.com`), **Mistral Le Chat** (`chat.mistral.ai`), **Kimi**
-(`www.kimi.ai`), **OpenRouter** (`openrouter.ai/chat`) and **T3 Chat**
-(`t3.chat`). Each was recorded by hand in a
-signed-in browser on 2026-12-09, and each is tested against sanitized
-copies of those pages (`test/fixtures/providers/`): unit tests in jsdom, and
-browser tests that serve the copies at the site's real address. Galamay
-has been run on all ten live sites: on 2026-12-15 Gemini, Google AI Studio,
+(`www.kimi.ai`), **OpenRouter** (`openrouter.ai/chat`), **T3 Chat**
+(`t3.chat`), **Z.ai** (`chat.z.ai`), **Perplexity** (`www.perplexity.ai`)
+and **Qwen** (`chat.qwen.ai`). Each was recorded by hand in a signed-in
+browser (the first ten on 2026-12-09, the last three on 2026-12-22), and each
+is tested against sanitized copies of those pages
+(`test/fixtures/providers/`) by unit tests in jsdom; the first ten also by
+browser tests that serve the copies at the site's real address. Galamay has
+been run on the first ten live sites: on 2026-12-15 Gemini, Google AI Studio,
 claude.ai and T3 Chat passed the long test in full, and DeepSeek, Kimi,
 Mistral Le Chat and OpenRouter ran until the site's own limit for free use;
-ChatGPT and Grok were run by hand on 2026-12-09. The tools added after that
-have been tested with the mock chat only. On
-DeepSeek the side panel says while the site's own web search is on. The sites can change at any time. What each
-site does, what is not confirmed yet, the sites' terms and a checklist for
+ChatGPT and Grok were run by hand on 2026-12-09. It has not been run on
+Z.ai, Perplexity or Qwen yet. The tools added after those runs have been
+tested with the mock chat only. On DeepSeek and Perplexity the side panel
+says while the site's own web search is on. The sites can change at any
+time. What each site does, what is not confirmed yet, the sites' terms and a checklist for
 trying them by hand are in `docs/providers.md`.
 
 Gemini has two page designs, Chat and Task, and Galamay works in both. On a
@@ -60,13 +63,13 @@ optional permissions, asked for only by "Attach a page" (below). The
 extension pages may connect only to `ws://127.0.0.1:47615` to `47624`.
 
 - **Production** (`dist/production`): the providers of the supported chat
-  sites, the content script for exactly the ten sites named above (a build
-  test checks the list), minified, no source maps.
+  sites, the content script for exactly the thirteen sites named above (a
+  build test checks the list), minified, no source maps.
 - **Development** (`dist/development`): the same providers, plus the mock
   chat on `http://127.0.0.1:47690` and `http://127.0.0.1:47691` (the second
   one without chat ids in its addresses), the content script for those
-  twelve origins, source maps, and counters the browser tests read to measure how
-  the panel keeps up with a long task.
+  fifteen origins, source maps, and counters the browser tests read to
+  measure how the panel keeps up with a long task.
 
 When a build is loaded, the browser's extensions page lists a line under
 "Errors" that says `'externally_connectable' specifies neither 'matches' nor
@@ -539,6 +542,20 @@ selectors, a spec can say:
   without a `code` element is named by `inlineCode`. List items are found
   also where the site wraps each in an element of its own, and their
   markers are written by Galamay, as some sites draw them only by CSS.
+- **A code box the site draws again** (`codeBlock.redrawn`, Qwen): where a
+  finished box is replaced by a code editor, which draws only the lines in
+  view, the text is kept from the plain `code` element while the site still
+  has it, and the editor's lines are never read. A kept text counts as whole
+  only when it was read after the box's mark for "still written" (`writing`)
+  was gone, or at the end of the reply. When a box has no whole text, the
+  reply is not passed on at all, so no request in it runs, and the side panel
+  says "Not passed on. A code block in the AI's reply could not be read
+  whole, so nothing in the reply was run. Ask the AI to send it again."
+- **Signed out, told by words** (`states.signedOutText`): for a sign-in box
+  that has no mark of its own (Perplexity). It holds while an element the
+  `selector` names is shown and its text matches `pattern`.
+- **More than a name in the page title** (`titleTail`): what the site writes
+  after a chat's name, cut off the end (Z.ai).
 - **Identity**: the chat id from the address (a temporary id must not
   match), a message id read from inside the message (`messageIdFrom`) and ids
   that are only temporary (`messageIdTemporary`), the exact text of a user
@@ -586,8 +603,9 @@ selectors, a spec can say:
   model's name (the picker's label). Read only. A name counts once the page
   has settled and it holds (`src/content/model.ts`), and is told as
   `chat_page.model`; the side panel and the app show it and say when it
-  changes while a task runs. Only Mistral Le Chat has it so far: no saved
-  page of another site shows the name of the chosen model.
+  changes while a task runs. Mistral Le Chat, Qwen and Z.ai have it; no
+  saved page of another site shows the name of the chosen model. Where the
+  element says more under the name, `modelFirstLine` keeps the first line.
 - **What is never pressed** (`neverPress`): a selector for the site's own
   permission card, or any other part of the site that is the user's to answer
   (Kimi's crowded-site dialog, T3 Chat's bot check). Every press the adapter makes goes through one place that

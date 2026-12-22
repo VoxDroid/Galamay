@@ -64,7 +64,7 @@ function run(spec: ProviderSpec): void {
   const holds = new Holds();
   const markUrls = { x1: chrome.runtime.getURL(CHIP_MARK_PATHS.x1), x2: chrome.runtime.getURL(CHIP_MARK_PATHS.x2) };
   const titleNames = [spec.name, ...(spec.titleNames ?? [])];
-  const titleRules = { noTitle: spec.noTitle, noTitlePattern: spec.noTitlePattern };
+  const titleRules = { noTitle: spec.noTitle, noTitlePattern: spec.noTitlePattern, titleTail: spec.titleTail };
   const titles = new TitleWatch();
   const models = new ModelWatch(Date.now());
   const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls, top: spec.chipTop });
@@ -165,6 +165,10 @@ function run(spec: ProviderSpec): void {
     onPageFile: (waiting) => {
       chip.fileWaiting(waiting);
       post({ k: 'page_file', waiting });
+    },
+    onUnreadCode: (turn) => {
+      cap.replyCame();
+      report({ k: 'reply_unread', ...adapter.conv(), turn });
     },
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.

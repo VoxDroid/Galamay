@@ -19,7 +19,7 @@ const entry = { id: 'chatgpt', name: 'ChatGPT', origins: ['https://chatgpt.com']
 
 describe('every supported site has a new-chat address of its own', () => {
   it('each production spec names one, on its own https origin and on a page of the site where Galamay works', () => {
-    expect(PROD.length).toBe(10);
+    expect(PROD.length).toBe(13);
     for (const p of PROD) {
       expect(p.newChatUrl, p.id).toBeDefined();
       const url = new URL(p.newChatUrl ?? '');

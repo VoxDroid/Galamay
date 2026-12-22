@@ -42,7 +42,10 @@ pub const SITES: &[(&str, &str, usize)] = &[
     ("kimi", "Kimi", 8_000),
     ("mistral", "Mistral Le Chat", 8_000),
     ("openrouter", "OpenRouter", 8_000),
+    ("perplexity", "Perplexity", 8_000),
+    ("qwen", "Qwen", 8_000),
     ("t3chat", "T3 Chat", 8_000),
+    ("zai", "Z.ai", 8_000),
 ];
 
 /// The default size for a site: the table, else the full size.

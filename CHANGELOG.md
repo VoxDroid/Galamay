@@ -44,13 +44,18 @@ All notable changes to Galamay. The format follows
   and filters do not run, so a repository with Git LFS files is refused.
 - The chosen model is shown with the chat, in History and in the side panel,
   and a change while a task runs is said; Settings, Safety can pause the task
-  then. Read only, on the seven sites that show it; not tried in a real chat.
+  then. Read only, on the nine sites that show it; not tried in a real chat.
 - "Attach a page" in the side panel puts the visible text of tabs you choose,
   as far as Galamay can tell, into the chat as a text file, without sending
   it. The browser is asked for the permissions at the click, and they are
   given back after. Until you send your message or say the file is gone,
   Galamay sends nothing of its own on that page, and the chip says "file
   waiting". Text only, not masked; not tried on real sites.
+- Three more chat sites: Z.ai, Perplexity and Qwen. Built from recordings of
+  their pages and tested with stand-ins; not yet run on the real sites.
+- On Qwen, which draws finished code again in an editor, the code is kept from
+  the page before that. A reply with a code block that could not be read whole
+  is not passed on, and the side panel says so.
 
 ### Fixed
 
