@@ -3816,7 +3816,7 @@ impl Core {
                 ),
                 _ => a(
                     ActivityKind::WaitingForChat,
-                    "The results wait until the chat is free; Galamay types them as soon as the AI has finished writing."
+                    "The results wait until the chat is free: the AI may still be writing, or a file you attached may still be in the message box. Galamay types them then."
                         .into(),
                 ),
             },
