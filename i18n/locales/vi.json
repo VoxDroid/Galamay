@@ -848,7 +848,7 @@
  "Galamay will start this program with your rights each time it runs.": "Mỗi lần chạy, Galamay sẽ khởi động chương trình này với quyền của bạn.",
  "Galamay will still be able to read and change {path}, because it is inside {folder}, which is granted read and write.": "Galamay vẫn sẽ đọc và thay đổi được {path}, vì nó nằm trong {folder}, thư mục được cấp quyền đọc và ghi.",
  "Galamay will still be able to read {path}, because it is inside {folder}, which is granted read only.": "Galamay vẫn sẽ đọc được {path}, vì nó nằm trong {folder}, thư mục được cấp quyền chỉ đọc.",
- "Galamay works in": "Galamay hoạt động trong",
+ "Galamay works in": "Phạm vi hoạt động của Galamay",
  "Galamay works in the browser where the extension is installed. Open that browser with the Galamay extension; the sites it supports are listed here once it connects.": "Galamay hoạt động trong trình duyệt đã cài tiện ích. Mở trình duyệt đó với tiện ích Galamay; các trang web được hỗ trợ sẽ liệt kê ở đây khi tiện ích kết nối.",
  "Galamay works only in chats you choose, and this one is not chosen.": "Galamay chỉ hoạt động trong cuộc trò chuyện bạn chọn, và cuộc này chưa được chọn.",
  "Galamay works only in the chats you choose here. In any other chat nothing is added to your messages, nothing is typed and nothing is read.": "Galamay chỉ hoạt động trong các cuộc trò chuyện bạn chọn ở đây. Ở mọi cuộc trò chuyện khác, không thêm gì vào tin nhắn của bạn, không gõ gì và không đọc gì.",

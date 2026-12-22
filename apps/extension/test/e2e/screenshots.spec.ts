@@ -176,10 +176,10 @@ test.describe('screenshots', () => {
         {
           call_id: 'c4',
           tool: 'fs.delete',
-          summary: `Move ${deep}invoice\\u{202E}fdp.exe to Galamay's trash`,
+          summary: `Delete ${deep}invoice\\u{202E}fdp.exe (move it to Galamay's trash)`,
           risk: 'delete',
           reversible: true,
-          reason: 'Deleting always needs your approval. The file goes to Galamay\'s trash, and undo restores it.',
+          reason: "Deleting needs your approval every time. The item goes to Galamay's trash, and undo puts it back.",
           effects: [{ op: 'delete', path: `${deep}invoice\\u{202E}fdp.exe` }],
         },
         {
@@ -258,9 +258,9 @@ test.describe('screenshots', () => {
       tab,
       task: 't2',
       cards: [
-        { id: 't2:1:c1', call_id: 'c1', tool: 'fs.mkdir', summary: `Create the folder ${R}/Pictures/2026`, status: 'done', reversible: true },
+        { id: 't2:1:c1', call_id: 'c1', tool: 'fs.mkdir', summary: `Create folder ${R}/Pictures/2026`, status: 'done', reversible: true },
         { id: 't2:1:c2', call_id: 'c2', tool: 'fs.move', summary: `Move ${R}/Downloads/photo.jpg to ${R}/Pictures/2026/photo.jpg`, status: 'done', reversible: true },
-        { id: 't2:1:c3', call_id: 'c3', tool: 'fs.delete', summary: `Move ${R}/Downloads/setup.exe to Galamay's trash`, status: 'denied', reversible: true },
+        { id: 't2:1:c3', call_id: 'c3', tool: 'fs.delete', summary: `Delete ${R}/Downloads/setup.exe (move it to Galamay's trash)`, status: 'denied', reversible: true },
         { id: 't2:1:c4', call_id: 'c4', tool: 'fs.move', summary: `Move ${R}/Downloads/notes.txt to ${R}/Documents/notes.txt`, status: 'skipped', reversible: true },
         { id: 't2:2:c1', call_id: 'c1', tool: 'fs.read', summary: `Read ${R}/.ssh/id_ed25519`, status: 'blocked', reversible: false, detail: { kind: 'error', text: 'This place is blocked even inside a granted folder: SSH keys.' } },
       ],
@@ -343,10 +343,10 @@ test.describe('screenshots', () => {
         {
           call_id: 'c1',
           tool: 'fs.delete',
-          summary: `Move the folder ${R}/Downloads/Old photos to Galamay's trash. Files inside: 214, folders inside: 3 (52,428,800 bytes)`,
+          summary: `Delete ${R}/Downloads/Old photos (move it to Galamay's trash). Files inside: 214, folders inside: 3 (52,428,800 bytes)`,
           risk: 'delete',
           reversible: true,
-          reason: 'Deleting always needs your approval. The folder goes to Galamay\'s trash, and undo restores it.',
+          reason: "Deleting needs your approval every time. The item goes to Galamay's trash, and undo puts it back.",
           effects: [{ op: 'delete', path: `${R}/Downloads/Old photos` }],
           contents: { files: 214, folders: 3, bytes: 52_428_800, sample, more: 207, complete: true },
         },
@@ -363,7 +363,7 @@ test.describe('screenshots', () => {
         {
           call_id: 'c2',
           tool: 'fs.move',
-          summary: `Move the folder ${R}/Archive to ${R}/Backup/Archive. Files inside: at least 96,000, folders inside: at least 4,000 (1,073,741,824 bytes)`,
+          summary: `Move ${R}/Archive to ${R}/Backup/Archive. Files inside: at least 96,000, folders inside: at least 4,000 (1,073,741,824 bytes)`,
           risk: 'write',
           reversible: true,
           reason: 'Moving a folder needs your approval until you allow it for this task.',

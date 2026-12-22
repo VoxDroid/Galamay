@@ -905,7 +905,7 @@
  "Galamay will start this program with your rights each time it runs.": "Galamay będzie uruchamiać ten program z Twoimi uprawnieniami przy każdym swoim uruchomieniu.",
  "Galamay will still be able to read and change {path}, because it is inside {folder}, which is granted read and write.": "Galamay nadal będzie mógł czytać i zmieniać {path}, ponieważ leży w folderze {folder}, udostępnionym do odczytu i zapisu.",
  "Galamay will still be able to read {path}, because it is inside {folder}, which is granted read only.": "Galamay nadal będzie mógł czytać {path}, ponieważ leży w folderze {folder}, udostępnionym tylko do odczytu.",
- "Galamay works in": "Galamay działa w",
+ "Galamay works in": "Gdzie działa Galamay",
  "Galamay works in the browser where the extension is installed. Open that browser with the Galamay extension; the sites it supports are listed here once it connects.": "Galamay działa w przeglądarce, w której zainstalowane jest rozszerzenie. Otwórz tę przeglądarkę z rozszerzeniem Galamay; obsługiwane witryny pojawią się tutaj po połączeniu.",
  "Galamay works only in chats you choose, and this one is not chosen.": "Galamay działa tylko w wybranych przez Ciebie czatach, a ten nie jest wybrany.",
  "Galamay works only in the chats you choose here. In any other chat nothing is added to your messages, nothing is typed and nothing is read.": "Galamay działa tylko w czatach, które tu wybierzesz. W każdym innym czacie nic nie jest dodawane do Twoich wiadomości, nic nie jest wpisywane i nic nie jest czytane.",

@@ -886,7 +886,7 @@
  "Galamay will start this program with your rights each time it runs.": "Galamay iniciará este programa con tus permisos cada vez que se ejecute.",
  "Galamay will still be able to read and change {path}, because it is inside {folder}, which is granted read and write.": "Galamay seguirá pudiendo leer y cambiar {path}, porque está dentro de {folder}, que está autorizada para lectura y escritura.",
  "Galamay will still be able to read {path}, because it is inside {folder}, which is granted read only.": "Galamay seguirá pudiendo leer {path}, porque está dentro de {folder}, que está autorizada como solo lectura.",
- "Galamay works in": "Galamay funciona en",
+ "Galamay works in": "Dónde funciona Galamay",
  "Galamay works in the browser where the extension is installed. Open that browser with the Galamay extension; the sites it supports are listed here once it connects.": "Galamay funciona en el navegador donde está instalada la extensión. Abre ese navegador con la extensión de Galamay; los sitios que admite aparecen aquí cuando se conecta.",
  "Galamay works only in chats you choose, and this one is not chosen.": "Galamay funciona solo en los chats que elijas, y este no está elegido.",
  "Galamay works only in the chats you choose here. In any other chat nothing is added to your messages, nothing is typed and nothing is read.": "Galamay funciona solo en los chats que elijas aquí. En cualquier otro chat no se añade nada a tus mensajes, no se escribe nada y no se lee nada.",
