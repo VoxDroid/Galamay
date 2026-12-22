@@ -62,6 +62,7 @@ const SITE_MATCHES = [
   'https://t3.chat/*',
   'https://chat.z.ai/*',
   'https://www.perplexity.ai/*',
+  'https://chat.qwen.ai/*',
 ];
 
 const MOCK_TRACES = [String(MOCK_CHAT_PORT), String(MOCK_CHAT_NOID_PORT), 'mock-noid', 'Mock chat', 'mock-chat', 'msg-actions', 'signin-required', 'captcha-challenge', 'mockProvider'];

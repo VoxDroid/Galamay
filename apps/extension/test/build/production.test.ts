@@ -58,6 +58,7 @@ const SITE_MATCHES = [
   'https://t3.chat/*',
   'https://chat.z.ai/*',
   'https://www.perplexity.ai/*',
+  'https://chat.qwen.ai/*',
 ];
 const MOCK_MATCHES = [`http://127.0.0.1:${MOCK_CHAT_PORT}/*`, `http://127.0.0.1:${MOCK_CHAT_NOID_PORT}/*`];
 
