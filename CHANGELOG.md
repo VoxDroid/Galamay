@@ -90,6 +90,8 @@ All notable changes to Galamay. The format follows
   a process that the AI had stopped.
 - A table in a reply is read row by row, with its empty cells. On Qwen it came
   apart into single words, also in the answer one chat gave another.
+- A new chat on Kimi and claude.ai is no longer called by the site's own page
+  name, which both sites had changed.
 - The chip's line about an attached file fits on the chip.
 - After the browser extension was updated or reloaded, open chat pages lost
   Galamay without a word and the next message went out without it. The mark on

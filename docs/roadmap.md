@@ -61,15 +61,19 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | The app says when a chat waits because its tab is hidden (a wire field) | done |
 | ChatGPT: a saved page holds two message boxes; a look at the live page | next |
 | ChatGPT: Skip pressed on the 'which reply is better' card, seen on the live site | next |
-| A table in a reply is read with its cells apart | next |
-| The status chip's place checked on each site (moved below the header on AI Studio) | next |
-| A command, a background server, stop and time limit | next |
+| A table in a reply is read row by row, with its empty cells (on 2026-12-22 Qwen's came apart; put right, the fix not yet seen live) | now |
+| The status chip's place checked on each site (moved below the header on AI Studio). Looked at on 2026-12-22 on eleven sites; on Kimi's start page it touches the site's plan button | done |
+| A command, a background server and stop, on Qwen on 2026-12-22 | done |
+| A command that fails, and one that reaches its time limit | next |
 | Blender through a tool server: a render and an image result | next |
 | Attachments on each supported site | next |
-| Chat title trimming on Claude, Mistral and AI Studio | next |
-| Two chats on two sites at once | next |
+| Chat title trimming on Claude and Mistral, also DeepSeek and Grok (2026-12-22) | done |
+| Chat title trimming on AI Studio (its list of chats asks for access to Google Drive) | next |
+| Two chats on two sites at once: DeepSeek and Qwen on 2026-12-22 | done |
+| A second chat asked for help, and its answer read word for word: two chats on Qwen on 2026-12-22 | done |
+| "Attach a page" in a real browser: Brave with Qwen on 2026-12-22 | done |
 | Gemini and AI Studio: results sent in a brand-new chat | done |
-| Grok: the first message folds into the chip | next |
+| Grok: the first message folds into the chip | done |
 | Stop one call and Continue, on a real long call | next |
 | Roblox Studio as a tool server | next |
 

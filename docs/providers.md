@@ -452,7 +452,7 @@ privacy policy.
 | Point | Value | Backed by |
 | --- | --- | --- |
 | Pages | `/` (a new chat) and `/chat/<id>`; elsewhere Galamay reads nothing | Recorded routes; other pages **unconfirmed**: not visited |
-| Page name that is no chat title (2026-12-15) | A long marketing line that starts "Kimi AI Official Site" was told as the title; the rest of the line changes, so it is matched from its start (`noTitlePattern`) | Seen live |
+| Page name that is no chat title (2026-12-15) | A long marketing line that starts "Kimi AI Official Site" was told as the title; the rest of the line changes, so it is matched from its start (`noTitlePattern`). On 2026-12-22 it started "Kimi AI with" and a model's name | Seen live |
 | Start page seen as not a chat page (2026-12-15) | Seen live: on the start page where a new chat is typed the page reported `path=off` (no chat page of the site) and the state `error`, with the message box found. The spec accepts `/` and `/chat/<anything>`; the saved page's New chat link points to `/?chat_enter_method=new_chat`, which is `/` and accepted. The start page's address that was not accepted is **not known** and nothing was added for it: it is to be asked for (path only, no ids) | Seen live; address **unconfirmed** |
 | Chat id | First a pending `/chat/pa...` id (not hex, so not taken as an id), then the real one about 2 s later, with `?chat_enter_method=...`, which is not part of the id | Recorded |
 | Composer | The Lexical editor, `.chat-input .chat-input-editor[contenteditable="true"][data-lexical-editor="true"]` | Recorded |

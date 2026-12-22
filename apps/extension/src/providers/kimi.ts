@@ -47,7 +47,8 @@ export const kimiProvider: ProviderSpec = {
   newChatUrl: 'https://www.kimi.ai/',
   chatIdPattern: `^/(?:${LANG}/)?chat/(${UUID})(?:[/?#]|$)`,
   // 2026-12-15, seen live: the site's own page name, a long marketing line that starts "Kimi AI Official Site" and changes after that.
-  noTitlePattern: '^Kimi AI Official Site',
+  // 2026-12-22: it now starts "Kimi AI with" and the newest model's name, with a line after it.
+  noTitlePattern: '^Kimi AI (?:Official Site|with [^|]+ \\| )',
   composer: {
     selector: '.chat-input .chat-input-editor[contenteditable="true"][data-lexical-editor="true"]',
     kind: 'contenteditable',

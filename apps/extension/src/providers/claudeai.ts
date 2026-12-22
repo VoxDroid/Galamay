@@ -52,7 +52,8 @@ export const claudeAiProvider: ProviderSpec = {
   // Unverified: the name these pages put after the conversation's title.
   titleNames: ['Claude'],
   // 2026-12-15, seen live: a new chat was told as titled "New chat".
-  noTitle: ['New chat'],
+  // 2026-12-22, seen live: a new chat's page is now called "New session".
+  noTitle: ['New chat', 'New session'],
   composer: {
     selector: 'div[data-testid="chat-input"][contenteditable="true"]',
     kind: 'contenteditable',
