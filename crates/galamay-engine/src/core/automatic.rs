@@ -10,6 +10,7 @@
 
 use std::time::Instant;
 
+use galamay_protocol::text::INSTRUCTIONS_START;
 use galamay_protocol::wire::MAX_SAY_CHARS;
 
 use super::*;
@@ -283,6 +284,18 @@ fn squeeze(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether `heard` is the page's report of `sent`, a text of a control
+/// client. A text that starts with the instruction block is reported without
+/// it, so what stands at the end of such a text counts too.
+fn echoes(sent: &str, heard: &str) -> bool {
+    sent == heard
+        || (!heard.is_empty()
+            && sent.starts_with(&squeeze(INSTRUCTIONS_START))
+            && sent
+                .strip_suffix(heard)
+                .is_some_and(|before| before.ends_with(' ')))
+}
+
 fn refused(why: impl Into<String>) -> EngineError {
     EngineError::Refused(why.into())
 }
@@ -445,7 +458,7 @@ impl Core {
             return true;
         }
         let words = squeeze(text);
-        if let Some(i) = self.auto.others.iter().position(|t| *t == words) {
+        if let Some(i) = self.auto.others.iter().position(|t| echoes(t, &words)) {
             self.auto.others.remove(i);
             self.question_interrupted(tab, false, false);
             return false;
@@ -1446,6 +1459,19 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_say_with_the_block_in_front_is_also_heard_without_it() {
+        let block = format!("{INSTRUCTIONS_START}\nTools.\n[/galamay instructions]");
+        let sent = squeeze(&format!("{block}\n\nRun the  tests."));
+        assert!(echoes(&sent, &sent));
+        assert!(echoes(&sent, "Run the tests."));
+        assert!(!echoes(&sent, ""));
+        assert!(!echoes(&sent, "ests."));
+        assert!(!echoes(&sent, "Run the tests"));
+        // Without the block in front only the whole text is the echo.
+        assert!(!echoes("Please run the tests.", "the tests."));
+    }
 
     #[test]
     fn at_most_ten_processes_are_named_in_one_message() {
