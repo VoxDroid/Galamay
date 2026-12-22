@@ -642,6 +642,21 @@ impl Inner {
                 ),
             );
         }
+        if let Some(server) = self
+            .signin_servers
+            .iter()
+            .find(|s| req.tool.starts_with(&format!("mcp.{s}.")))
+        {
+            return blocked(
+                req,
+                Some(Kind::External),
+                rough,
+                format!(
+                    "The server {} asks for a sign-in. Only the user can do that: in Galamay, open Tool servers and press Sign in.",
+                    crate::text::quote(server, 32)
+                ),
+            );
+        }
         let Some(t) = self.external.iter().find(|t| t.name == req.tool) else {
             let names: Vec<&str> = self.external.iter().map(|t| t.name.as_str()).collect();
             let mut reason = tools::unknown_tool_reason(&req.tool, &names);

@@ -48,6 +48,7 @@ import type {
   ExtraTools,
   WindowChoice,
   ServerStatus,
+  SignInPlan,
   RecoveryReport,
   Remember,
   ScopeView,
@@ -1246,6 +1247,42 @@ export class AppState {
       await this.backend.reconnectMcpServer(name);
       await this.loadServers();
     });
+  }
+
+  /** Asks where a tool server signs in. The list is read again either way: a failure shows there too. */
+  async prepareSignIn(name: string): Promise<{ ok: true; plan: SignInPlan } | { ok: false; error: AppFailure }> {
+    const got: SignInPlan[] = [];
+    const r = await this.guarded(`sign-in:${name}`, async () => {
+      got.push(await this.backend.prepareSignIn(name));
+    });
+    await this.loadServers();
+    const plan = got[0];
+    if (r.ok && plan) return { ok: true, plan };
+    return r.ok ? { ok: false, error: new AppFailure('failed', 'The sign-in could not be prepared.') } : r;
+  }
+
+  async startSignIn(name: string, clientId: string, clientSecret: string, acceptApart: boolean): Promise<Result> {
+    const r = await this.guarded(`sign-in:${name}`, () =>
+      this.backend.startSignIn(name, clientId.trim() || null, clientSecret.trim() || null, acceptApart),
+    );
+    await this.loadServers();
+    return r;
+  }
+
+  cancelSignIn(name: string): Promise<Result> {
+    return this.guarded(`sign-in:${name}`, async () => {
+      await this.backend.cancelSignIn(name);
+      await this.loadServers();
+    });
+  }
+
+  async signOutServer(name: string): Promise<{ ok: true; note: string | null } | { ok: false; error: AppFailure }> {
+    let note: string | null = null;
+    const r = await this.guarded(`sign-in:${name}`, async () => {
+      note = await this.backend.signOutServer(name);
+    });
+    await this.loadServers();
+    return r.ok ? { ok: true, note } : r;
   }
 
   setAttachmentSettings(change: Partial<AttachmentSettings>): Promise<Result> {

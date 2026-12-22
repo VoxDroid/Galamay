@@ -90,6 +90,14 @@ you set for it (often a token), over https or wss. What such a server does with 
 it receives is up to it and its own terms. Galamay sends a server nothing
 else: not your files, not your chats, not your other servers' calls.
 
+When a server asks you to sign in and you press Sign in, Galamay fetches the
+sign-in details from the server and the account service it names, registers
+itself there if the service allows it, and opens that service in your
+browser. You type your password there, never in Galamay. Galamay keeps the
+tokens it gets, sends the access token to that server only, and sends the
+refresh token to the account service only. Sign out deletes them and asks the
+service to end them when it offers that.
+
 Commands are different: a command you approve runs with your rights and is
 not limited to the granted folders. It can read any file you can and send
 it over the network, and what it prints goes to the provider in the results.
@@ -127,6 +135,7 @@ keep a portable copy where only you can open it.
 | For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |
 | Everything each command wrote (its output), with the command line and folder at the top | `processes` in the data folder, one log per process | So you and the AI can read the output; deleted 7 days after it was last written (or kept until you clear it, as you choose in the desktop app), at most 2 GiB and 500 files in all, and "Clear now" deletes the logs of every process not running |
 | The servers you connected: each one's name, how to reach it (a program with its arguments and environment variables, or an address with headers), which of its tools are on and which run without asking. Environment variables and headers often hold tokens; they are stored as you typed them | `mcp-servers.json` in the data folder | So Galamay can connect them again after a restart; changed only in the desktop app |
+| For each server you signed in to: its address, the account service, the client ID (and secret, if the service has one), the access and refresh tokens and the scopes, stored unprotected | `mcp-signin.json` in the data folder | So you stay signed in; deleted on Sign out, when the server is removed or its address changes |
 | For each call of a server's tool: the server, the tool, its arguments (at most 4,000 characters) and how it ended | `journal.db` in the data folder | History |
 | The AI's task list of each chat (`todo.write`): its items and their status, for the 200 chats written most recently | `todos.json` in the data folder | So the AI can read its list again later in the same chat |
 | Notes for a granted folder (`notes.write`, each change approved by the user): text of at most 6,000 bytes per folder | `notes/<hash of the folder's path>.md` in the data folder, until the user deletes them; changes are in the journal and can be undone | So facts about a folder carry over to later chats about it |

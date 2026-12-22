@@ -56,7 +56,8 @@ before you allow it.
 **Any MCP server.** Programs that offer tools to AI apps through MCP, the
 common way to connect them, work with a chat in your browser too. Blender,
 Roblox Studio, GitHub, Figma and a web browser have their steps ready in
-Settings.
+Settings. A server at an address that asks for a sign-in gets a "Sign in"
+button there (OAuth, in your browser).
 
 **One AI passes work to another.** Galamay is an MCP server itself. A coding
 agent on your computer can send a job to a chat in your browser and read the

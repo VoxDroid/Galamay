@@ -129,6 +129,8 @@ pub(crate) struct Inner {
     /// Servers the user set to Block: their tools are not registered, and a
     /// call of one says why it is refused.
     pub blocked_servers: Vec<String>,
+    /// Connected servers that wait for the user to sign in.
+    pub signin_servers: Vec<String>,
     /// What the user set for the web tools.
     pub web: crate::web::WebPolicy,
     /// Which extra tools the user switched on.
@@ -325,6 +327,7 @@ impl Node {
             out_files: Vec::new(),
             skill_roots: Vec::new(),
             blocked_servers: Vec::new(),
+            signin_servers: Vec::new(),
             web: crate::web::WebPolicy::default(),
             extras: galamay_protocol::extras::ExtraTools::default(),
             elevated: true,
@@ -861,6 +864,14 @@ impl Node {
     /// servers"), replacing the earlier list.
     pub fn set_blocked_servers(&self, servers: Vec<String>) -> Result<(), NodeError> {
         self.lock()?.blocked_servers = servers;
+        Ok(())
+    }
+
+    /// Registers the servers that wait for the user to sign in (section 6,
+    /// "Connected servers"), replacing the earlier list. A call of one of
+    /// their tools is refused with that reason.
+    pub fn set_signin_servers(&self, servers: Vec<String>) -> Result<(), NodeError> {
+        self.lock()?.signin_servers = servers;
         Ok(())
     }
 

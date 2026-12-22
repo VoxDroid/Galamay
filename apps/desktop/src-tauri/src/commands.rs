@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use galamay_engine::{
     Access, ApprovalMode, AttachmentSettings, CommandRule, ControlSettings, JournalEntry,
     McpConfig, OutputPage, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RuleDraft,
-    SafetySettings, ScopeRemoval, ServerStatus, TodoList, WatchInfo,
+    SafetySettings, ScopeRemoval, ServerStatus, SignInPlan, TodoList, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
@@ -508,6 +508,43 @@ pub async fn mcp_servers(core: Core<'_>) -> Result<Vec<ServerStatus>, AppError> 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn reconnect_mcp_server(core: Core<'_>, name: String) -> Result<(), AppError> {
     core.reconnect_mcp_server(&name).await
+}
+
+/// Finds out where a tool server signs in. Nothing opens yet: the window
+/// shows the host first.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn prepare_sign_in(core: Core<'_>, name: String) -> Result<SignInPlan, AppError> {
+    core.prepare_sign_in(&name).await
+}
+
+/// Opens the sign-in that was shown in the browser. The address does not go
+/// to the window.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn start_sign_in(
+    core: Core<'_>,
+    name: String,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    accept_apart: bool,
+) -> Result<(), AppError> {
+    let address = core
+        .start_sign_in(&name, client_id, client_secret, accept_apart)
+        .await?;
+    let opened = crate::opener::open_address(&address);
+    if opened.is_err() {
+        let _ = core.cancel_sign_in(&name).await;
+    }
+    opened
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn cancel_sign_in(core: Core<'_>, name: String) -> Result<(), AppError> {
+    core.cancel_sign_in(&name).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sign_out_server(core: Core<'_>, name: String) -> Result<Option<String>, AppError> {
+    core.sign_out_server(&name).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

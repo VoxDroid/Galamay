@@ -35,6 +35,9 @@ All notable changes to Galamay. The format follows
   does, and no result page is opened. By default it reads DuckDuckGo's public
   results page, which can change or refuse a search; under Settings, Privacy
   and web you can name your own SearXNG instance instead.
+- Sign in to a tool server at an address that asks for it (OAuth): a "Sign in"
+  button under Settings, Tool servers names the host, then opens your browser.
+  Not yet tried with a real service.
 - A git worktree for a task (`git.worktree_add`, `git.worktree_remove`): the AI
   can work on its own branch `galamay/<name>` in its own copy of a repository,
   under `.galamay/worktrees`. Both ask every time and cannot be undone. Hooks

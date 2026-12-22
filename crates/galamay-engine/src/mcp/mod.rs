@@ -8,6 +8,7 @@
 
 pub(crate) mod client;
 pub mod config;
+pub(crate) mod oauth;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +26,7 @@ use tokio::sync::mpsc;
 use crate::attach::NewFile;
 use client::{Client, Note, ServerHello, cut};
 use config::{McpConfig, ServerConfig, ServerRule};
+use oauth::{Auth, SignInPlan, SignInView, SignIns, address_of};
 
 /// How long connecting and listing the tools may take.
 const CONNECT_SECS: u64 = 30;
@@ -39,6 +41,16 @@ const MAX_PAGES: usize = 20;
 const EXTRAS_SECS: u64 = 5;
 /// Longest text of one result, in characters.
 pub(crate) const RESULT_CHARS: usize = 8_000;
+
+/// The reason a server that answered 401 shows.
+const NEEDS_SIGN_IN: &str = "the server asks you to sign in, or refused the token (HTTP 401)";
+
+/// What the AI is told about a server that asks for a sign-in.
+fn sign_in_sentence(server: &str) -> String {
+    format!(
+        "the server {server} asks for a sign-in. Only the user can do that: in Galamay, open Tool servers and press Sign in."
+    )
+}
 
 /// What a call of a [`ServerTool`] sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,9 +97,12 @@ pub struct ServerStatus {
     pub name: String,
     /// Whether the user switched it on.
     pub enabled: bool,
-    /// `off`, `connecting`, `ready`, `failed` or `blocked` (the user set the
-    /// server to Block, so it is not started).
+    /// `off`, `connecting`, `ready`, `failed`, `sign_in` (the server
+    /// answered 401) or `blocked` (the user set the server to Block, so it
+    /// is not started).
     pub state: &'static str,
+    /// How a sign-in to it stands.
+    pub sign_in: SignInView,
     /// What the user set for the whole server.
     pub rule: ServerRule,
     /// Why it failed.
@@ -110,6 +125,10 @@ struct Live {
     hello: ServerHello,
     client: Option<Arc<Client>>,
     notes: Option<mpsc::UnboundedSender<Note>>,
+    /// The sign-in the connection uses.
+    auth: Option<Arc<Auth>>,
+    /// What the server answered with its 401.
+    challenge: Vec<String>,
     tools: Vec<ServerTool>,
     skipped: Vec<String>,
     /// Goes up with every connection, so a late answer of an older one is
@@ -124,6 +143,7 @@ struct Inner {
     config: Mutex<McpConfig>,
     live: Mutex<HashMap<String, Live>>,
     changed: mpsc::UnboundedSender<()>,
+    signins: SignIns,
     /// The latest progress each running call's server reported, by token.
     progress: Mutex<HashMap<String, galamay_protocol::wire::CardProgress>>,
 }
@@ -639,6 +659,20 @@ impl Mcp {
         changed: mpsc::UnboundedSender<()>,
     ) -> (Mcp, Option<String>) {
         let (config, warning) = McpConfig::load(dir);
+        let (signins, signin_warning) = SignIns::open(
+            dir,
+            Arc::new(crate::web::net::SystemResolver),
+            changed.clone(),
+        );
+        // A file edited by hand may have changed an address. A file that
+        // could not be read says nothing about the servers.
+        if warning.is_none() {
+            let _ = signins.retain(&config);
+        }
+        let warning = match (warning, signin_warning) {
+            (Some(a), Some(b)) => Some(format!("{a} {b}")),
+            (a, b) => a.or(b),
+        };
         let handle = tokio::runtime::Handle::current();
         let mcp = Mcp {
             inner: Arc::new(Inner {
@@ -648,6 +682,7 @@ impl Mcp {
                 config: Mutex::new(config.clone()),
                 live: Mutex::new(HashMap::new()),
                 changed,
+                signins,
                 progress: Mutex::new(HashMap::new()),
             }),
         };
@@ -668,6 +703,8 @@ impl Mcp {
         new.check()?;
         new.save(&self.inner.dir)?;
         let old = std::mem::replace(&mut *lock(&self.inner.config), new.clone());
+        // A removed server, or one with a new address, loses its sign-in.
+        let dropped = self.inner.signins.retain(&new);
         for s in &new.servers {
             let before = old.servers.iter().find(|o| o.name == s.name);
             let same = before.is_some_and(|o| {
@@ -694,7 +731,7 @@ impl Mcp {
             live.retain(|name, _| new.servers.iter().any(|s| &s.name == name));
         }
         self.signal();
-        Ok(())
+        dropped
     }
 
     /// Connects `name` again, as "Try again" in the desktop app does.
@@ -721,6 +758,7 @@ impl Mcp {
             l.generation += 1;
             l.client = None;
             l.notes = None;
+            l.auth = None;
             l.tools.clear();
             l.skipped.clear();
             l.error = None;
@@ -742,9 +780,18 @@ impl Mcp {
         let s = s.clone();
         self.inner.handle.spawn(async move {
             let (notes_tx, notes_rx) = mpsc::unbounded_channel();
+            let auth = match address_of(&s.transport) {
+                Some(url) => me.inner.signins.auth(&s.name, url),
+                None => Auth::none(),
+            };
             let work = async {
-                let (client, hello) =
-                    Client::connect(&s.transport, &me.inner.app_version, notes_tx.clone()).await?;
+                let (client, hello) = Client::connect_with(
+                    &s.transport,
+                    &me.inner.app_version,
+                    notes_tx.clone(),
+                    auth.clone(),
+                )
+                .await?;
                 let client = Arc::new(client);
                 let (tools, skipped) = list_tools(&client, &s, &hello, &notes_tx).await?;
                 Ok::<_, String>((client, hello, tools, skipped))
@@ -767,6 +814,8 @@ impl Mcp {
                 match got {
                     Ok((client, hello, tools, skipped)) => {
                         l.state = "ready";
+                        l.challenge.clear();
+                        l.auth = Some(auth);
                         l.client = Some(client);
                         l.notes = Some(notes_tx);
                         l.hello = hello;
@@ -774,8 +823,17 @@ impl Mcp {
                         l.skipped = skipped;
                     }
                     Err(e) => {
-                        l.state = "failed";
-                        l.error = Some(e);
+                        match auth.refused() {
+                            Some(challenge) => {
+                                l.state = "sign_in";
+                                l.challenge = challenge;
+                                l.error = Some(NEEDS_SIGN_IN.to_owned());
+                            }
+                            None => {
+                                l.state = "failed";
+                                l.error = Some(e);
+                            }
+                        }
                         me.signal();
                         return;
                     }
@@ -809,6 +867,13 @@ impl Mcp {
                         list_tools(&client, &s, &hello, &notes),
                     )
                     .await;
+                    let auth = lock(&self.inner.live)
+                        .get(&name)
+                        .and_then(|l| l.auth.clone());
+                    if let Some(challenge) = auth.and_then(|a| a.refused()) {
+                        self.need_sign_in(&name, generation, challenge);
+                        return;
+                    }
                     if let Ok(Ok((tools, skipped))) = got {
                         let mut live = lock(&self.inner.live);
                         if let Some(l) = live.get_mut(&name).filter(|l| l.generation == generation)
@@ -855,7 +920,15 @@ impl Mcp {
             .iter()
             .map(|s| {
                 let l = live.get(&s.name);
+                let needed = l.is_some_and(|l| l.state == "sign_in");
                 ServerStatus {
+                    sign_in: match address_of(&s.transport) {
+                        Some(url) => self.inner.signins.view(&s.name, url, needed),
+                        None => SignInView {
+                            state: "not_needed",
+                            ..SignInView::default()
+                        },
+                    },
                     name: s.name.clone(),
                     enabled: s.enabled,
                     rule: s.rule,
@@ -965,15 +1038,27 @@ impl Mcp {
             ));
         }
         let secs = known.map_or(config::DEFAULT_CALL_SECS, |s| s.call_secs);
+        if lock(&self.inner.live)
+            .get(server)
+            .is_some_and(|l| l.state == "sign_in")
+        {
+            return CallOutput::failed(format!("Nothing was sent: {}", sign_in_sentence(server)));
+        }
         let found = lock(&self.inner.live).get(server).and_then(|l| {
             let method = l
                 .tools
                 .iter()
                 .find(|t| t.name == tool)
                 .map_or(Method::Tool, |t| t.method);
-            Some((l.client.clone()?, l.notes.clone()?, method))
+            Some((
+                l.client.clone()?,
+                l.notes.clone()?,
+                l.auth.clone()?,
+                l.generation,
+                method,
+            ))
         });
-        let Some((client, notes, method)) = found else {
+        let Some((client, notes, auth, generation, method)) = found else {
             return CallOutput::failed(format!(
                 "Nothing was sent: the server {server} is not connected now."
             ));
@@ -1038,6 +1123,13 @@ impl Mcp {
                     return result_output(server, tool, &result, offset, mask);
                 }
                 Ok(Ok(Err(e))) => {
+                    if let Some(challenge) = auth.refused() {
+                        self.need_sign_in(server, generation, challenge);
+                        return CallOutput::failed(format!(
+                            "The server refused the call: {}",
+                            sign_in_sentence(server)
+                        ));
+                    }
                     return CallOutput::failed(format!("The call failed: {e}."));
                 }
                 Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -1073,8 +1165,128 @@ impl Mcp {
         }
     }
 
+    /// The server answered a request of this connection with 401.
+    fn need_sign_in(&self, name: &str, generation: u64, challenge: Vec<String>) {
+        {
+            let mut live = lock(&self.inner.live);
+            let Some(l) = live.get_mut(name).filter(|l| l.generation == generation) else {
+                return;
+            };
+            l.state = "sign_in";
+            l.error = Some(NEEDS_SIGN_IN.to_owned());
+            l.challenge = challenge;
+            l.client = None;
+            l.notes = None;
+            l.auth = None;
+            l.tools.clear();
+        }
+        self.signal();
+    }
+
+    /// The servers that wait for the user to sign in, for the node.
+    pub(crate) fn signin_servers(&self) -> Vec<String> {
+        let live = lock(&self.inner.live);
+        live.iter()
+            .filter(|(_, l)| l.state == "sign_in")
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The server `name` with its address, when a sign-in to it may start.
+    fn signable(&self, name: &str) -> Result<String, String> {
+        let s = self
+            .config()
+            .servers
+            .into_iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| format!("No server is named {name}."))?;
+        if !s.enabled || s.rule == ServerRule::Block {
+            return Err(format!("{name} is off or blocked."));
+        }
+        address_of(&s.transport)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{name} is a program on this computer and has no sign-in."))
+    }
+
+    /// Where a sign-in to `name` would go, for the user to read first.
+    pub(crate) async fn sign_in_plan(&self, name: &str) -> Result<SignInPlan, String> {
+        let url = self.signable(name)?;
+        let challenge = lock(&self.inner.live)
+            .get(name)
+            .map(|l| l.challenge.clone())
+            .unwrap_or_default();
+        let (signins, name) = (self.inner.signins.clone(), name.to_owned());
+        self.inner
+            .handle
+            .spawn(async move { signins.plan(&name, &url, &challenge).await })
+            .await
+            .map_err(|_| "the sign-in stopped".to_string())?
+    }
+
+    /// Begins the planned sign-in and gives the address for the browser.
+    pub(crate) async fn sign_in_start(
+        &self,
+        name: &str,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+        accept_apart: bool,
+    ) -> Result<String, String> {
+        let url = self.signable(name)?;
+        let (me, name) = (self.clone(), name.to_owned());
+        self.inner
+            .handle
+            .spawn(async move {
+                let (again, server) = (me.clone(), name.clone());
+                let done = move || {
+                    let _ = again.reconnect(&server);
+                };
+                me.inner
+                    .signins
+                    .start(
+                        &name,
+                        &url,
+                        client_id.as_deref(),
+                        client_secret.as_deref(),
+                        accept_apart,
+                        done,
+                    )
+                    .await
+            })
+            .await
+            .map_err(|_| "the sign-in stopped".to_string())?
+    }
+
+    /// Stops waiting for the browser.
+    pub(crate) fn sign_in_cancel(&self, name: &str) {
+        self.inner.signins.cancel(name);
+    }
+
+    /// Deletes the sign-in of `name` and connects again without it. The
+    /// sentence returned says what could not be done at the service.
+    pub(crate) async fn sign_out(&self, name: &str) -> Result<Option<String>, String> {
+        let url = self
+            .config()
+            .servers
+            .iter()
+            .find(|s| s.name == name)
+            .and_then(|s| address_of(&s.transport).map(str::to_owned))
+            .ok_or_else(|| format!("No server is named {name}."))?;
+        let (signins, server) = (self.inner.signins.clone(), name.to_owned());
+        let note = self
+            .inner
+            .handle
+            .spawn(async move { signins.sign_out(&server, &url).await })
+            .await
+            .map_err(|_| "signing out stopped".to_string())??;
+        self.reconnect(name)?;
+        Ok(note)
+    }
+
     /// Ends every connection; server programs end with them.
     pub(crate) fn shutdown(&self) {
+        for s in self.config().servers {
+            self.inner.signins.cancel(&s.name);
+        }
         let mut live = lock(&self.inner.live);
         for l in live.values_mut() {
             l.generation += 1;
