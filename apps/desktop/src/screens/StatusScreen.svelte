@@ -329,7 +329,7 @@
   /* Room for the arm at the right, and under it. */
   .hero.arm {
     min-height: 236px;
-    padding-right: min(276px, 48%);
+    padding-right: min(304px, 54%);
   }
 
   .hero h1 {
