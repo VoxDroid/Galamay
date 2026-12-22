@@ -28,8 +28,10 @@
  *   picker writes it shorter ("6 Luna") and is not read: a chat's first
  *   reply would look like a change of the model.
  * - The site's class names are random and are not used.
- * - Attaching files, the daily limit, bot checks, questions of the site and
- *   a stopped reply were not seen (unconfirmed).
+ * - The daily limit is a banner over the chat ("Daily limit reached, resets in
+ *   16h") with the message box locked, seen on 2026-12-22.
+ * - Attaching files, bot checks, questions of the site and a stopped reply
+ *   were not seen (unconfirmed).
  */
 import type { ProviderSpec } from './spec.ts';
 
@@ -41,6 +43,8 @@ const ACTIVE = 'div[data-activeresponse="true"]';
 /** The text of a user message: the one paragraph in its row. */
 const USER_TEXT = 'div > div > p';
 const BOX = 'div[data-streamdown="code-block"]';
+/** The daily limit: the site's banner while its message box is locked and no reply is being written. A banner that only warns is not it. */
+const LIMIT = `body:has(${COMPOSER}[disabled]):has(${STOP}[disabled]) div[data-testid="UsageLimitBanner"]`;
 /** The model's name over the last reply. */
 const MODEL = `${ACTIVE}:not(:has(~ ${ACTIVE})) div[id^="heading-"]`;
 
@@ -82,7 +86,7 @@ export const duckAiProvider: ProviderSpec = {
     linePerElement: true,
     language: [{ attr: 'data-language' }],
   },
-  states: {},
+  states: { messageCap: LIMIT },
   // Only Send and Stop are pressed; "2nd Opinion", "Switch model" and the model's controls never.
   neverPress: '[data-message-actions="true"], [data-testid="model-picker-button"], [data-testid="duckai-reasoning-button"], [data-testid="duckai-attach-button"]',
   observe: ['data-activeresponse'],
