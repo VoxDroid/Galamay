@@ -1604,10 +1604,11 @@ impl Core {
                 return None;
             }
         };
-        let goal = self
-            .tabs
-            .get(&tab_id)
-            .and_then(|t| t.last_user_message.as_deref())
+        // Named for Galamay's own message when the reply answers one.
+        let own = self.alone(tab_id).map(str::to_owned);
+        let goal = own
+            .as_deref()
+            .or_else(|| self.tabs.get(&tab_id)?.last_user_message.as_deref())
             .map(|m| clip_plain(m, MAX_GOAL_CHARS))
             .unwrap_or_default();
         let chat = self.label_of(tab_id);
@@ -1643,6 +1644,9 @@ impl Core {
         );
         if let Some(t) = self.tabs.get_mut(&tab_id) {
             t.open_task = Some(id.clone());
+        }
+        if own.is_some() {
+            let _ = self.node.set_tainted(&id);
         }
         self.record_task(&id, tab_id, &goal, TaskState::Running, None, Some(&chat));
         self.shared.emit(EngineEvent::Task {
@@ -1807,6 +1811,13 @@ impl Core {
         // user's message, not the results: it never ends, pauses or
         // refuses the task (section 9, "The user speaks").
         let busy = self.busy_task(tab_id);
+        // Nobody may have read what this answers; calls queued behind a
+        // running step count too.
+        if self.alone(tab_id).is_some()
+            && let Some(id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.as_deref())
+        {
+            let _ = self.node.set_tainted(id);
+        }
 
         let text = match reply {
             Ok(text) => text,
@@ -3377,9 +3388,9 @@ impl Core {
         (out, names)
     }
 
-    fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String) {
+    fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String, own: bool) {
         let now = self.now();
-        let by_galamay = self.heard_user_message(tab_id, &text);
+        let by_galamay = self.heard_user_message(tab_id, &text, own);
         let Some(tab) = self.tabs.get_mut(&tab_id).filter(|t| !t.closed) else {
             self.reply_error(
                 re,
@@ -3390,8 +3401,11 @@ impl Core {
         };
         tab.touched = now;
         tab.lost_since = None;
-        tab.last_user_message = Some(text);
-        tab.last_user_at = Some(crate::taskstore::now_ms());
+        // Galamay's own words are not the user's last message.
+        if !by_galamay {
+            tab.last_user_message = Some(text);
+            tab.last_user_at = Some(crate::taskstore::now_ms());
+        }
         let Some(task_id) = tab.open_task.clone() else {
             return;
         };
@@ -4236,7 +4250,9 @@ impl Core {
                 error,
             } => self.on_page_mode_result(&target, ok, mode, error),
             ExtensionMessage::ChatClosed { tab } => self.on_chat_closed(&re, tab),
-            ExtensionMessage::UserMessage { tab, text } => self.on_user_message(&re, tab, text),
+            ExtensionMessage::UserMessage { tab, text, own } => {
+                self.on_user_message(&re, tab, text, own);
+            }
             ExtensionMessage::AssistantDone {
                 tab,
                 chat,
@@ -5098,9 +5114,11 @@ impl Core {
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),
+                        // After a message of Galamay's own, nobody asked.
                         asked: self
                             .tabs
                             .get(&t.tab)
+                            .filter(|_| self.alone(t.tab).is_none())
                             .and_then(|tab| tab.last_user_message.as_deref())
                             .map(|m| clip_plain(m, MAX_GOAL_CHARS))
                             .filter(|m| !m.trim().is_empty() && *m != t.goal),

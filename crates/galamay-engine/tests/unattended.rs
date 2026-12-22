@@ -39,8 +39,18 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(150)).await;
 }
 
+/// Waits until the engine has had a whole tick from now, and so has seen what
+/// happened before.
+async fn ticked(env: &Env) {
+    let from = env.engine().automatic_ticks().await.unwrap();
+    while env.engine().automatic_ticks().await.unwrap() == from {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn set(env: &Env, ms: i64) {
     env.clock.set_wall_ms(ms);
+    ticked(env).await;
     settle().await;
 }
 
@@ -744,11 +754,12 @@ async fn a_record_that_cannot_be_read_sends_nothing() {
 // ---- processes that ended ------------------------------------------------------
 
 /// Starts `count` background processes in chat 1, in one reply, that end a
-/// few seconds after their calls were answered. Bypass for the calls only,
+/// few seconds after their calls were answered, late enough that no result
+/// shows the end on a busy computer. Bypass for the calls only,
 /// so that no approval is answered.
 async fn start_processes(env: &mut Env, c: &mut Client, turn: u64, count: usize) {
     env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
-    let (program, args) = native("cmd", &["/c".into(), "ping -n 4 127.0.0.1 >nul".into()]);
+    let (program, args) = native("cmd", &["/c".into(), "ping -n 6 127.0.0.1 >nul".into()]);
     let calls: Vec<Value> = (0..count)
         .map(|i| {
             json!({"id": format!("r{turn}-{i}"), "tool": "proc.run", "args": {
@@ -768,7 +779,8 @@ async fn start_process(env: &mut Env, c: &mut Client, turn: u64) {
 }
 
 async fn all_ended(env: &Env) {
-    let deadline = tokio::time::Instant::now() + WAIT;
+    // Longer than the usual wait: at a low priority a process takes its time.
+    let deadline = tokio::time::Instant::now() + WAIT * 6;
     while env
         .engine()
         .processes()
@@ -780,7 +792,7 @@ async fn all_ended(env: &Env) {
         assert!(tokio::time::Instant::now() < deadline, "still running");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    settle().await;
+    ticked(env).await;
 }
 
 /// Chat 1 with commands on, and its updates switched on.
@@ -938,6 +950,13 @@ async fn an_update_waits_15_minutes_for_the_chat_and_is_then_dropped() {
 
 /// Sends a message as a control client does.
 async fn control_send(env: &Env, text: &str) {
+    let args = json!({"tab": 1, "text": text});
+    let answer = control_call(env, "galamay_chat_send", args).await;
+    assert!(answer.contains("sent"), "{answer}");
+}
+
+/// Calls a tool of the control server, and gives back its answer.
+async fn control_call(env: &Env, name: &str, args: Value) -> String {
     let ep = env.engine().control_endpoint().unwrap();
     let host = ep
         .url
@@ -946,7 +965,7 @@ async fn control_send(env: &Env, text: &str) {
         .unwrap()
         .to_owned();
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "galamay_chat_send", "arguments": {"tab": 1, "text": text}}})
+        "params": {"name": name, "arguments": args}})
     .to_string();
     let request = format!(
         "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -954,8 +973,7 @@ async fn control_send(env: &Env, text: &str) {
         body.len()
     );
     let port = host.rsplit(':').next().unwrap().parse().unwrap();
-    let answer = raw_http(port, &request).await;
-    assert!(answer.contains("sent"), "{answer}");
+    raw_http(port, &request).await
 }
 
 #[tokio::test]
@@ -977,7 +995,7 @@ async fn after_five_in_a_row_it_rests_until_the_user_does_something() {
         later(&env, 61).await;
         let say = take(&mut c).await;
         // The page reports it as a message of the chat; it is not the user.
-        c.user(1, say["text"].as_str().unwrap()).await;
+        echo(&mut c, &say).await;
         settle().await;
         assert_eq!(resting(&env).await, Some(i == 5));
     }
@@ -1138,7 +1156,8 @@ async fn a_message_of_its_own_seen_in_the_chat_is_not_the_users_act() {
     env.grant(Access::ReadWrite).await;
     let task = ask_to_write(&env, &mut c).await;
     for line in [SCHEDULED, RUN_NOW, ENDED] {
-        c.user(1, &format!("{line}\nRun the tests.")).await;
+        let text = json!(format!("{line}\nRun the tests."));
+        echo(&mut c, &json!({"text": text})).await;
         c.sync().await;
         settle().await;
         let pending = env.engine().pending_approvals().await.unwrap();
@@ -1352,6 +1371,185 @@ async fn a_connected_program_has_no_chat_to_type_into() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("connected program"), "{e}");
+    env.stop().await;
+}
+
+// ---- what the AI does after a message of Galamay's own ----------------------------
+
+/// Chat 1 with a folder that may be changed, in Auto mode: there a delete runs
+/// without asking in a task the user started, and asks in a tainted one.
+async fn auto_mode() -> (Env, Client) {
+    let (env, c) = monday().await;
+    env.grant(Access::ReadWrite).await;
+    for name in ["a.txt", "b.txt"] {
+        env.put(name, "x");
+    }
+    env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
+    (env, c)
+}
+
+fn delete(env: &Env, name: &str) -> Value {
+    json!([{"id": "d1", "tool": "fs.delete", "args": {"path": env.at(name)}}])
+}
+
+/// Denies the delete that is asked about, and lets the AI finish its task.
+async fn deny(c: &mut Client, ask: &Value, turn: u64) {
+    let task = ask["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["d1"], false, "once").await;
+    let st = c.send_text(1).await;
+    c.deliver(&st).await;
+    c.reply(1, turn, "Done.").await;
+    settle().await;
+}
+
+/// The user types, and the AI's delete runs as it always did.
+async fn a_typed_message_runs_it(env: &Env, c: &mut Client, turn: u64) {
+    c.user(1, "Delete b.txt.").await;
+    let st = c.step(1, turn, delete(env, "b.txt")).await;
+    assert!(st["text"].as_str().unwrap().contains("status=ok"), "{st}");
+    assert!(!env.path("b.txt").exists());
+}
+
+/// The page's report of a message it typed for the app.
+async fn echo(c: &mut Client, say: &Value) {
+    c.send(json!({"type": "user_message", "tab": 1, "text": say["text"], "own": true}))
+        .await;
+}
+
+#[tokio::test]
+async fn a_task_after_a_schedule_asks_as_a_tainted_one_does() {
+    let (env, mut c) = auto_mode().await;
+    env.engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    let say = take(&mut c).await;
+    echo(&mut c, &say).await;
+    c.calls(1, 1, delete(&env, "a.txt")).await;
+    let ask = c.approval(1).await;
+    assert!(env.path("a.txt").exists());
+    // Galamay's own words are not shown as the user's.
+    let pending = env.engine().pending_approvals().await.unwrap();
+    assert_eq!(pending[0].asked, None);
+    let task = env.engine().tasks().await.unwrap()[0].clone();
+    assert_eq!(task.goal, "Scheduled message: morning");
+    env.engine()
+        .set_control_settings(galamay_engine::ControlSettings {
+            enabled: true,
+            allow_send: false,
+            allow_mode_switch: false,
+        })
+        .await
+        .unwrap();
+    let read = control_call(&env, "galamay_chat_read", json!({"tab": 1})).await;
+    assert!(!read.contains("Run the tests."), "{read}");
+    deny(&mut c, &ask, 2).await;
+    a_typed_message_runs_it(&env, &mut c, 3).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_task_the_user_began_is_tainted_by_a_reply_to_a_schedule() {
+    let (env, mut c) = auto_mode().await;
+    env.engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    // The user's own task stays open: its results are typed, nothing more yet.
+    c.user(1, "Look around.").await;
+    c.step(
+        1,
+        1,
+        json!([{"id": "l1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    let say = take(&mut c).await;
+    echo(&mut c, &say).await;
+    c.calls(1, 2, delete(&env, "a.txt")).await;
+    let ask = c.approval(1).await;
+    assert!(env.path("a.txt").exists());
+    deny(&mut c, &ask, 3).await;
+    a_typed_message_runs_it(&env, &mut c, 4).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_task_after_an_update_asks_as_a_tainted_one_does() {
+    let (mut env, mut c) = away().await;
+    env.put("a.txt", "x");
+    start_process(&mut env, &mut c, 1).await;
+    c.reply(1, 2, "Started.").await;
+    all_ended(&env).await;
+    env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
+    later(&env, 31).await;
+    let say = take(&mut c).await;
+    echo(&mut c, &say).await;
+    c.calls(1, 3, delete(&env, "a.txt")).await;
+    let ask = c.approval(1).await;
+    assert!(env.path("a.txt").exists());
+    let task = ask["task"].as_str().unwrap();
+    let tasks = env.engine().tasks().await.unwrap();
+    let goal = &tasks.iter().find(|t| t.id == task).unwrap().goal;
+    assert_eq!(goal, "Update after a process ended");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_restart_between_the_message_and_the_reply_changes_nothing() {
+    let (mut env, mut c) = auto_mode().await;
+    env.engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    take(&mut c).await;
+    c.close().await;
+    env.restart().await;
+    let mut c = env.ready(1).await;
+    c.calls(1, 1, delete(&env, "a.txt")).await;
+    let ask = c.approval(1).await;
+    deny(&mut c, &ask, 2).await;
+    assert!(env.path("a.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_that_was_never_typed_taints_nothing() {
+    let (env, mut c) = auto_mode().await;
+    env.engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    let say = c.expect_type("say").await;
+    c.send(delivery(&say, Some("chat_busy"))).await;
+    settle().await;
+    let st = c.step(1, 1, delete(&env, "a.txt")).await;
+    assert!(st["text"].as_str().unwrap().contains("status=ok"), "{st}");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_line_copied_by_the_user_is_the_users_message() {
+    let (env, mut c) = auto_mode().await;
+    env.engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    let say = take(&mut c).await;
+    let sent = say["text"].as_str().unwrap();
+    echo(&mut c, &say).await;
+    c.calls(1, 1, delete(&env, "a.txt")).await;
+    c.approval(1).await;
+    // The first line alone, with words of their own, is what the user wrote.
+    let first = sent.lines().next().unwrap();
+    c.user(1, &format!("{first}\nstop")).await;
+    c.sync().await;
+    assert!(env.engine().pending_approvals().await.unwrap().is_empty());
+    assert!(env.path("a.txt").exists());
     env.stop().await;
 }
 

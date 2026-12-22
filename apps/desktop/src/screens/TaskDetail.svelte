@@ -70,7 +70,7 @@
     </p>
   {/if}
   {#if row.tainted}
-    <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><span class="strong">Tainted.</span> File content was shown to the AI in this task, so every change after that asked for your answer.</span></p>
+    <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><span class="strong">Tainted.</span> File content was shown to the AI in this task, or it answered a message Galamay sent by itself, so every change after that asked for your answer.</span></p>
   {/if}
   {#if chat || row.tab != null}
     {#if chat?.site === 'program'}

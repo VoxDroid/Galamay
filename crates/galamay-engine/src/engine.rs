@@ -493,6 +493,14 @@ impl Engine {
             .await
     }
 
+    /// How many ticks have run: a test waits for the next one instead of
+    /// for a while, which is never long enough on a busy computer.
+    #[doc(hidden)]
+    pub async fn automatic_ticks(&self) -> Result<u64, EngineError> {
+        self.ask(|reply| Api::Auto(AutoRequest::Ticks { reply }))
+            .await
+    }
+
     /// Makes or changes a scheduled message; returns its id.
     pub async fn save_schedule(&self, draft: ScheduleDraft) -> Result<String, EngineError> {
         self.ask(|reply| Api::Auto(AutoRequest::Save { draft, reply }))

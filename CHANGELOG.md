@@ -66,6 +66,9 @@ All notable changes to Galamay. The format follows
   automatic use. Not yet tried with a real chat site.
 - A switch per chat, off by default, that tells the AI when a command it left
   running ends while you are away. Not yet tried with a real chat site.
+- After a message Galamay sent by itself, until you write in that chat, what
+  the AI asks for there is judged as after it has read a file: Auto asks
+  before a delete, a folder move or a change to what runs by itself.
 
 ### Fixed
 

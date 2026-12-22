@@ -83,6 +83,10 @@ pub(crate) enum Request {
     Get {
         reply: oneshot::Sender<Unattended>,
     },
+    /// How many ticks have run, for tests.
+    Ticks {
+        reply: oneshot::Sender<u64>,
+    },
     Save {
         draft: ScheduleDraft,
         reply: oneshot::Sender<Result<String, EngineError>>,
@@ -153,6 +157,7 @@ pub(crate) struct Auto {
     held: HashMap<String, Duration>,
     /// Texts sent for control clients: their echo is not the user writing.
     others: VecDeque<String>,
+    ticks: u64,
 }
 
 impl Auto {
@@ -196,6 +201,9 @@ struct Flight {
     task: String,
     /// When it was counted for the limits.
     at: i64,
+    /// The mark it left on the chat (`alone`), and the one that was there
+    /// before, to put back when nothing was typed.
+    mark: (String, Option<String>),
     /// The `say` that carries it; none when the app refused it at once.
     say: Option<String>,
     /// What the page answered instead of sending it.
@@ -321,22 +329,31 @@ impl Core {
     // ---- the user's messages ----------------------------------------------
 
     /// Notes a message the page reports as the chat's. Whether Galamay sent
-    /// it by itself. Anything else that no control client sent is the user
-    /// writing.
-    pub(super) fn heard_user_message(&mut self, tab: TabId, text: &str) -> bool {
-        let words = squeeze(text);
-        if [SCHEDULED_LINE, RUN_NOW_LINE, ENDED_LINE]
-            .iter()
-            .any(|line| words.starts_with(line))
-        {
+    /// it by itself: the page says which one it typed for that (`own`), as
+    /// the user may copy its words. Anything else that no control client sent
+    /// is the user writing.
+    pub(super) fn heard_user_message(&mut self, tab: TabId, text: &str, own: bool) -> bool {
+        if own {
             return true;
         }
+        let words = squeeze(text);
         if let Some(i) = self.auto.others.iter().position(|t| *t == words) {
             self.auto.others.remove(i);
             return false;
         }
+        let chat = self.chat_id_of(tab);
+        if self.auto.store.data.alone.remove(&chat).is_some() {
+            self.keep();
+        }
         self.user_answered(tab);
         false
+    }
+
+    /// The name for a task of `tab` that answers a message of Galamay's own,
+    /// when the user has not written there since.
+    pub(super) fn alone(&self, tab: TabId) -> Option<&str> {
+        let chat = &self.tabs.get(&tab)?.chat;
+        self.auto.store.data.alone.get(chat).map(String::as_str)
     }
 
     /// The user wrote in the chat of `tab` or answered an approval there, so
@@ -358,6 +375,9 @@ impl Core {
         match request {
             Request::Get { reply } => {
                 let _ = reply.send(self.unattended_view());
+            }
+            Request::Ticks { reply } => {
+                let _ = reply.send(self.auto.ticks);
             }
             Request::Save { draft, reply } => {
                 let r = self.save_schedule(draft);
@@ -671,9 +691,23 @@ impl Core {
     ) -> Result<(), What> {
         let at = self.wall();
         let chat = self.chat_id_of(tab);
+        // Said before the words go: the reply may come after a restart.
+        let goal = match &what {
+            What::Schedule { id, .. } | What::Now { id, .. } => format!(
+                "Scheduled message: {}",
+                self.schedule(id).map_or("", |s| s.name.as_str())
+            ),
+            What::Ended { .. } => "Update after a process ended".to_owned(),
+        };
         let before = self.auto.store.data.clone();
         keep_first(&mut self.auto.store.data);
         self.auto.store.count(&chat, at);
+        let was = self
+            .auto
+            .store
+            .data
+            .alone
+            .insert(chat.clone(), goal.clone());
         if self.auto.store.save().is_err() {
             self.auto.store.data = before;
             return Err(what);
@@ -692,6 +726,7 @@ impl Core {
             chat,
             task,
             at,
+            mark: (goal, was),
             say,
             code: None,
             answer: rx,
@@ -735,6 +770,7 @@ impl Core {
         self.take_answers();
         self.tick_ended();
         self.tick_schedules();
+        self.auto.ticks += 1;
     }
 
     fn tick_schedules(&mut self) {
@@ -895,6 +931,7 @@ impl Core {
             chat,
             task,
             at,
+            mark: (goal, was),
             say,
             code,
             ..
@@ -910,6 +947,15 @@ impl Core {
                 && matches!(&answer, Err(EngineError::Refused(w)) if w.contains(CHAT_BUSY));
         if untyped && !unknown {
             self.auto.store.uncount(&chat, at);
+            // Nothing went: the chat is as it was, unless the user has
+            // written there since.
+            let alone = &mut self.auto.store.data.alone;
+            if alone.get(&chat) == Some(&goal) {
+                match was {
+                    Some(was) => alone.insert(chat.clone(), was),
+                    None => alone.remove(&chat),
+                };
+            }
         }
         if answer.is_ok() || unknown {
             let (tool, summary) = match (&what, unknown) {

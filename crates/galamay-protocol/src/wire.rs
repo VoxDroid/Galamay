@@ -2181,6 +2181,10 @@ pub enum ExtensionMessage {
         tab: TabId,
         /// What the user typed, without the instruction block.
         text: String,
+        /// The extension typed it for a `say` with `now`: a message the app
+        /// sent by itself, so not the user's act. Written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        own: bool,
     },
     /// The AI finished a reply that the extension watched arrive.
     AssistantDone {

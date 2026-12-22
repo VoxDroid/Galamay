@@ -60,6 +60,8 @@ impl Schedule {
     fn valid(&self) -> bool {
         !self.id.is_empty()
             && !self.chat.chat.is_empty()
+            // A connected program's chat has no page to type into.
+            && !self.chat.chat.starts_with(crate::chatctl::PROGRAM_CHAT)
             && self.text.is_some() != self.prompt.is_some()
             && check_words(&self.name, self.text.as_deref()).is_ok()
             && self.when.check().is_ok()
@@ -98,6 +100,12 @@ pub(crate) struct Saved {
     /// The number of the last schedule made.
     #[serde(default)]
     pub last_id: u64,
+    /// The chats where a message of Galamay's own is the last thing said for
+    /// the user, each with the name of a task the reply to it begins. What
+    /// the AI asks for there is treated as after a page's words until the
+    /// user writes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub alone: BTreeMap<String, String>,
 }
 
 /// The record in `bytes`, and how many of its schedules are not valid.
@@ -274,6 +282,26 @@ mod tests {
         assert_eq!(s.limit("a", t + DAY_MS), None);
         s.uncount("c", t);
         assert_eq!(s.limit("d", later), None);
+    }
+
+    #[test]
+    fn a_file_cannot_bring_in_a_program_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |id: &str, chat: &str| {
+            serde_json::json!({
+                "id": id, "name": "n", "text": "t",
+                "chat": {"chat": chat},
+                "when": {"kind": "hours", "hours": 1},
+            })
+        };
+        let file = serde_json::json!({
+            "schedules": [entry("s1", "c1"), entry("s2", "program:0123")],
+        });
+        std::fs::write(dir.path().join(UNATTENDED_FILE), file.to_string()).unwrap();
+        let (s, warning) = Store::open(dir.path());
+        assert!(warning.unwrap().contains("not valid"));
+        assert_eq!(s.data.schedules.len(), 1);
+        assert_eq!(s.data.schedules[0].id, "s1");
     }
 
     #[test]
