@@ -687,8 +687,11 @@ that search with nothing to search for, and the reply ended without a request.
 On this site the instructions therefore say that Galamay's tools are not
 functions of the site and that a reply that uses one starts with the code block
 (`instruction_line` in `crates/galamay-engine/src/sites.rs`). With that line two
-new chats of two went through, a list and a search. If it happens all the same,
-tell the AI to start its reply with the galamay code block.
+new chats of two went through, a list and a search. In the next message of one
+of them, which asked for a command, the AI searched the web many times for how
+Galamay's tools work, gave up, and the free limit of the day was used up. The
+line now forbids that too; **not tried yet** in this form. If it happens all the
+same, tell the AI to start its reply with the galamay code block.
 
 | Point | Value | Backed by |
 | --- | --- | --- |
@@ -707,7 +710,8 @@ tell the AI to start its reply with the galamay code block.
 | Never pressed | Only Send and Stop. "2nd Opinion", "Switch model", the model picker, the reasoning button and the attach button are never pressed | Recorded; not pressed |
 | Status chip | 72 px from the top, below the chat's title and the line on privacy; in the usual place it covered the title | Seen live; the new place not yet |
 | Attaching | A file input and an attach button are there | Recorded; attaching **unconfirmed**: not tried |
-| Daily limit, bot check, questions, a stopped reply | A daily limit for free use exists but was not seen, so none is told | **Unconfirmed** |
+| Daily limit | `[data-testid="UsageLimitBanner"]` over the chat ("Daily limit reached, resets in 16h") while the message box is locked and no reply is written | Seen live, 2026-12-22 |
+| Bot check, questions, a stopped reply | Not seen, so none is told | **Unconfirmed** |
 
 ## The chosen model
 
