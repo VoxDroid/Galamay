@@ -64,7 +64,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | A table in a reply is read row by row, with its empty cells (on 2026-12-22 Qwen's came apart; put right, and seen right in a real chat the same day) | done |
 | The status chip's place checked on each site (moved below the header on AI Studio). Looked at on 2026-12-22 on eleven sites; on Kimi's start page it touches the site's plan button | done |
 | A command, a background server and stop, on Qwen on 2026-12-22 | done |
-| A command that fails, and one that reaches its time limit | next |
+| A command that fails, and one that reaches its time limit (both seen on Grok on 2026-12-23) | done |
 | Blender through a tool server: a render and an image result | next |
 | Attachments on each supported site | next |
 | Chat title trimming on Claude and Mistral, also DeepSeek and Grok (2026-12-22) | done |
@@ -179,7 +179,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Duck.ai (built from a recording; first tasks went through on 2026-12-22, the long test has not been run. The AI there tends to call the site's own web search instead of Galamay, so its instructions have a line about it; its Stop button is found by its English label only, so in another language no reply is passed on) | done |
 | Copilot, Meta AI, Arena, Kagi (on 2026-12-22 the last three asked the user to sign in first; Kagi is a paid service) | later |
 | Public compatibility table: each site, how far it was tested and what is known not to work (`docs/providers.md`, short in the README) | done |
-| Fourteen languages besides English, for the window, the side panel and the chip (translated by a computer, not checked by native speakers) | now |
+| Fourteen languages besides English, for the window, the side panel and the chip (translated by a computer, not checked by native speakers; Filipino seen in the running app) | done |
 | Languages written from right to left, such as Arabic, and others such as Hindi (layout and fonts first) | later |
 
 ## J. Unattended work
