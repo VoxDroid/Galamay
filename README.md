@@ -175,8 +175,8 @@ folder and press Reload on the extensions page. Firefox has an add-on signed by 
 | DeepSeek, Kimi, Mistral Le Chat, OpenRouter | Ran on 2026-12-15 until the site's own limit for free use, which Galamay reports |
 | ChatGPT, Grok | Run by hand on 2026-12-09, not with the long test |
 | Z.ai, Perplexity | Built from a recording of each page; a first task went through on 2026-12-22, not yet the long test |
-| Qwen | Built from a recording of the page on 2026-12-22 and corrected after its first runs; not yet the long test |
-| Duck.ai | Built from a recording of the page on 2026-12-22; Galamay has not been run on it yet |
+| Qwen | Built from a recording of the page on 2026-12-22 and corrected after its first runs; a first task then went through, not yet the long test |
+| Duck.ai | Built from a recording of the page on 2026-12-22; first tasks went through the same day, not yet the long test |
 
 The long test is ten files one step at a time, a 600-line read, five calls in
 one reply, an exact copy, and an edit with its undo. The tools added after it
