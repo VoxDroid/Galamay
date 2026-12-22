@@ -26,6 +26,7 @@ use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
 use crate::mcp::config::McpConfig;
+use crate::mcp::oauth::SignInPlan;
 use crate::mcp::{Mcp, ServerStatus};
 use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
@@ -294,10 +295,12 @@ impl Engine {
                     while changed_rx.try_recv().is_ok() {}
                     let tools = mcp.external_tools();
                     let blocked = mcp.blocked_servers();
+                    let signed_out = mcp.signin_servers();
                     let n = node.clone();
                     let scopes = blocking(move || {
                         n.set_external_tools(tools)?;
                         n.set_blocked_servers(blocked)?;
+                        n.set_signin_servers(signed_out)?;
                         n.scopes()
                     })
                     .await;
@@ -819,6 +822,43 @@ impl Engine {
     /// How each connected server is doing, with its tools.
     pub fn mcp_servers(&self) -> Vec<ServerStatus> {
         self.mcp.statuses()
+    }
+
+    /// Finds out where a sign-in to a server goes, for the user to read
+    /// before the browser opens. Only the desktop app calls this and the
+    /// three below: nothing from the link, the AI, the control server or a
+    /// tool server can start a sign-in.
+    pub async fn prepare_sign_in(&self, name: &str) -> Result<SignInPlan, EngineError> {
+        self.mcp
+            .sign_in_plan(name)
+            .await
+            .map_err(EngineError::Refused)
+    }
+
+    /// Begins the prepared sign-in and returns the address the app opens in
+    /// the browser. A client ID and secret are only for a service that does
+    /// not register Galamay by itself.
+    pub async fn start_sign_in(
+        &self,
+        name: &str,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) -> Result<String, EngineError> {
+        self.mcp
+            .sign_in_start(name, client_id, client_secret)
+            .await
+            .map_err(EngineError::Refused)
+    }
+
+    /// Stops waiting for the browser.
+    pub fn cancel_sign_in(&self, name: &str) {
+        self.mcp.sign_in_cancel(name);
+    }
+
+    /// Deletes a server's sign-in and asks the service to end it. The
+    /// sentence returned says what could not be done there.
+    pub async fn sign_out_server(&self, name: &str) -> Result<Option<String>, EngineError> {
+        self.mcp.sign_out(name).await.map_err(EngineError::Refused)
     }
 
     /// Connects a server again.
