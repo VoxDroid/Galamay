@@ -2242,7 +2242,7 @@ export class ChatAdapter {
    */
   private async sentWhenShown(own: OwnText): Promise<boolean> {
     const parked = (): boolean =>
-      this.isHidden() && !own.sent && this.started && this.on && !(this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected));
+      this.isHidden() && !own.sent && this.started && this.on && !this.drewAnother();
     if (!parked()) return false;
     this.setAside('unconfirmed_send');
     if (own.key !== null) this.hooks.onSendParked?.(own.key, true);
@@ -2302,7 +2302,7 @@ export class ChatAdapter {
     const w = this.sendWatch;
     if (w === null) return false;
     // A new message was drawn but is not the one sent: the site draws its messages another way, and waiting would not change that.
-    if (this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected)) return false;
+    if (this.drewAnother()) return false;
     if (!this.sendTaken(true)) return false;
     if (w.intent !== null) w.intent.keepUntil = Date.now() + SEND_TAKEN_KEEP_MS;
     return this.waitFor(sent, Math.max(0, w.started + SEND_TAKEN_WAIT_MS - Date.now()));
@@ -2716,7 +2716,7 @@ export class ChatAdapter {
      * typed again.
      */
     const notSent = (): SendResult => {
-      const drawn = this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected);
+      const drawn = this.drewAnother();
       if (!drawn && this.isHidden()) {
         // It may be drawn as late as the tab is shown: known until a while after that (`onVisibility`) as this message.
         if (intent !== null) intent.keepUntil = Number.POSITIVE_INFINITY;
@@ -2775,7 +2775,7 @@ export class ChatAdapter {
       // A site may draw nothing in a background tab: a send not seen is no sign of a page that cannot be read.
       this.setAside('unconfirmed_send');
       this.evaluate();
-    } else if (r.error === 'not_sent' && this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected)) this.unconfirmedSend = true;
+    } else if (r.error === 'not_sent' && this.drewAnother()) this.unconfirmedSend = true;
     return r;
   }
 
@@ -3363,6 +3363,17 @@ export class ChatAdapter {
   /** The reply for `turn` was dealt with (reported, or found to be history or reported before): the recheck has nothing to look for. */
   private sentDone(turn: number): void {
     if (this.lastSent?.turn === turn) this.lastSent.reported = true;
+  }
+
+  /**
+   * A new message was drawn that is not the one being sent. While the tab is in
+   * the background a row with no text yet says nothing: a site may put the row
+   * of the sent message there and fill it in when the tab is shown (Qwen).
+   */
+  private drewAnother(): boolean {
+    if (this.unmatched === null) return false;
+    const hidden = this.isHidden();
+    return [...this.unmatched].some((el) => el.isConnected && !(hidden && this.userTextOf(el) === ''));
   }
 
   /** A message on the page was taken as a send: it is no longer unmatched, and the site's messages are known to be read right. */

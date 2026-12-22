@@ -26,8 +26,9 @@ browser tests that serve the copies at the site's real address. Galamay has
 been run on the first ten live sites: on 2026-12-15 Gemini, Google AI Studio,
 claude.ai and T3 Chat passed the long test in full, and DeepSeek, Kimi,
 Mistral Le Chat and OpenRouter ran until the site's own limit for free use;
-ChatGPT and Grok were run by hand on 2026-12-09. It has not been run on
-Z.ai, Perplexity, Qwen or Duck.ai yet. The tools added after those runs have been
+ChatGPT and Grok were run by hand on 2026-12-09. On Z.ai, Perplexity,
+Qwen and Duck.ai only first tasks have gone through (2026-12-22), not the long
+test. The tools added after those runs have been
 tested with the mock chat only. On DeepSeek and Perplexity the side panel
 says while the site's own web search is on. The sites can change at any
 time. What each site does, what is not confirmed yet, the sites' terms and a checklist for

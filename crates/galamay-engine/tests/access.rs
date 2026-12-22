@@ -36,6 +36,31 @@ fn instructions_text(v: &serde_json::Value) -> String {
     v["text"].as_str().unwrap().to_owned()
 }
 
+/// A line one site needs is in the first block that site gets, and in no other's.
+#[tokio::test]
+async fn the_instructions_hold_a_line_only_for_the_site_that_needs_it() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let line = "These tools are not functions of this site";
+    for (tab, site, has) in [(5, "duckai", true), (6, "qwen", false)] {
+        c.send(json!({"type": "chat_ready", "tab": tab, "provider": site, "chat": format!("c{tab}"), "state": "ready"}))
+            .await;
+        let m = c
+            .expect("instructions", |v| {
+                v["type"] == "instructions" && v["tab"] == tab
+            })
+            .await;
+        let text = instructions_text(&m);
+        assert_eq!(text.contains(line), has, "{site}");
+        assert!(
+            text.trim_end().ends_with("[/galamay instructions]"),
+            "{site}"
+        );
+    }
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn a_new_chat_has_full_access_and_the_status_says_so() {
     let mut env = Env::new().await;

@@ -49,6 +49,20 @@ pub const SITES: &[(&str, &str, usize)] = &[
     ("zai", "Z.ai", 8_000),
 ];
 
+/// What the instruction block says on one site only, because the AI there was
+/// seen to need it. Duck.ai (GPT-6 Luna, 2026-12-22): the AI wrote a sentence,
+/// then called the site's own web search with nothing to search for instead of
+/// writing the code block, three times of three; the reply ended there.
+pub(crate) fn instruction_line(site: &str) -> Option<&'static str> {
+    match site {
+        "duckai" => Some(
+            "- These tools are not functions of this site: never use the site's own search or tool calls for them. \
+             When you use a tool, start your reply directly with the galamay code block.",
+        ),
+        _ => None,
+    }
+}
+
 /// The default size for a site: the table, else the full size.
 pub fn default_result_chars(site: &str) -> usize {
     SITES

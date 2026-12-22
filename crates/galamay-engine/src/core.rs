@@ -2936,6 +2936,9 @@ impl Core {
             galamay_protocol::text::without_groups(&self.chat_instructions(tab), limit.off);
         if let Some(t) = self.tabs.get(&tab) {
             text = crate::roles::with_words(&text, &self.chats.words_of(&t.chat));
+            if let Some(line) = t.site.as_deref().and_then(crate::sites::instruction_line) {
+                text = galamay_protocol::text::with_line(&text, line);
+            }
         }
         if !limit.plan && self.may_hand_out_work(tab) {
             text = galamay_protocol::text::with_chat_tools(&text);
@@ -3502,7 +3505,7 @@ impl Core {
         }
     }
 
-    fn on_chat_ready(&mut self, tab_id: TabId, chat: String, state: AdapterState) {
+    fn on_chat_ready(&mut self, tab_id: TabId, chat: String, state: AdapterState, site: &str) {
         let now = self.now();
         let tab = self
             .tabs
@@ -3532,6 +3535,10 @@ impl Core {
         // The tab's task, its cards and any waiting approval went out right
         // after `welcome` (`sync_session`); nothing is sent again here.
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
+        // The instructions may hold a line for this site.
+        if let Some(t) = self.tabs.get_mut(&tab_id) {
+            t.site = Some(site.to_owned());
+        }
         if state == AdapterState::Ready {
             self.send_instructions(tab_id);
         }
@@ -4273,7 +4280,7 @@ impl Core {
                 title,
                 can_attach,
             } => {
-                self.on_chat_ready(tab, chat, state);
+                self.on_chat_ready(tab, chat, state, &provider);
                 if let Some(t) = self.tabs.get_mut(&tab) {
                     t.can_attach = can_attach.unwrap_or(true);
                 }

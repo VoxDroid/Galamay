@@ -363,6 +363,37 @@ describe("Galamay's own message pressed in a background tab", () => {
     expect(document.querySelectorAll('[data-role="user"]')).toHaveLength(1);
   });
 
+  it('waits also when the site draws the row at once but leaves it empty until the tab is shown (Qwen)', async () => {
+    const parked: Array<[string, boolean]> = [];
+    const { a } = open({ onSendParked: (key, on) => parked.push([key, on]) });
+    let row: Element | null = null;
+    let text = '';
+    $('#send').addEventListener(
+      'click',
+      (e) => {
+        if (visibility === 'visible') return;
+        e.stopImmediatePropagation();
+        const box = $('#composer') as HTMLTextAreaElement;
+        text = box.value;
+        box.value = '';
+        row = addUser('');
+      },
+      { capture: true },
+    );
+    setVisibility('hidden');
+    let result: unknown = null;
+    void a.send(PROMPT, 'k3').then((r) => (result = r));
+    await tick(10 * 60_000);
+    expect(row).not.toBeNull();
+    expect(result).toBeNull();
+    expect(parked).toEqual([['k3', true]]);
+    setVisibility('visible');
+    (row as unknown as Element).textContent = text;
+    await tick(1000);
+    expect(result).toEqual({ ok: true });
+    expect(document.querySelectorAll('[data-role="user"]')).toHaveLength(1);
+  });
+
   it('is pressed again once the tab is shown when the site had ignored the press', async () => {
     const { a } = open();
     let ignore = true;
