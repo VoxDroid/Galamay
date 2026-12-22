@@ -50,7 +50,7 @@ pub(crate) type Reply = Response<Full<Bytes>>;
 pub(crate) struct Gate {
     shared: Arc<Shared>,
     port: u16,
-    token: String,
+    token: Mutex<String>,
     /// The server's name in the event log, such as `control server`.
     name: &'static str,
     /// The kind of its lines there.
@@ -94,7 +94,7 @@ impl Gate {
         Self {
             shared,
             port,
-            token,
+            token: Mutex::new(token),
             name,
             log_kind,
             methods,
@@ -166,7 +166,7 @@ impl Gate {
                 scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim())
             });
         let token_ok =
-            given.is_some_and(|g| crate::secure::ct_eq(g.as_bytes(), self.token.as_bytes()));
+            given.is_some_and(|g| crate::secure::ct_eq(g.as_bytes(), lock(&self.token).as_bytes()));
         if !token_ok {
             self.wrong_token(now);
             let mut r = reply(StatusCode::UNAUTHORIZED, "A valid token is needed.\n");
@@ -194,6 +194,13 @@ impl Gate {
             return Err(Box::new(r));
         }
         Ok(in_flight)
+    }
+
+    /// The user's new token: the old one is refused from here on, and the
+    /// count of wrong tokens starts again.
+    pub(crate) fn set_token(&self, token: String) {
+        *lock(&self.token) = token;
+        *lock(&self.guard) = Guard::default();
     }
 
     fn wrong_token(&self, now: Duration) {

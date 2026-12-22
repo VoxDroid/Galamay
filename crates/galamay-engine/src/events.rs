@@ -50,6 +50,9 @@ pub enum EngineEvent {
     /// visibility, or the session opened or closed. Read them with
     /// `Engine::chats` and `Engine::sites`.
     ChatsChanged {},
+    /// A program connected to the tool server, or one is gone. Read them
+    /// with `Engine::connected_programs`.
+    ProgramsChanged {},
     /// The link server listens on this port.
     Listening {
         /// The port.

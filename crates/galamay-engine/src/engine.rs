@@ -21,7 +21,9 @@ use crate::callstore::CallStore;
 use crate::chatctl::{ChatAccess, ChatControls, PendingPlan};
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
-use crate::core::{Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
+use crate::core::{
+    Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval, ProgramRequest,
+};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
@@ -36,6 +38,7 @@ use crate::safety::SafetySettings;
 use crate::shared::{KILL_UNPAIRED, Shared};
 use crate::sites::{SiteSettings, SiteSize};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
+use crate::toolserver::{ProgramInfo, ToolServer, ToolServerStatus};
 use galamay_protocol::access::AccessLevel;
 
 /// The longest message a user may write about a process, in characters.
@@ -80,6 +83,7 @@ pub struct Engine {
     rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
     control: Box<Control>,
+    tools: Box<ToolServer>,
     chats: ChatControls,
     site_settings: std::sync::Mutex<SiteSettings>,
 }
@@ -359,12 +363,18 @@ impl Engine {
         ));
         // A file left by an earlier run names a server that is gone.
         control.remove_stale();
+        let tools = Box::new(ToolServer::new(
+            shared.clone(),
+            core_tx.clone(),
+            dir.clone(),
+        ));
         let mut control_warning = None;
         if control_settings.enabled {
             if let Err(e) = control.apply(true).await {
                 control_warning = Some(e.to_string());
             }
         }
+        let tools_warning = tools.start_if_enabled().await;
         let warnings: Vec<String> = warning
             .into_iter()
             .chain(task_warnings)
@@ -380,6 +390,7 @@ impl Engine {
             .chain(roles_warning)
             .chain(mcp_warning)
             .chain(control_warning)
+            .chain(tools_warning)
             .collect();
         for message in &warnings {
             shared.emit(EngineEvent::Warning {
@@ -410,6 +421,7 @@ impl Engine {
             rules,
             control_settings: control_settings_shared,
             control,
+            tools,
             chats,
             site_settings: std::sync::Mutex::new(site_settings),
         })
@@ -1376,6 +1388,49 @@ impl Engine {
         Ok(settings)
     }
 
+    /// The tool server: whether the user turned it on and where it is.
+    pub fn tool_server(&self) -> ToolServerStatus {
+        self.tools.status()
+    }
+
+    /// Turns the tool server on or off. This is the only way to: no message
+    /// from the extension, no control tool and no connected program can.
+    /// Turning it off disconnects every program. One that is on and cannot
+    /// start stays on, with the reason in [`ToolServerStatus::problem`].
+    pub async fn set_tool_server(&self, on: bool) -> Result<ToolServerStatus, EngineError> {
+        self.tools.set_enabled(on).await
+    }
+
+    /// Picks another port for a tool server whose kept port is taken.
+    pub async fn new_tool_server_port(&self) -> Result<ToolServerStatus, EngineError> {
+        self.tools.new_port().await
+    }
+
+    /// The tool server's token, for the user's Show and Copy. It is made at
+    /// the first use and kept.
+    pub async fn tool_server_token(&self) -> Result<String, EngineError> {
+        self.tools.token().await
+    }
+
+    /// Replaces the tool server's token; every connected program is cut off.
+    pub async fn new_tool_server_token(&self) -> Result<(), EngineError> {
+        self.tools.new_token().await
+    }
+
+    /// The programs connected to the tool server.
+    pub async fn connected_programs(&self) -> Result<Vec<ProgramInfo>, EngineError> {
+        self.ask(|reply| Api::Program(ProgramRequest::List { reply }))
+            .await
+    }
+
+    /// Disconnects one of them, named by its [`ProgramInfo::id`]: its task
+    /// is stopped. `false` when it was gone already.
+    pub async fn disconnect_program(&self, id: &str) -> Result<bool, EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::Program(ProgramRequest::Disconnect { id, reply }))
+            .await
+    }
+
     /// Where the control server is and its token; `None` while it is off.
     pub fn control_endpoint(&self) -> Option<ControlEndpoint> {
         self.control.endpoint()
@@ -1648,6 +1703,8 @@ impl Engine {
     /// running call finish, starts no further call, and releases the node's
     /// data folder before returning.
     pub async fn stop(self) {
+        self.tools.stop().await;
+        drop(self.tools);
         self.control.stop().await;
         // It holds the node and the process table.
         drop(self.control);
