@@ -70,7 +70,12 @@ the short version.
   approval shows the server, the tool and the exact arguments. Tool
   descriptions and results come from the server and are given to the AI as
   data, under a line that says so; a server's own claims about a tool (read
-  only, not destructive) are shown as its claims and change no rule. Program
+  only, not destructive) are shown as its claims and change no rule. Signing
+  in to a server (OAuth) is started only by a button in the desktop app, which
+  first names the host; every address the server names is checked, no redirect
+  is followed, and the tokens go to that server only and never to the window,
+  the extension or the AI. They are stored unprotected in the data folder.
+  Program
   servers are stopped with everything they started when Galamay quits; network servers
   must use https unless they are on this computer. Requests from a server
   (sampling, elicitation and the rest) are refused. Connect only servers you

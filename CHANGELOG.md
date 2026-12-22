@@ -23,6 +23,9 @@ All notable changes to Galamay. The format follows
   does, and no result page is opened. By default it reads DuckDuckGo's public
   results page, which can change or refuse a search; under Settings, Privacy
   and web you can name your own SearXNG instance instead.
+- Sign in to a tool server at an address that asks for it (OAuth): a "Sign in"
+  button under Settings, Tool servers names the host, then opens your browser.
+  Not yet tried with a real service.
 
 ## [0.3.0] - 2026-12-17
 

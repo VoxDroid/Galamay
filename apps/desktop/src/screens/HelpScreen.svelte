@@ -143,6 +143,10 @@
       first unless you chose "Allow without asking" for that tool. You can switch off any tool, or the whole server. An address can start with
       https:// or wss://; wss:// is a WebSocket. A plain http:// or ws:// address works for a server on this computer only.
     </p>
+    <p>
+      When a server at an address asks for a sign-in, press "Sign in" on it. Galamay names the host, then opens your browser; your
+      password goes there, not to Galamay. The AI cannot start a sign-in and never sees the tokens. "Sign out" deletes them.
+    </p>
   </section>
 
   <section aria-labelledby="help-web">

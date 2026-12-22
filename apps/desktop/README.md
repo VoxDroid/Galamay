@@ -308,6 +308,13 @@ every mode, are not limited to your folders and cannot be undone. A tool's
 description is shown as "The server says: ..." in plain text. Every change
 is saved as the whole set with `set_mcp_config`, which the engine checks.
 
+A server at an address that answers 401 shows **Sign in** (OAuth).
+`prepare_sign_in` finds the service, and the question names its host, says
+when it is not the server's own, and takes a client ID if the service does not
+register programs itself. `start_sign_in` opens the browser from Rust; the
+address never reaches the window. The row then shows waiting (with Cancel),
+signed in with the host and scopes, or the reason it failed, and **Sign out**.
+
 An approval for a server tool (`risk` `external`) shows "This tool comes
 from a program Galamay does not control. Galamay cannot limit it to your
 folders or undo it.", the server, the tool, and the arguments in full as the
