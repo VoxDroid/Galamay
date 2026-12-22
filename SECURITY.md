@@ -74,7 +74,11 @@ the short version.
   in to a server (OAuth) is started only by a button in the desktop app, which
   first names the host; every address the server names is checked, no redirect
   is followed, and the tokens go to that server only and never to the window,
-  the extension or the AI. They are stored unprotected in the data folder.
+  the extension or the AI. They are stored unprotected in the data folder,
+  so a command you approve can read that file like any file of yours. On
+  Linux other users of the same computer can see the address of a sign-in in
+  the list of running programs while it opens, and could use it to disturb or
+  answer that sign-in.
   Program
   servers are stopped with everything they started when Galamay quits; network servers
   must use https unless they are on this computer. Requests from a server

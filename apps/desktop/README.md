@@ -309,7 +309,9 @@ description is shown as "The server says: ..." in plain text. Every change
 is saved as the whole set with `set_mcp_config`, which the engine checks.
 
 A server at an address that answers 401 shows **Sign in** (OAuth).
-`prepare_sign_in` finds the service, and the question names its host, says
+`prepare_sign_in` finds the service, and the question names every host, warns
+when the access goes to a host apart from the page's (the button then reads
+"Open the page anyway"), says when the access is wider than this server, says
 when it is not the server's own, and takes a client ID if the service does not
 register programs itself. `start_sign_in` opens the browser from Rust; the
 address never reaches the window. The row then shows waiting (with Cancel),
