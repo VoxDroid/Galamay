@@ -1031,15 +1031,38 @@ async fn a_page_without_an_id_stays_held_when_it_gets_a_new_name() {
     // It has answered: no question and no task is open there.
     c.reply(2, 1, "Done.").await;
     settle().await;
-    // Loaded again, then given its id: both times the same conversation.
-    let real = "c1f-2k9qwz_1f-8d0aaa";
-    for now in ["Zq0vYxXyvNewSessionToken", real] {
-        shows(&mut c, now).await;
-        assert_eq!(level(&env, now).await, Some(AccessLevel::ReadOnly), "{now}");
+    // Loaded again: the same conversation.
+    let now = "Zq0vYxXyvNewSessionToken";
+    shows(&mut c, now).await;
+    assert_eq!(level(&env, now).await, Some(AccessLevel::ReadOnly));
+    // A chat keeps this name when it gets its id, so another one is another
+    // conversation, also after a look at the page of a new chat.
+    for other in [
+        "c1f-2k9qwz_1f-8d0aaa",
+        "Zq0vYxXyvAnotherNewChat",
+        "c2a-77pqrs_2a-19zzzz",
+    ] {
+        shows(&mut c, other).await;
+        assert_eq!(level(&env, other).await, None, "{other}");
     }
-    // Another chat of the site is not the same conversation.
-    let other = "c2a-77pqrs_2a-19zzzz";
-    shows(&mut c, other).await;
-    assert_eq!(level(&env, other).await, None);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_user_writing_there_ends_a_question_that_waits_to_be_typed() {
+    let (env, mut c) = two_chats().await;
+    let to = name(&env, 2).await;
+    c.tab_state(2, "busy").await;
+    c.calls(1, 1, ask_call(&to, "Help.")).await;
+    allow(&mut c, 1).await;
+    c.none_of("say").await;
+    c.user(2, "Something of mine.").await;
+    let st = c.send_text(1).await;
+    assert!(words(&st).contains("the user wrote in that chat"), "{st}");
+    c.deliver(&st).await;
+    c.tab_state(2, "ready").await;
+    later(&env, 31).await;
+    c.none_of("say").await;
+    assert_eq!(level(&env, "chat2").await, None);
     env.stop().await;
 }

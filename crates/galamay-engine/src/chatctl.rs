@@ -651,6 +651,11 @@ impl ChatControls {
     ) -> Result<Option<String>, String> {
         check_chat(chat)?;
         let mut s = lock(&self.0);
+        // Saved now, the record would be sound again with full access for
+        // every other chat.
+        if s.damaged {
+            return Err("The file of chat access levels could not be read. Set the default level in Settings first.".into());
+        }
         let was = level_in(&s, chat);
         let mut next = s.saved.clone();
         if !next.chats.contains_key(chat) && next.chats.len() >= CHATS_MAX {
@@ -837,15 +842,18 @@ impl ChatControls {
                 next.chats.remove(chat);
             }
         }
-        // What the AI does never writes over a damaged record: it holds
-        // until Galamay is closed.
-        let saved = if by_user || !s.damaged {
+        // Plan mode never writes over a damaged record, which would give
+        // every other chat full access: it holds until Galamay is closed.
+        let damaged = s.damaged;
+        let saved = if !damaged {
             self.0.save(&next)
+        } else if by_user {
+            Err("The file of chat access levels could not be read".into())
         } else {
             Ok(())
         };
         if let Err(why) = &saved {
-            if !on && was {
+            if !on && was && !damaged {
                 return Err(format!("{why}, so plan mode was not ended."));
             }
         }
@@ -1221,6 +1229,14 @@ mod tests {
             PlanReply::Text(_)
         ));
         assert!(c.ceiling_of("chat-3").plan);
+        // Nor does what the user sets for one chat: only the default does.
+        assert!(c.set_level("chat-4", None, AccessLevel::Full).is_err());
+        assert_eq!(c.level_of("chat-4"), AccessLevel::ReadOnly);
+        for on in [false, true] {
+            let note = c.set_plan("chat-3", None, on).unwrap();
+            assert!(note.is_some_and(|n| n.contains("until Galamay is closed")));
+            assert_eq!(c.ceiling_of("chat-3").plan, on);
+        }
         let file = std::fs::read_to_string(dir.path().join(CHAT_ACCESS_FILE)).unwrap();
         assert_eq!(file, "{ not json");
         c.set_default(AccessLevel::Full).unwrap();
