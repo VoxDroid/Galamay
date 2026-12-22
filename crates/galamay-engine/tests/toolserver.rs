@@ -749,6 +749,57 @@ async fn a_command_left_running_is_stopped_when_the_connection_ends() {
     panic!("the command still runs");
 }
 
+#[tokio::test]
+async fn stopping_a_running_command_answers_the_program() {
+    let env = env_with_files().await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    let server = start(&env).await;
+    let p = server.connect("x").await;
+    p.call("fs_stat", json!({"path": env.at("a.txt")})).await;
+    raise(&env, AccessLevel::Full).await;
+    let given: Vec<String> = if cfg!(windows) {
+        vec!["-n".into(), "60".into(), "127.0.0.1".into()]
+    } else {
+        vec!["-c".into(), "60".into(), "127.0.0.1".into()]
+    };
+    let (program, args) = native("ping", &given);
+    let p2 = p.clone();
+    let cwd = env.dir();
+    let call = tokio::spawn(async move {
+        p2.call(
+            "proc_run",
+            json!({"program": program, "args": args, "cwd": cwd, "wait_secs": 40}),
+        )
+        .await
+    });
+    let a = waiting(&env, 1).await;
+    answer(&env, &a[0], true).await;
+    for _ in 0..200 {
+        let running = env.engine().processes().await.unwrap();
+        if running.iter().any(|p| p.running) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    env.engine().stop_task(&a[0].task).await.unwrap();
+    let (text, _) = tokio::time::timeout(Duration::from_secs(20), call)
+        .await
+        .expect("the call was answered")
+        .unwrap();
+    assert!(!text.is_empty());
+    assert!(
+        env.engine()
+            .processes()
+            .await
+            .unwrap()
+            .iter()
+            .all(|p| !p.running)
+    );
+    let (text, failed) = p.call("fs_read", json!({"path": env.at("a.txt")})).await;
+    assert!(failed && text.contains("connect again"), "{text}");
+    env.stop().await;
+}
+
 // ---- what is not offered, names and limits ---------------------------------------
 
 #[tokio::test]

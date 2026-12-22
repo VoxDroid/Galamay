@@ -5173,13 +5173,6 @@ impl Core {
     }
 }
 
-/// Whether raising the mode to `mode` decides `c` as allowed: a call offered
-/// for approval, not decided and not refused, whose preview's risk and
-/// plan's taint the mode allows. The raise and [`Core::would_run`] both use
-/// it, so the count the app shows is what a raise does.
-///
-/// The answer is `None` when it does not, `Some(None)` when the mode allows
-/// it and `Some(Some(rule))` when only a rule of the Auto allow-list does.
 /// The tab a message to the extension is about, when it names one.
 fn tab_of(message: &EngineMessage) -> Option<TabId> {
     use EngineMessage as M;
@@ -5208,6 +5201,13 @@ fn tab_of(message: &EngineMessage) -> Option<TabId> {
     }
 }
 
+/// Whether raising the mode to `mode` decides `c` as allowed: a call offered
+/// for approval, not decided and not refused, whose preview's risk and
+/// plan's taint the mode allows. The raise and [`Core::would_run`] both use
+/// it, so the count the app shows is what a raise does.
+///
+/// The answer is `None` when it does not, `Some(None)` when the mode allows
+/// it and `Some(Some(rule))` when only a rule of the Auto allow-list does.
 fn mode_decides(
     mode: ApprovalMode,
     c: &BatchCall,
