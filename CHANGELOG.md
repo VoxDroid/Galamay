@@ -97,6 +97,8 @@ forgets the settings it does not know.
 
 ### Fixed
 
+- The chip on chat pages no longer covers a notice of the site, such as
+  Duck.ai's line on when its daily limit ends: it moves just below it.
 - Home shows the last request made in a chat whose site gives it no title, so
   two chats of one site can be told apart. An approval for a web page, the
   clipboard or a screenshot no longer says that it calls a connected server.

@@ -1308,7 +1308,7 @@ export class ChatAdapter {
     const loc = `${this.win.location.pathname}${this.win.location.search}`;
     if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'captcha';
     if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut))) || this.signedOutNotice()) return 'signed_out';
-    if ((s.messageCap && this.visible(this.one(s.messageCap), true)) || this.capNotice()) return 'message_cap';
+    if ((s.messageCap && this.visible(this.one(s.messageCap), true)) || this.capNotice() !== null) return 'message_cap';
     if (this.stalled || (s.needsUser && this.visible(this.one(s.needsUser)))) return 'needs_user';
     if (s.error && this.visible(this.one(s.error))) return 'error';
     // Health check: without the parts it works with, the adapter cannot work.
@@ -1340,10 +1340,24 @@ export class ChatAdapter {
     const loc = `${this.win.location.pathname}${this.win.location.search}`;
     if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'other';
     if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut))) || this.signedOutNotice()) return 'other';
-    if ((s.messageCap && this.visible(this.one(s.messageCap), true)) || this.capNotice()) return 'cap';
+    if ((s.messageCap && this.visible(this.one(s.messageCap), true)) || this.capNotice() !== null) return 'cap';
     if ((s.needsUser && this.visible(this.one(s.needsUser))) || (s.error && this.visible(this.one(s.error)))) return 'other';
     if (this.stopEl() !== null) return 'other';
     return 'clear';
+  }
+
+  /**
+   * The site's own notice behind the state now (its message limit, or its question to the user), for the chip to stay
+   * off it; null when there is none, or the state is told by something else. It is only looked at.
+   */
+  notice(): Element | null {
+    if (!this.onRoute()) return null;
+    const s = this.spec.states;
+    const cap = s.messageCap ? this.one(s.messageCap) : null;
+    const ask = s.needsUser ? this.one(s.needsUser) : null;
+    const el = cap !== null && this.visible(cap, true) ? cap : (this.capNotice() ?? (ask !== null && this.visible(ask) ? ask : null));
+    // The whole box of the notice, where the site marks it.
+    return el === null ? null : (el.closest('[role="alert"], [role="status"], [role="dialog"], [role="alertdialog"]') ?? el);
   }
 
   /** Whether the site's own retry control (`retry.control`) is shown and enabled. It is only read, never pressed. */
@@ -1361,11 +1375,11 @@ export class ChatAdapter {
   }
 
   /** The message limit notice, told by its words (`states.messageCapText`); never one inside a message of the chat. */
-  private capNotice(): boolean {
+  private capNotice(): Element | null {
     const rule = this.spec.states.messageCapText;
-    if (rule === undefined || !this.onRoute()) return false;
+    if (rule === undefined || !this.onRoute()) return null;
     const re = specRegExp(rule.pattern, 'i');
-    if (re === null) return false;
+    if (re === null) return null;
     for (const el of this.all(rule.selector)) {
       const text = el.textContent.trim();
       // A notice is a short line; a long element is not one.
@@ -1373,9 +1387,9 @@ export class ChatAdapter {
       if ((rule.inRow === true ? this.inMessageText(el) : this.inMessage(el)) || !this.visible(el, true)) continue;
       // A notice in a row counts only in the last row: an older one stays on the page after the chat has gone on.
       if (rule.inRow === true && !this.inLastRow(el)) continue;
-      return true;
+      return el;
     }
-    return false;
+    return null;
   }
 
   /**

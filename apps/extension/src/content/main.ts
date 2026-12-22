@@ -128,7 +128,7 @@ function run(spec: ProviderSpec): void {
     onState: (state) => {
       cap.state(state);
       const shown = shownState(state);
-      chip.siteState(shown);
+      chip.siteState(shown, adapter.notice());
       post({ k: 'state', ...adapter.conv(), state: shown, problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
       // A page that cannot be read, or a reply that stopped moving.
@@ -136,7 +136,7 @@ function run(spec: ProviderSpec): void {
     },
     onChatChanged: (previous, next, carried) => {
       cap.forget();
-      chip.siteState(shownState(adapter.state()));
+      chip.siteState(shownState(adapter.state()), adapter.notice());
       post({ k: 'state', ...adapter.conv(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
       // The title on the page is the new chat's: told again once it holds.
@@ -193,7 +193,7 @@ function run(spec: ProviderSpec): void {
     waiting: (w) => {
       post({ k: 'resend', at: w?.at ?? null, attempt: w?.attempt ?? 0, of: w?.of ?? 0 });
       // The page's own state shows again when the wait is over.
-      chip.siteState(shownState(adapter.state()));
+      chip.siteState(shownState(adapter.state()), adapter.notice());
       post({ k: 'state', ...adapter.conv(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
     },
   });
@@ -383,7 +383,7 @@ function run(spec: ProviderSpec): void {
         break;
       case 'chip':
         // The adapter's state is read again: it may have been the same since before the chip had a word.
-        chip.siteState(shownState(adapter.state()));
+        chip.siteState(shownState(adapter.state()), adapter.notice());
         chip.show(m.word);
         break;
       case 'activity':

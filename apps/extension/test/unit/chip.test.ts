@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHIP_LOOK, CHIP_TOP_MAX, StatusChip, chipStyles, chipTopFrom, isChipWord } from '../../src/content/chip.ts';
+import { CHIP_LOOK, CHIP_TOP_MAX, StatusChip, chipStyles, chipTopBelow, chipTopFrom, isChipWord } from '../../src/content/chip.ts';
 import { CHIP_WORDS, parseBgToContent } from '../../src/shared/internal.ts';
 import { CHIP_FONT_FAMILY, CHIP_FONT_PATH } from '../../src/shared/assets.ts';
 import { FILE_WAITING_WORDS } from '../../src/shared/activity.ts';
@@ -110,6 +110,49 @@ describe('status chip', () => {
       expect(last?.style.getPropertyValue('--gm-chip-top')).toBe('');
       plain.dispose();
     }
+  });
+
+  it('moves just below a notice of the site it would cover, and back when the notice goes', () => {
+    vi.useFakeTimers();
+    const roots = captureRoots();
+    const chip = new StatusChip(window, { top: 72 });
+    chip.show('idle');
+    const el = roots[0]?.querySelector<HTMLElement>('.chip');
+    if (!el) throw new Error('no chip');
+    el.getBoundingClientRect = () => new DOMRect(780, Number.parseInt(el.style.getPropertyValue('--gm-chip-top'), 10), 340, 28);
+    const top = (): string => el.style.getPropertyValue('--gm-chip-top');
+    const banner = document.createElement('div');
+    document.body.append(banner);
+    let y = 20;
+    banner.getBoundingClientRect = () => new DOMRect(719, y, 768, 72);
+    chip.siteState('message_cap', banner);
+    expect(top()).toBe('100px');
+    // The banner slides in: read once more when it has settled.
+    y = 52;
+    vi.advanceTimersByTime(500);
+    expect(top()).toBe('132px');
+    // The same state again does not make it jump back.
+    chip.siteState('message_cap', banner);
+    chip.show('working');
+    expect(top()).toBe('132px');
+    chip.siteState('ready');
+    expect(top()).toBe('72px');
+    chip.siteState('message_cap', banner);
+    banner.remove();
+    chip.show('idle');
+    expect(top()).toBe('72px');
+    chip.dispose();
+    vi.useRealTimers();
+  });
+
+  it('stays in its place for a notice elsewhere, a tall one, or one that would push it too far down', () => {
+    const at = { left: 780, right: 1120, top: 72, bottom: 100 };
+    expect(chipTopBelow(at, { left: 719, right: 1487, top: 52, bottom: 123.2 })).toBe(132);
+    expect(chipTopBelow(at, { left: 719, right: 1487, top: 700, bottom: 760 })).toBeNull();
+    expect(chipTopBelow(at, { left: 0, right: 780, top: 52, bottom: 124 })).toBeNull();
+    expect(chipTopBelow(at, { left: 0, right: 1900, top: 0, bottom: 900 })).toBeNull();
+    expect(chipTopBelow(at, { left: 0, right: 0, top: 80, bottom: 80 })).toBeNull();
+    expect(chipTopBelow({ ...at, top: 390, bottom: 418 }, { left: 719, right: 1487, top: 380, bottom: 440 })).toBeNull();
   });
 
   it('takes only a finite top from 0 to 400, else the usual place', () => {

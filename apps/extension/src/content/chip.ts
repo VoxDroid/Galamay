@@ -98,6 +98,23 @@ export function chipTopFrom(x: unknown): number | null {
 const REATTACH_LIMIT = 20;
 const REATTACH_WINDOW_MS = 10_000;
 
+/** A box in the window, in CSS pixels. */
+type Box = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
+
+/** The space between a notice of the site and the chip moved below it, in CSS pixels. */
+export const CHIP_NOTICE_GAP = 8;
+/** A notice taller than this is a page or a dialog, not a line at the top: the chip stays where it is. */
+const NOTICE_MAX_HEIGHT = 200;
+/** A site may slide its notice in: its place is read once more after this. */
+const NOTICE_SETTLE_MS = 500;
+
+/** The top that puts the chip just below a notice it would cover, or null: the chip stays in its own place. */
+export function chipTopBelow(chip: Box, notice: Box): number | null {
+  if (notice.bottom - notice.top > NOTICE_MAX_HEIGHT || notice.bottom <= notice.top) return null;
+  if (notice.right <= chip.left || notice.left >= chip.right || notice.bottom <= chip.top || notice.top >= chip.bottom) return null;
+  return chipTopFrom(Math.ceil(notice.bottom) + CHIP_NOTICE_GAP);
+}
+
 export interface ChipOptions {
   /** The extension URL of the chip's font; none in tests. */
   fontUrl?: string | undefined;
@@ -127,6 +144,9 @@ export class StatusChip {
   /** The adapter's state on this page, as the page reports it. */
   private site: AdapterState | null = null;
   private fileHeld = false;
+  /** The site's own notice behind its state: the chip does not cover it. */
+  private notice: Element | null = null;
+  private settle: ReturnType<typeof setTimeout> | null = null;
   /** The extension was reloaded, updated or removed under this page: only a reload of the page brings Galamay back. */
   private left = false;
   private watching = false;
@@ -154,6 +174,7 @@ export class StatusChip {
     this.paint();
     // The line may be the site's reason, which depends on the word shown.
     this.renderActivity();
+    this.place();
     return true;
   }
 
@@ -162,13 +183,49 @@ export class StatusChip {
    * check, a question, a message limit, a sign-in) the chip says `needs you`
    * and why, over idle, working and paused; when the state leaves those, the
    * background's word and line come back. Nothing shows before the
-   * background has given a word.
+   * background has given a word. `notice` is the site's own notice about it:
+   * where the chip would cover it, the chip moves just below it.
    */
-  siteState(state: AdapterState | null): void {
+  siteState(state: AdapterState | null, notice: Element | null = null): void {
     this.site = state;
+    const other = notice !== this.notice;
+    this.notice = notice;
     if (this.background === null) return;
     this.paint();
     this.renderActivity();
+    this.place();
+    if (this.settle !== null && other) {
+      clearTimeout(this.settle);
+      this.settle = null;
+    }
+    if (notice !== null && other) {
+      this.settle = setTimeout(() => {
+        this.settle = null;
+        this.place();
+      }, NOTICE_SETTLE_MS);
+    }
+  }
+
+  /** Puts the chip in its own place, or just below the site's notice when it would cover that. */
+  private place(): void {
+    const chip = this.chip;
+    if (!chip) return;
+    const own = this.top === null ? '' : `${String(this.top)}px`;
+    if (this.notice?.isConnected !== true) {
+      this.setTop(own);
+      return;
+    }
+    // Measured in its own place, or a chip already moved would jump back.
+    this.setTop(own);
+    const below = chipTopBelow(chip.getBoundingClientRect(), this.notice.getBoundingClientRect());
+    if (below !== null) this.setTop(`${String(below)}px`);
+  }
+
+  private setTop(top: string): void {
+    const style = this.chip?.style;
+    if (!style || style.getPropertyValue('--gm-chip-top') === top) return;
+    if (top === '') style.removeProperty('--gm-chip-top');
+    else style.setProperty('--gm-chip-top', top);
   }
 
   /** A page file the user attached waits in the message box (or no longer does). Nothing shows before the background has given a word. */
@@ -193,6 +250,7 @@ export class StatusChip {
     }
     this.left = true;
     this.site = null;
+    this.notice = null;
     this.fileHeld = false;
     this.activity(null);
     this.show('not connected');
@@ -289,6 +347,8 @@ export class StatusChip {
   dispose(): void {
     if (this.ticker !== null) clearInterval(this.ticker);
     this.ticker = null;
+    if (this.settle !== null) clearTimeout(this.settle);
+    this.settle = null;
     this.observer?.disconnect();
     this.observer = null;
     this.unwatch();
