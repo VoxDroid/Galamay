@@ -90,9 +90,10 @@
 
     <h3 class="strong">Attach a page</h3>
     <p class="sm">
-      "Attach a page" lists the web pages open in this window. Choose up to five and their visible text goes into the message box as a
-      file; you send it yourself. The browser asks first, for your tabs and then for the chosen sites only, and Galamay gives that back
-      right after. The text is not masked, so check what a page shows. Pictures are not taken.
+      "Attach a page" lists the web pages open in this window. Choose up to five and their text, as far as Galamay can tell it is
+      visible, goes into the message box as a file; you send it yourself. Until then Galamay sends nothing of its own into that chat. If
+      you remove the file, press "The file is gone". The browser asks first, for your tabs and then for the chosen sites only, and
+      Galamay gives that back right after. The text is not masked, so check what a page shows. Pictures are not taken.
     </p>
 
     <h3 class="strong">The chip on the chat page</h3>

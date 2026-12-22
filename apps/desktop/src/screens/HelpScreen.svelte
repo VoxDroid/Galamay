@@ -165,9 +165,9 @@
       addresses allowed, and then each search asks.
     </p>
     <p>
-      To show the AI a page you have open, press "Attach a page" in the extension's side panel. You choose the tabs, their visible
-      text goes into the message box as a file, and you send it. Only you can start this. The text is not masked, so check what a
-      page shows first.
+      To show the AI a page you have open, press "Attach a page" in the extension's side panel. You choose the tabs, their text, as
+      far as Galamay can tell it is visible, goes into the message box as a file, and you send it. Only you can start this. The text
+      is not masked, so check what a page shows first.
     </p>
   </section>
 

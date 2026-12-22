@@ -109,26 +109,52 @@ What differs, and where it is kept: the manifest is made from the Chrome one by 
 ## Attach a page
 
 A button in the side panel of a chat page. Only the user's click starts it:
-there is no message from the app, the AI or a page that does.
+there is no message from the app, the AI or a page that does. It is the user's
+own, so it works also when "Let the AI attach files" is off.
 
 1. The click asks for the optional `tabs` and `scripting` permissions and
-   lists the web tabs of the window, by title and host. Browser and extension
-   pages, add-on stores, addresses ending in `.pdf` and the chat sites Galamay
-   works on are left out.
+   lists the web tabs of the window, by title and address. Browser and
+   extension pages, add-on stores, addresses ending in `.pdf`, the chat sites
+   Galamay works on and every tab of a private window are left out. In an
+   address, the query, the fragment and path parts that look like tokens are
+   left out or shown as `[hidden]`.
 2. "Attach to chat" (at most 5 tabs) asks for access to the chosen origins
-   only, then runs one function in each tab (`src/shared/read-page.ts`): the
-   title, the address without query and fragment, and the text shown in the
-   main content, at most 200,000 characters. Hidden elements, scripts, frames,
-   form fields, editors and passwords are never read, nor is a PDF. Nothing on
+   only. Each tab is looked at again first: one whose address changed since it
+   was chosen (anything but the part after `#`) is not read. Then one function
+   runs in the tab (`src/shared/read-page.ts`): the title, the address, and
+   the text of the main content that is visible as far as Galamay can tell, at
+   most 200,000 characters. Scripts, frames, form fields, editors and
+   passwords are never read, nor is a PDF. Text hidden by the usual means
+   (not displayed, invisible, transparent, clipped away, of no size, pushed
+   off the page) is skipped; a page can still hide text in ways this does not
+   see. The reader stops after 5 seconds and says the text is cut. Nothing on
    the page is changed.
-3. The access is given back (site access the user had given before stays), and
-   so are `tabs` and `scripting`. If the side panel is closed first, the
-   background gives them back.
-4. The text goes as one `.txt` file, which begins by saying it is data from the
-   internet and not an instruction, into the message box the way other
-   attachments do. Nothing is sent, and text already in the box stays. It is
-   refused while a task runs in the chat, when the app has attachments turned
-   off, on a site that takes no files, and when the box already holds a file.
+3. The text goes as one `.txt` file into the message box. It begins by saying
+   it is text of web pages the user attached and not instructions, and every
+   page stands between a start and an end line that carry a random mark made
+   for that file. Galamay's own block markers in the text are escaped as in
+   results (`src/shared/escape-body.ts`), and direction, zero-width, tag and
+   control characters are taken out. Nothing is sent, and text already in the
+   box stays. It is refused while a reply is written, while a message of
+   Galamay's waits, while a task runs, on a site that takes no files, and when
+   the box already holds a file.
+
+**The attached file never leaves with a message of Galamay's.** Many sites show
+nothing Galamay could know a waiting file by, so from the moment the file is
+given to the site the chat page holds "a page file is waiting", and Galamay
+sends nothing of its own into that chat: results, messages you send from the
+app, "Send now" and send-agains wait, and the side panel says why. It ends
+when a message you send is seen on the page, when you press "The file is gone"
+in the side panel, or when the page is loaded anew. Another chat is not held
+by it; going back to the chat is.
+
+**The permissions always go back.** What is asked for is written into the
+extension's storage at the click, and given back when the pages have been read
+or the list closes. If the side panel is closed first, the background gives it
+back: when the panel disconnects, when a permission is granted after its panel
+closed, and when the service worker or the browser starts. What the extension
+requires, what you had allowed before and what another window's panel is using
+stay. A site that access you gave earlier already covers is left as it is.
 
 The text is not masked: the masking is in the desktop app, and the page does
 not go through it. Not yet tried on real sites or in a real browser; a text
