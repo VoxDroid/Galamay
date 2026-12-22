@@ -158,6 +158,11 @@
       SearXNG instance instead. Either way the search words go to that service. One on this computer or your network needs local
       addresses allowed, and then each search asks.
     </p>
+    <p>
+      To show the AI a page you have open, press "Attach a page" in the extension's side panel. You choose the tabs, their visible
+      text goes into the message box as a file, and you send it. Only you can start this. The text is not masked, so check what a
+      page shows first.
+    </p>
   </section>
 
   <section aria-labelledby="help-history">

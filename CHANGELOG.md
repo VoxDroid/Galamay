@@ -26,6 +26,10 @@ All notable changes to Galamay. The format follows
 - The chosen model is shown with the chat, in History and in the side panel,
   and a change while a task runs is said; Settings, Safety can pause the task
   then. Read only, on Mistral Le Chat only so far; not tried on the real site.
+- "Attach a page" in the side panel puts the visible text of tabs you choose
+  into the chat as a text file, without sending it. The browser is asked for
+  the permissions at the click, and they are given back after. Text only, not
+  masked; not tried on real sites.
 
 ## [0.3.0] - 2026-12-17
 

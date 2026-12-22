@@ -97,6 +97,20 @@ Commands are off until you turn them on for a folder, and each one asks for
 your approval (except in Bypass mode, and in Auto mode where a rule you made
 allows it).
 
+**Pages you attach.** "Attach a page" in the side panel puts the visible text
+of tabs you choose into the chat's message box as a text file, with each
+page's title and its address without the query and fragment. It goes to the
+provider when you send your message. The text goes as it is: values that look
+like passwords or keys are not masked, so look at what a page shows before you
+attach it. Hidden text and form fields are not read. The extension does not
+keep it, and nothing goes to the desktop app.
+
+The list of tabs needs the browser's permission to see your tabs (a browser may
+call this reading your browsing history), and reading a page needs access to
+its site. Galamay asks for these when you click, asks only for the sites of the
+tabs you chose, and gives them back right after: the sites when the pages have
+been read, the rest when the list closes.
+
 On the chat page the extension shows a small chip with the state, and short
 lines in place of its own long messages that name the tools used. It never puts
 file names or file content into the page other than as the typed text above.

@@ -113,6 +113,10 @@ the short version.
   and `alarms` permissions, plus access to the chat sites it supports (in the
   production build: Google AI Studio, Gemini, ChatGPT, Grok, claude.ai,
   DeepSeek, Mistral Le Chat, Kimi, OpenRouter and T3 Chat, and no other site).
+  "Attach a page" in the side panel asks at your click for more, as optional
+  permissions: `tabs`, `scripting` and access to the sites of the tabs you
+  choose, all given back afterwards. Nothing but your click in the side panel
+  starts it.
 
 What Galamay does not protect against is listed in the protocol's
 ["Known limits"](docs/protocol.md#known-limits) (the link and pairing) and
