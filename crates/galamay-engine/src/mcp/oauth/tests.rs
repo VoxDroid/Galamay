@@ -33,6 +33,12 @@ struct Odd {
     authorization_server: Option<String>,
     /// The token address redirects here.
     redirect_token: Option<String>,
+    /// The token address the metadata names.
+    token_endpoint: Option<String>,
+    /// The resource the resource metadata names.
+    resource: Option<String>,
+    /// The notice that a call was given up is turned away with 401.
+    refuse_cancel: bool,
     refuse_refresh: bool,
     refuse_code: bool,
 }
@@ -113,7 +119,9 @@ impl Stand {
             }),
             "tools/list" => json!({"tools": [
                 {"name": "whoami", "description": format!("Says {auth}")},
-                {"name": "boom"}
+                {"name": "boom"},
+                {"name": "slow"},
+                {"name": "broken"}
             ]}),
             "tools/call" if msg["params"]["name"] == "boom" => {
                 return Some(json!({"jsonrpc": "2.0", "id": id, "error": {
@@ -195,9 +203,18 @@ impl Stand {
         let mut out = String::new();
         match (method, path) {
             ("POST", "/mcp") => {
-                if !self.authorized(&head) {
+                let asked: Value = serde_json::from_str(&body).unwrap_or_default();
+                let tool = asked["params"]["name"].as_str().unwrap_or("").to_owned();
+                if tool == "slow" {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                let turned_away = asked["method"] == "notifications/cancelled"
+                    && self.odd.lock().unwrap().refuse_cancel;
+                if !self.authorized(&head) || turned_away {
                     status = "401 Unauthorized".into();
                     extra = self.challenge_header("/mcp");
+                } else if tool == "broken" {
+                    status = "500 Internal Server Error".into();
                 } else {
                     match Stand::rpc(&serde_json::from_str(&body).unwrap(), &head) {
                         Some(v) => out = v.to_string(),
@@ -250,9 +267,12 @@ impl Stand {
                     "ws" => format!("ws://127.0.0.1:{}/ws", self.port),
                     other => format!("{base}/{other}"),
                 };
-                let server = self.odd.lock().unwrap().authorization_server.clone();
+                let (server, other) = {
+                    let odd = self.odd.lock().unwrap();
+                    (odd.authorization_server.clone(), odd.resource.clone())
+                };
                 out = json!({
-                    "resource": resource,
+                    "resource": other.unwrap_or(resource),
                     "authorization_servers": [server.unwrap_or_else(|| base.clone())],
                     "scopes_supported": ["read"],
                 })
@@ -263,7 +283,7 @@ impl Stand {
                 let mut v = json!({
                     "issuer": if odd.other_issuer { "http://127.0.0.1:1".to_string() } else { base.clone() },
                     "authorization_endpoint": format!("{base}/authorize"),
-                    "token_endpoint": format!("{base}/token"),
+                    "token_endpoint": odd.token_endpoint.clone().unwrap_or_else(|| format!("{base}/token")),
                     "revocation_endpoint": format!("{base}/revoke"),
                     "response_types_supported": ["code"],
                     "code_challenge_methods_supported": ["S256"],
@@ -457,7 +477,11 @@ impl Setup {
     async fn start(&self) -> url::Url {
         self.until(|s| s.state == "sign_in").await;
         self.mcp.sign_in_plan("far").await.unwrap();
-        let to = self.mcp.sign_in_start("far", None, None).await.unwrap();
+        let to = self
+            .mcp
+            .sign_in_start("far", None, None, false)
+            .await
+            .unwrap();
         url::Url::parse(&to).unwrap()
     }
 
@@ -565,11 +589,13 @@ async fn a_server_that_answers_401_is_signed_in_to_and_the_token_stays_hidden() 
     let plan = s.mcp.sign_in_plan("far").await.unwrap();
     assert_eq!(plan.host, format!("127.0.0.1:{}", stand.port));
     assert!(plan.registers && !plan.other_host);
-    assert_eq!(plan.token_host, plan.host);
+    assert!(plan.other_hosts.is_empty() && plan.apart.is_empty());
+    assert_eq!(plan.resource_wider, None);
     assert_eq!(plan.scopes, ["read"]);
     assert!(stand.requests("POST /register").is_empty());
 
-    let to = url::Url::parse(&s.mcp.sign_in_start("far", None, None).await.unwrap()).unwrap();
+    let to = s.mcp.sign_in_start("far", None, None, false).await.unwrap();
+    let to = url::Url::parse(&to).unwrap();
     let q = |k: &str| {
         to.query_pairs()
             .find(|(n, _)| n == k)
@@ -696,7 +722,7 @@ async fn a_service_without_pkce_or_with_another_issuer_is_refused() {
     let why = s.mcp.sign_in_plan("far").await.unwrap_err();
     assert!(why.contains("PKCE"), "{why}");
     assert_eq!(s.sign_in().state, "failed");
-    assert!(s.mcp.sign_in_start("far", None, None).await.is_err());
+    assert!(s.mcp.sign_in_start("far", None, None, false).await.is_err());
     *stand.odd.lock().unwrap() = Odd {
         other_issuer: true,
         ..Odd::default()
@@ -922,12 +948,16 @@ async fn a_client_the_user_typed_is_used_when_nothing_registers() {
     s.until(|s| s.state == "sign_in").await;
     let plan = s.mcp.sign_in_plan("far").await.unwrap();
     assert!(!plan.registers);
-    let why = s.mcp.sign_in_start("far", None, None).await.unwrap_err();
+    let why = s
+        .mcp
+        .sign_in_start("far", None, None, false)
+        .await
+        .unwrap_err();
     assert!(why.contains("client ID"), "{why}");
     s.mcp.sign_in_plan("far").await.unwrap();
     let to = s
         .mcp
-        .sign_in_start("far", Some("my id!".into()), None)
+        .sign_in_start("far", Some("my id!".into()), None, false)
         .await;
     assert!(to.is_err());
     s.mcp.sign_in_plan("far").await.unwrap();
@@ -937,6 +967,7 @@ async fn a_client_the_user_typed_is_used_when_nothing_registers() {
             "far",
             Some("typed-client".into()),
             Some("typed-secret-value".into()),
+            false,
         )
         .await
         .unwrap();
@@ -1016,4 +1047,168 @@ fn a_challenge_is_read() {
     for odd in ["", "Bearer", "=", "\"", "Bearer scope=\"", ",,, = ,"] {
         challenge_param(&h(odd), "scope");
     }
+}
+
+#[test]
+fn which_hosts_are_apart_from_the_page() {
+    let page = url::Url::parse("https://login.example.com/authorize").unwrap();
+    let apart = |other: &str| super::hosts_beside(&page, &[("tokens", other)]);
+    // The same host shows nothing; a port is shown but is not another host.
+    assert_eq!(apart("https://login.example.com/token"), (vec![], vec![]));
+    let (shown, warn) = apart("https://login.example.com:8443/token");
+    assert_eq!((shown.len(), warn.len()), (1, 0));
+    // Above and below the page's host: shown, no warning.
+    for near in ["https://api.login.example.com/t", "https://example.com/t"] {
+        let (shown, warn) = apart(near);
+        assert_eq!((shown.len(), warn.len()), (1, 0), "{near}");
+    }
+    for far in [
+        "https://example.net/t",
+        "https://other.example.com/t",
+        "https://evillogin.example.com/t",
+        "https://login.example.com.evil.example/t",
+        "https://203.0.113.9/t",
+    ] {
+        let (shown, warn) = apart(far);
+        assert_eq!((shown.len(), warn.len()), (1, 1), "{far}");
+    }
+    // Every host that differs is listed; one that is apart, once.
+    let (shown, warn) = super::hosts_beside(
+        &page,
+        &[
+            ("issuer", "https://x.example.net"),
+            ("tokens", "https://x.example.net/token"),
+        ],
+    );
+    assert_eq!(
+        shown.iter().map(|h| h.role).collect::<Vec<_>>(),
+        ["issuer", "tokens"]
+    );
+    assert_eq!(warn, ["x.example.net"]);
+}
+
+#[test]
+fn a_resource_wider_than_the_server_is_told_apart() {
+    use super::protocol::covers;
+    let server = url::Url::parse("https://tools.example.com/team/mcp").unwrap();
+    for same in [
+        "https://tools.example.com/team/mcp",
+        "https://tools.example.com/team/mcp/",
+        "HTTPS://Tools.Example.com:443/team/mcp",
+        "wss://tools.example.com/team/mcp",
+    ] {
+        assert_eq!(covers(same, &server), Some(false), "{same}");
+    }
+    for wider in [
+        "https://tools.example.com",
+        "https://tools.example.com/",
+        "https://tools.example.com/team",
+        "https://tools.example.com/team/",
+    ] {
+        assert_eq!(covers(wider, &server), Some(true), "{wider}");
+    }
+    for other in [
+        "https://tools.example.com/team/mcp/deeper",
+        "https://tools.example.com/tea",
+        "https://tools.example.com:8443/team/mcp",
+        "https://example.com/team/mcp",
+        "http://tools.example.com/team/mcp",
+        "https://tools.example.com/team/mcp?x=1",
+    ] {
+        assert_eq!(covers(other, &server), None, "{other}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn access_that_goes_to_another_host_needs_the_users_yes() {
+    let stand = stand().await;
+    stand.odd.lock().unwrap().token_endpoint =
+        Some(format!("http://localhost:{}/token", stand.port));
+    let s = Setup::new(&format!("{}/mcp", stand.base())).await;
+    s.until(|s| s.state == "sign_in").await;
+    let plan = s.mcp.sign_in_plan("far").await.unwrap();
+    let other = format!("localhost:{}", stand.port);
+    assert_eq!(plan.apart, std::slice::from_ref(&other));
+    assert_eq!(plan.other_hosts.len(), 1);
+    assert_eq!(
+        (plan.other_hosts[0].role, &plan.other_hosts[0].host),
+        ("tokens", &other)
+    );
+    let why = s
+        .mcp
+        .sign_in_start("far", None, None, false)
+        .await
+        .unwrap_err();
+    assert!(why.contains("different hosts"), "{why}");
+    // Nothing was done: no registration, nothing to wait for.
+    assert!(stand.requests("POST /register").is_empty());
+    assert_eq!(s.sign_in().state, "needed");
+    let to = s.mcp.sign_in_start("far", None, None, true).await.unwrap();
+    assert!(to.starts_with(&stand.base()), "{to}");
+    assert_eq!(s.sign_in().state, "waiting");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_plan_says_when_the_access_is_for_more_than_the_server() {
+    let stand = stand().await;
+    let s = Setup::new(&format!("{}/mcp", stand.base())).await;
+    s.until(|s| s.state == "sign_in").await;
+    for (named, wider) in [
+        (stand.base(), true),
+        (format!("{}/", stand.base()), true),
+        (format!("{}/mcp/", stand.base()), false),
+    ] {
+        stand.odd.lock().unwrap().resource = Some(named.clone());
+        let plan = s.mcp.sign_in_plan("far").await.unwrap();
+        assert_eq!(plan.resource_wider, wider.then_some(named));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stray_401_does_not_turn_a_later_error_into_a_sign_in() {
+    let stand = stand().await;
+    stand.odd.lock().unwrap().refuse_cancel = true;
+    let s = Setup::new(&format!("{}/mcp", stand.base())).await;
+    s.signed_in().await;
+    // A call the user stops: the notice about it is turned away.
+    let mcp = s.mcp.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let call = tokio::task::spawn_blocking(move || {
+        let never = AtomicBool::new(false);
+        let watch = CallWatch {
+            task_stop: &never,
+            call_stop: &stopping,
+            report: &|_, _| {},
+            mask_secrets: false,
+        };
+        mcp.call("far", "slow", json!({}), &watch)
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stop.store(true, Ordering::SeqCst);
+    assert!(!call.await.unwrap().ok);
+    let turned_away = || {
+        stand
+            .requests("POST /mcp")
+            .iter()
+            .filter(|r| r.2.contains("notifications/cancelled"))
+            .count()
+    };
+    // Sent, and once more with a renewed token.
+    for _ in 0..400 {
+        if turned_away() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(turned_away(), 2);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let out = s.call("whoami").await;
+    assert!(out.ok, "{}", out.text);
+    for tool in ["broken", "boom"] {
+        let out = s.call(tool).await;
+        assert!(!out.ok && !out.text.contains("sign-in"), "{}", out.text);
+        assert_eq!(s.status().state, "ready", "{tool}");
+    }
+    assert!(s.call("whoami").await.ok);
 }

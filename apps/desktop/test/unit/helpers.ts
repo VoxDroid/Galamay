@@ -367,7 +367,9 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     prepareSignIn: vi.fn(() =>
       Promise.resolve<SignInPlan>({
         host: 'login.example.com',
-        token_host: 'tokens.example.com',
+        other_hosts: [],
+        apart: [],
+        resource_wider: null,
         server_host: 'tools.example.com',
         other_host: true,
         registers: true,

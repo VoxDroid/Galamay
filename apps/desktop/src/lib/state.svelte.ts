@@ -1244,8 +1244,10 @@ export class AppState {
     return r.ok ? { ok: false, error: new AppFailure('failed', 'The sign-in could not be prepared.') } : r;
   }
 
-  async startSignIn(name: string, clientId: string, clientSecret: string): Promise<Result> {
-    const r = await this.guarded(`sign-in:${name}`, () => this.backend.startSignIn(name, clientId.trim() || null, clientSecret.trim() || null));
+  async startSignIn(name: string, clientId: string, clientSecret: string, acceptApart: boolean): Promise<Result> {
+    const r = await this.guarded(`sign-in:${name}`, () =>
+      this.backend.startSignIn(name, clientId.trim() || null, clientSecret.trim() || null, acceptApart),
+    );
     await this.loadServers();
     return r;
   }

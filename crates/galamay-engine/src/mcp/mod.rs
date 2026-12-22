@@ -1229,6 +1229,7 @@ impl Mcp {
         name: &str,
         client_id: Option<String>,
         client_secret: Option<String>,
+        accept_apart: bool,
     ) -> Result<String, String> {
         let url = self.signable(name)?;
         let (me, name) = (self.clone(), name.to_owned());
@@ -1246,6 +1247,7 @@ impl Mcp {
                         &url,
                         client_id.as_deref(),
                         client_secret.as_deref(),
+                        accept_apart,
                         done,
                     )
                     .await

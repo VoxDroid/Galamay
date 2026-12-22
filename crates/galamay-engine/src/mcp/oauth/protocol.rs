@@ -55,6 +55,19 @@ fn as_web(address: &str) -> Result<Url, String> {
     parse_url(&swapped).map_err(|_| "the server's address could not be read".to_string())
 }
 
+/// Whether two addresses are on the same host, or one host is below the
+/// other. Ports do not count.
+pub(crate) fn related(a: &Url, b: &Url) -> bool {
+    match (a.host(), b.host()) {
+        (Some(url::Host::Domain(a)), Some(url::Host::Domain(b))) => {
+            let (a, b) = (a.trim_end_matches('.'), b.trim_end_matches('.'));
+            let below = |x: &str, y: &str| x.strip_suffix(y).is_some_and(|r| r.ends_with('.'));
+            a == b || below(a, b) || below(b, a)
+        }
+        (a, b) => a.is_some() && a == b,
+    }
+}
+
 /// The host of `url`, with the port when it is not the usual one.
 pub(crate) fn shown_host(url: &Url) -> String {
     let host = url.host_str().unwrap_or("");
@@ -297,6 +310,8 @@ pub(crate) struct Found {
     pub issuer: String,
     /// What the token is for (RFC 8707).
     pub resource: String,
+    /// Whether that takes in more than the tool server's own address.
+    pub wider: bool,
     pub scopes: Vec<String>,
     pub authorization: Address,
     pub token_endpoint: String,
@@ -308,19 +323,24 @@ pub(crate) struct Found {
     pub iss_required: bool,
 }
 
-/// Whether `resource` names the tool server or a folder of its address.
-fn covers(resource: &str, server: &Url) -> bool {
-    let Ok(r) = as_web(resource) else {
-        return false;
-    };
+/// How `resource` stands to the tool server's address: `None` when it names
+/// something else; else whether it takes in more than that address, as a
+/// folder above it or the bare host does. One `/` at the end does not count.
+pub(crate) fn covers(resource: &str, server: &Url) -> Option<bool> {
+    let r = as_web(resource).ok()?;
     if r.fragment().is_some() || r.origin() != server.origin() {
-        return false;
+        return None;
+    }
+    if r.query().is_some() && r.query() != server.query() {
+        return None;
     }
     let base = r.path().trim_end_matches('/');
-    server
-        .path()
-        .strip_prefix(base)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    let rest = server.path().strip_prefix(base)?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    let bare = |p: &str| p.strip_suffix('/').unwrap_or(p).to_owned();
+    Some(bare(r.path()) != bare(server.path()) || r.query() != server.query())
 }
 
 /// The protected resource metadata of the tool server.
@@ -376,12 +396,13 @@ pub(crate) async fn discover(net: &Net, challenge: &[String]) -> Result<Found, S
         .and_then(Value::as_str)
         .filter(|r| r.len() <= MAX_ADDRESS)
         .ok_or("the server's metadata does not name the resource")?;
-    if !covers(named, &net.server) {
+    let Some(wider) = covers(named, &net.server) else {
+        // Long enough to keep the whole host.
         return Err(format!(
             "the server's metadata is for another address than {}",
-            crate::mcp::client::cut(&net.configured, 200)
+            crate::mcp::client::cut(&net.configured, 600)
         ));
-    }
+    };
     let issuer = resource
         .get("authorization_servers")
         .and_then(Value::as_array)
@@ -450,6 +471,7 @@ pub(crate) async fn discover(net: &Net, challenge: &[String]) -> Result<Found, S
     Ok(Found {
         issuer: issuer.to_owned(),
         resource: named.to_owned(),
+        wider,
         scopes,
         authorization,
         token_endpoint: endpoint("token_endpoint")?,

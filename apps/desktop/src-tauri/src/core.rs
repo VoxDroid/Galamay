@@ -1265,11 +1265,12 @@ impl AppCore {
         name: &str,
         client_id: Option<String>,
         client_secret: Option<String>,
+        accept_apart: bool,
     ) -> Result<String, AppError> {
         Ok(self
             .engine()
             .await?
-            .start_sign_in(name, client_id, client_secret)
+            .start_sign_in(name, client_id, client_secret, accept_apart)
             .await?)
     }
 

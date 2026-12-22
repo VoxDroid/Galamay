@@ -372,7 +372,7 @@ impl Client {
             has_prompts: can("prompts"),
         };
         client.notify("notifications/initialized", json!({}));
-        auth.connected();
+        auth.accepted();
         Ok((client, server))
     }
 
@@ -1136,6 +1136,8 @@ impl Http {
         }
         if resp.status() == hyper::StatusCode::UNAUTHORIZED {
             self.auth.note_refused(resp.headers());
+        } else if resp.status().is_success() {
+            self.auth.accepted();
         }
         Ok(resp)
     }

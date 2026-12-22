@@ -5,8 +5,9 @@
   // words (its name for itself, its tools' descriptions) are shown as its
   // words, in plain text.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { McpConfig, ServerConfig, ServerRule, ServerStatus, ServerTool, SignInPlan } from '../lib/types.ts';
+  import type { McpConfig, ServerConfig, ServerRule, ServerStatus, ServerTool, SignInPlan, PlanHost } from '../lib/types.ts';
   import SafeText from '../lib/components/SafeText.svelte';
+  import HostName from '../lib/components/HostName.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
@@ -193,6 +194,19 @@
   let clientId = $state('');
   let clientSecret = $state('');
 
+  const HOST_ROLE: Record<PlanHost['role'], string> = {
+    issuer: 'The account service:',
+    tokens: 'Gives Galamay the access:',
+    registration: 'Registers Galamay:',
+    sign_out: 'Ends the sign-in:',
+  };
+
+  /** A declared resource in three parts, so that its host is shown whole like any other. */
+  function addressParts(address: string): { start: string; host: string; rest: string } {
+    const m = /^([a-z]+:\/\/)([^/?#]+)(.*)$/is.exec(address);
+    return { start: m?.[1] ?? '', host: m?.[2] ?? '', rest: m ? (m[3] ?? '') : address };
+  }
+
   async function prepare(name: string): Promise<void> {
     error = null;
     note = null;
@@ -214,7 +228,8 @@
     const [id, secret] = [clientId, clientSecret];
     planned = null;
     clientSecret = '';
-    const r = await app.startSignIn(name, id, secret);
+    // The button pressed named the hosts that are apart, when there are any.
+    const r = await app.startSignIn(name, id, secret, plan.apart.length > 0);
     error = r.ok ? null : r.error.message;
   }
 
@@ -386,35 +401,56 @@
                 {#if signIn.state === 'needed'}
                   Sign-in needed: the server turned Galamay away. If you gave it a token, check that too.
                 {:else if signIn.state === 'waiting'}
-                  Waiting for the browser. Sign in at <SafeText value={signIn.host} max={200} />, then come back. Galamay waits 5 minutes.
+                  Waiting for the browser. Sign in at <HostName value={signIn.host} />, then come back. Galamay waits 5 minutes.
                 {:else if signIn.state === 'signed_in'}
-                  Signed in at <SafeText value={signIn.host} max={200} />.
+                  Signed in at <HostName value={signIn.host} />.
                   {#if signIn.scopes.length > 0}Allowed: <SafeText value={signIn.scopes.join(', ')} max={600} />.{/if}
                 {:else if signIn.state === 'failed'}
-                  Sign-in failed: <SafeText value={signIn.error ?? 'no reason was given'} max={400} />
+                  Sign-in failed: <SafeText value={signIn.error ?? 'no reason was given'} max={1200} />
                 {:else}
                   A sign-in is kept.
                 {/if}
               </p>
               {#if planned?.server === s.name}
                 {@const plan = planned.plan}
+                {@const apart = plan.apart.length > 0}
                 <Confirm
                   question={`Sign in to ${s.name}?`}
-                  confirmLabel="Open the browser"
+                  confirmLabel={apart ? 'Open the page anyway' : 'Open the browser'}
+                  risky={apart}
                   busy={signing}
                   testid="sign-in-confirm"
                   onconfirm={() => void openBrowser(s.name, plan)}
                   oncancel={() => (planned = null)}
                 >
-                  <p data-testid="sign-in-host">You will sign in at <SafeText value={plan.host} max={200} />.</p>
+                  {#if apart}
+                    <Alert kind="note" testid="sign-in-apart">
+                      The page is on <HostName value={plan.host} />, but the access goes to {#each plan.apart as h, i (h)}{i > 0 ? ' and ' : ''}<HostName
+                          value={h}
+                        />{/each}. Go on only if you know that they belong together. A hostile server can use this to get into your account at <HostName
+                        value={plan.host}
+                      />.
+                    </Alert>
+                  {/if}
+                  <p data-testid="sign-in-host">You will sign in at <HostName value={plan.host} />.</p>
                   {#if plan.other_host}
                     <p data-testid="sign-in-other-host">
-                      This is not the server's own host (<SafeText value={plan.server_host} max={200} />). Go on only if you expect this server
-                      to use it.
+                      This is not the server's own host (<HostName value={plan.server_host} />). Go on only if you expect this server to use it.
                     </p>
                   {/if}
-                  {#if plan.token_host !== plan.host}
-                    <p data-testid="sign-in-token-host">Galamay gets the tokens from <SafeText value={plan.token_host} max={200} />.</p>
+                  {#if plan.other_hosts.length > 0}
+                    <ul class="hosts" data-testid="sign-in-hosts">
+                      {#each plan.other_hosts as o (o.role)}
+                        <li>{HOST_ROLE[o.role]} <HostName value={o.host} /></li>
+                      {/each}
+                    </ul>
+                  {/if}
+                  {#if plan.resource_wider}
+                    {@const wider = addressParts(plan.resource_wider)}
+                    <p data-testid="sign-in-wider">
+                      This access is valid for all of {wider.start}{#if wider.host}<HostName value={wider.host} />{/if}<SafeText value={wider.rest} max={2000} />,
+                      not only for this server.
+                    </p>
                   {/if}
                   {#if plan.scopes.length > 0}<p>Galamay asks for: <SafeText value={plan.scopes.join(', ')} max={600} /></p>{/if}
                   {#if !plan.registers}
@@ -675,6 +711,13 @@
     display: grid;
     gap: var(--gm-space-2);
     max-width: 760px;
+    overflow-wrap: anywhere;
+  }
+
+  .hosts {
+    margin: 0;
+    padding: 0;
+    list-style: none;
     overflow-wrap: anywhere;
   }
 

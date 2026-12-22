@@ -525,8 +525,11 @@ pub async fn start_sign_in(
     name: String,
     client_id: Option<String>,
     client_secret: Option<String>,
+    accept_apart: bool,
 ) -> Result<(), AppError> {
-    let address = core.start_sign_in(&name, client_id, client_secret).await?;
+    let address = core
+        .start_sign_in(&name, client_id, client_secret, accept_apart)
+        .await?;
     let opened = crate::opener::open_address(&address);
     if opened.is_err() {
         let _ = core.cancel_sign_in(&name).await;

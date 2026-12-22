@@ -59,8 +59,14 @@ pub struct SignInView {
 pub struct SignInPlan {
     /// The host the browser opens.
     pub host: String,
-    /// The host that is sent the code and gives the tokens.
-    pub token_host: String,
+    /// Every host that takes part and is not the page's own.
+    pub other_hosts: Vec<PlanHost>,
+    /// Those of them that are neither above nor below the page's host. When
+    /// there are any, the page is on one host and the access goes to another,
+    /// and the sign-in starts only with the user's yes to that.
+    pub apart: Vec<String>,
+    /// What the access is valid for, when that is more than this server.
+    pub resource_wider: Option<String>,
     /// The tool server's own host.
     pub server_host: String,
     /// Whether they differ.
@@ -75,6 +81,52 @@ pub struct SignInPlan {
     pub redirect_address: String,
     /// What Galamay will ask for.
     pub scopes: Vec<String>,
+}
+
+/// A host of a sign-in that is not the one the browser opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanHost {
+    /// `issuer`, `tokens`, `registration` or `sign_out`.
+    pub role: &'static str,
+    pub host: String,
+}
+
+/// Which of the addresses in `others` are on another host than `page`, and
+/// which of those hosts are apart from it.
+fn hosts_beside(page: &url::Url, others: &[(&'static str, &str)]) -> (Vec<PlanHost>, Vec<String>) {
+    let shown = protocol::shown_host(page);
+    let (mut other, mut apart) = (Vec::new(), Vec::new());
+    for (role, address) in others {
+        let url = url::Url::parse(address).ok();
+        // One that cannot be read counts as apart.
+        let host = url
+            .as_ref()
+            .map_or_else(|| (*address).to_owned(), protocol::shown_host);
+        if host == shown {
+            continue;
+        }
+        if !url.is_some_and(|u| protocol::related(page, &u)) && !apart.contains(&host) {
+            apart.push(host.clone());
+        }
+        other.push(PlanHost { role, host });
+    }
+    (other, apart)
+}
+
+impl Found {
+    fn hosts(&self) -> (Vec<PlanHost>, Vec<String>) {
+        let mut others = vec![
+            ("issuer", self.issuer.as_str()),
+            ("tokens", self.token_endpoint.as_str()),
+        ];
+        others.extend(
+            self.registration_endpoint
+                .as_deref()
+                .map(|a| ("registration", a)),
+        );
+        others.extend(self.revocation_endpoint.as_deref().map(|a| ("sign_out", a)));
+        hosts_beside(&self.authorization.url, &others)
+    }
 }
 
 /// What is kept on disk. No `Debug` on these: they hold secrets.
@@ -460,14 +512,14 @@ impl SignIns {
             write(&self.inner.dir, &st.saved)?;
             let host = protocol::shown_host(&found.authorization.url);
             let server_host = net.server_host();
-            let token_host = url::Url::parse(&found.token_endpoint)
-                .map(|u| protocol::shown_host(&u))
-                .unwrap_or_default();
+            let (other_hosts, apart) = found.hosts();
             let plan = SignInPlan {
                 other_host: host != server_host,
                 host,
-                token_host,
                 server_host,
+                other_hosts,
+                apart,
+                resource_wider: found.wider.then(|| found.resource.clone()),
                 registers: found.registration_endpoint.is_some(),
                 client_id: own.id,
                 redirect_address: format!("http://127.0.0.1{}", own.path),
@@ -486,14 +538,16 @@ impl SignIns {
     }
 
     /// Begins the sign-in that was planned: waits on this computer for the
-    /// answer and gives the address for the browser. `done` runs after a
-    /// sign-in that worked.
+    /// answer and gives the address for the browser. `accept_apart` is the
+    /// user's yes to a page on one host and access that goes to another.
+    /// `done` runs after a sign-in that worked.
     pub(crate) async fn start(
         &self,
         name: &str,
         url: &str,
         client_id: Option<&str>,
         client_secret: Option<&str>,
+        accept_apart: bool,
         done: impl FnOnce() + Send + 'static,
     ) -> Result<String, String> {
         let plan = self
@@ -503,6 +557,12 @@ impl SignIns {
             .and_then(|s| s.plan.clone())
             .filter(|p| p.url == url)
             .ok_or_else(|| "Start the sign-in again.".to_string())?;
+        if !accept_apart && !plan.found.hosts().1.is_empty() {
+            return Err(
+                "The page and the access are on different hosts, and you have not said yes to that. Press Sign in again."
+                    .into(),
+            );
+        }
         self.cancel(name);
         let attempt = self.state().session(name).attempt;
         match self.begin(name, url, &plan, client_id, client_secret).await {
@@ -1017,8 +1077,8 @@ impl Auth {
             .clone()
     }
 
-    /// The connection was made: earlier refusals on the way do not count.
-    pub(crate) fn connected(&self) {
+    /// The server took a request: an earlier refusal does not count.
+    pub(crate) fn accepted(&self) {
         *self
             .refused
             .lock()

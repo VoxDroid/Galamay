@@ -287,10 +287,19 @@ export interface SignInView {
 }
 
 /** What is shown before the browser opens for a sign-in. */
+/** A host of a sign-in that is not the one the browser opens. */
+export interface PlanHost {
+  role: 'issuer' | 'tokens' | 'registration' | 'sign_out';
+  host: string;
+}
+
 export interface SignInPlan {
   host: string;
-  /** The host that is sent the code and gives the tokens. */
-  token_host: string;
+  other_hosts: PlanHost[];
+  /** Hosts apart from the page's: the sign-in needs the user's yes to them. */
+  apart: string[];
+  /** What the access is valid for, when that is more than this server. */
+  resource_wider: string | null;
   server_host: string;
   other_host: boolean;
   /** The service registers Galamay by itself; otherwise a client ID is typed. */

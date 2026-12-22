@@ -837,15 +837,17 @@ impl Engine {
 
     /// Begins the prepared sign-in and returns the address the app opens in
     /// the browser. A client ID and secret are only for a service that does
-    /// not register Galamay by itself.
+    /// not register Galamay by itself. `accept_apart` is the user's yes to
+    /// the plan's `apart` hosts; without it such a sign-in is refused.
     pub async fn start_sign_in(
         &self,
         name: &str,
         client_id: Option<String>,
         client_secret: Option<String>,
+        accept_apart: bool,
     ) -> Result<String, EngineError> {
         self.mcp
-            .sign_in_start(name, client_id, client_secret)
+            .sign_in_start(name, client_id, client_secret, accept_apart)
             .await
             .map_err(EngineError::Refused)
     }

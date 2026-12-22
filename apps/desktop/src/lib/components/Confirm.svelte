@@ -9,6 +9,7 @@
     confirmLabel,
     cancelLabel = 'Cancel',
     changesFiles = false,
+    risky = false,
     busy = false,
     onconfirm,
     oncancel,
@@ -21,6 +22,8 @@
     confirmLabel: string;
     cancelLabel?: string;
     changesFiles?: boolean;
+    /** The way ahead is not offered as the main one. */
+    risky?: boolean;
     busy?: boolean;
     onconfirm: () => void;
     oncancel: () => void;
@@ -55,7 +58,7 @@
     >
     <button
       type="button"
-      class="btn {changesFiles ? 'btn-accent' : 'btn-ink'}"
+      class="btn {risky ? 'btn-outline' : changesFiles ? 'btn-accent' : 'btn-ink'}"
       disabled={busy}
       data-testid={testid ? `${testid}-yes` : undefined}
       onclick={onconfirm}>{confirmLabel}</button
