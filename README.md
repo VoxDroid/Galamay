@@ -116,9 +116,9 @@ or as your system is set; roomy or compact.
 | **Commands** | Run programs in folders where you allow it, show what they print, keep them running, stop them. Each one shows its exact line and its risk first. A command cannot be undone. |
 | **Git** | Status, differences, log, commits that always ask, and a separate worktree for a task |
 | **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
-| **The web** | Web search, web pages and web requests, files attached to the chat |
+| **The web** | Web search, web pages and web requests, files attached to the chat, and "Attach a page" in the side panel for pages you have open |
 | **Memory** | Project instruction files, skills, and notes for each folder |
-| **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, and a plan mode in which the AI first says what it wants to do |
+| **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, a plan mode in which the AI first says what it wants to do, and on Mistral Le Chat the chosen model, with an optional pause when it changes |
 | **Care** | Values that look like passwords and keys are masked before they reach a chat. Keys, credentials and browser profiles are blocked even inside a granted folder. |
 
 <p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>

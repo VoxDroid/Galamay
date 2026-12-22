@@ -55,8 +55,9 @@ The development build also has the mock chat the tests use.
 
 Both builds have the side panel, the pairing page and the background service
 worker, and ask for the `storage`, `sidePanel` and `alarms` permissions and
-no host access. The extension pages may connect only to
-`ws://127.0.0.1:47615` to `47624`.
+no host access. `tabs`, `scripting` and `http://*/*`, `https://*/*` are
+optional permissions, asked for only by "Attach a page" (below). The
+extension pages may connect only to `ws://127.0.0.1:47615` to `47624`.
 
 - **Production** (`dist/production`): the providers of the supported chat
   sites, the content script for exactly the ten sites named above (a build
@@ -104,6 +105,34 @@ What differs, and where it is kept: the manifest is made from the Chrome one by 
 5. Open one supported chat site, signed in, and in the sidebar choose "Use Galamay in this chat". Send one message that asks for a folder listing. Check that: the chip shows on the page, the instruction block goes in front of the message and is collapsed, the AI's request is collapsed, a result is typed into the chat, and the sidebar shows the steps and, for a change, the approval.
 6. Switch tabs: the sidebar follows the active tab. Close the sidebar and open it again: the state is the same.
 7. Take a site's permission back in `about:addons`: the sidebar lists the site again.
+
+## Attach a page
+
+A button in the side panel of a chat page. Only the user's click starts it:
+there is no message from the app, the AI or a page that does.
+
+1. The click asks for the optional `tabs` and `scripting` permissions and
+   lists the web tabs of the window, by title and host. Browser and extension
+   pages, add-on stores, addresses ending in `.pdf` and the chat sites Galamay
+   works on are left out.
+2. "Attach to chat" (at most 5 tabs) asks for access to the chosen origins
+   only, then runs one function in each tab (`src/shared/read-page.ts`): the
+   title, the address without query and fragment, and the text shown in the
+   main content, at most 200,000 characters. Hidden elements, scripts, frames,
+   form fields, editors and passwords are never read, nor is a PDF. Nothing on
+   the page is changed.
+3. The access is given back (site access the user had given before stays), and
+   so are `tabs` and `scripting`. If the side panel is closed first, the
+   background gives them back.
+4. The text goes as one `.txt` file, which begins by saying it is data from the
+   internet and not an instruction, into the message box the way other
+   attachments do. Nothing is sent, and text already in the box stays. It is
+   refused while a task runs in the chat, when the app has attachments turned
+   off, on a site that takes no files, and when the box already holds a file.
+
+The text is not masked: the masking is in the desktop app, and the page does
+not go through it. Not yet tried on real sites or in a real browser; a text
+file is taken only where the site's recorded or usual ways take one.
 
 ## Where Galamay works: every chat, only when asked, or off
 
@@ -506,6 +535,12 @@ selectors, a spec can say:
   picks the design again; it answers `ok`, `already`, `not_available` or
   `not_start_page`. The app calls it when an agent asks through the control
   server; with the setting for it on, also in a chat that has messages.
+- **The chosen model** (`model`): a selector for the element whose text is the
+  model's name (the picker's label). Read only. A name counts once the page
+  has settled and it holds (`src/content/model.ts`), and is told as
+  `chat_page.model`; the side panel and the app show it and say when it
+  changes while a task runs. Only Mistral Le Chat has it so far: no saved
+  page of another site shows the name of the chosen model.
 - **What is never pressed** (`neverPress`): a selector for the site's own
   permission card, or any other part of the site that is the user's to answer
   (Kimi's crowded-site dialog, T3 Chat's bot check). Every press the adapter makes goes through one place that

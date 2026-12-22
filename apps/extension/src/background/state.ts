@@ -54,6 +54,7 @@ import {
 } from '../shared/internal.ts';
 import { CHAT_ID_PATTERN, EXCHANGE_TYPES, PATH_STYLES } from '../shared/protocol.ts';
 import { hashText } from '../shared/hash.ts';
+import { cleanModelName } from '../shared/model-name.ts';
 import { deriveActivity, type Activity } from '../shared/activity.ts';
 
 export interface TabRecord {
@@ -84,6 +85,8 @@ export interface TabRecord {
   hidden?: boolean;
   /** The site's mode (Gemini: Chat or Task), as the page last said; absent for a site without modes. */
   mode?: SiteMode;
+  /** The chosen model's name as the page last showed it; absent where the adapter reads none. */
+  model?: string;
   /** The app's newest `processes` for a chat this tab showed, with when it came. */
   processes?: { chat: string; list: ProcessEntry[]; at: number };
   /** What the app said the user lets a chat this tab showed do. */
@@ -395,6 +398,22 @@ export function addNotice(s: PersistedState, tab: number | null, kind: NoticeKin
   s.notices.push(n);
   if (s.notices.length > LIMITS.notices) s.notices.splice(0, s.notices.length - LIMITS.notices);
   return n;
+}
+
+/**
+ * The page of `t` shows the model `raw` (`''`: none, which keeps the last).
+ * A change from another name while a task of the tab runs is said in the side
+ * panel; the first name is no change, and the content script holds back the
+ * names of a page still loading (src/content/model.ts).
+ */
+export function noteModel(s: PersistedState, t: TabRecord, raw: string, now: number): void {
+  const name = cleanModelName(raw);
+  const was = t.model;
+  if (name === '' || name === was) return;
+  t.model = name;
+  if (was === undefined) return;
+  const running = Object.values(s.tasks).some((x) => x.tab === t.tab && x.gone !== true && (x.state === 'running' || x.state === 'waiting_approval'));
+  if (running) addNotice(s, t.tab, 'model', `The model changed from ${was} to ${name}.`, now);
 }
 
 /**

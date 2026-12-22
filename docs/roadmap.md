@@ -125,7 +125,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Clipboard read and write, asks every time | done |
 | Commands of the user's own, called by name with values the AI fills in; made only in the app, approved like any command (a script of several steps is such a command) | done |
 | Code navigation: an outline of a file or folder, and where a name is defined, for the common languages (by patterns, not a parser) | done |
-| Attach open tabs or a page capture to the chat | later |
+| Attach open tabs or a page capture to the chat: "Attach a page" in the side panel, used by the user only, puts the visible text of up to 5 chosen tabs into the message box as a text file, with optional permissions given back afterwards. Text only, no pictures of pages. The text is not masked. Tried against small page samples only: not on real sites, nor the permission questions in a real Chrome, Edge or Firefox | done |
 | Scheduled runs | later |
 | Browser automation and DevTools (own switch, off by default) | later |
 | Desktop control with screen reading (own switch, off by default) | later |
@@ -156,7 +156,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Hooks: the user's own script before or after a tool | later |
 | Git worktree per task: `git.worktree_add` makes a branch `galamay/<name>` with its own copy under `.galamay/worktrees`, and `git.worktree_remove` takes a clean one away, keeping the branch. A repository with Git LFS or another checkout filter, a submodule and a partial clone are refused | done (tested with real git in temporary folders on Windows; not tried in a real chat, on Linux or macOS, or with a large repository) |
 | A second chat given part of the work | later |
-| Model switch awareness | later |
+| Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. Mistral Le Chat only: no saved page of the other sites shows the name. Not tried on the real site | done |
 
 ## I. Sites and reach
 

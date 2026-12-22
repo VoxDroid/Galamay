@@ -273,6 +273,7 @@ async fn secrets_in_a_file_are_masked_and_the_switch_is_the_users() {
         .set_safety_settings(galamay_engine::SafetySettings {
             mask_secrets: false,
             notes_in_new_chats: true,
+            pause_on_model_change: false,
         })
         .await
         .unwrap();

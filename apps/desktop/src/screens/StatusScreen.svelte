@@ -4,6 +4,7 @@
   // from, with the task list the AI keeps for that chat, so two chats on two
   // sites working at once stay apart.
   import type { AppState, Screen } from '../lib/state.svelte.ts';
+  import type { ChatLabel } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Chip from '../lib/components/Chip.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
@@ -32,6 +33,11 @@
   function modeWord(tab: number | null): string | null {
     const mode = app.chatOf(tab)?.mode;
     return mode ? SITE_MODE_WORDS[mode] : null;
+  }
+
+  /** The model a chat uses now, as its page shows it; the task's own record when the tab is gone. */
+  function modelOf(tab: number | null, chat: ChatLabel | null): string | null {
+    return app.chatOf(tab)?.chat.model ?? chat?.model ?? null;
   }
 
   const s = $derived(app.status);
@@ -206,6 +212,7 @@
           <h3 class="chat-head">
             <ChatName chat={g.chat} tab={g.tab} />
             {#if modeWord(g.tab)}<span class="mode xs muted" data-testid="chat-mode">{modeWord(g.tab)}</span>{/if}
+            {#if modelOf(g.tab, g.chat)}<span class="mode xs muted" data-testid="chat-model">Model: {modelOf(g.tab, g.chat)}</span>{/if}
           </h3>
           <SiteCheck {app} tab={g.tab} place="status" />
           <ul class="live">

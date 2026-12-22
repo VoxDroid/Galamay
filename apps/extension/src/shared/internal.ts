@@ -12,6 +12,7 @@ import {
   ATTACHMENT_BYTES_MAX,
   ATTACHMENT_MIME_CHARS,
   ATTACHMENT_NAME_CHARS,
+  CHAT_MODEL_CHARS,
   PROBE_CHECK_NAMES,
   PROBE_COMPOSER_CHARS_MAX,
   PROBE_FOUND_MAX,
@@ -39,6 +40,7 @@ import {
   type SavedPrompt,
 } from './protocol.ts';
 import { isB64Value } from './auth.ts';
+import { PAGES_FILE_CHARS_MAX, PAGES_MAX } from './attach-page.ts';
 import { readActivity, type Activity } from './activity.ts';
 import { cleanTrace } from './probe.ts';
 import { isAttachFailure } from '../background/attachments.ts';
@@ -210,8 +212,10 @@ export type ContentToBg =
   | { k: 'insert_failed' }
   /** The conversation's title as the page shows it now (debounced); empty means none. */
   | { k: 'title'; title: string }
-  /** Whether the tab is in the background, and the site's mode (null: the site has none); sent when either changes. */
-  | { k: 'page'; hidden: boolean; mode: SiteMode | null }
+  /** What an `attach` came to: null when the file is in the message box, else why not. */
+  | { k: 'attach_result'; rid: string; error: string | null }
+  /** Whether the tab is in the background, the site's mode (null: the site has none) and the chosen model's name (null: none read); sent when one changes. */
+  | { k: 'page'; hidden: boolean; mode: SiteMode | null; model: string | null }
   /** The outcome of a `set_mode` (see `BgToContent`), with the mode the page shows after it. */
   | { k: 'mode_result'; rid: string; result: PageModeResult; mode: SiteMode | null }
   /** A send of Galamay's waits until the chat is free (the AI replying, or text in the message box): `on`, or typing it now. */
@@ -280,6 +284,8 @@ export type BgToContent =
   | { k: 'send_text'; rid: string; key: string; text: string; files?: number; task?: string }
   /** One checked file of the send `key` (`index` from 0), as standard base64; sent one by one to keep each message small. */
   | { k: 'file'; key: string; index: number; name: string; mime: string; b64: string }
+  /** The user's "Attach a page": put this text file into the message box. Nothing is typed or sent. */
+  | { k: 'attach'; rid: string; name: string; text: string }
   | { k: 'stop_reply' }
   | { k: 'chip'; word: ChipWord }
   /** The mode changed for this page (see `ContentInit.mode`). */
@@ -346,7 +352,11 @@ export type PanelToBg =
   /** "Stop" on a running call of a server the user connected. */
   | { k: 'stop_call'; task: string; callId: string }
   /** "Check again": probes the page of `tab` here, without asking the app. */
-  | { k: 'probe'; tab: number };
+  | { k: 'probe'; tab: number }
+  /** The site access "Attach a page" holds now and will give back ([] once it has): if the panel closes first, the background does. */
+  | { k: 'page_access'; origins: string[] }
+  /** "Attach a page", from the user's click only: the pages read, as one text file for the chat of `tab`. */
+  | { k: 'attach_page'; req: number; tab: number; name: string; text: string };
 
 // ---- background -> side panel ------------------------------------------------
 
@@ -499,7 +509,7 @@ export function unconfirmed(t: TaskView, session: string | null): boolean {
  * was too large, a message that could not be passed on. Shown in the panel
  * of its tab (or every panel when `tab` is null) until dismissed.
  */
-export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced' | 'not_sent';
+export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced' | 'not_sent' | 'model';
 export interface Notice {
   id: number;
   at: number;
@@ -516,6 +526,8 @@ export interface TabView {
   providerName: string;
   state: AdapterState;
   live: boolean;
+  /** The chosen model's name as the page shows it, where the adapter reads one. */
+  model?: string;
   /** What keeps Galamay from working on the page, when anything does. */
   problems: PageProblem[];
   /** What the user should know about the page while Galamay works on it. */
@@ -591,7 +603,7 @@ export interface Snapshot {
   settings: Settings;
   build: 'production' | 'development';
   /** `attach`: whether attaching files on the site was confirmed on the live site, or only tried by a recorded or generic way. */
-  providers: Array<{ id: string; name: string; attach?: 'unconfirmed' | 'verified' }>;
+  providers: Array<{ id: string; name: string; attach?: 'unconfirmed' | 'verified' | 'none' }>;
   tabs: TabView[];
   tasks: TaskView[];
   /** The last error the app reported that was not tied to a task. */
@@ -624,6 +636,8 @@ export interface Snapshot {
 export type BgToPanel =
   | { k: 'snapshot'; snapshot: Snapshot }
   | { k: 'pair_result'; req: number; result: PairResult }
+  /** What an `attach_page` came to: null when the file is in the message box. */
+  | { k: 'attach_result'; req: number; error: string | null }
   /** Something asked of the background was not done; `note` when nothing went wrong (it was answered elsewhere already). */
   | { k: 'refused'; what: string; why: string; note?: boolean };
 
@@ -640,6 +654,9 @@ export function mayLowerMode(inForce: ApprovalMode | null, to: ApprovalMode): bo
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
+
+/** The name of a file "Attach a page" makes (src/shared/attach-page.ts): plain characters, a text file. */
+const isAttachName = (x: unknown): x is string => typeof x === 'string' && x.length <= 80 && /^[A-Za-z0-9.-]+\.txt$/.test(x);
 
 /** A `say` for one conversation; null when the conversation is not one. */
 const sayIn = (rid: string, text: string, c: Conv | null): BgToContent | null => (c ? { k: 'say', rid, text, conv: c } : null);
@@ -779,6 +796,10 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       // The trace is checked again here, entry by entry: one that is not fixed words and numbers is dropped, never passed on.
       return { k: 'probe_result', rid, ok: x['ok'], checks, busy: x['busy'], composerChars: chars, ...(x['trace'] !== undefined ? { trace: cleanTrace(x['trace']) } : {}) };
     }
+    case 'attach_result': {
+      const { rid, error } = x;
+      return isStr(rid, 128) && rid !== '' && (error === null || isStr(error, 1024)) ? { k: 'attach_result', rid, error } : null;
+    }
     case 'say_result': {
       if (!isStr(x['rid'], 128) || x['rid'] === '' || typeof x['ok'] !== 'boolean') return null;
       if (x['error'] === undefined) return { k: 'say_result', rid: x['rid'], ok: x['ok'] };
@@ -790,7 +811,9 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       const mode = x['mode'];
       if (typeof x['hidden'] !== 'boolean') return null;
       if (mode !== null && !(typeof mode === 'string' && (SITE_MODES as readonly string[]).includes(mode))) return null;
-      return { k: 'page', hidden: x['hidden'], mode: mode as SiteMode | null };
+      const model = x['model'];
+      if (model !== null && !isStr(model, 4 * CHAT_MODEL_CHARS)) return null;
+      return { k: 'page', hidden: x['hidden'], mode: mode as SiteMode | null, model };
     }
     case 'mode_result': {
       const { result, mode } = x;
@@ -866,6 +889,18 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 && isStr(x['name'], PROMPT_NAME_CHARS) ? { k: 'insert', tab: x['tab'], name: x['name'] } : null;
     case 'probe':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'probe', tab: x['tab'] } : null;
+    case 'page_access': {
+      const origins = x['origins'];
+      return Array.isArray(origins) && origins.length <= PAGES_MAX && origins.every((o) => isStr(o, 300) && /^https?:\/\/[^/*]+\/\*$/.test(o))
+        ? { k: 'page_access', origins: origins as string[] }
+        : null;
+    }
+    case 'attach_page': {
+      const { req, tab, name, text } = x;
+      return Number.isSafeInteger(req) && typeof tab === 'number' && Number.isSafeInteger(tab) && tab >= 0 && isAttachName(name) && isStr(text, PAGES_FILE_CHARS_MAX)
+        ? { k: 'attach_page', req: req as number, tab, name, text }
+        : null;
+    }
     case 'send_now':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'send_now', tab: x['tab'] } : null;
     case 'continue':
@@ -949,6 +984,10 @@ export function parseBgToContent(x: unknown): BgToContent | null {
         isStr(b64, Math.ceil(ATTACHMENT_BYTES_MAX / 3) * 4)
         ? { k: 'file', key, index, name, mime, b64 }
         : null;
+    }
+    case 'attach': {
+      const { rid, name, text } = x;
+      return isStr(rid, 128) && rid !== '' && isAttachName(name) && isStr(text, PAGES_FILE_CHARS_MAX) ? { k: 'attach', rid, name, text } : null;
     }
     case 'stop_reply':
       return { k: 'stop_reply' };

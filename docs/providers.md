@@ -561,6 +561,17 @@ cannot tell a cut line from a whole one, so it would pass on a request it
 did not read in full. Until a way to read the whole code is found and
 recorded, Galamay does nothing on Qwen.
 
+## The chosen model
+
+Where a site's spec says where the page shows the name of the chosen model
+(`model`), Galamay shows it with the chat and says when it changes while a
+task runs. It only reads it. Only Mistral Le Chat has this: the label of the
+model picker in the composer (`button[aria-label="Choose model"]`, "Fast" on
+the recorded pages). No saved page of AI Studio, Gemini, ChatGPT, Grok,
+claude.ai, DeepSeek, Kimi, OpenRouter or T3 Chat shows the name of the chosen
+model (T3 Chat shows the model of each reply, which is not the same), so they
+say none. Not checked on the live site.
+
 ## Page titles and a tab in the background
 
 Two things the adapter does on every site, seen live on 2026-12-15.
