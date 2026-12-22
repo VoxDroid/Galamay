@@ -427,6 +427,9 @@ struct Tab {
     hidden: bool,
     /// The site's mode, from `chat_page`.
     mode: Option<SiteMode>,
+    /// The chosen model's name, from `chat_page`; the last one the page
+    /// showed.
+    model: Option<String>,
     last_user_message: Option<String>,
     /// When the user's last message arrived, in milliseconds since 1970.
     last_user_at: Option<i64>,
@@ -464,6 +467,8 @@ pub(crate) struct ChatInfo {
     pub hidden: bool,
     /// The site's mode (`chat_page`).
     pub mode: Option<SiteMode>,
+    /// The chosen model's name (`chat_page`).
+    pub model: Option<String>,
     /// The task that is live in this tab.
     pub task: Option<String>,
     pub last_user: Option<(String, i64)>,
@@ -509,6 +514,7 @@ impl From<ChatInfo> for ChatView {
                 site: c.site,
                 site_name: c.site_name,
                 title: c.title,
+                model: c.model,
             },
             state: c.state,
             present: c.present,
@@ -532,6 +538,7 @@ impl Tab {
             lost_since: None,
             hidden: false,
             mode: None,
+            model: None,
             last_user_message: None,
             last_user_at: None,
             last_assistant: None,
@@ -3381,6 +3388,7 @@ impl Core {
             // open task ends, and with it any approval it waits for.
             let left = std::mem::replace(&mut tab.chat, chat);
             tab.mode = None;
+            tab.model = None;
             tab.hidden = false;
             tab.last_assistant = None;
             tab.last_assistant_at = None;
@@ -3443,6 +3451,7 @@ impl Core {
                 site: t.site.clone(),
                 site_name: t.site_name.clone(),
                 title: t.title.clone(),
+                model: t.model.clone(),
             },
             None => ChatLabel::default(),
         }
@@ -3464,6 +3473,12 @@ impl Core {
         tab.site_name = site_name;
         tab.title = title.filter(|t| !t.trim().is_empty());
         self.shared.emit(EngineEvent::ChatsChanged {});
+        self.carry_label(tab_id);
+    }
+
+    /// Carries what is known of the tab's chat to its open task and the
+    /// task's later journal rows.
+    fn carry_label(&mut self, tab_id: TabId) {
         let label = self.label_of(tab_id);
         let Some(task_id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone()) else {
             return;
@@ -3824,7 +3839,7 @@ impl Core {
                 ),
                 _ => a(
                     ActivityKind::WaitingForChat,
-                    "The results wait until the chat is free; Galamay types them as soon as the AI has finished writing."
+                    "The results wait until the chat is free: the AI may still be writing, or a file you attached may still be in the message box. Galamay types them then."
                         .into(),
                 ),
             },
@@ -4123,7 +4138,8 @@ impl Core {
                 chat,
                 hidden,
                 mode,
-            } => self.on_chat_page(tab, &chat, hidden, mode),
+                model,
+            } => self.on_chat_page(tab, &chat, hidden, mode, model),
             ExtensionMessage::Sites { sites } => self.on_sites(sites),
             ExtensionMessage::PageModeResult {
                 re: target,
@@ -4648,7 +4664,14 @@ impl Core {
         }
     }
 
-    fn on_chat_page(&mut self, tab_id: TabId, chat: &str, hidden: bool, mode: Option<SiteMode>) {
+    fn on_chat_page(
+        &mut self,
+        tab_id: TabId,
+        chat: &str,
+        hidden: bool,
+        mode: Option<SiteMode>,
+        model: Option<String>,
+    ) {
         let Some(tab) = self
             .tabs
             .get_mut(&tab_id)
@@ -4656,12 +4679,56 @@ impl Core {
         else {
             return;
         };
-        if tab.hidden == hidden && tab.mode == mode {
+        // A report without a name says nothing about it: the last one stands.
+        let model = model.filter(|m| tab.model.as_ref() != Some(m));
+        if tab.hidden == hidden && tab.mode == mode && model.is_none() {
             return;
         }
         tab.hidden = hidden;
         tab.mode = mode;
+        let changed = model.map(|to| (tab.model.replace(to.clone()), to));
         self.shared.emit(EngineEvent::ChatsChanged {});
+        if let Some((from, to)) = changed {
+            self.carry_label(tab_id);
+            if let Some(from) = from {
+                self.model_changed(tab_id, &from, &to);
+            }
+        }
+    }
+
+    /// The page shows another model than before. For a task that runs, the
+    /// app is told, and with the user's setting the task pauses: at once when
+    /// no step is in progress, else once the step's results are in the chat.
+    fn model_changed(&mut self, tab_id: TabId, from: &str, to: &str) {
+        let Some(task_id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone()) else {
+            return;
+        };
+        let Some(phase) = self
+            .tasks
+            .get(&task_id)
+            .filter(|t| !t.ended() && t.state != TaskState::Paused)
+            .map(|t| t.phase)
+        else {
+            return;
+        };
+        let words = format!("The model changed from {from} to {to}.");
+        self.shared.note(
+            "task",
+            Some(&task_id),
+            Some(tab_id),
+            &format!("task {task_id} on tab {tab_id}: {words}"),
+        );
+        self.shared.emit(EngineEvent::Warning {
+            message: words.clone(),
+        });
+        if !self.safety.pause_on_model_change {
+            return;
+        }
+        if phase == Phase::Idle {
+            self.pause(&task_id, words);
+        } else if let Some(t) = self.tasks.get_mut(&task_id) {
+            t.pause_after_send = Some(words);
+        }
     }
 
     fn on_sites(&mut self, sites: Vec<galamay_protocol::wire::SiteEntry>) {
@@ -4873,6 +4940,7 @@ impl Core {
                         site: t.site.clone(),
                         site_name: t.site_name.clone(),
                         title: t.title.clone(),
+                        model: t.model.clone(),
                         state: t.state,
                         present: t.present,
                         hidden: t.hidden,

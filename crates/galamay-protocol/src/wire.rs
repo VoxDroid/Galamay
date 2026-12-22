@@ -1622,6 +1622,8 @@ pub const MAX_PROVIDER_CHARS: usize = 32;
 pub const MAX_PROVIDER_NAME_CHARS: usize = 64;
 /// Most characters of a chat's title (`chat_ready.title`, `chat_title`).
 pub const MAX_CHAT_TITLE_CHARS: usize = 120;
+/// The most characters of a model's name (`chat_page.model`).
+pub const MAX_CHAT_MODEL_CHARS: usize = 64;
 /// Most characters of `client_info.browser`.
 pub const MAX_CLIENT_BROWSER_CHARS: usize = 32;
 /// Most characters of `client_info.browser_version` and
@@ -1645,7 +1647,8 @@ pub struct ClientInfo {
 }
 
 /// Which chat something belongs to, as people read it: the chat's id, the
-/// site it is on and its title, from `chat_ready` and `chat_title`. Kept
+/// site it is on, its title and the chosen model, from `chat_ready`,
+/// `chat_title` and `chat_page`. Kept
 /// with tasks, approvals, journal rows, processes and task lists so the
 /// desktop app can say "ChatGPT, <title>" rather than a tab number.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1661,6 +1664,10 @@ pub struct ChatLabel {
     /// The chat's title when this was recorded, if the page showed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The chosen model's name as the page showed it (`chat_page.model`),
+    /// where the site's adapter reads one. Page text: shown as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// A mode a site's page can be in: Gemini's Chat or Task (section 3,
@@ -2118,8 +2125,8 @@ pub enum ExtensionMessage {
         title: String,
     },
     /// Facts about a chat's page that no other message carries: whether its
-    /// tab is in the background, and the site's mode. Sent after
-    /// `chat_ready`, and again when either changes (section 3,
+    /// tab is in the background, the site's mode and the chosen model. Sent
+    /// after `chat_ready`, and again when one changes (section 3,
     /// `chat_page`).
     ChatPage {
         /// Tab id.
@@ -2133,6 +2140,10 @@ pub enum ExtensionMessage {
         /// without modes, or when it is not known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<SiteMode>,
+        /// The chosen model's name as the page shows it; absent when the
+        /// adapter reads none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// The sites the extension supports, sent once per session right after
     /// `client_info` (section 3, `sites`). The app lists them and opens a
@@ -2678,6 +2689,7 @@ impl WireMessage for ExtensionMessage {
                 }
             }
             Self::ChatTitle { title, .. } => title_text(title),
+            Self::ChatPage { model: Some(m), .. } => label_text("`model`", m, MAX_CHAT_MODEL_CHARS),
             Self::Sites { sites } => {
                 if sites.len() > MAX_SITES {
                     return Err(format!("`sites` lists more than {MAX_SITES} sites"));

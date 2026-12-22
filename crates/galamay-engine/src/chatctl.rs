@@ -932,6 +932,7 @@ mod tests {
             site: Some("chatgpt".into()),
             site_name: Some("ChatGPT".into()),
             title: None,
+            model: None,
         }
     }
 

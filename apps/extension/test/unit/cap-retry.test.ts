@@ -16,7 +16,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatAdapter } from '../../src/content/adapter.ts';
-import { CapRetry, RECENT_MS, type CapRetryPage, type Waiting } from '../../src/content/cap-retry.ts';
+import { CapRetry, FILE_WAIT_MS, RECENT_MS, type CapRetryPage, type Waiting } from '../../src/content/cap-retry.ts';
 import { chatGptProvider } from '../../src/providers/chatgpt.ts';
 import { claudeAiProvider } from '../../src/providers/claudeai.ts';
 import { deepSeekProvider } from '../../src/providers/deepseek.ts';
@@ -580,6 +580,7 @@ describe('the controller on its own', () => {
       capRetry: () => ({ afterMs: 20_000, times: 3, whileShown: false }),
       capSituation: () => p.seen,
       capRetryOffered: () => false,
+      pageFileWaiting: () => false,
       send: (text: string) => {
         p.sends.push(text);
         return Promise.resolve({ ok: true });
@@ -588,6 +589,24 @@ describe('the controller on its own', () => {
     };
     return p;
   }
+
+  it('waits, using no try, while a page file of the user may be in the message box', async () => {
+    let waiting = true;
+    const p = stub({ pageFileWaiting: () => waiting });
+    const told: Array<number | null> = [];
+    const c = new CapRetry(p, { waiting: (w) => told.push(w?.attempt ?? null) });
+    c.sent({ text: 'results', key: 'k', files: [] });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(p.sends).toEqual([]);
+    expect(c.holding()).toBe(true);
+    waiting = false;
+    p.seen = 'clear';
+    await vi.advanceTimersByTimeAsync(FILE_WAIT_MS);
+    expect(p.sends).toEqual(['results']);
+    expect(told).toContain(1);
+    expect(told).not.toContain(2);
+    c.dispose();
+  });
 
   it('waits 20, 40 and 80 s, whatever the clock does between', async () => {
     const page = stub();

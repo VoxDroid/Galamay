@@ -121,7 +121,15 @@ the short version.
   Security Policy, and the extension asks only for the `storage`, `sidePanel`
   and `alarms` permissions, plus access to the chat sites it supports (in the
   production build: Google AI Studio, Gemini, ChatGPT, Grok, claude.ai,
-  DeepSeek, Mistral Le Chat, Kimi, OpenRouter and T3 Chat, and no other site).
+  DeepSeek, Mistral Le Chat, Kimi, OpenRouter, T3 Chat, Z.ai, Perplexity and
+  Qwen, and no other site).
+  "Attach a page" in the side panel asks at your click for more, as optional
+  permissions: `tabs`, `scripting` and access to the sites of the tabs you
+  choose, all given back afterwards, also when the panel or the browser is
+  closed in between. Nothing but your click in the side panel starts it. The
+  page's text is untrusted data: it is marked as such, Galamay's block markers
+  in it are escaped, and while the file may still be in the message box,
+  Galamay sends nothing of its own on that page, in whatever chat it shows.
 
 What Galamay does not protect against is listed in the protocol's
 ["Known limits"](docs/protocol.md#known-limits) (the link and pairing) and

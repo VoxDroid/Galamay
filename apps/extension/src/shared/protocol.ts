@@ -445,6 +445,8 @@ export interface ChatPageMsg extends Base<'chat_page'> {
   chat: string;
   hidden: boolean;
   mode?: SiteMode;
+  /** The chosen model's name as the page shows it, when the site's adapter can read it. */
+  model?: string;
 }
 /** The most sites in one `sites` message, origins of one site, and characters of an origin or address. */
 export const SITES_MAX = 32;
@@ -473,6 +475,8 @@ export interface PageModeResultMsg extends Base<'page_mode_result'> {
 export const PROVIDER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
 export const PROVIDER_NAME_CHARS = 64;
 export const CHAT_TITLE_CHARS = 120;
+/** The most characters of a model's name (`chat_page.model`). */
+export const CHAT_MODEL_CHARS = 64;
 export interface ChatClosedMsg extends Base<'chat_closed'> {
   tab: number;
 }

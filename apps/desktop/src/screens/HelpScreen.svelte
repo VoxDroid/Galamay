@@ -180,6 +180,11 @@
       SearXNG instance instead. Either way the search words go to that service. One on this computer or your network needs local
       addresses allowed, and then each search asks.
     </p>
+    <p>
+      To show the AI a page you have open, press "Attach a page" in the extension's side panel. You choose the tabs, their text, as
+      far as Galamay can tell it is visible, goes into the message box as a file, and you send it. Only you can start this. The text
+      is not masked, so check what a page shows first.
+    </p>
   </section>
 
   <section aria-labelledby="help-history">
@@ -191,12 +196,23 @@
     </p>
   </section>
 
+  <section aria-labelledby="help-model">
+    <h2 id="help-model" class="display d1">The chosen model</h2>
+    <p>
+      Where the site shows it (not ChatGPT, DeepSeek, OpenRouter or Perplexity), Status, History and the extension show which model a chat uses,
+      and say when it changes while a task runs. Settings, Safety can pause the task then. Galamay never changes the model.
+    </p>
+  </section>
+
   <section aria-labelledby="help-sites">
     <h2 id="help-sites" class="display d1">When a chat site changed</h2>
     <p>
       Chat sites change their pages from time to time, and the extension may then stop seeing replies or sending results. Nothing is
       changed on your computer when that happens. Reload the chat page; if it keeps failing, update the extension, and say what you saw
       on the project's page (see About).
+    </p>
+    <p>
+      If the side panel says a code block could not be read whole, nothing in that reply was run: ask the AI to send it again.
     </p>
   </section>
 </section>

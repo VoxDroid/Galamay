@@ -66,6 +66,12 @@ export interface ProviderSpec {
    */
   noTitlePattern?: string;
   /**
+   * A regular expression (case does not matter) for what the site puts after
+   * a conversation's name in the page's title, where that is more than its
+   * name: cut off the end before the title is judged.
+   */
+  titleTail?: string;
+  /**
    * CSS pixels from the top of the window to the status chip, for a site whose
    * own header would sit under it. Absent: the usual place.
    */
@@ -264,6 +270,13 @@ export interface ProviderSpec {
    */
   states: {
     signedOut?: string;
+    /**
+     * Signed out, told by the words of a box that has no mark of its own: it
+     * holds when an element matching `selector` is visible and its text
+     * matches `pattern` (a regular expression, case does not matter). An
+     * element inside a message of the chat never counts.
+     */
+    signedOutText?: { selector: string; pattern: string };
     captcha?: string;
     messageCap?: string;
     /**
@@ -332,6 +345,15 @@ export interface ProviderSpec {
    * (`PageReading.mode`); it is never sent anywhere.
    */
   mode?: SiteMode;
+  /**
+   * Where the page shows the name of the chosen model: the element whose
+   * text is that name (the picker's label, not its menu). Read only, to show
+   * the name with the chat and to say when it changes; Galamay never changes
+   * the model. Absent where no saved page shows it.
+   */
+  model?: string;
+  /** The `model` element says more under the name (an effort, a price): the name is its first line of text. */
+  modelFirstLine?: boolean;
   /**
    * The site's own switch between its modes, on the start page of a new
    * chat: the buttons that choose each mode (`chat`, `task`), and the
@@ -505,6 +527,18 @@ export interface CodeBlockRule {
    * breaks; no-break spaces become spaces.
    */
   lines?: string;
+  /**
+   * The site draws a finished block again with a code editor, some time after
+   * the reply (Qwen). The editor draws only the lines in view and cuts very
+   * long ones, so its lines are never read. Instead the text of the `code`
+   * element is kept while the site still has it, and used once it is gone.
+   * `editor` matches the block or something in it once it has been drawn
+   * again; `writing` while its code is still written. A kept text is whole
+   * only when it was read with `writing` gone, or at the end of the reply.
+   * A reply with a block that has no whole text is not passed on; the side
+   * panel says so.
+   */
+  redrawn?: { editor: string; writing: string };
   /** Where the language tag is, tried in order. */
   language?: LanguageSource[];
   /** The site's code text always ends with one extra line break: remove it. */

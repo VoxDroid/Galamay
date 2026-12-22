@@ -12,6 +12,7 @@ import {
   ATTACHMENT_BYTES_MAX,
   ATTACHMENT_MIME_CHARS,
   ATTACHMENT_NAME_CHARS,
+  CHAT_MODEL_CHARS,
   PROBE_CHECK_NAMES,
   PROBE_COMPOSER_CHARS_MAX,
   PROBE_FOUND_MAX,
@@ -39,6 +40,7 @@ import {
   type SavedPrompt,
 } from './protocol.ts';
 import { isB64Value } from './auth.ts';
+import { PAGES_FILE_CHARS_MAX } from './attach-page.ts';
 import { readActivity, type Activity } from './activity.ts';
 import { cleanTrace } from './probe.ts';
 import { isAttachFailure } from '../background/attachments.ts';
@@ -65,9 +67,11 @@ export const RESULTS_END = '[/galamay results]';
  * message goes out without Galamay (it takes the place of idle only).
  * `needs you`: the site itself waits for the user (a bot check, a question,
  * a message limit, a sign-in); the page puts it up by itself from the
- * adapter's state, and the background never sends it.
+ * adapter's state, and the background never sends it. `file waiting`: a page
+ * file the user attached may be in the message box, so Galamay types nothing;
+ * the page puts it up by itself too.
  */
-export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you'] as const;
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
 /**
@@ -97,9 +101,17 @@ export function notTyped(error: string | undefined): boolean {
     error === 'not_inserted' ||
     // Not typed: the chat was busy; the app sends it again (protocol section 9, "Delivery").
     error === 'chat_busy' ||
+    error === PAGE_FILE_HELD ||
     isAttachFailure(error)
   );
 }
+
+/**
+ * The answer to a message from the app while a page file the user attached
+ * may be in the message box: nothing was typed. The app shows these words
+ * as they are, so they say what ends the wait.
+ */
+export const PAGE_FILE_HELD = 'a file you attached is still in the message box; send your message, or press The file is gone';
 
 /**
  * The `delivery` error for a text the app asked to type while Galamay is
@@ -202,6 +214,8 @@ export type ContentToBg =
   | ({ k: 'user_message'; text: string; turn: number } & Conv)
   | ({ k: 'expect'; turn: number } & Conv)
   | ({ k: 'assistant_done' } & ReplyReport & Conv)
+  /** The reply for `turn` finished with a code block that could not be read whole: it is not passed on, and the side panel says so. */
+  | ({ k: 'reply_unread'; turn: number } & Conv)
   | { k: 'delivery'; rid: string; key: string; ok: boolean; error?: string }
   | { k: 'instructions_delivered'; chatId: string; hash: string }
   /** The block will go in front of the next message in this chat again (the user asked in the side panel): forget that it went there. */
@@ -210,8 +224,12 @@ export type ContentToBg =
   | { k: 'insert_failed' }
   /** The conversation's title as the page shows it now (debounced); empty means none. */
   | { k: 'title'; title: string }
-  /** Whether the tab is in the background, and the site's mode (null: the site has none); sent when either changes. */
-  | { k: 'page'; hidden: boolean; mode: SiteMode | null }
+  /** What an `attach` came to: null when the file is in the message box, else why not. */
+  | { k: 'attach_result'; rid: string; error: string | null }
+  /** Whether a page file the user attached may still be in the message box of the chat shown: Galamay sends nothing of its own meanwhile. */
+  | { k: 'page_file'; waiting: boolean }
+  /** Whether the tab is in the background, the site's mode (null: the site has none) and the chosen model's name (null: none read); sent when one changes. */
+  | { k: 'page'; hidden: boolean; mode: SiteMode | null; model: string | null }
   /** The outcome of a `set_mode` (see `BgToContent`), with the mode the page shows after it. */
   | { k: 'mode_result'; rid: string; result: PageModeResult; mode: SiteMode | null }
   /** A send of Galamay's waits until the chat is free (the AI replying, or text in the message box): `on`, or typing it now. */
@@ -280,6 +298,10 @@ export type BgToContent =
   | { k: 'send_text'; rid: string; key: string; text: string; files?: number; task?: string }
   /** One checked file of the send `key` (`index` from 0), as standard base64; sent one by one to keep each message small. */
   | { k: 'file'; key: string; index: number; name: string; mime: string; b64: string }
+  /** The user's "Attach a page": put this text file into the message box. Nothing is typed or sent. */
+  | { k: 'attach'; rid: string; name: string; text: string }
+  /** The user says the attached page file is no longer in the message box. */
+  | { k: 'file_gone' }
   | { k: 'stop_reply' }
   | { k: 'chip'; word: ChipWord }
   /** The mode changed for this page (see `ContentInit.mode`). */
@@ -346,7 +368,13 @@ export type PanelToBg =
   /** "Stop" on a running call of a server the user connected. */
   | { k: 'stop_call'; task: string; callId: string }
   /** "Check again": probes the page of `tab` here, without asking the app. */
-  | { k: 'probe'; tab: number };
+  | { k: 'probe'; tab: number }
+  /** This panel has asked for permissions under the entry `id` (src/shared/page-access.ts), or has ended it. Posted before the question. */
+  | { k: 'page_access'; id: string; open: boolean }
+  /** "The file is gone", pressed by the user: Galamay may send into the chat of `tab` again. */
+  | { k: 'file_gone'; tab: number }
+  /** "Attach a page", from the user's click only: the pages read, as one text file for the chat of `tab`. */
+  | { k: 'attach_page'; req: number; tab: number; name: string; text: string };
 
 // ---- background -> side panel ------------------------------------------------
 
@@ -499,7 +527,7 @@ export function unconfirmed(t: TaskView, session: string | null): boolean {
  * was too large, a message that could not be passed on. Shown in the panel
  * of its tab (or every panel when `tab` is null) until dismissed.
  */
-export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced' | 'not_sent';
+export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced' | 'not_sent' | 'model';
 export interface Notice {
   id: number;
   at: number;
@@ -516,6 +544,10 @@ export interface TabView {
   providerName: string;
   state: AdapterState;
   live: boolean;
+  /** The chosen model's name as the page shows it, where the adapter reads one. */
+  model?: string;
+  /** A page file the user attached may still be in this chat's message box: Galamay sends nothing of its own. */
+  pageFile?: boolean;
   /** What keeps Galamay from working on the page, when anything does. */
   problems: PageProblem[];
   /** What the user should know about the page while Galamay works on it. */
@@ -591,7 +623,7 @@ export interface Snapshot {
   settings: Settings;
   build: 'production' | 'development';
   /** `attach`: whether attaching files on the site was confirmed on the live site, or only tried by a recorded or generic way. */
-  providers: Array<{ id: string; name: string; attach?: 'unconfirmed' | 'verified' }>;
+  providers: Array<{ id: string; name: string; attach?: 'unconfirmed' | 'verified' | 'none' }>;
   tabs: TabView[];
   tasks: TaskView[];
   /** The last error the app reported that was not tied to a task. */
@@ -624,6 +656,8 @@ export interface Snapshot {
 export type BgToPanel =
   | { k: 'snapshot'; snapshot: Snapshot }
   | { k: 'pair_result'; req: number; result: PairResult }
+  /** What an `attach_page` came to: null when the file is in the message box. */
+  | { k: 'attach_result'; req: number; error: string | null }
   /** Something asked of the background was not done; `note` when nothing went wrong (it was answered elsewhere already). */
   | { k: 'refused'; what: string; why: string; note?: boolean };
 
@@ -640,6 +674,9 @@ export function mayLowerMode(inForce: ApprovalMode | null, to: ApprovalMode): bo
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
+
+/** The name of a file "Attach a page" makes (src/shared/attach-page.ts): plain characters, a text file. */
+const isAttachName = (x: unknown): x is string => typeof x === 'string' && x.length <= 80 && /^[A-Za-z0-9.-]+\.txt$/.test(x);
 
 /** A `say` for one conversation; null when the conversation is not one. */
 const sayIn = (rid: string, text: string, c: Conv | null): BgToContent | null => (c ? { k: 'say', rid, text, conv: c } : null);
@@ -742,6 +779,10 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       if (text === null) return chars > REPLY_MAX_CHARS ? { k: 'assistant_done', ...c, turn: x['turn'], text: null, chars, complete: x['complete'], ...again } : null;
       return isStr(text) ? { k: 'assistant_done', ...c, turn: x['turn'], text, chars: text.length, complete: x['complete'], ...again } : null;
     }
+    case 'reply_unread': {
+      const c = conv(x);
+      return c && isTurn(x['turn']) ? { k: 'reply_unread', ...c, turn: x['turn'] } : null;
+    }
     case 'delivery': {
       if (!isStr(x['rid'], 128) || !isStr(x['key'], MAX_KEY) || typeof x['ok'] !== 'boolean') return null;
       const m: ContentToBg = { k: 'delivery', rid: x['rid'], key: x['key'], ok: x['ok'] };
@@ -779,6 +820,12 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       // The trace is checked again here, entry by entry: one that is not fixed words and numbers is dropped, never passed on.
       return { k: 'probe_result', rid, ok: x['ok'], checks, busy: x['busy'], composerChars: chars, ...(x['trace'] !== undefined ? { trace: cleanTrace(x['trace']) } : {}) };
     }
+    case 'page_file':
+      return typeof x['waiting'] === 'boolean' ? { k: 'page_file', waiting: x['waiting'] } : null;
+    case 'attach_result': {
+      const { rid, error } = x;
+      return isStr(rid, 128) && rid !== '' && (error === null || isStr(error, 1024)) ? { k: 'attach_result', rid, error } : null;
+    }
     case 'say_result': {
       if (!isStr(x['rid'], 128) || x['rid'] === '' || typeof x['ok'] !== 'boolean') return null;
       if (x['error'] === undefined) return { k: 'say_result', rid: x['rid'], ok: x['ok'] };
@@ -790,7 +837,9 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       const mode = x['mode'];
       if (typeof x['hidden'] !== 'boolean') return null;
       if (mode !== null && !(typeof mode === 'string' && (SITE_MODES as readonly string[]).includes(mode))) return null;
-      return { k: 'page', hidden: x['hidden'], mode: mode as SiteMode | null };
+      const model = x['model'];
+      if (model !== null && !isStr(model, 4 * CHAT_MODEL_CHARS)) return null;
+      return { k: 'page', hidden: x['hidden'], mode: mode as SiteMode | null, model };
     }
     case 'mode_result': {
       const { result, mode } = x;
@@ -866,6 +915,18 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 && isStr(x['name'], PROMPT_NAME_CHARS) ? { k: 'insert', tab: x['tab'], name: x['name'] } : null;
     case 'probe':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'probe', tab: x['tab'] } : null;
+    case 'page_access': {
+      const { id, open } = x;
+      return isStr(id, 64) && /^[A-Za-z0-9-]+$/.test(id) && typeof open === 'boolean' ? { k: 'page_access', id, open } : null;
+    }
+    case 'file_gone':
+      return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'file_gone', tab: x['tab'] } : null;
+    case 'attach_page': {
+      const { req, tab, name, text } = x;
+      return Number.isSafeInteger(req) && typeof tab === 'number' && Number.isSafeInteger(tab) && tab >= 0 && isAttachName(name) && isStr(text, PAGES_FILE_CHARS_MAX)
+        ? { k: 'attach_page', req: req as number, tab, name, text }
+        : null;
+    }
     case 'send_now':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'send_now', tab: x['tab'] } : null;
     case 'continue':
@@ -949,6 +1010,12 @@ export function parseBgToContent(x: unknown): BgToContent | null {
         isStr(b64, Math.ceil(ATTACHMENT_BYTES_MAX / 3) * 4)
         ? { k: 'file', key, index, name, mime, b64 }
         : null;
+    }
+    case 'file_gone':
+      return { k: 'file_gone' };
+    case 'attach': {
+      const { rid, name, text } = x;
+      return isStr(rid, 128) && rid !== '' && isAttachName(name) && isStr(text, PAGES_FILE_CHARS_MAX) ? { k: 'attach', rid, name, text } : null;
     }
     case 'stop_reply':
       return { k: 'stop_reply' };

@@ -59,6 +59,17 @@ export interface TitleRules {
   noTitle?: readonly string[] | undefined;
   /** A regular expression (case does not matter) for page names that change in their tail, matched from the start of the title. */
   noTitlePattern?: string | undefined;
+  /** A regular expression (case does not matter) for what the site puts after a conversation's name: cut off the end. */
+  titleTail?: string | undefined;
+}
+
+function withoutTail(t: string, tail: string | undefined): string {
+  if (tail === undefined || tail === '') return t;
+  try {
+    return t.replace(new RegExp(`(?:${tail})$`, 'i'), '').trim();
+  } catch {
+    return t;
+  }
 }
 
 function ownPageName(t: string, rules: TitleRules | undefined): boolean {
@@ -89,6 +100,7 @@ export function titleFrom(docTitle: string, siteNames: readonly string[], rules?
   // A page may take the start of the first message as its title: when that message is Galamay's own text, it is no title.
   if (t.toLowerCase().startsWith('[galamay ')) return '';
   if (ownPageName(t, rules)) return '';
+  t = withoutTail(t, rules?.titleTail);
   const names = siteNames.map((n) => n.toLowerCase());
   const m = /^(.*?)\s+[-|–—]\s+([^-|–—]{1,40})$/.exec(t);
   if (m && names.includes((m[2] ?? '').trim().toLowerCase())) t = (m[1] ?? '').trim();

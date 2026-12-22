@@ -7,6 +7,8 @@
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
+  import PageFileNotice from '../components/PageFileNotice.svelte';
+  import { claimsAgain } from '../lib/attach-page.ts';
   import ApprovalModeRow from '../components/ApprovalModeRow.svelte';
   import ChatLimitsLine from '../components/ChatLimitsLine.svelte';
   import EarlierTasks from '../components/EarlierTasks.svelte';
@@ -18,6 +20,9 @@
   import TaskPanel from '../components/TaskPanel.svelte';
   import ActivityLine from '../components/ActivityLine.svelte';
   import PromptList from '../components/PromptList.svelte';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+  import AttachPage from '../components/AttachPage.svelte';
+  import { ATTACH_LOST } from '../lib/attach-page.ts';
   import SiteAccess from '../components/SiteAccess.svelte';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
@@ -72,6 +77,7 @@
       snapshot = keepUnchanged(snapshot, m.snapshot);
       if (notice && notice.at !== standing()) notice = null;
     } else if (m.k === 'refused') notice = { text: m.why, note: m.note === true, at: standing() };
+    else if (m.k === 'attach_result') attachAnswered(m.req, m.error);
   }
 
   async function followActiveTab(): Promise<void> {
@@ -81,7 +87,7 @@
   }
 
   onMount(() => {
-    bg = connectBackground(onMessage);
+    bg = connectBackground(onMessage, attachLost, () => claimsAgain(claimed));
     void followActiveTab();
     const onActivated = (): void => void followActiveTab();
     const onUpdated = (): void => void followActiveTab();
@@ -127,6 +133,38 @@
 
   function again(): void {
     if (activeTab !== null) bg?.post({ k: 'again', tab: activeTab });
+  }
+
+  /** "Attach a page" requests waiting for the background, by number. */
+  const attaching = new SvelteMap<number, (error: string | null) => void>();
+  let attachReq = 0;
+
+  function sendPages(tab: number, name: string, text: string): Promise<string | null> {
+    return new Promise((resolve) => {
+      const req = ++attachReq;
+      attaching.set(req, resolve);
+      if (bg === null) attachAnswered(req, ATTACH_LOST);
+      else bg.post({ k: 'attach_page', req, tab, name, text });
+    });
+  }
+
+  function attachAnswered(req: number, error: string | null): void {
+    attaching.get(req)?.(error);
+    attaching.delete(req);
+  }
+
+  /** The background restarted: it no longer knows what was asked. */
+  function attachLost(): void {
+    for (const req of [...attaching.keys()]) attachAnswered(req, ATTACH_LOST);
+  }
+
+  /** The permission entries "Attach a page" has open in this panel (src/shared/page-access.ts). */
+  const claimed = new SvelteSet<string>();
+
+  function claimAccess(id: string, open: boolean): void {
+    if (open) claimed.add(id);
+    else claimed.delete(id);
+    bg?.post({ k: 'page_access', id, open });
   }
 
   function insertPrompt(name: string): void {
@@ -184,6 +222,7 @@
       <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
         <span class="strong">{tabInfo.providerName}</span>
         <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
+        {#if tabInfo.model !== undefined}<span class="muted" data-testid="chat-model">Model: {tabInfo.model}</span>{/if}
       </p>
       {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
         <p class="sm" data-testid="page-problem">{pageProblemText(tabInfo.problems)}</p>
@@ -193,6 +232,10 @@
           {PROBE_PROBLEM_TEXT}
           <button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>Check again</button>
         </p>
+      {/if}
+      {#if tabInfo.pageFile === true}
+        {@const tab = tabInfo.tab}
+        <PageFileNotice gone={() => bg?.post({ k: 'file_gone', tab })} />
       {/if}
       {#if tabInfo.live}
         {#each tabInfo.notes as note (note)}
@@ -228,6 +271,18 @@
       onlower={lowerMode}
     />
     {#if chatPage !== null && snapshot.prompts.length > 0}<PromptList prompts={snapshot.prompts} oninsert={insertPrompt} />{/if}
+    {#if chatPage !== null && tabInfo}
+      {@const tab = tabInfo.tab}
+      {@const provider = snapshot.providers.find((p) => p.id === tabInfo.provider)}
+      {#key tab}
+        <AttachPage
+          site={tabInfo.providerName}
+          noWay={provider?.attach === 'none'}
+          send={(name: string, text: string) => sendPages(tab, name, text)}
+          claim={claimAccess}
+        />
+      {/key}
+    {/if}
 
     <hr class="hair" />
 

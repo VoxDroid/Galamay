@@ -11,8 +11,10 @@ import { PROVIDERS } from '#providers';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { ChatAdapter } from './adapter.ts';
 import { Engagement } from './engage.ts';
-import { CONTENT_PORT, NOT_IN_USE, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
+import { CONTENT_PORT, NOT_IN_USE, PAGE_FILE_HELD, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
 import { StatusChip } from './chip.ts';
+import { greet } from './greet.ts';
+import { ModelWatch } from './model.ts';
 import { TITLE_LOOK_MS, TitleWatch } from './title.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS, type AdapterState, type SiteMode } from '../shared/protocol.ts';
@@ -21,7 +23,7 @@ import { REPLY_MAX_CHARS, type AdapterState, type SiteMode } from '../shared/pro
 const PAGE_LOOK_MS = 2000;
 import { ATTACH_WORDS } from '../background/attachments.ts';
 import { pageTitle } from '../shared/client.ts';
-import { Holds } from './hold.ts';
+import { Holds, attachRefusal } from './hold.ts';
 import { CapRetry } from './cap-retry.ts';
 import { PROBE_SELF_DELAY_MS, answerFrom } from '../shared/probe.ts';
 
@@ -62,8 +64,9 @@ function run(spec: ProviderSpec): void {
   const holds = new Holds();
   const markUrls = { x1: chrome.runtime.getURL(CHIP_MARK_PATHS.x1), x2: chrome.runtime.getURL(CHIP_MARK_PATHS.x2) };
   const titleNames = [spec.name, ...(spec.titleNames ?? [])];
-  const titleRules = { noTitle: spec.noTitle, noTitlePattern: spec.noTitlePattern };
+  const titleRules = { noTitle: spec.noTitle, noTitlePattern: spec.noTitlePattern, titleTail: spec.titleTail };
   const titles = new TitleWatch();
+  const models = new ModelWatch(Date.now());
   const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls, top: spec.chipTop });
   /**
    * What the page reported before the background said whether Galamay is
@@ -135,6 +138,8 @@ function run(spec: ProviderSpec): void {
       routeChecked();
       // The title on the page is the new chat's: told again once it holds.
       titles.reset();
+      // A new chat that only got its id keeps its model.
+      if (!carried) models.reset(Date.now());
       engage.chatChanged(previous, next, carried);
     },
     onUserMessage: (text, turn) => {
@@ -156,6 +161,14 @@ function run(spec: ProviderSpec): void {
         complete: reply.complete,
         ...(reply.again === true ? { again: true } : {}),
       });
+    },
+    onPageFile: (waiting) => {
+      chip.fileWaiting(waiting);
+      post({ k: 'page_file', waiting });
+    },
+    onUnreadCode: (turn) => {
+      cap.replyCame();
+      report({ k: 'reply_unread', ...adapter.conv(), turn });
     },
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.
@@ -206,13 +219,13 @@ function run(spec: ProviderSpec): void {
     if (title !== null) post({ k: 'title', title });
   }, TITLE_LOOK_MS);
 
-  // Whether the tab is in the background, and the site's mode, told to the background when either changes.
-  let pageSent: { hidden: boolean; mode: SiteMode | null } | null = null;
+  // Whether the tab is in the background, the site's mode and the model's name (src/content/model.ts), told to the background when one changes.
+  let pageSent: { hidden: boolean; mode: SiteMode | null; model: string | null } | null = null;
   function lookPage(): void {
-    const now = { hidden: adapter.isHidden(), mode: adapter.pageMode() };
-    if (pageSent !== null && pageSent.hidden === now.hidden && pageSent.mode === now.mode) return;
+    const now = { hidden: adapter.isHidden(), mode: adapter.pageMode(), model: models.look(adapter.modelName(), Date.now()) };
+    if (pageSent !== null && pageSent.hidden === now.hidden && pageSent.mode === now.mode && pageSent.model === now.model) return;
     pageSent = now;
-    post({ k: 'page', hidden: now.hidden, mode: now.mode });
+    post({ k: 'page', ...now });
   }
   setInterval(lookPage, PAGE_LOOK_MS);
   document.addEventListener('visibilitychange', lookPage);
@@ -290,6 +303,23 @@ function run(spec: ProviderSpec): void {
         }
         break;
       }
+      case 'file_gone':
+        adapter.pageFileGone();
+        break;
+      case 'attach': {
+        const { rid } = m;
+        const refusal = attachRefusal(typing.size, cap.holding());
+        if (refusal !== null) {
+          post({ k: 'attach_result', rid, error: refusal });
+          break;
+        }
+        const file = new File([m.text], m.name, { type: 'text/plain' });
+        void adapter.attachForUser([file]).then(
+          (error) => post({ k: 'attach_result', rid, error }),
+          () => post({ k: 'attach_result', rid, error: ATTACH_WORDS.page }),
+        );
+        break;
+      }
       case 'send_text': {
         const { rid, key } = m;
         // The background never sends a key twice; this page refuses to type one twice anyway.
@@ -365,7 +395,7 @@ function run(spec: ProviderSpec): void {
         void adapter.say(m.text, m.conv).then((r) => {
           post(r.ok ? { k: 'say_result', rid, ok: true } : { k: 'say_result', rid, ok: false, error: r.error.slice(0, 500) });
           // A message that failed for a reason on the page, not because Galamay is off or the chat is busy.
-          if (!r.ok && r.error !== 'chat_changed' && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy') probeSelf();
+          if (!r.ok && r.error !== 'chat_changed' && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy' && r.error !== PAGE_FILE_HELD) probeSelf();
         });
         break;
       }
@@ -415,7 +445,7 @@ function run(spec: ProviderSpec): void {
       scheduleConnect();
     });
     try {
-      p.postMessage({
+      const hello: ContentToBg = {
         k: 'hello',
         ...adapter.conv(),
         state: shownState(adapter.state()),
@@ -423,7 +453,8 @@ function run(spec: ProviderSpec): void {
         notes: adapter.notes(),
         inflight: inflight(),
         lost,
-      } satisfies ContentToBg);
+      };
+      greet(p, hello, adapter.pageFileWaiting());
       lost = 0;
       while (outbox.length > 0 && port === p) {
         const m = outbox.shift();

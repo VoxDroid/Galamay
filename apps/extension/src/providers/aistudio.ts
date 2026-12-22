@@ -67,6 +67,8 @@ export const aiStudioProvider: ProviderSpec = {
   },
   // Generic: the recording shows the attach button ('Insert images, videos, audio, or files') but no file input and no taken file.
   attach: 'generic',
+  // 2026-12-22, read live on the start page: the picker's label.
+  model: 'ms-model-selector .model-selector-card .title',
   sendButton: 'ms-run-button button',
   stopButton: 'ms-run-button button',
   stopText: '\\bprogress_activity\\b|\\bStop\\b',

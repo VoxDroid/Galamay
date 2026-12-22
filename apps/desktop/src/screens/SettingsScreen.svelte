@@ -588,6 +588,19 @@
         <span class="muted" data-testid="mask-secrets-help">{SAFETY_WORDS.help}</span>
       </span>
     </label>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="pause-on-model-change"
+        checked={app.safetySettings?.pause_on_model_change ?? false}
+        onchange={(e) =>
+          void toggle(e, (on) => app.setSafetySettings({ pause_on_model_change: on }), () => app.safetySettings?.pause_on_model_change ?? false, (m) => (safetyError = m))}
+      />
+      <span>
+        <span class="strong">{SAFETY_WORDS.modelLabel}</span>
+        <span class="muted" data-testid="pause-on-model-change-help">{SAFETY_WORDS.modelHelp}</span>
+      </span>
+    </label>
   </fieldset>
   {#if maskAsk}
     <Confirm

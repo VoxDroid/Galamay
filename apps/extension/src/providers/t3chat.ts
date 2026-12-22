@@ -62,6 +62,8 @@ export const t3ChatProvider: ProviderSpec = {
   },
   // Generic: the site's own page says attaching files is for subscribers; the chain tries and reports the site's refusal.
   attach: 'generic',
+  // 2026-12-22, read live on the start page: the picker's label, without the price signs beside it.
+  model: 'button[aria-label^="Select model"] div > div',
   sendButton: `${FORM} [aria-label="Message actions"] button[type="submit"][aria-label="Send message"]`,
   stopButton: `${FORM} button[aria-label="Cancel message"]`,
   messageList: '#chat-scroll-container div[role="log"]',

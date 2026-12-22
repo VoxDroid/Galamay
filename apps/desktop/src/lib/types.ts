@@ -36,6 +36,8 @@ export interface ChatLabel {
   site_name?: string | null;
   /** The chat's title when this was recorded. */
   title?: string | null;
+  /** The chosen model's name as the page showed it, where Galamay can read it. */
+  model?: string | null;
 }
 
 /** The browser the paired extension runs in, as the extension says. */
@@ -371,6 +373,8 @@ export interface SafetySettings {
   mask_secrets: boolean;
   /** Whether the notes of the granted folders go to the AI once, at the start of a new chat. */
   notes_in_new_chats: boolean;
+  /** Whether a task that runs is paused when the chosen model changes. */
+  pause_on_model_change: boolean;
 }
 
 /** Where the control server is and the token a program needs for it. The token is a secret. */
