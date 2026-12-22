@@ -24,6 +24,7 @@ known not to work, and how to check a site by hand.
 | OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Recorded (paste; not yet confirmed live), then generic |
 | T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; the long live test passed on 2026-12-15 | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
 | Z.ai | `https://chat.z.ai` | `/`, `/c/<id>` | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
+| Perplexity | `https://www.perplexity.ai` | `/`, `/session/<id>` (`/search/new/<id>` between them) | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
 
 **New-chat addresses.** Each site's spec names one address that starts a new
 chat, `newChatUrl`, taken only from the paths in the table above. The
@@ -46,13 +47,13 @@ address that is not `https` on one of the site's own origins.
 | OpenRouter | `https://openrouter.ai/chat` |
 | T3 Chat | `https://t3.chat/` |
 | Z.ai | `https://chat.z.ai/` |
+| Perplexity | `https://www.perplexity.ai/` |
 
 Opening the address signs nothing in and chooses no model: the site does
 what it does for a visitor, and the user signs in and picks a model there.
 
 Attaching files (files a connected server returns, an image or file the AI asks for, and long results when the user turns that on; protocol section 3, "Attachments" and section 6, "Files in the chat"): a **recorded** way is one a recording shows, tried first; **generic** is the chain in `src/content/attach.ts` (the site's file input, then a paste, then a drop, each once; a file counts only when the page shows it next to the composer and no error turns it down). The chain is tried on every site, after a recorded way that did not work. When nothing takes every file, nothing is sent and the app is told what was tried. No site's attaching has been confirmed live yet. A provider's spec may say `attach: 'none'` when a site has no way to take a file at all: nothing is tried, a send with files fails at once with the words that name the site, and the app is told with `chat_ready.can_attach: false`, so the AI hears that attaching is not possible there before it asks. No site is marked that way today.
 
-Recorded, not yet in the build: Perplexity.
 Recorded and left out: Qwen (its code blocks cannot be read reliably, see
 "Qwen: left out" below). Not recorded: Microsoft Copilot.
 
@@ -577,6 +578,37 @@ document.
 | Attaching | A file input and an upload button are there | Recorded; attaching **unconfirmed**: not tried |
 | Bot check, quota, questions | Not seen | **Unconfirmed** |
 
+## Perplexity
+
+Recorded on 2026-12-22 at `www.perplexity.ai`, signed in on a free account,
+in one new chat. Galamay has not been run on the site itself: the spec
+(`apps/extension/src/providers/perplexity.ts`) is tested against fixtures
+rebuilt from that recording. A recording of 2026-12-15 showed an older design
+of the page; only the newer one is read.
+
+**Terms and data.** Read Perplexity's terms of use and privacy policy before
+using Galamay there. Everything Galamay types into the chat (the
+instructions, and results with the file names and file content the AI asked
+for) goes to Perplexity, and from there to the provider of the model that
+answers, like any question you write. The site searches the web by default.
+Where it stores and processes what you send, and whether it is used to train
+models, was not checked for this document.
+
+| Point | Value | Backed by |
+| --- | --- | --- |
+| Pages | `/` (a new chat) and `/session/<uuid>`, the chat's id. In between, `/search/new/<uuid>` for some seconds, with another uuid that is no id. Elsewhere Galamay reads nothing | Recorded; other pages **unconfirmed**: not visited |
+| Signed out | The site needs an account: the question is taken, then the dialog "Sign in to continue using Perplexity" covers the page. Galamay tells it by that line (`states.signedOutText`) and reports you as signed out; it presses nothing | Recorded; the dialog's structure and `role="dialog"` **unconfirmed**; English only |
+| Composer | A Lexical editor. Galamay writes with an `insertText` input event, then a paste of at most 4,000 bytes, as on Kimi | Typed text recorded; how it takes line breaks, and both ways, **unconfirmed** |
+| Send and stop | `button[aria-label="Submit"]`, disabled while empty; while a reply is written "Stop response (Esc)". The labels follow the page's language and no other mark was seen, so in another language neither is found and nothing is sent | Recorded in English; other languages **unconfirmed** |
+| Message ids | None seen; messages are told apart by their place and text | Recorded |
+| User text | Drawn as markdown (ticks as `code`), whole in the page behind "Show more". Read as a reply is read and compared by its letters | Recorded |
+| Reply | `.prose` inside `div[data-workflow-final-text]`; paragraphs, lists and code boxes | Recorded |
+| End of a reply | Submit is back and the buttons Copy, Share, Helpful, Not helpful, Fork and More actions come after the reply. Where they sit in the page was not recorded, so Galamay takes a reply as finished when the stop button is gone and the text stayed the same for 2 s. The suggestions added a second later are not part of the reply | Recorded end; the rule **unconfirmed live** |
+| Code blocks | `pre > figure`: the tag in the caption ("text" for none), the whole text in `code`, a line of 1,638 characters included | Recorded; checked byte for byte in the fixtures |
+| Web search | "Search" is pressed by default; the side panel says while it is. Galamay never presses it, nor "Computer" | Recorded; the marks of sources in a reply **unconfirmed** |
+| Model | Not shown: the button reads "Model" when the site chooses | Recorded |
+| Attaching, limits, bot check, questions | Not seen | **Unconfirmed** |
+
 ## Qwen: left out
 
 Qwen (`chat.qwen.ai`) was recorded on 2026-12-09 with four messages, and is
@@ -777,6 +809,7 @@ several lines, inside a copy of a recorded user message.
 | OpenRouter | The bubble's collapse region, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | T3 Chat | The message's `.prose`, drawn as markdown (2026-12-15; before, one paragraph with `<br>`) | The block's lines (the children of `.prose`) are collapsed; the user's paragraph stays. A results message is collapsed whole | Seen in a saved page; the chip itself **unconfirmed live** |
 | Z.ai | `[data-user-bubble="true"]`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
+| Perplexity | `div.whitespace-pre-wrap`, drawn as markdown | The whole message is hidden behind the chip; the user's words are shown after it | Recorded; **unconfirmed live** |
 
 A results message is collapsed whole on every site.
 
@@ -799,6 +832,7 @@ a live page.
 | OpenRouter | `[class~="group/codeblock"]`, with its header | Recorded (finished-galamay); **unconfirmed live** |
 | T3 Chat | The block around the label and `div.shiki`, with Download, wrap and Copy | Recorded (finished-galamay); **unconfirmed live** |
 | Z.ai | The box with its label and Copy button | Recorded; **unconfirmed live** |
+| Perplexity | `pre.not-prose`, with its caption and buttons | Recorded; **unconfirmed live** |
 
 ## Pacing
 

@@ -270,6 +270,13 @@ export interface ProviderSpec {
    */
   states: {
     signedOut?: string;
+    /**
+     * Signed out, told by the words of a box that has no mark of its own: it
+     * holds when an element matching `selector` is visible and its text
+     * matches `pattern` (a regular expression, case does not matter). An
+     * element inside a message of the chat never counts.
+     */
+    signedOutText?: { selector: string; pattern: string };
     captcha?: string;
     messageCap?: string;
     /**

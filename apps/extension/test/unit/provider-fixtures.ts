@@ -110,3 +110,49 @@ export function proseMirror(editor: HTMLElement, onChange: (text: string) => voi
   editor.addEventListener('paste', () => seen.push('paste'));
   return { lines, seen };
 }
+
+/**
+ * A Lexical stand-in, as recorded: an `insertText` input event is taken
+ * with its line breaks (one paragraph, `<br>` between lines); the browser's
+ * own insertion loses the line breaks; a paste over 4,000 bytes becomes a
+ * file card and leaves the editor empty.
+ */
+export function lexical(editor: HTMLElement, onChange: (text: string) => void): { text: () => string; seen: string[] } {
+  let text = '';
+  const seen: string[] = [];
+  const render = (): void => {
+    const p = document.createElement('p');
+    if (text === '') p.append(document.createElement('br'));
+    text.split('\n').forEach((line, i) => {
+      if (i > 0) p.append(document.createElement('br'));
+      if (line !== '') p.append(Object.assign(document.createElement('span'), { textContent: line }));
+    });
+    editor.replaceChildren(p);
+    onChange(text);
+  };
+  editor.addEventListener('beforeinput', (e) => {
+    seen.push(`beforeinput:${e.inputType}`);
+    e.preventDefault();
+    if (e.inputType === 'insertText') text = e.data ?? '';
+    else if (e.inputType === 'deleteContentBackward') text = '';
+    render();
+  });
+  editor.addEventListener('paste', (e) => {
+    seen.push('paste');
+    e.preventDefault();
+    const pasted = e.clipboardData?.getData('text/plain') ?? '';
+    if (new TextEncoder().encode(pasted).length > 4000) return;
+    text = pasted;
+    render();
+  });
+  const exec = (cmd: string, _ui?: boolean, value?: string): boolean => {
+    seen.push(cmd);
+    if (cmd === 'insertText') text = (value ?? '').replace(/\n/g, '');
+    else if (cmd === 'delete') text = '';
+    else return false;
+    render();
+    return true;
+  };
+  Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
+  return { text: () => text, seen };
+}

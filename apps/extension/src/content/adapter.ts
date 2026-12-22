@@ -1152,7 +1152,7 @@ export class ChatAdapter {
     const s = this.spec.states;
     const loc = `${this.win.location.pathname}${this.win.location.search}`;
     if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'captcha';
-    if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut)))) return 'signed_out';
+    if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut))) || this.signedOutNotice()) return 'signed_out';
     if ((s.messageCap && this.visible(this.one(s.messageCap))) || this.capNotice()) return 'message_cap';
     if (this.stalled || (s.needsUser && this.visible(this.one(s.needsUser)))) return 'needs_user';
     if (s.error && this.visible(this.one(s.error))) return 'error';
@@ -1184,7 +1184,7 @@ export class ChatAdapter {
     const s = this.spec.states;
     const loc = `${this.win.location.pathname}${this.win.location.search}`;
     if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'other';
-    if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut)))) return 'other';
+    if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut))) || this.signedOutNotice()) return 'other';
     if ((s.messageCap && this.visible(this.one(s.messageCap))) || this.capNotice()) return 'cap';
     if ((s.needsUser && this.visible(this.one(s.needsUser))) || (s.error && this.visible(this.one(s.error)))) return 'other';
     if (this.stopEl() !== null) return 'other';
@@ -1195,6 +1195,14 @@ export class ChatAdapter {
   capRetryOffered(): boolean {
     const sel = this.spec.states.messageCapText?.retry?.control;
     return sel !== undefined && this.enabled(this.one(sel));
+  }
+
+  /** A sign-in box told by its words (`states.signedOutText`). */
+  private signedOutNotice(): boolean {
+    const rule = this.spec.states.signedOutText;
+    if (rule === undefined || !this.onRoute()) return false;
+    const re = specRegExp(rule.pattern, 'i');
+    return re !== null && this.all(rule.selector).some((el) => re.test(el.textContent) && !this.inMessage(el) && this.visible(el));
   }
 
   /** The message limit notice, told by its words (`states.messageCapText`); never one inside a message of the chat. */

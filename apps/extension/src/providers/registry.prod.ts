@@ -12,6 +12,7 @@ import { grokProvider } from './grok.ts';
 import { kimiProvider } from './kimi.ts';
 import { mistralProvider } from './mistral.ts';
 import { openRouterProvider } from './openrouter.ts';
+import { perplexityProvider } from './perplexity.ts';
 import { t3ChatProvider } from './t3chat.ts';
 import { zaiProvider } from './zai.ts';
 import type { ProviderSpec } from './spec.ts';
@@ -28,5 +29,6 @@ export const PROVIDERS: readonly ProviderSpec[] = Object.freeze([
   openRouterProvider,
   t3ChatProvider,
   zaiProvider,
+  perplexityProvider,
 ]);
 export const BUILD_KIND: 'production' | 'development' = 'production';
