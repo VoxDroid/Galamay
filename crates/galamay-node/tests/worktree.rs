@@ -518,8 +518,16 @@ fn links_in_and_around_a_worktree_are_refused() {
     // Removing must not reach through a link to what it points to, even an
     // empty folder that git status does not show.
     let link = wt(&e, "a").join("shared");
+    // Outside Windows a link is a file to git, which is refused as one that is
+    // not committed.
     dir_link(&link, &away);
-    refused(&e, "git.worktree_remove", args(&e, "a"), "link");
+    let words = if cfg!(windows) {
+        "link"
+    } else {
+        "not committed: ?? shared"
+    };
+    refused(&e, "git.worktree_remove", args(&e, "a"), words);
+    assert!(away.exists());
     remove_dir_link(&link);
     // Changed after the approval was shown: refused when it runs.
     let r = req("d", "git.worktree_remove", args(&e, "a"));

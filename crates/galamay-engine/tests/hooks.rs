@@ -878,11 +878,10 @@ async fn a_hook_for_proc_run_sees_terminals_restarts_and_typed_text() {
             "proc.shell" => assert!(line.contains("echo hi"), "{doc}"),
             _ => assert!(line.contains("ready"), "{doc}"),
         }
-        assert!(
-            run["cwd"]
-                .as_str()
-                .unwrap()
-                .eq_ignore_ascii_case(&env.dir()),
+        // The real folder: on macOS the one for temporary files lies behind a link.
+        assert_eq!(
+            std::fs::canonicalize(run["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(env.dir()).unwrap(),
             "{tool}: {doc}"
         );
     }
