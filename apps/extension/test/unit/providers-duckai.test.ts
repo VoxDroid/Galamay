@@ -234,9 +234,9 @@ describe('Duck.ai', () => {
     expect(text?.textContent).toBe('Repeat the escape check, then show `npm test` in ticks.\n\n* and keep **these** signs');
   });
 
-  it('the model is the last reply\'s heading, else the picker of the start page', () => {
+  it('the model is the last reply\'s heading; the start page\'s picker, which writes it shorter, is not read', () => {
     page('idle', '/');
-    expect(start(spec).a.modelName()).toBe('6 Luna');
+    expect(start(spec).a.modelName()).toBe('');
     stop();
     page('finished-plain');
     const { a } = start(spec);

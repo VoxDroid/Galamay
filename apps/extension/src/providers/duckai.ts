@@ -24,8 +24,9 @@
  * - A code box holds one element per line in `code`, with no line break
  *   between them (`codeBlock.linePerElement`). Whether an empty line is an
  *   empty element or one with a line break is unconfirmed; both are read.
- * - The model is named by the heading of the last reply, and on the start
- *   page by the picker, which writes it shorter ("6 Luna").
+ * - The model is named by the heading of the last reply. The start page's
+ *   picker writes it shorter ("6 Luna") and is not read: a chat's first
+ *   reply would look like a change of the model.
  * - The site's class names are random and are not used.
  * - Attaching files, the daily limit, bot checks, questions of the site and
  *   a stopped reply were not seen (unconfirmed).
@@ -40,8 +41,8 @@ const ACTIVE = 'div[data-activeresponse="true"]';
 /** The text of a user message: the one paragraph in its row. */
 const USER_TEXT = 'div > div > p';
 const BOX = 'div[data-streamdown="code-block"]';
-/** The model's name over the last reply; on a page with no reply, the picker. */
-const MODEL = `${ACTIVE}:not(:has(~ ${ACTIVE})) div[id^="heading-"], body:not(:has(${ACTIVE})) button[data-testid="model-picker-button"]`;
+/** The model's name over the last reply. */
+const MODEL = `${ACTIVE}:not(:has(~ ${ACTIVE})) div[id^="heading-"]`;
 
 export const duckAiProvider: ProviderSpec = {
   id: 'duckai',

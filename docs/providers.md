@@ -686,7 +686,7 @@ whether it is used to train models, was not checked for this document.
 | End of a reply | The Stop button disabled again and the text unchanged for 1.2 s. The row of actions under a reply is there while it is still written, so it is no sign | Recorded with one model, whose text came all at once; a model that streams **unconfirmed** |
 | Code blocks | `[data-streamdown="code-block"]` with the tag in `data-language`. `code` holds one element per line with no line break between them; Galamay joins them (`codeBlock.linePerElement`) | Recorded; checked byte for byte in the fixtures. Whether an empty line is an empty element or one with a line break **unconfirmed**: both are read |
 | Page title | A long name on the start page, which is no title; later the chat's title alone | Recorded |
-| Model | The heading over the last reply ("GPT-6 Luna"), else the picker of the start page. The picker writes the name shorter ("6 Luna"), so the first reply of a chat may be told as another model, and with the setting on, pause a task that already runs | Recorded |
+| Model | The heading over the last reply ("GPT-6 Luna"). None before the first reply: the picker of the start page writes the name shorter ("6 Luna"), so the first reply would look like a change of the model | Recorded |
 | Never pressed | Only Send and Stop. "2nd Opinion", "Switch model", the model picker, the reasoning button and the attach button are never pressed | Recorded; not pressed |
 | Status chip | The usual place | **Not checked on the real site** |
 | Attaching | A file input and an attach button are there | Recorded; attaching **unconfirmed**: not tried |
@@ -709,7 +709,7 @@ task runs. It only reads it. It is the label of the model picker:
 | T3 Chat | `button[aria-label^="Select model"]` | Live start page, 2026-12-22 (English page) |
 | Qwen | `[aria-label="Select Model"]` | Recorded chat, 2026-12-22 |
 | Z.ai | The first line of `button.modelSelectorButton`, without the effort under it | Recorded chat, 2026-12-22 |
-| Duck.ai | The heading over the last reply (`div[id^="heading-"]`), else `button[data-testid="model-picker-button"]` on the start page | Recorded chat, 2026-12-22 |
+| Duck.ai | The heading over the last reply (`div[id^="heading-"]`) | Recorded chat, 2026-12-22 |
 
 ChatGPT (a free account), DeepSeek and OpenRouter showed no name of a chosen
 model on their start pages that day, and Perplexity's button reads "Model" when
