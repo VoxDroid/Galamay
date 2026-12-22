@@ -577,11 +577,12 @@ document.
 | Reply | Every `.chat-markdown` right under `.markdown-prose`: when the AI runs a tool of the site's in the middle ("Ran 1 command"), the reply goes on in a second one after it, seen live. The thinking before it (seen to take 3 to 60 s) is behind a "Thought Process" button and its text is not in the page. Inline code is `code` | Recorded |
 | End of a reply | The row gets the actions "Copy" and "Regenerate" at the moment the send button is back | Recorded; the labels in other languages **unconfirmed** |
 | Code blocks | `pre.app-code-pre > code` with whole lines; the tag from `data-lang` or the `language-` class, none for a plain box (its label reads "text") | Recorded; checked byte for byte in the fixtures |
-| No capacity | The reply row holds a red box ("Model is currently at capacity...") in the place of a reply, has Copy and Regenerate all the same, and a dialog "Currently in peak hours" comes. Galamay never takes such a row for a reply and presses nothing (`neverPress: '[role="dialog"]'`). The box in the last row is told as the site's message limit, by its colour class, so that it does not depend on the language; any other error written in such a box would be told the same way. Choose another model or wait, then send again yourself. Sending again in that chat after a change of model went to `/` with the text still in the box and nothing sent | Recorded, seen twice; the dialog's structure and `role="dialog"` **unconfirmed** |
+| No capacity | The reply row holds a red box ("Model is currently at capacity...") in the place of a reply, has Copy and Regenerate all the same, and a dialog "Currently in peak hours" comes. Galamay never takes such a row for a reply and presses nothing (`neverPress: '[role="dialog"]'`). The box in the last row is told as the site's message limit, by its colour class, so that it does not depend on the language; any other error written in such a box would be told the same way. Choose another model or wait, then send again yourself. Sending again in that chat after a change of model went to `/` with the text still in the box and nothing sent | Recorded, seen twice; `role="dialog"` seen live |
 | Page title | "New Chat \| Z.ai - Advanced AI Chatbot ..." for a chat, the part from "Z.ai" on for the start page. Both are no title; for a named chat the same tail is cut off | Recorded for those two; a named chat's title **unconfirmed** |
 | Model | The model button's first line (for example "GLM-5.3-Flash"); the effort on its second line is left out | Recorded; how the two lines are built **unconfirmed** |
 | Attaching | A file input and an upload button are there | Recorded; attaching **unconfirmed**: not tried |
-| Bot check, quota, questions | Not seen | **Unconfirmed** |
+| Daily quota | The same red box ("Your daily usage quota for this feature has been exhausted") and a dialog "Quota exhausted". While the dialog is open the page behind it is marked `aria-hidden`; the limit is told all the same | Seen live, 2026-12-22 |
+| Bot check, questions | Not seen | **Unconfirmed** |
 
 ## Perplexity
 
@@ -780,8 +781,16 @@ result or an instruction that was pressed there and not seen sent is neither
 judged as failed nor pressed a second time: the page tells the background that
 it waits (`parked`), the task goes on waiting, and the app hears `chat_busy`
 for anything else meant for that chat. When the tab is shown the message is
-seen sent, or, if its text still stands in the box, pressed again. Tested with
-stand-in pages; not yet seen on a real site.
+seen sent, or, if its text still stands in the box, pressed again. Seen live on
+Qwen on 2026-12-22: pressed once, sent once, and the task went on when the tab
+was shown. On Z.ai not yet.
+
+**A reply that ends in a hidden tab.** Qwen stops drawing there part of the way
+and still shows the reply as finished: a request of 120 characters was read as
+37 (seen live; it could not be read as a request, so nothing ran). On a site
+marked `drawsOnlyShown` a reply that ends while the tab is hidden is read only
+once the tab is shown and the text has held still. So on Qwen a task goes on
+only while its tab is shown. Other sites were not checked for this.
 
 **A message sent into a hidden tab.** When the control tool `galamay_chat_send`
 types a message and the page takes it, the page waits up to 28 s to see the

@@ -89,6 +89,8 @@ All notable changes to Galamay. The format follows
 - A message Galamay sends while the chat's tab is in the background is pressed
   once and then waits until the tab is shown. Before, some sites (seen on Z.ai)
   did nothing until then, and Galamay paused the task as not sent.
+- A site's message limit is also told while the site's own pop-up about it covers
+  the page.
 - The preview of a file in an approval shows the spaces at the start of a line.
 - The mark on the chat page no longer stays away when a tab goes straight from
   one chat site to another.

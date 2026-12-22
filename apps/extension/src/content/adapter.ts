@@ -558,6 +558,8 @@ export class ChatAdapter {
    */
   private setAsideHidden = false;
   private shownTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the tab was last shown after a time hidden (0: not since the start). */
+  private shownAt = 0;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private settleDue = false;
   private sendChain: Promise<unknown> = Promise.resolve();
@@ -847,6 +849,9 @@ export class ChatAdapter {
     this.trace.add(`tab shown aside=${this.setAsideHidden}`);
     this.setAsideHidden = false;
     this.stalled = false;
+    this.shownAt = Date.now();
+    // The quiet time counts from now where the site drew nothing meanwhile (see `undrawn`).
+    if (this.spec.drawsOnlyShown === true) this.clearSettle();
     for (const i of this.intents) if (i.keepUntil === Number.POSITIVE_INFINITY) i.keepUntil = Date.now() + SEND_TAKEN_KEEP_MS;
     if (!this.attached) return;
     if (this.expect !== null) this.armStall();
@@ -861,6 +866,12 @@ export class ChatAdapter {
     }, SHOWN_RECHECK_MS);
     this.evaluate();
   };
+
+  /** Whether a reply that looks finished may be only partly drawn: the site draws in a shown tab only, and this one is hidden or was shown a moment ago. */
+  private undrawn(): boolean {
+    if (this.spec.drawsOnlyShown !== true) return false;
+    return this.isHidden() || Date.now() - this.shownAt < this.spec.settleMs;
+  }
 
   private clearShown(): void {
     if (this.shownTimer !== null) clearTimeout(this.shownTimer);
@@ -1283,7 +1294,7 @@ export class ChatAdapter {
     const loc = `${this.win.location.pathname}${this.win.location.search}`;
     if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'captcha';
     if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut))) || this.signedOutNotice()) return 'signed_out';
-    if ((s.messageCap && this.visible(this.one(s.messageCap))) || this.capNotice()) return 'message_cap';
+    if ((s.messageCap && this.visible(this.one(s.messageCap), true)) || this.capNotice()) return 'message_cap';
     if (this.stalled || (s.needsUser && this.visible(this.one(s.needsUser)))) return 'needs_user';
     if (s.error && this.visible(this.one(s.error))) return 'error';
     // Health check: without the parts it works with, the adapter cannot work.
@@ -1315,7 +1326,7 @@ export class ChatAdapter {
     const loc = `${this.win.location.pathname}${this.win.location.search}`;
     if (this.captchaUrlRe?.test(loc) || (s.captcha && this.all(s.captcha).some((el) => this.visible(el)))) return 'other';
     if (this.signedOutUrlRe?.test(loc) || (s.signedOut && this.visible(this.one(s.signedOut))) || this.signedOutNotice()) return 'other';
-    if ((s.messageCap && this.visible(this.one(s.messageCap))) || this.capNotice()) return 'cap';
+    if ((s.messageCap && this.visible(this.one(s.messageCap), true)) || this.capNotice()) return 'cap';
     if ((s.needsUser && this.visible(this.one(s.needsUser))) || (s.error && this.visible(this.one(s.error)))) return 'other';
     if (this.stopEl() !== null) return 'other';
     return 'clear';
@@ -1345,7 +1356,7 @@ export class ChatAdapter {
       const text = el.textContent.trim();
       // A notice is a short line; a long element is not one.
       if (text.length > 300 || !re.test(text)) continue;
-      if ((rule.inRow === true ? this.inMessageText(el) : this.inMessage(el)) || !this.visible(el)) continue;
+      if ((rule.inRow === true ? this.inMessageText(el) : this.inMessage(el)) || !this.visible(el, true)) continue;
       // A notice in a row counts only in the last row: an older one stays on the page after the chat has gone on.
       if (rule.inRow === true && !this.inLastRow(el)) continue;
       return true;
@@ -1739,9 +1750,13 @@ export class ChatAdapter {
     }
   }
 
-  private visible(el: Element | null): boolean {
+  /**
+   * `behindDialog`: also what the site's own open dialog covers. The dialog marks the page behind it `aria-hidden`
+   * (with `data-aria-hidden`), although it is still there to read. Never for something Galamay would type in or press.
+   */
+  private visible(el: Element | null, behindDialog = false): boolean {
     if (!el || !el.isConnected) return false;
-    if (el.closest('[hidden]') || el.closest('[aria-hidden="true"]')) return false;
+    if (el.closest('[hidden]') || el.closest(behindDialog ? '[aria-hidden="true"]:not([data-aria-hidden="true"])' : '[aria-hidden="true"]')) return false;
     const style = this.win.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden') return false;
     if (this.spec.strictVisibility) {
@@ -3706,6 +3721,11 @@ export class ChatAdapter {
       return;
     }
     this.current.finishedSeen = true;
+    if (this.spec.drawsOnlyShown === true && this.isHidden()) {
+      this.clearSettle();
+      this.setAside('reply');
+      return;
+    }
 
     const afterMarker = this.spec.settleAfterDone === true && this.spec.replyDone !== undefined;
     if (marker && !afterMarker) {
@@ -3754,7 +3774,7 @@ export class ChatAdapter {
       this.recheckSeen = null;
       return;
     }
-    if (this.generating() || this.typing > 0 || this.judging !== null) {
+    if (this.generating() || this.typing > 0 || this.judging !== null || this.undrawn()) {
       this.recheckSeen = null;
       return;
     }

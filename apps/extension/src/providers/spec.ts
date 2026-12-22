@@ -242,6 +242,13 @@ export interface ProviderSpec {
    * the stop button is gone, and the text has not changed for `settleMs`.
    */
   settleAfterDone?: boolean;
+  /**
+   * In a background tab the site stops drawing a reply part of the way and
+   * still shows it as finished (`replyDone`). A reply that ends while the tab
+   * is hidden is then read only once the tab is shown and the text has not
+   * changed for `settleMs`.
+   */
+  drawsOnlyShown?: boolean;
   /** Anywhere on the page or in the last reply: the reply was cut off or stopped. */
   replyCutOff?: string;
   /** Elements inside a reply that are not part of its text (buttons, toolbars, thinking cards, headers). */
