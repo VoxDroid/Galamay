@@ -176,6 +176,18 @@ describe('Z.ai', () => {
     expect($('[role="dialog"] button').matches(`${spec.neverPress ?? ''} *`)).toBe(true);
   });
 
+  it('the limit is told while the site\'s own dialog covers the page, but not when the page itself hides the notice', async () => {
+    page('capacity');
+    const { a } = start(spec);
+    awaiting(a);
+    await flush();
+    // As seen live on 2026-12-22 ("Quota exhausted"): the open dialog marks the page behind it.
+    $('main').setAttribute('aria-hidden', 'true');
+    expect(a.state()).not.toBe('message_cap');
+    $('main').setAttribute('data-aria-hidden', 'true');
+    expect(a.state()).toBe('message_cap');
+  });
+
   it('a refused message that is no longer the last one does not hold the state', () => {
     page('capacity');
     $('#messages-container').append(

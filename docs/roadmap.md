@@ -167,7 +167,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (0.1.0 and 0.2.0 were signed) | done |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
-| Work in a background tab: a site that does nothing until its tab is shown no longer pauses the task; the message goes out once when the tab is shown. Tested with stand-in pages, not yet on a real site. Galamay does not keep a site awake | now |
+| Work in a background tab: a site that does nothing until its tab is shown no longer pauses the task; the message goes out once when the tab is shown. Seen live on Qwen, not yet on Z.ai. Qwen also stops drawing a reply there, so it is read once the tab is shown; other sites were not checked for that. Galamay does not keep a site awake | now |
 | A slower default pace on sites that refuse fast sends (DeepSeek, Kimi, T3 Chat), and a resend after a short speed limit | done |
 | Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | done |
 | Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |

@@ -151,6 +151,21 @@ describe('Duck.ai', () => {
     expect(a.problems()).toEqual(onRoute ? [] : ['off_route']);
   });
 
+  it('the daily limit is the banner with the message box locked, not a banner alone nor while a reply is written', () => {
+    page('finished-plain');
+    const banner = document.createElement('div');
+    banner.setAttribute('role', 'alert');
+    banner.setAttribute('data-testid', 'UsageLimitBanner');
+    banner.textContent = 'Daily limit reached';
+    document.body.prepend(banner);
+    const { a } = start(spec);
+    expect(a.state()).toBe('ready');
+    ($('textarea[name="user-prompt"]') as HTMLTextAreaElement).disabled = true;
+    expect(a.state()).toBe('message_cap');
+    ($('button[aria-label="Stop generating"]') as HTMLButtonElement).disabled = false;
+    expect(a.state()).toBe('busy');
+  });
+
   it('page states: a new chat is ready without a list; Stop enabled is busy; Stop disabled is ready', () => {
     page('idle', '/');
     const idle = start(spec).a;

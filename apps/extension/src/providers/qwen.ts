@@ -64,6 +64,8 @@ export const qwenProvider: ProviderSpec = {
   replyDone: '.response-message-footer',
   // The text must also hold still: whether the footer comes before the last words was not recorded.
   settleAfterDone: true,
+  // Seen live on 2026-12-22: a request of 120 characters ended in a background tab with 37 of them drawn.
+  drawsOnlyShown: true,
   codeBlock: {
     block: BOX,
     code: '.qwen-markdown-code-body code',

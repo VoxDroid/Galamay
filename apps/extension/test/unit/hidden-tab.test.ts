@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatAdapter, PROBLEM_HOLD_MS, SHOWN_RECHECK_MS, type AdapterHooks, type Reply } from '../../src/content/adapter.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
+import type { ProviderSpec } from '../../src/providers/spec.ts';
 import { answerFrom } from '../../src/shared/probe.ts';
 import { parseContentMessage } from '../../src/shared/internal.ts';
 import { pageNoteText } from '../../src/ui/lib/text.ts';
@@ -120,11 +121,11 @@ interface Run {
   states: string[];
 }
 
-function open(hooks: AdapterHooks = {}, path = '/c/chat1'): Run {
+function open(hooks: AdapterHooks = {}, path = '/c/chat1', spec: ProviderSpec = mockProvider): Run {
   buildPage(path);
   const done: Reply[] = [];
   const states: string[] = [];
-  const a = new ChatAdapter(mockProvider, window, { onDone: (r) => done.push(r), onState: (s) => states.push(s), ...hooks });
+  const a = new ChatAdapter(spec, window, { onDone: (r) => done.push(r), onState: (s) => states.push(s), ...hooks });
   adapter = a;
   a.start();
   return { a, done, states };
@@ -272,6 +273,53 @@ describe('a reply drawn while the tab was hidden', () => {
     expect(done).toEqual([{ turn: 1, text: REPLY, complete: true }]);
     await tick(60_000);
     expect(done).toHaveLength(1);
+  });
+});
+
+describe('a site that draws a reply only while its tab is shown (Qwen)', () => {
+  const spec: ProviderSpec = { ...mockProvider, settleAfterDone: true, settleMs: 1500, drawsOnlyShown: true };
+  const PART = REPLY.slice(0, 11);
+
+  it.each([
+    ['the normal way', false],
+    ['by the recheck, with the expectation lost', true],
+  ] as const)('a reply that ended in the background half drawn waits for the tab and is read whole, once: %s', async (_name, lost) => {
+    const { a, done } = open({}, '/c/chat1', spec);
+    await sent(a);
+    const m = startReply();
+    stream(m, PART);
+    await tick(50);
+    setVisibility('hidden');
+    finishReply(m);
+    if (lost) {
+      const inner = a as unknown as { expect: unknown; current: unknown };
+      inner.expect = null;
+      inner.current = null;
+    }
+    await tick(60_000);
+    expect(done).toEqual([]);
+    setVisibility('visible');
+    // The site goes on drawing a moment after the tab is shown.
+    await tick(700);
+    expect(done).toEqual([]);
+    stream(m, REPLY);
+    await tick(20_000);
+    expect(done).toEqual([{ turn: 1, text: REPLY, complete: true }]);
+  });
+
+  it('a reply that ended a moment before the tab was hidden waits too, and a shown tab waits for nothing more', async () => {
+    const { a, done } = open({}, '/c/chat1', spec);
+    await sent(a);
+    const m = startReply();
+    stream(m, PART);
+    finishReply(m);
+    await tick(500);
+    setVisibility('hidden');
+    await tick(10_000);
+    expect(done).toEqual([]);
+    setVisibility('visible');
+    await tick(1600);
+    expect(done).toEqual([{ turn: 1, text: PART, complete: true }]);
   });
 });
 

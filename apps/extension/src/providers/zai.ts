@@ -35,15 +35,16 @@
  *   hours" (Cancel, Upgrade) comes. Such a row is never a finished reply;
  *   the box in the last row is told as the site's message limit, by its
  *   colour class, so any other error the site writes in that box is told the
- *   same way (unconfirmed). Galamay presses nothing in the dialog. That it is
- *   marked `role="dialog"` is unconfirmed.
+ *   same way. A used up daily quota comes in the same box, with the dialog
+ *   "Quota exhausted" (seen live on 2026-12-22). The dialog marks the page
+ *   behind it `aria-hidden`. Galamay presses nothing in it.
  * - The model button's second line is the effort, which is left out of the
  *   name; how the two lines are built was not recorded.
  * - A chat's page title was seen only as "New Chat | Z.ai - Advanced AI
  *   Chatbot ..."; a named chat is taken to be titled the same way
  *   (unconfirmed).
- * - Attaching files was not tried. No message limit of a quota, bot check or
- *   question was seen (unconfirmed).
+ * - Attaching files was not tried. No bot check or question was seen
+ *   (unconfirmed).
  */
 import type { ProviderSpec } from './spec.ts';
 

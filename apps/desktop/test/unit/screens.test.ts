@@ -1637,10 +1637,18 @@ describe('Commands', () => {
     expect([...byTestId(target, 'command-args').querySelectorAll('li')].map((l) => l.textContent)).toEqual(['run', 'dev', '--port=5000']);
     expect(byTestId(target, 'command-line').textContent).toBe('C:/Windows/system32/cmd.exe /d /s /c "npm.cmd run dev --port=5000"');
     expect(byTestId(target, 'command-folder').textContent).toContain('site');
-    expect(byTestId(target, 'command-how').textContent).toContain('In the background.');
+    expect(byTestId(target, 'command-how').textContent.replace(/\s+/g, ' ').trim()).toMatch(/^In the background\. (Stopped after .+ at the latest|No time limit)\.$/);
     expect(byTestId(target, 'command-how').textContent).toContain('Stopped after 60 minutes at the latest.');
     expect(target.querySelector('[data-testid="remember-task"]')).toBeNull();
     expect(target.textContent).toContain('Cannot be undone');
+  });
+
+  it('says in two sentences that a background command has no time limit', async () => {
+    const command = { ...(run.command as CommandPreview) };
+    delete command.limit_secs;
+    const { app } = await started(snapshot({ approvals: [approval('t1', [{ ...run, command }])] }));
+    const { target } = render(ApprovalsScreen, { app });
+    expect(byTestId(target, 'command-how').textContent.trim()).toBe('In the background. No time limit.');
   });
 
   it('shows how risky a command is, in a word beside its glyph, and says why', async () => {
