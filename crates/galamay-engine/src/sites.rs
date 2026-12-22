@@ -52,11 +52,14 @@ pub const SITES: &[(&str, &str, usize)] = &[
 /// What the instruction block says on one site only, because the AI there was
 /// seen to need it. Duck.ai (GPT-6 Luna, 2026-12-22): the AI wrote a sentence,
 /// then called the site's own web search with nothing to search for instead of
-/// writing the code block, three times of three; the reply ended there.
+/// writing the code block, three times of three; the reply ended there. Told only
+/// not to use that search for the tools, it searched the web for how they work,
+/// until the site's daily limit was used up.
 pub(crate) fn instruction_line(site: &str) -> Option<&'static str> {
     match site {
         "duckai" => Some(
             "- These tools are not functions of this site: never use the site's own search or tool calls for them. \
+             Never search the web for Galamay or how its tools work, nothing is there: call galamay.help. \
              When you use a tool, start your reply directly with the galamay code block.",
         ),
         _ => None,
