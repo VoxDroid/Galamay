@@ -433,7 +433,7 @@ function run(spec: ProviderSpec): void {
       adapter.dispose();
       cap.dispose();
       engage.dispose();
-      chip.dispose();
+      chip.extensionGone();
       return;
     }
     let p: chrome.runtime.Port;

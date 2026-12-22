@@ -7,7 +7,8 @@
  * scoped to that root and cannot reach the page. The only text it can ever
  * hold is one of `CHIP_WORDS`, and after it a line from the background's
  * activity or, when the site needs the user, one of `NEEDS_YOU_WORDS`, or,
- * while a page file waits, `FILE_WAITING_WORDS`; anything else is refused. No local content (cards, previews, file names,
+ * while a page file waits, `FILE_WAITING_WORDS`, or, once the extension is
+ * gone from the page, `RELOAD_WORDS`; anything else is refused. No local content (cards, previews, file names,
  * results) ever goes into it.
  *
  * The chip fades after a few seconds with no change of its word, so text
@@ -28,7 +29,7 @@ import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
 import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
-import { activityText, FILE_WAITING_WORDS, needsYouWords, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
+import { activityText, FILE_WAITING_WORDS, needsYouWords, RELOAD_WORDS, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
 import type { AdapterState } from '../shared/protocol.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -111,6 +112,8 @@ export class StatusChip {
   /** The adapter's state on this page, as the page reports it. */
   private site: AdapterState | null = null;
   private fileHeld = false;
+  /** The extension was reloaded, updated or removed under this page: only a reload of the page brings Galamay back. */
+  private left = false;
   private watching = false;
   private fadeSeq = false;
   private readonly onMove = (e: PointerEvent): void => this.pointerAt(e.clientX, e.clientY);
@@ -159,6 +162,25 @@ export class StatusChip {
     if (this.background === null) return;
     this.paint();
     this.renderActivity();
+  }
+
+  /**
+   * This page's copy of Galamay has lost its extension (reloaded, updated or
+   * removed). Without a word the next message would go out without Galamay
+   * unnoticed, so the chip stays and says what to do. Where Galamay was not
+   * used, or had not shown yet, it goes.
+   */
+  extensionGone(): void {
+    const was = this.background;
+    if (was === null || was === 'off' || was === 'not in use') {
+      this.dispose();
+      return;
+    }
+    this.left = true;
+    this.site = null;
+    this.fileHeld = false;
+    this.activity(null);
+    this.show('not connected');
   }
 
   private paint(): void {
@@ -228,7 +250,7 @@ export class StatusChip {
 
   private renderActivity(): void {
     // The site needs the user, or a page file waits: that reason, in place of what the background sent.
-    const need = this.background === null ? null : this.shown === 'needs you' ? needsYouWords(this.site) : this.shown === 'file waiting' && this.fileHeld ? FILE_WAITING_WORDS : null;
+    const need = this.background === null ? null : this.left ? RELOAD_WORDS : this.shown === 'needs you' ? needsYouWords(this.site) : this.shown === 'file waiting' && this.fileHeld ? FILE_WAITING_WORDS : null;
     const a = this.act;
     if (this.live) {
       this.live.hidden = need === null && a === null;

@@ -88,6 +88,9 @@ export function needsYouWords(state: AdapterState | null): string | null {
 /** The line with the chip's `file waiting`: why nothing is typed, and what ends it. */
 export const FILE_WAITING_WORDS = 'A file you attached is in the message box. Galamay sends nothing until you send your message, or press The file is gone in the side panel.';
 
+/** The line with the chip's `not connected` once the extension was reloaded, updated or removed under the open page. */
+export const RELOAD_WORDS = 'Reload this page to use Galamay here';
+
 /** The slim line shown with the chip while a call runs. */
 export const STILL_WORKING = 'Galamay is still working on this. You can wait, or send a message: the results will follow it.';
 

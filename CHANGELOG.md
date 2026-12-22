@@ -83,6 +83,9 @@ All notable changes to Galamay. The format follows
 
 ### Fixed
 
+- After the browser extension was updated or reloaded, open chat pages lost
+  Galamay without a word and the next message went out without it. The mark on
+  the page now stays and says to reload the page.
 - While the app was closed, the browser extension copied the messages that wait
   for it once a minute, until the queue was full and older ones could be
   dropped. Each message now waits once.
