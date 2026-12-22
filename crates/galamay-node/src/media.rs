@@ -27,14 +27,15 @@ pub(crate) enum ImageKind {
 }
 
 impl ImageKind {
-    /// The name as people write it.
-    pub(crate) fn name(self) -> &'static str {
+    /// The name with its article. Written out in full: the windows know these
+    /// words again to show them in the user's language.
+    pub(crate) fn with_article(self) -> &'static str {
         match self {
-            Self::Png => "PNG",
-            Self::Jpeg => "JPEG",
-            Self::Gif => "GIF",
-            Self::Webp => "WebP",
-            Self::Bmp => "BMP",
+            Self::Png => "a PNG",
+            Self::Jpeg => "a JPEG",
+            Self::Gif => "a GIF",
+            Self::Webp => "a WebP",
+            Self::Bmp => "a BMP",
         }
     }
 

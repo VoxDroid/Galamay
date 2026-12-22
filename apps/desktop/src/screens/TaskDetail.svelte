@@ -107,6 +107,7 @@
     <Confirm
       question={undoable === 1 ? tr('Undo the change this task made?') : trn(undoable, 'Undo all {n} changes this task made?', 'Undo all {n} changes this task made?')}
       confirmLabel={undoable === 1 ? tr('Undo the change') : trn(undoable, 'Undo {n} changes', 'Undo {n} changes')}
+      cancelLabel={tr('Keep the changes')}
       changesFiles
       busy={undoBusy}
       testid="undo-task-confirm"

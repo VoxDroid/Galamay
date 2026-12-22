@@ -67,7 +67,7 @@ pub(crate) fn definitions(allow_send: bool) -> Vec<Value> {
         json!({"name": "galamay_chat_mode", "description": "Asks a chat on a site with two modes (Gemini: chat or task) to switch to `chat` or `task`. It presses the site's own mode switch and nothing else, and reads the mode again afterwards. Refused while the AI is writing or a task works in that chat. Unless the user allowed it for every chat, only an empty new chat is switched; the page says plainly when there is no switch to press. This changes the site's page, never a setting of Galamay's.", "inputSchema": schema(&json!({"tab": {"type": "integer"}, "mode": {"type": "string", "enum": ["chat", "task"]}}), &["tab", "mode"])}),
     ];
     if allow_send {
-        v.push(json!({"name": "galamay_chat_send", "description": "Types a message into a chat and sends it as the user's own message. Refused while the AI is writing, while a task works in that chat, for an unknown tab, and more than once per tab every 10 seconds or 30 times an hour. With `mode`, the chat is first switched as galamay_chat_mode does, and nothing is sent if that fails. If the site took the message but its tab is in the background, the answer has waiting: tab_hidden: the message is in the chat and is not sent again.", "inputSchema": schema(&json!({"tab": {"type": "integer"}, "text": {"type": "string", "minLength": 1, "maxLength": MAX_SEND_CHARS}, "mode": {"type": "string", "enum": ["chat", "task"]}}), &["tab", "text"])}));
+        v.push(json!({"name": "galamay_chat_send", "description": "Types a message into a chat and sends it as the user's own message. Refused while the AI is writing, while a task works in that chat, for an unknown tab, and more than once per tab every 10 seconds or 30 times an hour in all tabs together. With `mode`, the chat is first switched as galamay_chat_mode does, and nothing is sent if that fails. If the site took the message but its tab is in the background, the answer has waiting: tab_hidden: the message is in the chat and is not sent again.", "inputSchema": schema(&json!({"tab": {"type": "integer"}, "text": {"type": "string", "minLength": 1, "maxLength": MAX_SEND_CHARS}, "mode": {"type": "string", "enum": ["chat", "task"]}}), &["tab", "text"])}));
     }
     v
 }
@@ -562,7 +562,7 @@ async fn chat_send(ctx: &ControlCtx, args: &Value) -> Res {
         switch_mode(ctx, tab, mode).await?;
     }
     let reserved = ctx.reserve_send(tab).map_err(|wait| {
-        format!("Too many sends: wait {wait} seconds before sending again. At most one message per tab every 10 seconds and 30 an hour are sent.")
+        format!("Too many sends: wait {wait} seconds before sending again. At most one message per tab every 10 seconds, and 30 an hour in all tabs together, are sent.")
     })?;
     let text_owned = text.to_owned();
     let sent = ctx

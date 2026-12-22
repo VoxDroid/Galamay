@@ -92,7 +92,7 @@ impl Inner {
         if offset > 0 {
             return Err(Fail::new(format!(
                 "{shown} is {} image, not text, so it has no byte offsets. Call fs.read with just its path.",
-                article(kind)
+                kind.with_article()
             )));
         }
         if size > IMAGE_MAX_BYTES {
@@ -102,7 +102,7 @@ impl Inner {
                 .unwrap_or_default();
             return Err(Fail::new(format!(
                 "{shown} is {} image{dims} of {} ({}). Galamay shows images of at most {}, so it was not read.",
-                article(kind),
+                kind.with_article(),
                 size_words(size),
                 bytes(size),
                 size_words(IMAGE_MAX_BYTES)
@@ -126,7 +126,7 @@ impl Inner {
         let info = image_info(kind, &data).map_err(|why| {
             Fail::new(format!(
                 "{shown} starts like {} image, but {why}. It was not read or attached.",
-                article(kind)
+                kind.with_article()
             ))
         })?;
         self.taint_for(task, &shown)?;
@@ -139,7 +139,7 @@ impl Inner {
         });
         Ok(format!(
             "{shown} is {} image: {} x {} pixels, {} ({}).",
-            article(kind),
+            kind.with_article(),
             thousands(u64::from(info.width)),
             thousands(u64::from(info.height)),
             size_words(n),
@@ -309,7 +309,7 @@ impl Inner {
                 image_info(kind, &data).map_err(|why| {
                     Fail::new(format!(
                         "{shown} starts like {} image, but {why}. It was not attached.",
-                        article(kind)
+                        kind.with_article()
                     ))
                 })?;
                 (kind.mime().into(), None)
@@ -341,11 +341,6 @@ impl Inner {
             bytes(n)
         ))
     }
-}
-
-/// `a PNG` or `an image`: the kind with its article.
-fn article(kind: ImageKind) -> String {
-    format!("a {}", kind.name())
 }
 
 #[cfg(test)]

@@ -159,7 +159,7 @@ describe('For developers: the control server', () => {
     expect(send.disabled).toBe(true);
     expect(send.closest('label')?.textContent).toContain('Allow sending messages into chats');
     expect(text(byTestId(target, 'control-send-help'))).toBe(
-      'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it only with a program you trust, on chats you do not mind it writing in.',
+      'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat, and 30 an hour in all chats together. Use it only with a program you trust, on chats you do not mind it writing in.',
     );
     expect(target.querySelector('[data-testid="control-endpoint"]')).toBeNull();
     expect(target.textContent).not.toContain(TOKEN);

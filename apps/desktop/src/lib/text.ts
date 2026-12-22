@@ -1178,7 +1178,7 @@ export const CONTROL_WORDS = {
   tokenChanges: tr('The token changes every time the control server starts.'),
   sendLabel: tr('Allow sending messages into chats'),
   sendHelp:
-    tr('A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it only with a program you trust, on chats you do not mind it writing in.'),
+    tr('A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat, and 30 an hour in all chats together. Use it only with a program you trust, on chats you do not mind it writing in.'),
   sendQuestion: tr('Allow sending?'),
   sendDetail: tr('A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.'),
   sendConfirm: tr('Allow sending'),

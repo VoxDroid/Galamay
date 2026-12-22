@@ -18,6 +18,7 @@
   <Confirm
     question={n === 1 ? tr('Undo the change this task made?') : trn(n, 'Undo all {n} changes this task made?', 'Undo all {n} changes this task made?', { n: String(n) })}
     confirmLabel={n === 1 ? tr('Undo the change') : trn(n, 'Undo {n} changes', 'Undo {n} changes', { n: String(n) })}
+    cancelLabel={tr('Keep the changes')}
     changesFiles
     busy={task.undo?.pending === true}
     testid="{testid}-confirm"

@@ -94,6 +94,7 @@
             <Confirm
               question={tr('Undo this task?')}
               confirmLabel={tr('Undo this task')}
+              cancelLabel={tr('Keep the changes')}
               changesFiles
               busy={app.busy.has(`undo:${task}`)}
               testid="recovered-undo-confirm"

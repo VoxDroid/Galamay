@@ -72,6 +72,7 @@
     <Confirm
       question={tr('Undo this step?')}
       confirmLabel={tr('Undo this step')}
+      cancelLabel={tr('Keep the changes')}
       changesFiles
       {busy}
       testid="undo-step-confirm"
