@@ -951,6 +951,24 @@ pub(crate) fn elevated() -> bool {
     }
 }
 
+/// The environment a program Galamay starts for the user gets: Galamay's
+/// own variables left out, no colours, nothing that asks a question in a
+/// console nobody sees. Commands and hooks start with the same one.
+pub(crate) fn child_env(c: &mut std::process::Command) {
+    crate::clean_env(c);
+    for (k, _) in std::env::vars_os() {
+        let key = k.to_string_lossy().to_ascii_uppercase();
+        if key.starts_with("GALAMAY_") || key.starts_with("TAURI_") || key.starts_with("WEBVIEW2_")
+        {
+            c.env_remove(&k);
+        }
+    }
+    c.env("NO_COLOR", "1");
+    c.env("GIT_TERMINAL_PROMPT", "0");
+    c.env("GCM_INTERACTIVE", "never");
+    c.env("PYTHONUNBUFFERED", "1");
+}
+
 /// Puts the program and everything it starts where one call ends them all:
 /// a job object on Windows, a process group elsewhere. A program can leave
 /// its group (`setsid` does), so there each also gets a mark in its
@@ -1049,6 +1067,11 @@ impl Together {
             #[cfg(unix)]
             mark,
         }
+    }
+
+    /// The first process, to wait for it.
+    pub(crate) fn child(&mut self) -> &mut dyn process_wrap::tokio::TokioChildWrapper {
+        &mut *self.child
     }
 
     /// Ends the program and everything it started.
@@ -1190,6 +1213,8 @@ struct State {
     output_event: Option<Instant>,
     /// How many state files of terminals were named.
     states: u64,
+    /// Galamay is quitting: nothing more is started.
+    closed: bool,
 }
 
 struct Inner {
@@ -1258,6 +1283,7 @@ impl Procs {
                     settings,
                     output_event: None,
                     states: 0,
+                    closed: false,
                 }),
                 cv: Condvar::new(),
                 shared,
@@ -1405,6 +1431,9 @@ impl Procs {
                 }
                 why
             };
+            if st.closed {
+                return Err(refuse(&mut st, old, "Galamay is quitting.".into()));
+            }
             let running = st.procs.values().filter(|p| p.running()).count();
             if running >= MAX_RUNNING {
                 return Err(refuse(
@@ -1628,20 +1657,7 @@ impl Procs {
             } else {
                 Stdio::null()
             });
-            crate::clean_env(c.as_std_mut());
-            for (k, _) in std::env::vars_os() {
-                let key = k.to_string_lossy().to_ascii_uppercase();
-                if key.starts_with("GALAMAY_")
-                    || key.starts_with("TAURI_")
-                    || key.starts_with("WEBVIEW2_")
-                {
-                    c.env_remove(&k);
-                }
-            }
-            c.env("NO_COLOR", "1");
-            c.env("GIT_TERMINAL_PROMPT", "0");
-            c.env("GCM_INTERACTIVE", "never");
-            c.env("PYTHONUNBUFFERED", "1");
+            child_env(c.as_std_mut());
             if let Some(s) = shell {
                 gave = s.prepare(c.as_std_mut());
             }
@@ -2934,6 +2950,7 @@ impl Procs {
         r.context = Some(galamay_node::CallContext::Input {
             instance: p.n,
             program: p.program.clone(),
+            args: p.args.clone(),
             cwd: p.cwd.clone(),
             pending: p.unended.clone(),
         });
@@ -3092,6 +3109,17 @@ impl Procs {
         }
         drop(st);
         self.inner.cv.notify_all();
+    }
+
+    /// Stops the run `n` as the user's Stop of its task does.
+    pub(crate) fn stop_run(&self, n: u64) {
+        let mut st = self.lock();
+        if let Some(p) = st.procs.get_mut(&n).filter(|p| p.running()) {
+            p.stop_by.get_or_insert(StopBy::User);
+            if let Some(c) = &p.control {
+                let _ = c.send(Control::Kill);
+            }
+        }
     }
 
     /// Stops every process a task started (the user's Stop, or undo).
@@ -3486,6 +3514,7 @@ impl Procs {
         let mut left = Vec::new();
         {
             let mut st = self.lock();
+            st.closed = true;
             let now = Instant::now();
             for p in st.procs.values_mut().filter(|p| p.running()) {
                 if p.detached {

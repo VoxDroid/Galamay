@@ -10,6 +10,7 @@
   import PromptsBlock from './PromptsBlock.svelte';
   import RolesBlock from './RolesBlock.svelte';
   import CommandsBlock from './CommandsBlock.svelte';
+  import HooksBlock from './HooksBlock.svelte';
   import { SKILL_WORDS, plural } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
@@ -102,6 +103,9 @@
 
   <hr class="hair" />
   <CommandsBlock {app} />
+
+  <hr class="hair" />
+  <HooksBlock {app} />
 </section>
 
 <style>

@@ -126,6 +126,30 @@ export interface SavedCommand {
   cwd: string;
 }
 
+/** When a hook runs (galamay-engine HookWhen). */
+export type HookWhen = 'before' | 'after';
+
+/** One of the user's hooks (galamay-engine SavedHook). */
+export interface SavedHook {
+  name: string;
+  when: HookWhen;
+  /** Tool names, or a start with a star at the end. */
+  tools: string[];
+  /** Only calls in this granted folder; null for all. */
+  folder: string | null;
+  program: string;
+  args: string[];
+  timeout_secs: number;
+  enabled: boolean;
+}
+
+/** The user's hooks, and the file of a list that could not be read. */
+export interface HookList {
+  hooks: SavedHook[];
+  /** While set, the calls a hook may be for are all refused. */
+  lost: string | null;
+}
+
 /** One skill folder (galamay-engine SkillInfo). */
 export interface SkillInfo {
   name: string;

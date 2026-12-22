@@ -2415,3 +2415,23 @@ async fn the_pairing_lock_cannot_be_ended_or_read_around_through_the_control_ser
     assert!(env.engine().start_pairing().is_err());
     env.stop().await;
 }
+
+#[tokio::test]
+async fn no_control_tool_makes_or_changes_a_hook() {
+    let env = Env::new().await;
+    let ctl = start(&env, true).await;
+    let names = ctl.names().await;
+    assert!(names.iter().all(|n| !n.contains("hook")), "{names:?}");
+    let v = ctl
+        .rpc(
+            "tools/call",
+            json!({"name": "galamay_set_hooks", "arguments": {"hooks": []}}),
+        )
+        .await;
+    assert!(
+        v.get("error").is_some() || v["result"]["isError"] == true,
+        "{v}"
+    );
+    assert!(env.engine().hooks().is_empty());
+    env.stop().await;
+}

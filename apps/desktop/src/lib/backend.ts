@@ -42,7 +42,7 @@ import type {
   PendingApproval,
   TodoList,
   ChatInstructions,
-  Role, SavedCommand, SavedPrompt,
+  Role, SavedCommand, HookList, SavedHook, SavedPrompt,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -167,6 +167,10 @@ export interface Backend {
   setRoles(roles: Role[]): Promise<void>;
   /** Replaces the user's own commands. */
   setMyCommands(commands: SavedCommand[]): Promise<void>;
+  /** The user's hooks, in the order they run. */
+  hooks(): Promise<HookList>;
+  /** Replaces the user's hooks. */
+  setHooks(hooks: SavedHook[]): Promise<void>;
   /** The user's saved prompts, in their order. */
   prompts(): Promise<SavedPrompt[]>;
   /** Replaces the saved prompts; the chats get them at once. */
@@ -329,6 +333,8 @@ export const tauriBackend: Backend = {
   setRoles: (roles) => call('set_roles', { roles }),
   setChatRole: (chat, role) => call('set_chat_role', { chat, role }),
   setMyCommands: (commands) => call('set_my_commands', { commands }),
+  hooks: () => call('hooks'),
+  setHooks: (hooks) => call('set_hooks', { hooks }),
   prompts: () => call('prompts'),
   setPrompts: (prompts) => call('set_prompts', { prompts }),
   skills: () => call('skills'),

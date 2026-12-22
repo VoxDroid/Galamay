@@ -520,6 +520,8 @@ pub fn run() {
             commands::set_chat_role,
             commands::my_commands,
             commands::set_my_commands,
+            commands::hooks,
+            commands::set_hooks,
             commands::prompts,
             commands::set_prompts,
             commands::skills,

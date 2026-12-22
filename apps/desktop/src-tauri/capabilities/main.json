@@ -89,6 +89,8 @@
     "allow-set-chat-role",
     "allow-my-commands",
     "allow-set-my-commands",
+    "allow-hooks",
+    "allow-set-hooks",
     "allow-prompts",
     "allow-set-prompts",
     "allow-skills",
