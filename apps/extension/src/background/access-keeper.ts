@@ -33,7 +33,8 @@ export class AccessKeeper {
 
   /** One sweep at a time: what no panel claims is ended. */
   sweep(restarted = false): Promise<void> {
-    const run = this.last.then(() => sweepAccess(this.api, new Set([...this.panels.values()].flatMap((s) => [...s])), restarted));
+    const claimed = (): ReadonlySet<string> => new Set([...this.panels.values()].flatMap((s) => [...s]));
+    const run = this.last.then(() => sweepAccess(this.api, claimed, restarted));
     this.last = run.catch(() => undefined);
     return this.last.then(() => undefined);
   }

@@ -34,7 +34,26 @@ export function readPage(maxChars: number, budgetMs: number): PageRead | null {
 
   /** Pushed far off the page: a length of a thousand pixels or more in the wrong direction. */
   const farOff = (v: string): boolean => v.endsWith('px') && parseFloat(v) <= -999;
-  const tiny = (v: string): boolean => v.endsWith('px') && parseFloat(v) <= 1;
+  /** The box the element has on the page; null when the browser gives it none, and then its text is read. */
+  const boxOf = (el: Element): DOMRect | null => (el.getClientRects().length > 0 ? el.getBoundingClientRect() : null);
+  /**
+   * A margin of a thousand pixels or more that really took the element's text
+   * off the page. A full-width section pulls both sides out, or pads the pull
+   * back in, and stays where it can be read.
+   */
+  const pushedByMargin = (el: Element, style: CSSStyleDeclaration): boolean => {
+    const left = farOff(css(style, 'margin-left'));
+    const top = farOff(css(style, 'margin-top'));
+    const box = left || top ? boxOf(el) : null;
+    if (box === null) return false;
+    // Left of the page or above it: scrolling never goes there.
+    if (box.right + window.scrollX <= 0 || box.bottom + window.scrollY <= 0) return true;
+    /** Where the content starts, from the page's edge. */
+    const start = (edge: number, side: string): number => edge + (parseFloat(css(style, `padding-${side}`)) || 0) + (parseFloat(css(style, `border-${side}-width`)) || 0);
+    if (top && start(box.top + window.scrollY, 'top') <= -999) return true;
+    const middle = /center|right|end/.test(css(style, 'text-align'));
+    return left && !middle && !farOff(css(style, 'margin-right')) && start(box.left + window.scrollX, 'left') <= -999;
+  };
   /** A `clip` or `clip-path` that leaves nothing. */
   const clipsAll = (style: CSSStyleDeclaration): boolean => {
     const clip = style.getPropertyValue('clip');
@@ -74,14 +93,14 @@ export function readPage(maxChars: number, budgetMs: number): PageRead | null {
     if (el.localName === 'dialog' && !el.hasAttribute('open')) return true;
     if (css(style, 'display') === 'none' || parseFloat(css(style, 'opacity')) === 0 || style.getPropertyValue('content-visibility') === 'hidden') return true;
     if (/opacity\(0%?\)/.test(style.getPropertyValue('filter'))) return true;
-    if (farOff(css(style, 'text-indent')) || parseFloat(css(style, 'text-indent')) >= 999 || farOff(css(style, 'margin-left')) || farOff(css(style, 'margin-top'))) return true;
-    if (transformedAway(style)) return true;
+    if (farOff(css(style, 'text-indent')) || parseFloat(css(style, 'text-indent')) >= 999) return true;
+    if (pushedByMargin(el, style) || transformedAway(style)) return true;
     // The body and the root pass their overflow to the window: their size hides nothing.
     if (el !== document.body && el !== document.documentElement && css(style, 'display') !== 'contents' && css(style, 'display') !== 'inline') {
       const clips = /hidden|clip/.test(`${css(style, 'overflow')} ${css(style, 'overflow-x')} ${css(style, 'overflow-y')}`);
       if (clips) {
-        if (tiny(css(style, 'width')) || tiny(css(style, 'height')) || tiny(css(style, 'max-width')) || tiny(css(style, 'max-height'))) return true;
-        const box = el.getClientRects().length > 0 ? el.getBoundingClientRect() : null;
+        // By the box it really has: a cell with `max-width: 0` still has its column's width.
+        const box = boxOf(el);
         if (box !== null && (box.width <= 1 || box.height <= 1)) return true;
       }
     }

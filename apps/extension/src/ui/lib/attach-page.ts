@@ -9,6 +9,7 @@
  */
 import { PAGES_MAX, PAGE_CHARS_MAX, TAB_PERMISSIONS, onChatSite, pagesFile, tabChoices, type OpenTab, type ReadTab, type TabChoice } from '../../shared/attach-page.ts';
 import { accessKey, browserAccess, covers, endAccess, type Access, type AccessApi, type AccessEntry } from '../../shared/page-access.ts';
+import type { PanelToBg } from '../../shared/internal.ts';
 import { readPage, type PageRead } from '../../shared/read-page.ts';
 
 interface Asked {
@@ -88,6 +89,9 @@ export async function closeTabList(api: PageApi, id: string, claim: Claim): Prom
   claim(id, false);
 }
 
+/** What a background that started again is told: the permission entries this panel has open. */
+export const claimsAgain = (claimed: Iterable<string>): PanelToBg[] => [...claimed].map((id) => ({ k: 'page_access', id, open: true }));
+
 /** From the click on "Attach a page". `held`: what the user themself has allowed (`userHeld`), looked up before the click. */
 export function openTabList(api: PageApi, held: Access, claim: Claim): Promise<TabList | { error: string }> {
   const id = crypto.randomUUID();
@@ -127,8 +131,11 @@ const address = (url: string): URL | null => {
   }
 };
 
-/** The address without the part after `#`. */
-const unfragmented = (url: string): string => url.split('#', 1)[0] ?? '';
+/** The address as it says which page a tab shows: the part after `#` counts only when it is a route (`#/`, `#!`). */
+function pageAddress(url: string): string {
+  const at = url.indexOf('#');
+  return at < 0 || url[at + 1] === '/' || url[at + 1] === '!' ? url : url.slice(0, at);
+}
 
 function within<T>(ms: number, p: Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -146,12 +153,18 @@ export interface PagesRead {
 
 /** Reads one chosen tab, only while it is still where it was chosen. */
 async function readTab(api: PageApi, c: TabChoice): Promise<ReadTab | { error: string }> {
-  const now = await api.tab(c.id).catch(() => null);
-  if (now === null || now.incognito === true || typeof now.url !== 'string') return { error: PAGE_WORDS.notRead(c.title) };
-  if (unfragmented(now.url) !== unfragmented(c.url)) return { error: PAGE_WORDS.moved(c.title) };
+  const look = async (): Promise<string | null> => {
+    const now = await api.tab(c.id).catch(() => null);
+    return now === null || now.incognito === true || typeof now.url !== 'string' ? null : now.url;
+  };
+  const there = await look();
+  if (there === null) return { error: PAGE_WORDS.notRead(c.title) };
+  if (pageAddress(there) !== pageAddress(c.url)) return { error: PAGE_WORDS.moved(c.title) };
   const page = await within(READ_MS, api.read(c.id, PAGE_CHARS_MAX, READ_BUDGET_MS)).then(pageRead, () => null);
   if (page === null) return { error: PAGE_WORDS.notRead(c.title) };
-  // The page says where it was read: it may have moved between the two.
+  // The tab and the page are asked again: it may have moved between the two.
+  const after = await look();
+  if (after === null || pageAddress(after) !== pageAddress(c.url)) return { error: PAGE_WORDS.moved(c.title) };
   const chosen = address(c.url);
   if (chosen === null || page.url !== `${chosen.origin}${chosen.pathname}` || onChatSite(chosen, api.chatMatches())) return { error: PAGE_WORDS.moved(c.title) };
   return { title: c.title, address: c.address, text: page.text, cut: page.cut };

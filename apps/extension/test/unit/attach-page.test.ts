@@ -31,6 +31,22 @@ const read = (html: string, max = PAGE_CHARS_MAX): PageRead => {
   return out;
 };
 
+/** jsdom lays nothing out: an element with `data-box="left top width height"` has that box, any other none. */
+function layout(): void {
+  const of = (el: Element): DOMRect | null => {
+    const [left, top, width, height] = el.getAttribute('data-box')?.split(' ').map(Number) ?? [];
+    if (left === undefined || top === undefined || width === undefined || height === undefined) return null;
+    return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => null };
+  };
+  vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+    const box = of(this);
+    return (box === null ? [] : [box]) as unknown as DOMRectList;
+  });
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return of(this) ?? { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => null };
+  });
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -61,6 +77,7 @@ b  = 2</pre>
   });
 
   it('never reads hidden elements', () => {
+    layout();
     const out = read(`<main>
       <p>seen</p>
       <p hidden>h1-attr</p>
@@ -71,7 +88,7 @@ b  = 2</pre>
       <p aria-hidden="true">h6-aria</p>
       <div inert><p>h7-inert</p></div>
       <p style="position:absolute;left:-10000px">h8-offscreen</p>
-      <p style="position:absolute;width:1px;height:1px;overflow:hidden">h9-reader-only</p>
+      <p style="position:absolute;width:1px;height:1px;overflow:hidden" data-box="0 0 1 1">h9-reader-only</p>
       <details><summary>More</summary><p>h10-closed</p></details>
       <dialog><p>h11-dialog</p></dialog>
       <template><p>h12-template</p></template>
@@ -86,13 +103,20 @@ b  = 2</pre>
   });
 
   it('skips the other ways of hiding text that styles tell of', () => {
+    layout();
+    // With the box a browser gives each.
+    const boxed: ReadonlyArray<readonly [string, string]> = [
+      ['width:0;overflow:hidden', '0 0 0 40'],
+      ['height:0px;overflow:hidden', '0 0 800 0'],
+      ['max-height:0;overflow-y:clip', '0 0 800 0'],
+      ['max-width:0;overflow:hidden;display:inline-block', '0 0 0 40'],
+      ['width:1px;height:1px;overflow:hidden', '0 0 1 1'],
+      ['margin-left:-9999px', '-9999 0 10799 20'],
+      ['margin-left:-9999px;width:200px', '-9999 0 200 20'],
+      ['margin-top:-9999px', '0 -9999 800 20'],
+    ];
     const hidden = [
-      'width:0;overflow:hidden',
-      'height:0px;overflow:hidden',
-      'max-height:0;overflow-y:clip',
-      'width:1px;height:1px;overflow:hidden',
       'text-indent:-9999px',
-      'margin-left:-9999px',
       'position:relative;left:-9999px',
       'position:absolute;top:-10000px',
       'position:fixed;right:-10000px',
@@ -112,8 +136,28 @@ b  = 2</pre>
       'position:absolute;clip-path:circle(0px)',
       'position:absolute;clip-path:polygon(0 0, 0 0, 0 0)',
     ];
-    const out = read(`<main><p>seen</p>${hidden.map((css, i) => `<div style="${css}">x${String(i)}x</div>`).join('')}</main>`);
+    const all = [...boxed.map(([css, box]) => `style="${css}" data-box="${box}"`), ...hidden.map((css) => `style="${css}"`)];
+    const out = read(`<main><p>seen</p>${all.map((attrs, i) => `<div ${attrs}>x${String(i)}x</div>`).join('')}</main>`);
     expect(out.text).toBe('seen');
+  });
+
+  it('keeps a cell cut short and a section pulled to the full width, which have a box on the page', () => {
+    layout();
+    const out = read(`<main>
+      <table><tr><td style="max-width:0;overflow:hidden" data-box="8 40 220 20">c1-cell</td><td style="width:0;overflow:hidden" data-box="228 40 90 20">c2-cell</td></tr></table>
+      <div style="margin-left:-9999px;margin-right:-9999px;padding-left:9999px;padding-right:9999px" data-box="-9999 100 20798 60">s1-bleed</div>
+      <div style="margin-left:-9999px;padding-left:9999px" data-box="-9999 160 10799 60">s2-bleed</div>
+      <div style="margin-left:-2000px;margin-right:-2000px;text-align:center" data-box="-2000 220 4800 20">s3-centred</div>
+      <div style="margin-top:-1200px" data-box="8 300 800 20">s4-pulled-up</div>
+      <div style="height:0;padding-bottom:56%;overflow:hidden" data-box="8 340 800 448">s5-ratio-box</div>
+    </main>`);
+    for (const word of ['c1-cell', 'c2-cell', 's1-bleed', 's2-bleed', 's3-centred', 's4-pulled-up', 's5-ratio-box']) expect(out.text).toContain(word);
+  });
+
+  it('reads what has no box to judge by', () => {
+    const out = read(`<main><div style="max-width:0;overflow:hidden">d1</div><div style="margin-left:-9999px">d2</div></main>`);
+    expect(out.text).toContain('d1');
+    expect(out.text).toContain('d2');
   });
 
   it('keeps what only looks like it could be hidden', () => {

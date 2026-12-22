@@ -7,8 +7,9 @@
  * of it the user had allowed before (`keep`). The side panel that asked ends
  * its entry when it is done. An entry no open side panel claims (the panel was
  * closed, or the worker or the browser started again) is ended by the
- * background; one whose question was not answered yet stays, so that a grant
- * that comes later is taken back too.
+ * background; one that still has something unanswered stays, so that a grant
+ * that comes later is taken back too. An entry goes only once what had to be
+ * removed is seen to be gone.
  *
  * Never removed: what the extension requires, what the user had allowed before
  * (unless Galamay asked for it and has it written down), and what another open
@@ -29,6 +30,8 @@ export interface AccessEntry {
   /** What of `asked` the user had allowed before: it stays. */
   keep: Access;
   at: number;
+  /** What of `asked` has been seen allowed: the rest may still be answered. */
+  given?: string[];
   /** `ending`: being given back now. `orphaned`: its panel is gone and the browser's question may still be answered. */
   state: 'open' | 'ending' | 'orphaned';
 }
@@ -66,7 +69,7 @@ export function asEntry(x: unknown): AccessEntry | null {
   const e = x as Record<string, unknown>;
   const state = e['state'];
   if (state !== 'open' && state !== 'ending' && state !== 'orphaned') return null;
-  return { asked: access(e['asked']), keep: access(e['keep']), at: typeof e['at'] === 'number' ? e['at'] : 0, state };
+  return { asked: access(e['asked']), keep: access(e['keep']), at: typeof e['at'] === 'number' ? e['at'] : 0, given: strings(e['given']), state };
 }
 
 const without = (list: readonly string[], not: ReadonlySet<string>): string[] => [...new Set(list)].filter((x) => !not.has(x));
@@ -86,9 +89,26 @@ export async function userHeld(api: AccessApi): Promise<Access> {
   };
 }
 
+/** A match pattern the browser takes; anything else (a damaged entry) is left out of what is removed. */
+const PATTERN = /^(?:\*|https?):\/\/(?:\*|(?:\*\.)?[^/*\s]+)\/\*$/;
+const usable = (part: keyof Access, names: readonly string[]): string[] => (part === 'origins' ? names.filter((o) => o === '<all_urls>' || PATTERN.test(o)) : [...names]);
+
+/** Removes `access`; when the browser does not take it as a whole, one by one, so that one refusal does not stop the others. */
+async function removeAccess(api: AccessApi, access: Access): Promise<void> {
+  const all = await api.remove(access).then(
+    (r) => r !== false,
+    () => false,
+  );
+  if (all) return;
+  const one = (a: Access): Promise<unknown> => api.remove(a).catch(() => false);
+  for (const p of access.permissions) await one({ permissions: [p], origins: [] });
+  for (const o of access.origins) await one({ permissions: [], origins: [o] });
+}
+
 /**
- * Gives back what the entries `ids` asked for. `orphaned`: their panel is
- * gone, so an entry of which nothing was granted yet is kept for a while.
+ * Gives back what the entries `ids` asked for. An entry of which something is
+ * still allowed afterwards stays, for the next sweep. `orphaned`: their panel
+ * is gone, so an entry with something not allowed yet is kept for a while.
  */
 export async function endAccess(api: AccessApi, ids: readonly string[], opts: { orphaned?: boolean; now?: number } = {}): Promise<void> {
   const before = await api.all();
@@ -105,35 +125,39 @@ export async function endAccess(api: AccessApi, ids: readonly string[], opts: { 
   const open = list.filter(([k, e]) => !mine.has(k) && e.state === 'open').map(([, e]) => e);
   const required = api.required();
   const granted = await api.granted();
+  const parts = ['permissions', 'origins'] as const;
+  const stays: Record<keyof Access, ReadonlySet<string>> = { permissions: new Set(), origins: new Set() };
   const remove: Access = { permissions: [], origins: [] };
-  /** Entries of which something was granted. */
-  const answered = new Set<string>();
-  for (const part of ['permissions', 'origins'] as const) {
-    const keep = new Set([...required[part], ...list.flatMap(([, e]) => e.keep[part]), ...open.flatMap((e) => e.asked[part])]);
-    const held = new Set(granted[part] ?? []);
-    for (const [k, e] of list) {
-      if (!mine.has(k)) continue;
-      if (e.asked[part].some((x) => held.has(x) && !e.keep[part].includes(x))) answered.add(k);
-      for (const x of without(e.asked[part], keep)) if (!remove[part].includes(x)) remove[part].push(x);
-    }
+  for (const part of parts) {
+    stays[part] = new Set([...required[part], ...list.flatMap(([, e]) => e.keep[part]), ...open.flatMap((e) => e.asked[part])]);
+    remove[part] = usable(part, without(list.flatMap(([k, e]) => (mine.has(k) ? e.asked[part] : [])), stays[part]));
   }
-  if (remove.permissions.length > 0 || remove.origins.length > 0) await api.remove(remove).catch(() => false);
+  if (remove.permissions.length > 0 || remove.origins.length > 0) await removeAccess(api, remove);
+  const left = await api.granted();
   const now = opts.now ?? Date.now();
+  const latest = await api.all();
   for (const k of keys) {
-    const e = entries[k];
-    if (e && opts.orphaned === true && !answered.has(k) && now - e.at < ORPHAN_MS) await api.set(k, { ...e, state: 'orphaned' });
+    const e = latest[k];
+    // Written again meanwhile (its panel asked for more): it is that panel's once more.
+    if (!e || e.state !== 'ending') continue;
+    const given = new Set([...(e.given ?? []), ...parts.flatMap((part) => e.asked[part].filter((x) => (granted[part] ?? []).includes(x)))]);
+    const still = parts.some((part) => usable(part, without(e.asked[part], stays[part])).some((x) => (left[part] ?? []).includes(x)));
+    const unanswered = parts.some((part) => usable(part, without(e.asked[part], new Set(e.keep[part]))).some((x) => !given.has(x)));
+    if (still) await api.set(k, { ...e, given: [...given] });
+    else if (opts.orphaned === true && unanswered && now - e.at < ORPHAN_MS) await api.set(k, { ...e, given: [...given], state: 'orphaned' });
     else await api.drop(k);
   }
 }
 
 /**
- * Ends every entry that no open side panel claims. `restarted`: the browser
- * started, so no question is waiting for an answer and nothing is kept.
+ * Ends every entry that no open side panel claims. `claimed` is asked after
+ * the entries are read, so that one written and claimed just now stays.
+ * `restarted`: the browser started, so no question is waiting for an answer.
  */
-export async function sweepAccess(api: AccessApi, claimed: ReadonlySet<string>, restarted = false): Promise<void> {
-  const ids = Object.keys(await api.all())
-    .map((k) => k.slice(ACCESS_PREFIX.length))
-    .filter((id) => !claimed.has(id));
+export async function sweepAccess(api: AccessApi, claimed: () => ReadonlySet<string>, restarted = false): Promise<void> {
+  const keys = Object.keys(await api.all());
+  const held = claimed();
+  const ids = keys.map((k) => k.slice(ACCESS_PREFIX.length)).filter((id) => !held.has(id));
   if (ids.length > 0) await endAccess(api, ids, { orphaned: !restarted });
 }
 

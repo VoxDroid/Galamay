@@ -9,7 +9,7 @@ import { AccessKeeper, GRANT_WAIT_MS, START_WAIT_MS } from '../../src/background
 import { PAGES_MAX } from '../../src/shared/attach-page.ts';
 import { ORPHAN_MS, accessKey, covers, endAccess, userHeld, type AccessEntry } from '../../src/shared/page-access.ts';
 import { PAGE_WORDS, attachChosen, closeTabList, openTabList, type TabList } from '../../src/ui/lib/attach-page.ts';
-import { TABS, fakeBrowser, noClaim } from './page-fake.ts';
+import { REQUIRED, TABS, fakeBrowser, noClaim } from './page-fake.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -83,6 +83,37 @@ describe('the clicks', () => {
     const done = await run(b, await listOf(b));
     // The title and address shown when the user chose are the ones written.
     expect((done as { text: string }).text).toContain('Title: One\nAddress: https://one.example.org/a\n');
+  });
+
+  it('a fragment that is a route (#/ or #!) is part of the address; other fragments are not', async () => {
+    const at = (url: string) => [{ id: 1, url, title: 'One' }];
+    const moved = [
+      ['https://one.example.org/a#/inbox', 'https://one.example.org/a#/settings'],
+      ['https://one.example.org/a#!/inbox', 'https://one.example.org/a#!/settings'],
+      ['https://one.example.org/a#/inbox', 'https://one.example.org/a#top'],
+      ['https://one.example.org/a#top', 'https://one.example.org/a#/inbox'],
+    ];
+    for (const [from = '', to = ''] of moved) {
+      const b = fakeBrowser({ tabs: at(from), later: () => at(to)[0] });
+      expect(await run(b, await listOf(b)), to).toEqual({ error: PAGE_WORDS.moved('One') });
+      expect(b.log.filter((l) => l.startsWith('read'))).toEqual([]);
+    }
+    const same = fakeBrowser({ tabs: at('https://one.example.org/a#/inbox') });
+    expect(await run(same, await listOf(same))).toMatchObject({ cut: 0 });
+  });
+
+  it('a route that changed while the page was being read is noticed too', async () => {
+    const tabs = [{ id: 1, url: 'https://one.example.org/a#/inbox', title: 'One' }];
+    let readStarted = false;
+    const b = fakeBrowser({
+      tabs,
+      read: () => {
+        readStarted = true;
+        return Promise.resolve({ title: 'x', url: 'https://one.example.org/a', text: 'x', cut: false });
+      },
+      later: () => (readStarted ? { id: 1, url: 'https://one.example.org/a#/settings', title: 'One' } : tabs[0]),
+    });
+    expect(await run(b, await listOf(b))).toEqual({ error: PAGE_WORDS.moved('One') });
   });
 
   it('nor is one that moved while it was being read, or whose window turned out private', async () => {
@@ -233,6 +264,101 @@ describe('two windows', () => {
     expect(c.extra()).toEqual(['scripting', 'tabs']);
     await keeper.left(two);
     expect(c.extra()).toEqual([]);
+  });
+});
+
+describe('a grant that comes after its panel closed at either question', () => {
+  const late = async (atSites: boolean) => {
+    vi.useFakeTimers();
+    const b = fakeBrowser({ answer: (p) => (atSites && p.permissions !== undefined ? true : new Promise<boolean>(() => undefined)) });
+    const keeper = new AccessKeeper(b.access);
+    const claim = (id: string, open: boolean): void => keeper.claim(panel, id, open);
+    const panel = {};
+    if (atSites) {
+      const list = await listOf(b, claim);
+      void attachChosen(b.api, list, list.choices, await b.held(), claim);
+    } else void openTabList(b.api, NONE, claim);
+    await vi.advanceTimersByTimeAsync(0);
+    await keeper.left(panel);
+    // What was already allowed goes back at once; the question stays remembered.
+    expect(b.extra()).toEqual([]);
+    expect([...b.stored.values()].map((e) => e.state)).toEqual(['orphaned']);
+    for (const g of atSites ? ['https://one.example.org/*', 'https://two.example.org/*'] : ['tabs', 'scripting']) b.granted.add(g);
+    keeper.granted();
+    await vi.advanceTimersByTimeAsync(GRANT_WAIT_MS);
+    expect(b.extra()).toEqual([]);
+    expect([...(await userHeld(b.access)).origins]).toEqual(REQUIRED.origins);
+  };
+
+  it('the tab list question', async () => {
+    await late(false);
+  });
+
+  it('the site question, with the tab permissions already given', async () => {
+    await late(true);
+  });
+});
+
+describe('giving back that does not work at once', () => {
+  const open = (origins: string[]): AccessEntry => ({ asked: { permissions: ['tabs'], origins }, keep: NONE, at: Date.now(), state: 'open' });
+
+  it('keeps the entry until what had to go is gone, and takes it at the next sweep', async () => {
+    let broken = true;
+    const b = fakeBrowser({ allowed: ['tabs', 'https://one.example.org/*'] });
+    const remove = b.access.remove.bind(b.access);
+    b.access.remove = (p) => (broken ? Promise.reject(new Error('no')) : remove(p));
+    await b.access.set(accessKey('x'), open(['https://one.example.org/*']));
+    const keeper = new AccessKeeper(b.access);
+    await keeper.sweep();
+    expect(b.stored.size).toBe(1);
+    expect((await userHeld(b.access)).permissions).not.toContain('tabs');
+    broken = false;
+    await keeper.sweep();
+    expect(b.extra()).toEqual([]);
+    expect(b.stored.size).toBe(0);
+  });
+
+  it('a remove that says false is not taken as done', async () => {
+    const b = fakeBrowser({ allowed: ['tabs'] });
+    b.access.remove = () => Promise.resolve(false);
+    await b.access.set(accessKey('x'), open([]));
+    await new AccessKeeper(b.access).sweep(true);
+    expect(b.stored.size).toBe(1);
+  });
+
+  it('one origin the browser refuses does not stop the others, and a damaged one is left out', async () => {
+    const b = fakeBrowser({ allowed: ['tabs', 'https://one.example.org/*', 'https://two.example.org/*'] });
+    const remove = b.access.remove.bind(b.access);
+    const asked: string[] = [];
+    b.access.remove = (p) => {
+      asked.push(...p.origins);
+      return p.origins.includes('https://one.example.org/*') ? Promise.reject(new Error('one bad')) : remove(p);
+    };
+    await b.access.set(accessKey('x'), open(['https://one.example.org/*', 'not a pattern', 'https://two.example.org/*']));
+    await new AccessKeeper(b.access).sweep();
+    expect(b.extra()).toEqual(['https://one.example.org/*']);
+    expect(asked).not.toContain('not a pattern');
+    expect(b.stored.size).toBe(1);
+    b.access.remove = remove;
+    await new AccessKeeper(b.access).sweep();
+    expect(b.extra()).toEqual([]);
+    expect(b.stored.size).toBe(0);
+  });
+
+  it('a claim that arrives while storage is being read still counts', async () => {
+    const b = fakeBrowser({ allowed: ['tabs'] });
+    await b.access.set(accessKey('new'), open([]));
+    const keeper = new AccessKeeper(b.access);
+    const all = b.access.all.bind(b.access);
+    const panel = {};
+    b.access.all = async () => {
+      const out = await all();
+      keeper.claim(panel, 'new', true);
+      return out;
+    };
+    await keeper.sweep();
+    expect(b.extra()).toEqual(['tabs']);
+    expect(b.stored.size).toBe(1);
   });
 });
 
