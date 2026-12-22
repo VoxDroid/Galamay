@@ -27,6 +27,11 @@ All notable changes to Galamay. The format follows
   can work on its own branch `galamay/<name>` in its own copy of a repository,
   under `.galamay/worktrees`. Both ask every time and cannot be undone. Hooks
   and filters do not run, so a repository with Git LFS files is refused.
+- Three more chat sites: Z.ai, Perplexity and Qwen. Built from recordings of
+  their pages and tested with stand-ins; not yet run on the real sites.
+- On Qwen, which draws finished code again in an editor, the code is kept from
+  the page before that. A reply with a code block that could not be read whole
+  is not passed on, and the side panel says so.
 
 ### Fixed
 
@@ -38,7 +43,8 @@ All notable changes to Galamay. The format follows
   place of its pointer. The AI is told why.
 - The chosen model is shown with the chat, in History and in the side panel,
   and a change while a task runs is said; Settings, Safety can pause the task
-  then. Read only, on Mistral Le Chat only so far; not tried on the real site.
+  then. Read only, on Mistral Le Chat, Qwen and Z.ai; not tried on the real
+  sites.
 - "Attach a page" in the side panel puts the visible text of tabs you choose
   into the chat as a text file, without sending it. The browser is asked for
   the permissions at the click, and they are given back after. Text only, not

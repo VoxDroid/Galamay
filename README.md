@@ -118,7 +118,7 @@ or as your system is set; roomy or compact.
 | **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
 | **The web** | Web search, web pages and web requests, files attached to the chat, and "Attach a page" in the side panel for pages you have open |
 | **Memory** | Project instruction files, skills, and notes for each folder |
-| **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, a plan mode in which the AI first says what it wants to do, and on Mistral Le Chat the chosen model, with an optional pause when it changes |
+| **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, a plan mode in which the AI first says what it wants to do, and on Mistral Le Chat, Qwen and Z.ai the chosen model, with an optional pause when it changes |
 | **Care** | Values that look like passwords and keys are masked before they reach a chat. Keys, credentials and browser profiles are blocked even inside a granted folder. |
 
 <p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>
@@ -170,6 +170,7 @@ folder and press Reload on the extensions page. Firefox has an add-on signed by 
 | Gemini, Google AI Studio, claude.ai, T3 Chat | Passed the long test in full on 2026-12-15 |
 | DeepSeek, Kimi, Mistral Le Chat, OpenRouter | Ran on 2026-12-15 until the site's own limit for free use, which Galamay reports |
 | ChatGPT, Grok | Run by hand on 2026-12-09, not with the long test |
+| Z.ai, Perplexity, Qwen | Built from a recording of each page on 2026-12-22; Galamay has not been run on them yet |
 
 The long test is ten files one step at a time, a 600-line read, five calls in
 one reply, an exact copy, and an edit with its undo. The tools added after it
@@ -178,8 +179,8 @@ have been tested with a stand-in chat only.
 A site can change its page at any time, so Galamay checks the page and says
 when something is not where it expects it. OpenRouter bills messages at the
 price of the room's model. [docs/providers.md](docs/providers.md) has each
-site's known limits, its terms, how to check it by hand, and why Qwen is left
-out.
+site's known limits, its terms, how to check it by hand, and how Qwen's code
+boxes are read.
 
 <p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>
 
@@ -316,8 +317,8 @@ grants a folder. The full list is in the
 Extension, in `apps/extension`:
 
 ```
-pnpm build        # production build into dist/production (the ten chat sites)
-pnpm build:dev    # development build into dist/development (the mock chat pages and the ten sites)
+pnpm build        # production build into dist/production (the thirteen chat sites)
+pnpm build:dev    # development build into dist/development (the mock chat pages and the thirteen sites)
 pnpm mock-chat    # serves the mock chat page on http://127.0.0.1:47690
 ```
 
