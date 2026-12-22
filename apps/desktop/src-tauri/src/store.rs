@@ -212,8 +212,21 @@ impl PrefsFile {
     /// Loads the preferences from the data folder.
     pub fn open(dir: &Path) -> Self {
         let path = dir.join(PREFS_FILE);
-        let prefs = load(&path);
-        Self { path, prefs }
+        let first = !path.exists();
+        let mut p = Self {
+            prefs: load(&path),
+            path,
+        };
+        if first {
+            // Versions before there were languages wrote this file only once
+            // something was set; their journal tells them from a new
+            // installation. Saved now, as the engine is about to make one.
+            if dir.join("journal.db").exists() {
+                p.prefs.language = english();
+            }
+            p.save();
+        }
+        p
     }
 
     /// Saves the current values. Returns whether that worked.
@@ -246,6 +259,19 @@ mod tests {
         let p = PrefsFile::open(d.path());
         assert_eq!(p.prefs.language.as_deref(), Some("en"));
         assert!(p.prefs.start_in_tray);
+        // One that never set anything has no such file, only its journal.
+        fs::remove_file(d.path().join(PREFS_FILE)).unwrap();
+        fs::write(d.path().join("journal.db"), b"").unwrap();
+        for _ in 0..2 {
+            let p = PrefsFile::open(d.path());
+            assert_eq!(p.prefs.language.as_deref(), Some("en"));
+        }
+        // A new installation is still one once its journal is there.
+        fs::remove_file(d.path().join("journal.db")).unwrap();
+        fs::remove_file(d.path().join(PREFS_FILE)).unwrap();
+        PrefsFile::open(d.path());
+        fs::write(d.path().join("journal.db"), b"").unwrap();
+        assert_eq!(PrefsFile::open(d.path()).prefs.language, None);
     }
 
     #[test]
