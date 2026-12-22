@@ -42,7 +42,7 @@ test.describe('the side panel, second round', () => {
     const row = earlier.locator('[data-task-id="e1"]');
     await row.getByTestId('earlier-undo').click();
     await expect(row.getByTestId('earlier-undo-confirm')).toContainText('Undo the change this task made?');
-    await expect(row.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await expect(row.getByRole('button', { name: 'Keep the changes' })).toBeFocused();
     const before = engine.mark();
     await row.getByTestId('earlier-undo-confirm-yes').click();
     const undo = await engine.waitFor('undo', () => true, 10_000, before);

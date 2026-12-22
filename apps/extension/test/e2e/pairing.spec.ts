@@ -5,6 +5,15 @@ import { test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, us
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
+/** The same app started again on another port: it keeps its pairing. */
+async function movedTo(port: number, app: FakeEngine): Promise<FakeEngine> {
+  const moved = new FakeEngine(port);
+  moved.adoptPairing(app);
+  await app.stop();
+  await moved.start();
+  return moved;
+}
+
 test.describe('pairing', () => {
   test('the app works in another language: the page turns to it and still says that the browser is paired', async ({ context, extensionId, engine }) => {
     engine.appSettings.language = 'es';
@@ -236,7 +245,7 @@ test.describe('pairing', () => {
 
   test('a Galamay app that is not paired, on a lower port, is passed over: the session is with the paired one', async ({ context, extensionId, engine }) => {
     // The engine on 47615 is not paired; the paired one is on a later port.
-    const paired = new FakeEngine(47616);
+    let paired = new FakeEngine(47616);
     await paired.start();
     try {
       await pair(context, extensionId, paired);
@@ -244,10 +253,9 @@ test.describe('pairing', () => {
       expect(engine.all('pair')).toHaveLength(1);
       expect(engine.all('pair_share')).toHaveLength(0);
       const before = engine.mark();
-      const pBefore = paired.mark();
-      await paired.stop();
-      await paired.start();
-      await paired.waitSession(pBefore);
+      // The extension asks the last port first, so the paired app comes back on a later one.
+      paired = await movedTo(47617, paired);
+      await paired.waitSession(0);
       // On each search the unpaired app gets a `hello` with a nonce and nothing else.
       expect(engine.all('hello').length).toBeGreaterThan(0);
       for (const m of engine.received.slice(before)) expect(['hello']).toContain(m.type);
@@ -261,17 +269,15 @@ test.describe('pairing', () => {
   });
 
   test('an app paired with someone else, on the default port, gets a nonce and nothing more', async ({ context, extensionId, engine }) => {
-    const paired = new FakeEngine(47616);
+    let paired = new FakeEngine(47616);
     await paired.start();
     try {
       await pair(context, extensionId, paired);
       engine.pairElsewhere();
       const before = engine.mark();
-      const pBefore = paired.mark();
-      // The paired app restarts; the search passes the other app first.
-      await paired.stop();
-      await paired.start();
-      await paired.waitSession(pBefore);
+      // The paired app restarts on a later port; the search passes the other app first.
+      paired = await movedTo(47617, paired);
+      await paired.waitSession(0);
       const { page, tab } = await openChat(context, paired);
       await userSends(page, 'private words for the paired app only');
       await paired.waitFor('user_message', (m) => m.tab === tab);

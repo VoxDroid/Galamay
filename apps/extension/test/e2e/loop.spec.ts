@@ -295,9 +295,9 @@ test.describe('the full loop', () => {
     engine.send({ type: 'task_state', tab, task: 't4', state: 'done' });
     const before = engine.mark();
     await panel.getByTestId('undo').click();
-    // An undo cannot be undone: the panel asks first, with Cancel taking the focus.
+    // An undo cannot be undone: the panel asks first, with the button that keeps the changes taking the focus.
     await expect(panel.getByTestId('undo-confirm')).toContainText('Undo the change this task made?');
-    await expect(panel.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await expect(panel.getByRole('button', { name: 'Keep the changes' })).toBeFocused();
     await panel.keyboard.press('Escape');
     await expect(panel.getByTestId('undo-confirm')).toHaveCount(0);
     await panel.waitForTimeout(300);

@@ -42,7 +42,7 @@ async function engineKey(h: Harness): Promise<Buffer> {
 }
 
 // The browser's name and version are not in the hello: they travel in `client_info`, after the engine has proven itself.
-const HELLO_KEYS = ['ext_version', 'id', 'nonce', 'type', 'v'];
+const HELLO_KEYS = ['ext_version', 'id', 'nonce', 'say_now', 'type', 'v'];
 
 /** What the extension tells the user (section 2, "If no port pairs" and "Why pairing is closed"). */
 const WORDS = {
@@ -119,9 +119,9 @@ async function sessionWith(port: number, origin: string, key: Uint8Array): Promi
 
 /**
  * Pairs the extension with the real engine on the higher of two ports,
- * opens a chat, then puts `makeFake` on the lower port and restarts the
- * engine, so the extension looks for it again from the first port and meets
- * the fake first.
+ * opens a chat, then puts `makeFake` on the lower port and stops the engine,
+ * so the extension looks for it on every port and meets the fake. The engine
+ * starts again after that.
  */
 async function pairedThenFakeBelow(h: Harness, makeFake: (port: number, high: number) => Promise<WsServer>): Promise<{ low: number; high: number; chat: Chat; key: string; fake: WsServer }> {
   const [low, high] = await freeLinkPorts(2);
@@ -135,8 +135,12 @@ async function pairedThenFakeBelow(h: Harness, makeFake: (port: number, high: nu
   const fake = await onFreePort(low!, () => makeFake(low!, high!));
   h.onDispose(() => fake.close());
   await h.engine.stop();
+  // The extension asks the port the engine was on first, so the engine stays
+  // away until the fake was tried. A Galamay extension in another browser on
+  // this computer looks on the same ports and does not count.
+  const own = `chrome-extension://${h.extensionId}`;
+  await expect.poll(() => fake.origins.filter((o) => o === own).length, { timeout: 60_000, message: 'the extension never tried the earlier port' }).toBeGreaterThan(0);
   await h.restartEngine();
-  await expect.poll(() => fake.connections.length, { timeout: 60_000, message: 'the extension never tried the earlier port' }).toBeGreaterThan(0);
   await h.waitConnected(60_000);
   return { low: low!, high: high!, chat, key, fake };
 }
@@ -206,7 +210,13 @@ test('a program on an earlier port that passes session frames on to the real eng
   const r = await pairedThenFakeBelow(h, async (low, high) => {
     const relay = new WsServer((down, origin) => {
       void (async () => {
-        const up = await wsOpen(high, { origin }).catch(() => null);
+        // The extension asks the engine's own port first, so it comes here
+        // while the engine is restarting: the relay waits until it is back.
+        let up: Ws | null = null;
+        for (let i = 0; i < 40 && !up; i++) {
+          up = await wsOpen(high, { origin }).catch(() => null);
+          if (!up) await new Promise((r) => setTimeout(r, 100));
+        }
         if (!up) return down.destroy();
         const pump = async (from: Ws, to: Ws, dir: 'up' | 'down'): Promise<void> => {
           for (;;) {
