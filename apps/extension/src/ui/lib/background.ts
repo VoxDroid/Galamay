@@ -13,7 +13,7 @@ export interface BackgroundLink {
 function isBgToPanel(x: unknown): x is BgToPanel {
   if (typeof x !== 'object' || x === null) return false;
   const k = (x as { k?: unknown }).k;
-  return k === 'snapshot' || k === 'pair_result' || k === 'refused';
+  return k === 'snapshot' || k === 'pair_result' || k === 'refused' || k === 'attach_result';
 }
 
 /**

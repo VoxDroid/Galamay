@@ -193,7 +193,8 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
   /** Takes out what a way added: the site's remove control on each new file element, and any typed text. */
   const removeAdded = async (scope: Element, before: Seen): Promise<void> => {
     const clicked = new Set<Element>();
-    const added = [...files.flatMap((f) => naming(scope, f)), ...previews(scope)];
+    // Image previews are looked at only when an image was attached: others there are not of this attempt.
+    const added = [...files.flatMap((f) => naming(scope, f)), ...(files.some(isImage) ? previews(scope) : [])];
     for (const el of added) {
       let box: Element | null = el;
       for (let up = 0; up < 4 && box && box !== scope; up++, box = box.parentElement) {

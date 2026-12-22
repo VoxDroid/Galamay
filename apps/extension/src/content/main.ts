@@ -294,6 +294,15 @@ function run(spec: ProviderSpec): void {
         }
         break;
       }
+      case 'attach': {
+        const { rid } = m;
+        const file = new File([m.text], m.name, { type: 'text/plain' });
+        void adapter.attachForUser([file]).then(
+          (error) => post({ k: 'attach_result', rid, error }),
+          () => post({ k: 'attach_result', rid, error: ATTACH_WORDS.page }),
+        );
+        break;
+      }
       case 'send_text': {
         const { rid, key } = m;
         // The background never sends a key twice; this page refuses to type one twice anyway.

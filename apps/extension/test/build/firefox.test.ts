@@ -91,11 +91,14 @@ describe('firefox build: the manifest', () => {
 
   it('has none of the Chrome-only keys and none Firefox does not know', async () => {
     const m = await readManifest(ffDir);
-    for (const key of ['externally_connectable', 'side_panel', 'minimum_chrome_version', 'optional_host_permissions', 'optional_permissions', 'commands', 'declarative_net_request']) {
+    for (const key of ['externally_connectable', 'side_panel', 'minimum_chrome_version', 'commands', 'declarative_net_request']) {
       expect(m[key], key).toBeUndefined();
     }
     expect(Object.keys(m['background'] as object)).not.toContain('service_worker');
     expect(m['permissions']).toEqual(['storage', 'alarms']);
+    // Optional, for "Attach a page", as in Chrome.
+    expect(m['optional_permissions']).toEqual(['tabs', 'scripting']);
+    expect(m['optional_host_permissions']).toEqual(['http://*/*', 'https://*/*']);
     const text = JSON.stringify(m);
     for (const word of ['service_worker', 'sidePanel', 'use_dynamic_url', '<all_urls>', 'externally_connectable']) expect(text, word).not.toContain(word);
     expect(text).not.toMatch(/\*:\/\/\*/);

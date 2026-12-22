@@ -1079,6 +1079,28 @@ export class ChatAdapter {
     }
   }
 
+  /**
+   * Puts files the user chose ("Attach a page") into the message box and
+   * nothing more: nothing is typed or sent. Null when they are in, else why
+   * not. Text the user has in the box is left as it is.
+   */
+  async attachForUser(files: readonly File[]): Promise<string | null> {
+    if (!this.started || !this.onRoute()) return ATTACH_WORDS.page;
+    const composer = this.one(this.spec.composer.selector);
+    if (!composer) return ATTACH_WORDS.page;
+    if (this.typing > 0) return ATTACH_WORDS.typing;
+    // A way that fails takes what it added out again: never with the user's own files there.
+    if (this.filesShown() > 0 || this.attachmentCount() > 0) return ATTACH_WORDS.held;
+    this.typing++;
+    try {
+      return await this.attachFiles(composer, files);
+    } finally {
+      this.attachedRemove = null;
+      this.typing--;
+      this.maybeHalt();
+    }
+  }
+
   holdInstructions(text: string): boolean {
     return this.gate.hold(text);
   }
@@ -1931,6 +1953,8 @@ export class ChatAdapter {
       }
     }
     // The generic chain: the site's file input, a paste, a drop, each once.
+    // Text already in the box is the user's: it is never emptied (only with "Attach a page" can it hold any).
+    const draft = this.readComposer(composer).trim() !== '';
     const out = await attachGeneric(
       {
         win: this.win,
@@ -1939,7 +1963,7 @@ export class ChatAdapter {
           const el = this.one(this.spec.composer.selector);
           return el === null ? '' : this.readComposer(el);
         },
-        clearComposer: () => this.clearComposer(),
+        clearComposer: () => (draft ? Promise.resolve() : this.clearComposer()),
         visible: (el) => this.visible(el),
         press: (el) => this.press(el),
         root: () => this.scope(),
