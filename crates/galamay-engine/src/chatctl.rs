@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 use crate::events::EngineEvent;
 use crate::shared::Shared;
 
+/// The start of the chat id of a connected program. The extension's chat ids
+/// cannot hold a `:`, so no page can name itself one.
+pub(crate) const PROGRAM_CHAT: &str = "program:";
 /// The file the levels are kept in.
 pub const CHAT_ACCESS_FILE: &str = "chat-access.json";
 /// Most chats that keep a level or a plan switch of their own.
@@ -220,11 +223,15 @@ fn lock(inner: &Inner) -> MutexGuard<'_, State> {
 }
 
 fn level_in(s: &State, chat: &str) -> AccessLevel {
-    s.saved
-        .chats
-        .get(chat)
-        .and_then(|r| r.level)
-        .unwrap_or_else(|| default_in(s))
+    let own = s.saved.chats.get(chat).and_then(|r| r.level);
+    // A connected program starts read only, whatever the default is.
+    own.unwrap_or_else(|| {
+        if chat.starts_with(PROGRAM_CHAT) {
+            AccessLevel::ReadOnly
+        } else {
+            default_in(s)
+        }
+    })
 }
 
 fn default_in(s: &State) -> AccessLevel {
@@ -275,7 +282,11 @@ impl Inner {
             return Ok(());
         };
         let tmp = dir.join(format!("{CHAT_ACCESS_FILE}.tmp"));
-        let bytes = serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?;
+        // What is set for a connected program holds while it is connected
+        // and is not kept.
+        let mut kept = saved.clone();
+        kept.chats.retain(|c, _| !c.starts_with(PROGRAM_CHAT));
+        let bytes = serde_json::to_vec_pretty(&kept).map_err(|e| e.to_string())?;
         std::fs::write(&tmp, bytes)
             .and_then(|()| std::fs::rename(&tmp, dir.join(CHAT_ACCESS_FILE)))
             .map_err(|e| format!("the chat access levels could not be saved ({e})"))
@@ -408,6 +419,13 @@ impl ChatControls {
         Ok(saved
             .err()
             .map(|why| format!("{why}. The level holds until Galamay is closed.")))
+    }
+
+    /// Drops what was set for a connected program that is gone.
+    pub(crate) fn forget(&self, chat: &str) {
+        if chat.starts_with(PROGRAM_CHAT) {
+            lock(&self.0).saved.chats.remove(chat);
+        }
     }
 
     /// Sets the level of `chat`. The user's choice, made in the desktop app;

@@ -17,6 +17,7 @@
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import ExtraToolsSettings from './ExtraToolsSettings.svelte';
+  import ToolServerBlock from './ToolServerBlock.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import InstructionFiles from './InstructionFiles.svelte';
   import { refocus } from '../lib/focus.ts';
@@ -730,6 +731,7 @@
   {/if}
   {#if shows('developers')}
   <ExtraToolsSettings {app} />
+  <ToolServerBlock {app} />
 
   <fieldset class="boxes" data-testid="control-settings">
     <legend class="display d1">Control server</legend>

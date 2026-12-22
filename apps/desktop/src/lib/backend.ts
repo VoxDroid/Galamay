@@ -18,6 +18,7 @@ import type {
   CommandRule,
   ControlSettings,
   ControlStatus,
+  ToolServerView,
   McpConfig,
   SignInPlan,
   ProbeReport,
@@ -156,6 +157,14 @@ export interface Backend {
   chooseWindow(task: string, callId: string, window: number): Promise<void>;
   /** Sets the control server; returns its status read again, with the endpoint while it runs. */
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
+  /** The tool server for other programs and who is connected to it. */
+  toolServer(): Promise<ToolServerView>;
+  setToolServer(on: boolean): Promise<ToolServerView>;
+  newToolServerPort(): Promise<ToolServerView>;
+  /** The tool server's token, only for Show and Copy. */
+  toolServerToken(): Promise<string>;
+  newToolServerToken(): Promise<ToolServerView>;
+  disconnectProgram(id: string): Promise<ToolServerView>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
   selfCheck(): Promise<CheckLine[]>;
   probeChat(tab: number): Promise<ProbeReport | null>;
@@ -338,6 +347,12 @@ export const tauriBackend: Backend = {
   captureWindows: () => call('capture_windows'),
   chooseWindow: (task, callId, window) => call('choose_window', { task, call_id: callId, window }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
+  toolServer: () => call('tool_server'),
+  setToolServer: (on) => call('set_tool_server', { on }),
+  newToolServerPort: () => call('new_tool_server_port'),
+  toolServerToken: () => call('tool_server_token'),
+  newToolServerToken: () => call('new_tool_server_token'),
+  disconnectProgram: (id) => call('disconnect_program', { id }),
   selfCheck: () => call('self_check'),
   probeChat: (tab) => call('probe_chat', { tab }),
   setWorkstyleSettings: (settings) => call('set_workstyle_settings', { settings }),

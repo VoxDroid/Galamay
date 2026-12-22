@@ -11,7 +11,9 @@
 //! batch and undo keeps the node to one batch at a time across all tabs
 //! (section 9, "One at a time").
 
-use std::collections::{HashMap, HashSet, VecDeque};
+mod programs;
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -48,6 +50,7 @@ use crate::secure::{new_task_id, sha256};
 use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
 use crate::sites::SiteSettings;
 use galamay_protocol::access::AccessLevel;
+pub(crate) use programs::{Answer, Opened, ProgramRequest, Started};
 
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
@@ -314,6 +317,8 @@ pub(crate) enum Api {
         mode: ApprovalMode,
         reply: oneshot::Sender<usize>,
     },
+    /// Programs connected to the tool server.
+    Program(ProgramRequest),
     CloseAll {
         why: Kill,
         reply: oneshot::Sender<()>,
@@ -713,6 +718,12 @@ pub(crate) struct Core {
     session: Option<Session>,
     tabs: HashMap<TabId, Tab>,
     tasks: HashMap<String, Task>,
+    /// The programs connected to the tool server, by session.
+    programs: BTreeMap<String, programs::Program>,
+    /// The tab number of the last program; they count down from zero.
+    last_program_tab: TabId,
+    /// What holds for all connected programs together.
+    program_limits: programs::Limits,
     ended: VecDeque<String>,
     send_ids: HashMap<String, String>,
     instructions: String,
@@ -822,6 +833,9 @@ impl Core {
             session: None,
             tabs: HashMap::new(),
             tasks: HashMap::new(),
+            programs: BTreeMap::new(),
+            last_program_tab: 0,
+            program_limits: programs::Limits::default(),
             ended: VecDeque::new(),
             send_ids: HashMap::new(),
             instructions,
@@ -947,6 +961,10 @@ impl Core {
     /// Gives a message its id and encodes it. `None` for a frame over the
     /// limit, which section 3, "Frame size", rules out.
     fn encode(&self, message: EngineMessage) -> Option<(String, String)> {
+        // Nothing of a program's chat ever goes to the extension.
+        if tab_of(&message).is_some_and(|tab| tab < 0) {
+            return None;
+        }
         let id = self.shared.msg_id()?;
         let kind = message.type_name();
         match frames::encode_checked(Envelope::new(id.clone(), message)) {
@@ -1536,6 +1554,9 @@ impl Core {
                 t.open_task = None;
             }
         }
+        if tab < 0 {
+            self.program_task_ended(tab, phase == Phase::Running);
+        }
         self.ended.push_back(task_id.to_owned());
         while self.ended.len() > MAX_ENDED_TASKS {
             if let Some(old) = self.ended.pop_front() {
@@ -2024,7 +2045,10 @@ impl Core {
         result: Result<Vec<Planned>, String>,
         pictures: Option<Pictures>,
     ) {
-        let mode = self.mode;
+        let mode = self
+            .tasks
+            .get(task_id)
+            .map_or(self.mode, |t| self.mode_for(t.tab));
         let ceiling = self
             .tasks
             .get(task_id)
@@ -2272,6 +2296,11 @@ impl Core {
             outcomes.push(o);
         }
         self.send_cards(task_id, &ids);
+        if self.tasks.get(task_id).is_some_and(|t| t.tab < 0) {
+            let results: Vec<(String, Outcome)> = ids.into_iter().zip(outcomes).collect();
+            self.program_results(task_id, &results);
+            return;
+        }
         let preamble = self.results_preamble(task_id);
         let body_chars = self.body_chars_of_task(task_id);
         let text = mapping::results_text_sized(
@@ -2609,9 +2638,11 @@ impl Core {
     /// again with it (section 7, "Approval modes"). A batch that started
     /// running is not touched.
     fn take_back_by_mode(&mut self) {
-        let mode = self.mode;
         let rules = self.rules.clone();
         for task_id in self.approving_tasks() {
+            let Some(mode) = self.tasks.get(&task_id).map(|t| self.mode_for(t.tab)) else {
+                continue;
+            };
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
             };
@@ -2691,6 +2722,14 @@ impl Core {
     /// What may run in the chat a tab shows now (section 7, "Access level per
     /// chat"): the chat's level, or read only in plan mode.
     fn ceiling_of_tab(&self, tab: TabId) -> Ceiling {
+        // A program that is gone keeps nothing but reading.
+        if tab < 0 && !self.tabs.contains_key(&tab) {
+            return Ceiling {
+                access: AccessLevel::ReadOnly,
+                plan: false,
+                off: Default::default(),
+            };
+        }
         self.chats.ceiling_of(&self.chat_id_of(tab))
     }
 
@@ -2822,8 +2861,16 @@ impl Core {
     fn would_run(&self, mode: ApprovalMode) -> usize {
         self.approving_tasks()
             .iter()
-            .filter_map(|id| self.tasks.get(id)?.batch.as_ref())
-            .map(|b| {
+            .filter_map(|id| self.tasks.get(id))
+            .filter_map(|t| {
+                let mode = if t.tab < 0 && mode == ApprovalMode::Bypass {
+                    ApprovalMode::Auto
+                } else {
+                    mode
+                };
+                Some((mode, t.batch.as_ref()?))
+            })
+            .map(|(mode, b)| {
                 b.calls
                     .iter()
                     .filter(|c| mode_decides(mode, c, &self.rules).is_some())
@@ -2835,9 +2882,11 @@ impl Core {
     /// After the mode was raised: each call still waiting that the new mode
     /// allows is decided as allowed, once, as if the user had allowed it.
     fn allow_waiting_by_mode(&mut self) {
-        let mode = self.mode;
         let rules = self.rules.clone();
         for task_id in self.approving_tasks() {
+            let Some(mode) = self.tasks.get(&task_id).map(|t| self.mode_for(t.tab)) else {
+                continue;
+            };
             let Some(task) = self.tasks.get_mut(&task_id) else {
                 continue;
             };
@@ -3110,6 +3159,10 @@ impl Core {
             return;
         }
         self.extras.forget_task(task_id);
+        if self.tasks.get(task_id).is_some_and(|t| t.tab < 0) {
+            self.program_batch_done(task_id);
+            return;
+        }
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -3536,6 +3589,9 @@ impl Core {
         let mut seen: HashSet<String> = HashSet::new();
         for t in self.tasks.values().filter(|t| !t.ended()) {
             seen.insert(t.id.clone());
+            if t.tab < 0 {
+                continue;
+            }
             listed.push((t.id.clone(), t.tab, t.state, t.reason.clone()));
         }
         // The task record holds this run's tasks and earlier runs', newest
@@ -3555,7 +3611,7 @@ impl Core {
         });
         let rest: Vec<_> = from_record.chain(from_memory).collect();
         for (id, tab, state, reason) in rest {
-            if seen.contains(&id) {
+            if tab < 0 || seen.contains(&id) {
                 continue;
             }
             let open = matches!(
@@ -3623,7 +3679,7 @@ impl Core {
         let mut idle: Vec<(Duration, TabId)> = self
             .tabs
             .iter()
-            .filter(|(_, t)| t.open_task.is_none() && !t.present)
+            .filter(|(id, t)| **id >= 0 && t.open_task.is_none() && !t.present)
             .map(|(id, t)| (t.touched, *id))
             .collect();
         idle.sort();
@@ -3708,6 +3764,9 @@ impl Core {
         task.format_errors = 0;
         task.phase = Phase::Idle;
         let held = task.held.take();
+        if task.tab < 0 {
+            self.program_continued();
+        }
         self.set_state(task_id, TaskState::Running, None);
         if let Some((text, files)) = held {
             self.queue_send_with(task_id, text, files);
@@ -3766,7 +3825,9 @@ impl Core {
         }
         if t.state == TaskState::Paused {
             let why = t.reason.clone().unwrap_or_else(|| "Paused.".into());
-            let what = if t.held.is_some() {
+            let what = if t.tab < 0 {
+                "Press Continue to let the program go on."
+            } else if t.held.is_some() {
                 "Press Continue to type the results again, or send a message in the chat."
             } else {
                 "Press Continue, or send a message in the chat, to let the task go on."
@@ -3820,6 +3881,10 @@ impl Core {
                         .into(),
                 ),
             },
+            Phase::Idle if t.tab < 0 => a(
+                ActivityKind::WaitingForAi,
+                "Waiting for the program's next call.".into(),
+            ),
             Phase::Idle => a(ActivityKind::WaitingForAi, "Waiting for the AI's reply.".into()),
         };
         activity.with_tab_hidden(self.tabs.get(&t.tab).is_some_and(|tab| tab.hidden))
@@ -4010,10 +4075,11 @@ impl Core {
         // listed were for that session.
         self.shared.set_sites(Vec::new());
         let now = self.now();
-        for tab in self.tabs.values_mut() {
+        for (id, tab) in &mut self.tabs {
             tab.present = false;
             tab.hidden = false;
-            if tab.open_task.is_some() && tab.lost_since.is_none() {
+            // A program has no tab to come back to.
+            if *id >= 0 && tab.open_task.is_some() && tab.lost_since.is_none() {
                 tab.lost_since = Some(now);
             }
         }
@@ -4084,6 +4150,10 @@ impl Core {
 
     fn on_frame(&mut self, env: Envelope<ExtensionMessage>) {
         let re = env.id;
+        if let Some(code) = self.of_a_program(&env.message) {
+            self.reply_error(&re, code, "The extension has no such tab or task.");
+            return;
+        }
         match env.message {
             ExtensionMessage::ChatReady {
                 tab,
@@ -4279,7 +4349,7 @@ impl Core {
         trace: bool,
         reply: oneshot::Sender<Result<crate::probe::ProbeAnswer, EngineError>>,
     ) {
-        if !self.tabs.get(&tab).is_some_and(|t| !t.closed) {
+        if tab < 0 || !self.tabs.get(&tab).is_some_and(|t| !t.closed) {
             let _ = reply.send(Err(EngineError::UnknownTab(tab)));
             return;
         }
@@ -4909,10 +4979,12 @@ impl Core {
                 let _ = reply.send(r);
             }
             Api::Chats { reply } => {
+                // Browser tabs only; connected programs are not chats one
+                // can send into.
                 let mut v: Vec<ChatInfo> = self
                     .tabs
                     .iter()
-                    .filter(|(_, t)| !t.closed)
+                    .filter(|(id, t)| **id >= 0 && !t.closed)
                     .map(|(id, t)| ChatInfo {
                         tab: *id,
                         chat: t.chat.clone(),
@@ -5038,6 +5110,7 @@ impl Core {
                 let r = self.set_mode(mode, ModeSource::App, None);
                 let _ = reply.send(r.map(|()| self.mode));
             }
+            Api::Program(request) => self.on_program(request),
             Api::CloseAll { why, reply } => {
                 self.shared.conns().kill_all(why);
                 self.on_session_lost();
@@ -5105,6 +5178,7 @@ impl Core {
             let watches = self.watches.clone();
             self.jobs.spawn_blocking(move || watches.poll(now));
         }
+        self.sweep_programs();
         self.shared.pairing().expire(now);
         self.shared.report_pairing_ends();
         self.expire_probes(
@@ -5170,6 +5244,34 @@ impl Core {
         }
         self.expire_says(false);
         self.expire_mode_asks(false);
+    }
+}
+
+/// The tab a message to the extension is about, when it names one.
+fn tab_of(message: &EngineMessage) -> Option<TabId> {
+    use EngineMessage as M;
+    match message {
+        M::Instructions { tab, .. }
+        | M::SendText { tab, .. }
+        | M::Cards { tab, .. }
+        | M::Approval { tab, .. }
+        | M::TaskState { tab, .. }
+        | M::Processes { tab, .. }
+        | M::Probe { tab, .. }
+        | M::Say { tab, .. }
+        | M::SetPageMode { tab, .. } => Some(*tab),
+        M::PairChallenge { .. }
+        | M::PairReply { .. }
+        | M::Paired { .. }
+        | M::Challenge { .. }
+        | M::Welcome { .. }
+        | M::Synced { .. }
+        | M::UndoReport { .. }
+        | M::Mode { .. }
+        | M::Pong { .. }
+        | M::AttachmentPart { .. }
+        | M::Settings { .. }
+        | M::Error { .. } => None,
     }
 }
 
@@ -5727,6 +5829,12 @@ fn attach_node_files(
     let ids: Vec<&str> = ctx.cards.iter().map(String::as_str).collect();
     let attach_tool = o.tool == "fs.attach";
     for f in files {
+        // A connected program's results are text; nothing is kept to attach.
+        if ctx.tab < 0 {
+            o.body
+                .push_str("\nThe image itself is not sent: a connected program gets text only.");
+            break;
+        }
         let refused = if !ctx.ai_attachments {
             Some("the user switched off attachments in Galamay".to_owned())
         } else if !ctx.can_attach {

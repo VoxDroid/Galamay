@@ -17,7 +17,7 @@
   import { accessLabel } from '../lib/access.ts';
   import { SvelteSet } from 'svelte/reactivity';
   import { ARM_DELAY_MS, BRIEF_FROM, REMEMBER_TEXT, canRememberForTask, commonReason, fingerprint, isBrief, needsHold } from '../lib/approval.ts';
-  import { allowAllLabel, nativePathsIn, plural } from '../lib/text.ts';
+  import { FROM_PROGRAM, allowAllLabel, nativePathsIn, plural } from '../lib/text.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -106,15 +106,18 @@
       {@const rows = rowsOf(p)}
       {@const reason = commonReason(rows)}
       {@const bk = batchKey(p)}
+      {@const from = p.chat?.chat ? p.chat : (app.task(p.task)?.chat ?? p.chat)}
+      {@const program = from?.site === 'program'}
       <section class="group" data-testid="approval-group" data-task={p.task} aria-label="Requests for one task">
         <header class="group-head">
           <p class="sm from" data-testid="approval-chat">
-            <span class="muted">From the chat</span>
-            <ChatName chat={p.chat?.chat ? p.chat : (app.task(p.task)?.chat ?? p.chat)} tab={p.tab} />
+            {#if !program}<span class="muted">From the chat</span>{/if}
+            <ChatName chat={from} tab={p.tab} />
           </p>
+          {#if program}<p class="sm" data-testid="approval-from-program">{FROM_PROGRAM}</p>{/if}
           {#if p.access}
             <p class="sm" data-testid="approval-access">
-              <span class="muted">Access in this chat</span>
+              <span class="muted">{program ? 'Access of this program' : 'Access in this chat'}</span>
               {accessLabel(p.access)}{p.plan ? ', plan mode on' : ''}
             </p>
           {/if}

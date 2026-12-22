@@ -141,7 +141,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | OAuth sign-in to remote servers (a "Sign in" button on the server; PKCE, tokens kept in the data folder). Tried against local stand-in servers only, not a real service or browser. No client ID metadata documents, no extra scopes after a 403 | done |
 | WebSocket transport (`ws://` or `wss://`, sub-protocol `mcp`, same checks as HTTP). Tried against a local stand-in server only, not a real server and not over `wss` | done |
 | Control server for other agents: read chats, tasks and site checks, and send a message into a chat; local only, off by default, can never approve, grant or change the mode | done |
-| Galamay's file and command tools offered as a tool server to other clients | later |
+| Galamay's file and command tools offered as a tool server to other clients: a local MCP server, off by default, with the folders, approvals, History and undo of a chat; a program starts read only. Tried with a test client only, not with a real editor or agent | done |
 
 ## H. Working style
 

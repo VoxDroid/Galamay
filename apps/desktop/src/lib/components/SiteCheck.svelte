@@ -39,7 +39,8 @@
   }
 </script>
 
-{#if tab !== null && (failing || answer === 'fine' || answer === 'none' || checking || error !== null || place === 'detail')}
+<!-- A connected program has a tab number below zero and no page to check. -->
+{#if tab !== null && tab >= 0 && (failing || answer === 'fine' || answer === 'none' || checking || error !== null || place === 'detail')}
   <div class="site-check" data-testid="site-check" data-state={failing ? 'failing' : 'fine'}>
     {#if failing}
       <p class="sm muted" data-testid="site-check-warning">{SITE_CHECK_WORDS.warning}</p>

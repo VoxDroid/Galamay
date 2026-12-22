@@ -1205,15 +1205,16 @@ A local MCP server with which a developer's own agent can look at what Galamay d
 | --- | --- |
 | Locked (below) | 429 with `Retry-After` |
 | More than 8 requests being handled | 503 |
-| An `Origin` header, whatever it holds | 403 |
+| An `Origin`, `Sec-Fetch-Site` or `Sec-Fetch-Dest` header, whatever it holds, or a `Sec-Fetch-Mode` other than `cors` | 403 |
 | `Host` is not `127.0.0.1:<port>` or `localhost:<port>` | 403 |
-| `Authorization: Bearer <token>` missing or wrong (compared in constant time) | 401, counted |
+| No `Authorization: Bearer <token>` | 401, not counted |
+| A wrong token after `Bearer` (compared in constant time) | 401, counted |
 | Path is not `/mcp` | 404 |
 | Method is not `POST` | 405 with `Allow: POST` |
 | Body over 1 MiB (by `Content-Length`, or while reading) | 413 |
 | Not JSON, a batch, or not a JSON-RPC 2.0 request | 400 with a JSON-RPC error (`-32700`, `-32600`) |
 
-Five answers of 401 within 60 seconds lock the server: every request is answered 429 for 15 minutes, whatever it holds, then the count starts again. Time here is the engine's clock. A request with an `Origin` or a wrong `Host` is no wrong token and is not counted. A header or body that takes more than 10 seconds to arrive is dropped.
+Five wrong tokens within 60 seconds lock the server: every request is answered 429 for 15 minutes, whatever it holds, then the count starts again. Time here is the engine's clock. Nothing else is counted: not a request without a token, one a browser marks as its own, or one with a wrong `Host`. So a web page cannot lock the server. What a browser sends by itself for a page carries no `Bearer` value; a page may set `Authorization` for another origin only after a preflight, which carries `Origin` and is refused (in `no-cors` mode the browser drops the header); and a page served under a name that was made to point at `127.0.0.1` sends that name as `Host`. `Sec-Fetch-Mode: cors` alone passes because the `fetch` of Node sends it; a browser sends `Sec-Fetch-Site` with it. A header or body that takes more than 10 seconds to arrive is dropped.
 
 **Methods.** `initialize` answers with the protocol version the client asked for when it is one of `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, otherwise `2025-06-18`; the server is `galamay-control` with the version of the engine crate, and offers `tools` without `listChanged`. `notifications/*` and any other notification, and a response from the client, are answered 202 with no body. `ping` answers `{}`. `tools/list` and `tools/call` are below. Any other method is the JSON-RPC error `-32601`; an unknown tool name, a missing `name` or an `arguments` that is not an object is `-32602`.
 
@@ -1241,3 +1242,37 @@ Five answers of 401 within 60 seconds lock the server: every request is answered
 **A send into a hidden tab.** A browser may hold a background tab back, so the page can take the text and send it without the engine's page seeing the message appear. The extension then answers `delivery` with `error` `taken_tab_hidden`, and `galamay_chat_send` answers `{ "sent": true, "waiting": "tab_hidden", ... }` with a sentence in `note` that says the message is in the chat, that the site has not shown it because the tab is in the background, and that it is not sent again It is not `not_sent`: nothing is sent again, by the engine or by the extension, when the tab is shown; a place of the rate limit is used as for any send that went out.
 
 **Switching a site's mode.** `galamay_chat_mode` sends `set_page_mode` (section 3) and waits for `page_mode_result`. It is refused, with a sentence and nothing pressed, when the tab is unknown or the extension is not connected; when the chat is busy or not ready; when a task is open in that chat and is not waiting for the AI's next reply (as for sending: the page changes under it). The page refuses to switch in a chat that already has messages unless the request carries `any_chat` (which the engine writes only while `allow_mode_switch` is on), and says so in a sentence. Unlike sending, it is not gated on `allow_send`, and it has no rate limit of its own. The tools above still cannot answer an approval, change the approval mode or any setting. A failed switch is answered with the page's own sentence and nothing else changes.
+
+## 11. Tool server
+
+A local MCP server through which another program on this computer (an editor, a desktop chat app, an agent in a terminal) uses Galamay's own tools. It is not the control server of section 10, which lets a program look at Galamay: the two have their own switch, port, token and tools, and neither can do what the other does. It is off until the user turns it on in the desktop app; only the engine's API (`Engine::set_tool_server`) changes that.
+
+**What a program is to the engine.** Each connection is a chat without a browser tab. It has a tab number below zero and a chat id `program:<16 hex characters>`; the extension cannot report either, is sent nothing about them, and a `decision`, `resume`, `stop`, `stop_call`, `undo` or `get_attachment` for such a task is `unknown_task`. It is listed with the chats in the app under the site name "Another program" and the title `calls itself "<name>"`. The name is `clientInfo.name` cut to letters, digits, spaces and `- _ . +`, at most 40 characters; nothing checks it. The control server's `galamay_chats` does not list programs.
+
+The rules of a chat apply to it: granted folders, the access level, plan mode and tool groups, the approval mode, the user's rules, hooks and own commands, the blocks, the journal and undo, masking, the size of a result, taint, and the 40 steps of a task. Two differences: a program's level is read only until the user raises it, whatever the level of new chats is, and nothing set for it is kept after it is gone; and Bypass is never in force for it, so it counts as Auto there. No message it can send answers an approval, grants a folder, changes a mode or setting, stops or undoes anything.
+
+**Settings and token.** `tool-server-settings.json` in the data folder: `{ "enabled": false, "port": <port> }`. The port is picked by the system at the first start and kept. A kept port that cannot be used leaves the server off with a sentence in the app; only the user picks another. `tool-server-token` holds 32 random bytes as 64 hex characters, made at the first use and kept until the user asks for a new one, which cuts off every program that had the old one, a request that was still arriving included. When switching off cannot be saved, the server stops all the same and the app says that it will be on again at the next start. The app shows the token only when the user presses Show or Copy. On Linux and macOS the file is readable by its owner only; on Windows it has the access of the data folder.
+
+**Endpoint and requests.** `127.0.0.1`, at `/mcp`: the streamable HTTP transport with `application/json` answers, never a stream. The checks of section 10 apply in the same order with the same sizes and the same lock after five wrong tokens (the two servers count apart), with these differences: the methods are `POST` and `DELETE`, and up to 48 requests are handled at once. Its own limits, after those checks:
+
+| Limit | Answer |
+| --- | --- |
+| The token was replaced while the request arrived | 401, not counted |
+| `initialize` when 10 connections were opened in the last 10 minutes | 429 with `Retry-After` and a sentence |
+| `initialize` when 5 connections are open | JSON-RPC error `-32000` |
+| A request when 8 of the same connection wait for an answer (notifications are not counted) | JSON-RPC error `-32000` |
+| A tool call when 4 of the same connection wait or run | a result with `isError: true` |
+
+**Sessions.** `initialize` opens a connection and answers with its `Mcp-Session-Id`, which every later request carries: without it a request is answered 400, with one that has ended 404. At most 5 connections exist at once. `DELETE` ends a connection, and so do 30 minutes without a request (engine clock), the user's Disconnect, switching the server off and a new token. Ending a connection ends its task, withdraws what waits for approval and stops its running commands as stopping a task does. A task with nothing left over ends as done, else as stopped.
+
+**Tools.** The file tools (without `fs.attach`), the git tools, `notes.*`, `notebook.*`, `project.instructions`, the command and process tools (listed while commands are on for a folder), `web.fetch`, `web.search` and `http.request` (while the web tools are on), and the user's own commands (`my.<name>`). Their names have `_` for the dot (`fs_read`), since many programs refuse dots; descriptions and schemas come from the same registry as the instructions of a chat. Connected servers' tools, attaching files, page modes, clipboard and screen, task list and plan tools are not offered. A name that is not offered is the JSON-RPC error `-32602`. `initialize`, `ping`, `tools/list`, `tools/call` and notifications are answered as in section 10; the server is `galamay-tools`.
+
+**Calls.** A call is a step of the connection's task, which starts with its first call. The calls of one connection run one at a time in the order they came; at most 4 wait or run. The result is one `text` content item with the text a chat would be given for the call (masked and cut to the usual size), with `isError: true` when it was refused or failed. An image a call reads is not sent.
+
+A request waits at most 45 seconds (engine clock), since many programs give up after about a minute. If the call is not finished by then, the answer is a plain text that says whether the user has not decided yet or it still runs, and names its id. `galamay_wait` with `{ "id": "c3" }` waits for it again, up to 45 seconds; asking about a finished call gives its result again. Nothing runs twice because of this. The answers of the last 32 finished calls are kept.
+
+A program takes a call back with `notifications/cancelled`, whose `requestId` is the id of its `tools/call` request on the same connection. A call that has not run is withdrawn, its approval leaves the app and its card says that the program cancelled it. One that runs is stopped as a call is stopped: a command it waits for ends, and so does a web request; a change already being written is finished. Cancelling a `galamay_wait` request, a finished call or a request of another connection does nothing.
+
+After the user stops a connection's task, or undoes it, further calls are refused until the program connects again. A task paused at 40 steps goes on when the user presses Continue.
+
+**Connecting again does not start the count again.** A new connection's task starts with the steps made in the last 30 minutes, since the user's last Continue, by connections that have ended or that are paused and left open. With 40 or more it is paused at its first call, and its reason says why. The user's Continue on any program's task sets this count to zero. Connections held open below the limit each count their own steps. When the user makes a new token or switches the server off, both counts, of these steps and of new connections, are cleared.

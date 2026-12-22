@@ -7,7 +7,7 @@
   import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, toolsLine } from '../lib/access.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { ROLE_WORDS } from '../lib/text.ts';
+  import { PROGRAM_ACCESS_WORDS, ROLE_WORDS } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
   let { app }: { app: AppState } = $props();
@@ -61,10 +61,11 @@
     {#each app.chatAccess as c (c.chat.chat)}
       {@const id = c.chat.chat}
       {@const busy = app.busy.has(`access:${id}`)}
+      {@const program = c.chat.site === 'program'}
       <li class="row" data-testid="chat-access-row" data-plan={c.plan} data-level={c.access}>
         <p class="who"><ChatName chat={c.chat} /></p>
         <div class="controls">
-          {#if names(c.role ?? null).length > 0}
+          {#if !program && names(c.role ?? null).length > 0}
             <label class="level">
               <span class="muted sm">{ROLE_WORDS.pick}</span>
               <span class="select"
@@ -87,13 +88,15 @@
               </select></span
             >
           </label>
-          <label class="plan sm">
-            <input type="checkbox" data-testid="chat-plan" checked={c.plan} disabled={busy || id === ''} onchange={(e) => void plan(e, id)} />
-            <span>{ACCESS_WORDS.planLabel}</span>
-          </label>
+          {#if !program}
+            <label class="plan sm">
+              <input type="checkbox" data-testid="chat-plan" checked={c.plan} disabled={busy || id === ''} onchange={(e) => void plan(e, id)} />
+              <span>{ACCESS_WORDS.planLabel}</span>
+            </label>
+          {/if}
         </div>
         <p class="muted sm" data-testid="chat-access-note">
-          {#if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}
+          {#if program}{c.own ? PROGRAM_ACCESS_WORDS.own : PROGRAM_ACCESS_WORDS.starts}{:else if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}
         </p>
         <details class="tools sm" data-testid="chat-tools">
           <summary data-testid="chat-tools-line">{toolsLine(c.off ?? [])}</summary>
