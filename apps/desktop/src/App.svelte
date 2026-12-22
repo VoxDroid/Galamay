@@ -290,17 +290,17 @@
     display: flex;
     flex-direction: column;
     gap: var(--gm-space-2);
-    width: 216px;
+    min-width: 216px;
     padding: 17px 12px;
     border-right: var(--gm-border-hair) solid var(--gm-line);
   }
 
   :global(:root[data-text='large']) .rail {
-    width: 232px;
+    min-width: 232px;
   }
 
   :global(:root[data-text='larger']) .rail {
-    width: 250px;
+    min-width: 250px;
   }
 
   .place {
@@ -338,6 +338,7 @@
 
   .place .count {
     margin-left: auto;
+    flex: none;
   }
 
   .place :global(.glyph) {

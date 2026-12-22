@@ -165,6 +165,8 @@ export interface EngineSentence {
   note?: string;
   /** The chip on a chat page may show it. */
   chip?: boolean;
+  /** Written for the AI, about how it wrote its request; it stays English where a card shows it. */
+  english?: boolean;
 }
 
 export function engineSentences(): EngineSentence[] {

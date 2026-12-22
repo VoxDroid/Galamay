@@ -21,7 +21,9 @@ const FORMS = ['zero', 'one', 'two', 'few', 'many', 'other'] as const;
 
 let lang = 'en';
 let catalog: Catalog = {};
-let patterns: readonly string[] = [];
+/** A sentence to know again: its key, or the sentence for one thing with the key it belongs to. */
+export type EnginePattern = string | readonly string[];
+let patterns: readonly EnginePattern[] = [];
 let rules = new Intl.PluralRules('en');
 let forms: readonly string[] = pluralForms('en');
 let compiled: Map<string, Pattern[]> | null = null;
@@ -34,7 +36,7 @@ export function pluralForms(language: string): readonly string[] {
 }
 
 /** Sets the language, its texts and the engine's sentences (see `say`). */
-export function setLanguage(language: string, texts: Catalog, engine: readonly string[] = []): void {
+export function setLanguage(language: string, texts: Catalog, engine: readonly EnginePattern[] = []): void {
   lang = language;
   catalog = texts;
   patterns = engine;
@@ -145,38 +147,44 @@ interface Pattern {
   long: RegExp;
   names: string[];
   head: string;
+  /** A sentence with another one in it, known by how it starts: looked at before all others. */
+  wraps: boolean;
   weight: number;
 }
 
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function compile(key: string): Pattern {
+/** The first letters of a pattern, to look only at those that can fit. */
+const HEAD = 4;
+
+const isInner = (name: string | undefined): boolean => name?.startsWith('inner') === true;
+
+function compile(of: EnginePattern): Pattern {
+  const [text, key] = typeof of === 'string' ? [of, of] : [of[0] ?? '', of[1] ?? ''];
   const names: string[] = [];
   let short = '^';
   let long = '^';
   let from = 0;
   let head = '';
   let weight = 0;
-  const fixed = (text: string): void => {
-    if (names.length === 0) head = text;
-    weight += text.length;
-    short += escape(text);
-    long += escape(text);
+  const fixed = (part: string): void => {
+    if (names.length === 0) head = part;
+    weight += part.length;
+    short += escape(part);
+    long += escape(part);
   };
-  for (const m of key.matchAll(/\{(\w+)\}/g)) {
-    fixed(key.slice(from, m.index));
+  for (const m of text.matchAll(/\{(\w+)\}/g)) {
+    fixed(text.slice(from, m.index));
     const name = m[1] ?? '';
     names.push(name);
     short += name === 'n' ? '([0-9][0-9,]*)' : '(.+?)';
     long += name === 'n' ? '([0-9][0-9,]*)' : '(.+)';
     from = m.index + m[0].length;
   }
-  fixed(key.slice(from));
-  return { key, short: new RegExp(`${short}$`, 's'), long: new RegExp(`${long}$`, 's'), names, head, weight };
+  fixed(text.slice(from));
+  return { key, short: new RegExp(`${short}$`, 's'), long: new RegExp(`${long}$`, 's'), names, head, wraps: head.length >= HEAD && names.length === 1 && isInner(names[0]), weight };
 }
 
-/** The first letters of a pattern, to look only at those that can fit. */
-const HEAD = 4;
 
 function candidates(text: string): Pattern[] {
   if (compiled === null) {
@@ -190,7 +198,7 @@ function candidates(text: string): Pattern[] {
       compiled.set(bucket, list);
     }
   }
-  return [...(compiled.get(text.slice(0, HEAD)) ?? []), ...(compiled.get('') ?? [])].sort((a, b) => b.weight - a.weight);
+  return [...(compiled.get(text.slice(0, HEAD)) ?? []), ...(compiled.get('') ?? [])].sort((a, b) => Number(b.wraps) - Number(a.wraps) || b.weight - a.weight);
 }
 
 /**
@@ -211,7 +219,7 @@ export function say(english: string, depth = 0): string {
   return text;
 }
 
-function sayNow(english: string, depth: number): string {
+function sayNow(english: string, depth: number, again = false): string {
   const whole = own(english);
   if (typeof whole === 'string') return whole;
   for (const p of candidates(english)) {
@@ -222,14 +230,18 @@ function sayNow(english: string, depth: number): string {
     if (m === null || other === null) continue;
     if (m.some((v, i) => v !== other[i])) return english;
     const vars: Record<string, string> = {};
+    let known = true;
     p.names.forEach((name, i) => {
       const value = m[i + 1] ?? '';
-      vars[name] = name.startsWith('inner') && depth < 3 ? say(value, depth + 1) : value;
+      vars[name] = isInner(name) && depth < 3 ? say(value, depth + 1) : value;
+      if (isInner(name) && vars[name] === value) known = false;
     });
+    // "Nothing was run: ..." with a rest nobody knows may be a sentence of its own; if not, this one comes again below.
+    if (p.wraps && !known && !again) continue;
     if (typeof entry === 'string') return fill(entry, vars);
     const n = Number((vars['n'] ?? '').replaceAll(',', ''));
     const form = Number.isFinite(n) ? (entry as readonly string[])[forms.indexOf(rules.select(n))] : undefined;
     return form === undefined ? english : fill(form, { ...vars, n });
   }
-  return english;
+  return again ? english : sayNow(english, depth, true);
 }

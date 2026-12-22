@@ -76,6 +76,15 @@ describe('sentences of the engine', () => {
     expect(say('Run x in the background in the background')).toBe('x in the background im Hintergrund ausführen');
   });
 
+  it('are known in the singular, and one inside another is found first', () => {
+    const more = { ...texts, '{path} is outside the folders you granted.': '{path} liegt außerhalb der freigegebenen Ordner.', 'Nothing was run: {inner}': 'Nichts lief: {inner}' };
+    setLanguage('de', more, [['Read {n} file in {path}', 'Read {n} files in {path}'], ...Object.keys(more).filter((k) => k.includes('{'))]);
+    expect(say('Read 1 file in src')).toBe('1 Datei in src lesen');
+    expect(say('Nothing was run: C:/x is outside the folders you granted.')).toBe('Nichts lief: C:/x liegt außerhalb der freigegebenen Ordner.');
+    expect(say('Nothing was run: no idea why.')).toBe('Nichts lief: no idea why.');
+    expect(say('Nothing was run: The folder is gone.')).toBe('Nichts lief: Der Ordner ist weg.');
+  });
+
   it('are untouched in English', () => {
     expect(say('Delete x')).toBe('Delete x');
     expect(en(trMark('Delete {path}'), { path: '{path}' })).toBe('Delete {path}');

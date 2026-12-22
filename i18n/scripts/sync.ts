@@ -29,7 +29,9 @@ export function syncLanguages(app: App, localesDir?: string): string[] {
     put(`${code}.json`, JSON.stringify(Object.fromEntries(Object.entries(readCatalog(code)).filter(([k]) => mine.has(k)))), localesDir ?? path.join(out, 'locales'));
   }
   // What is written in English first and known again by its fixed words (`say`).
-  put('engine.json', JSON.stringify(all.filter((i) => i.marked && i.apps.includes(app) && /\{\w+\}/.test(i.key)).map((i) => i.key)));
+  // A sentence for one thing stands before the text it belongs to.
+  const patterns = all.filter((i) => i.marked && i.apps.includes(app)).flatMap((i) => [...(i.one === undefined ? [] : [[i.one, i.key]]), ...(/\{\w+\}/.test(i.key) ? [i.key] : [])]);
+  put('engine.json', JSON.stringify(patterns));
   if (app === 'extension') put('content.json', JSON.stringify(all.filter((i) => i.content).map((i) => i.key)));
   return kept;
 }
