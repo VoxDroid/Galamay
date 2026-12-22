@@ -686,9 +686,9 @@ took it for Galamay's tools: three times of three it wrote one sentence, called
 that search with nothing to search for, and the reply ended without a request.
 On this site the instructions therefore say that Galamay's tools are not
 functions of the site and that a reply that uses one starts with the code block
-(`instruction_line` in `crates/galamay-engine/src/sites.rs`). Those words, typed
-by hand in a new chat, worked the one time they were tried. If it happens all
-the same, tell the AI to start its reply with the galamay code block.
+(`instruction_line` in `crates/galamay-engine/src/sites.rs`). With that line two
+new chats of two went through, a list and a search. If it happens all the same,
+tell the AI to start its reply with the galamay code block.
 
 | Point | Value | Backed by |
 | --- | --- | --- |
