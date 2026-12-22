@@ -6,6 +6,7 @@
   import { pairFailureText } from '../lib/text.ts';
   import { KEPT_AFTER_CUT } from '../../shared/pairing-words.ts';
   import { proseParts } from '../lib/visible.ts';
+  import { onLanguageReload } from '../../shared/language.ts';
   import Glyph from '../components/Glyph.svelte';
   import LinkStatusLine from '../components/LinkStatusLine.svelte';
   import Mark from '../components/Mark.svelte';
@@ -22,6 +23,23 @@
   let result = $state<PairResult | null>(null);
   let bg: BackgroundLink | null = null;
   let req = 0;
+  /** Told when the pairing that runs has its answer. */
+  let settled: (() => void)[] = [];
+
+  // The app names its language right after pairing, and the page loads again in it: the answer has to come through that.
+  const PAIRED_KEY = 'paired';
+  if (sessionStorage.getItem(PAIRED_KEY) !== null) {
+    sessionStorage.removeItem(PAIRED_KEY);
+    result = { ok: true };
+  }
+  onLanguageReload(async () => {
+    if (busy) await new Promise<void>((done) => settled.push(done));
+    if (result?.ok === true) sessionStorage.setItem(PAIRED_KEY, '1');
+  });
+  function answered(): void {
+    busy = false;
+    for (const done of settled.splice(0)) done();
+  }
 
   const valid = $derived(/^\d{6}$/.test(code));
   const keptAfterCut = $derived(!busy && snapshot?.link.kind === 'connected' && snapshot.link.keptAfterCut === true);
@@ -31,17 +49,17 @@
       (m: BgToPanel) => {
         if (m.k === 'snapshot') snapshot = m.snapshot;
         else if (m.k === 'pair_result' && m.req === req) {
-          busy = false;
           result = m.result;
           if (m.result.ok) code = '';
+          answered();
         }
       },
       () => {
         // The worker stopped while pairing: no answer will come for this try.
         if (!busy) return;
-        busy = false;
         req += 1;
         result = { ok: false, reason: 'interrupted', message: '' };
+        answered();
       },
     );
     return () => bg?.close();
@@ -67,9 +85,10 @@
   <header class="top">
     <Mark size={32} />
     <span class="display d1">Galamay</span>
-    <span class="spacer"></span>
-    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>{tr('Help')}</button>
-    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>{tr('About')}</button>
+    <div class="links">
+      <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>{tr('Help')}</button>
+      <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>{tr('About')}</button>
+    </div>
   </header>
 
   {#if info !== null}
@@ -153,12 +172,16 @@
 
   .top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--gm-space-3);
+    gap: 0 var(--gm-space-3);
   }
 
-  .spacer {
-    flex: 1;
+  .links {
+    display: flex;
+    gap: var(--gm-space-3);
+    margin-left: auto;
+    white-space: nowrap;
   }
 
   .step {

@@ -308,6 +308,7 @@
 <style>
   .approval {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gm-space-4);
     min-width: 0;
   }
@@ -338,11 +339,13 @@
 
   .calls {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gm-space-3);
   }
 
   .call {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gm-space-4);
   }
 
@@ -360,9 +363,7 @@
 
   .tool {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .spacer {
@@ -371,6 +372,7 @@
 
   .prompt {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gm-space-4);
     padding: var(--gm-space-4);
     min-width: 0;

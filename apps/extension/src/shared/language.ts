@@ -29,13 +29,22 @@ export async function wantedLanguage(): Promise<string> {
   return typeof kept === 'string' && isLanguage(kept) ? kept : (bestLanguage(navigator.languages) ?? 'en');
 }
 
+let beforeReload: () => Promise<void> = () => Promise.resolve();
+
+/** What a page has to finish, or keep, before it loads again in another language. */
+export function onLanguageReload(before: () => Promise<void>): void {
+  beforeReload = before;
+}
+
 /** For a page, before it draws anything. It loads again when the app changes the language. */
 export async function startPageLanguage(): Promise<void> {
   const now = await loadLanguage(await wantedLanguage(), read);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !(LANGUAGE_KEY in changes)) return;
-    void wantedLanguage().then((l) => {
-      if (l !== now) location.reload();
+    void wantedLanguage().then(async (l) => {
+      if (l === now) return;
+      await beforeReload().catch(() => undefined);
+      location.reload();
     });
   });
 }

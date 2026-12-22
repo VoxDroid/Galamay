@@ -183,7 +183,11 @@ export class FakeEngine {
   appVersion = '0.0.0-fake';
   pathStyle: PathStyle = 'posix';
   /** The attachment settings sent right after `mode` (section 3, "After welcome"). */
-  appSettings = { long_results_as_file: false, ai_attachments: true };
+  appSettings: { long_results_as_file: boolean; ai_attachments: boolean; language?: string } = {
+    long_results_as_file: false,
+    ai_attachments: true,
+    ...(process.env['GALAMAY_LANG'] === undefined ? {} : { language: process.env['GALAMAY_LANG'] }),
+  };
   /** The user's saved prompts, sent with the settings. */
   prompts: Array<{ name: string; text: string }> = [];
   /** Files the engine holds, by `task id`: what `get_attachment` is answered from. */

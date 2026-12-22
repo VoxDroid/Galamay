@@ -6,19 +6,28 @@
  * The paths in the pictures are under the shared Public folder (see
  * ../run-root.ts), so no picture shows the user's name. The fake engine sends
  * them as text; nothing is written to the disk.
+ *
+ * With GALAMAY_LANG set to one of Galamay's languages, the pictures go into
+ * language-pictures/<language> instead, in the light theme alone, and a line is
+ * printed for each text that does not fit its place.
  */
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CDPSession, Page } from '@playwright/test';
 import { test, expect, pair, openChat, openPanel, pageUrl, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL, readChanges } from './fixtures.ts';
 import { RUN_ROOT } from '../run-root.ts';
 
-const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'screenshots');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const LANG = process.env['GALAMAY_LANG'];
+const OUT = LANG === undefined ? path.resolve(HERE, '..', 'screenshots') : path.resolve(HERE, '..', '..', 'language-pictures', LANG);
 const R = `${RUN_ROOT.replace(/\\/g, '/')}/run-K3f9Qa`;
-const SCHEMES = ['light', 'dark'] as const;
+const SCHEMES: readonly ('light' | 'dark')[] = LANG === undefined ? ['light', 'dark'] : ['light'];
 /** The pictures show paths as the app's system writes them. */
 const PATH_STYLE = process.platform === 'win32' ? 'windows' : 'posix';
+
+/** A word of the chip as the language set says it. */
+const WORDS = LANG === undefined || LANG === 'en' ? {} : (JSON.parse(readFileSync(path.resolve(HERE, '..', '..', 'public', 'locales', `${LANG}.json`), 'utf8')) as Record<string, string>);
 
 type Mock = { mockChat: { enqueue(r: Record<string, unknown>): void } };
 
@@ -39,6 +48,23 @@ async function shoot(page: Page, name: string, opts: { fullPage?: boolean } = {}
     await page.screenshot({ path: path.join(OUT, `${name}-${colorScheme}.png`), fullPage: opts.fullPage ?? true, animations: 'disabled' });
   }
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  if (LANG !== undefined) for (const line of await page.evaluate(misfits)) console.log(`[${LANG}] ${name}: ${line}`);
+}
+
+/** Texts wider than their place, cut, or out of the page. Runs in the page. */
+function misfits(): string[] {
+  const out = new Set<string>();
+  for (const e of document.querySelectorAll<HTMLElement>('body *')) {
+    const box = e.getBoundingClientRect();
+    const words = ((e as { innerText?: string }).innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 70);
+    if (box.width < 2 || box.height < 2 || words === '' || e.closest('svg') !== null) continue;
+    const style = getComputedStyle(e);
+    const own = ![...e.children].some((k) => k.scrollWidth > k.clientWidth + 1 && getComputedStyle(k).display !== 'inline');
+    if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && style.display !== 'inline' && !['auto', 'scroll'].includes(style.overflowX) && own) out.add(`wide ${e.className}: ${words} (${String(e.scrollWidth)}>${String(e.clientWidth)})`);
+    if (box.right > innerWidth + 1) out.add(`out of the page ${e.className}: ${words}`);
+    if (e.matches('button, .btn, .chip') && e.children.length < 4 && e.clientHeight > (parseFloat(style.lineHeight) || 20) * 2.6 && words.length < 60) out.add(`two lines ${e.className}: ${words}`);
+  }
+  return [...out].map((s) => s.replace(/ svelte-\w+/g, ''));
 }
 
 async function newPanel(context: Parameters<typeof openPanel>[0], extensionId: string, tab: number): Promise<Page> {
@@ -79,7 +105,7 @@ test.describe('screenshots', () => {
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'false');
     // The status line is told apart from the result; the shot waits for both.
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
-    await expect(page.getByTestId('link-status-text')).toContainText('not accepted');
+    if (LANG === undefined) await expect(page.getByTestId('link-status-text')).toContainText('not accepted');
     await shoot(page, '03-pairing-wrong-code');
 
     // An exchange cut after the share: the page asks for a new code.
@@ -88,7 +114,7 @@ test.describe('screenshots', () => {
     await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
-    await expect(page.getByTestId('link-status-text')).toContainText('did not complete');
+    if (LANG === undefined) await expect(page.getByTestId('link-status-text')).toContainText('did not complete');
     await shoot(page, '27-pairing-did-not-complete');
     engine.dropOnShare = false;
 
@@ -189,7 +215,7 @@ test.describe('screenshots', () => {
     await panel.mouse.up();
     expect(engine.all('decision')).toHaveLength(0);
 
-    await panel.locator('[data-call-id="c4"]').getByRole('button', { name: /Show all/ }).first().click();
+    await panel.locator('[data-call-id="c4"]').locator('button.toggle').first().click();
     await shoot(panel, '11-panel-approval-whole-path');
 
     // The app goes away while the approval is open.
@@ -256,7 +282,7 @@ test.describe('screenshots', () => {
       failed: [{ step: 2, path: `${R}/Pictures/2026/photo.jpg`, reason: 'The file changed after Galamay moved it, so it was left where it is.' }],
       more_failed: 37,
     });
-    await expect(panel.getByTestId('undo-restored')).toHaveText('Restored 1 change.');
+    if (LANG === undefined) await expect(panel.getByTestId('undo-restored')).toHaveText('Restored 1 change.');
     await shoot(panel, '15-panel-undo-report');
 
     // A failed task, with an error from the app and a card whose raw text hides characters.
@@ -281,13 +307,13 @@ test.describe('screenshots', () => {
     await expect(panel.getByTestId('task')).toHaveAttribute('data-task-id', 't3');
     await shoot(panel, '16-panel-failed');
 
-    await panel.locator('[data-card-id="t3:1:c1"]').getByText('View raw').click();
+    await panel.locator('[data-card-id="t3:1:c1"]').locator('.raw-row button').first().click();
     await expect(panel.getByTestId('card-raw')).toBeVisible();
     await shoot(panel, '17-panel-view-raw');
 
     engine.send({ type: 'cards', tab, task: 't4', cards: runningCards('t4').slice(0, 1) });
     engine.send({ type: 'task_state', tab, task: 't4', state: 'paused', reason: 'Paused after two calls the app could not read. Write in the chat to carry on.' });
-    await expect(panel.getByTestId('task-state')).toHaveText(/paused/i);
+    if (LANG === undefined) await expect(panel.getByTestId('task-state')).toHaveText(/paused/i);
     await shoot(panel, '18-panel-paused');
   });
 
@@ -413,7 +439,7 @@ test.describe('screenshots', () => {
       ] as const) {
         engine.send({ type: 'task_state', tab, task: `chip-${pageTheme}`, state });
         // The chip's word comes first; the line saying what Galamay is doing follows it in the same closed root.
-        await expect.poll(async () => (await chipWord(page))?.startsWith(word) ?? false).toBe(true);
+        await expect.poll(async () => (await chipWord(page))?.startsWith(WORDS[word] ?? word) ?? false).toBe(true);
         for (const colorScheme of SCHEMES) {
           await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
           await page.evaluate(() => document.fonts.ready.then(() => undefined));

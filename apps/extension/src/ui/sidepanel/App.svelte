@@ -201,14 +201,15 @@
   <header class="top">
     <Mark size={24} />
     <h1 class="display d1">Galamay</h1>
-    <span class="spacer"></span>
-    <!-- Pairing again, or with another app, should not depend on the link being down. While the
-         status line below offers "Pair with the app", that is the one Pairing control shown. -->
-    {#if snapshot === null || !linkNeedsPairing(snapshot.link)}
-      <button type="button" class="text-btn sm" data-testid="open-pairing" onclick={openPairing}>{tr('Pairing')}</button>
-    {/if}
-    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>{tr('Help')}</button>
-    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>{tr('About')}</button>
+    <div class="links">
+      <!-- Pairing again, or with another app, should not depend on the link being down. While the
+           status line below offers "Pair with the app", that is the one Pairing control shown. -->
+      {#if snapshot === null || !linkNeedsPairing(snapshot.link)}
+        <button type="button" class="text-btn sm" data-testid="open-pairing" onclick={openPairing}>{tr('Pairing')}</button>
+      {/if}
+      <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>{tr('Help')}</button>
+      <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>{tr('About')}</button>
+    </div>
   </header>
 
   <SiteAccess />
@@ -361,12 +362,16 @@
 
   .top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--gm-space-3);
+    gap: 0 var(--gm-space-3);
   }
 
-  .spacer {
-    flex: 1;
+  .links {
+    display: flex;
+    gap: var(--gm-space-3);
+    margin-left: auto;
+    white-space: nowrap;
   }
 
   .note {

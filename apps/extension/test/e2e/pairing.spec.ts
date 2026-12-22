@@ -6,6 +6,20 @@ import { test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, us
 const { version: VERSION } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
 test.describe('pairing', () => {
+  test('the app works in another language: the page turns to it and still says that the browser is paired', async ({ context, extensionId, engine }) => {
+    engine.appSettings.language = 'es';
+    const page = await context.newPage();
+    await page.goto(pageUrl(extensionId, 'pair'));
+    await page.getByTestId('pair-code').fill(engine.openPairing());
+    await page.getByTestId('pair-submit').click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'es');
+    await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
+    // It is said once: a page loaded later starts anew.
+    await page.reload();
+    await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(page.getByTestId('pair-result')).toHaveCount(0);
+  });
+
   test('right code: paired by CPace, only the link key stored, session opened with the extension origin', async ({ context, extensionId, engine, serviceWorker }) => {
     const panel = await context.newPage();
     await panel.goto(pageUrl(extensionId, 'sidepanel'));

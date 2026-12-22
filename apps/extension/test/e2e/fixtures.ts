@@ -94,6 +94,8 @@ export async function pair(context: BrowserContext, extensionId: string, engine:
   await page.getByTestId('pair-submit').click();
   await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
   await engine.waitSession(before);
+  // The page loads again in the app's language first.
+  if (engine.appSettings.language !== undefined) await expect(page.locator('html')).toHaveAttribute('lang', engine.appSettings.language);
   await page.goto(pageUrl(extensionId, 'sidepanel'));
   await setMode(page, mode);
   await page.close();

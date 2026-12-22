@@ -3,3 +3,4 @@ src/generated/
 test-results/
 # Tests that build the extension: not build output, despite the root `build/` rule.
 !test/build/
+language-pictures/
