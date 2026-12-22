@@ -129,6 +129,24 @@ describe('Perplexity', () => {
     expect(start(spec).a.state()).toBe('ready');
   });
 
+  it('a used up free limit is told by the dialog and by the line over the message box; other lines there are not', () => {
+    page('finished-plain');
+    const { a } = start(spec);
+    const dialog = element('<div role="dialog"><h2>You\u2019ve reached your free search limit</h2><p>Your access will reset in a few hours.</p><button>Upgrade</button></div>');
+    document.body.append(dialog);
+    expect(a.state()).toBe('message_cap');
+    expect(a.notice()).toBe(dialog);
+    dialog.remove();
+    expect(a.state()).toBe('ready');
+    const slot = element('<div data-upsell-slot="ask.input"><div><button><div><div>Your free searches will reset in a few hours. Upgrade to keep going.</div></div></button></div></div>');
+    $('main').append(slot);
+    expect(a.state()).toBe('message_cap');
+    slot.querySelectorAll('div').forEach((d) => {
+      if (d.children.length === 0) d.textContent = 'Try Perplexity Pro free for a month.';
+    });
+    expect(a.state()).toBe('ready');
+  });
+
   it('a question or a reply that quotes the line does not read as signed out', () => {
     page('finished-plain');
     const p = document.querySelector('.prose p');

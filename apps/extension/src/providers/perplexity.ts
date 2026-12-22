@@ -1,7 +1,7 @@
 /**
  * Perplexity (https://www.perplexity.ai), from the page as recorded on
- * 2026-12-22 (one new chat, signed in on a free account). Galamay has not
- * been run on the site itself yet. What the recording did not show is marked
+ * 2026-12-22 (one new chat, signed in on a free account), and from runs of
+ * Galamay on the site that day and the next. What neither showed is marked
  * "unconfirmed" here and in docs/providers.md.
  *
  * - Chat pages are `/` (a new chat) and `/session/<uuid>`, whose uuid is the
@@ -32,8 +32,13 @@
  *   the marks of sources look like inside a reply was not recorded.
  * - The model button reads "Model" when the site chooses, which is no name,
  *   so no model is shown.
- * - Attaching files, limits, bot checks and questions of the site were not
- *   seen (unconfirmed).
+ * - A used up free limit (seen live on 2026-12-23) shows a dialog "You've
+ *   reached your free search limit" and, once that is closed, a line over the
+ *   message box, "Your free searches will reset in a few hours". Submit is no
+ *   longer there to press. Both are told by their words, in English only;
+ *   Galamay presses neither Upgrade nor the dialog's cross.
+ * - Attaching files, bot checks and questions of the site were not seen
+ *   (unconfirmed).
  */
 import type { ProviderSpec } from './spec.ts';
 
@@ -41,6 +46,8 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const EDITOR = 'div[contenteditable="true"][data-lexical-editor="true"][role="textbox"]';
 const BOX = 'pre.not-prose:has(> figure)';
 const USER = 'div[class~="group/user-bubble"]';
+/** The site's place for a line of its own over the message box. */
+const UPSELL = '[data-upsell-slot="ask.input"]';
 
 export const perplexityProvider: ProviderSpec = {
   id: 'perplexity',
@@ -74,8 +81,11 @@ export const perplexityProvider: ProviderSpec = {
   },
   webSearchOn: { selector: 'button[aria-label="Search"][aria-pressed="true"]' },
   observe: ['aria-pressed'],
-  states: { signedOutText: { selector: '[role="dialog"]', pattern: 'sign in to continue using perplexity' } },
-  neverPress: '[role="dialog"]',
+  states: {
+    signedOutText: { selector: '[role="dialog"]', pattern: 'sign in to continue using perplexity' },
+    messageCapText: { selector: `[role="dialog"] h2, ${UPSELL} div`, pattern: "^you.ve reached your free search limit|^your free searches will reset" },
+  },
+  neverPress: `[role="dialog"], ${UPSELL}`,
   extract: 'markdown',
   // No marker of its own: the stop button gone and the text quiet this long.
   settleMs: 2000,

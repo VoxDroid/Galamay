@@ -12,9 +12,10 @@
  *   line breaks. The send button is not in the page while the composer of the
  *   start page is empty. While a reply is written, a stop button is in its
  *   place.
- * - A user's text, exactly as typed, is in `p.user-message-content`, whole
- *   although the box is cut off on screen. Much longer texts than the
- *   recorded 566 characters are unconfirmed.
+ * - A user's text, exactly as typed, is in `p.user-message-content`, drawn in
+ *   pieces of 5,120 characters. The box is cut off on screen, with a control
+ *   that opens it, and holds the first two pieces only: of a message with
+ *   14,044 characters 10,240 were in the page (seen live on 2026-12-23).
  * - A reply is the `.qwen-markdown` of the answer phase; the thinking card
  *   before it is not read. Thinking was seen to take 60 to 400 seconds. Its
  *   "Skip" control is never pressed. A reply is finished when the stop button
@@ -58,7 +59,7 @@ export const qwenProvider: ProviderSpec = {
   messageList: '#chat-message-container',
   userMessage: '.qwen-chat-message.qwen-chat-message-user',
   assistantMessage: '.qwen-chat-message.qwen-chat-message-assistant',
-  userText: { selector: 'p.user-message-content' },
+  userText: { selector: 'p.user-message-content', cut: '.chat-user-message-expand-toggle' },
   fold: { body: 'p.user-message-content', request: BOX },
   assistantContent: '.response-message-content.phase-answer .qwen-markdown',
   replyDone: '.response-message-footer',

@@ -97,6 +97,11 @@ forgets the settings it does not know.
 
 ### Fixed
 
+- Qwen: a result of more than about 10,000 characters no longer stops the task.
+  The site keeps only the start of so long a message in its page, and Galamay
+  took it as not sent.
+- Perplexity: a used up free limit is reported as the site's limit, not as a
+  missing send button.
 - The chip on chat pages no longer covers a notice of the site, such as
   Duck.ai's line on when its daily limit ends: it moves just below it.
 - Home shows the last request made in a chat whose site gives it no title, so

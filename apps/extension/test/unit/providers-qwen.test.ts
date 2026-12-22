@@ -245,7 +245,7 @@ describe('Qwen', () => {
     expect(start(spec).a.modelName()).toBe('Qwen3.7-Plus');
   });
 
-  it('Galamay sets the textarea value and clicks the send button that comes with it', async () => {
+  it('Galamay sets the textarea value and clicks the send button that comes with it; a long message of which the page keeps the start is taken as sent', async () => {
     page('idle', '/');
     const sent: string[] = [];
     const side = $('.message-input-right-button-send');
@@ -254,9 +254,12 @@ describe('Qwen', () => {
       const button = element('<button type="button" class="send-button"></button>');
       button.addEventListener('click', () => {
         sent.push(box().value);
-        const list = element('<div id="chat-message-container"><div class="qwen-chat-message qwen-chat-message-user"><p class="user-message-content"></p></div></div>');
+        const list = element(
+          '<div id="chat-message-container"><div class="qwen-chat-message qwen-chat-message-user"><div class="chunked-text-renderer-root is-collapsed"><p class="user-message-content"></p><button class="chat-user-message-expand-toggle"></button></div></div></div>',
+        );
+        // As the site draws it: the first two pieces of 5,120 characters, whatever comes after them.
         const p = list.querySelector('p');
-        if (p) p.textContent = box().value;
+        p?.append(box().value.slice(0, 5120), box().value.slice(5120, 10_240));
         $('.message-input').before(list);
         box().value = '';
         button.remove();
@@ -271,5 +274,6 @@ describe('Qwen', () => {
     await expect(res).resolves.toEqual({ ok: true });
     expect(sent).toEqual([text]);
     expect(expects).toEqual([1]);
+    expect($('p.user-message-content').textContent).toHaveLength(10_240);
   });
 });

@@ -590,8 +590,10 @@ Recorded on 2026-12-22 at `www.perplexity.ai`, signed in on a free account,
 in one new chat. The spec (`apps/extension/src/providers/perplexity.ts`) is
 tested against fixtures rebuilt from that recording. A first task went through
 on the site the same day: three calls in one block, an approval, the results
-typed back, and a file written byte for byte. A recording of 2026-12-15 showed an older design
-of the page; only the newer one is read.
+typed back, and a file written byte for byte. On 2026-12-23 it read a file of
+600 lines in six pages, five of them asked for in one reply, and gave the right
+lines back; after four more steps the site's free limit was used up. A recording
+of 2026-12-15 showed an older design of the page; only the newer one is read.
 
 **Terms and data.** Read Perplexity's terms of use and privacy policy before
 using Galamay there. Everything Galamay types into the chat (the
@@ -614,7 +616,8 @@ models, was not checked for this document.
 | Code blocks | `pre > figure`: the tag in the caption ("text" for none), the whole text in `code`, a line of 1,638 characters included | Recorded; checked byte for byte in the fixtures |
 | Web search | "Search" is pressed by default; the side panel says while it is. Galamay never presses it, nor "Computer" | Recorded; the marks of sources in a reply **unconfirmed** |
 | Model | Not shown: the button reads "Model" when the site chooses | Recorded |
-| Attaching, limits, bot check, questions | Not seen | **Unconfirmed** |
+| Limit | A dialog "You've reached your free search limit", then the line "Your free searches will reset in a few hours" over the message box (`data-upsell-slot="ask.input"`); Submit is gone. Told by these words; Galamay presses nothing in either | Seen live on 2026-12-23; English only |
+| Attaching, bot check, questions | Not seen | **Unconfirmed** |
 
 ## Qwen
 
@@ -656,7 +659,7 @@ document.
 | Pages | `/` (a new chat) and `/c/<uuid>`; `/c/new-chat` for 1 to 2 s between them is no chat id. Elsewhere Galamay reads nothing | Recorded; other pages **unconfirmed**: not visited |
 | Composer | `textarea.message-input-textarea`; Galamay sets its value | Recorded, line breaks included |
 | Send and stop | `button.send-button` (disabled while empty, and not in the page on an empty start page); while a reply is written `button.stop-button` in its place | Recorded |
-| User text | `p.user-message-content`: the whole text as typed, although the box is cut off on screen | Recorded at 566 characters; much longer texts **unconfirmed** |
+| User text | `p.user-message-content`: the text as typed, but only its first 10,240 characters (two pieces of 5,120), with the control `.chat-user-message-expand-toggle` beside it. That start is enough for Galamay to know its own message (`userText.cut`); it never presses the control | Seen live on 2026-12-23 with a result of 14,044 characters |
 | Reply | The `.qwen-markdown` of `.phase-answer`; the thinking card before it (60 to 400 s were seen) is not read, and its "Skip" control is never pressed. Inline code is `code` | Recorded |
 | End of a reply | The stop button gone and `.response-message-footer` there, and the text unchanged for 1.5 s | Recorded; the quiet time **unconfirmed live** |
 | Code blocks | `pre.qwen-markdown-code`: the tag in its header (empty when none), the text in `.qwen-markdown-code-body code`, later a Monaco editor (see above) | Recorded; the fixtures check the text byte for byte. Whether the "streaming" class is still on a box at the end of a reply **unconfirmed** |
