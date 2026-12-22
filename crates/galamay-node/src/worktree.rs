@@ -338,6 +338,25 @@ struct Repo {
     common: PathBuf,
 }
 
+/// Whether git has no worktree at `target` any more.
+pub(crate) fn gone(git: &Git, top: &Path, target: &Path) -> bool {
+    list(git, top).is_ok_and(|all| !all.iter().any(|l| names(&l.path, target)))
+}
+
+/// Removes `dir` as far as it holds nothing but empty folders. Returns
+/// whether it is gone. Files and links stay.
+pub(crate) fn clear_empty(dir: &Path) -> bool {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                clear_empty(&e.path());
+            }
+        }
+    }
+    let _ = fs::remove_dir(dir);
+    fs::symlink_metadata(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// What keeps a worktree from being removed: changed, untracked or ignored
 /// files, a filled submodule folder, or a link.
 fn check_removable(git: &Git, wt: &Path, common: &Path) -> Result<(), String> {
@@ -370,6 +389,13 @@ fn check_removable(git: &Git, wt: &Path, common: &Path) -> Result<(), String> {
             let _ = parts.next();
         }
         found.push(format!("{}{}", code, quote(name, 200)));
+    }
+    let only_git =
+        || fs::read_dir(wt).is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| e.file_name() == ".git")));
+    if !found.is_empty() && only_git() {
+        return Err(format!(
+            "Every file of the worktree {shown} is missing, as after a stop while it was made or removed. Commit nothing there: that would delete the files on its branch. The user can clear it with git worktree remove --force in the repository."
+        ));
     }
     if !found.is_empty() {
         let more = found.len().saturating_sub(NAMES_SHOWN);
@@ -544,7 +570,13 @@ impl Inner {
         let branch = format!("{BRANCH_PREFIX}{name}");
         let refs = git.read(
             &top,
-            &["for-each-ref", "--format=%(refname)", "refs/heads/galamay"],
+            // Where file names ignore case, so do branch names.
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads/[Gg][Aa][Ll][Aa][Mm][Aa][Yy]",
+                "refs/heads/[Gg][Aa][Ll][Aa][Mm][Aa][Yy]/**",
+            ],
         )?;
         let wanted = format!("refs/heads/{branch}").to_lowercase();
         for r in refs.stdout.lines() {

@@ -150,6 +150,32 @@ pub(crate) enum OpRecord {
 }
 
 impl OpRecord {
+    /// The record as the journal keeps it. A worktree is kept as a note that
+    /// carries it: 0.3.0 reads every row of a task at once and knows no
+    /// worktrees, so it could undo nothing of a task that used one.
+    fn stored(&self) -> serde_json::Result<String> {
+        if let OpRecord::GitWorktree { path, branch, .. } = self {
+            return Ok(serde_json::json!({
+                "op": "note",
+                "text": format!("A git worktree in {path}, branch {branch}."),
+                "worktree": self,
+            })
+            .to_string());
+        }
+        serde_json::to_string(self)
+    }
+
+    /// Reads what [`OpRecord::stored`] wrote.
+    fn read(data: &str) -> serde_json::Result<Self> {
+        if data.contains(r#""worktree":{"#) {
+            let mut v: serde_json::Value = serde_json::from_str(data)?;
+            if v["op"] == "note" && v["worktree"].is_object() {
+                return serde_json::from_value(v["worktree"].take());
+            }
+        }
+        serde_json::from_str(data)
+    }
+
     /// The step whose undo also undoes this one (see `Overwrite::part_of`).
     pub(crate) fn part_of(&self) -> Option<u32> {
         match self {
@@ -569,7 +595,7 @@ impl Db {
         } = row;
         let by = allowed_by.map(AllowedBy::to_db);
         let chat = chat.map(serde_json::to_string).transpose()?;
-        let data = serde_json::to_string(record)?;
+        let data = record.stored()?;
         let prog = progress.map(serde_json::to_string).transpose()?;
         let now = now_secs();
         let tx = self.conn.transaction()?;
@@ -606,7 +632,7 @@ impl Db {
         progress: Option<&Progress>,
         note: Option<&str>,
     ) -> Result<(), NodeError> {
-        let data = serde_json::to_string(record)?;
+        let data = record.stored()?;
         let prog = progress.map(serde_json::to_string).transpose()?;
         let n = self.conn.execute(
             "UPDATE journal SET status = ?2, data = ?3, progress = ?4, note = ?5, updated_at = ?6
@@ -650,7 +676,7 @@ impl Db {
                 row?;
             let status = StepStatus::from_db(&status)
                 .ok_or_else(|| NodeError::Database(format!("unknown step status `{status}`")))?;
-            let record: OpRecord = serde_json::from_str(&data)?;
+            let record = OpRecord::read(&data)?;
             let progress = match prog {
                 Some(p) => Some(serde_json::from_str::<Progress>(&p)?),
                 None => None,
@@ -728,6 +754,29 @@ mod tests {
 
     /// A journal written before `allowed_by` existed opens, gains the
     /// column, and its rows read with no `allowed_by`.
+    /// 0.3.0 knows no worktrees and refuses a whole task whose rows it cannot
+    /// read, so the row must be one of the kinds it knows.
+    #[test]
+    fn a_worktree_is_kept_as_a_note_and_read_back() {
+        let rec = OpRecord::GitWorktree {
+            repo: "C:/r".into(),
+            path: "C:/r/.galamay/worktrees/x".into(),
+            branch: "galamay/x".into(),
+        };
+        let data = rec.stored().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(v["op"], "note");
+        assert!(v["text"].as_str().unwrap().contains("galamay/x"), "{data}");
+        assert_eq!(OpRecord::read(&data).unwrap(), rec);
+        // As this branch wrote it before, and a note that only talks of one.
+        let plain = serde_json::to_string(&rec).unwrap();
+        assert_eq!(OpRecord::read(&plain).unwrap(), rec);
+        let note = OpRecord::Note {
+            text: r#""worktree":{}"#.into(),
+        };
+        assert_eq!(OpRecord::read(&note.stored().unwrap()).unwrap(), note);
+    }
+
     #[test]
     fn a_journal_from_before_allowed_by_still_reads() {
         let d = tempfile::tempdir().unwrap();

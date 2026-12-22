@@ -6,6 +6,12 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+**Before you update.** The four new chat sites need the browser's permission, so
+Chrome, Edge or Brave may switch the updated extension off until you allow it on
+the extensions page. Going back to 0.3.0 afterwards is not supported: with a tool
+server over a WebSocket in the list it connects none of the tool servers, and it
+forgets the settings it does not know.
+
 ### Added
 
 - Fourteen languages besides English, under Settings, Look: Bahasa Indonesia,

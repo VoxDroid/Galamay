@@ -531,3 +531,76 @@ fn links_in_and_around_a_worktree_are_refused() {
     assert_eq!(o.status, Status::Blocked, "{}", o.body);
     assert!(wt(&e, "a").join("late.txt").exists());
 }
+
+/// Windows does not delete the folder a program is in: git deletes the files,
+/// forgets the worktree and fails. Galamay says what is left.
+#[cfg(windows)]
+#[test]
+fn a_worktree_a_program_is_in_is_removed_and_its_folder_told_of() {
+    let e = git_env();
+    let root = e.sp("");
+    if !repo(&root) {
+        return;
+    }
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/b.txt"), "b\n").unwrap();
+    commit_all(&root, "Second");
+    let o = e.run("t", &[req("w", "git.worktree_add", args(&e, "busy"))]);
+    assert_eq!(o[0].status, Status::Ok, "{}", o[0].body);
+    let w = wt(&e, "busy");
+    let mut child = Command::new("cmd")
+        .args(["/c", "pause"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .current_dir(w.join("sub"))
+        .spawn()
+        .unwrap();
+    let o = e
+        .run("t", &[req("r", "git.worktree_remove", args(&e, "busy"))])
+        .remove(0);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    assert!(o.body.contains("Removed the worktree"), "{}", o.body);
+    assert!(o.body.contains("a program still uses it"), "{}", o.body);
+    assert!(w.join("sub").exists() && !w.join("sub/b.txt").exists());
+    assert!(!git_out(&root, &["worktree", "list"]).contains("busy"));
+    assert!(git_out(&root, &["branch"]).contains("galamay/busy"));
+}
+
+/// Where file names ignore case, git finds `Galamay/x` for `galamay/x`.
+#[test]
+fn a_branch_that_differs_only_in_case_is_seen_and_kept() {
+    let e = git_env();
+    let root = e.sp("");
+    if !repo(&root) {
+        return;
+    }
+    git_out(&root, &["branch", "Galamay/x"]);
+    refused(&e, "git.worktree_add", args(&e, "x"), "already exists");
+    assert!(git_out(&root, &["branch"]).contains("Galamay/x"));
+}
+
+#[test]
+fn a_worktree_whose_files_are_missing_is_not_to_be_committed() {
+    let e = git_env();
+    let root = e.sp("");
+    if !repo(&root) {
+        return;
+    }
+    // As a stop between the two steps of git.worktree_add leaves it.
+    git_out(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "--no-checkout",
+            "--quiet",
+            "-b",
+            "galamay/half",
+            ".galamay/worktrees/half",
+        ],
+    );
+    let why = blocked(&e, "git.worktree_remove", args(&e, "half"));
+    assert!(why.contains("Commit nothing there"), "{why}");
+}

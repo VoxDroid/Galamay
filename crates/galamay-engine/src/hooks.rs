@@ -186,8 +186,9 @@ fn valid_pattern(p: &str) -> bool {
 
 /// Tools Galamay runs for its own bookkeeping, which no hook is run for: the
 /// help, the list of a server's tools, the task list, plan mode, skills and
-/// project instructions, watches, and reading, listing, stopping and the
-/// ports of processes that were started before.
+/// project instructions, watches, reading, listing, stopping and the ports of
+/// processes that were started before, and the list of other chats and the
+/// answer of one that was asked (`chat.ask` itself has hooks).
 pub fn is_bookkeeping(tool: &str) -> bool {
     matches!(
         tool,
@@ -198,6 +199,8 @@ pub fn is_bookkeeping(tool: &str) -> bool {
             | "proc.list"
             | "proc.stop"
             | "proc.ports"
+            | "chat.list"
+            | "chat.answer"
     ) || ["todo.", "plan.", "skills.", "fs.watch"]
         .iter()
         .any(|p| tool.starts_with(p))

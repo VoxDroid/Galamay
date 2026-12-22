@@ -177,13 +177,22 @@ impl Inner {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             git.change(top, &args)
         });
+        // When a program uses the folder, git deletes the files, forgets the
+        // worktree and fails all the same.
+        let mut left = "";
         if let Err(e) = removed {
-            return Err(self.fail_row(
-                id,
-                step,
-                &rec,
-                format!("The worktree was not removed: {e}"),
-            ));
+            if worktree::gone(&git, top, &target) {
+                if !worktree::clear_empty(&target) {
+                    left = " Its folder could not be deleted completely, probably because a program still uses it. Delete what is left once that program has ended.";
+                }
+            } else {
+                return Err(self.fail_row(
+                    id,
+                    step,
+                    &rec,
+                    format!("The worktree was not removed: {e}"),
+                ));
+            }
         }
         let shown = quote(&branch, 200);
         let ahead = git
@@ -207,7 +216,7 @@ impl Inner {
             step,
             &rec,
             format!(
-                "Removed the worktree {}. The branch {shown} is kept. {merge} Galamay cannot undo this.",
+                "Removed the worktree {}. The branch {shown} is kept. {merge} Galamay cannot undo this.{left}",
                 display(&target)
             ),
         )

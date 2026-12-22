@@ -1063,7 +1063,7 @@ export const HOOK_WORDS = {
   after: tr('After the tool'),
   nameHelp: tr('Up to 32 of a-z, 0-9, - and _.'),
   toolsHelp:
-    tr('A tool such as fs.write, or a start with a star, such as fs.* or *. Your own commands run as proc.run, and a hook for proc.run also sees lines in a terminal, restarts and text typed into a program. No hook runs for the help, the task list, plan mode, skills, project instructions, watches, or reading and stopping processes. Hooks run in the order of this list, and the first that refuses ends it.'),
+    tr('A tool such as fs.write, or a start with a star, such as fs.* or *. Your own commands run as proc.run, and a hook for proc.run also sees lines in a terminal, restarts and text typed into a program. No hook runs for the help, the task list, plan mode, skills, project instructions, watches, reading and stopping processes, or chat.list and chat.answer. Hooks run in the order of this list, and the first that refuses ends it.'),
   anyFolder: tr('Any folder'),
   folderHelp:
     tr('For calls that name a place in this folder, or a folder that holds it. A command can reach files its call does not name, so this limit does not cover them.'),

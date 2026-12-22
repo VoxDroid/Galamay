@@ -309,7 +309,14 @@ fn a_hook_is_saved_only_when_it_can_run_out_of_the_ais_reach() {
     assert!(tool("fs.wirte").unwrap().contains("no tool called"));
     assert!(tool("file.*").unwrap().contains("starts with"));
     assert!(tool("my.deploy").unwrap().contains("proc.run"));
-    for own in ["galamay.help", "todo.write", "plan.*", "fs.watch"] {
+    for own in [
+        "galamay.help",
+        "todo.write",
+        "plan.*",
+        "fs.watch",
+        "chat.list",
+        "chat.answer",
+    ] {
         assert!(tool(own).is_some(), "{own}");
     }
 }
