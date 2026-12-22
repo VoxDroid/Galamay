@@ -201,6 +201,10 @@ impl Inner {
                 Path::new(repo),
                 "Galamay cannot undo a commit; while it is the latest, git reset --soft HEAD~1 in the repository takes it back and keeps its changes",
             )),
+            OpRecord::GitWorktree { path, .. } => Err(refuse(
+                Path::new(path),
+                "Galamay cannot undo a git worktree; git.worktree_remove takes a new one away, and a removed one leaves its branch behind",
+            )),
             OpRecord::Extract {
                 path, fingerprint, ..
             } => self.undo_extract(row, Path::new(path), fingerprint.as_deref()),

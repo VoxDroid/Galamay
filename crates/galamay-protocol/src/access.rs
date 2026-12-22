@@ -72,8 +72,8 @@ impl AccessLevel {
 ///   `proc.list` read what a process already wrote; `proc.ports` only lists
 ///   ports (with `stop` the call needs what `proc.stop` needs, see
 ///   [`required_level_for`]); `galamay.help` shows text.
-/// - `ReadWrite`: changes files inside the granted folders (`git.commit`
-///   and `notes.write` too), or stops a process Galamay started, which can
+/// - `ReadWrite`: changes files inside the granted folders (`git.commit`,
+///   the two git worktree tools and `notes.write` too), or stops a process Galamay started, which can
 ///   start nothing.
 /// - `Full`: runs a program (`proc.run`, `proc.shell`, and `proc.restart`,
 ///   which starts the same program again), types into one (`proc.write`), or
@@ -104,6 +104,8 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("git.diff", AccessLevel::ReadOnly),
     ("git.log", AccessLevel::ReadOnly),
     ("git.commit", AccessLevel::ReadWrite),
+    ("git.worktree_add", AccessLevel::ReadWrite),
+    ("git.worktree_remove", AccessLevel::ReadWrite),
     ("todo.write", AccessLevel::ReadOnly),
     ("todo.read", AccessLevel::ReadOnly),
     ("fs.zip", AccessLevel::ReadWrite),
@@ -387,6 +389,8 @@ mod tests {
             "fs.write",
             "fs.delete",
             "git.commit",
+            "git.worktree_add",
+            "git.worktree_remove",
             "notes.write",
             "proc.run",
             "proc.stop",

@@ -256,6 +256,22 @@ pub(crate) enum GitAction {
         rels: Vec<String>,
         message: String,
     },
+    /// A branch and a worktree of it, from `commit`.
+    WorktreeAdd {
+        top: PathBuf,
+        /// The repository's git folder.
+        common: PathBuf,
+        name: String,
+        commit: String,
+        /// Where it branches from, in words.
+        from: String,
+    },
+    WorktreeRemove {
+        top: PathBuf,
+        name: String,
+        /// The branch checked out there; `None` when detached.
+        branch: Option<String>,
+    },
 }
 
 pub(crate) struct PlanResult {
@@ -264,9 +280,9 @@ pub(crate) struct PlanResult {
 }
 
 /// A path that passed every rule, with the scope that governs it.
-struct Checked {
+pub(crate) struct Checked {
     parsed: Parsed,
-    res: Resolved,
+    pub(crate) res: Resolved,
     scope_root: PathBuf,
     /// Inside a skill folder (not a granted folder): readable, never
     /// writable, and it has no notes.
@@ -310,6 +326,15 @@ pub(crate) fn blocked(
         },
         action: None,
     }
+}
+
+/// A git tool that changes the repository: it always asks and is never
+/// undone.
+fn git_change(tool: &str) -> bool {
+    matches!(
+        tool,
+        "git.commit" | "git.worktree_add" | "git.worktree_remove"
+    )
 }
 
 /// Section 7 item 9: a call may pass through links, but the entry it writes
@@ -2141,6 +2166,13 @@ impl Inner {
             verdict = Verdict::NeedsApproval;
             reason = "A commit needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
         }
+        if matches!(
+            req.tool.as_str(),
+            "git.worktree_add" | "git.worktree_remove"
+        ) {
+            verdict = Verdict::NeedsApproval;
+            reason = "A git worktree needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
+        }
         // What the approval shows of the text the call writes.
         let content = match (&action, verdict) {
             (
@@ -2233,13 +2265,13 @@ impl Inner {
                 verdict,
                 reason,
                 kind: Some(kind),
-                reversible: !matches!(kind, Kind::Read | Kind::Run) && req.tool != "git.commit",
+                reversible: !matches!(kind, Kind::Read | Kind::Run) && !git_change(&req.tool),
                 summary,
                 effects,
                 contents: None,
                 tainted,
                 moves_folder,
-                always_asks: req.tool == "git.commit" || req.tool == "notes.write",
+                always_asks: git_change(&req.tool) || req.tool == "notes.write",
                 auto_allow: false,
                 auto_run,
                 content,
@@ -2271,7 +2303,7 @@ impl Inner {
     }
 
     /// Section 7 items 1 to 5 for one path argument.
-    fn check_path(&self, input: &str, need_write: bool) -> Result<Checked, String> {
+    pub(crate) fn check_path(&self, input: &str, need_write: bool) -> Result<Checked, String> {
         let parsed = paths::parse(input, self.opts.home.as_deref())?;
         if let Some(why) = paths::sensitive_in_names(&parsed.comps) {
             return Err(format!(
@@ -2693,6 +2725,10 @@ impl Inner {
                     summary,
                     eff,
                 )
+            }
+            tools::GitCall::WorktreeAdd { path, name } => self.plan_worktree_add(path, name)?,
+            tools::GitCall::WorktreeRemove { path, name } => {
+                self.plan_worktree_remove(path, name)?
             }
         })
     }
@@ -3326,6 +3362,8 @@ impl GitAction {
                 }
             }
             GitAction::Commit { top, .. } => top.clone(),
+            GitAction::WorktreeAdd { top, name, .. }
+            | GitAction::WorktreeRemove { top, name, .. } => crate::worktree::folder(top, name),
         }
     }
 }

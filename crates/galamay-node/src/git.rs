@@ -25,6 +25,8 @@ pub struct GitRun {
     pub stdin: Option<Vec<u8>>,
     /// Whether the command only reads.
     pub reading: bool,
+    /// Whether it writes a whole working folder, so it may take longer.
+    pub long: bool,
 }
 
 /// What a git command wrote.
@@ -52,6 +54,31 @@ pub(crate) fn run(
     stdin: Option<&[u8]>,
     reading: bool,
 ) -> Result<GitOutput, String> {
+    start(runner, program, cwd, empty, args, stdin, reading, false)
+}
+
+/// [`run`] for a command that writes a whole working folder.
+pub(crate) fn run_long(
+    runner: Option<&GitRunner>,
+    program: &Path,
+    cwd: &Path,
+    empty: &Path,
+    args: &[String],
+) -> Result<GitOutput, String> {
+    start(runner, program, cwd, empty, args, None, false, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start(
+    runner: Option<&GitRunner>,
+    program: &Path,
+    cwd: &Path,
+    empty: &Path,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    reading: bool,
+    long: bool,
+) -> Result<GitOutput, String> {
     let runner = runner.ok_or_else(|| {
         "The git tools are not available here: Galamay's engine runs git, and none is connected.".to_string()
     })?;
@@ -65,6 +92,7 @@ pub(crate) fn run(
         args: all,
         stdin: stdin.map(<[u8]>::to_vec),
         reading,
+        long,
     })
 }
 
@@ -72,7 +100,7 @@ pub(crate) fn run(
 /// programs: the settings that turn off each one git finds from `cwd`.
 /// `core.hooksPath` does not reach hooks set in the settings, which newer
 /// versions of git have.
-fn programs_off(
+pub(crate) fn programs_off(
     runner: Option<&GitRunner>,
     program: &Path,
     cwd: &Path,
@@ -90,6 +118,7 @@ fn programs_off(
         args,
         stdin: None,
         reading: true,
+        long: false,
     };
     // git ends with an error when the settings name none.
     let Ok(found) = runner(&query) else {

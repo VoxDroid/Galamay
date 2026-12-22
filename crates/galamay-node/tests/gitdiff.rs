@@ -4,7 +4,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use common::*;
@@ -87,57 +86,6 @@ fn diff_compares_two_files_or_a_file_with_its_saved_version() {
         )],
     );
     assert_eq!(p[0].verdict, Verdict::Blocked);
-}
-
-/// A git runner for the tests, as the engine's: the node builds the
-/// arguments, this starts git.
-fn git_runner() -> galamay_node::GitRunner {
-    std::sync::Arc::new(|run: &galamay_node::GitRun| {
-        use std::io::Write;
-        let mut cmd = Command::new("git");
-        cmd.args(&run.args).current_dir(&run.cwd);
-        for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
-                cmd.env_remove(&k);
-            }
-        }
-        cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("Git was not found: {e}"))?;
-        if let Some(mut w) = child.stdin.take() {
-            if let Some(data) = &run.stdin {
-                w.write_all(data).unwrap();
-            }
-        }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        if out.status.success() {
-            Ok(galamay_node::GitOutput {
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                cut: false,
-            })
-        } else {
-            let mut msg = String::from_utf8_lossy(&out.stderr).into_owned();
-            msg.push_str(&String::from_utf8_lossy(&out.stdout));
-            Err(format!("Git reported an error: {}", msg.trim()))
-        }
-    })
-}
-
-fn git_env() -> Env {
-    Env::with(galamay_node::NodeOptions {
-        git: Some(git_runner()),
-        ..galamay_node::NodeOptions::default()
-    })
-}
-
-fn git_in(dir: &Path, args: &[&str]) -> bool {
-    Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .is_ok_and(|o| o.status.success())
 }
 
 #[test]

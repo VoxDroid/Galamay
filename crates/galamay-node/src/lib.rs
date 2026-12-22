@@ -60,6 +60,7 @@ mod types;
 mod undo;
 pub mod watch;
 pub mod web;
+mod worktree;
 
 pub use error::NodeError;
 pub use extras::{ScreenTarget, parse_screen_target, shown_text};

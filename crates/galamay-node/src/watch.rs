@@ -2,7 +2,8 @@
 //! of the entries below a folder, and the changes between two snapshots.
 //! The engine keeps the watches and takes the snapshots on a timer; it
 //! never follows a link and leaves out what `fs.tree` and `fs.search` leave
-//! out (`.git`, `node_modules`, protected names and Galamay's data folder).
+//! out (`.git`, `node_modules`, `.galamay/worktrees`, protected names and
+//! Galamay's data folder).
 
 use std::collections::BTreeMap;
 use std::fs;
