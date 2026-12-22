@@ -18,7 +18,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -363,6 +363,93 @@ fn with_type(status: StatusCode, body: String, kind: &'static str) -> Reply {
         hyper::header::HeaderValue::from_static("no-store"),
     );
     r
+}
+
+/// One JSON-RPC message, as `/mcp` takes it.
+pub(crate) enum Rpc {
+    /// A notification, or an answer to a request (a server here sends none):
+    /// it is taken and nothing is said.
+    Notice,
+    /// A request to answer.
+    Call {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+}
+
+/// A JSON-RPC error.
+pub(crate) fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// A JSON-RPC result.
+pub(crate) fn rpc_result(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+/// Reads the message of a request body; an `Err` is the answer to a body
+/// that is not one.
+pub(crate) fn message(body: &[u8]) -> Result<Rpc, Box<Reply>> {
+    let bad = |id: Value, code: i64, what: &str| {
+        Box::new(reply_json(
+            StatusCode::BAD_REQUEST,
+            &rpc_error(id, code, what),
+        ))
+    };
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|_| bad(Value::Null, -32700, "The body is not JSON."))?;
+    let Some(obj) = value.as_object() else {
+        let what = if value.is_array() {
+            "Batch requests are not supported."
+        } else {
+            "A request is a JSON object."
+        };
+        return Err(bad(Value::Null, -32600, what));
+    };
+    let id = obj.get("id").cloned();
+    let method = obj.get("method").and_then(Value::as_str);
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(bad(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "`jsonrpc` must be \"2.0\".",
+        ));
+    }
+    let Some(method) = method else {
+        if obj.contains_key("result") || obj.contains_key("error") {
+            return Ok(Rpc::Notice);
+        }
+        return Err(bad(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "A request needs a `method`.",
+        ));
+    };
+    let Some(id) = id else {
+        return Ok(Rpc::Notice);
+    };
+    if !(id.is_string() || id.is_number()) {
+        return Err(bad(
+            Value::Null,
+            -32600,
+            "`id` must be a string or a number.",
+        ));
+    }
+    Ok(Rpc::Call {
+        id,
+        method: method.to_owned(),
+        params: obj.get("params").cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// The protocol version to answer `initialize` with.
+pub(crate) fn protocol_version(params: &Value) -> &str {
+    params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .filter(|v| crate::mcp::client::KNOWN_VERSIONS.contains(v))
+        .unwrap_or(crate::mcp::client::PROTOCOL_VERSION)
 }
 
 /// Writes a file of the data folder: a temporary file, then a rename.

@@ -35,7 +35,7 @@ pub use log::{LOG_SIZE, LogEvent};
 
 use crate::core::{Api, CoreMsg};
 use crate::error::EngineError;
-use crate::httpgate::{self, Gate, Reply, reply_json, write_atomic};
+use crate::httpgate::{self, Gate, Reply, Rpc, reply_json, rpc_error, rpc_result, write_atomic};
 pub use crate::httpgate::{LOCKOUT_FAILURES, LOCKOUT_FOR, LOCKOUT_WINDOW, MAX_BODY_BYTES};
 use crate::procs::Procs;
 use crate::safety::SafetySettings;
@@ -358,135 +358,53 @@ async fn handle(state: Arc<ServerState>, req: Request<Incoming>) -> Reply {
         Ok(b) => b,
         Err(refused) => return *refused,
     };
-    match rpc(&state.ctx, &body).await {
-        Rpc::Accepted => httpgate::accepted(),
-        Rpc::Reply(status, value) => reply_json(status, &value),
+    match httpgate::message(&body) {
+        Ok(Rpc::Notice) => httpgate::accepted(),
+        Ok(Rpc::Call { id, method, params }) => {
+            reply_json(StatusCode::OK, &rpc(&state.ctx, id, &method, &params).await)
+        }
+        Err(refused) => *refused,
     }
 }
 
 // ---- JSON-RPC ----------------------------------------------------------------
 
-enum Rpc {
-    /// A notification or a response: nothing to answer.
-    Accepted,
-    Reply(StatusCode, Value),
-}
-
-fn rpc_error(id: Value, code: i64, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-}
-
-async fn rpc(ctx: &ControlCtx, body: &[u8]) -> Rpc {
-    let value: Value = match serde_json::from_slice(body) {
-        Ok(v) => v,
-        Err(_) => {
-            return Rpc::Reply(
-                StatusCode::BAD_REQUEST,
-                rpc_error(Value::Null, -32700, "The body is not JSON."),
-            );
-        }
-    };
-    let Some(obj) = value.as_object() else {
-        let what = if value.is_array() {
-            "Batch requests are not supported."
-        } else {
-            "A request is a JSON object."
-        };
-        return Rpc::Reply(
-            StatusCode::BAD_REQUEST,
-            rpc_error(Value::Null, -32600, what),
-        );
-    };
-    let id = obj.get("id").cloned();
-    let method = obj.get("method").and_then(Value::as_str);
-    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Rpc::Reply(
-            StatusCode::BAD_REQUEST,
-            rpc_error(
-                id.unwrap_or(Value::Null),
-                -32600,
-                "`jsonrpc` must be \"2.0\".",
-            ),
-        );
-    }
-    let Some(method) = method else {
-        // A response from the client to a request of ours: we send none.
-        if obj.contains_key("result") || obj.contains_key("error") {
-            return Rpc::Accepted;
-        }
-        return Rpc::Reply(
-            StatusCode::BAD_REQUEST,
-            rpc_error(
-                id.unwrap_or(Value::Null),
-                -32600,
-                "A request needs a `method`.",
-            ),
-        );
-    };
-    let Some(id) = id else {
-        // A notification.
-        return Rpc::Accepted;
-    };
-    if !(id.is_string() || id.is_number()) {
-        return Rpc::Reply(
-            StatusCode::BAD_REQUEST,
-            rpc_error(Value::Null, -32600, "`id` must be a string or a number."),
-        );
-    }
-    let params = obj.get("params").cloned().unwrap_or(Value::Null);
-    let answer = match method {
-        "initialize" => {
-            let asked = params.get("protocolVersion").and_then(Value::as_str);
-            let version = asked
-                .filter(|v| crate::mcp::client::KNOWN_VERSIONS.contains(v))
-                .unwrap_or(crate::mcp::client::PROTOCOL_VERSION);
-            json!({"jsonrpc": "2.0", "id": id, "result": {
-                "protocolVersion": version,
+async fn rpc(ctx: &ControlCtx, id: Value, method: &str, params: &Value) -> Value {
+    match method {
+        "initialize" => rpc_result(
+            id,
+            json!({
+                "protocolVersion": httpgate::protocol_version(params),
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "galamay-control", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Galamay's control server. It shows what Galamay does and, when the user allows it, sends a message into a chat. It cannot answer approvals or change any setting."
-            }})
-        }
-        "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-        "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {
-            "tools": tools::definitions(ctx.allow_send())
-        }}),
+            }),
+        ),
+        "ping" => rpc_result(id, json!({})),
+        "tools/list" => rpc_result(id, json!({"tools": tools::definitions(ctx.allow_send())})),
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
-                return Rpc::Reply(
-                    StatusCode::OK,
-                    rpc_error(id, -32602, "`name` is the tool to call."),
-                );
+                return rpc_error(id, -32602, "`name` is the tool to call.");
             };
             let args = match params.get("arguments") {
                 None | Some(Value::Null) => json!({}),
                 Some(a) if a.is_object() => a.clone(),
-                Some(_) => {
-                    return Rpc::Reply(
-                        StatusCode::OK,
-                        rpc_error(id, -32602, "`arguments` is an object."),
-                    );
-                }
+                Some(_) => return rpc_error(id, -32602, "`arguments` is an object."),
             };
             match tools::call(ctx, name, &args).await {
-                tools::Outcome::Unknown => {
-                    return Rpc::Reply(
-                        StatusCode::OK,
-                        rpc_error(id, -32602, "There is no such tool."),
-                    );
-                }
-                tools::Outcome::Done(v) => json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "content": [{"type": "text", "text": v.to_string()}]
-                }}),
-                tools::Outcome::Failed(why) => json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "isError": true,
-                    "content": [{"type": "text", "text": why}]
-                }}),
+                tools::Outcome::Unknown => rpc_error(id, -32602, "There is no such tool."),
+                tools::Outcome::Done(v) => rpc_result(
+                    id,
+                    json!({"content": [{"type": "text", "text": v.to_string()}]}),
+                ),
+                tools::Outcome::Failed(why) => rpc_result(
+                    id,
+                    json!({"isError": true, "content": [{"type": "text", "text": why}]}),
+                ),
             }
         }
         _ => rpc_error(id, -32601, "Method not found."),
-    };
-    Rpc::Reply(StatusCode::OK, answer)
+    }
 }
 
 #[cfg(test)]
