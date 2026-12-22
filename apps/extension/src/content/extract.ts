@@ -61,6 +61,22 @@ function languageFrom(block: Element, src: LanguageSource): string {
   return cleanLanguage(re ? v.replace(re, '') : v);
 }
 
+/**
+ * The code of an element that holds one element per line with no line break
+ * between them (`CodeBlockRule.linePerElement`). Each element is a line, and
+ * so is any text beside them that is more than line breaks, so nothing is
+ * left out. A line break at the end of an element is not doubled.
+ */
+function elementLines(code: Element): string {
+  const lines: string[] = [];
+  for (const node of Array.from(code.childNodes)) {
+    const text = node.textContent ?? '';
+    if (node.nodeType === 1) lines.push(text.replace(/\r?\n$/, ''));
+    else if (node.nodeType === 3 && /[^\r\n]/.test(text)) lines.push(text);
+  }
+  return lines.join('\n');
+}
+
 /** The `top` of a line drawn by a code editor, from its inline style; lines without one keep their order. */
 function lineTop(el: Element): number {
   const top = (el as HTMLElement).style.top;
@@ -173,15 +189,16 @@ export function readCodeBlock(block: Element, rule: CodeBlockRule): CodeRead | n
     if (v !== null && v !== undefined) code = v;
   }
   if (code === null) {
+    const text = (el: Element): string => (rule.linePerElement === true ? elementLines(el) : el.textContent);
     const sels = rule.code !== undefined ? [rule.code] : ['pre > code', 'pre', 'code'];
     for (const sel of sels) {
       const el = inside(block, sel);
       if (el && el !== block) {
-        code = el.textContent;
+        code = text(el);
         break;
       }
       if (el === block && rule.code !== undefined) {
-        code = el.textContent;
+        code = text(el);
         break;
       }
     }

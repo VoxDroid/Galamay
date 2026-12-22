@@ -156,7 +156,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Git worktree per task: `git.worktree_add` makes a branch `galamay/<name>` with its own copy under `.galamay/worktrees`, and `git.worktree_remove` takes a clean one away, keeping the branch. A repository with Git LFS or another checkout filter, a submodule and a partial clone are refused | done (tested with real git in temporary folders on Windows; not tried in a real chat, on Linux or macOS, or with a large repository) |
 | Hooks: the user's own script before or after a tool (made only in the app, under Settings, Skills; a folder limit goes by the paths a call names, so it does not cover what a command reaches by itself; other chats wait while a hook runs before a call; tested on Windows against a mock chat, not yet on Linux or macOS, on a real chat site, or by hand in the running app) | done |
 | A second chat given part of the work | later |
-| Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. On nine sites; ChatGPT, DeepSeek, OpenRouter and Perplexity showed no name. Not tried in a real chat | done |
+| Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. On ten sites; ChatGPT, DeepSeek, OpenRouter and Perplexity showed no name. Not tried in a real chat | done |
 
 ## I. Sites and reach
 
@@ -172,7 +172,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | done |
 | Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |
 | Qwen, Z.ai, Perplexity | done (built from recordings of the real pages of 2026-12-22 and tested with stand-ins; a first task went through on Z.ai and Perplexity, the long test has not been run. Qwen's code is read before the site redraws it as an editor, and a reply with a box that was not read whole is not passed on) |
-| Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
+| Duck.ai (built from a recording, not yet run on the real site; its Stop button is found by its English label only, so in another language no reply is passed on) | done |
+| Copilot, Meta AI, Arena, Kagi (on 2026-12-22 the last three asked the user to sign in first; Kagi is a paid service) | later |
 | Public compatibility table: each site, how far it was tested and what is known not to work (`docs/providers.md`, short in the README) | done |
 | Other languages | later |
 
@@ -216,4 +217,4 @@ Approval modes; folder grants, journal and undo; file tools (list, read, find, s
 edit, write, append, replace, diff, restore, copy, move, delete, zip, unzip); commands and background
 processes with logs, time limits and a Processes screen; tool servers over stdio, HTTP (streamable and SSE) and WebSocket with
 per-tool switches; git status, diff, log and commit; task lists; folder notes; content shown in approvals;
-attachments from results; About and Help; pacing per site; ten supported sites.
+attachments from results; About and Help; pacing per site; fourteen supported sites.

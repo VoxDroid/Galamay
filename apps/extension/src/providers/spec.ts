@@ -543,6 +543,13 @@ export interface CodeBlockRule {
    * not passed on; the side panel says so.
    */
   redrawn?: { editor: string; writing: string; lines?: string; fromPage?: boolean };
+  /**
+   * The `code` element holds one element per line with no line break
+   * between them (Duck.ai): each element is a line, and they are joined with
+   * line breaks. A line break at the end of an element is not doubled. A
+   * `code` element with only text in it is read as it is.
+   */
+  linePerElement?: boolean;
   /** Where the language tag is, tried in order. */
   language?: LanguageSource[];
   /** The site's code text always ends with one extra line break: remove it. */

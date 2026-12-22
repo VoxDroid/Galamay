@@ -860,7 +860,7 @@ export const SAFETY_WORDS = {
   offDetail: 'Results typed into a chat can then contain passwords, keys and tokens from your files and command output.',
   offConfirm: 'Turn masking off',
   modelLabel: 'Pause the task when the model changes',
-  modelHelp: 'A task that runs is paused when the chat page shows another model than before; a step in progress is finished first. Galamay can read the model on Mistral Le Chat, Qwen and Z.ai, and never changes it.',
+  modelHelp: 'A task that runs is paused when the chat page shows another model than before; a step in progress is finished first. Galamay can read the model on Mistral Le Chat, Qwen, Z.ai and Duck.ai, and never changes it.',
 } as const;
 
 /** What Safety settings and the approval say about the Auto allow-list. */
