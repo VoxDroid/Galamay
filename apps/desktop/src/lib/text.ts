@@ -751,6 +751,21 @@ export const RISK_WORDS: Record<Risk, string> = {
   external: 'Calls a connected server',
 };
 
+/** Galamay's own tools with the risk `external`: they call no connected server. */
+const OWN_EXTERNAL: Readonly<Record<string, string>> = {
+  'web.fetch': 'Loads a page from the web',
+  'web.search': 'Searches the web',
+  'clipboard.read': 'Reads the clipboard',
+  'clipboard.write': 'Replaces what is on the clipboard',
+  'screen.capture': 'Takes a picture of the screen',
+  'chat.ask': 'Sends a message to another chat',
+};
+
+/** What kind of change a call is, in words. */
+export function kindOfChange(p: CallPreview): string {
+  return (p.risk === 'external' && Object.hasOwn(OWN_EXTERNAL, p.tool) ? OWN_EXTERNAL[p.tool] : undefined) ?? RISK_WORDS[p.risk];
+}
+
 /** The approve button's label: the action, never "OK" or "Approve". */
 export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';
@@ -1288,6 +1303,7 @@ export const AWAY_WORDS = {
 export const HELPER_WORDS = {
   ask: 'May ask other chats',
   takes: 'Takes work from other chats',
+  last: 'Last request:',
   named: (name: string): string => `Other chats and the AI know this chat as ${name}.`,
   told: 'A question from another chat is typed into this one, so its text goes to another service, and the site counts the message like your own. The answer goes back to the asking chat\'s site, and may hold what this chat contains, including output of commands running in it.',
   asked: (level: string): string =>

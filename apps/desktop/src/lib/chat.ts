@@ -67,6 +67,20 @@ export function chatWords(label: ChatLabel | null | undefined, tab: number | nul
   };
 }
 
+/**
+ * The newest request made in a chat, for a chat whose page shows no title:
+ * without it two chats of one site read the same. Null when the page gave a
+ * title, or nothing was asked there yet. The rows come newest first.
+ */
+export function lastRequest(rows: readonly HistoryRow[], label: ChatLabel, max = CHAT_TITLE_SHOWN): { text: string; full: string } | null {
+  if (label.chat === '' || clean(label.title) !== '') return null;
+  for (const r of rows) {
+    const full = r.chat?.chat === label.chat ? clean(r.goal) : '';
+    if (full !== '') return { text: cutTo(full, max).text, full };
+  }
+  return null;
+}
+
 /** What tells one chat from another: its id, or its tab when the id is not known. */
 export function chatKey(label: ChatLabel | null | undefined, tab: number | null = null): string {
   if (label?.chat) return `chat:${label.site ?? ''}:${label.chat}`;

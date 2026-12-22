@@ -6,7 +6,7 @@ import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import type { ChatAccess, Unattended } from '../../src/lib/types.ts';
-import { HOSTILE, approval, byTestId, chatLabel, click, injected, preview, render, settle, snapshot, started } from './helpers.ts';
+import { HOSTILE, allByTestId, approval, byTestId, chatLabel, click, injected, preview, render, row, settle, snapshot, started } from './helpers.ts';
 import { showAll } from './setup.ts';
 
 const chat = (over: Partial<ChatAccess> = {}): ChatAccess => ({
@@ -45,6 +45,28 @@ describe('Home: the switches for work between chats', () => {
     await settle();
     expect(backend.setTakesWork).toHaveBeenCalledWith(id, true);
     expect(byTestId(target, 'chat-takes-told').textContent).toContain('another service');
+  });
+
+  it('tells two chats without a title apart by the newest request in each', async () => {
+    const named = (id: string, title?: string) => chat({ chat: { chat: id, site: 'qwen', site_name: 'Qwen', ...(title === undefined ? {} : { title }) } });
+    const { app } = await started(
+      snapshot({
+        chat_access: [named('a'), named('b'), named('c', 'Trip plan'), named('d')],
+        history: [
+          row({ task: 't4', goal: `List my folder ${HOSTILE.html}`, chat: { chat: 'a' } }),
+          row({ task: 't3', goal: 'x'.repeat(200), chat: { chat: 'b' } }),
+          row({ task: 't2', goal: 'Something older', chat: { chat: 'a' } }),
+          row({ task: 't1', goal: 'Plan the trip', chat: { chat: 'c' } }),
+        ],
+      }),
+    );
+    const { target } = render(StatusScreen, { app, go: () => undefined });
+    const last = allByTestId(target, 'chat-access-row').map((r) => r.querySelector('[data-testid="chat-last-request"]')?.textContent ?? null);
+    expect(last[0]).toContain('List my folder');
+    expect(last[0]).not.toContain('Something older');
+    expect(last[1]?.length).toBeLessThan(90);
+    expect(last.slice(2)).toEqual([null, null]);
+    expect(injected(target)).toEqual([]);
   });
 
   it('stays off when the app refuses, and says the level of a chat that was asked', async () => {
@@ -91,6 +113,8 @@ describe('Approving a question to another chat', () => {
     expect(byTestId(target, 'external-warning').textContent).toContain('counts it like a message of yours');
     expect(target.querySelector('[data-testid="external-server"]')).toBeNull();
     expect(byTestId(target, 'external-arguments').textContent).toContain('Look at this');
+    expect(target.textContent).toContain('Sends a message to another chat');
+    expect(target.textContent).not.toContain('connected server');
     expect(byTestId(target, 'approval-asked-by').textContent).toContain('chat-1');
     expect(injected(target)).toEqual([]);
   });

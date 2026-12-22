@@ -28,7 +28,7 @@
     needsHold,
     webTarget,
   } from '../lib/approval.ts';
-  import { OP_WORDS, RISK_WORDS, RULE_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
+  import { OP_WORDS, RULE_WORDS, allowLabel, folderContentsLine, kindOfChange, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
 
   let {
@@ -277,7 +277,7 @@
     <dl class="facts sm">
       <div>
         <dt class="muted">Kind of change</dt>
-        <dd class="strong">{RISK_WORDS[call.risk]}</dd>
+        <dd class="strong">{kindOfChange(call)}</dd>
       </div>
       <div>
         <dt class="muted">Undo</dt>

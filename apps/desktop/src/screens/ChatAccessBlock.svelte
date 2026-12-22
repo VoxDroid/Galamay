@@ -5,6 +5,7 @@
   import type { AppState } from '../lib/state.svelte.ts';
   import type { AccessLevel, ToolGroup } from '../lib/types.ts';
   import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, accessLabel, toolsLine } from '../lib/access.ts';
+  import { lastRequest } from '../lib/chat.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import { AWAY_WORDS, HELPER_WORDS, PROGRAM_ACCESS_WORDS, ROLE_WORDS, UPDATE_EXTENSION } from '../lib/text.ts';
@@ -93,8 +94,10 @@
       {@const id = c.chat.chat}
       {@const busy = app.busy.has(`access:${id}`)}
       {@const program = c.chat.site === 'program'}
+      {@const last = lastRequest(app.history, c.chat)}
       <li class="row" data-testid="chat-access-row" data-plan={c.plan} data-level={c.access}>
         <p class="who"><ChatName chat={c.chat} /></p>
+        {#if last}<p class="last sm untrusted" data-testid="chat-last-request" title={last.full}><span class="muted">{HELPER_WORDS.last}</span> {last.text}</p>{/if}
         <div class="controls">
           {#if !program && names(c.role ?? null).length > 0}
             <label class="level">
@@ -201,6 +204,11 @@
 
   .who {
     min-width: 0;
+  }
+
+  .last {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .controls {

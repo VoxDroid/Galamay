@@ -83,6 +83,9 @@ All notable changes to Galamay. The format follows
 
 ### Fixed
 
+- Home shows the last request made in a chat whose site gives it no title, so
+  two chats of one site can be told apart. An approval for a web page, the
+  clipboard or a screenshot no longer says that it calls a connected server.
 - After the browser extension was updated or reloaded, open chat pages lost
   Galamay without a word and the next message went out without it. The mark on
   the page now stays and says to reload the page.
