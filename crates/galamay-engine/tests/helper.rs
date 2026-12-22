@@ -1012,3 +1012,34 @@ async fn a_question_drawn_late_in_a_hidden_tab_is_then_known_to_be_typed() {
     assert_eq!(level(&env, "chat2").await, None);
     env.stop().await;
 }
+
+/// The page of tab 2 says it shows the conversation `chat`.
+async fn shows(c: &mut Client, chat: &str) {
+    c.send(json!({"type": "chat_ready", "tab": 2, "provider": "chatgpt", "chat": chat, "state": "ready"}))
+        .await;
+    c.sync().await;
+}
+
+#[tokio::test]
+async fn a_page_without_an_id_stays_held_when_it_gets_a_new_name() {
+    let (env, mut c) = two_chats().await;
+    env.engine()
+        .set_chat_access("chat1", AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    put_question(&env, &mut c, 1, "Help.").await;
+    // It has answered: no question and no task is open there.
+    c.reply(2, 1, "Done.").await;
+    settle().await;
+    // Loaded again, then given its id: both times the same conversation.
+    let real = "c1f-2k9qwz_1f-8d0aaa";
+    for now in ["Zq0vYxXyvNewSessionToken", real] {
+        shows(&mut c, now).await;
+        assert_eq!(level(&env, now).await, Some(AccessLevel::ReadOnly), "{now}");
+    }
+    // Another chat of the site is not the same conversation.
+    let other = "c2a-77pqrs_2a-19zzzz";
+    shows(&mut c, other).await;
+    assert_eq!(level(&env, other).await, None);
+    env.stop().await;
+}

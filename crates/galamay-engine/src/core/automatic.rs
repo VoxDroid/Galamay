@@ -390,6 +390,26 @@ impl Core {
         self.confirmed(&chat);
     }
 
+    /// The conversation `left` goes by `chat` now: what a `say` to it set,
+    /// and one on its way, go with it.
+    pub(super) fn carry_say(&mut self, left: &str, chat: &str) {
+        for f in self.auto.flights.iter_mut().filter(|f| f.chat == left) {
+            chat.clone_into(&mut f.chat);
+        }
+        let data = &mut self.auto.store.data;
+        let mark = data.alone.get(left).cloned();
+        if let Some(mark) = &mark {
+            data.alone.insert(chat.to_owned(), mark.clone());
+        }
+        let out = data.unconfirmed.contains(left);
+        if out {
+            data.unconfirmed.insert(chat.to_owned());
+        }
+        if mark.is_some() || out {
+            self.keep();
+        }
+    }
+
     /// Nothing typed for `chat` is waited for any more, unless a message
     /// still on its way says otherwise.
     fn confirmed(&mut self, chat: &str) {

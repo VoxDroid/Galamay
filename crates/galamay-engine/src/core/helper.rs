@@ -168,6 +168,23 @@ fn short(number: u64) -> String {
     format!("chat-{number}")
 }
 
+/// Whether `chat` is the name the extension makes from a site's own chat id,
+/// and not one a page without an id made up for itself.
+fn from_id(chat: &str) -> bool {
+    let part = |h: &str| {
+        h.split_once('-').is_some_and(|(length, number)| {
+            [length, number].iter().all(|x| {
+                !x.is_empty()
+                    && x.bytes()
+                        .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+            })
+        })
+    };
+    chat.strip_prefix('c')
+        .and_then(|r| r.split_once('_'))
+        .is_some_and(|(first, second)| part(first) && part(second))
+}
+
 impl Core {
     // ---- the user's switches ------------------------------------------------
 
@@ -732,10 +749,12 @@ impl Core {
         });
     }
 
-    /// The tab a question was typed into says it shows another chat. A site
-    /// that gives a new chat its id late can be read so while it is the same
-    /// conversation, so what holds for the old one holds for the new one too,
-    /// until the user writes there.
+    /// A tab says it shows another chat. A site that gives a new chat its id
+    /// late can be read so while it is the same conversation, and a page
+    /// without an id gets a new name each time it is loaded. So what a
+    /// question left on the chat holds for the new one too, until the user
+    /// writes there: while a question or a task is open in the tab, and
+    /// whenever one of the two names is not a chat id of the site.
     pub(super) fn question_chat_changed(&mut self, tab: TabId, left: &str) {
         let working = self
             .helpers
@@ -744,11 +763,13 @@ impl Core {
             .any(|q| matches!(q.state, State::Open { tab: typed, .. } if typed == tab))
             || self.tabs.get(&tab).is_some_and(|t| t.open_task.is_some());
         let now = self.chat_id_of(tab);
-        if working && let Some(lent) = self.chats.lent_to(left) {
-            let by = self.chats.ceiling_of(left);
-            let _ = self
-                .chats
-                .lend(&now, Some(self.label_of(tab)), by, &lent.from);
+        if self.chats.lent_to(left).is_some() && (working || !from_id(left) || !from_id(&now)) {
+            if let Err(why) = self.chats.carry(left, &now, Some(self.label_of(tab))) {
+                self.shared.emit(EngineEvent::Warning {
+                    message: format!("A chat asked by another one stays held to its level only until Galamay is closed: {why}."),
+                });
+            }
+            self.carry_say(left, &now);
         }
         self.question_tab_gone(tab);
     }

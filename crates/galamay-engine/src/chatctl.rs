@@ -274,6 +274,36 @@ fn level_in(s: &State, chat: &str) -> AccessLevel {
     })
 }
 
+/// Writes into the record that `chat` may do no more than `by`, for a
+/// question of `from`; never more than an earlier one left. Returns what was
+/// there.
+fn lower(
+    next: &mut Saved,
+    chat: &str,
+    label: Option<ChatLabel>,
+    by: Ceiling,
+    from: &str,
+) -> Option<Lent> {
+    let rec = next.chats.entry(chat.to_owned()).or_default();
+    let was = rec.lent.clone();
+    let mut off = by.off;
+    for g in was.iter().flat_map(|l| &l.off) {
+        off.set(*g, false);
+    }
+    rec.lent = Some(Lent {
+        access: was
+            .as_ref()
+            .map_or(by.access, |l| l.access.stricter(by.access)),
+        plan: by.plan || was.as_ref().is_some_and(|l| l.plan),
+        off: off.list(),
+        from: from.to_owned(),
+    });
+    if rec.label.is_none() {
+        rec.label = label;
+    }
+    was
+}
+
 fn default_in(s: &State) -> AccessLevel {
     if s.damaged {
         AccessLevel::ReadOnly
@@ -453,33 +483,51 @@ impl ChatControls {
     ) -> Result<Option<Lent>, String> {
         check_chat(chat)?;
         let mut s = lock(&self.0);
+        // Saving now would put a healthy record, with full access for new
+        // chats, in place of the damaged one.
+        if s.damaged {
+            return Err("the file of chat access levels is damaged; set the default level in Settings first".into());
+        }
         let mut next = s.saved.clone();
         if !next.chats.contains_key(chat) && next.chats.len() >= CHATS_MAX {
             return Err(format!("{CHATS_MAX} chats have settings of their own"));
         }
-        let rec = next.chats.entry(chat.to_owned()).or_default();
-        let was = rec.lent.clone();
-        let mut off = by.off;
-        for g in was.iter().flat_map(|l| &l.off) {
-            off.set(*g, false);
-        }
-        rec.lent = Some(Lent {
-            access: was
-                .as_ref()
-                .map_or(by.access, |l| l.access.stricter(by.access)),
-            plan: by.plan || was.as_ref().is_some_and(|l| l.plan),
-            off: off.list(),
-            from: from.to_owned(),
-        });
-        if rec.label.is_none() {
-            rec.label = label;
-        }
+        let was = lower(&mut next, chat, label, by, from);
         self.0.save(&next)?;
         s.saved = next;
         let c = ceiling_in(&s, chat);
         drop(s);
         self.0.announce(chat, c);
         Ok(was)
+    }
+
+    /// Holds `chat` to what `left` is held to: a tab that gives its
+    /// conversation another name. It holds even when it cannot be written,
+    /// and the error then says so.
+    pub(crate) fn carry(
+        &self,
+        left: &str,
+        chat: &str,
+        label: Option<ChatLabel>,
+    ) -> Result<(), String> {
+        check_chat(chat)?;
+        let mut s = lock(&self.0);
+        let Some(lent) = s.saved.chats.get(left).and_then(|r| r.lent.clone()) else {
+            return Ok(());
+        };
+        let by = ceiling_in(&s, left);
+        let mut next = s.saved.clone();
+        lower(&mut next, chat, label, by, &lent.from);
+        let saved = if s.damaged {
+            Ok(())
+        } else {
+            self.0.save(&next)
+        };
+        s.saved = next;
+        let c = ceiling_in(&s, chat);
+        drop(s);
+        self.0.announce(chat, c);
+        saved
     }
 
     /// Puts back what was there before a question that was never typed.
@@ -507,7 +555,10 @@ impl ChatControls {
         if rec.is_empty() {
             next.chats.remove(chat);
         }
-        let _ = self.0.save(&next);
+        // No choice of a level: it does not write over a damaged record.
+        if !s.damaged {
+            let _ = self.0.save(&next);
+        }
         s.saved = next;
         let c = ceiling_in(&s, chat);
         drop(s);
@@ -755,7 +806,7 @@ impl ChatControls {
         on: bool,
     ) -> Result<Option<String>, String> {
         check_chat(chat)?;
-        self.change_plan(chat, label, on, Answer::Ended)
+        self.change_plan(chat, label, on, Answer::Ended, true)
     }
 
     fn change_plan(
@@ -764,6 +815,7 @@ impl ChatControls {
         label: Option<ChatLabel>,
         on: bool,
         answer: Answer,
+        by_user: bool,
     ) -> Result<Option<String>, String> {
         let mut s = lock(&self.0);
         let was = s.saved.chats.get(chat).is_some_and(|r| r.plan);
@@ -785,7 +837,13 @@ impl ChatControls {
                 next.chats.remove(chat);
             }
         }
-        let saved = self.0.save(&next);
+        // What the AI does never writes over a damaged record: it holds
+        // until Galamay is closed.
+        let saved = if by_user || !s.damaged {
+            self.0.save(&next)
+        } else {
+            Ok(())
+        };
         if let Err(why) = &saved {
             if !on && was {
                 return Err(format!("{why}, so plan mode was not ended."));
@@ -867,7 +925,7 @@ impl ChatControls {
         let result = if approve {
             // Ends plan mode first: when that cannot be kept, the plan stays
             // waiting.
-            self.change_plan(chat, None, false, answer.clone())?
+            self.change_plan(chat, None, false, answer.clone(), true)?
         } else {
             None
         };
@@ -980,7 +1038,7 @@ impl ChatGuard {
             );
         }
         let controls = ChatControls(self.0.clone());
-        match controls.change_plan(chat, Some(label.clone()), true, Answer::Ended) {
+        match controls.change_plan(chat, Some(label.clone()), true, Answer::Ended, false) {
             Ok(_) => PlanReply::Text(
                 "Plan mode is on in this chat: only tools that read run. Look at what you need, then send your plan with plan.submit."
                     .into(),
@@ -1154,6 +1212,17 @@ mod tests {
         }
         assert!(k.allows("fs.read", &serde_json::Value::Null));
         assert!(c.set_group("anything", None, ToolGroup::Web, true).is_err());
+        // Nothing the AI does writes over the damaged file: no question
+        // lowers a chat, and plan mode it turns on is held in memory only.
+        let by = c.ceiling_of("asker");
+        assert!(c.lend("chat-3", None, by, "chat-1").is_err());
+        assert!(matches!(
+            c.view().enter_plan("chat-3", &label("chat-3")),
+            PlanReply::Text(_)
+        ));
+        assert!(c.ceiling_of("chat-3").plan);
+        let file = std::fs::read_to_string(dir.path().join(CHAT_ACCESS_FILE)).unwrap();
+        assert_eq!(file, "{ not json");
         c.set_default(AccessLevel::Full).unwrap();
         assert!(c.ceiling_of("anything").off.is_empty());
         assert_eq!(c.level_of("anything"), AccessLevel::Full);
@@ -1321,6 +1390,22 @@ mod tests {
         assert!(c.ceiling_of("a").plan);
         assert!(c.set_plan("a", None, false).is_err());
         assert!(c.ceiling_of("a").plan);
+        // A question cannot lower a chat that would not be kept; what one
+        // already left goes with the conversation, kept or not.
+        let by = c.ceiling_of("b");
+        assert!(c.lend("d", None, by, "chat-1").is_err());
+        assert!(c.lent_to("d").is_none());
+        lock(&c.0).saved.chats.entry("e".into()).or_default().lent = Some(Lent {
+            access: AccessLevel::ReadOnly,
+            plan: false,
+            off: Vec::new(),
+            from: "chat-1".into(),
+        });
+        assert!(c.carry("e", "f", None).is_err());
+        assert_eq!(
+            c.lent_to("f").map(|l| l.access),
+            Some(AccessLevel::ReadOnly)
+        );
     }
 
     #[test]

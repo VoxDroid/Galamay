@@ -120,6 +120,9 @@ All notable changes to Galamay. The format follows
   characters that draw nothing, such as variation selectors. Those are now
   shown as escapes like other hidden characters, and the text of an approval
   also shows a fourth or later combining mark in a row as one.
+- While the file of chat access levels was damaged, the AI turning plan mode
+  on wrote a new file that gave new chats full access. What the AI does no
+  longer writes over a damaged file.
 
 ## [0.3.0] - 2026-12-17
 
