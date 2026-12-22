@@ -376,6 +376,6 @@ function put(h: Hit, depth: number, known: boolean): string | null {
   }
   if (typeof entry === 'string') return fill(entry, vars);
   const n = Number((vars['n'] ?? '').replaceAll(',', ''));
-  const form = vars['n'] !== undefined && Number.isFinite(n) ? (entry as readonly string[])[forms.indexOf(rules.select(n))] : undefined;
+  const form = vars['n'] !== undefined && Number.isFinite(n) ? entry[forms.indexOf(rules.select(n))] : undefined;
   return form === undefined ? null : fill(form, { ...vars, n });
 }
