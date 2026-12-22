@@ -119,6 +119,7 @@ or as your system is set; roomy or compact.
 | **Hooks** | A program of yours that runs before or after a tool: before, it can stop the call (other chats wait meanwhile); after, it can add a note. It can never allow anything. |
 | **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
 | **The web** | Web search, web pages and web requests, files attached to the chat |
+| **While you are away** | Messages sent into an open chat at a set time, and word to the AI when a command it left running ends. Off until you set them, never in Bypass, with a daily limit. Chat sites count these like your own messages, and some do not allow automatic use. |
 | **Memory** | Project instruction files, skills, and notes for each folder |
 | **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, and a plan mode in which the AI first says what it wants to do |
 | **Care** | Values that look like passwords and keys are masked before they reach a chat. Keys, credentials and browser profiles are blocked even inside a granted folder. |

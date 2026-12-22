@@ -42,6 +42,12 @@ All notable changes to Galamay. The format follows
   can work on its own branch `galamay/<name>` in its own copy of a repository,
   under `.galamay/worktrees`. Both ask every time and cannot be undone. Hooks
   and filters do not run, so a repository with Git LFS files is refused.
+- Scheduled messages, under Settings, Scheduled messages: once, on chosen days
+  or every few hours, into a chat that is open. Never in Bypass, with daily
+  limits. Chat sites count them like your own messages, and some do not allow
+  automatic use. Not yet tried with a real chat site.
+- A switch per chat, off by default, that tells the AI when a command it left
+  running ends while you are away. Not yet tried with a real chat site.
 
 ### Fixed
 
