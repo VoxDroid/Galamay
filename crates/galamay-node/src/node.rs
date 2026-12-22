@@ -740,7 +740,8 @@ impl Node {
         request: &Request,
         approvals: &[Approval],
     ) -> Result<(Outcome, Option<crate::types::ExternalStart>), NodeError> {
-        if !galamay_protocol::extras::runs_in_engine(&request.tool) {
+        // A question to another chat is sent by the engine too (section 13).
+        if !galamay_protocol::extras::runs_in_engine(&request.tool) && request.tool != "chat.ask" {
             return Err(NodeError::Invalid(
                 "execute_extra runs the extra tools the engine runs only".into(),
             ));
@@ -921,6 +922,7 @@ impl Node {
                 || r.tool.starts_with("skills.")
                 || r.tool.starts_with("plan.")
                 || (galamay_protocol::extras::runs_in_engine(&r.tool) && !engine_run)
+                || (r.tool.starts_with("chat.") && !(engine_run && r.tool == "chat.ask"))
                 || ((r
                     .tool
                     .starts_with(galamay_protocol::tools::SERVER_TOOL_PREFIX)

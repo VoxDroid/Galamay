@@ -56,6 +56,10 @@ pub enum ShownWhen {
     /// Only while the user switched this extra tool on (section 6, "Extra
     /// tools"). The default instruction block lists none of them.
     Extra(crate::extras::ExtraSwitch),
+    /// Only in a chat the user let ask other chats, while another chat takes
+    /// work (section 13). The engine lists them; no block has them by
+    /// itself.
+    Chats,
 }
 
 /// One tool in the registry.
@@ -139,6 +143,7 @@ pub fn shown_tools(commands_on: bool) -> Vec<ToolSpec> {
             ShownWhen::ServersOn | ShownWhen::WebOn | ShownWhen::Folded | ShownWhen::Extra(_) => {
                 false
             }
+            ShownWhen::Chats => false,
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -173,6 +178,7 @@ pub fn shown_tools_with(
             ShownWhen::WebOn => web_on,
             ShownWhen::Folded => false,
             ShownWhen::Extra(s) => extras.on(s),
+            ShownWhen::Chats => false,
         })
         .map(|d| d.spec.clone())
         .collect()
@@ -194,6 +200,30 @@ fn command_tool(
     d.undoable = false;
     d.shown_when = ShownWhen::CommandsOn;
     d
+}
+
+/// A tool that hands work to another chat (section 13): listed by the engine
+/// only, and nothing of it can be undone.
+fn chat_tool(
+    name: &str,
+    kind: ToolKind,
+    taints: bool,
+    params: Vec<ParamSpec>,
+    description: &str,
+) -> ToolDef {
+    let mut d = builtin(name, kind, taints, params, description);
+    d.undoable = false;
+    d.shown_when = ShownWhen::Chats;
+    d
+}
+
+/// The tools of section 13, in order.
+pub fn chat_tools() -> Vec<ToolSpec> {
+    builtin_tools()
+        .iter()
+        .filter(|d| d.shown_when == ShownWhen::Chats)
+        .map(|d| d.spec.clone())
+        .collect()
 }
 
 fn make_builtin() -> Vec<ToolDef> {
@@ -781,6 +811,27 @@ fn make_builtin() -> Vec<ToolDef> {
             d.shown_when = ShownWhen::WebOn;
             d
         },
+        chat_tool(
+            "chat.list",
+            Read,
+            true,
+            Vec::new(),
+            "The other chats that take work, by name.",
+        ),
+        chat_tool(
+            "chat.ask",
+            Change,
+            false,
+            vec![req("to", Text), req("text", Text)],
+            "Ask the AI in another chat to do part of the work.",
+        ),
+        chat_tool(
+            "chat.answer",
+            Read,
+            true,
+            vec![req("id", Text), opt("wait_secs", Number)],
+            "Its answer. Wait for it before you finish your reply.",
+        ),
     ]
     .into_iter()
     .chain(crate::extras::tools())
@@ -842,7 +893,9 @@ mod tests {
                 "skills.read",
                 "web.fetch",
                 "web.search",
-                "http.request"
+                "http.request",
+                "chat.list",
+                "chat.answer"
             ]
         );
     }
@@ -881,7 +934,10 @@ mod tests {
             .iter()
             .filter(|d| matches!(d.shown_when, ShownWhen::Extra(_)))
             .count();
-        let plain = builtin_tools().len() - commands.len() - web.len() - folded - extras;
+        // The chat tools are listed by the engine only, chat by chat.
+        let chats = chat_tools().len();
+        assert_eq!(chats, 3);
+        let plain = builtin_tools().len() - commands.len() - web.len() - folded - extras - chats;
         assert_eq!(shown_tools(false).len(), plain - 1);
         assert_eq!(shown_tools_for(false, true).len(), plain);
         assert_eq!(shown_tools(true).len(), plain + commands.len() - 1);
@@ -904,7 +960,7 @@ mod tests {
         );
         assert_eq!(
             shown_tools_with(true, true, true, &on).len(),
-            builtin_tools().len() - folded
+            builtin_tools().len() - folded - chats
         );
         for d in builtin_tools() {
             assert_eq!(d.source, ToolSource::Builtin);
@@ -925,7 +981,7 @@ mod tests {
                 "fs.watch.stop",
             ]
             .contains(&d.name())
-                || matches!(d.shown_when, ShownWhen::Extra(_));
+                || matches!(d.shown_when, ShownWhen::Extra(_) | ShownWhen::Chats);
             assert_eq!(
                 d.undoable,
                 d.shown_when != ShownWhen::CommandsOn && d.name() != "proc.write" && !never,

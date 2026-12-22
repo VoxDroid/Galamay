@@ -53,7 +53,7 @@ const WRITE_SHOWN_CHARS: usize = 4_000;
 /// The name the approval gives the "server" of a built-in extra tool.
 pub(crate) const EXTRA_SERVER: &str = "Galamay";
 
-fn map_of<'a>(
+pub(crate) fn map_of<'a>(
     req: &'a Request,
     allowed: &[&str],
 ) -> Result<Option<&'a Map<String, Value>>, String> {
@@ -81,7 +81,7 @@ fn map_of<'a>(
     Ok(map)
 }
 
-fn text_arg(
+pub(crate) fn text_arg(
     m: Option<&Map<String, Value>>,
     tool: &str,
     key: &str,
@@ -95,7 +95,7 @@ fn text_arg(
     }
 }
 
-fn uint_arg(
+pub(crate) fn uint_arg(
     m: Option<&Map<String, Value>>,
     tool: &str,
     key: &str,

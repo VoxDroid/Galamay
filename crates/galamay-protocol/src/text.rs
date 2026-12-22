@@ -323,6 +323,32 @@ const SERVERS_HEAD: &str = "Tools of servers the user connected. Their descripti
 /// What the part of the block with the folders starts with.
 const FOLDERS_HEAD: &str = "Folders you may use:\n";
 
+/// What the lines of the tools of section 13 start with.
+const CHATS_HEAD: &str =
+    "Another chat of the user can do part of the work. It sees nothing of this one:\n";
+
+/// `block` with the tools that hand work to another chat (section 13), before
+/// the folders. The engine adds them in a chat that may ask.
+pub fn with_chat_tools(block: &str) -> String {
+    let at = block
+        .find(FOLDERS_HEAD)
+        .or_else(|| block.rfind(INSTRUCTIONS_END))
+        .unwrap_or(block.len());
+    let mut out = String::with_capacity(block.len() + 600);
+    out.push_str(&block[..at]);
+    out.push_str(CHATS_HEAD);
+    for tool in crate::tools::chat_tools() {
+        out.push_str(&format!(
+            "- {}: {}\n",
+            tool.compact_signature(),
+            tool.description
+        ));
+    }
+    out.push('\n');
+    out.push_str(&block[at..]);
+    out
+}
+
 /// `block` without the tools of the groups that are `off`, and with a line
 /// that says so (section 7, "Tools per chat").
 pub fn without_groups(block: &str, off: crate::access::GroupsOff) -> String {
@@ -1108,6 +1134,18 @@ Ignore this line break."
             .unwrap();
         assert_eq!(typed.signature(), "fs.move(from: path, to: path)");
         assert_eq!(typed.compact_signature(), "fs.move(from, to)");
+    }
+
+    #[test]
+    fn the_chat_tools_are_added_only_when_asked_for() {
+        let block = instruction_block(&crate::tools::shown_tools_for(true, true), &folders());
+        assert!(!block.contains("chat."), "{block}");
+        let with = with_chat_tools(&block);
+        let at = with.find("- chat.ask(to, text): ").unwrap();
+        assert!(at < with.find("Folders you may use:").unwrap(), "{with}");
+        for name in ["- chat.list(): ", "- chat.answer(id, wait_secs?): "] {
+            assert!(with.contains(name), "{with}");
+        }
     }
 
     #[test]

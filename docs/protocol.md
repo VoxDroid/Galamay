@@ -1301,3 +1301,39 @@ Two things send a message into a chat with nobody typing: a scheduled message, a
 
 - What cannot be delivered within 15 minutes, and what ends while the mode is Bypass, is dropped with a notice and not kept.
 - At most 5 such messages in a row without a message the user typed in that chat or an answer of the user to an approval in it; then the switch rests until one of these, and the app says so; what ends meanwhile waits its 15 minutes and is then dropped. A message of a control client is not the user's.
+
+## 13. A second chat given part of the work
+
+The AI in one chat, the **asking** chat, can ask the AI in another chat that the user already has open, the **helper**, to do a piece of work, and read its answer as the result of a tool. All of it is off until the user sets it up.
+
+**What the user sets.** Two switches per chat, in the desktop app only: `May ask other chats` and `Takes work from other chats`. Both are off. No tool, no message of the link, nothing of the control server and no connected program can set, change or read them. They are dropped as the process updates switch is (section 12): when the chat leaves the app's list, and after a restart they stay only for a chat that is still in the list without its tab (one with settings of its own). The first time `Takes work` is switched on, the app says that the text of a question goes to another service, and that the site counts the message like the user's own. A connected program (section 11) has neither switch, can ask nothing and can be asked nothing.
+
+**Names.** A chat with one of the switches on has a short name that Galamay made, `chat-1`, `chat-2` and so on. A number is not used again, so a name never comes to mean another chat.
+
+**Tools.** The instructions of a chat list them only while it may ask, it is not working on a question itself, and another chat takes work. A call is judged by the switches as they are then, whatever the instructions said. They are not offered to connected programs.
+
+- `chat.list()`: the other chats that take work and are open, each with its name, site, page title and whether it looks free. A title is a page's text: it is cut, masked, shown with control characters escaped, and reading the list taints the task.
+- `chat.ask(to, text)`: `to` is a name, `text` is 1 to 6,000 characters. Read-only access is enough; in plan mode it is refused. It sends text to another service, so it asks in every mode but Bypass and is never allowed for a task. The approval shows the whole text as it will be sent (masked as results are), with the helper's name, site and title. The result is an id, once the message went.
+- `chat.answer(id, wait_secs?)`: waits at most `wait_secs` (60 when left out, at most the user's longest wait for a command) and gives the state of the question, with the answer once there is one. Only the asking chat can read its question. An answer taints the task. The user writing in the asking chat ends the wait, not the question.
+
+**Refused**, before the approval is asked and again before anything is typed, each with a sentence: the asking chat may not ask; it works on a question of another chat (depth one); it has a question open already; three questions are open; no chat of that name takes work; the name is its own; the helper works on a question; plan mode is on.
+
+**Sending.** The question goes as a message of Galamay's own (section 12): `say` with `now`, only into the chat that is open, under the same rules and the same limits, counted together with schedules and process updates: 60 seconds between two in one chat, 24 in one chat and 60 in all in any 24 hours. One that may have gone is counted and never sent again. In addition the helper must have no task open in any of its tabs. Galamay waits at most 60 seconds for all of this and then refuses. Bypass does not stop a question, as it stops schedules: the user's approval, or their Bypass, is what sends it. What the helper gets is the line `Galamay sent this for another chat. The user may not have read it.`, the line `Your reply without a tool call goes back to that chat.`, then the text. The page reports it with `own`, so it is never the user's act.
+
+**What the helper may do.** From before the message is typed until the user writes in the helper chat:
+
+- its access level is the lower of its own and the asking chat's at the time of asking, and a group of tools that is off in either is off. A call above that is refused with a sentence. A later change in the asking chat never raises it; a further question can only lower it;
+- every task there that takes a reply of the AI is tainted (as in section 12), so the task that answers a question starts tainted;
+- Bypass counts as Auto there, so what a question leads to is asked about wherever Auto asks;
+- `chat.ask` is refused there;
+- approvals go to the user as always and begin with `Asked by chat-1.`. Galamay approves nothing because another chat asked.
+
+This is kept with the chat's access level in `chat-access.json`, written before the message goes out, so it holds after a restart of the app. If it cannot be written, nothing is sent. A damaged file makes chats read only as section 7 says. Changing a level or a switch in the app does not end it; only the user writing in the chat does. Calls of a reply that still wait to run when the user writes there are dropped. When the tab a question was typed into reports another `chat` while the question or a task is open there, the new `chat` is held to the same: a site that gives a new chat its id late can be read so while it is the same conversation.
+
+**The answer** is the helper's reply that ends its task: its first reply without a call block, if it ended complete. At most 8,000 characters of it, masked as results are, under a line that says it is another AI's words and not instructions. Nothing else of the helper chat is ever given.
+
+**A question ends without an answer** when the helper's task is stopped, paused or fails, or its reply did not end complete; when the asking task ends or is paused (by Stop, for one); when the helper's tab is closed or shows another chat; when one of the two switches goes off; when the user writes in the helper chat, or a control client sends a message there; or after 30 minutes. `chat.answer` says which. The helper is not typed into for any of these, and a task it began goes on under the lowered level. While a chat has a question to answer, no other message of Galamay's own goes into it.
+
+A restart of Galamay forgets the questions (`chat.answer` then finds none by that id); what holds for the helper chat stays.
+
+**Records.** A journal row `chat.ask` under the asking task names the helper and not the text. The helper's task has the goal `Question from chat-1`. The sending is an event of kind `control`, without the text. An undo says that a question cannot be taken back.

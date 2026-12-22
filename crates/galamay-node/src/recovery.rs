@@ -183,6 +183,10 @@ impl Inner {
                 rec,
                 "Galamay stopped before this command started, so it did not run.",
             ),
+            OpRecord::External { tool, .. } if tool == "chat.ask" => failed(
+                rec,
+                "Galamay stopped before the question was sent or confirmed, so whether it went is not known.",
+            ),
             OpRecord::External { .. } => failed(
                 rec,
                 "Galamay stopped before the server answered, so whether the call ran is not known.",
