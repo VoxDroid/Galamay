@@ -557,6 +557,12 @@ export function countdown(ms: number): string {
   return `${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/** The ports a process listens on, each once: `port 8765` or `ports 5173, 24678`. */
+export function portsText(ports: readonly { port: number }[]): string {
+  const each = [...new Set(ports.map((p) => p.port))];
+  return `${each.length === 1 ? 'port' : 'ports'} ${each.join(', ')}`;
+}
+
 /** A length of time in words: "9 min 57 s", "2 h 5 min", "12 s". */
 export function duration(ms: number): string {
   const s = Math.floor(Math.max(0, ms) / 1000);

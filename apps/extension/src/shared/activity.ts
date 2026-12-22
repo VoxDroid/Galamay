@@ -85,8 +85,12 @@ export function needsYouWords(state: AdapterState | null): string | null {
   return state !== null && Object.hasOwn(NEEDS_YOU_WORDS, state) ? NEEDS_YOU_WORDS[state as keyof typeof NEEDS_YOU_WORDS] : null;
 }
 
-/** The line with the chip's `file waiting`: why nothing is typed, and what ends it. */
-export const FILE_WAITING_WORDS = 'A file you attached is in the message box. Galamay sends nothing until you send your message, or press The file is gone in the side panel.';
+/**
+ * The line with the chip's `file waiting`: why nothing is typed, and what ends
+ * it. One line of the chip holds about 60 characters; the side panel says what
+ * to press when the file was removed.
+ */
+export const FILE_WAITING_WORDS = 'Galamay types nothing until you send the attached file';
 
 /** The line with the chip's `not connected` once the extension was reloaded, updated or removed under the open page. */
 export const RELOAD_WORDS = 'Reload this page to use Galamay here';

@@ -19,7 +19,7 @@ import ContentView from '../../src/lib/components/ContentView.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import { AppFailure } from '../../src/lib/backend.ts';
 import type { CallPreview, ServerStatus, SignInPlan } from '../../src/lib/types.ts';
-import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
+import { PATH_SHOWN_WHOLE, portsText } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { AllowedBy, CommandPreview, PendingApproval, StatusView } from '../../src/lib/types.ts';
 import { observed, showAll } from './setup.ts';
@@ -1994,6 +1994,7 @@ describe('Processes', () => {
       const { target } = render(ProcessesScreen, { app });
       const rows = target.querySelectorAll('[data-testid="process-row"]');
       expect(rows[0]?.querySelector('[data-testid="process-ports"]')?.textContent).toBe('ports 5173, 24678');
+      expect(portsText(ports.slice(0, 2))).toBe('port 5173');
       expect(rows[1]?.querySelector('[data-testid="process-ports"]')).toBeNull();
       click(rows[0]?.querySelector('.row-btn') as Element);
       await settle();

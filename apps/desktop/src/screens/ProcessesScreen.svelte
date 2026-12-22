@@ -13,7 +13,7 @@
   import ChatName from '../lib/components/ChatName.svelte';
   import WatchList from '../lib/components/WatchList.svelte';
   import { allowedByText } from '../lib/modes.ts';
-  import { duration, oneLine, when } from '../lib/text.ts';
+  import { duration, oneLine, portsText, when } from '../lib/text.ts';
   import { refocus } from '../lib/focus.ts';
   import { onMount } from 'svelte';
 
@@ -174,7 +174,7 @@
         <span class="faint">started {when(p.started_at / 1000)}</span>
         <span data-testid="process-elapsed">{p.running ? 'running for' : 'ran for'} {duration(elapsed(p))}</span>
         {#if p.background}<span class="faint">background</span>{/if}
-        {#if p.ports?.length}<span data-testid="process-ports">ports {[...new Set(p.ports.map((x) => x.port))].join(', ')}</span>{/if}
+        {#if p.ports?.length}<span data-testid="process-ports">{portsText(p.ports)}</span>{/if}
         <ChatName chat={p.chat_label} tab={p.tab} id={p.chat} testid="process-chat" />
       </span>
     </button>

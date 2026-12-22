@@ -718,6 +718,20 @@ enum StopBy {
     TaskEnded,
 }
 
+/// How a process stands, in the words of the user's own lists. `Proc::state`
+/// and the log are written for the AI, where "you" is the AI.
+fn state_for_user(state: &str) -> String {
+    const AI: &str = "stopped by you";
+    const USER: &str = "stopped by the user";
+    if let Some(rest) = state.strip_prefix(AI) {
+        format!("stopped by the AI{rest}")
+    } else if let Some(rest) = state.strip_prefix(USER) {
+        format!("stopped by you{rest}")
+    } else {
+        state.to_string()
+    }
+}
+
 impl StopBy {
     fn who(self) -> &'static str {
         match self {
@@ -3335,7 +3349,7 @@ impl Procs {
             cwd: galamay_node::shown_path(&p.cwd),
             background: p.background,
             running: p.running(),
-            state: p.state(),
+            state: state_for_user(&p.state()),
             exit_code: p.exit_code,
             started_at: wall_ms(p.started_wall),
             running_ms: ms(p.ran(now)),
@@ -3401,7 +3415,7 @@ impl Procs {
                 cwd: o.cwd.clone(),
                 background: true,
                 running: false,
-                state: o.state.clone(),
+                state: state_for_user(&o.state),
                 exit_code: None,
                 started_at: o.started_at.saturating_mul(1000),
                 running_ms: 0,
