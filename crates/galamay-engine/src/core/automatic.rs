@@ -30,8 +30,9 @@ const ENDED_LINE: &str =
 
 /// How long ended processes are gathered into one message.
 const GATHER: Duration = Duration::from_secs(30);
-/// How long a chat whose page said it is busy is left alone.
-const BUSY_HOLD: Duration = Duration::from_secs(10);
+/// How long a chat whose page said it is busy is left alone. The page says
+/// so too while the message box holds the user's draft.
+const BUSY_HOLD: Duration = Duration::from_secs(30);
 /// Texts of control clients kept, to know their echoes.
 const OTHERS_MAX: usize = 32;
 
@@ -530,7 +531,9 @@ impl Core {
                                 return Err("a message is on its way into the chat".into());
                             }
                             if self.auto.held.get(chat).is_some_and(|u| *u > self.now()) {
-                                return Err("the AI was still writing in the chat".into());
+                                return Err(
+                                    "the chat was busy, or its message box held a draft".into()
+                                );
                             }
                             return match self.auto.store.limit(chat, wall) {
                                 Some(limit) => Err(limit.into()),
@@ -872,10 +875,15 @@ impl Core {
                     }
                     let label = self.label_of(tab);
                     if answer.is_err() {
+                        let was = if may_have_gone {
+                            "may not have been"
+                        } else {
+                            "was not"
+                        };
                         self.tell(
                             Some(tab),
                             format!(
-                                "The AI in {} may not have been told that a process ended: {}.",
+                                "The AI in {} {was} told that a process ended: {}.",
                                 chat_name(&label),
                                 why.unwrap_or_default()
                             ),

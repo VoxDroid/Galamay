@@ -537,7 +537,7 @@ async fn what_the_page_answers_decides_the_result() {
     settle().await;
     nothing_sent(&mut c).await;
     assert_eq!(one(&env, &id).await.failures, 0);
-    env.advance(Duration::from_secs(11)).await;
+    env.advance(Duration::from_secs(31)).await;
     take(&mut c).await;
     assert_eq!(one(&env, &id).await.last.unwrap().result, RunResult::Sent);
 
