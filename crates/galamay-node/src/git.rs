@@ -96,6 +96,51 @@ fn start(
     })
 }
 
+/// Every setting git sees from `cwd`, or in `file` only, in git's order: the
+/// key and the value, `None` for a key written without one. All of them are
+/// asked for, since git ends a search that finds nothing with an error, which
+/// could not be told from a git that did not answer. That one is an error
+/// here: what these settings guard is not done without knowing them.
+pub(crate) fn settings(
+    runner: Option<&GitRunner>,
+    program: &Path,
+    cwd: &Path,
+    empty: &Path,
+    file: Option<&str>,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let unread = |why: &str| {
+        format!("Galamay could not read git's settings, so nothing was done there. {why}")
+    };
+    let runner = runner.ok_or_else(|| unread("No git is connected."))?;
+    let mut args = safe_settings(empty);
+    args.extend(["config", "-z"].map(String::from));
+    if let Some(file) = file {
+        args.extend(["--file".to_string(), file.to_string()]);
+    }
+    args.push("--list".into());
+    let out = runner(&GitRun {
+        program: program.to_path_buf(),
+        cwd: plain(cwd),
+        args,
+        stdin: None,
+        reading: true,
+        long: false,
+    })
+    .map_err(|e| unread(&e))?;
+    if out.cut {
+        return Err(unread("There are too many of them."));
+    }
+    Ok(out
+        .stdout
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        .map(|e| match e.split_once('\n') {
+            Some((key, value)) => (key.to_string(), Some(value.to_string())),
+            None => (e.to_string(), None),
+        })
+        .collect())
+}
+
 /// Filter drivers and hooks named in the repository's settings run
 /// programs: the settings that turn off each one git finds from `cwd`.
 /// `core.hooksPath` does not reach hooks set in the settings, which newer
@@ -107,28 +152,16 @@ pub(crate) fn programs_off(
     empty: &Path,
 ) -> Result<Vec<String>, String> {
     let mut off: Vec<String> = Vec::new();
-    let Some(runner) = runner else {
+    if runner.is_none() {
         return Ok(off);
-    };
-    let mut args = safe_settings(empty);
-    args.extend(["config", "-z", "--get-regexp", r"^(filter|hook)\."].map(String::from));
-    let query = GitRun {
-        program: program.to_path_buf(),
-        cwd: plain(cwd),
-        args,
-        stdin: None,
-        reading: true,
-        long: false,
-    };
-    // git ends with an error when the settings name none.
-    let Ok(found) = runner(&query) else {
-        return Ok(off);
-    };
-    for key in found.stdout.split('\0') {
-        let key = key.split('\n').next().unwrap_or("");
+    }
+    for (key, _) in settings(runner, program, cwd, empty, None)? {
         let Some((section, rest)) = key.split_once('.') else {
             continue;
         };
+        if !matches!(section, "filter" | "hook") {
+            continue;
+        }
         let Some((name, _)) = rest.rsplit_once('.') else {
             continue;
         };
