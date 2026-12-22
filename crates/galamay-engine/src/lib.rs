@@ -37,6 +37,7 @@ mod extras;
 mod frames;
 mod gitrun;
 mod hooks;
+mod httpgate;
 mod instrfiles;
 pub mod link;
 mod liststore;
@@ -64,6 +65,7 @@ mod skills;
 mod taskstore;
 mod terminal;
 mod todo;
+mod toolserver;
 mod unattended;
 mod watch;
 mod web;
@@ -142,6 +144,10 @@ pub use skills::{
 };
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
+pub use toolserver::{
+    ProgramInfo, TOOL_SERVER_CALLS, TOOL_SERVER_IDLE, TOOL_SERVER_REQUESTS, TOOL_SERVER_SESSIONS,
+    TOOL_SERVER_SETTINGS_FILE, TOOL_SERVER_TOKEN_FILE, TOOL_SERVER_WAIT, ToolServerStatus,
+};
 pub use unattended::UNATTENDED_FILE;
 pub use watch::{
     WATCH_IDLE_STOP, WATCH_LIFETIME, WATCH_PENDING_MAX, WATCH_POLL_EVERY, WATCH_READ_MAX,

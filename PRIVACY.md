@@ -169,6 +169,7 @@ keep a portable copy where only you can open it.
 | Changes you made to a tool server's rule and to the web settings: when and what, never a token | `settings-log.jsonl` in the data folder, the newest 500 to 1,000 lines | So such a change can be seen later |
 | A lock after several wrong pairing codes | `pairing-lock.json` in the data folder | So guessing a code stays slow after a restart |
 | The control server's address and token, while you have it on | `control.json` in the data folder | So a program you run can find it; off by default ([SECURITY.md](SECURITY.md)) |
+| The tool server: whether it is on, its port and its token | `tool-server-settings.json` and `tool-server-token` in the data folder | So a program you set up reaches it again after a restart; off by default ([SECURITY.md](SECURITY.md)) |
 | The process settings: what happens to background processes when Galamay quits, whether results carry the local time, how long logs are kept, and the longest wait of a command | `process-settings.json` in the data folder | Your settings, changed in the desktop app |
 | While "Attach a page" holds a permission: what it asked for, with the chosen sites, and what you had allowed before | the extension's `chrome.storage.local` | So it is given back also after a closed panel or a restart; deleted then |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |

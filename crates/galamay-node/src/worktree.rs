@@ -149,6 +149,15 @@ impl Git {
         .map(|_| ())
     }
 
+    /// Git's settings as seen from `cwd`, or those in `file` only.
+    fn settings(
+        &self,
+        cwd: &Path,
+        file: Option<&str>,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        crate::git::settings(self.runner.as_ref(), &self.program, cwd, &self.empty, file)
+    }
+
     /// The settings that turn off the filters and hooks git sees in `dir`,
     /// for a command run elsewhere that looks into that folder.
     pub(crate) fn programs_off(&self, dir: &Path) -> Result<Vec<String>, String> {
@@ -232,19 +241,13 @@ fn names(listed: &str, p: &Path) -> bool {
 pub(crate) fn filtered(git: &Git, cwd: &Path, rev: &str) -> Result<Option<String>, String> {
     // Git LFS counts even where it is not set up.
     let mut drivers: Vec<String> = vec!["lfs".into()];
-    if let Ok(found) = git.read(cwd, &["config", "-z", "--get-regexp", r"^filter\."]) {
-        for entry in found.stdout.split('\0') {
-            let Some((key, value)) = entry.split_once('\n') else {
-                continue;
-            };
-            let Some((name, var)) = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.'))
-            else {
-                continue;
-            };
-            // Galamay's own settings empty these; any other value is real.
-            if matches!(var, "smudge" | "process") && !value.is_empty() && value != "cat" {
-                drivers.push(name.to_string());
-            }
+    for (key, value) in git.settings(cwd, None)? {
+        let Some((name, var)) = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.')) else {
+            continue;
+        };
+        let real = value.is_some_and(|v| !v.is_empty() && v != "cat");
+        if matches!(var, "smudge" | "process") && real {
+            drivers.push(name.to_string());
         }
     }
     let files = git.read(cwd, &["ls-tree", "-r", "-z", "--name-only", rev])?;
@@ -382,25 +385,17 @@ fn check_removable(git: &Git, wt: &Path, common: &Path) -> Result<(), String> {
         ));
     }
     // git status does not look into a submodule's folder.
-    if let Ok(modules) = git.read(
-        wt,
-        &[
-            "config",
-            "-z",
-            "--file",
-            ".gitmodules",
-            "--get-regexp",
-            r"^submodule\..*\.path$",
-        ],
-    ) {
-        for entry in modules.stdout.split('\0') {
-            let Some((_, path)) = entry.split_once('\n') else {
+    if fs::symlink_metadata(wt.join(".gitmodules")).is_ok() {
+        for (key, path) in git.settings(wt, Some(".gitmodules"))? {
+            let Some(path) =
+                path.filter(|_| key.starts_with("submodule.") && key.ends_with(".path"))
+            else {
                 continue;
             };
-            if fs::read_dir(wt.join(path)).is_ok_and(|mut d| d.next().is_some()) {
+            if fs::read_dir(wt.join(&path)).is_ok_and(|mut d| d.next().is_some()) {
                 return Err(format!(
                     "The submodule folder {} in {shown} is not empty, and Galamay cannot tell whether it holds work, so nothing is removed.",
-                    quote(path, 200)
+                    quote(&path, 200)
                 ));
             }
         }
@@ -529,19 +524,15 @@ impl Inner {
         let shown = display(&top);
         // Checking out in a partial clone fetches from the network, with
         // whatever program the repository names for it.
-        if let Ok(found) = git.read(
-            &top,
-            &[
-                "config",
-                "--get-regexp",
-                r"^(extensions\.partialclone|remote\..*\.promisor)$",
-            ],
-        ) {
-            if found.stdout.lines().any(|l| !l.ends_with(" false")) {
-                return Err(format!(
-                    "{shown} is a partial clone, so a checkout would fetch files over the network. Galamay makes no worktree of it."
-                ));
-            }
+        let partial = git.settings(&top, None)?.iter().any(|(key, value)| {
+            let named = key == "extensions.partialclone"
+                || key.starts_with("remote.") && key.ends_with(".promisor");
+            named && value.as_deref() != Some("false")
+        });
+        if partial {
+            return Err(format!(
+                "{shown} is a partial clone, so a checkout would fetch files over the network. Galamay makes no worktree of it."
+            ));
         }
         let commit = git
             .line(&top, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])

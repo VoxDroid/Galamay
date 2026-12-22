@@ -27,7 +27,7 @@ use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 use crate::error::AppError;
 use crate::model::{
     ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
-    ScopeView, Snapshot, StatusView, UiEvent, UndoOutcome,
+    ScopeView, Snapshot, StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
 use crate::store::{CloseWindow, Look, PrefsFile};
 use crate::validate;
@@ -541,6 +541,11 @@ impl AppCore {
             },
             control: if running {
                 self.control_status().await.ok()
+            } else {
+                None
+            },
+            tool_server: if running {
+                self.tool_server().await.ok()
             } else {
                 None
             },
@@ -1602,6 +1607,46 @@ impl AppCore {
         };
         self.engine().await?.set_control_settings(settings).await?;
         self.control_status().await
+    }
+
+    /// The tool server for other programs: whether it is on, where it is
+    /// and which programs are connected.
+    pub async fn tool_server(&self) -> Result<ToolServerView, AppError> {
+        let engine = self.engine().await?;
+        Ok(ToolServerView {
+            status: engine.tool_server(),
+            programs: engine.connected_programs().await?,
+        })
+    }
+
+    /// The user turns the tool server on or off.
+    pub async fn set_tool_server(&self, on: bool) -> Result<ToolServerView, AppError> {
+        self.engine().await?.set_tool_server(on).await?;
+        self.tool_server().await
+    }
+
+    /// Another port, when the kept one is taken.
+    pub async fn new_tool_server_port(&self) -> Result<ToolServerView, AppError> {
+        self.engine().await?.new_tool_server_port().await?;
+        self.tool_server().await
+    }
+
+    /// The token, for Show and Copy.
+    pub async fn tool_server_token(&self) -> Result<String, AppError> {
+        Ok(self.engine().await?.tool_server_token().await?)
+    }
+
+    /// A new token; every connected program is cut off.
+    pub async fn new_tool_server_token(&self) -> Result<ToolServerView, AppError> {
+        self.engine().await?.new_tool_server_token().await?;
+        self.tool_server().await
+    }
+
+    /// The user disconnects one connected program.
+    pub async fn disconnect_program(&self, id: &str) -> Result<ToolServerView, AppError> {
+        let id = validate::chat_id(id)?.to_owned();
+        self.engine().await?.disconnect_program(&id).await?;
+        self.tool_server().await
     }
 
     /// Asks a chat's page whether it still looks the way Galamay expects.

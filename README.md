@@ -118,6 +118,7 @@ or as your system is set; roomy or compact.
 | **Git** | Status, differences, log, commits that always ask, and a separate worktree for a task |
 | **Hooks** | A program of yours that runs before or after a tool: before, it can stop the call (other chats wait meanwhile); after, it can add a note. It can never allow anything. |
 | **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
+| **For other programs** | An editor, a desktop chat app or an agent in a terminal that speaks MCP can use Galamay's file and command tools, with the same folders, approvals, History and Undo. Off by default: Settings, For developers. |
 | **The web** | Web search, web pages and web requests, files attached to the chat, and "Attach a page" in the side panel for pages you have open |
 | **While you are away** | Messages sent into an open chat at a set time, and word to the AI when a command it left running ends. Off until you set them, never in Bypass, with a daily limit. Chat sites count these like your own messages, and some do not allow automatic use. |
 | **Memory** | Project instruction files, skills, and notes for each folder |

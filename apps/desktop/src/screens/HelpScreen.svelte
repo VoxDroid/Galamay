@@ -167,6 +167,18 @@
     </p>
   </section>
 
+  <section aria-labelledby="help-tool-server">
+    <h2 id="help-tool-server" class="display d1">Other programs using Galamay's tools</h2>
+    <p data-testid="help-tool-server">
+      An editor, a desktop chat app or an agent in a terminal that speaks MCP can work on your files with Galamay's tools. Turn on the
+      tool server under Settings, For developers, and give the program the address and the token shown there. It starts read only; raise
+      it under Chat access while it is connected. It asks for approval as a chat does (in Bypass it is treated as Auto), and History and
+      Undo cover what it did. It is not the control server, which lets a program look at Galamay itself. New token there cuts off every
+      program that had the old one. After 40 calls a program's work is paused until you press Continue for it, and connecting again
+      does not start the count anew.
+    </p>
+  </section>
+
   <section aria-labelledby="help-web">
     <h2 id="help-web" class="display d1">The web</h2>
     <p>

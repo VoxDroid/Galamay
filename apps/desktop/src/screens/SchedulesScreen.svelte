@@ -37,7 +37,7 @@
   /** The chats a message can go to: those Galamay knows, and the one being changed. */
   const chats = $derived.by(() => {
     const list = app.chatAccess
-      .filter((c) => c.chat.chat !== '' && c.chat.site)
+      .filter((c) => c.chat.chat !== '' && c.chat.site && c.chat.site !== 'program')
       .map((c) => ({ key: key(c.chat.site ?? '', c.chat.chat), label: c.chat }));
     const own = schedules.find((s) => s.id === editing)?.chat;
     if (own && !list.some((c) => c.key === key(own.site ?? '', own.chat))) list.push({ key: key(own.site ?? '', own.chat), label: own });

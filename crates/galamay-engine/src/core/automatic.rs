@@ -13,6 +13,7 @@ use std::time::Instant;
 use galamay_protocol::wire::MAX_SAY_CHARS;
 
 use super::*;
+use crate::chatctl::PROGRAM_CHAT;
 use crate::procs::EndedProc;
 use crate::schedule::{
     Due, LastRun, MAX_FAILURES, MAX_SCHEDULES, Progress, RunResult, ScheduleDraft, ScheduleInfo,
@@ -70,6 +71,7 @@ const BEFORE_TYPING: [&str; 10] = [
 
 const OLD_EXTENSION: &str =
     "the extension is too old for this, so update the Galamay extension in the browser";
+const NO_CHAT_PAGE: &str = "a connected program has no chat to type into";
 const NOT_KNOWN: &str =
     "It is not known whether the message went. Look in the chat before sending it again.";
 const BYPASS: &str = "the approval mode is Bypass, and Galamay sends nothing by itself in it";
@@ -444,6 +446,9 @@ impl Core {
         }
         check_words(&name, text.as_deref()).map_err(not_saved)?;
         draft.when.check().map_err(not_saved)?;
+        if draft.chat.starts_with(PROGRAM_CHAT) {
+            return Err(not_saved(NO_CHAT_PAGE));
+        }
         if let Some(p) = &draft.prompt
             && !self.prompts.list().iter().any(|x| x.name == *p)
         {
@@ -553,6 +558,9 @@ impl Core {
     }
 
     fn set_away(&mut self, chat: String, on: bool) -> Result<(), EngineError> {
+        if on && chat.starts_with(PROGRAM_CHAT) {
+            return Err(not_saved(NO_CHAT_PAGE));
+        }
         if on && !self.chats.has_record(&chat) && self.tabs_of(&chat).next().is_none() {
             return Err(not_saved("that chat is not in the list any more"));
         }

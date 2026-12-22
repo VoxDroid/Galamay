@@ -1337,6 +1337,24 @@ async fn a_saved_entry_that_is_not_valid_is_left_out_and_kept() {
     env.stop().await;
 }
 
+#[tokio::test]
+async fn a_connected_program_has_no_chat_to_type_into() {
+    let (env, _c) = monday().await;
+    let mut d = draft("morning", 1, daily("09:00"));
+    d.site = "program".into();
+    d.chat = "program:0123456789abcdef".into();
+    let e = env.engine().save_schedule(d).await.unwrap_err().to_string();
+    assert!(e.contains("connected program"), "{e}");
+    let e = env
+        .engine()
+        .set_away_updates("program:0123456789abcdef", true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("connected program"), "{e}");
+    env.stop().await;
+}
+
 // ---- busy, and changed meanwhile ------------------------------------------------
 
 #[tokio::test]

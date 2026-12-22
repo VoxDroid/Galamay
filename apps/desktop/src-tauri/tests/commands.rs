@@ -16,7 +16,7 @@ use galamay_desktop::store::{CloseWindow, OLD_TASKS_FILE};
 use galamay_engine::{
     Access, ApprovalMode, CONTROL_FILE, CONTROL_SETTINGS_FILE, CallPreview, ControlSettings,
     EngineEvent, PAIRING_FILE, PairingClosedCause, PathStyle, Remember, Risk, SAFETY_SETTINGS_FILE,
-    SafetySettings, StepStatus, TASKS_FILE, TaskState, USER_FILE_MAX_CHARS,
+    SafetySettings, StepStatus, TASKS_FILE, TOOL_SERVER_TOKEN_FILE, TaskState, USER_FILE_MAX_CHARS,
     WORKSTYLE_SETTINGS_FILE, WorkStyleSettings,
 };
 use serde_json::json;
@@ -1947,6 +1947,43 @@ async fn the_control_server_is_off_until_turned_on_and_has_an_endpoint_only_whil
         .await
         .unwrap();
     assert_ne!(again.endpoint.expect("an endpoint").token, first.token);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tool_server_is_off_until_turned_on_and_its_token_is_only_asked_for() {
+    let env = Env::new().await;
+    let off = env.core.tool_server().await.unwrap();
+    assert!(!off.status.enabled && off.status.url.is_none() && off.programs.is_empty());
+    assert_eq!(env.core.snapshot().await.tool_server, Some(off));
+    assert!(!env.data.path().join(TOOL_SERVER_TOKEN_FILE).exists());
+
+    let on = env.core.set_tool_server(true).await.unwrap();
+    let url = on.status.url.clone().expect("an address while it runs");
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    // The control server is another switch and stays off.
+    assert!(!env.core.control_status().await.unwrap().enabled);
+    let token = env.core.tool_server_token().await.unwrap();
+    assert_eq!(token.len(), 64);
+    // The window gets the token only when it asks for it.
+    let snapshot = env.core.snapshot().await;
+    assert!(!serde_json::to_string(&snapshot).unwrap().contains(&token));
+    assert_eq!(serde_json::to_value(&on).unwrap()["url"], url.as_str());
+
+    let renewed = env.core.new_tool_server_token().await.unwrap();
+    assert_eq!(renewed.status.url.as_deref(), Some(url.as_str()));
+    assert_ne!(env.core.tool_server_token().await.unwrap(), token);
+    assert!(env.core.disconnect_program("a\nb").await.is_err());
+    assert!(
+        env.core
+            .disconnect_program("program:gone")
+            .await
+            .unwrap()
+            .programs
+            .is_empty()
+    );
+    let off = env.core.set_tool_server(false).await.unwrap();
+    assert!(!off.status.enabled && off.status.url.is_none());
     env.stop().await;
 }
 

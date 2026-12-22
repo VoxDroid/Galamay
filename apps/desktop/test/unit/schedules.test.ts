@@ -179,6 +179,19 @@ describe('an extension too old for the messages Galamay sends by itself', () => 
   });
 });
 
+describe('a program connected to the tool server', () => {
+  it('has no chat to send into, so it is not offered', async () => {
+    const program = chat({ chat: { chat: 'program:0123', site: 'program', site_name: 'Another program' } });
+    const { app, backend } = await started(snapshot({ chat_access: [chat(), program] }));
+    backend.unattended.mockResolvedValue(state({ told: true }));
+    const { target } = render(SchedulesScreen, { app });
+    await settle();
+    click(byTestId(target, 'schedule-add'));
+    await settle();
+    expect(byTestId(target, 'schedule-form').textContent).not.toContain('Another program');
+  });
+});
+
 describe('each chat, on Home: word of ended processes', () => {
   it('is off unless the user switched it on, and says when it rests', async () => {
     const { app, backend: fake } = await started(snapshot({ chat_access: [chat()] }));
