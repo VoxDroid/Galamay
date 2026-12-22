@@ -51,8 +51,9 @@ All notable changes to Galamay. The format follows
   given back after. Until you send your message or say the file is gone,
   Galamay sends nothing of its own on that page, and the chip says "file
   waiting". Text only, not masked; not tried on real sites.
-- Three more chat sites: Z.ai, Perplexity and Qwen. Built from recordings of
-  their pages and tested with stand-ins; not yet run on the real sites.
+- Three more chat sites: Z.ai, Perplexity and Qwen. A first task (list, write,
+  read back) went through on the real Z.ai and Perplexity; the long test has
+  not been run on them.
 - On Qwen, which draws finished code again in an editor, the code is kept from
   the page before that. A reply with a code block that could not be read whole
   is not passed on, and the side panel says so.
@@ -61,8 +62,24 @@ All notable changes to Galamay. The format follows
   use Galamay's file, git, command and web tools, with your folders, approvals,
   History and undo. A program starts read only.
 
+### Changed
+
+- While the app is paired with one browser and another one tries to connect,
+  Home says so and names both. When the paired browser is away, Home names it.
+
 ### Fixed
 
+- Pairing and finding the app again are quicker and no longer fail at random.
+  Browsers hold back a program that tries many closed ports, so a search could
+  take half a minute and then give up on the right one. The extension now tries
+  the last port first, waits longer for it, and pairing no longer waits for a
+  search that is running.
+- A message Galamay sends while the chat's tab is in the background is pressed
+  once and then waits until the tab is shown. Before, some sites (seen on Z.ai)
+  did nothing until then, and Galamay paused the task as not sent.
+- The preview of a file in an approval shows the spaces at the start of a line.
+- The mark on the chat page no longer stays away when a tab goes straight from
+  one chat site to another.
 - The git tools also turn off hooks set in git's settings, which newer versions
   of git have, and run nothing in a repository that names a filter with `=`,
   which could not be turned off.
