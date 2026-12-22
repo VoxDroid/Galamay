@@ -8,7 +8,8 @@
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
 
-  let { external }: { external: ExternalPreview } = $props();
+  /** `question`: Galamay's own `chat.ask`, a text for another chat, not a tool of a server. */
+  let { external, question = false }: { external: ExternalPreview; question?: boolean } = $props();
 
   const hint = $derived(
     external.read_only
@@ -20,6 +21,18 @@
 </script>
 
 <div class="external" data-testid="approval-external">
+  {#if question}
+    <p class="sm warn" data-testid="external-warning">
+      This text is typed into another chat and sent there, so it goes to that chat's site, which counts it like a message of yours.
+      Galamay cannot take it back.
+    </p>
+    <dl class="parts sm">
+      <div>
+        <dt class="muted">The text to send</dt>
+        <dd><RawText value={external.arguments} testid="external-arguments" /></dd>
+      </div>
+    </dl>
+  {:else}
   <p class="strong" data-testid="external-head">Use a tool from <SafeText value={external.server} max={24} oneLine />.</p>
   <p class="sm warn" data-testid="external-warning">
     This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.
@@ -42,6 +55,7 @@
     <p class="sm" data-testid="external-incomplete">Not all of it is shown: the arguments are longer than this, and the tool gets them whole.</p>
   {/if}
   <p class="sm" data-testid="external-hint"><span class="muted">The server's words, not Galamay's:</span> {hint}</p>
+  {/if}
 </div>
 
 <style>

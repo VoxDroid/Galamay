@@ -537,6 +537,8 @@ pub fn run() {
             commands::pause_schedule,
             commands::run_schedule_now,
             commands::set_away_updates,
+            commands::set_may_ask,
+            commands::set_takes_work,
             commands::skills,
             commands::open_skills_folder,
             commands::open_skill_folder,

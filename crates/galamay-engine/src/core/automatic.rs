@@ -10,6 +10,7 @@
 
 use std::time::Instant;
 
+use galamay_protocol::text::INSTRUCTIONS_START;
 use galamay_protocol::wire::MAX_SAY_CHARS;
 
 use super::*;
@@ -31,6 +32,15 @@ const ENDED_LINE: &str =
 
 /// How long ended processes are gathered into one message.
 const GATHER: Duration = Duration::from_secs(30);
+/// What a page answers when it did not send the text, at whatever step.
+const NOT_PRESSED: [&str; 5] = [
+    "not_inserted",
+    "pasted_as_attachment",
+    "composer_changed",
+    "send_button_unavailable",
+    "chat_changed",
+];
+
 /// How long a chat whose page said it is busy is left alone. The page says
 /// so too while the message box holds the user's draft.
 const BUSY_HOLD: Duration = Duration::from_secs(30);
@@ -110,6 +120,14 @@ pub(crate) enum Request {
         on: bool,
         reply: oneshot::Sender<Result<(), EngineError>>,
     },
+    /// One of the two switches of section 13: `takes` for taking work, else
+    /// for asking.
+    SetHelp {
+        chat: String,
+        takes: bool,
+        on: bool,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
 }
 
 /// The schedules and the chats with process updates, as the desktop app
@@ -126,6 +144,25 @@ pub struct Unattended {
     /// The extension connected cannot take messages Galamay sends by itself:
     /// it must be updated.
     pub update_extension: bool,
+    /// The chats that may ask other chats or take work from them (section
+    /// 13).
+    pub helpers: Vec<HelpChat>,
+    /// A chat has been let take work before, so the app need not say again
+    /// where the text goes.
+    pub takes_told: bool,
+}
+
+/// A chat with one of the switches of section 13 on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HelpChat {
+    /// The chat.
+    pub chat: String,
+    /// The short name Galamay made for it.
+    pub name: String,
+    /// It may ask other chats.
+    pub may_ask: bool,
+    /// It takes work from other chats.
+    pub takes: bool,
 }
 
 /// A chat whose ended processes the AI is told of.
@@ -139,7 +176,7 @@ pub struct AwayChat {
 
 #[derive(Default)]
 pub(crate) struct Auto {
-    store: Store,
+    pub(super) store: Store,
     /// Messages sent whose answer from the page is not in yet.
     flights: Vec<Flight>,
     /// Why each schedule that is due has not gone yet.
@@ -178,7 +215,7 @@ impl Auto {
 
 /// An ended process that waits to be told.
 #[derive(Debug, Clone)]
-struct Noticed {
+pub(super) struct Noticed {
     end: EndedProc,
     /// When it was first seen here: the engine's clock and the time of day.
     /// A sleep may move only the second.
@@ -204,6 +241,14 @@ struct Flight {
     /// The mark it left on the chat (`alone`), and the one that was there
     /// before, to put back when nothing was typed.
     mark: (String, Option<String>),
+    /// What it types, to know the page's report of it.
+    text: String,
+    /// The page said it typed it.
+    heard: bool,
+    /// The user wrote in the chat before the page had said so.
+    spoke: bool,
+    /// An earlier message to the chat was not confirmed either.
+    earlier: bool,
     /// The `say` that carries it; none when the app refused it at once.
     say: Option<String>,
     /// What the page answered instead of sending it.
@@ -211,7 +256,7 @@ struct Flight {
     answer: oneshot::Receiver<Result<SayOutcome, EngineError>>,
 }
 
-enum What {
+pub(super) enum What {
     /// A schedule's own time; `before` is how far it had got, and
     /// `revision` how often it had been changed then.
     Schedule {
@@ -226,10 +271,29 @@ enum What {
     },
     /// Ended processes.
     Ended { told: Vec<Noticed> },
+    /// A question of another chat (section 13): its id, the asking chat's
+    /// short name, and what an earlier question had left on the chat.
+    Ask {
+        id: String,
+        from: String,
+        was: Option<crate::chatctl::Lent>,
+    },
 }
 
 fn squeeze(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `heard` is the page's report of `sent`, a text of a control
+/// client. A text that starts with the instruction block is reported without
+/// it, so what stands at the end of such a text counts too.
+fn echoes(sent: &str, heard: &str) -> bool {
+    sent == heard
+        || (!heard.is_empty()
+            && sent.starts_with(&squeeze(INSTRUCTIONS_START))
+            && sent
+                .strip_suffix(heard)
+                .is_some_and(|before| before.ends_with(' ')))
 }
 
 fn refused(why: impl Into<String>) -> EngineError {
@@ -254,7 +318,7 @@ fn chat_name(label: &ChatLabel) -> String {
 }
 
 impl Core {
-    fn wall(&self) -> i64 {
+    pub(super) fn wall(&self) -> i64 {
         self.shared.clock.wall_ms()
     }
 
@@ -268,14 +332,14 @@ impl Core {
         self.shared.emit(EngineEvent::UnattendedNotice { what });
     }
 
-    fn keep(&mut self) {
+    pub(super) fn keep(&mut self) {
         if let Err(why) = self.auto.store.save() {
             self.shared.emit(EngineEvent::Warning { message: why });
         }
     }
 
     /// Changes the record for the user, or leaves it as it was.
-    fn change<T>(
+    pub(super) fn change<T>(
         &mut self,
         f: impl FnOnce(&mut crate::unattended::Saved) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
@@ -294,15 +358,90 @@ impl Core {
     }
 
     /// Notes what a page answered to a `say` of Galamay's own.
-    pub(super) fn page_refused(&mut self, id: &str, error: Option<&str>) {
-        if let Some(f) = self
+    pub(super) fn page_answered(&mut self, id: &str, ok: bool, error: Option<&str>) {
+        let Some(f) = self
             .auto
             .flights
             .iter_mut()
             .find(|f| f.say.as_deref() == Some(id))
-        {
-            f.code = error.map(str::to_owned);
+        else {
+            return;
+        };
+        f.code = error.map(str::to_owned);
+        if ok {
+            f.heard = true;
+            let chat = f.chat.clone();
+            self.confirmed(&chat);
         }
+    }
+
+    /// The page reports a message it typed for Galamay in the chat of `tab`.
+    fn say_seen(&mut self, tab: TabId, text: &str) {
+        let chat = self.chat_id_of(tab);
+        let words = squeeze(text);
+        for f in self.auto.flights.iter_mut().filter(|f| f.chat == chat) {
+            if f.text == words {
+                f.heard = true;
+            } else {
+                // An earlier one, drawn late.
+                f.earlier = false;
+            }
+        }
+        self.confirmed(&chat);
+    }
+
+    /// The conversation `left` goes by `chat` now: what a `say` to it set,
+    /// and one on its way, go with it.
+    pub(super) fn carry_say(&mut self, left: &str, chat: &str) {
+        for f in self.auto.flights.iter_mut().filter(|f| f.chat == left) {
+            chat.clone_into(&mut f.chat);
+        }
+        let data = &mut self.auto.store.data;
+        let mark = data.alone.get(left).cloned();
+        if let Some(mark) = &mark {
+            data.alone.insert(chat.to_owned(), mark.clone());
+        }
+        let out = data.unconfirmed.contains(left);
+        if out {
+            data.unconfirmed.insert(chat.to_owned());
+        }
+        if mark.is_some() || out {
+            self.keep();
+        }
+    }
+
+    /// Nothing typed for `chat` is waited for any more, unless a message
+    /// still on its way says otherwise.
+    fn confirmed(&mut self, chat: &str) {
+        let out = self.auto.flights.iter().any(|f| f.chat == chat && !f.heard);
+        if !out && self.auto.store.data.unconfirmed.remove(chat) {
+            self.keep();
+        }
+    }
+
+    /// The user wrote in `chat`. Whether a message of Galamay's may still go
+    /// in after theirs, so that what it set on the chat stays.
+    fn still_out(&mut self, chat: &str) -> bool {
+        if !self.auto.store.data.unconfirmed.contains(chat) {
+            return false;
+        }
+        let mut flying = false;
+        for f in self
+            .auto
+            .flights
+            .iter_mut()
+            .filter(|f| f.chat == chat && !f.heard)
+        {
+            f.spoke = true;
+            flying = true;
+        }
+        // Never heard of again: this message keeps what it set, the user's
+        // next one does not.
+        if !flying {
+            self.auto.store.data.unconfirmed.remove(chat);
+            self.keep();
+        }
+        true
     }
 
     fn schedule(&self, id: &str) -> Option<&Schedule> {
@@ -319,7 +458,7 @@ impl Core {
     }
 
     /// The tabs that show the chat now.
-    fn tabs_of<'a>(&'a self, chat: &'a str) -> impl Iterator<Item = (TabId, &'a Tab)> {
+    pub(super) fn tabs_of<'a>(&'a self, chat: &'a str) -> impl Iterator<Item = (TabId, &'a Tab)> {
         self.tabs
             .iter()
             .filter(move |(_, t)| !t.closed && t.chat == chat)
@@ -334,18 +473,23 @@ impl Core {
     /// is the user writing.
     pub(super) fn heard_user_message(&mut self, tab: TabId, text: &str, own: bool) -> bool {
         if own {
+            self.say_seen(tab, text);
+            self.question_heard(tab);
             return true;
         }
         let words = squeeze(text);
-        if let Some(i) = self.auto.others.iter().position(|t| *t == words) {
+        if let Some(i) = self.auto.others.iter().position(|t| echoes(t, &words)) {
             self.auto.others.remove(i);
+            self.question_interrupted(tab, false, false);
             return false;
         }
         let chat = self.chat_id_of(tab);
-        if self.auto.store.data.alone.remove(&chat).is_some() {
+        let held = self.still_out(&chat);
+        if !held && self.auto.store.data.alone.remove(&chat).is_some() {
             self.keep();
         }
         self.user_answered(tab);
+        self.question_interrupted(tab, true, !held);
         false
     }
 
@@ -407,6 +551,15 @@ impl Core {
                 let r = self.set_away(chat, on);
                 let _ = reply.send(r);
             }
+            Request::SetHelp {
+                chat,
+                takes,
+                on,
+                reply,
+            } => {
+                let r = self.set_chat_switch(chat, takes, on);
+                let _ = reply.send(r);
+            }
         }
     }
 
@@ -453,6 +606,17 @@ impl Core {
                 .collect(),
             told: data.told,
             update_extension: self.session.as_ref().is_some_and(|s| !s.say_now),
+            helpers: data
+                .names
+                .iter()
+                .map(|(chat, n)| HelpChat {
+                    chat: chat.clone(),
+                    name: format!("chat-{n}"),
+                    may_ask: data.may_ask.contains(chat),
+                    takes: data.takes.contains(chat),
+                })
+                .collect(),
+            takes_told: data.takes_told,
         }
     }
 
@@ -606,7 +770,12 @@ impl Core {
     // ---- sending -------------------------------------------------------------
 
     /// The tab of the chat that a message may go into now, or why none.
-    fn free_tab(&self, site: Option<&str>, chat: &str, wall: i64) -> Result<TabId, String> {
+    pub(super) fn free_tab(
+        &self,
+        site: Option<&str>,
+        chat: &str,
+        wall: i64,
+    ) -> Result<TabId, String> {
         match &self.session {
             None => return Err("the extension is not connected".into()),
             Some(s) if !s.say_now => return Err(OLD_EXTENSION.into()),
@@ -645,6 +814,9 @@ impl Core {
         if self.auto.flights.iter().any(|f| f.chat == chat) {
             return Err("a message is on its way into the chat".into());
         }
+        if self.helpers.busy_for_another(chat) {
+            return Err("the chat is working for another chat".into());
+        }
         if self.auto.held.get(chat).is_some_and(|u| *u > self.now()) {
             return Err("the chat was busy, or its message box held a draft".into());
         }
@@ -681,7 +853,7 @@ impl Core {
 
     /// Counts a message and types it. The record is written first, so that a
     /// restart cannot send it again; when it cannot be written, nothing goes.
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         tab: TabId,
         text: String,
@@ -698,10 +870,12 @@ impl Core {
                 self.schedule(id).map_or("", |s| s.name.as_str())
             ),
             What::Ended { .. } => "Update after a process ended".to_owned(),
+            What::Ask { from, .. } => format!("Question from {from}"),
         };
         let before = self.auto.store.data.clone();
         keep_first(&mut self.auto.store.data);
         self.auto.store.count(&chat, at);
+        let earlier = !self.auto.store.data.unconfirmed.insert(chat.clone());
         let was = self
             .auto
             .store
@@ -718,6 +892,7 @@ impl Core {
             .and_then(|t| t.open_task.clone())
             .unwrap_or_else(|| "control".to_owned());
         let (tx, rx) = oneshot::channel();
+        let words = squeeze(&text);
         // Typed at once or not at all: what was checked here holds now.
         let say = self.start_say(tab, text, Some(&chat), who, true, tx);
         self.auto.flights.push(Flight {
@@ -727,6 +902,10 @@ impl Core {
             task,
             at,
             mark: (goal, was),
+            text: words,
+            heard: false,
+            spoke: false,
+            earlier,
             say,
             code: None,
             answer: rx,
@@ -768,6 +947,7 @@ impl Core {
 
     pub(super) fn automatic_tick(&mut self) {
         self.take_answers();
+        self.helper_tick();
         self.tick_ended();
         self.tick_schedules();
         self.auto.ticks += 1;
@@ -934,6 +1114,9 @@ impl Core {
             mark: (goal, was),
             say,
             code,
+            heard,
+            spoke,
+            earlier,
             ..
         } = flight;
         let code = code.as_deref();
@@ -945,18 +1128,35 @@ impl Core {
         let busy = code == Some(CHAT_BUSY)
             || say.is_none()
                 && matches!(&answer, Err(EngineError::Refused(w)) if w.contains(CHAT_BUSY));
+        // Whether the page said for certain that nothing went in.
+        let not_typed =
+            !heard && !unknown && (untyped || code.is_some_and(|c| NOT_PRESSED.contains(&c)));
         if untyped && !unknown {
             self.auto.store.uncount(&chat, at);
             // Nothing went: the chat is as it was, unless the user has
             // written there since.
             let alone = &mut self.auto.store.data.alone;
-            if alone.get(&chat) == Some(&goal) {
+            if !spoke && alone.get(&chat) == Some(&goal) {
                 match was {
                     Some(was) => alone.insert(chat.clone(), was),
                     None => alone.remove(&chat),
                 };
             }
         }
+        let typed = heard || matches!(answer, Ok(SayOutcome::Sent));
+        let out = self.auto.flights.iter().any(|f| f.chat == chat && !f.heard);
+        // Nothing is waited for any more. Where it is not known whether the
+        // text went in, the user's first message keeps what it set.
+        if !out && (typed || not_typed && !earlier || spoke) {
+            self.auto.store.data.unconfirmed.remove(&chat);
+        }
+        // The user wrote while it was on its way, and nothing went in: what
+        // they wrote gives the chat back.
+        if spoke && not_typed && !out && !earlier {
+            self.auto.store.data.alone.remove(&chat);
+            self.give_chat_back(&chat);
+        }
+        self.keep();
         if answer.is_ok() || unknown {
             let (tool, summary) = match (&what, unknown) {
                 (What::Ended { .. }, false) => ("away.say", "Sent because a process ended"),
@@ -973,6 +1173,11 @@ impl Core {
                 (What::Now { .. }, true) => (
                     "schedule.say",
                     "Sent with Run now; not known whether it went",
+                ),
+                (What::Ask { .. }, false) => ("chat.say", "A question of another chat was typed"),
+                (What::Ask { .. }, true) => (
+                    "chat.say",
+                    "A question of another chat; not known whether it went",
                 ),
             };
             self.journal_row(task, tool, summary);
@@ -1024,6 +1229,11 @@ impl Core {
                     self.keep();
                 }
                 let _ = reply.send(answer.map(|_| ()));
+            }
+            What::Ask { id, was, .. } => {
+                self.keep();
+                let failed = answer.is_err().then(|| why.unwrap_or_default());
+                self.question_typed(&id, &chat, was, untyped && !unknown, busy, failed);
             }
             What::Ended { told } => {
                 if busy {
@@ -1269,6 +1479,19 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_say_with_the_block_in_front_is_also_heard_without_it() {
+        let block = format!("{INSTRUCTIONS_START}\nTools.\n[/galamay instructions]");
+        let sent = squeeze(&format!("{block}\n\nRun the  tests."));
+        assert!(echoes(&sent, &sent));
+        assert!(echoes(&sent, "Run the tests."));
+        assert!(!echoes(&sent, ""));
+        assert!(!echoes(&sent, "ests."));
+        assert!(!echoes(&sent, "Run the tests"));
+        // Without the block in front only the whole text is the echo.
+        assert!(!echoes("Please run the tests.", "the tests."));
+    }
 
     #[test]
     fn at_most_ten_processes_are_named_in_one_message() {

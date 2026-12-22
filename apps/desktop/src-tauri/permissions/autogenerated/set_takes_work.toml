@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-takes-work"
+description = "Enables the set_takes_work command without any pre-configured scope."
+commands.allow = ["set_takes_work"]
+
+[[permission]]
+identifier = "deny-set-takes-work"
+description = "Denies the set_takes_work command without any pre-configured scope."
+commands.deny = ["set_takes_work"]

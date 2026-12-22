@@ -18,18 +18,20 @@ const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).t
  * section 7 item 11): controls (including line breaks), format characters
  * (direction controls, zero-width characters and joiners, the byte order
  * mark, soft hyphen, tags), line and paragraph separators, blank-looking
- * letters, and an unpaired surrogate, which is no character at all. In
+ * letters, every other character Unicode says to draw as nothing (the
+ * variation selectors, but see `keepsForm`), and an unpaired surrogate, which
+ * is no character at all. In
  * prose, line breaks and tabs are kept for layout and handled apart.
  * Combining marks past the third in a row are escaped too, below.
  */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]/u;
 
 /**
  * What the engine writes as an escape in its own text (section 7 item 11):
  * everything in `HIDDEN`, a combining mark (the fourth or later in a row),
  * and a part of a name that is not valid Unicode, `\u{D800}` to `\u{DFFF}`.
  */
-const ENGINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const ENGINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}\p{Default_Ignorable_Code_Point}\u{2800}]/u;
 
 /** Text in the form of an escape, as the engine writes one. */
 const ENGINE_ESCAPE = /(\\u\{[0-9A-Fa-f]{1,6}\})/;
@@ -39,6 +41,20 @@ const MAX_MARKS = 3;
 
 const MARK = /\p{M}/u;
 const BACKSLASH = 0x5c;
+
+/** A symbol that has an emoji form: an emoji that is not a letter. */
+const SYMBOL = /^(?!\p{L})\p{Emoji}$/u;
+const KEYCAP_BASE = /^[0-9#*]$/;
+
+/**
+ * Whether `c`, between `before` and `after`, is a variation selector that is
+ * shown as it is: the one U+FE0E or U+FE0F directly after a symbol with an
+ * emoji form, which picks how that symbol is drawn; after a digit, `#` or `*`
+ * only in a keycap (U+20E3 follows). The same rule as the engine's.
+ */
+function keepsForm(before: string | undefined, c: string, after: string | undefined): boolean {
+  return (c === '\uFE0E' || c === '\uFE0F') && before !== undefined && SYMBOL.test(before) && (!KEYCAP_BASE.test(before) || after === '\u20E3');
+}
 
 /** A run of displayed text: plain text, or the escape of a hidden character. */
 export interface Piece {
@@ -63,7 +79,7 @@ function escapeUnits(s: string, backslash: boolean): Piece[] {
     const mark = MARK.test(c);
     marks = mark ? marks + 1 : 0;
     const hidden =
-      HIDDEN.test(c) ||
+      (HIDDEN.test(c) && !keepsForm(chars[i - 1], c, chars[i + 1])) ||
       (mark && marks > MAX_MARKS) ||
       (backslash && c.codePointAt(0) === BACKSLASH && chars[i + 1] === 'u' && chars[i + 2] === '{');
     out.push(hidden ? { text: hex(c), escape: true } : { text: c, escape: false });
@@ -228,11 +244,19 @@ function markBackslashes(us: Piece[]): Piece[] {
 function units(s: string, prose: boolean): Piece[] {
   const out: Piece[] = [];
   let marks = 0;
-  const push = (c: string, fromEngine: boolean): void => {
+  const chars: [string, boolean][] = [];
+  s.split(ENGINE_ESCAPE).forEach((part, i) => {
+    const c = i % 2 === 1 ? engineEscaped(part) : null;
+    if (c !== null) chars.push([c, true]);
+    else for (const ch of part) chars.push([ch, false]);
+  });
+  // A neighbour as it stands in the text; an escape of the engine's is no symbol.
+  const plain = (i: number): string | undefined => (chars[i]?.[1] === false ? chars[i][0] : undefined);
+  chars.forEach(([c, fromEngine], i) => {
     if (prose && (c === '\n' || c === '\t') && !fromEngine) {
       marks = 0;
       out.push({ text: c, escape: false });
-    } else if (fromEngine || HIDDEN.test(c)) {
+    } else if (fromEngine || (HIDDEN.test(c) && !keepsForm(plain(i - 1), c, plain(i + 1)))) {
       marks = 0;
       out.push({ text: hex(c), escape: true });
     } else if (MARK.test(c)) {
@@ -242,11 +266,6 @@ function units(s: string, prose: boolean): Piece[] {
       marks = 0;
       out.push({ text: c, escape: false });
     }
-  };
-  s.split(ENGINE_ESCAPE).forEach((part, i) => {
-    const c = i % 2 === 1 ? engineEscaped(part) : null;
-    if (c !== null) push(c, true);
-    else for (const ch of part) push(ch, false);
   });
   return markBackslashes(out);
 }
@@ -684,6 +703,9 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'skills.read': { words: 'Read a skill', glyph: 'read' },
   'plan.enter': { words: 'Start a plan', glyph: 'list' },
   'plan.submit': { words: 'Show you its plan', glyph: 'list' },
+  'chat.list': { words: 'See which chats take work', glyph: 'list' },
+  'chat.ask': { words: 'Ask another chat', glyph: 'write' },
+  'chat.answer': { words: "Read another chat's answer", glyph: 'read' },
   'galamay.help': { words: 'Look up how a tool works', glyph: 'read' },
   'tools.list': { words: "List a server's tools", glyph: 'list' },
   'project.instructions': { words: "Read the folder's instructions", glyph: 'read' },
@@ -734,6 +756,7 @@ export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';
   if (p.risk === 'overwrite') return 'Replace file';
   if (p.risk === 'run') return 'Run command';
+  if (p.tool === 'chat.ask') return 'Send';
   if (p.risk === 'external') return 'Run this tool';
   switch (p.tool) {
     case 'fs.mkdir':
@@ -1259,6 +1282,16 @@ export const AWAY_WORDS = {
   label: 'Tell the AI when its processes end',
   on: 'While you are away, Galamay writes one short message into this chat when a command it left running ends. After one, until you write there, Auto asks before a delete too. Nothing in Bypass, and at most 5 in a row without a word from you.',
   resting: 'It has had 5 in a row. Write in this chat or answer an approval there, and it goes on.',
+} as const;
+
+/** The two switches for work between chats, and what goes with them. */
+export const HELPER_WORDS = {
+  ask: 'May ask other chats',
+  takes: 'Takes work from other chats',
+  named: (name: string): string => `Other chats and the AI know this chat as ${name}.`,
+  told: 'A question from another chat is typed into this one, so its text goes to another service, and the site counts the message like your own. The answer goes back to the asking chat\'s site, and may hold what this chat contains, including output of commands running in it.',
+  asked: (level: string): string =>
+    `Another chat asked this one for work. Until you write in it, its access is ${level}, Bypass counts as Auto, and it cannot ask other chats.`,
 } as const;
 
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;

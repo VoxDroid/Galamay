@@ -223,6 +223,24 @@ describe("the approval of a server's tool", () => {
       .replace(/&#39;/g, "'")
       .replace(/\s+/g, ' ');
 
+  it('shows a question for another chat as text to send, not as a tool of a server', () => {
+    const question: CallPreview = {
+      ...call,
+      tool: 'chat.ask',
+      summary: 'Ask chat-2, a chat on ChatGPT',
+      external: { server: 'Galamay', tool: 'chat.ask', arguments: 'What is in the file?', complete: true, read_only: false, destructive: false },
+    };
+    const html = draw(question);
+    const t = text(html);
+    expect(t).toContain('The text to send');
+    expect(t).toContain('What is in the file?');
+    expect(t).toContain('counts it like a message of yours');
+    expect(t).not.toContain('program Galamay does not control');
+    expect(html).not.toContain('data-testid="external-server"');
+    expect(canRememberForTask([question])).toBe(false);
+    expect(allowLabel(question)).toBe('Send');
+  });
+
   it('says what it is, what Galamay cannot do, the server, the tool and the arguments in full', () => {
     const html = draw(call);
     const t = text(html);

@@ -28,7 +28,7 @@ const schedule = (over: Partial<ScheduleInfo> = {}): ScheduleInfo => ({
   ...over,
 });
 
-const state = (over: Partial<Unattended> = {}): Unattended => ({ schedules: [], away: [], told: false, update_extension: false, ...over });
+const state = (over: Partial<Unattended> = {}): Unattended => ({ schedules: [], away: [], told: false, update_extension: false, helpers: [], takes_told: false, ...over });
 
 async function screen(value: Unattended) {
   const { app, backend } = await started(snapshot({ chat_access: [chat()] }));

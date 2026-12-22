@@ -172,7 +172,7 @@
             {@const at = call.effects.find((e) => e.op === 'run')}
             <CommandView command={call.command} folder={at && 'path' in at ? at.path : null} />
           {:else if call.external}
-            <ExternalView external={call.external} />
+            <ExternalView external={call.external} question={call.tool === 'chat.ask'} />
           {:else}
           <div class="change">
             {#if !row}

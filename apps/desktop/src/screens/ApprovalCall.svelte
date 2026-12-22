@@ -17,6 +17,7 @@
   import ExtraCallView from '../lib/components/ExtraCallView.svelte';
   import {
     ARM_DELAY_MS,
+    CHAT_SENTENCE,
     COMMAND_SENTENCE,
     EXTERNAL_SENTENCE,
     REMEMBER_TEXT,
@@ -56,6 +57,8 @@
   const command = $derived(call.risk === 'run' ? call.command : undefined);
   const extra = $derived(call.risk === 'external' ? call.extra : undefined);
   const external = $derived(call.risk === 'external' && !extra ? call.external : undefined);
+  // Galamay's own question to another chat, not a tool of a server.
+  const question = $derived(call.tool === 'chat.ask');
   const web = $derived(external?.server === WEB_SERVER ? webTarget(external.arguments) : null);
   const canListHost = $derived(
     web !== null &&
@@ -83,6 +86,26 @@
     setTimeout(() => {
       armed = true;
     }, ARM_DELAY_MS);
+  }
+
+  /** Ends not yet on screen: the card's, and one inside each box that scrolls. */
+  let unseen = 0;
+
+  /** An end that has to have been on screen before the buttons unlock. */
+  function end(node: Element): { destroy(): void } {
+    let done = false;
+    unseen += 1;
+    const watch = seen(node, () => {
+      done = true;
+      unseen -= 1;
+      if (unseen === 0) markSeen();
+    });
+    return {
+      destroy() {
+        watch.destroy();
+        if (!done) unseen -= 1;
+      },
+    };
   }
 
   const busy = $derived(app.busy.has(`decide:${task}`));
@@ -164,7 +187,7 @@
   {/if}
   {#if error}<Alert kind="failed" text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
   {#if sent}<span class="muted sm" role="status">Answer sent.</span>{/if}
-  <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+  <div class="end" aria-hidden="true" use:end></div>
 </article>
 {:else}
 <article class="card call" data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed}>
@@ -183,24 +206,26 @@
 
     {#if extra}
       <div class="change" data-testid="extra-section">
-        <ExtraCallView {app} {task} {call} />
-        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+        <ExtraCallView {app} {task} {call} {end} />
+        <div class="end" aria-hidden="true" use:end></div>
       </div>
     {:else if external}
       <div class="change" data-testid="external-call">
-        <p class="sm strong" data-testid="external-warning">{web ? WEB_SENTENCE : EXTERNAL_SENTENCE}</p>
-        <dl class="facts sm">
-          <div>
-            <dt class="muted">Server</dt>
-            <dd data-testid="external-server"><SafeText value={external.server} max={100} /></dd>
-          </div>
-          <div>
-            <dt class="muted">Tool</dt>
-            <dd data-testid="external-tool"><SafeText value={external.tool} max={200} /></dd>
-          </div>
-        </dl>
-        <p class="strong sm">Arguments</p>
-        <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /></pre>
+        <p class="sm strong" data-testid="external-warning">{question ? CHAT_SENTENCE : web ? WEB_SENTENCE : EXTERNAL_SENTENCE}</p>
+        {#if !question}
+          <dl class="facts sm">
+            <div>
+              <dt class="muted">Server</dt>
+              <dd data-testid="external-server"><SafeText value={external.server} max={100} /></dd>
+            </div>
+            <div>
+              <dt class="muted">Tool</dt>
+              <dd data-testid="external-tool"><SafeText value={external.tool} max={200} /></dd>
+            </div>
+          </dl>
+        {/if}
+        <p class="strong sm">{question ? 'The text to send' : 'Arguments'}</p>
+        <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
         {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">Not all of it is shown.</p>{/if}
         {#if external.read_only || external.destructive}
           <p class="sm muted">
@@ -208,20 +233,21 @@
             {external.destructive ? 'The server says this tool may destroy something.' : ''} A server can be wrong about this.
           </p>
         {/if}
-        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+        <div class="end" aria-hidden="true" use:end></div>
       </div>
     {:else if command}
       <div class="change" data-testid="command-call">
         <p class="strong">Run a command.</p>
         <p class="sm strong" data-testid="command-warning">{COMMAND_SENTENCE}</p>
         <CommandView {command} folder={runFolder} />
-        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+        <div class="end" aria-hidden="true" use:end></div>
       </div>
     {:else}
     <div class="change">
       <p class="strong sm">What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}</p>
       <ul class="effects" class:long data-testid="effects">
         {@render changes('Copy the path')}
+        {#if long}<li class="end" aria-hidden="true" use:end></li>{/if}
       </ul>
       {#if contents}
         <p class="strong sm">Inside the folder</p>
@@ -239,11 +265,12 @@
             {#if contents.more > 0}
               <li class="muted sm" data-testid="contents-more">and {contents.more.toLocaleString('en')} more</li>
             {/if}
+            {#if contents.sample.length > 8}<li class="end" aria-hidden="true" use:end></li>{/if}
           </ul>
         {/if}
       {/if}
-      {#if call.content}<ContentView content={call.content} />{/if}
-      <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+      {#if call.content}<ContentView content={call.content} {end} />{/if}
+      <div class="end" aria-hidden="true" use:end></div>
     </div>
     {/if}
 
@@ -443,6 +470,7 @@
   }
 
   .end {
+    display: block;
     height: 1px;
   }
 

@@ -1444,6 +1444,14 @@ export class AppState {
     return this.unattendedChange(`away:${chat}`, () => this.backend.setAwayUpdates(chat, on));
   }
 
+  setMayAsk(chat: string, on: boolean): Promise<Result> {
+    return this.unattendedChange(`may-ask:${chat}`, () => this.backend.setMayAsk(chat, on));
+  }
+
+  setTakesWork(chat: string, on: boolean): Promise<Result> {
+    return this.unattendedChange(`takes-work:${chat}`, () => this.backend.setTakesWork(chat, on));
+  }
+
   openSkillsFolder(): Promise<Result> {
     return this.guarded('open-skills', () => this.backend.openSkillsFolder());
   }

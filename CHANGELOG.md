@@ -70,6 +70,11 @@ All notable changes to Galamay. The format follows
 - After a message Galamay sent by itself, until you write in that chat, what
   the AI asks for there is judged as after it has read a file: Auto asks
   before a delete, a folder move or a change to what runs by itself.
+- The AI in one chat can ask the AI in another open chat for part of the work
+  (`chat.ask`) and read its answer (`chat.answer`). Off until you turn it on
+  for both chats on Home. It asks in every mode but Bypass, and until you write
+  in the second chat it may do no more than the first. Not yet tried with a
+  real chat site.
 
 ### Changed
 
@@ -106,6 +111,20 @@ All notable changes to Galamay. The format follows
 - A web page could lock the control server for 15 minutes with a few requests
   that had no token. Only a wrong token is counted now, and requests a browser
   marks as its own are refused.
+- A message you wrote just before a scheduled message or a process update was
+  typed no longer makes the AI's reply to Galamay's message count as asked by
+  you. A message Galamay could not send is taken out of the message box again,
+  and a chat where a message of yours is on its way is left alone.
+- In the app, an approval unlocked its buttons once the box holding a long text,
+  a change to a file or a long list of paths was on screen, though its end was
+  still out of sight inside the box. Now each box has to be scrolled to its end.
+- An approval, a file preview and other shown text could hide text in
+  characters that draw nothing, such as variation selectors. Those are now
+  shown as escapes like other hidden characters, and the text of an approval
+  also shows a fourth or later combining mark in a row as one.
+- While the file of chat access levels was damaged, the AI turning plan mode
+  on wrote a new file that gave new chats full access. What the AI does no
+  longer writes over a damaged file.
 
 ## [0.3.0] - 2026-12-17
 

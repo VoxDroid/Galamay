@@ -143,6 +143,12 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("clipboard.read", AccessLevel::Full),
     ("clipboard.write", AccessLevel::Full),
     ("screen.capture", AccessLevel::Full),
+    // Section 13: a chat needs no more than to read to ask another one. The
+    // question itself is approved by the user, and the helper gets no more
+    // than the asking chat.
+    ("chat.list", AccessLevel::ReadOnly),
+    ("chat.ask", AccessLevel::ReadOnly),
+    ("chat.answer", AccessLevel::ReadOnly),
 ];
 
 /// A group of tools the user can switch off in one chat (section 7, "Tools
@@ -359,6 +365,12 @@ mod tests {
                     assert_eq!(level, AccessLevel::Full, "{}", def.name())
                 }
                 ToolKind::Read => assert_eq!(level, AccessLevel::ReadOnly, "{}", def.name()),
+                // A question to another chat changes nothing here: the
+                // user approves it, and the helper gets no more than the
+                // asking chat (section 13).
+                ToolKind::Change if def.name() == "chat.ask" => {
+                    assert_eq!(level, AccessLevel::ReadOnly)
+                }
                 ToolKind::Change => assert!(level >= AccessLevel::ReadWrite, "{}", def.name()),
                 ToolKind::Run => assert_eq!(level, AccessLevel::Full, "{}", def.name()),
                 ToolKind::Control => {}
@@ -421,7 +433,7 @@ mod tests {
                     assert!(
                         [
                             "fs", "todo", "notes", "galamay", "plan", "project", "skills",
-                            "notebook"
+                            "notebook", "chat"
                         ]
                         .contains(&first),
                         "say in ToolGroup::of whether `{}` can be switched off",

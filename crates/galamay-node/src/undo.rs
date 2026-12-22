@@ -124,6 +124,16 @@ impl Inner {
                 });
                 continue;
             }
+            if let OpRecord::External { tool, .. } = &row.record
+                && tool == "chat.ask"
+            {
+                report.failed.push(UndoFailure {
+                    step: row.step,
+                    path: String::new(),
+                    reason: "A question to another chat cannot be taken back.".into(),
+                });
+                continue;
+            }
             if let OpRecord::External { server, tool, .. } = &row.record {
                 report.failed.push(UndoFailure {
                     step: row.step,

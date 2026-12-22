@@ -155,7 +155,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Roles: an access level, the tools that are off and a few words for the AI under one name, given to a chat in one step | done |
 | Git worktree per task: `git.worktree_add` makes a branch `galamay/<name>` with its own copy under `.galamay/worktrees`, and `git.worktree_remove` takes a clean one away, keeping the branch. A repository with Git LFS or another checkout filter, a submodule and a partial clone are refused | done (tested with real git in temporary folders on Windows; not tried in a real chat, on Linux or macOS, or with a large repository) |
 | Hooks: the user's own script before or after a tool (made only in the app, under Settings, Skills; a folder limit goes by the paths a call names, so it does not cover what a command reaches by itself; other chats wait while a hook runs before a call; tested on Windows against a mock chat, not yet on Linux or macOS, on a real chat site, or by hand in the running app) | done |
-| A second chat given part of the work | later |
+| A second chat given part of the work: `chat.ask` and `chat.answer`, switched on per chat in the app only, one level deep, with the second chat held to the lower access level until the user writes there. Tested against the engine with a stand-in extension; not yet tried with real chat sites or by hand in the running app | done |
 | Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. On ten sites; ChatGPT, DeepSeek, OpenRouter and Perplexity showed no name. Not tried in a real chat | done |
 
 ## I. Sites and reach

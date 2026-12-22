@@ -4,10 +4,10 @@
   // mode but never leave it, and nothing it sends can change a level.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { AccessLevel, ToolGroup } from '../lib/types.ts';
-  import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, toolsLine } from '../lib/access.ts';
+  import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, accessLabel, toolsLine } from '../lib/access.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { AWAY_WORDS, PROGRAM_ACCESS_WORDS, ROLE_WORDS, UPDATE_EXTENSION } from '../lib/text.ts';
+  import { AWAY_WORDS, HELPER_WORDS, PROGRAM_ACCESS_WORDS, ROLE_WORDS, UPDATE_EXTENSION } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
   let { app }: { app: AppState } = $props();
@@ -26,6 +26,27 @@
     const r = await app.setAwayUpdates(chat, box.checked);
     error = r.ok ? null : r.error.message;
     box.checked = awayOf(chat) !== undefined;
+  }
+
+  const helpOf = (chat: string) => app.unattended?.helpers.find((h) => h.chat === chat);
+
+  /** The chat whose switch for taking work was the first one ever turned on: told once where the text goes. */
+  let told = $state<string | null>(null);
+
+  async function mayAsk(e: Event, chat: string): Promise<void> {
+    const box = e.currentTarget as HTMLInputElement;
+    const r = await app.setMayAsk(chat, box.checked);
+    error = r.ok ? null : r.error.message;
+    box.checked = helpOf(chat)?.may_ask ?? false;
+  }
+
+  async function takesWork(e: Event, chat: string): Promise<void> {
+    const box = e.currentTarget as HTMLInputElement;
+    const first = app.unattended?.takes_told === false;
+    const r = await app.setTakesWork(chat, box.checked);
+    error = r.ok ? null : r.error.message;
+    box.checked = helpOf(chat)?.takes ?? false;
+    if (r.ok && box.checked && first) told = chat;
   }
 
   /** The roles to pick from, with the one the chat has when it was renamed or deleted since. */
@@ -107,10 +128,25 @@
               <input type="checkbox" data-testid="chat-away" checked={awayOf(id) !== undefined} disabled={app.unattended === null || app.busy.has(`away:${id}`) || id === ''} onchange={(e) => void away(e, id)} />
               <span>{AWAY_WORDS.label}</span>
             </label>
+            <label class="plan sm">
+              <input type="checkbox" data-testid="chat-may-ask" checked={helpOf(id)?.may_ask ?? false} disabled={app.unattended === null || app.busy.has(`may-ask:${id}`) || id === ''} onchange={(e) => void mayAsk(e, id)} />
+              <span>{HELPER_WORDS.ask}</span>
+            </label>
+            <label class="plan sm">
+              <input type="checkbox" data-testid="chat-takes-work" checked={helpOf(id)?.takes ?? false} disabled={app.unattended === null || app.busy.has(`takes-work:${id}`) || id === ''} onchange={(e) => void takesWork(e, id)} />
+              <span>{HELPER_WORDS.takes}</span>
+            </label>
           {/if}
         </div>
         {#if awayOf(id)}
           <p class="muted sm" data-testid="chat-away-note">{app.unattended?.update_extension ? UPDATE_EXTENSION : awayOf(id)?.resting ? AWAY_WORDS.resting : AWAY_WORDS.on}</p>
+        {/if}
+        {#if told === id}<Alert kind="note" text={HELPER_WORDS.told} ondismiss={() => (told = null)} testid="chat-takes-told" />{/if}
+        {#if helpOf(id)}
+          <p class="muted sm" data-testid="chat-name-note">{HELPER_WORDS.named(helpOf(id)?.name ?? '')}</p>
+        {/if}
+        {#if c.asked}
+          <p class="sm" data-testid="chat-asked-note">{HELPER_WORDS.asked(accessLabel(c.asked))}</p>
         {/if}
         <p class="muted sm" data-testid="chat-access-note">
           {#if program}{c.own ? PROGRAM_ACCESS_WORDS.own : PROGRAM_ACCESS_WORDS.starts}{:else if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}

@@ -8,7 +8,10 @@
   import SafeText from './SafeText.svelte';
   import { plural } from '../text.ts';
 
-  let { content }: { content: ContentPreview } = $props();
+  import type { Action } from 'svelte/action';
+
+  /** `end`: marks the end of the lines' box, for an approval that unlocks once it was on screen. */
+  let { content, end }: { content: ContentPreview; end?: Action<Element> } = $props();
 
   const heading = $derived(
     content.kind === 'new'
@@ -38,6 +41,7 @@
           </li>
         {/if}
       {/each}
+      {#if end}<li class="end" aria-hidden="true" use:end></li>{/if}
     </ol>
   {/if}
   {#if !content.complete}
@@ -62,6 +66,10 @@
     background: var(--gm-sunk);
     font-size: var(--gm-size-mono);
     line-height: var(--gm-leading-mono);
+  }
+
+  .end {
+    height: 1px;
   }
 
   .ln {

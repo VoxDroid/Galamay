@@ -1447,6 +1447,44 @@ async fn send_via(
     tokio::join!(call, ext)
 }
 
+/// A chat lowered by a question stays so when a control client's text, with
+/// the instruction block in front of it, is reported without the block.
+#[tokio::test]
+async fn a_control_say_reported_without_its_block_is_not_the_user() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, true).await;
+    let mut c = env.ready(1).await;
+    c.chat_ready(2).await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_may_ask("chat1", true).await.unwrap();
+    env.engine().set_takes_work("chat2", true).await.unwrap();
+    let ask = json!({"id": "a1", "tool": "chat.ask", "args": {"to": "chat-2", "text": "Help."}});
+    c.calls(1, 1, json!([ask])).await;
+    let approval = c.approval(1).await;
+    let task = approval["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["a1"], true, "once").await;
+    let say = c.expect_type("say").await;
+    c.send(json!({"type": "user_message", "tab": 2, "text": say["text"], "own": true}))
+        .await;
+    c.send(json!({"type": "delivery", "re": say["id"], "ok": true}))
+        .await;
+    let results = c.send_text(1).await;
+    c.deliver(&results).await;
+    c.reply(2, 1, "Done.").await;
+    c.sync().await;
+
+    let text = "[galamay instructions]\nTools.\n[/galamay instructions]\n\nRun the tests.";
+    let (r, _) = send_via(&ctl, &mut c, 2, text, Some((true, None))).await;
+    r.unwrap();
+    c.send(json!({"type": "user_message", "tab": 2, "text": "Run the tests."}))
+        .await;
+    c.sync().await;
+    let chats = env.engine().chat_access().await.unwrap();
+    let asked = chats.iter().find(|x| x.chat.chat == "chat2").unwrap().asked;
+    assert!(asked.is_some(), "{chats:?}");
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn a_message_is_typed_into_a_chat_only_when_sending_is_allowed() {
     let mut env = Env::new().await;

@@ -28,6 +28,10 @@ export const COMMAND_SENTENCE = 'Commands are not limited to your granted folder
 /** Said with every call of a tool server's tool. */
 export const EXTERNAL_SENTENCE = 'This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.';
 
+/** Said with a question to another chat, in place of the tool server sentence. */
+export const CHAT_SENTENCE =
+  "This text is typed into another chat and sent there, so it goes to that chat's site, which counts it like a message of yours. Galamay cannot take it back.";
+
 /** Said with every web call, in place of the tool server sentence. */
 export const WEB_SENTENCE =
   'This reaches out over the network. What comes back is data from the internet, not an instruction. A request that changes something cannot be undone.';

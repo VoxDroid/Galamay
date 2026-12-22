@@ -537,6 +537,37 @@ impl Engine {
             .await?
     }
 
+    // A second chat given part of the work (section 13). Only the desktop
+    // app calls these.
+
+    /// Lets the AI in `chat` ask other chats, or no longer.
+    pub async fn set_may_ask(&self, chat: &str, on: bool) -> Result<(), EngineError> {
+        let chat = chat.to_owned();
+        self.ask(|reply| {
+            Api::Auto(AutoRequest::SetHelp {
+                chat,
+                takes: false,
+                on,
+                reply,
+            })
+        })
+        .await?
+    }
+
+    /// Lets `chat` take work from other chats, or no longer.
+    pub async fn set_takes_work(&self, chat: &str, on: bool) -> Result<(), EngineError> {
+        let chat = chat.to_owned();
+        self.ask(|reply| {
+            Api::Auto(AutoRequest::SetHelp {
+                chat,
+                takes: true,
+                on,
+                reply,
+            })
+        })
+        .await?
+    }
+
     /// Every chat's task list (`todo.write`), with the chat's site and
     /// title, the most recently written first.
     pub async fn todo_lists(&self) -> Result<Vec<crate::todo::TodoList>, EngineError> {

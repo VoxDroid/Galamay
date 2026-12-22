@@ -203,6 +203,10 @@ export interface Backend {
   runScheduleNow(id: string): Promise<void>;
   /** Switches telling the AI in a chat of ended processes. */
   setAwayUpdates(chat: string, on: boolean): Promise<void>;
+  /** Lets the AI in a chat ask other chats, or no longer. */
+  setMayAsk(chat: string, on: boolean): Promise<void>;
+  /** Lets a chat take work from other chats, or no longer. */
+  setTakesWork(chat: string, on: boolean): Promise<void>;
   /** The user-wide instructions as written. */
   userInstructions(): Promise<string>;
   /** Replaces the user-wide instructions; empty text removes the file. */
@@ -382,6 +386,8 @@ export const tauriBackend: Backend = {
   pauseSchedule: (id, paused) => call('pause_schedule', { id, paused }),
   runScheduleNow: (id) => call('run_schedule_now', { id }),
   setAwayUpdates: (chat, on) => call('set_away_updates', { chat, on }),
+  setMayAsk: (chat, on) => call('set_may_ask', { chat, on }),
+  setTakesWork: (chat, on) => call('set_takes_work', { chat, on }),
   skills: () => call('skills'),
   openSkillsFolder: () => call('open_skills_folder'),
   openSkillFolder: (folder) => call('open_skill_folder', { folder }),

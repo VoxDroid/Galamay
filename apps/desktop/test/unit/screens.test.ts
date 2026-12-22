@@ -22,7 +22,7 @@ import type { CallPreview, ServerStatus, SignInPlan } from '../../src/lib/types.
 import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { AllowedBy, CommandPreview, PendingApproval, StatusView } from '../../src/lib/types.ts';
-import { showAll } from './setup.ts';
+import { observed, showAll } from './setup.ts';
 import {
   HOSTILE,
   allByTestId,
@@ -458,6 +458,27 @@ describe('Approvals', () => {
     const paths = allByTestId(target, 'path');
     expect(paths[0]?.dataset['cut']).toBe('true');
     expect(Array.from(paths[0]?.textContent ?? '')).toHaveLength(PATH_SHOWN_WHOLE);
+  });
+
+  it.each([
+    ['the text of a call to another service', '[data-testid="external-arguments"]', { risk: 'external' as const, effects: [], external: { server: 'notes', tool: 'add', arguments: '{\n  "text": "x"\n}', complete: true, read_only: false, destructive: false } }],
+    ['the lines a call writes', '[data-testid="content-preview"] ol', { content: { kind: 'new' as const, added: 1, removed: 0, complete: true, lines: [{ op: 'add' as const, new: 1, text: 'x' }] } }],
+    ['a long list of paths', '[data-testid="effects"]', { effects: Array.from({ length: 30 }, (_, i) => ({ op: 'move' as const, from: `C:/a/${String(i)}`, to: `C:/b/${String(i)}` })) }],
+  ])('stays locked until %s was scrolled to its end', async (_what, box, over) => {
+    const { target } = await setup([approval(T1, [preview(over)])]);
+    const within = byTestId(target, 'approval-call').querySelector(box);
+    expect(within).toBeTruthy();
+    // Everything on screen but the end of the box that scrolls.
+    for (const e of observed) if (!e.disconnected && !within?.contains(e.node)) e.cb([{ isIntersecting: true, target: e.node }]);
+    flushSync();
+    vi.advanceTimersByTime(ARM_DELAY_MS + 100);
+    flushSync();
+    expect(isDisabled(byTestId(target, 'allow'))).toBe(true);
+    showAll();
+    flushSync();
+    vi.advanceTimersByTime(ARM_DELAY_MS + 100);
+    flushSync();
+    expect(isDisabled(byTestId(target, 'allow'))).toBe(false);
   });
 
   it('asks to scroll a long list before it unlocks', async () => {

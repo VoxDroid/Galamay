@@ -778,6 +778,18 @@ pub async fn set_away_updates(core: Core<'_>, chat: String, on: bool) -> Result<
     core.set_away_updates(&chat, on).await
 }
 
+/// Lets the AI in a chat ask other chats, or no longer.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_may_ask(core: Core<'_>, chat: String, on: bool) -> Result<(), AppError> {
+    core.set_may_ask(&chat, on).await
+}
+
+/// Lets a chat take work from other chats, or no longer.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_takes_work(core: Core<'_>, chat: String, on: bool) -> Result<(), AppError> {
+    core.set_takes_work(&chat, on).await
+}
+
 /// Every skill folder found, with whether it can be used and why not.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn skills(core: Core<'_>) -> Result<Vec<SkillInfo>, AppError> {

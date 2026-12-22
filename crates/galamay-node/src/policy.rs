@@ -591,6 +591,9 @@ impl Inner {
         if galamay_protocol::extras::is_extra_tool(&req.tool) {
             return self.plan_extra(req, tainted);
         }
+        if req.tool.starts_with("chat.") {
+            return self.plan_chat(req);
+        }
         let call = match tools::parse_call(&req.tool, &req.args) {
             Ok(c) => c,
             Err(e) => {

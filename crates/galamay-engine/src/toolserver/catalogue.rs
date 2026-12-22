@@ -217,9 +217,11 @@ mod tests {
             let name = d.name();
             let extra = matches!(d.shown_when, ShownWhen::Extra(_));
             let skill = name.starts_with("skills.");
+            // A program has no chat page to ask from or be asked in.
+            let chats = d.shown_when == ShownWhen::Chats;
             let offered = OFFERED.contains(&name);
             assert!(
-                offered != (LEFT_OUT.contains(&name) || extra || skill),
+                offered != (LEFT_OUT.contains(&name) || extra || skill || chats),
                 "{name}"
             );
         }

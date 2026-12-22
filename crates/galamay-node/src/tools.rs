@@ -61,6 +61,9 @@ pub const TOOLS: &[&str] = &[
     "http.request",
     "plan.enter",
     "plan.submit",
+    "chat.list",
+    "chat.ask",
+    "chat.answer",
 ];
 
 /// Largest arguments of a call to a connected server's tool, as JSON.
@@ -661,6 +664,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "todo.read" => &[],
         "plan.enter" => &[],
         "plan.submit" => &["text"],
+        "chat.list" => &[],
+        "chat.ask" => &["to", "text"],
+        "chat.answer" => &["id", "wait_secs"],
         "proc.run" => &[
             "program",
             "args",

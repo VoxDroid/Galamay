@@ -82,22 +82,11 @@ pub(crate) fn is_hidden_char(c: char) -> bool {
     c.is_control() || is_direction_char(c)
 }
 
-/// Characters never shown as themselves (section 7 item 11): controls,
-/// format characters (direction controls, zero-width characters, the byte
-/// order mark, the soft hyphen, tags), line and paragraph separators, and
-/// characters that look blank: U+115F, U+1160, U+3164, U+FFA0 and U+2800.
-/// This is a superset of what the extension and the desktop app escape.
+/// Characters never shown as themselves (section 7 item 11): those the
+/// engine never shows ([`galamay_protocol::text::is_shown_escaped`]) and
+/// those never put into a new name.
 pub(crate) fn is_shown_escaped(c: char) -> bool {
-    use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
-    is_hidden_char(c)
-        || matches!(
-            c.general_category(),
-            G::Control | G::Format | G::LineSeparator | G::ParagraphSeparator
-        )
-        || matches!(
-            c,
-            '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
-        )
+    is_hidden_char(c) || galamay_protocol::text::is_shown_escaped(c)
 }
 
 /// More than this many combining marks in a row are escaped, so a name
@@ -182,7 +171,8 @@ impl Piece {
 }
 
 /// The pieces of a name as shown (section 7 item 11). Escaped are: the
-/// characters of [`is_shown_escaped`], combining marks after the third in a
+/// characters of [`is_shown_escaped`] (but for a selector that
+/// [`galamay_protocol::text::keeps_form`]), combining marks after the third in a
 /// row, every part that is not valid Unicode (see [`Unit::Invalid`]), and a
 /// backslash directly followed by `u{`, written `\u{5C}`. So in shown text
 /// `\u{` always starts an escape, and shown text read back escape by escape
@@ -202,7 +192,17 @@ fn pieces(units: &[Unit]) -> Vec<Piece> {
                 let backslash = c == '\\'
                     && units.get(i + 1) == Some(&Unit::Char('u'))
                     && units.get(i + 2) == Some(&Unit::Char('{'));
-                out.push(if backslash || marks > MAX_MARKS || is_shown_escaped(c) {
+                let at = |j: Option<usize>| match j.and_then(|j| units.get(j)) {
+                    Some(Unit::Char(x)) => Some(*x),
+                    _ => None,
+                };
+                let hidden = is_shown_escaped(c)
+                    && !galamay_protocol::text::keeps_form(
+                        at(i.checked_sub(1)),
+                        c,
+                        at(Some(i + 1)),
+                    );
+                out.push(if backslash || marks > MAX_MARKS || hidden {
                     Piece::Escaped(u32::from(c))
                 } else {
                     Piece::Plain(c)
@@ -564,6 +564,7 @@ mod tests {
                 '\\', 'u', '{', '}', '2', '0', 'E', '5', 'C', 'D', '8', 'a', ' ', '/', 'é',
                 '\u{202E}', '\u{7}', '\n', '\u{200B}', '\u{200D}', '\u{FEFF}', '\u{AD}',
                 '\u{2028}', '\u{3164}', '\u{2800}', '\u{301}', '\u{E0041}', '\u{FFFD}',
+                '\u{FE0F}', '\u{FE00}', '\u{E0100}', '\u{20E3}', '\u{2764}', '1',
             ]).prop_map(Unit::Char),
             1 => (0xD800u32..=0xDFFF).prop_map(Unit::Invalid),
         ]
@@ -579,7 +580,12 @@ mod tests {
             // Shown text reads back to exactly the units it came from, so
             // the display is one to one, invalid parts included.
             proptest::prop_assert_eq!(unescape_units(&sa), Some(a.clone()));
-            proptest::prop_assert!(!sa.chars().any(is_shown_escaped));
+            let out: Vec<char> = sa.chars().collect();
+            for (i, &c) in out.iter().enumerate() {
+                let before = i.checked_sub(1).map(|p| out[p]);
+                let kept = galamay_protocol::text::keeps_form(before, c, out.get(i + 1).copied());
+                proptest::prop_assert!(kept || !is_shown_escaped(c), "{sa:?}");
+            }
             if a != b {
                 proptest::prop_assert_ne!(&sa, &shown(&b));
             }

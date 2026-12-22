@@ -490,6 +490,7 @@ export function allowLabel(p: CallPreview): string {
   if (p.risk === 'overwrite' && (p.tool === 'fs.edit' || p.tool === 'fs.replace' || p.tool === 'fs.patch' || p.tool === 'notebook.edit')) return p.effects.length > 1 ? 'Change files' : 'Change file';
   if (p.risk === 'overwrite') return 'Replace file';
   if (p.risk === 'run') return 'Run command';
+  if (p.tool === 'chat.ask') return 'Send';
   if (p.risk === 'external') return 'Use tool';
   switch (p.tool) {
     case 'fs.mkdir':

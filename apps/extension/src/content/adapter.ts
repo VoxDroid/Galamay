@@ -461,6 +461,10 @@ export class ChatAdapter {
   /** Whether the last attach handed its files to the page at all. */
   private handedOver = false;
   private sendWatch: SendWatch | null = null;
+  /** The click of the moment is Galamay's own. */
+  private pressing = false;
+  /** Texts of `say` sends that ended as not sent: should one go out later, it is not the user's writing. */
+  private unsentSays: Array<{ key: string; until: number }> = [];
   /** Since when the chat shows as empty while a restored reply is awaited (see `dropEmptyRestore`). */
   private emptySince: number | null = null;
   private emptyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -664,7 +668,12 @@ export class ChatAdapter {
         return false;
       }
     }
-    el.click();
+    this.pressing = true;
+    try {
+      el.click();
+    } finally {
+      this.pressing = false;
+    }
     return true;
   }
 
@@ -2359,6 +2368,22 @@ export class ChatAdapter {
     return true;
   }
 
+  /** Remembers the text of a `say` that was not seen sent. */
+  private keepUnsentSay(text: string): void {
+    const now = Date.now();
+    this.unsentSays = this.unsentSays.filter((s) => s.until >= now).slice(-19);
+    this.unsentSays.push({ key: this.textKey(text), until: now + OWN_KEEP_MS });
+  }
+
+  /** Whether `text` is exactly that of a `say` not seen sent; it is taken off the list. */
+  private takeUnsentSay(text: string): boolean {
+    const key = this.textKey(text);
+    const i = this.unsentSays.findIndex((s) => s.until >= Date.now() && s.key === key);
+    if (i < 0) return false;
+    this.unsentSays.splice(i, 1);
+    return true;
+  }
+
   /** Remembers text Galamay typed; old entries that were never seen sent are let go. */
   private keepOwn(own: OwnText): void {
     const now = Date.now();
@@ -2561,7 +2586,8 @@ export class ChatAdapter {
       return;
     }
     const send = this.sendEl();
-    if (!send?.contains(e.target)) return;
+    // Galamay's own press is never a send of the user's.
+    if (this.pressing || !send?.contains(e.target)) return;
     const composer = this.one(this.spec.composer.selector);
     if (composer) this.userSendIntent(e, composer);
   };
@@ -2683,6 +2709,9 @@ export class ChatAdapter {
     if (to !== undefined && !this.shows(to)) return { ok: false, error: 'chat_changed' };
     if (this.pageFileWaiting()) return { ok: false, error: atOnce ? 'chat_busy' : PAGE_FILE_HELD };
     if (this.typing > 0) return { ok: false, error: 'chat_busy' };
+    // A message of the user's is on its way: nothing is typed behind it.
+    this.pruneIntents(Date.now());
+    if (this.intents.some((i) => i.via === 'enter')) return { ok: false, error: 'chat_busy' };
     const state = this.state();
     if (state === 'busy') return { ok: false, error: 'chat_busy' };
     if (state !== 'ready') return { ok: false, error: `provider_${state}` };
@@ -2728,15 +2757,18 @@ export class ChatAdapter {
      * Typed and pressed but not seen sent: final. In a background tab the site
      * may draw nothing, or not even empty the message box, until the tab is
      * shown: that is told apart (`taken_tab_hidden`), and the message is not
-     * typed again.
+     * typed again. Else the text is taken out of the box again, if it is
+     * still there as typed.
      */
-    const notSent = (): SendResult => {
+    const notSent = async (): Promise<SendResult> => {
       const drawn = this.drewAnother();
       if (!drawn && this.isHidden()) {
         // It may be drawn as late as the tab is shown: known until a while after that (`onVisibility`) as this message.
         if (intent !== null) intent.keepUntil = Number.POSITIVE_INFINITY;
         return { ok: false, error: TAKEN_TAB_HIDDEN };
       }
+      this.keepUnsentSay(text);
+      if (this.composerHolds(typed)) await this.clearComposer();
       return { ok: false, error: 'not_sent' };
     };
 
@@ -2761,13 +2793,14 @@ export class ChatAdapter {
       return (await this.waitTaken(sent)) ? { ok: true } : notSent();
     }
     if (to !== undefined && !this.shows(to)) {
-      await this.clearComposer();
+      if (!(await this.clearComposer())) this.keepUnsentSay(text);
       dropIntent();
       return { ok: false, error: 'chat_changed' };
     }
     const btn = this.sendEl();
     if (!canSend || !this.enabled(btn)) {
-      await this.clearComposer();
+      // Still in the box, it could go out later by the user's own press: it is known as Galamay's then.
+      if (!(await this.clearComposer())) this.keepUnsentSay(text);
       dropIntent();
       return { ok: false, error: 'send_button_unavailable' };
     }
@@ -3337,6 +3370,8 @@ export class ChatAdapter {
     this.unwatchLate(el);
     this.seenSent(el);
     this.intents = this.intents.filter((i) => i !== intent);
+    // What a `say` left in the box, sent later: Galamay's words, not the user's writing.
+    if (this.takeUnsentSay(intent.text)) intent.own = true;
     if (this.hold !== null) {
       if (intent.own !== true && this.hold.sent(intent)) this.endHold();
       else this.notNewRows.add(el);
