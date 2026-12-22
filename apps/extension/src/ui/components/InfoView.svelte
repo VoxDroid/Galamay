@@ -23,6 +23,7 @@
     ['working', 'The AI is answering, or Galamay is typing results.'],
     ['needs approval', 'A change waits for your answer in the side panel or the Galamay app.'],
     ['needs you', 'The chat site waits for you: a bot check, a question, a message limit or a sign-in. The chip says which.'],
+    ['file waiting', 'A file you attached may be in the message box: Galamay sends nothing until you send your message.'],
     ['paused', 'The task is paused; the side panel says why.'],
     ['not sent', 'Galamay could not put a message in the chat; the side panel says why.'],
     ['off', 'Galamay is switched off for this site or everywhere.'],
@@ -91,8 +92,8 @@
     <h3 class="strong">Attach a page</h3>
     <p class="sm">
       "Attach a page" lists the web pages open in this window. Choose up to five and their text, as far as Galamay can tell it is
-      visible, goes into the message box as a file; you send it yourself. Until then Galamay sends nothing of its own into that chat. If
-      you remove the file, press "The file is gone". The browser asks first, for your tabs and then for the chosen sites only, and
+      visible, goes into the message box as a file; you send it yourself. Until then Galamay sends nothing of its own on that page, in
+      whatever chat it shows. If you remove the file, press "The file is gone". The browser asks first, for your tabs and then for the chosen sites only, and
       Galamay gives that back right after. The text is not masked, so check what a page shows. Pictures are not taken.
     </p>
 

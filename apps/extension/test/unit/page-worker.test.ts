@@ -143,6 +143,24 @@ describe('the worker', () => {
     side.close();
   });
 
+  it('shows the waiting file again once a page that connected anew has told it', async () => {
+    const side = panel();
+    side.say({ k: 'subscribe' });
+    for (const waiting of [true, true]) {
+      const page = chat(7);
+      await settle();
+      page.say({ k: 'hello', chatId: null, session: 'test-session-0001', state: 'ready', inflight: [], lost: 0 });
+      await settle(1000);
+      expect(tabView(side)?.['pageFile']).toBeUndefined();
+      page.say({ k: 'page_file', waiting });
+      await settle(1000);
+      expect(tabView(side)?.['pageFile']).toBe(true);
+      page.close();
+      await settle(1000);
+    }
+    side.close();
+  });
+
   it('gives back what a panel had open when it disconnects, and keeps another panel’s', async () => {
     const [one, two] = [panel(), panel()];
     stored.set(`${ACCESS_PREFIX}a`, entry('open'));

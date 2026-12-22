@@ -46,8 +46,8 @@ All notable changes to Galamay. The format follows
   as far as Galamay can tell, into the chat as a text file, without sending
   it. The browser is asked for the permissions at the click, and they are
   given back after. Until you send your message or say the file is gone,
-  Galamay sends nothing of its own into that chat. Text only, not masked; not
-  tried on real sites.
+  Galamay sends nothing of its own on that page, and the chip says "file
+  waiting". Text only, not masked; not tried on real sites.
 
 ### Fixed
 

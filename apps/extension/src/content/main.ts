@@ -11,8 +11,9 @@ import { PROVIDERS } from '#providers';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { ChatAdapter } from './adapter.ts';
 import { Engagement } from './engage.ts';
-import { CONTENT_PORT, NOT_IN_USE, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
+import { CONTENT_PORT, NOT_IN_USE, PAGE_FILE_HELD, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
 import { StatusChip } from './chip.ts';
+import { greet } from './greet.ts';
 import { ModelWatch } from './model.ts';
 import { TITLE_LOOK_MS, TitleWatch } from './title.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
@@ -22,7 +23,7 @@ import { REPLY_MAX_CHARS, type AdapterState, type SiteMode } from '../shared/pro
 const PAGE_LOOK_MS = 2000;
 import { ATTACH_WORDS } from '../background/attachments.ts';
 import { pageTitle } from '../shared/client.ts';
-import { Holds } from './hold.ts';
+import { Holds, attachRefusal } from './hold.ts';
 import { CapRetry } from './cap-retry.ts';
 import { PROBE_SELF_DELAY_MS, answerFrom } from '../shared/probe.ts';
 
@@ -161,7 +162,10 @@ function run(spec: ProviderSpec): void {
         ...(reply.again === true ? { again: true } : {}),
       });
     },
-    onPageFile: (waiting) => post({ k: 'page_file', waiting }),
+    onPageFile: (waiting) => {
+      chip.fileWaiting(waiting);
+      post({ k: 'page_file', waiting });
+    },
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.
     onInstructionsUndone: (chatId) => report({ k: 'instructions_again', chatId }),
@@ -300,9 +304,9 @@ function run(spec: ProviderSpec): void {
         break;
       case 'attach': {
         const { rid } = m;
-        // A message of Galamay's held for this chat, or one to be typed again, would take the file with it.
-        if (typing.size > 0 || cap.holding()) {
-          post({ k: 'attach_result', rid, error: ATTACH_WORDS.waiting });
+        const refusal = attachRefusal(typing.size, cap.holding());
+        if (refusal !== null) {
+          post({ k: 'attach_result', rid, error: refusal });
           break;
         }
         const file = new File([m.text], m.name, { type: 'text/plain' });
@@ -387,7 +391,7 @@ function run(spec: ProviderSpec): void {
         void adapter.say(m.text, m.conv).then((r) => {
           post(r.ok ? { k: 'say_result', rid, ok: true } : { k: 'say_result', rid, ok: false, error: r.error.slice(0, 500) });
           // A message that failed for a reason on the page, not because Galamay is off or the chat is busy.
-          if (!r.ok && r.error !== 'chat_changed' && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy') probeSelf();
+          if (!r.ok && r.error !== 'chat_changed' && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy' && r.error !== PAGE_FILE_HELD) probeSelf();
         });
         break;
       }
@@ -437,7 +441,7 @@ function run(spec: ProviderSpec): void {
       scheduleConnect();
     });
     try {
-      p.postMessage({
+      const hello: ContentToBg = {
         k: 'hello',
         ...adapter.conv(),
         state: shownState(adapter.state()),
@@ -445,10 +449,9 @@ function run(spec: ProviderSpec): void {
         notes: adapter.notes(),
         inflight: inflight(),
         lost,
-      } satisfies ContentToBg);
+      };
+      greet(p, hello, adapter.pageFileWaiting());
       lost = 0;
-      // The background starts every page as new: a waiting page file is told again.
-      if (adapter.pageFileWaiting()) p.postMessage({ k: 'page_file', waiting: true } satisfies ContentToBg);
       while (outbox.length > 0 && port === p) {
         const m = outbox.shift();
         if (m) p.postMessage(m);

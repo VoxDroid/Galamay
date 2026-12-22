@@ -7,6 +7,8 @@
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
+  import PageFileNotice from '../components/PageFileNotice.svelte';
+  import { claimsAgain } from '../lib/attach-page.ts';
   import ApprovalModeRow from '../components/ApprovalModeRow.svelte';
   import ChatLimitsLine from '../components/ChatLimitsLine.svelte';
   import EarlierTasks from '../components/EarlierTasks.svelte';
@@ -85,7 +87,7 @@
   }
 
   onMount(() => {
-    bg = connectBackground(onMessage, attachLost, () => [...claimed].map((id) => ({ k: 'page_access', id, open: true })));
+    bg = connectBackground(onMessage, attachLost, () => claimsAgain(claimed));
     void followActiveTab();
     const onActivated = (): void => void followActiveTab();
     const onUpdated = (): void => void followActiveTab();
@@ -233,11 +235,7 @@
       {/if}
       {#if tabInfo.pageFile === true}
         {@const tab = tabInfo.tab}
-        <p class="sm" role="status" data-testid="page-file">
-          A page you attached may still be in the message box, so Galamay sends nothing into this chat: results and messages wait until you send your
-          message. If you removed the file, say so.
-          <button type="button" class="text-btn sm" data-testid="page-file-gone" onclick={() => bg?.post({ k: 'file_gone', tab })}>The file is gone</button>
-        </p>
+        <PageFileNotice gone={() => bg?.post({ k: 'file_gone', tab })} />
       {/if}
       {#if tabInfo.live}
         {#each tabInfo.notes as note (note)}

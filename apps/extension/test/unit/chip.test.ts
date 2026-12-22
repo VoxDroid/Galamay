@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CHIP_LOOK, CHIP_TOP_MAX, StatusChip, chipStyles, chipTopFrom, isChipWord } from '../../src/content/chip.ts';
 import { CHIP_WORDS, parseBgToContent } from '../../src/shared/internal.ts';
 import { CHIP_FONT_FAMILY, CHIP_FONT_PATH } from '../../src/shared/assets.ts';
+import { FILE_WAITING_WORDS } from '../../src/shared/activity.ts';
 import { CHIP_GLYPHS } from '../../src/generated/chip-glyphs.ts';
 
 /** Captures the closed shadow root the chip creates. A page cannot do this: it runs in another world. */
@@ -23,8 +24,32 @@ afterEach(() => {
 });
 
 describe('status chip', () => {
-  it('knows exactly eight words', () => {
-    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you']);
+  it('says when a file the user attached keeps it waiting, and why', () => {
+    const roots = captureRoots();
+    const chip = new StatusChip(window);
+    chip.fileWaiting(true);
+    expect(roots).toHaveLength(0);
+    const word = (): string | null | undefined => roots[0]?.querySelector('.word')?.textContent;
+    const line = (): string | null | undefined => roots[0]?.querySelector('.live:not([hidden])')?.textContent;
+    chip.show('working');
+    expect(word()).toBe('file waiting');
+    expect(line()).toBe(FILE_WAITING_WORDS);
+    // The site waiting for the user, and an approval, come first.
+    chip.siteState('captcha');
+    expect(word()).toBe('needs you');
+    chip.siteState('ready');
+    chip.show('needs approval');
+    expect(word()).toBe('needs approval');
+    chip.show('idle');
+    expect(word()).toBe('file waiting');
+    chip.fileWaiting(false);
+    expect(word()).toBe('idle');
+    expect(line()).toBeUndefined();
+    chip.dispose();
+  });
+
+  it('knows exactly nine words', () => {
+    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting']);
     for (const w of CHIP_WORDS) expect(isChipWord(w)).toBe(true);
     for (const w of ['', 'Idle', 'done', 'C:/Users/me/secret.txt', 42, null, undefined, { toString: () => 'idle' }]) {
       expect(isChipWord(w)).toBe(false);

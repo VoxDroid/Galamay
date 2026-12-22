@@ -125,7 +125,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Clipboard read and write, asks every time | done |
 | Commands of the user's own, called by name with values the AI fills in; made only in the app, approved like any command (a script of several steps is such a command) | done |
 | Code navigation: an outline of a file or folder, and where a name is defined, for the common languages (by patterns, not a parser) | done |
-| Attach open tabs or a page capture to the chat: "Attach a page" in the side panel, used by the user only, puts the text of up to 5 chosen tabs that is visible as far as Galamay can tell into the message box as a text file, with optional permissions given back afterwards. Galamay sends nothing of its own into that chat while the file may still be in the box. Text only, no pictures of pages. The text is not masked. Tried against small page samples only: not on real sites, nor the permission questions in a real Chrome, Edge or Firefox | done |
+| Attach open tabs or a page capture to the chat: "Attach a page" in the side panel, used by the user only, puts the text of up to 5 chosen tabs that is visible as far as Galamay can tell into the message box as a text file, with optional permissions given back afterwards. Galamay sends nothing of its own on that page while the file may still be in the box. Text only, no pictures of pages. The text is not masked. Tried against small page samples only: not on real sites, nor the permission questions in a real Chrome, Edge or Firefox | done |
 | Scheduled runs | later |
 | Browser automation and DevTools (own switch, off by default) | later |
 | Desktop control with screen reading (own switch, off by default) | later |

@@ -101,11 +101,13 @@ allows it).
 you choose, as far as Galamay can tell it is visible, into the chat's message
 box as a text file, with each page's title and its address. The address is
 written without the query and fragment, and path parts that look like tokens
-are replaced by `[hidden]`. The file goes to the provider when you send your
+are replaced by `[hidden]` (a short one, or one of letters only, is not told
+from a word and stays). The file goes to the provider when you send your
 message. The page's text goes as it is: values that look like passwords or
 keys are not masked, so look at what a page shows before you attach it. Form
 fields are not read, and neither is text hidden by the usual means; a page can
-hide text in ways Galamay does not see. Tabs of private windows are never
+hide text in ways Galamay does not see, so text in the colour of its
+background, covered text and text far to the right may be read. Tabs of private windows are never
 listed or read. The extension does not keep the pages, and nothing goes to the
 desktop app.
 

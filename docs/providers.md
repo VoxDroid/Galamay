@@ -731,6 +731,19 @@ panel:
 | `message_cap` | The site's message limit is reached |
 | `signed_out` | Signed out of the site |
 
+**The chip says "file waiting".** A file the user attached with "Attach a
+page" may still be in the message box, so Galamay types nothing on that page
+until a new message of the user is on it (the extension's
+[README](../apps/extension/README.md#attach-a-page)). "New" is read from the
+messages the spec's `userMessage` finds. Which sites draw such an element for
+a message with a file and no text has not been recorded: where one does not,
+the hold stays until "The file is gone" or a new page.
+
+**What "Attach a page" may still take.** Text in the colour of its
+background, text covered by something else and text far to the right of a
+page may be read. A short token in a path, or one of letters only, is not
+masked in the address.
+
 ## Galamay's text collapsed in the chat
 
 The instruction block and the results Galamay types are shown as one line

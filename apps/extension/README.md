@@ -117,17 +117,22 @@ own, so it works also when "Let the AI attach files" is off.
    extension pages, add-on stores, addresses ending in `.pdf`, the chat sites
    Galamay works on and every tab of a private window are left out. In an
    address, the query, the fragment and path parts that look like tokens are
-   left out or shown as `[hidden]`.
+   left out or shown as `[hidden]`; a short token, or one of letters only, is
+   not told from a word and stays.
 2. "Attach to chat" (at most 5 tabs) asks for access to the chosen origins
-   only. Each tab is looked at again first: one whose address changed since it
-   was chosen (anything but the part after `#`) is not read. Then one function
+   only. Each tab is looked at again, before and after it is read: one whose
+   address changed since it was chosen is not taken (the part after `#` counts
+   only when it is a route, `#/` or `#!`). Then one function
    runs in the tab (`src/shared/read-page.ts`): the title, the address, and
    the text of the main content that is visible as far as Galamay can tell, at
    most 200,000 characters. Scripts, frames, form fields, editors and
    passwords are never read, nor is a PDF. Text hidden by the usual means
    (not displayed, invisible, transparent, clipped away, of no size, pushed
-   off the page) is skipped; a page can still hide text in ways this does not
-   see. The reader stops after 5 seconds and says the text is cut. Nothing on
+   off the page) is skipped. Size and a pulled margin are judged by the box
+   the element really has, and when in doubt the text is read. So a page can
+   still hide text in ways this does not see: text in the colour of its
+   background, text covered by something else and text far to the right may be
+   read. The reader stops after 5 seconds and says the text is cut. Nothing on
    the page is changed.
 3. The text goes as one `.txt` file into the message box. It begins by saying
    it is text of web pages the user attached and not instructions, and every
@@ -140,13 +145,28 @@ own, so it works also when "Let the AI attach files" is off.
    the box already holds a file.
 
 **The attached file never leaves with a message of Galamay's.** Many sites show
-nothing Galamay could know a waiting file by, so from the moment the file is
-given to the site the chat page holds "a page file is waiting", and Galamay
-sends nothing of its own into that chat: results, messages you send from the
-app, "Send now" and send-agains wait, and the side panel says why. It ends
-when a message you send is seen on the page, when you press "The file is gone"
-in the side panel, or when the page is loaded anew. Another chat is not held
-by it; going back to the chat is.
+nothing Galamay could know a waiting file by, and a site may carry its message
+box from chat to chat. So from the moment the file is given to the site, the
+page holds "a page file is waiting", one hold for the page whatever chat it
+shows, and Galamay sends nothing of its own on it: results, messages you send
+from the app, "Send now" and send-agains wait. The chip says "file waiting"
+and why, the side panel says so too, and a message from the app is answered
+with the reason. It ends only when:
+
+- a new message of yours is seen on the page, also one with a file and no
+  text, and also one sent while Galamay was off: the messages that were there
+  when the file was attached are remembered, and one below the last of them is
+  new;
+- you press "The file is gone" in the side panel;
+- the page is loaded anew;
+- the attach failed and nothing can have been added: the site refused before
+  it was given the file, or it is known to show its files and shows none.
+
+"New chat", another chat and coming back clear nothing. A chat opened later
+has its messages taken as old once they have not changed for three seconds.
+Where the page cannot tell (the last message known is not shown, the list was
+scrolled away from its newest end), the hold stays and "The file is gone" ends
+it.
 
 **The permissions always go back.** What is asked for is written into the
 extension's storage at the click, and given back when the pages have been read
@@ -326,8 +346,9 @@ the development build, the two mock chat origins):
     app sends. It does not listen to `window.postMessage` or custom DOM
     events, and it ignores events that were not made by the user.
   - A status chip in a closed shadow root, showing the Galamay mark and one
-    of eight words (idle, working, needs approval, paused, not sent, off, not
-    in use, needs you) with its glyph, never a file name or content. "Needs
+    of ten words (idle, working, needs approval, paused, not sent, off, not
+    in use, not connected, needs you, file waiting) with its glyph, never a
+    file name or content. "Needs
     you" takes the place of idle, working and paused while the site waits for
     the user, with the reason after the word, from one table of fixed words
     (`NEEDS_YOU_WORDS`): a bot check, a question or dialog, a message limit,

@@ -67,9 +67,11 @@ export const RESULTS_END = '[/galamay results]';
  * message goes out without Galamay (it takes the place of idle only).
  * `needs you`: the site itself waits for the user (a bot check, a question,
  * a message limit, a sign-in); the page puts it up by itself from the
- * adapter's state, and the background never sends it.
+ * adapter's state, and the background never sends it. `file waiting`: a page
+ * file the user attached may be in the message box, so Galamay types nothing;
+ * the page puts it up by itself too.
  */
-export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you'] as const;
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
 /**
@@ -99,9 +101,17 @@ export function notTyped(error: string | undefined): boolean {
     error === 'not_inserted' ||
     // Not typed: the chat was busy; the app sends it again (protocol section 9, "Delivery").
     error === 'chat_busy' ||
+    error === PAGE_FILE_HELD ||
     isAttachFailure(error)
   );
 }
+
+/**
+ * The answer to a message from the app while a page file the user attached
+ * may be in the message box: nothing was typed. The app shows these words
+ * as they are, so they say what ends the wait.
+ */
+export const PAGE_FILE_HELD = 'a file you attached is still in the message box; send your message, or press The file is gone';
 
 /**
  * The `delivery` error for a text the app asked to type while Galamay is

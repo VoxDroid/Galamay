@@ -119,7 +119,7 @@ the short version.
   closed in between. Nothing but your click in the side panel starts it. The
   page's text is untrusted data: it is marked as such, Galamay's block markers
   in it are escaped, and while the file may still be in the message box,
-  Galamay sends nothing of its own into that chat.
+  Galamay sends nothing of its own on that page, in whatever chat it shows.
 
 What Galamay does not protect against is listed in the protocol's
 ["Known limits"](docs/protocol.md#known-limits) (the link and pairing) and

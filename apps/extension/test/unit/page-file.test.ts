@@ -9,6 +9,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ATTACH_WORDS } from '../../src/background/attachments.ts';
 import { ChatAdapter } from '../../src/content/adapter.ts';
+import { attachRefusal } from '../../src/content/hold.ts';
+import { PAGE_FILE_HELD, notTyped } from '../../src/shared/internal.ts';
 import { chatGptProvider } from '../../src/providers/chatgpt.ts';
 import { claudeAiProvider } from '../../src/providers/claudeai.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
@@ -142,7 +144,7 @@ describe('a site that shows no mark for a waiting file (ChatGPT)', () => {
     expect(told).toEqual([true]);
     expect(await send(a)).toEqual({ ok: false, error: 'composer_not_empty' });
     expect(a.isFree()).toBe(false);
-    expect(await a.say('Run the tests')).toEqual({ ok: false, error: 'chat_busy' });
+    expect(await a.say('Run the tests')).toEqual({ ok: false, error: PAGE_FILE_HELD });
     expect(a.sendTyped()).toBe(false);
     expect(page.sent).toEqual([]);
     expect(page.lines).toEqual(['']);
@@ -205,22 +207,6 @@ describe('a site that shows no mark for a waiting file (ChatGPT)', () => {
     expect(await send(a)).toEqual({ ok: false, error: 'composer_not_empty' });
   });
 
-  it('another chat is not held by it, and coming back to the chat is', async () => {
-    chatGpt();
-    history.replaceState(null, '', `/c/${UUID}`);
-    const { a, told } = start(chatGptProvider);
-    await attach(a);
-    history.pushState(null, '', `/c/${OTHER}`);
-    a.evaluate();
-    await flush();
-    expect(a.pageFileWaiting()).toBe(false);
-    history.pushState(null, '', `/c/${UUID}`);
-    a.evaluate();
-    await flush();
-    expect(a.pageFileWaiting()).toBe(true);
-    expect(told).toEqual([true, false, true]);
-  });
-
   it('is refused while a message of Galamay’s sits typed in the box', async () => {
     // The press does nothing: the text stays typed.
     const page = chatGpt({ dead: true });
@@ -238,6 +224,219 @@ describe('a site that shows no mark for a waiting file (ChatGPT)', () => {
     const { a } = start(chatGptProvider);
     expect(await attach(a)).toBe(ATTACH_WORDS.replying);
     expect(a.pageFileWaiting()).toBe(false);
+  });
+});
+
+/** A user message as the page draws it; `text` null: a file and no text. */
+function userRow(text: string | null): HTMLElement {
+  const turn = el('div', { 'data-virtualized-turn': '' });
+  const bubble = el('div', { 'data-user-message-bubble': 'true' });
+  bubble.append(text === null ? el('div', {}, 'page.txt') : el('div', { dir: 'auto' }, text));
+  turn.append(bubble);
+  return turn;
+}
+
+const draw = (text: string | null): void => {
+  $('main').append(userRow(text));
+};
+const rows = (): Element[] => Array.from(document.querySelectorAll('[data-virtualized-turn]'));
+
+/** The page goes to `path` and shows `texts` there, as a site does without loading anew. */
+async function open(a: ChatAdapter, path: string, texts: readonly string[]): Promise<void> {
+  history.pushState(null, '', path);
+  for (const r of rows()) r.remove();
+  for (const t of texts) draw(t);
+  a.evaluate();
+  await vi.advanceTimersByTimeAsync(10_000);
+}
+
+async function after(ms = 10_000): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
+}
+
+describe('one hold for the page, until a new message of the user is seen', () => {
+  /** An existing chat with a message in it, and a page file attached. */
+  async function held(path = `/c/${UUID}`, before: readonly string[] = ['earlier question']) {
+    const page = chatGpt();
+    history.replaceState(null, '', path);
+    for (const t of before) draw(t);
+    const s = start(chatGptProvider);
+    await flush();
+    expect(await attach(s.a)).toBeNull();
+    expect(s.a.pageFileWaiting()).toBe(true);
+    return { ...s, page };
+  }
+
+  it('another chat, coming back and New chat clear nothing', async () => {
+    const { a, told } = await held();
+    await open(a, `/c/${OTHER}`, ['old one', 'old two']);
+    expect(a.pageFileWaiting()).toBe(true);
+    await open(a, '/', []);
+    expect(a.pageFileWaiting()).toBe(true);
+    await open(a, `/c/${UUID}`, ['earlier question']);
+    expect(a.pageFileWaiting()).toBe(true);
+    expect(told).toEqual([true]);
+  });
+
+  it('a message with a file and no text ends it, and the panel is told', async () => {
+    const { a, told } = await held();
+    draw(null);
+    await after();
+    expect(told).toEqual([true, false]);
+    expect(a.pageFileWaiting()).toBe(false);
+  });
+
+  it('also one sent while Galamay was off', async () => {
+    const { a } = await held();
+    a.setActive(false);
+    expect(a.pageFileWaiting()).toBe(true);
+    draw('sent while off');
+    expect(a.pageFileWaiting()).toBe(false);
+  });
+
+  it('old messages of a chat opened while Galamay was off never end it', async () => {
+    const { a } = await held();
+    a.setActive(false);
+    history.pushState(null, '', `/c/${OTHER}`);
+    for (const r of rows()) r.remove();
+    draw('old one');
+    draw('earlier question');
+    draw('old two');
+    for (let i = 0; i < 20; i++) {
+      expect(a.pageFileWaiting()).toBe(true);
+      await after(1000);
+    }
+    a.setActive(true);
+    await after();
+    expect(a.pageFileWaiting()).toBe(true);
+  });
+
+  it('a new message in a chat opened later ends it, once that chat has settled', async () => {
+    const { a } = await held();
+    await open(a, `/c/${OTHER}`, ['old one']);
+    draw('a new one');
+    await after();
+    expect(a.pageFileWaiting()).toBe(false);
+  });
+
+  it('several messages at once where none were known are a chat being opened, not a send', async () => {
+    chatGpt();
+    const { a } = start(chatGptProvider);
+    await attach(a);
+    // The list is drawn before the address changes.
+    draw('old one');
+    draw('old two');
+    expect(a.pageFileWaiting()).toBe(true);
+    history.pushState(null, '', `/c/${OTHER}`);
+    a.evaluate();
+    await after();
+    expect(a.pageFileWaiting()).toBe(true);
+  });
+
+  it('the first message after New chat ends it', async () => {
+    const { a } = await held();
+    await open(a, '/', []);
+    draw(null);
+    await after();
+    expect(a.pageFileWaiting()).toBe(false);
+  });
+
+  it('Galamay’s own results drawn after the attaching do not end it', async () => {
+    const { a } = await held();
+    draw(RESULTS);
+    await after();
+    expect(a.pageFileWaiting()).toBe(true);
+  });
+
+  it('history loaded above and rows drawn again do not end it', async () => {
+    const { a } = await held(`/c/${UUID}`, ['first', 'second']);
+    $('main').prepend(userRow('much earlier'));
+    await after();
+    for (const r of rows()) r.replaceWith(r.cloneNode(true));
+    await after();
+    expect(a.pageFileWaiting()).toBe(true);
+  });
+
+  it('when the last message known is gone from the page, it cannot tell and stays', async () => {
+    const { a } = await held(`/c/${UUID}`, ['first', 'second']);
+    rows().at(-1)?.remove();
+    draw('something else');
+    await after();
+    expect(a.pageFileWaiting()).toBe(true);
+  });
+
+  it('attached while scrolled away from the newest message, rows that come into view do not end it', async () => {
+    const main = (): HTMLElement => $('main');
+    const page = chatGpt();
+    history.replaceState(null, '', `/c/${UUID}`);
+    draw('an old one');
+    main().style.overflowY = 'auto';
+    for (const [name, value] of [['scrollHeight', 5000], ['clientHeight', 500], ['scrollTop', 100]] as const) {
+      Object.defineProperty(main(), name, { value, configurable: true });
+    }
+    const { a } = start(chatGptProvider);
+    await flush();
+    await attach(a);
+    draw('the newest one, sent before');
+    await after();
+    expect(a.pageFileWaiting()).toBe(true);
+    expect(page.sent).toEqual([]);
+  });
+
+  it('a new chat that gets its address after a send with only a file keeps the list', async () => {
+    chatGpt();
+    const { a } = start(chatGptProvider);
+    await attach(a);
+    $('form[data-chatgpt-composer] .ProseMirror').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    history.pushState(null, '', `/c/${UUID}`);
+    a.evaluate();
+    draw(null);
+    await after();
+    expect(a.pageFileWaiting()).toBe(false);
+  });
+
+  it('a chat opened from the new chat page, with nothing sent, does not end it', async () => {
+    chatGpt();
+    const { a } = start(chatGptProvider);
+    await attach(a);
+    await open(a, `/c/${OTHER}`, ['the one old message']);
+    expect(a.pageFileWaiting()).toBe(true);
+  });
+});
+
+describe('an attach that failed', () => {
+  const verified: ProviderSpec = { ...claudeAiProvider, attach: { via: ['paste'], added: '[data-testid="file-thumbnail"]', verified: true, waitMs: 1000 } };
+
+  it('holds nothing when nothing can have been added: a site that takes no files', async () => {
+    chatGpt();
+    const { a } = start({ ...chatGptProvider, attach: 'none' });
+    expect(await attach(a)).toEqual(expect.any(String));
+    expect(a.pageFileWaiting()).toBe(false);
+  });
+
+  it('holds nothing when the site is known to show its files and shows none', async () => {
+    load('claudeai', 'idle', '/new');
+    proseMirror($('div[data-testid="chat-input"]'), () => undefined);
+    const { a } = start(verified);
+    expect(await attach(a)).toEqual(expect.any(String));
+    expect(a.pageFileWaiting()).toBe(false);
+  });
+
+  it('holds when the mark is only assumed, as on claude.ai today', async () => {
+    load('claudeai', 'idle', '/new');
+    proseMirror($('div[data-testid="chat-input"]'), () => undefined);
+    const { a } = start(claudeAiProvider);
+    expect(await attach(a)).toEqual(expect.any(String));
+    expect(a.pageFileWaiting()).toBe(true);
+  });
+
+  it('leaves an earlier hold in place', async () => {
+    chatGpt();
+    const { a } = start(chatGptProvider);
+    await attach(a);
+    Object.defineProperty(a, 'spec', { value: { ...chatGptProvider, attach: 'none' }, configurable: true });
+    await attach(a);
+    expect(a.pageFileWaiting()).toBe(true);
   });
 });
 
@@ -302,5 +501,21 @@ describe('a site that shows the file (claude.ai)', () => {
     expect(page.lines.join('\n')).toContain('summarise it');
     // It is the user's own send, so it is not held back.
     expect(page.sent).toHaveLength(1);
+  });
+});
+
+describe('why nothing is sent, seen without the side panel', () => {
+  it('a message from the app is answered with the reason, which the app shows as it is', () => {
+    expect(PAGE_FILE_HELD.length).toBeLessThanOrEqual(120);
+    expect(PAGE_FILE_HELD).toContain('The file is gone');
+    expect(notTyped(PAGE_FILE_HELD)).toBe(true);
+  });
+});
+
+describe('attaching while Galamay still has a message to type', () => {
+  it('is refused while one is held for a free chat or waits to be typed again', () => {
+    expect(attachRefusal(0, false)).toBeNull();
+    expect(attachRefusal(1, false)).toBe(ATTACH_WORDS.waiting);
+    expect(attachRefusal(0, true)).toBe(ATTACH_WORDS.waiting);
   });
 });
