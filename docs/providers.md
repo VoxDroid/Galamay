@@ -758,6 +758,15 @@ carries `why: tab_hidden` and Home and the task's page say "This chat's tab
 is in the background. Open it so the site goes on." with the same words as the
 side panel. The states themselves are unchanged.
 
+**Galamay's own messages in a hidden tab.** A site may do nothing that can be
+seen with a press of its send button until the tab is shown (Z.ai). So a
+result or an instruction that was pressed there and not seen sent is neither
+judged as failed nor pressed a second time: the page tells the background that
+it waits (`parked`), the task goes on waiting, and the app hears `chat_busy`
+for anything else meant for that chat. When the tab is shown the message is
+seen sent, or, if its text still stands in the box, pressed again. Tested with
+stand-in pages; not yet seen on a real site.
+
 **A message sent into a hidden tab.** When the control tool `galamay_chat_send`
 types a message and the page takes it, the page waits up to 28 s to see the
 message appear. In a hidden tab it may not. The page then answers `delivery`

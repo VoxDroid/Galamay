@@ -80,6 +80,9 @@ All notable changes to Galamay. The format follows
 
 ### Fixed
 
+- While the app was closed, the browser extension copied the messages that wait
+  for it once a minute, until the queue was full and older ones could be
+  dropped. Each message now waits once.
 - Pairing and finding the app again are quicker and no longer fail at random.
   Browsers hold back a program that tries many closed ports, so a search could
   take half a minute and then give up on the right one. The extension now tries

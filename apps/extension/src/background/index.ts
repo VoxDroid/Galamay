@@ -1767,11 +1767,8 @@ chrome.tabs.onRemoved.addListener((tab) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === WAKE_ALARM) void ready.then(() => {
-  // Messages for the app kept from before the worker stopped.
-  link.restoreOutbox(state.outbox);
-  return link.ensureConnected();
-});
+  // Only connects: the messages kept from before the worker stopped are put back once, below, where every worker starts.
+  if (alarm.name === WAKE_ALARM) void ready.then(() => link.ensureConnected());
 });
 
 browserApi.openPanelFromToolbar();
