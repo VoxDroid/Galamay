@@ -414,6 +414,56 @@ fn submodules_partial_clones_and_filtered_files_are_refused() {
     refused(&e, "git.worktree_add", args(&e, "m"), "filter `mine`");
 }
 
+/// What git's settings name is turned off or checked before anything is done,
+/// so a git that does not say what they hold stops every git tool.
+#[test]
+fn nothing_is_done_when_git_does_not_tell_its_settings() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let silent = Arc::new(AtomicBool::new(false));
+    let (real, off) = (git_runner(), silent.clone());
+    let e = Env::with(galamay_node::NodeOptions {
+        git: Some(Arc::new(move |run: &galamay_node::GitRun| {
+            if off.load(Ordering::SeqCst) && run.args.iter().any(|a| a == "config") {
+                return Err("Git did not finish within 30 seconds and was stopped.".into());
+            }
+            real(run)
+        })),
+        ..galamay_node::NodeOptions::default()
+    });
+    let root = e.sp("");
+    if !repo(&root) {
+        return;
+    }
+    e.ok1("t", "git.worktree_add", args(&e, "kept"));
+    fs::write(root.join("a.txt"), "two\n").unwrap();
+    let commit = json!({"message": "Second", "paths": [e.p("a.txt")]});
+    let asked = e.plan("t", &[req("c", "git.commit", commit.clone())]);
+    assert_eq!(
+        asked[0].verdict,
+        Verdict::NeedsApproval,
+        "{}",
+        asked[0].reason
+    );
+    let head = git_out(&root, &["rev-parse", "HEAD"]);
+    silent.store(true, Ordering::SeqCst);
+    for (tool, args) in [
+        ("git.status", json!({"path": e.p("")})),
+        ("git.commit", commit),
+        ("git.worktree_add", args(&e, "new")),
+        ("git.worktree_remove", args(&e, "kept")),
+    ] {
+        let why = blocked(&e, tool, args);
+        assert!(
+            why.contains("could not read git's settings"),
+            "{tool}: {why}"
+        );
+    }
+    assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+    assert!(!wt(&e, "new").exists());
+    assert!(wt(&e, "kept").join("a.txt").exists());
+}
+
 #[test]
 fn filters_that_apply_only_inside_the_new_folder_do_not_run() {
     let e = git_env();

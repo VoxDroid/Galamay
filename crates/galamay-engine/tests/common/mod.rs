@@ -528,10 +528,20 @@ impl Client {
     /// The first message, buffered or new, that matches `pred`. Others stay
     /// buffered in order.
     pub async fn expect(&mut self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+        self.expect_within(WAIT, what, pred).await
+    }
+
+    /// [`Self::expect`] for work that takes long on a busy computer.
+    pub async fn expect_within(
+        &mut self,
+        wait: Duration,
+        what: &str,
+        pred: impl Fn(&Value) -> bool,
+    ) -> Value {
         if let Some(i) = self.inbox.iter().position(&pred) {
             return self.inbox.remove(i).unwrap();
         }
-        let deadline = tokio::time::Instant::now() + WAIT;
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             match self.read(left).await {

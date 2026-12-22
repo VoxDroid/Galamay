@@ -116,6 +116,8 @@ async fn a_git_worktree_is_made_through_the_engine() {
         "First",
     ]));
     let mut c = env.ready(1).await;
+    // Many starts of git on many files: a busy computer takes its time.
+    let long = std::time::Duration::from_secs(180);
     let args = json!({"path": env.dir(), "name": "one"});
     c.calls(
         1,
@@ -123,10 +125,14 @@ async fn a_git_worktree_is_made_through_the_engine() {
         json!([{"id": "w", "tool": "git.worktree_add", "args": args}]),
     )
     .await;
-    let asked = c.approval(1).await;
+    let asked = c
+        .expect_within(long, "approval", |v| v["type"] == "approval")
+        .await;
     let task = asked["task"].as_str().unwrap().to_owned();
     c.decide(&task, &["w"], true, "once").await;
-    let st = c.send_text(1).await;
+    let st = c
+        .expect_within(long, "send_text", |v| v["type"] == "send_text")
+        .await;
     let text = st["text"].as_str().unwrap();
     assert_eq!(status_of(text, "w"), "ok", "{text}");
     assert!(dir.join(".galamay/worktrees/one/.git").is_file());
@@ -137,10 +143,14 @@ async fn a_git_worktree_is_made_through_the_engine() {
         json!([{"id": "d", "tool": "git.worktree_remove", "args": args}]),
     )
     .await;
-    let asked = c.approval(1).await;
+    let asked = c
+        .expect_within(long, "approval", |v| v["type"] == "approval")
+        .await;
     let task = asked["task"].as_str().unwrap().to_owned();
     c.decide(&task, &["d"], true, "once").await;
-    let st = c.send_text(1).await;
+    let st = c
+        .expect_within(long, "send_text", |v| v["type"] == "send_text")
+        .await;
     let text = st["text"].as_str().unwrap();
     assert_eq!(status_of(text, "d"), "ok", "{text}");
     assert!(!dir.join(".galamay/worktrees/one").exists());
