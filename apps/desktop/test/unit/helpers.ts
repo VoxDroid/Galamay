@@ -20,6 +20,7 @@ import type {
   AttachmentSettings,
   ControlSettings,
   ControlStatus,
+  ToolServerView,
   ProbeReport,
   CheckLine,
   SitesView,
@@ -231,6 +232,18 @@ export const probe = (over: Partial<ProbeReport> = {}): ProbeReport => ({
   ...over,
 });
 
+export const TOOL_URL = 'http://127.0.0.1:49321/mcp';
+export const TOOL_TOKEN = 'b'.repeat(64);
+
+export const toolServerView = (over: Partial<ToolServerView> = {}): ToolServerView => ({
+  enabled: false,
+  url: null,
+  problem: null,
+  port_taken: false,
+  programs: [],
+  ...over,
+});
+
 export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   engine: { state: 'running' },
   data_dir: 'C:/Users/me/AppData/Local/com.galamay.desktop/engine',
@@ -256,6 +269,7 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   workstyle_settings: { project_instructions: true, disabled_skills: [] },
   extra_tools: { sys_info: false, sqlite: false, clipboard: false, screen: false },
   control: { enabled: false, allow_send: false, allow_mode_switch: true, endpoint: null },
+  tool_server: toolServerView(),
   probes: [],
   ...over,
 });
@@ -378,6 +392,12 @@ export function fakeBackend(snap: Snapshot = snapshot()): FakeBackend {
     captureWindows: vi.fn((): Promise<WindowChoice[]> => Promise.resolve([])),
     chooseWindow: vi.fn(() => Promise.resolve()),
     setControlSettings: vi.fn((s: ControlSettings) => Promise.resolve<ControlStatus>({ ...s, allow_send: s.enabled && s.allow_send, endpoint: s.enabled ? ENDPOINT : null })),
+    toolServer: vi.fn(() => Promise.resolve(toolServerView())),
+    setToolServer: vi.fn((on: boolean) => Promise.resolve(toolServerView(on ? { enabled: true, url: TOOL_URL } : {}))),
+    newToolServerPort: vi.fn(() => Promise.resolve(toolServerView({ enabled: true, url: TOOL_URL }))),
+    toolServerToken: vi.fn(() => Promise.resolve(TOOL_TOKEN)),
+    newToolServerToken: vi.fn(() => Promise.resolve(toolServerView({ enabled: true, url: TOOL_URL }))),
+    disconnectProgram: vi.fn(() => Promise.resolve(toolServerView({ enabled: true, url: TOOL_URL }))),
     selfCheck: vi.fn(() =>
       Promise.resolve<CheckLine[]>([
         { check: 'storage', state: 'ok', detail: 'Galamay can save its settings and what undo needs.' },

@@ -24,7 +24,7 @@ use crate::core::AppCore;
 use crate::error::AppError;
 use crate::model::{
     ControlStatus, DecideInput, EngineView, HistoryRow, PairingView, ScopeView, Snapshot,
-    StatusView, UiEvent, UndoOutcome,
+    StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
 use crate::shell;
 use crate::store::{CloseWindow, Look};
@@ -597,6 +597,36 @@ pub async fn set_control_settings(
     settings: ControlSettings,
 ) -> Result<ControlStatus, AppError> {
     core.set_control_settings(settings).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn tool_server(core: Core<'_>) -> Result<ToolServerView, AppError> {
+    core.tool_server().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_tool_server(core: Core<'_>, on: bool) -> Result<ToolServerView, AppError> {
+    core.set_tool_server(on).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn new_tool_server_port(core: Core<'_>) -> Result<ToolServerView, AppError> {
+    core.new_tool_server_port().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn tool_server_token(core: Core<'_>) -> Result<String, AppError> {
+    core.tool_server_token().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn new_tool_server_token(core: Core<'_>) -> Result<ToolServerView, AppError> {
+    core.new_tool_server_token().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn disconnect_program(core: Core<'_>, id: String) -> Result<ToolServerView, AppError> {
+    core.disconnect_program(&id).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

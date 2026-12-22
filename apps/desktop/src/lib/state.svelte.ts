@@ -38,6 +38,7 @@ import type {
   AttachmentSettings,
   ControlSettings,
   ControlStatus,
+  ToolServerView,
   McpConfig,
   ProbeReport,
   SitesView,
@@ -80,7 +81,7 @@ export type Screen =
   | 'developers'
   | 'about'
   | 'help';
-type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'uses' | 'access' | 'watches';
+type Slice = 'status' | 'scopes' | 'approvals' | 'history' | 'processes' | 'todos' | 'uses' | 'access' | 'watches' | 'tools';
 
 export interface Notice {
   id: number;
@@ -155,6 +156,8 @@ export class AppState {
   extraTools = $state<ExtraTools | null>(null);
   /** The control server's settings and, while it runs, its address and token. */
   control = $state<ControlStatus | null>(null);
+  /** The tool server for other programs and who is connected to it. */
+  toolServer = $state<ToolServerView | null>(null);
   /** The chats and what may run in each; empty until the engine runs. */
   chatAccess = $state<ChatAccess[]>([]);
   /** Plans the AI sent that wait for the user's answer. */
@@ -242,7 +245,7 @@ export class AppState {
     todos: 0,
     uses: 0,
     access: 0,
-    watches: 0,
+    watches: 0, tools: 0,
   };
   // Bookkeeping below is never rendered, so it need not be reactive.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -331,7 +334,7 @@ export class AppState {
 
   /** Loads everything again. */
   async reload(): Promise<void> {
-    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos', 'uses', 'access', 'watches']);
+    const g = this.bump(['status', 'scopes', 'approvals', 'history', 'processes', 'todos', 'uses', 'access', 'watches', 'tools']);
     this.callsSinceReload.clear();
     this.endedSinceReload.clear();
     const s = await this.backend.snapshot();
@@ -387,6 +390,7 @@ export class AppState {
     this.commandRules = s.command_rules ?? [];
     this.extraTools = s.extra_tools ?? null;
     this.control = s.control;
+    if (g.tools === this.gen.tools) this.toolServer = s.tool_server ?? null;
     this.takeProbes(s.probes);
     if (this.servers !== null) void this.loadServers();
     void this.loadWebSettings();
@@ -558,6 +562,8 @@ export class AppState {
         }
         // The event carries the chat's label; a new title also reaches the request waiting for it.
         this.invalidate('status', 'history', 'approvals', 'todos', 'uses', 'access');
+        // A connected program's call shows as its last use.
+        if (this.toolServer?.programs.length) this.invalidate('tools');
         this.staleJournals = true;
         return;
       case 'cards':
@@ -610,6 +616,9 @@ export class AppState {
         return;
       case 'servers_changed':
         if (this.servers !== null) void this.loadServers();
+        return;
+      case 'programs_changed':
+        this.invalidate('tools', 'access');
         return;
       case 'chats_changed':
         if (this.sites !== null) void this.loadSites();
@@ -688,6 +697,9 @@ export class AppState {
           break;
         case 'watches':
           take(s, this.backend.watches(), (v) => (this.watches = v));
+          break;
+        case 'tools':
+          take(s, this.backend.toolServer(), (v) => (this.toolServer = v));
           break;
       }
     }
@@ -1513,6 +1525,41 @@ export class AppState {
       if (!this.control) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
       const { enabled, allow_send, allow_mode_switch } = this.control;
       this.control = await this.backend.setControlSettings({ enabled, allow_send, allow_mode_switch, ...change });
+    });
+  }
+
+  /** Turns the tool server on or off. */
+  setToolServer(on: boolean): Promise<Result> {
+    return this.changeToolServer(() => this.backend.setToolServer(on));
+  }
+
+  newToolServerPort(): Promise<Result> {
+    return this.changeToolServer(() => this.backend.newToolServerPort());
+  }
+
+  newToolServerToken(): Promise<Result> {
+    return this.changeToolServer(() => this.backend.newToolServerToken());
+  }
+
+  disconnectProgram(id: string): Promise<Result> {
+    return this.changeToolServer(() => this.backend.disconnectProgram(id));
+  }
+
+  /** The tool server's token, for Show and Copy; it is not kept here. */
+  async toolServerToken(): Promise<{ ok: true; token: string } | { ok: false; error: AppFailure }> {
+    try {
+      return { ok: true, token: await this.backend.toolServerToken() };
+    } catch (e) {
+      return { ok: false, error: AppFailure.from(e) };
+    }
+  }
+
+  private changeToolServer(f: () => Promise<ToolServerView>): Promise<Result> {
+    return this.guarded('tool-server', async () => {
+      const view = await f();
+      // What was asked before this answer is older than it.
+      this.bump(['tools']);
+      this.toolServer = view;
     });
   }
 

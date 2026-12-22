@@ -204,7 +204,7 @@
         {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="process-error" />{/if}
         {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} testid="process-note" />{/if}
 
-        {#if !p.earlier && p.tab !== null}
+        {#if !p.earlier && p.tab !== null && p.tab >= 0}
           {#if telling}
             <form class="tell sm" novalidate data-testid="process-tell-form" onsubmit={(e) => { e.preventDefault(); void tell(p); }}>
               <label for="tell-note">Message to the AI</label>

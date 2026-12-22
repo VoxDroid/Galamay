@@ -358,6 +358,30 @@ export interface ControlStatus extends ControlSettings {
   endpoint: ControlEndpoint | null;
 }
 
+/** A program connected to the tool server. */
+export interface ConnectedProgram {
+  /** Its chat id, as `chat_access` lists it. */
+  id: string;
+  /** How it is named: "Another program", and what it calls itself. */
+  chat: ChatLabel;
+  /** Milliseconds since 1970. */
+  connected_at: number;
+  last_used_at: number;
+  task: string | null;
+}
+
+/** The tool server for other programs. Its token is asked for only when it is shown or copied. */
+export interface ToolServerView {
+  enabled: boolean;
+  /** Where it is, while it runs. */
+  url: string | null;
+  /** Why it does not run although it is on. */
+  problem: string | null;
+  /** The kept port is in use by something else. */
+  port_taken: boolean;
+  programs: ConnectedProgram[];
+}
+
 /** The state a chat page reports (protocol section 3, `chat_ready`). */
 export type PageState = 'ready' | 'busy' | 'signed_out' | 'message_cap' | 'captcha' | 'needs_user' | 'error';
 
@@ -872,6 +896,8 @@ export interface Snapshot {
   extra_tools?: ExtraTools | null;
   /** The control server, while the engine runs; its token is in it while it is on. */
   control: ControlStatus | null;
+  /** The tool server for other programs, while the engine runs. */
+  tool_server?: ToolServerView | null;
   /** The newest site check of each chat of the history that has one. */
   probes: ProbeReport[];
   /** The AI's task list of each chat, the one written last first. */
@@ -948,6 +974,7 @@ export type EngineEvent =
   | { event: 'process_notice'; id: string; what: string }
   | { event: 'servers_changed' }
   | { event: 'chats_changed' }
+  | { event: 'programs_changed' }
   | { event: 'probe_report'; report: ProbeReport }
   | { event: 'warning'; message: string };
 

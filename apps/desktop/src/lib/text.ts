@@ -1106,6 +1106,41 @@ export const CONTROL_MODE_WORDS = {
   help: "A program using the control server can then ask a Gemini chat to switch, also when the chat already has messages. Galamay presses Gemini's own mode switch only when it is asked, and never Gemini's Allow button. With this off, only an empty new chat is switched. It changes the site's page, not anything in Galamay.",
 } as const;
 
+/** What Settings says about the tool server for other programs. */
+export const TOOL_SERVER_WORDS = {
+  legend: 'Tool server',
+  label: "Let other programs use Galamay's tools",
+  help: 'Another program on this computer that speaks MCP, such as an editor, a desktop chat app or an agent in a terminal, can then read and change files and run commands with Galamay, in your folders and with your approvals, History and Undo. It is not the control server below, which lets a program look at Galamay itself.',
+  onQuestion: 'Turn the tool server on?',
+  onDetail:
+    'A program that has the address and the token can then use these tools. Each one starts read only and can read the files in your folders. You raise it under Chat access, and it asks for approval as a chat does; in Bypass it is treated as Auto. Give the token only to programs you trust.',
+  onConfirm: 'Turn on the tool server',
+  address: 'Address',
+  token: 'Token',
+  add: 'To add it to a program, choose an HTTP tool server (also called Streamable HTTP), give it this address, and add a header named Authorization whose value is the word Bearer, a space, and the token.',
+  kept: 'The address and the token stay the same when Galamay starts again.',
+  newToken: 'New token',
+  newTokenQuestion: 'Make a new token?',
+  newTokenDetail: 'Every program that has the old token is cut off and needs the new one.',
+  newTokenConfirm: 'Make a new token',
+  newPort: 'Use another port',
+  newPortNote: 'Programs then need the new address.',
+  programs: 'Connected programs',
+  none: 'No program is connected.',
+  disconnect: 'Disconnect',
+  disconnectNote: 'Disconnecting stops its work and what it left running.',
+  turnedOff: 'The tool server is off.',
+} as const;
+
+/** The note under a connected program in Chat access. */
+export const PROGRAM_ACCESS_WORDS = {
+  own: 'Set by you for this program, while it is connected.',
+  starts: 'A program starts read only. What you set here holds while it is connected.',
+} as const;
+
+/** Said where a task or a request belongs to a connected program. */
+export const FROM_PROGRAM = 'From another program on this computer, not from a browser chat.';
+
 /** The two modes of a site that has them, as the chat's name is followed by. */
 export const SITE_MODE_WORDS: Record<SiteMode, string> = { chat: 'Chat', task: 'Task' };
 

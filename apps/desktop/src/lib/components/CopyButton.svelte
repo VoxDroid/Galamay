@@ -11,7 +11,8 @@
     what,
     testid,
   }: {
-    text: string;
+    /** The text, or how to get it when the button is pressed; null copies nothing. */
+    text: string | (() => Promise<string | null>);
     /** The button's full name for screen readers, starting with "Copy". */
     what: string;
     testid?: string | undefined;
@@ -22,7 +23,8 @@
 
   async function copy(): Promise<void> {
     clearTimeout(timer);
-    result = (await copyText(text)) ? 'copied' : 'failed';
+    const value = typeof text === 'string' ? text : await text();
+    result = value !== null && (await copyText(value)) ? 'copied' : 'failed';
     timer = setTimeout(() => (result = null), result === 'copied' ? COPIED_SHOWN_MS : 2 * COPIED_SHOWN_MS);
   }
 

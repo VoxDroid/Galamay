@@ -19,7 +19,7 @@
   import { refocus } from '../lib/focus.ts';
   import StepCard from './StepCard.svelte';
   import UndoReportView from './UndoReportView.svelte';
-  import { TASK_STATE_SENTENCE, plural, reversibleStep, visibleProse, when } from '../lib/text.ts';
+  import { FROM_PROGRAM, TASK_STATE_SENTENCE, plural, reversibleStep, visibleProse, when } from '../lib/text.ts';
 
   let { app, row }: { app: AppState; row: HistoryRow } = $props();
 
@@ -73,7 +73,12 @@
     <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><span class="strong">Tainted.</span> File content was shown to the AI in this task, so every change after that asked for your answer.</span></p>
   {/if}
   {#if chat || row.tab != null}
-    <p class="sm" data-testid="task-chat"><span class="muted">From the chat</span> <ChatName {chat} tab={row.tab ?? null} max={120} /></p>
+    {#if chat?.site === 'program'}
+      <p class="sm" data-testid="task-chat"><ChatName {chat} tab={row.tab ?? null} max={120} /></p>
+      <p class="sm muted" data-testid="task-from-program">{FROM_PROGRAM}</p>
+    {:else}
+      <p class="sm" data-testid="task-chat"><span class="muted">From the chat</span> <ChatName {chat} tab={row.tab ?? null} max={120} /></p>
+    {/if}
   {/if}
   <SiteCheck {app} tab={row.tab ?? null} place="detail" />
   <p class="faint xs">Started {when(row.started_at)} <span class="mono task-id">{row.task}</span></p>
