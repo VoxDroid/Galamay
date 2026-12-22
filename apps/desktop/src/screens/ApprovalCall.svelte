@@ -17,6 +17,7 @@
   import ExtraCallView from '../lib/components/ExtraCallView.svelte';
   import {
     ARM_DELAY_MS,
+    CHAT_SENTENCE,
     COMMAND_SENTENCE,
     EXTERNAL_SENTENCE,
     REMEMBER_TEXT,
@@ -56,6 +57,8 @@
   const command = $derived(call.risk === 'run' ? call.command : undefined);
   const extra = $derived(call.risk === 'external' ? call.extra : undefined);
   const external = $derived(call.risk === 'external' && !extra ? call.external : undefined);
+  // Galamay's own question to another chat, not a tool of a server.
+  const question = $derived(call.tool === 'chat.ask');
   const web = $derived(external?.server === WEB_SERVER ? webTarget(external.arguments) : null);
   const canListHost = $derived(
     web !== null &&
@@ -188,18 +191,20 @@
       </div>
     {:else if external}
       <div class="change" data-testid="external-call">
-        <p class="sm strong" data-testid="external-warning">{web ? WEB_SENTENCE : EXTERNAL_SENTENCE}</p>
-        <dl class="facts sm">
-          <div>
-            <dt class="muted">Server</dt>
-            <dd data-testid="external-server"><SafeText value={external.server} max={100} /></dd>
-          </div>
-          <div>
-            <dt class="muted">Tool</dt>
-            <dd data-testid="external-tool"><SafeText value={external.tool} max={200} /></dd>
-          </div>
-        </dl>
-        <p class="strong sm">Arguments</p>
+        <p class="sm strong" data-testid="external-warning">{question ? CHAT_SENTENCE : web ? WEB_SENTENCE : EXTERNAL_SENTENCE}</p>
+        {#if !question}
+          <dl class="facts sm">
+            <div>
+              <dt class="muted">Server</dt>
+              <dd data-testid="external-server"><SafeText value={external.server} max={100} /></dd>
+            </div>
+            <div>
+              <dt class="muted">Tool</dt>
+              <dd data-testid="external-tool"><SafeText value={external.tool} max={200} /></dd>
+            </div>
+          </dl>
+        {/if}
+        <p class="strong sm">{question ? 'The text to send' : 'Arguments'}</p>
         <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /></pre>
         {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">Not all of it is shown.</p>{/if}
         {#if external.read_only || external.destructive}

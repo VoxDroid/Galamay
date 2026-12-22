@@ -684,6 +684,9 @@ const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
   'skills.read': { words: 'Read a skill', glyph: 'read' },
   'plan.enter': { words: 'Start a plan', glyph: 'list' },
   'plan.submit': { words: 'Show you its plan', glyph: 'list' },
+  'chat.list': { words: 'See which chats take work', glyph: 'list' },
+  'chat.ask': { words: 'Ask another chat', glyph: 'write' },
+  'chat.answer': { words: "Read another chat's answer", glyph: 'read' },
   'galamay.help': { words: 'Look up how a tool works', glyph: 'read' },
   'tools.list': { words: "List a server's tools", glyph: 'list' },
   'project.instructions': { words: "Read the folder's instructions", glyph: 'read' },
@@ -734,6 +737,7 @@ export function allowLabel(p: CallPreview): string {
   if (p.risk === 'delete') return 'Delete';
   if (p.risk === 'overwrite') return 'Replace file';
   if (p.risk === 'run') return 'Run command';
+  if (p.tool === 'chat.ask') return 'Send';
   if (p.risk === 'external') return 'Run this tool';
   switch (p.tool) {
     case 'fs.mkdir':
@@ -1259,6 +1263,16 @@ export const AWAY_WORDS = {
   label: 'Tell the AI when its processes end',
   on: 'While you are away, Galamay writes one short message into this chat when a command it left running ends. After one, until you write there, Auto asks before a delete too. Nothing in Bypass, and at most 5 in a row without a word from you.',
   resting: 'It has had 5 in a row. Write in this chat or answer an approval there, and it goes on.',
+} as const;
+
+/** The two switches for work between chats, and what goes with them. */
+export const HELPER_WORDS = {
+  ask: 'May ask other chats',
+  takes: 'Takes work from other chats',
+  named: (name: string): string => `Other chats and the AI know this chat as ${name}.`,
+  told: 'A question from another chat is typed into this one, so its text goes to another service, and the site counts the message like your own.',
+  asked: (level: string): string =>
+    `Another chat asked this one for work. Until you write in it, its access is ${level}, Bypass counts as Auto, and it cannot ask other chats.`,
 } as const;
 
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;

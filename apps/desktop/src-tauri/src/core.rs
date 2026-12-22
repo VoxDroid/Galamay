@@ -1502,6 +1502,14 @@ impl AppCore {
         Ok(self.engine().await?.set_away_updates(chat, on).await?)
     }
 
+    pub async fn set_may_ask(&self, chat: &str, on: bool) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_may_ask(chat, on).await?)
+    }
+
+    pub async fn set_takes_work(&self, chat: &str, on: bool) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_takes_work(chat, on).await?)
+    }
+
     /// Every skill folder found, with whether it can be used and why not.
     pub async fn skills(&self) -> Result<Vec<SkillInfo>, AppError> {
         Ok(self.engine().await?.skills().await?)

@@ -620,6 +620,8 @@ export interface PendingApproval {
   access?: AccessLevel;
   /** Plan mode is on in that chat. */
   plan?: boolean;
+  /** The other chat whose question these calls answer. */
+  asked_by?: string | null;
 }
 
 export type FailureKind = 'ports' | 'in_use' | 'data_folder' | 'journal' | 'other';
@@ -693,6 +695,8 @@ export interface ChatAccess {
   off?: ToolGroup[];
   /** The name of the role the user gave this chat. */
   role?: string | null;
+  /** Another chat asked this one for work: the level that holds until the user writes in it. */
+  asked?: AccessLevel | null;
   /** A chat tab shows this chat now. */
   open: boolean;
 }
@@ -1045,6 +1049,19 @@ export interface Unattended {
   told: boolean;
   /** The extension connected cannot take messages Galamay sends by itself. */
   update_extension: boolean;
+  /** The chats that may ask other chats or take work from them. */
+  helpers: HelpChat[];
+  /** A chat has been let take work before. */
+  takes_told: boolean;
+}
+
+/** A chat with one of the two switches for work between chats on. */
+export interface HelpChat {
+  chat: string;
+  /** The short name Galamay made for it, such as chat-1. */
+  name: string;
+  may_ask: boolean;
+  takes: boolean;
 }
 
 /** An engine event, as the engine serializes it (tagged by `event`). */

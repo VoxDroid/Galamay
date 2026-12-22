@@ -115,6 +115,7 @@
             <ChatName chat={from} tab={p.tab} />
           </p>
           {#if program}<p class="sm" data-testid="approval-from-program">{FROM_PROGRAM}</p>{/if}
+          {#if p.asked_by}<p class="sm strong" data-testid="approval-asked-by">Asked by <SafeText value={p.asked_by} max={200} /></p>{/if}
           {#if p.access}
             <p class="sm" data-testid="approval-access">
               <span class="muted">{program ? 'Access of this program' : 'Access in this chat'}</span>

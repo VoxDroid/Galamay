@@ -107,6 +107,8 @@ fn main() {
         "pause_schedule",
         "run_schedule_now",
         "set_away_updates",
+        "set_may_ask",
+        "set_takes_work",
         "skills",
         "open_skills_folder",
         "open_skill_folder",

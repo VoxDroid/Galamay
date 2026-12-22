@@ -109,6 +109,8 @@
     "allow-pause-schedule",
     "allow-run-schedule-now",
     "allow-set-away-updates",
+    "allow-set-may-ask",
+    "allow-set-takes-work",
     "allow-skills",
     "allow-open-skills-folder",
     "allow-open-skill-folder",

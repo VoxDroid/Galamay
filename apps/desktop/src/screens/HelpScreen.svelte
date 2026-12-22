@@ -154,6 +154,17 @@
     <button type="button" class="btn btn-outline" onclick={() => go('schedules')}>See scheduled messages</button>
   </section>
 
+  <section aria-labelledby="help-chats">
+    <h2 id="help-chats" class="display d1">Work for a second chat</h2>
+    <p data-testid="help-chats">
+      The AI in one chat can ask the AI in another open chat to do a piece of work, and gets the answer back. It is off until you turn on
+      "May ask other chats" for the first chat and "Takes work from other chats" for the second, on Home. You approve the text before it goes,
+      in every mode but Bypass, and the second chat's site counts it like a message of yours. Until you write in the second chat, it may do no
+      more than the first could, Bypass counts as Auto there, and it cannot ask other chats. The answer is that chat's next full reply, and
+      nothing else of it. Writing in the second chat ends the question.
+    </p>
+  </section>
+
   <section aria-labelledby="help-servers">
     <h2 id="help-servers" class="display d1">Tool servers</h2>
     <p>
