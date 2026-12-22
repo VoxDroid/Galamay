@@ -88,7 +88,7 @@ pub use core::{
 };
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
-pub use events::{EngineEvent, ModeSource, PairingClosedCause};
+pub use events::{BrowserFamily, EngineEvent, ModeSource, PairingClosedCause};
 pub use extras::{
     Clipboard, DiskFact, EXTRA_TOOLS_FILE, ExtraBackends, RawImage, ScreenSource, SystemFacts,
     SystemSource, WindowChoice,

@@ -38,7 +38,7 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::config::{EXCHANGE_TIMEOUT, IDLE_TIMEOUT, MAX_REFUSALS};
 use crate::core::CoreMsg;
-use crate::events::EngineEvent;
+use crate::events::{BrowserFamily, EngineEvent};
 use crate::mapping::clip;
 use crate::pairing::{ClosedWhy, Exchange, Failed};
 use crate::secure::{new_nonce, new_scalar_seed};
@@ -80,6 +80,15 @@ pub(crate) fn origin_is_extension(origin: &str) -> bool {
         .is_some_and(is_firefox_uuid)
 }
 
+/// The kind of browser of an origin that [`origin_is_extension`] accepts.
+fn family(origin: &str) -> BrowserFamily {
+    if origin.starts_with(FIREFOX_ORIGIN_PREFIX) {
+        BrowserFamily::Firefox
+    } else {
+        BrowserFamily::Chromium
+    }
+}
+
 fn is_firefox_uuid(id: &str) -> bool {
     let groups: Vec<&str> = id.split('-').collect();
     groups.len() == 5
@@ -97,7 +106,8 @@ pub(crate) enum Refusal {
     Path,
     Host,
     Origin,
-    NotPairedOrigin,
+    /// An extension, but not the paired one.
+    NotPairedOrigin(BrowserFamily),
     NotUpgrade,
 }
 
@@ -155,7 +165,7 @@ pub(crate) fn check_upgrade(
     }
     if let Some(paired) = paired_origin {
         if origin != paired {
-            return Err(Refusal::NotPairedOrigin);
+            return Err(Refusal::NotPairedOrigin(family(origin)));
         }
     }
     let upgrade = single_header(&req, "upgrade").ok_or(Refusal::NotUpgrade)?;
@@ -310,7 +320,10 @@ async fn upgrade(shared: &Shared, tcp: &mut TcpStream) -> Option<(String, Vec<u8
     let paired = shared.pairing().paired_origin().map(str::to_owned);
     let accepted = match check_upgrade(&head, shared.port, paired.as_deref()) {
         Ok(a) => a,
-        Err(_) => {
+        Err(why) => {
+            if let Refusal::NotPairedOrigin(browser) = why {
+                shared.turned_away(browser);
+            }
             let _ = tokio::time::timeout(Duration::from_secs(2), async {
                 let _ = tcp.write_all(FORBIDDEN).await;
                 let _ = tcp.shutdown().await;
@@ -1311,7 +1324,7 @@ mod tests {
                 47615,
                 Some(firefox)
             ),
-            Err(Refusal::NotPairedOrigin)
+            Err(Refusal::NotPairedOrigin(BrowserFamily::Chromium))
         );
         assert_eq!(
             check_upgrade(
@@ -1319,7 +1332,7 @@ mod tests {
                 47615,
                 Some(ORIGIN)
             ),
-            Err(Refusal::NotPairedOrigin)
+            Err(Refusal::NotPairedOrigin(BrowserFamily::Firefox))
         );
     }
 
@@ -1332,7 +1345,7 @@ mod tests {
                 47615,
                 Some(ORIGIN)
             ),
-            Err(Refusal::NotPairedOrigin)
+            Err(Refusal::NotPairedOrigin(BrowserFamily::Chromium))
         );
         assert!(
             check_upgrade(
