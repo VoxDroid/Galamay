@@ -1009,7 +1009,7 @@ describe('Closing the window', () => {
   };
   /** The prefs file as Galamay writes it, with the other settings at their defaults. */
   const saved = (value: 'ask' | 'tray' | 'quit'): string =>
-    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"look_for_updates":true}`;
+    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true}`;
   let app: App;
 
   beforeAll(async () => {
