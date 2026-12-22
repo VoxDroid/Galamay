@@ -37,7 +37,9 @@ function quiet(known: Record<string, unknown> = {}): unknown {
 
 const stored = new Map<string, unknown>();
 const granted = new Set(['storage', 'sidePanel', 'alarms']);
-const events = { connect: event(), startup: event(), added: event() };
+const events = { connect: event(), startup: event(), added: event(), alarm: event(), removed: event() };
+/** What the worker last stored for its own next start. */
+const session = new Map<string, unknown>();
 
 const area = {
   get: (keys: string | string[] | null) =>
@@ -61,7 +63,10 @@ const chromeFake = quiet({
     onConnect: events.connect,
     onStartup: events.startup,
   }),
-  storage: quiet({ local: area, session: quiet({ get: () => Promise.resolve({}), set: () => Promise.resolve(), setAccessLevel: () => Promise.resolve() }) }),
+  storage: quiet({ local: area, session: quiet({ get: () => Promise.resolve({}), set: (v: Record<string, unknown>) => {
+    for (const [k, x] of Object.entries(v)) session.set(k, structuredClone(x));
+    return Promise.resolve();
+  }, setAccessLevel: () => Promise.resolve() }) }),
   permissions: quiet({
     onAdded: events.added,
     getAll: () => Promise.resolve({ permissions: [...granted].filter((g) => !g.includes('://')), origins: [...granted].filter((g) => g.includes('://')) }),
@@ -70,7 +75,8 @@ const chromeFake = quiet({
       return Promise.resolve(true);
     },
   }),
-  tabs: quiet({ get: (id: number) => Promise.resolve({ id }), query: () => Promise.resolve([]) }),
+  alarms: quiet({ onAlarm: events.alarm }),
+  tabs: quiet({ onRemoved: events.removed, get: (id: number) => Promise.resolve({ id }), query: () => Promise.resolve([]) }),
 });
 
 function port(name: string, sender: Record<string, unknown>) {
@@ -212,5 +218,22 @@ describe('the worker', () => {
     events.startup.fire();
     await settle(1000);
     expect(extra()).toEqual([]);
+  });
+
+  it('keeps one copy of a message that waits for the app, however often the wake alarm fires', async () => {
+    const waiting = (): Array<{ type: string; tab?: number }> =>
+      [...session.values()].flatMap((v) => (v as { outbox?: Array<{ type: string; tab?: number }> } | null)?.outbox ?? []).filter((m) => m.type === 'chat_closed' && m.tab === 23);
+    const page = chat(23);
+    await settle();
+    page.say({ k: 'hello', chatId: null, session: 'test-session-0023', state: 'ready', inflight: [], lost: 0 });
+    await settle(1000);
+    events.removed.fire(23);
+    await settle(1000);
+    expect(waiting()).toHaveLength(1);
+    for (let minute = 0; minute < 5; minute++) {
+      events.alarm.fire({ name: 'galamay.wake' });
+      await settle(60_000);
+    }
+    expect(waiting()).toHaveLength(1);
   });
 });
